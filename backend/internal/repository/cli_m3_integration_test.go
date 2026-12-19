@@ -214,6 +214,10 @@ func TestCLIM3TTSFundingAndBinaryReceipt(t *testing.T) {
 		return m2Call(f.r, "POST", "/api/v1/cli/v1/audio/tts"+path, f.token, key, body)
 	}
 	w := call("/quote", "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.False(t, gjson.Get(w.Body.String(), "data.billing.sufficient").Bool())
+	require.Equal(t, "INSUFFICIENT_BALANCE", gjson.Get(w.Body.String(), "data.billing.insufficient_code").String())
+	w = call("", "bonus-tts-blocked")
 	require.Equal(t, 402, w.Code, w.Body.String())
 	w = f.enroll(t, "bonus-enroll")
 	require.Equal(t, 402, w.Code, w.Body.String())
@@ -222,6 +226,7 @@ func TestCLIM3TTSFundingAndBinaryReceipt(t *testing.T) {
 	require.NoError(t, e)
 	w = call("?dry_run=true", "")
 	require.Equal(t, 200, w.Code, w.Body.String())
+	require.True(t, gjson.Get(w.Body.String(), "data.billing.sufficient").Bool())
 	require.EqualValues(t, 6, gjson.Get(w.Body.String(), "data.estimated_chars").Int())
 	require.Zero(t, f.scalar(t, `SELECT count(*) FROM api_keys WHERE user_id=$1`))
 	w = call("", "once-only-tts")

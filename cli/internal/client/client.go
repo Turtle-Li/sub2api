@@ -509,11 +509,7 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 		if seconds, ok := parsed["retry_after"].(float64); ok && apiErr.RetryAfter == 0 && seconds > 0 {
 			apiErr.RetryAfter = int(seconds)
 		}
-		if code, ok := parsed["reason"].(string); ok && code != "" {
-			apiErr.Code = code
-		} else if code, ok := parsed["code"].(string); ok && code != "" {
-			apiErr.Code = code
-		} else if errObj, ok := parsed["error"].(map[string]any); ok {
+		if errObj, ok := parsed["error"].(map[string]any); ok {
 			if t, ok := errObj["type"].(string); ok && t != "" {
 				apiErr.Code = t
 			}
@@ -525,6 +521,11 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 			}
 		} else if errStr, ok := parsed["error"].(string); ok && errStr != "" {
 			apiErr.Code = errStr
+		}
+		if code, ok := parsed["reason"].(string); ok && code != "" {
+			apiErr.Code = code
+		} else if code, ok := parsed["code"].(string); ok && code != "" {
+			apiErr.Code = code
 		}
 		if msg, ok := parsed["message"].(string); ok && msg != "" {
 			apiErr.Message = msg

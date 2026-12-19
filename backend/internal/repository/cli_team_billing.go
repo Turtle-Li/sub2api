@@ -69,6 +69,7 @@ func (r *cliOAuthRepository) FindActiveCLITeam(ctx context.Context, userID int64
 	p.UserID = userID
 	err := r.db.QueryRowContext(ctx, `SELECT
 		t.id, t.name, t.principal_user_id,
+		COALESCE(NULLIF(m.role, ''), 'member'),
 		COALESCE(NULLIF(CASE WHEN t.timezone_effective_at <= NOW() THEN t.pending_billing_timezone ELSE t.billing_timezone END, ''), 'Asia/Shanghai'),
 		COALESCE(NULLIF(t.billing_mode, ''), 'balance'),
 		COALESCE(NULLIF(t.overage_policy, ''), 'block'),
@@ -94,6 +95,7 @@ func (r *cliOAuthRepository) FindActiveCLITeam(ctx context.Context, userID int64
 	ORDER BY m.joined_at ASC, m.id ASC
 	LIMIT 1`, userID).Scan(
 		&p.TeamID, &p.TeamName, &p.PrincipalUserID,
+		&p.MemberRole,
 		&p.BillingTimezone,
 		&p.BillingMode, &p.OveragePolicy,
 		&p.PersonalFallback,

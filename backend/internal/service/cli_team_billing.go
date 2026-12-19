@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -12,10 +13,17 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const (
+	CLITeamWalletStatusAvailable   = "available"
+	CLITeamWalletStatusEmpty       = "empty"
+	CLITeamWalletStatusNotEligible = "not_eligible"
+	CLITeamWalletStatusUnknown     = "unknown"
+)
+
 var (
-	ErrCLITeamBalanceInsufficient = infraerrors.New(402, "TEAM_BALANCE_INSUFFICIENT", "团队可用余额不足（如需在团队余额不足时使用个人余额，请在团队工作区开启自动回退开关）")
-	ErrCLITeamBudgetExceeded      = infraerrors.New(402, "TEAM_BUDGET_EXCEEDED", "已超出团队或成员预算上限（如需改用个人余额，请在团队工作区开启自动回退开关）")
-	ErrCLITeamModelForbidden      = infraerrors.New(403, "TEAM_MODEL_FORBIDDEN", "当前模型不在团队或成员允许的模型白名单内")
+	ErrCLITeamBalanceInsufficient = infraerrors.New(402, "TEAM_BALANCE_INSUFFICIENT", "团队可用余额不足，请联系团队管理员充值（如需改用个人余额，可在团队工作区开启个人余额自动回退）")
+	ErrCLITeamBudgetExceeded      = infraerrors.New(402, "TEAM_BUDGET_EXCEEDED", "已超出团队或成员预算上限，请联系团队管理员调整预算（如需改用个人余额，可在团队工作区开启个人余额自动回退）")
+	ErrCLITeamModelForbidden      = infraerrors.New(403, "TEAM_MODEL_FORBIDDEN", "当前模型不在团队或成员允许的模型白名单内，请联系团队管理员调整模型权限")
 )
 
 // ActiveCLITeamProfile holds the cacheable membership & policy metadata for a user's
@@ -25,6 +33,7 @@ type ActiveCLITeamProfile struct {
 	TeamID                    int64
 	TeamName                  string
 	PrincipalUserID           int64
+	MemberRole                string
 	BillingTimezone           string
 	BillingMode               string
 	OveragePolicy             string
@@ -40,6 +49,59 @@ type ActiveCLITeamProfile struct {
 	MemberConcurrencyLimit    int
 	MemberPersonalConcurrency int
 	MemberRPMLimit            int
+}
+
+// NormalizedMemberRole returns the canonical role name for the active team member.
+func (p *ActiveCLITeamProfile) NormalizedMemberRole() string {
+	if p == nil {
+		return ""
+	}
+	role := strings.ToLower(strings.TrimSpace(p.MemberRole))
+	if role == "" {
+		return "member"
+	}
+	return role
+}
+
+// IsTeamManager reports whether the member can recharge or adjust budgets in the team workspace.
+func (p *ActiveCLITeamProfile) IsTeamManager() bool {
+	role := p.NormalizedMemberRole()
+	return role == "owner" || role == "admin"
+}
+
+// CLITeamMemberBudgetView exposes ONLY the caller's own configured daily/monthly budget caps
+// and remaining allowance, never the team's aggregate caps or wallet balance.
+type CLITeamMemberBudgetView struct {
+	DailyCap         *float64 `json:"daily_cap"`
+	DailyRemaining   *float64 `json:"daily_remaining"`
+	MonthlyCap       *float64 `json:"monthly_cap"`
+	MonthlyRemaining *float64 `json:"monthly_remaining"`
+	Exhausted        bool     `json:"exhausted"`
+}
+
+// CLITeamWalletStatus exposes coarse team wallet availability without leaking numeric team balances.
+type CLITeamWalletStatus struct {
+	TeamWalletEligible bool                     `json:"team_wallet_eligible"`
+	TeamWalletStatus   string                   `json:"team_wallet_status"`
+	MemberBudget       *CLITeamMemberBudgetView `json:"member_budget,omitempty"`
+}
+
+// CLIBillingEvaluation captures both the billing target and a user-friendly explanation
+// shared by zero-charge quotes and payable submissions.
+type CLIBillingEvaluation struct {
+	Decision           CLITeamBillingDecision
+	Sufficient         bool
+	HTTPStatus         int
+	ReasonCode         string
+	DetailReason       string
+	UserMessage        string
+	FallbackReason     string
+	FallbackReasonText string
+	Err                error
+	TeamID             *int64
+	TeamName           string
+	TeamRole           string
+	PersonalFallback   bool
 }
 
 // AllowsWalletCLI reports whether the team's billing mode permits wallet-funded CLI calls.
@@ -383,6 +445,131 @@ func PeekActiveCLITeamProfile(ctx context.Context, store CLITeamBillingStore, us
 	return loadActiveCLITeamCached(ctx, store, userID)
 }
 
+func roundCLICurrencyAmount(v float64) float64 {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return math.Round(v*1e6) / 1e6
+}
+
+func cliCurrencyAmountPtr(v float64) *float64 {
+	r := roundCLICurrencyAmount(v)
+	return &r
+}
+
+// PeekCLITeamWalletStatus resolves a privacy-preserving availability status for /cli/v1/me.
+// It NEVER returns the team principal's numeric balance or team-wide budget caps/spend.
+// Only coarse availability ("available" | "empty" | "not_eligible" | "unknown") and the
+// caller's own member budget caps/remaining are returned.
+func PeekCLITeamWalletStatus(ctx context.Context, store CLITeamBillingStore, profile *ActiveCLITeamProfile) CLITeamWalletStatus {
+	if profile == nil || profile.TeamID <= 0 || profile.PrincipalUserID <= 0 {
+		return CLITeamWalletStatus{
+			TeamWalletEligible: false,
+			TeamWalletStatus:   CLITeamWalletStatusNotEligible,
+		}
+	}
+	if !profile.AllowsWalletCLI() {
+		return CLITeamWalletStatus{
+			TeamWalletEligible: false,
+			TeamWalletStatus:   CLITeamWalletStatusNotEligible,
+		}
+	}
+	out := CLITeamWalletStatus{
+		TeamWalletEligible: true,
+		TeamWalletStatus:   CLITeamWalletStatusUnknown,
+	}
+	if store == nil {
+		return out
+	}
+
+	live, err := store.ReadCLITeamLiveSpend(ctx, profile)
+	if err != nil {
+		return out
+	}
+
+	const eps = 1e-8
+	if walletInflight, walletErr := ReadCLITeamRedisWalletInflight(ctx, profile.PrincipalUserID); walletErr == nil {
+		avail := live.TeamBalance - walletInflight.InexactFloat64()
+		if avail > eps {
+			out.TeamWalletStatus = CLITeamWalletStatusAvailable
+		} else {
+			out.TeamWalletStatus = CLITeamWalletStatusEmpty
+		}
+	}
+
+	if profile.MemberDailyCap > 0 || profile.MemberMonthlyCap > 0 {
+		view := &CLITeamMemberBudgetView{}
+		if profile.MemberDailyCap > 0 {
+			view.DailyCap = cliCurrencyAmountPtr(profile.MemberDailyCap)
+		}
+		if profile.MemberMonthlyCap > 0 {
+			view.MonthlyCap = cliCurrencyAmountPtr(profile.MemberMonthlyCap)
+		}
+		dailyKey, monthlyKey := cliTeamBudgetPeriodKeysService(profile.BillingTimezone, time.Now())
+		dims := []TeamBudgetDimension{
+			{Scope: "member", ID: profile.UserID, Period: "daily", Key: dailyKey},
+			{Scope: "member", ID: profile.UserID, Period: "monthly", Key: monthlyKey},
+		}
+		if vals, inflightErr := ReadCLITeamRedisBudgetInflightForDims(ctx, profile.TeamID, dims); inflightErr == nil && len(vals) == 2 {
+			memberDaily := live.MemberDailySpend + vals[0].InexactFloat64()
+			memberMonth := live.MemberMonthSpend + vals[1].InexactFloat64()
+			if profile.MemberDailyCap > 0 {
+				rem := math.Max(0, profile.MemberDailyCap-memberDaily)
+				view.DailyRemaining = cliCurrencyAmountPtr(rem)
+				if rem <= eps {
+					view.Exhausted = true
+				}
+			}
+			if profile.MemberMonthlyCap > 0 {
+				rem := math.Max(0, profile.MemberMonthlyCap-memberMonth)
+				view.MonthlyRemaining = cliCurrencyAmountPtr(rem)
+				if rem <= eps {
+					view.Exhausted = true
+				}
+			}
+		}
+		out.MemberBudget = view
+	}
+
+	return out
+}
+
+func formatTeamLabel(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "所属团队"
+	}
+	return "团队「" + trimmed + "」"
+}
+
+func teamAdminActionHint(profile *ActiveCLITeamProfile, action string) string {
+	if profile != nil && profile.IsTeamManager() {
+		return fmt.Sprintf("请前往「团队工作区」%s，或开启个人余额自动回退。", action)
+	}
+	return fmt.Sprintf("请联系团队管理员%s；如需改用个人余额，可在「团队工作区」开启个人余额自动回退。", action)
+}
+
+func formatPersonalInsufficientMessage(allowBonusPersonal bool) string {
+	if allowBonusPersonal {
+		return "当前个人可用余额（含赠金）不足，请先充值后再试。"
+	}
+	return "当前个人可用永久余额不足（本功能仅支持永久余额，不支持赠金），请先充值后再试。"
+}
+
+func formatFallbackPersonalInsufficientMessage(profile *ActiveCLITeamProfile, teamReasonText string, allowBonusPersonal bool) string {
+	teamLabel := formatTeamLabel(profile.TeamName)
+	var personalDetail string
+	if allowBonusPersonal {
+		personalDetail = "个人可用余额（含赠金）同样不足"
+	} else {
+		personalDetail = "个人可用永久余额同样不足（本功能仅支持永久余额，不支持赠金）"
+	}
+	if profile != nil && profile.IsTeamManager() {
+		return fmt.Sprintf("%s当前无法支付本次费用（%s），自动回退到个人钱包后，%s。请前往「团队工作区」处理团队额度，或为个人账户充值。", teamLabel, teamReasonText, personalDetail)
+	}
+	return fmt.Sprintf("%s当前无法支付本次费用（%s），自动回退到您的个人钱包后，%s。请联系团队管理员处理团队额度，或为个人账户充值。", teamLabel, teamReasonText, personalDetail)
+}
+
 // ResolveCLIBillingDecision implements team-first CLI billing priority without model restriction.
 func ResolveCLIBillingDecision(
 	ctx context.Context,
@@ -411,59 +598,152 @@ func ResolveCLIBillingDecisionWithModel(
 	allowBonusPersonal bool,
 	model string,
 ) (CLITeamBillingDecision, error) {
+	eval := EvaluateCLIBilling(ctx, store, actorUserID, amount, allowBonusPersonal, model)
+	if eval.Err != nil {
+		return eval.Decision, eval.Err
+	}
+	return eval.Decision, nil
+}
+
+// EvaluateCLIBilling runs the authoritative team-first CLI billing evaluation and returns
+// both the billing decision and a role-aware, user-friendly explanation for quotes and errors.
+func EvaluateCLIBilling(
+	ctx context.Context,
+	store CLITeamBillingStore,
+	actorUserID int64,
+	amount float64,
+	allowBonusPersonal bool,
+	model string,
+) CLIBillingEvaluation {
 	personal := CLITeamBillingDecision{
 		ActorUserID:   actorUserID,
 		BillingUserID: actorUserID,
 	}
 	if store == nil || actorUserID <= 0 {
-		return personal, nil
+		return CLIBillingEvaluation{Decision: personal, Sufficient: true}
 	}
 	if amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return personal, ErrInsufficientBalance
+		msg := formatPersonalInsufficientMessage(allowBonusPersonal)
+		return CLIBillingEvaluation{
+			Decision:     personal,
+			Sufficient:   false,
+			HTTPStatus:   402,
+			ReasonCode:   "INSUFFICIENT_BALANCE",
+			DetailReason: "invalid_amount",
+			UserMessage:  msg,
+			Err:          infraerrors.BadRequest("INSUFFICIENT_BALANCE", msg),
+		}
 	}
 
 	profile, err := loadActiveCLITeamCached(ctx, store, actorUserID)
 	if err != nil {
-		return personal, err
+		return CLIBillingEvaluation{
+			Decision:     personal,
+			Sufficient:   false,
+			HTTPStatus:   503,
+			ReasonCode:   "CLI_FUNDING_UNAVAILABLE",
+			DetailReason: "team_profile_unavailable",
+			UserMessage:  "暂时无法确认团队计费状态，请稍后重试。",
+			Err:          err,
+		}
 	}
 	if profile == nil || profile.TeamID <= 0 || profile.PrincipalUserID <= 0 {
 		if amount > 0 {
 			ok, err := store.CanFundCLI(ctx, actorUserID, amount, allowBonusPersonal)
 			if err != nil {
-				return personal, err
+				return CLIBillingEvaluation{
+					Decision:     personal,
+					Sufficient:   false,
+					HTTPStatus:   503,
+					ReasonCode:   "CLI_FUNDING_UNAVAILABLE",
+					DetailReason: "personal_balance_unavailable",
+					UserMessage:  "暂时无法确认账户可用余额，请稍后重试。",
+					Err:          err,
+				}
 			}
 			if !ok {
-				return personal, ErrInsufficientBalance
+				msg := formatPersonalInsufficientMessage(allowBonusPersonal)
+				return CLIBillingEvaluation{
+					Decision:     personal,
+					Sufficient:   false,
+					HTTPStatus:   402,
+					ReasonCode:   "INSUFFICIENT_BALANCE",
+					DetailReason: "personal_insufficient",
+					UserMessage:  msg,
+					Err:          infraerrors.BadRequest("INSUFFICIENT_BALANCE", msg),
+				}
 			}
 		}
-		return personal, nil
+		return CLIBillingEvaluation{
+			Decision:    personal,
+			Sufficient:  true,
+			UserMessage: "本次预计使用个人钱包支付，当前余额充足。",
+		}
 	}
+
+	tid := profile.TeamID
+	baseEval := CLIBillingEvaluation{
+		Decision:         personal,
+		TeamID:           &tid,
+		TeamName:         profile.TeamName,
+		TeamRole:         profile.NormalizedMemberRole(),
+		PersonalFallback: profile.PersonalFallback,
+	}
+	teamLabel := formatTeamLabel(profile.TeamName)
 
 	// Enforce team/member model allowlist strictly (a restricted model is never silently billed to team).
 	if !profile.AllowsModel(model) {
+		reasonText := "当前模型不在团队允许的模型范围内"
 		if !profile.PersonalFallback {
-			return personal, ErrCLITeamModelForbidden
+			modelHint := ""
+			if m := strings.TrimSpace(model); m != "" {
+				modelHint = fmt.Sprintf("（%s）", m)
+			}
+			msg := fmt.Sprintf("当前模型%s不在%s允许使用的模型白名单内。%s", modelHint, teamLabel, teamAdminActionHint(profile, "放开该模型权限"))
+			baseEval.HTTPStatus = 403
+			baseEval.ReasonCode = "TEAM_MODEL_FORBIDDEN"
+			baseEval.DetailReason = "team_model_forbidden"
+			baseEval.UserMessage = msg
+			baseEval.Err = infraerrors.New(403, "TEAM_MODEL_FORBIDDEN", msg)
+			return baseEval
 		}
-		return fallbackToPersonalCLIWallet(ctx, store, personal, actorUserID, amount, allowBonusPersonal)
+		return evaluateFallbackToPersonalCLIWallet(ctx, store, baseEval, profile, actorUserID, amount, allowBonusPersonal, "team_model_forbidden", reasonText)
 	}
 
 	// Seat-subscription teams without wallet overage cannot fund wallet-based CLI calls.
 	if !profile.AllowsWalletCLI() {
+		reasonText := "团队当前为席位订阅模式且未开启钱包超额扣费"
 		if !profile.PersonalFallback {
-			return personal, ErrCLITeamBalanceInsufficient
+			msg := fmt.Sprintf("%s当前为席位订阅模式且未开启团队钱包超额扣费，暂不支持由团队公账支付创作工具费用。%s", teamLabel, teamAdminActionHint(profile, "开启超额钱包扣费"))
+			baseEval.HTTPStatus = 402
+			baseEval.ReasonCode = "TEAM_BALANCE_INSUFFICIENT"
+			baseEval.DetailReason = "team_wallet_not_eligible"
+			baseEval.UserMessage = msg
+			baseEval.Err = infraerrors.New(402, "TEAM_BALANCE_INSUFFICIENT", msg)
+			return baseEval
 		}
-		return fallbackToPersonalCLIWallet(ctx, store, personal, actorUserID, amount, allowBonusPersonal)
+		return evaluateFallbackToPersonalCLIWallet(ctx, store, baseEval, profile, actorUserID, amount, allowBonusPersonal, "team_wallet_not_eligible", reasonText)
 	}
 
 	live, err := store.ReadCLITeamLiveSpend(ctx, profile)
 	if err != nil {
-		return personal, err
+		baseEval.HTTPStatus = 503
+		baseEval.ReasonCode = "CLI_FUNDING_UNAVAILABLE"
+		baseEval.DetailReason = "team_live_spend_unavailable"
+		baseEval.UserMessage = "暂时无法确认团队可用额度，请稍后重试。"
+		baseEval.Err = err
+		return baseEval
 	}
 
 	if amount > 0 {
 		walletInflight, walletErr := ReadCLITeamRedisWalletInflight(ctx, profile.PrincipalUserID)
 		if walletErr != nil {
-			return personal, walletErr
+			baseEval.HTTPStatus = 503
+			baseEval.ReasonCode = "CLI_FUNDING_UNAVAILABLE"
+			baseEval.DetailReason = "team_wallet_inflight_unavailable"
+			baseEval.UserMessage = "暂时无法确认团队可用余额，请稍后重试。"
+			baseEval.Err = walletErr
+			return baseEval
 		}
 		live.TeamBalance -= walletInflight.InexactFloat64()
 		if live.TeamBalance < 0 {
@@ -475,7 +755,12 @@ func ResolveCLIBillingDecisionWithModel(
 		dailyKey, monthlyKey := cliTeamBudgetPeriodKeysService(profile.BillingTimezone, time.Now())
 		inflight, inflightErr := ReadCLITeamRedisInflightBudgets(ctx, profile.TeamID, actorUserID, dailyKey, monthlyKey)
 		if inflightErr != nil {
-			return personal, inflightErr
+			baseEval.HTTPStatus = 503
+			baseEval.ReasonCode = "CLI_FUNDING_UNAVAILABLE"
+			baseEval.DetailReason = "team_budget_inflight_unavailable"
+			baseEval.UserMessage = "暂时无法确认团队预算额度，请稍后重试。"
+			baseEval.Err = inflightErr
+			return baseEval
 		}
 		live.TeamDailySpend += inflight.TeamDaily.InexactFloat64()
 		live.TeamMonthSpend += inflight.TeamMonthly.InexactFloat64()
@@ -484,15 +769,16 @@ func ResolveCLIBillingDecisionWithModel(
 	}
 
 	const eps = 1e-8
-	budgetExceeded := (profile.MemberDailyCap > 0 && live.MemberDailySpend+amount > profile.MemberDailyCap+eps) ||
-		(profile.MemberMonthlyCap > 0 && live.MemberMonthSpend+amount > profile.MemberMonthlyCap+eps) ||
-		(profile.TeamDailyCap > 0 && live.TeamDailySpend+amount > profile.TeamDailyCap+eps) ||
-		(profile.TeamMonthlyCap > 0 && live.TeamMonthSpend+amount > profile.TeamMonthlyCap+eps)
+	memberDailyExceeded := profile.MemberDailyCap > 0 && live.MemberDailySpend+amount > profile.MemberDailyCap+eps
+	memberMonthlyExceeded := profile.MemberMonthlyCap > 0 && live.MemberMonthSpend+amount > profile.MemberMonthlyCap+eps
+	teamDailyExceeded := profile.TeamDailyCap > 0 && live.TeamDailySpend+amount > profile.TeamDailyCap+eps
+	teamMonthlyExceeded := profile.TeamMonthlyCap > 0 && live.TeamMonthSpend+amount > profile.TeamMonthlyCap+eps
+	budgetExceeded := memberDailyExceeded || memberMonthlyExceeded || teamDailyExceeded || teamMonthlyExceeded
 	balanceInsufficient := amount > 0 && live.TeamBalance+eps < amount
 
 	if !budgetExceeded && !balanceInsufficient {
-		tid := profile.TeamID
-		return CLITeamBillingDecision{
+		baseEval.Sufficient = true
+		baseEval.Decision = CLITeamBillingDecision{
 			ActorUserID:               actorUserID,
 			BillingUserID:             profile.PrincipalUserID,
 			TeamID:                    &tid,
@@ -502,37 +788,92 @@ func ResolveCLIBillingDecisionWithModel(
 			MemberConcurrencyLimit:    profile.MemberConcurrencyLimit,
 			MemberPersonalConcurrency: profile.MemberPersonalConcurrency,
 			MemberRPMLimit:            profile.MemberRPMLimit,
-		}, nil
-	}
-
-	// Team cannot cover this request. Never silently charge personal wallet unless explicitly enabled.
-	if !profile.PersonalFallback {
-		if budgetExceeded {
-			return personal, ErrCLITeamBudgetExceeded
 		}
-		return personal, ErrCLITeamBalanceInsufficient
+		baseEval.UserMessage = fmt.Sprintf("本次预计使用%s公账支付，当前团队额度充足，无需个人余额。", teamLabel)
+		return baseEval
 	}
 
-	return fallbackToPersonalCLIWallet(ctx, store, personal, actorUserID, amount, allowBonusPersonal)
+	var detailReason, reasonText, msg string
+	if budgetExceeded {
+		switch {
+		case memberDailyExceeded:
+			detailReason = "member_daily_budget_exceeded"
+			reasonText = "您的团队每日个人预算已达上限"
+			msg = fmt.Sprintf("您在%s的每日个人预算剩余额度不足，无法支付本次费用。%s", teamLabel, teamAdminActionHint(profile, "调高您的每日预算上限"))
+		case memberMonthlyExceeded:
+			detailReason = "member_monthly_budget_exceeded"
+			reasonText = "您的团队每月个人预算已达上限"
+			msg = fmt.Sprintf("您在%s的每月个人预算剩余额度不足，无法支付本次费用。%s", teamLabel, teamAdminActionHint(profile, "调高您的每月预算上限"))
+		case teamDailyExceeded:
+			detailReason = "team_daily_budget_exceeded"
+			reasonText = "团队每日总预算已达上限"
+			msg = fmt.Sprintf("%s的每日总预算已达上限，暂无法继续扣费。%s", teamLabel, teamAdminActionHint(profile, "调高团队每日预算上限"))
+		default:
+			detailReason = "team_monthly_budget_exceeded"
+			reasonText = "团队每月总预算已达上限"
+			msg = fmt.Sprintf("%s的每月总预算已达上限，暂无法继续扣费。%s", teamLabel, teamAdminActionHint(profile, "调高团队每月预算上限"))
+		}
+		if !profile.PersonalFallback {
+			baseEval.HTTPStatus = 402
+			baseEval.ReasonCode = "TEAM_BUDGET_EXCEEDED"
+			baseEval.DetailReason = detailReason
+			baseEval.UserMessage = msg
+			baseEval.Err = infraerrors.New(402, "TEAM_BUDGET_EXCEEDED", msg)
+			return baseEval
+		}
+		return evaluateFallbackToPersonalCLIWallet(ctx, store, baseEval, profile, actorUserID, amount, allowBonusPersonal, detailReason, reasonText)
+	}
+
+	detailReason = "team_balance_insufficient"
+	reasonText = "团队公账可用余额不足"
+	msg = fmt.Sprintf("%s当前可用余额不足，无法支付本次费用。%s", teamLabel, teamAdminActionHint(profile, "为团队充值"))
+	if !profile.PersonalFallback {
+		baseEval.HTTPStatus = 402
+		baseEval.ReasonCode = "TEAM_BALANCE_INSUFFICIENT"
+		baseEval.DetailReason = detailReason
+		baseEval.UserMessage = msg
+		baseEval.Err = infraerrors.New(402, "TEAM_BALANCE_INSUFFICIENT", msg)
+		return baseEval
+	}
+
+	return evaluateFallbackToPersonalCLIWallet(ctx, store, baseEval, profile, actorUserID, amount, allowBonusPersonal, detailReason, reasonText)
 }
 
-func fallbackToPersonalCLIWallet(
+func evaluateFallbackToPersonalCLIWallet(
 	ctx context.Context,
 	store CLITeamBillingStore,
-	personal CLITeamBillingDecision,
+	eval CLIBillingEvaluation,
+	profile *ActiveCLITeamProfile,
 	actorUserID int64,
 	amount float64,
 	allowBonusPersonal bool,
-) (CLITeamBillingDecision, error) {
+	fallbackReason string,
+	fallbackReasonText string,
+) CLIBillingEvaluation {
+	eval.FallbackReason = fallbackReason
+	eval.FallbackReasonText = fallbackReasonText
 	if amount > 0 {
 		ok, err := store.CanFundCLI(ctx, actorUserID, amount, allowBonusPersonal)
 		if err != nil {
-			return personal, err
+			eval.HTTPStatus = 503
+			eval.ReasonCode = "CLI_FUNDING_UNAVAILABLE"
+			eval.DetailReason = "personal_fallback_unavailable"
+			eval.UserMessage = "暂时无法确认个人回退钱包余额，请稍后重试。"
+			eval.Err = err
+			return eval
 		}
 		if !ok {
-			return personal, ErrInsufficientBalance
+			msg := formatFallbackPersonalInsufficientMessage(profile, fallbackReasonText, allowBonusPersonal)
+			eval.HTTPStatus = 402
+			eval.ReasonCode = "INSUFFICIENT_BALANCE"
+			eval.DetailReason = "personal_fallback_insufficient"
+			eval.UserMessage = msg
+			eval.Err = infraerrors.BadRequest("INSUFFICIENT_BALANCE", msg)
+			return eval
 		}
 	}
-	personal.FellBackToPersonal = true
-	return personal, nil
+	eval.Decision.FellBackToPersonal = true
+	eval.Sufficient = true
+	eval.UserMessage = fmt.Sprintf("%s暂无法扣费（%s），本次将按您的设置自动回退使用个人钱包支付，个人余额充足。", formatTeamLabel(profile.TeamName), fallbackReasonText)
+	return eval
 }

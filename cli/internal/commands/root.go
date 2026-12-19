@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.2.2"
+var Version = "2.2.3"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -111,7 +111,7 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		data, err = a.cmdDoctor(ctx, profile, rest[1:])
 	case "me":
 		if hasAnyHelpArg(rest[1:]) {
-			data = helpOutput{text: "Usage:\n  ttapi me [--profile NAME] [--json]\n\nShow current account identity, permanent/bonus balance, currency, and grant scopes.\n"}
+			data = helpOutput{text: "Usage:\n  ttapi me [--profile NAME] [--json]\n\nShow current account identity, billing mode/team context, personal permanent/bonus balance, currency, and grant scopes.\n"}
 		} else if authErr := a.requireAuth(); authErr != nil {
 			err = authErr
 		} else {
@@ -743,7 +743,6 @@ func (a *App) writeError(jsonOut bool, err error) {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
 		body.Code = apiErr.Code
-		body.Message = apiErr.Message
 		body.StatusCode = apiErr.StatusCode
 		body.RetryAfter = apiErr.RetryAfter
 		body.RetryPolicy = apiErr.RetryPolicy
@@ -753,6 +752,18 @@ func (a *App) writeError(jsonOut bool, err error) {
 			body.JobID = apiErr.ResourceID
 		}
 		body.Alternatives, body.AvailableSizes = apiErr.Alternatives, apiErr.AvailableSizes
+		if apiMsg := strings.TrimSpace(apiErr.Message); apiMsg != "" {
+			rawMsg := err.Error()
+			apiStr := apiErr.Error()
+			switch {
+			case rawMsg == apiStr:
+				body.Message = apiMsg
+			case strings.HasSuffix(rawMsg, apiStr):
+				body.Message = strings.TrimSuffix(rawMsg, apiStr) + apiMsg
+			default:
+				body.Message = rawMsg
+			}
+		}
 	} else {
 		var oauthErr *auth.OAuthError
 		switch {
@@ -781,7 +792,20 @@ func (a *App) writeError(jsonOut bool, err error) {
 		_ = enc.Encode(jsonEnvelope{Meta: a.meta, OK: false, Error: body})
 		return
 	}
+	if body.Code != "" && isFriendlyBillingErrorCode(body.Code) {
+		_, _ = fmt.Fprintf(a.Stderr, "Error [%s]: %s\n", body.Code, body.Message)
+		return
+	}
 	_, _ = fmt.Fprintf(a.Stderr, "Error: %s\n", err.Error())
+}
+
+func isFriendlyBillingErrorCode(code string) bool {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "TEAM_BALANCE_INSUFFICIENT", "TEAM_BUDGET_EXCEEDED", "TEAM_MODEL_FORBIDDEN", "INSUFFICIENT_BALANCE":
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *App) printUsage() {

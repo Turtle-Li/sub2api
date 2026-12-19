@@ -238,12 +238,16 @@ func TestCLIPaidMediaAndCanvasHTTP(t *testing.T) {
 	body := func() string { b, e := json.Marshal(vid); require.NoError(t, e); return string(b) }
 	call("video/jobs/quote", "", body(), 403)
 	sqlExec(`INSERT INTO user_allowed_groups(user_id,group_id) VALUES($1,$2)`, u.ID, vg)
-	call("video/jobs/quote", "", body(), 402)
+	wInsuff := call("video/jobs/quote", "", body(), 200)
+	require.False(t, gjson.Get(wInsuff.Body.String(), "data.billing.sufficient").Bool())
+	require.Equal(t, "INSUFFICIENT_BALANCE", gjson.Get(wInsuff.Body.String(), "data.billing.insufficient_code").String())
+	require.Greater(t, gjson.Get(wInsuff.Body.String(), "data.estimated_max_cost").Float(), 0.0)
 	sqlExec(`UPDATE users SET balance=3 WHERE id=$1`, u.ID)
 	var revision string
 	for _, path := range []string{"video/jobs/quote", "video/jobs?dry_run=true"} {
 		w := call(path, "", body(), 200)
 		require.False(t, gjson.Get(w.Body.String(), "data.bonus_balance_allowed").Bool())
+		require.True(t, gjson.Get(w.Body.String(), "data.billing.sufficient").Bool())
 		revision = gjson.Get(w.Body.String(), "data.pricing_revision").String()
 		require.Len(t, revision, 64)
 	}

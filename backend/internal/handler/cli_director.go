@@ -128,7 +128,11 @@ func (o cliDirectorOperation) finish(c *gin.Context, state string, status int, d
 
 func (o cliDirectorOperation) reject(c *gin.Context, err error) {
 	if errors.Is(err, service.ErrInsufficientBalance) {
-		err = infraerrors.New(http.StatusPaymentRequired, "INSUFFICIENT_BALANCE", "永久余额不足（AI 导演仅支持永久余额扣费，不支持赠金/体验金）")
+		msg := strings.TrimSpace(infraerrors.FromError(err).Message)
+		if msg == "" || strings.EqualFold(msg, "insufficient balance") {
+			msg = "当前个人可用永久余额不足（AI 导演仅支持永久余额扣费，不支持赠金/体验金），请先充值后再试。"
+		}
+		err = infraerrors.New(http.StatusPaymentRequired, "INSUFFICIENT_BALANCE", msg)
 	}
 	ae := infraerrors.FromError(err)
 	status := int(ae.Code)
@@ -320,7 +324,7 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 		}
 
 		if op.quote {
-			response.Success(c, gin.H{
+			payload := gin.H{
 				"dry_run":                     true,
 				"mode":                        quoteResult.Mode,
 				"model":                       quoteResult.Model,
@@ -336,7 +340,17 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 				"bonus_balance_allowed":       false,
 				"board_id":                    req.BoardID,
 				"apply":                       req.Apply,
-			})
+			}
+			if op.store != nil {
+				minNeed := math.Max(quoteResult.EstimatedMinCost, 1e-8)
+				eval, qErr := evaluateCLIQuoteFunding(ctx, op.store, op.user.ID, minNeed, false, selectedModel.ID)
+				if qErr != nil {
+					op.reject(c, qErr)
+					return
+				}
+				payload["billing"] = buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
+			}
+			response.Success(c, payload)
 			return
 		}
 
@@ -344,14 +358,14 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 		if op.store != nil {
 			minNeed := math.Max(quoteResult.EstimatedMinCost, 1e-8)
 			if teamStore, ok := op.store.(service.CLITeamBillingStore); ok {
-				decision, fundErr := service.ResolveCLIBillingDecisionWithModel(ctx, teamStore, op.user.ID, minNeed, false, selectedModel.ID)
-				if fundErr != nil {
-					op.reject(c, fundErr)
+				eval := service.EvaluateCLIBilling(ctx, teamStore, op.user.ID, minNeed, false, selectedModel.ID)
+				if eval.Err != nil {
+					op.reject(c, eval.Err)
 					return
 				}
-				c.Request = c.Request.WithContext(service.WithCLIBillingDecision(ctx, decision))
+				c.Request = c.Request.WithContext(service.WithCLIBillingDecision(ctx, eval.Decision))
 				SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
-					m.TeamID = decision.TeamID
+					m.TeamID = eval.Decision.TeamID
 				})
 				ctx = c.Request.Context()
 			} else {

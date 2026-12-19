@@ -350,14 +350,20 @@ func (h *CLIOAuthHandler) Me(c *gin.Context) {
 		"expires_at":        g.ExpiresAt,
 		"billing_mode":      "personal",
 	}
-	if teamStore, ok := h.oauth.PaidStore().(service.CLITeamBillingStore); ok {
+	var activeTeam *service.ActiveCLITeamProfile
+	var teamStore service.CLITeamBillingStore
+	if ts, ok := h.oauth.PaidStore().(service.CLITeamBillingStore); ok {
+		teamStore = ts
 		if team, err := service.PeekActiveCLITeamProfile(c.Request.Context(), teamStore, u.ID); err == nil && team != nil {
+			activeTeam = team
 			payload["billing_mode"] = "team"
 			payload["team_id"] = team.TeamID
 			payload["team_name"] = team.TeamName
+			payload["team_role"] = team.NormalizedMemberRole()
 			payload["cli_personal_fallback"] = team.PersonalFallback
 		}
 	}
+	payload["billing_context"] = buildCLIMeBillingContext(c.Request.Context(), teamStore, u, activeTeam)
 	response.Success(c, payload)
 }
 func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
@@ -383,8 +389,9 @@ func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
 	caps["cli_release"] = release
 	caps["skill"] = skill
 	latest, _ := release["latest_version"].(string)
+	minVer, _ := release["min_version"].(string)
 	sv, _ := skill["version"].(string)
-	setCLIVersionResponseHeaders(c, latest, CLIMinSupportedVersion, sv)
+	setCLIVersionResponseHeaders(c, latest, minVer, sv)
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, caps)
 }

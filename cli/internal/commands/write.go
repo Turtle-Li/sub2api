@@ -983,14 +983,43 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 			return quoteRaw, err
 		}
 		if err != nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) {
+				return nil, apiErr
+			}
 			return nil, fmt.Errorf("fetch video quote before submit: %w", err)
 		}
 		var qResp struct {
 			QuoteID         string `json:"quote_id"`
 			PricingRevision string `json:"pricing_revision"`
+			Billing         *struct {
+				Sufficient       *bool  `json:"sufficient"`
+				InsufficientCode string `json:"insufficient_code"`
+				Message          string `json:"message"`
+			} `json:"billing"`
 		}
 		if err := json.Unmarshal(quoteRaw, &qResp); err != nil {
 			return nil, fmt.Errorf("decode video quote: %w", err)
+		}
+		if qResp.Billing != nil && qResp.Billing.Sufficient != nil && !*qResp.Billing.Sufficient {
+			code := strings.TrimSpace(qResp.Billing.InsufficientCode)
+			if code == "" {
+				code = "INSUFFICIENT_BALANCE"
+			}
+			status := http.StatusPaymentRequired
+			if code == "TEAM_MODEL_FORBIDDEN" {
+				status = http.StatusForbidden
+			}
+			msg := strings.TrimSpace(qResp.Billing.Message)
+			if msg == "" {
+				msg = "当前可用余额或额度不足，无法提交本次视频生成任务。"
+			}
+			return nil, &client.APIError{
+				StatusCode:  status,
+				Code:        code,
+				Message:     msg,
+				RetryPolicy: "do_not_retry",
+			}
 		}
 		resolvedQuoteID = strings.TrimSpace(qResp.QuoteID)
 		if resolvedQuoteID == "" {
@@ -1281,7 +1310,8 @@ func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path str
 			return nil, videoDelayedError(id)
 		}
 		if state.BillingReview && strings.HasPrefix(path, "/video/jobs/") && (st == "completed" || st == "succeeded") {
-			return nil, videoBillingReviewError(strings.TrimPrefix(path, "/video/jobs/"))
+			id, _ := url.PathUnescape(strings.TrimPrefix(path, "/video/jobs/"))
+			return nil, videoBillingReviewError(id)
 		}
 		switch st {
 		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review", "uncertain", "output_deleted":

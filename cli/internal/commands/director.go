@@ -190,6 +190,9 @@ func (a *App) cmdDirectorExec(ctx context.Context, api *apiHelper, fixedMode str
 	}
 
 	quoteMode := isQuote || *dryRun
+	if quoteMode && strings.TrimSpace(*outFile) != "" {
+		return nil, errors.New("--out cannot be combined with quote or --dry-run")
+	}
 	if quoteMode {
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
 			Method: http.MethodPost,
