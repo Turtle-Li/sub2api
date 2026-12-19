@@ -22,7 +22,7 @@ j.provider, j.model, j.image_size, j.item_count, j.success_count, j.fail_count,
 j.estimated_cost, j.hold_amount, j.actual_cost, j.created_at, j.settled_at,
 j.output_expires_at, j.output_deleted_at, j.last_error_code, j.last_error_message,
 i.id, i.custom_id, i.status, i.prompt_preview, i.mime_type, i.file_extension,
-i.image_count, i.error_code, i.error_message, i.preview_width, i.preview_height
+i.image_count, i.error_code, i.error_message, i.preview_width, i.preview_height, i.provider_source_object
 FROM batch_image_jobs j JOIN batch_image_items i ON i.job_id = j.batch_id
 WHERE j.user_id = $1 AND j.api_key_id = $2 AND j.user_deleted_at IS NULL
 AND ($3::bigint = 0 OR j.id <= $3)
@@ -72,7 +72,7 @@ AND (j.output_expires_at IS NULL OR j.output_expires_at > NOW())`
 			&job.EstimatedCost, &job.HoldAmount, &job.ActualCost, &job.CreatedAt, &job.SettledAt,
 			&job.OutputExpiresAt, &job.OutputDeletedAt, &job.LastErrorCode, &job.LastErrorMessage,
 			&item.ID, &item.CustomID, &item.Status, &item.PromptPreview, &item.MimeType, &item.FileExtension,
-			&item.ImageCount, &item.ErrorCode, &item.ErrorMessage, &previewWidth, &previewHeight); err != nil {
+			&item.ImageCount, &item.ErrorCode, &item.ErrorMessage, &previewWidth, &previewHeight, &item.ProviderSourceObject); err != nil {
 			return nil, fmt.Errorf("scan image studio gallery: %w", err)
 		}
 		item.JobID = job.BatchID

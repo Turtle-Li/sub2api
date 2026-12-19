@@ -240,7 +240,7 @@ func TestCanvasAudioUploadListDeleteAndTTSBoardID(t *testing.T) {
 			w.Header().Set("X-Sub2-Billed-Chars", "12")
 			w.Header().Set("X-Sub2-Char-Source", "upstream")
 			w.Header().Set("X-Sub2-Audio-Asset-Id", assetID)
-			_, _ = w.Write([]byte("RIFFfakewav"))
+			_, _ = w.Write(makeCLITestPCM16(24000, 1, 2400))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -413,7 +413,7 @@ func TestTTSGenerateBoardIDAssetSaveFailureIsSurfaced(t *testing.T) {
 			w.Header().Set("X-Sub2-Operation-Id", "op-tts-99")
 			w.Header().Set("X-Sub2-Audio-Asset-Status", "failed")
 			w.Header().Set("X-Sub2-Audio-Asset-Error", "blob storage timeout")
-			_, _ = w.Write([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))
+			_, _ = w.Write(makeCLITestPCM16(24000, 1, 2400))
 			return
 		}
 		http.NotFound(w, r)

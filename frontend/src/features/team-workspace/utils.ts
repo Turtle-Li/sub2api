@@ -68,6 +68,7 @@ export function extractTeamErrorMessage(err: unknown, fallback = '操作失败')
     if (reason === 'TEAM_WORKSPACE_DISABLED') return '团队工作区尚未开启，请联系站长在后台启用。'
     if (reason === 'TEAM_CREATE_PERMISSION_REQUIRED') return '暂无创建团队权限，请联系管理员分配。'
     if (reason === 'TEAM_INVITATION_INVALID') return '邀请链接无效、已过期、名额已满，或当前登录邮箱与受邀邮箱不匹配。'
+    if (reason === 'TEAM_SINGLE_MEMBERSHIP_ONLY') return '每个账号最多只能加入一个团队，请先退出当前团队后再创建或加入新团队。'
     if (reason === 'TEAM_IDEMPOTENCY_CONFLICT') return '请勿重复提交，刷新后重试。'
     if (reason === 'TEAM_DELETE_NOT_EMPTY') return '仅支持删除无其他成员、零余额且无账务/使用记录的空团队，非空团队请使用归档。'
     if (reason === 'TEAM_REDEEM_CODE_USE_WORKSPACE') return '这是企业团队兑换码（TM-），请前往「团队工作区」核销。'
@@ -176,6 +177,17 @@ export function clearPendingTeamInviteToken(): void {
   } catch {
     // Ignore storage errors.
   }
+}
+
+export function captureTeamInviteTokenFromLocation(hash?: string | null, queryToken?: unknown): string {
+  const fromHash = hash ? extractInviteTokenFromInput(hash) : ''
+  const rawQuery = Array.isArray(queryToken) ? queryToken[0] : queryToken
+  const fromQuery = typeof rawQuery === 'string' ? extractInviteTokenFromInput(rawQuery) : ''
+  const token = fromHash || fromQuery
+  if (token) {
+    savePendingTeamInviteToken(token)
+  }
+  return token
 }
 
 export function sanitizeInternalRedirectPath(path: unknown): string {

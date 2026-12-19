@@ -3,6 +3,11 @@ export default {
     tabs: {
       backup: "存储与备份",
     },
+    registration: {
+      useCurrentOrigin: "填入当前站点地址",
+      frontendUrlBuiltInNotice: "系统已内置新版找回密码页（/forgot-password 与 /reset-password），无需单独搭建外部页面，此处只需填写本站访问域名。",
+      frontendUrlPreviewLabel: "邮件重置链接预览：",
+    },
     pricingCurrency: {
       title: "钱包结算币种",
       description: "显示当前钱包结算单位，并记录已批准的 USD 到 CNY 迁移汇率。",

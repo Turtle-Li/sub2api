@@ -7,8 +7,21 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
+const (
+	modelTraceDefaultAutoRecoveryCooldownHours = 24
+	modelTraceMinAutoRecoveryCooldownHours     = 1
+	modelTraceMaxAutoRecoveryCooldownHours     = 168
+)
+
 func defaultModelTraceAllowedDetections() map[string][]string {
 	return map[string][]string{"gpt-6.1-sol": {"gpt-6-astra"}}
+}
+
+func (cfg ModelTraceGlobalConfig) effectiveAutoRecoveryCooldownHours() int {
+	if cfg.AutoRecoveryCooldownHours < modelTraceMinAutoRecoveryCooldownHours || cfg.AutoRecoveryCooldownHours > modelTraceMaxAutoRecoveryCooldownHours {
+		return modelTraceDefaultAutoRecoveryCooldownHours
+	}
+	return cfg.AutoRecoveryCooldownHours
 }
 
 func normalizeModelTracePolicy(cfg *ModelTraceGlobalConfig) error {
@@ -17,6 +30,12 @@ func normalizeModelTracePolicy(cfg *ModelTraceGlobalConfig) error {
 	}
 	if cfg.NotificationCooldownMinutes < 1 || cfg.NotificationCooldownMinutes > 1440 {
 		return infraerrors.BadRequest("MODELTRACE_CONFIG_INVALID", "notification cooldown must be between 1 and 1440 minutes")
+	}
+	if cfg.AutoRecoveryCooldownHours == 0 {
+		cfg.AutoRecoveryCooldownHours = modelTraceDefaultAutoRecoveryCooldownHours
+	}
+	if cfg.AutoRecoveryCooldownHours < modelTraceMinAutoRecoveryCooldownHours || cfg.AutoRecoveryCooldownHours > modelTraceMaxAutoRecoveryCooldownHours {
+		return infraerrors.BadRequest("MODELTRACE_CONFIG_INVALID", "auto recovery cooldown must be between 1 and 168 hours")
 	}
 	if cfg.AllowedDetections == nil {
 		cfg.AllowedDetections = defaultModelTraceAllowedDetections()

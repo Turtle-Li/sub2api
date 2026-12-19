@@ -26,6 +26,10 @@ assert_count() {
 test -s backend/resources/model-pricing/model_prices_and_context_window.json || \
   fail 'fallback pricing data is missing or empty'
 
+assert_line Dockerfile 'COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api'
+assert_line Dockerfile 'COPY --from=vault-agent-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent'
+assert_line Dockerfile 'COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources'
+assert_line Dockerfile 'COPY --from=cli-manifest --chown=sub2api:sub2api /app/cli-dist /app/cli-dist'
 assert_line Dockerfile.goreleaser 'COPY --chown=sub2api:sub2api backend/resources /app/resources'
 assert_line deploy/Dockerfile 'COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources'
 assert_count .goreleaser.yaml '      - backend/resources' 4

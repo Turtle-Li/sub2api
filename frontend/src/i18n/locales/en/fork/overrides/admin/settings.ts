@@ -3,6 +3,11 @@ export default {
     tabs: {
       backup: "Storage & Backup",
     },
+    registration: {
+      useCurrentOrigin: "Use current site URL",
+      frontendUrlBuiltInNotice: "Built-in password recovery pages (/forgot-password and /reset-password) are included—enter your site origin here, no separate webpage needed.",
+      frontendUrlPreviewLabel: "Reset link preview: ",
+    },
     pricingCurrency: {
       title: "Wallet settlement currency",
       description: "Shows the active wallet unit and records the approved USD to CNY migration rate.",

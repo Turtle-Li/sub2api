@@ -15,7 +15,7 @@ import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { resolveShopGuideRedirect } from './shopGuideRedirect'
-import { loadPendingTeamInviteToken } from '@/features/team-workspace/utils'
+import { captureTeamInviteTokenFromLocation, loadPendingTeamInviteToken } from '@/features/team-workspace/utils'
 
 /**
  * Route definitions with lazy loading
@@ -172,7 +172,8 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/auth/ResetPasswordView.vue'),
     meta: {
       requiresAuth: false,
-      title: 'Reset Password'
+      title: 'Reset Password',
+      titleKey: 'auth.resetPasswordTitle'
     }
   },
   {
@@ -405,7 +406,7 @@ const routes: RouteRecordRaw[] = [
     path: '/teams/join',
     name: 'TeamInviteJoin',
     component: () => import('@/views/user/TeamInviteJoinView.vue'),
-    meta: { requiresAuth: false, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
   },
   {
     path: '/rewards',
@@ -821,6 +822,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/support-kb',
+    name: 'AdminSupportKBGaps',
+    component: () => import('@/views/admin/SupportKBGapsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'AI Support Review',
+      titleKey: 'nav.supportKbAudit',
+      descriptionKey: 'nav.supportKbAuditDesc'
+    }
+  },
+  {
     path: '/admin/proxies',
     name: 'AdminProxies',
     component: () => import('@/views/admin/ProxiesView.vue'),
@@ -1113,6 +1126,18 @@ router.beforeEach(async (to, _from, next) => {
     authInitialized = true
   }
 
+  // Capture team invite token before any auth redirect so unauthenticated visitors
+  // go straight to /login without flashing the team invite page or leaking the token in query logs.
+  if (to.path === '/teams/join') {
+    const captured = captureTeamInviteTokenFromLocation(
+      to.hash || (typeof window !== 'undefined' ? window.location.hash : ''),
+      to.query?.token
+    )
+    if (captured && typeof window !== 'undefined' && (window.location.hash || window.location.search)) {
+      window.history.replaceState(null, '', '/teams/join')
+    }
+  }
+
   // Set page title
   const appStore = useAppStore()
   const adminSettingsStore = useAdminSettingsStore()
@@ -1203,6 +1228,14 @@ router.beforeEach(async (to, _from, next) => {
   // Route requires authentication
   if (!authStore.isAuthenticated) {
     // Not authenticated, redirect to login
+    if (to.path === '/teams/join') {
+      next({
+        path: '/login',
+        query: { redirect: '/teams/join' },
+        replace: true
+      })
+      return
+    }
     next({
       path: '/login',
       query: { redirect: to.fullPath } // Save intended destination
@@ -1210,9 +1243,9 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
 
-  // Resume pending team invitation seamlessly after any login / register / OAuth callback landing on /dashboard
-  if (to.path === '/dashboard' && loadPendingTeamInviteToken()) {
-    next('/teams/join')
+  // Resume pending team invitation seamlessly after any login / register / OAuth callback
+  if ((to.path === '/dashboard' || to.path === '/admin/dashboard') && loadPendingTeamInviteToken()) {
+    next({ path: '/teams/join', replace: true })
     return
   }
 

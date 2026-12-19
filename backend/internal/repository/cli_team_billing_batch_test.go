@@ -31,10 +31,10 @@ func TestApplyUsageBillingBatchBalance_DefensivelyDebitsTeamPrincipalNotMember(t
 			principalUID, "active", "balance", "block",
 			"Asia/Shanghai", "100", "1000", []byte("[]"),
 		))
-	mock.ExpectQuery(`SELECT status, daily_budget_cap::text, monthly_budget_cap::text, COALESCE\(allowed_models`).
+	mock.ExpectQuery(`SELECT status, COALESCE\(wallet_enabled, TRUE\), daily_budget_cap::text, monthly_budget_cap::text, COALESCE\(allowed_models`).
 		WithArgs(teamID, memberUID).
-		WillReturnRows(sqlmock.NewRows([]string{"status", "m_daily", "m_monthly", "m_allowed"}).
-			AddRow("active", nil, nil, []byte("[]")))
+		WillReturnRows(sqlmock.NewRows([]string{"status", "wallet_enabled", "m_daily", "m_monthly", "m_allowed"}).
+			AddRow("active", true, nil, nil, []byte("[]")))
 	// 2. cliTeamAvailableBalanceWithStatusTx: principal balance & reserved_wallet
 	mock.ExpectQuery(`SELECT COALESCE\(u\.balance, 0\), COALESCE\(u\.frozen_balance, 0\), COALESCE\(u\.bonus_balance, 0\)`).
 		WithArgs(principalUID, false).

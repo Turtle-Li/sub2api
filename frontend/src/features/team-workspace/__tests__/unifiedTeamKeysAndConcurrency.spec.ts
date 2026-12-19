@@ -8,13 +8,14 @@ import TeamKeysTab from '../components/TeamKeysTab.vue'
 import TeamMembersTab from '../components/TeamMembersTab.vue'
 import type { Team, TeamAvailableGroup, TeamKey, TeamMember, TeamProject } from '@/types/team'
 
-const { listKeysMock, updateKeyMock, revokeKeyMock, listInvitationsMock, updateMemberMock, showSuccessMock, showErrorMock } =
+const { listKeysMock, updateKeyMock, revokeKeyMock, listInvitationsMock, updateMemberMock, createInvitationMock, showSuccessMock, showErrorMock } =
   vi.hoisted(() => ({
     listKeysMock: vi.fn(),
     updateKeyMock: vi.fn(),
     revokeKeyMock: vi.fn(),
     listInvitationsMock: vi.fn(),
     updateMemberMock: vi.fn(),
+    createInvitationMock: vi.fn(),
     showSuccessMock: vi.fn(),
     showErrorMock: vi.fn(),
   }))
@@ -31,7 +32,7 @@ vi.mock('@/api/team', () => ({
     freezeMember: vi.fn(),
     unfreezeMember: vi.fn(),
     removeMember: vi.fn(),
-    createInvitation: vi.fn(),
+    createInvitation: createInvitationMock,
     revokeInvitation: vi.fn(),
   },
 }))
@@ -199,8 +200,22 @@ describe('Unified team keys & concurrency UI', () => {
     })
 
     expect(wrapper.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wallet-scope-icon-team"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('众妙文化')
+    expect(wrapper.text()).not.toContain('团队钱包')
     expect(wrapper.find('[data-testid="wallet-scope-badge-auto-fallback"]').text()).toBe('兜底')
+
+    const unnamedTeamWrapper = mount(WalletScopeBadge, {
+      props: {
+        scope: 'team',
+        billingMode: 'team',
+        teamId: 2,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    expect(unnamedTeamWrapper.find('[data-testid="wallet-scope-icon-team"]').exists()).toBe(true)
+    expect(unnamedTeamWrapper.text().trim()).toBe('')
+    expect(unnamedTeamWrapper.find('[data-testid="wallet-scope-badge-team"]').attributes('title')).toContain('团队钱包')
 
     const personalWrapper = mount(WalletScopeBadge, {
       props: {
@@ -209,12 +224,18 @@ describe('Unified team keys & concurrency UI', () => {
       },
       global: { plugins: [createTestI18n('zh')] },
     })
-    expect(personalWrapper.find('[data-testid="wallet-scope-badge-personal"]').text()).toContain('个人钱包')
+    const personalBadge = personalWrapper.find('[data-testid="wallet-scope-badge-personal"]')
+    expect(personalBadge.exists()).toBe(true)
+    expect(personalWrapper.find('[data-testid="wallet-scope-icon-personal"]').exists()).toBe(true)
+    expect(personalBadge.text().trim()).toBe('')
+    expect(personalBadge.attributes('title')).toContain('个人钱包')
+    expect(personalBadge.attributes('aria-label')).toContain('个人钱包')
     expect(personalWrapper.find('[data-testid="wallet-scope-badge-auto-fallback"]').exists()).toBe(false)
   })
 
-  it('UserConcurrencyCell shows live team concurrency pill alongside personal concurrency', () => {
-    const wrapper = mount(UserConcurrencyCell, {
+  it('UserConcurrencyCell hides idle team pill, highlights active/capped team usage like personal, and labels shared pool clearly', () => {
+    // 1. Active member with per-member limit boosted by personal concurrency (yellow active state)
+    const activeMember = mount(UserConcurrencyCell, {
       props: {
         current: 2,
         max: 8,
@@ -227,13 +248,90 @@ describe('Unified team keys & concurrency UI', () => {
       global: { plugins: [createTestI18n('zh')] },
     })
 
-    expect(wrapper.text()).toContain('2/8')
-    const teamPill = wrapper.find('[data-testid="user-team-concurrency-pill"]')
-    expect(teamPill.exists()).toBe(true)
-    expect(teamPill.text()).toContain('团3/8')
-    expect(teamPill.attributes('title')).toContain('众妙文化')
-    expect(teamPill.attributes('title')).toContain('团队总池上限：50')
+    const personalPill = activeMember.find('[data-testid="user-personal-concurrency-pill"]')
+    expect(personalPill.exists()).toBe(true)
+    expect(personalPill.text()).toContain('个2/8')
+    expect(personalPill.find('svg').exists()).toBe(false)
+    const activePill = activeMember.find('[data-testid="user-team-concurrency-pill"]')
+    expect(activePill.exists()).toBe(true)
+    expect(activePill.text()).toContain('团3/8')
+    expect(activePill.classes()).toContain('bg-yellow-100')
+    expect(activePill.classes()).toContain('text-yellow-700')
+    expect(activePill.attributes('title')).toContain('众妙文化')
+    expect(activePill.attributes('title')).toContain('按个人有效并发 8 取高')
+    expect(activePill.attributes('title')).toContain('团队总池上限：50')
 
+    // 2. Capped member reaches single-user effective limit (red state)
+    const cappedMember = mount(UserConcurrencyCell, {
+      props: {
+        current: 0,
+        max: 5,
+        teamName: '众妙文化',
+        teamCurrent: 5,
+        teamMemberLimit: 5,
+        teamEffectiveMax: 5,
+        teamTotalMax: 50,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    const cappedPill = cappedMember.find('[data-testid="user-team-concurrency-pill"]')
+    expect(cappedPill.exists()).toBe(true)
+    expect(cappedPill.text()).toContain('团5/5')
+    expect(cappedPill.classes()).toContain('bg-red-100')
+    expect(cappedPill.classes()).toContain('text-red-700')
+
+    // 3. Shared-pool member (teamMemberLimit=0, e.g. team owner) shows '共享' instead of raw 50
+    const sharedPoolActive = mount(UserConcurrencyCell, {
+      props: {
+        current: 0,
+        max: 5,
+        teamName: '众妙文化',
+        teamCurrent: 4,
+        teamMemberLimit: 0,
+        teamEffectiveMax: 50,
+        teamTotalMax: 50,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    const sharedPill = sharedPoolActive.find('[data-testid="user-team-concurrency-pill"]')
+    expect(sharedPill.exists()).toBe(true)
+    expect(sharedPill.text()).toContain('团4/共享')
+    expect(sharedPill.classes()).toContain('bg-yellow-100')
+    expect(sharedPill.attributes('title')).toContain('共享团队总池 50')
+
+    // 4. Shared-pool member hitting team pool cap turns red
+    const sharedPoolCapped = mount(UserConcurrencyCell, {
+      props: {
+        current: 0,
+        max: 5,
+        teamName: '众妙文化',
+        teamCurrent: 50,
+        teamMemberLimit: 0,
+        teamEffectiveMax: 50,
+        teamTotalMax: 50,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    const sharedCappedPill = sharedPoolCapped.find('[data-testid="user-team-concurrency-pill"]')
+    expect(sharedCappedPill.exists()).toBe(true)
+    expect(sharedCappedPill.classes()).toContain('bg-red-100')
+
+    // 5. Idle team member (teamCurrent=0) keeps /admin/users clean without a team pill
+    const idleTeamMember = mount(UserConcurrencyCell, {
+      props: {
+        current: 0,
+        max: 5,
+        teamName: '众妙文化',
+        teamCurrent: 0,
+        teamMemberLimit: 0,
+        teamEffectiveMax: 50,
+        teamTotalMax: 50,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    expect(idleTeamMember.find('[data-testid="user-team-concurrency-pill"]').exists()).toBe(false)
+
+    // 6. Non-team user never shows team pill
     const personalOnly = mount(UserConcurrencyCell, {
       props: {
         current: 1,
@@ -392,5 +490,95 @@ describe('Unified team keys & concurrency UI', () => {
     const preview = wrapper.find('[data-test="member-concurrency-preview"]')
     expect(preview.exists()).toBe(true)
     expect(preview.text()).toContain('12')
+  })
+
+  it('TeamMembersTab supports member wallet_enabled toggle and invite default_wallet_enabled preset (default on, opt-out hides caps)', async () => {
+    updateMemberMock.mockResolvedValue(undefined)
+    createInvitationMock.mockResolvedValue({
+      id: 99,
+      team_id: 2,
+      invite_type: 'link',
+      target_email: '',
+      role: 'member',
+      default_wallet_enabled: false,
+      default_daily_cap: 0,
+      default_monthly_cap: 0,
+      max_uses: 1,
+      used_count: 0,
+      status: 'active',
+      expires_at: '2026-12-25T00:00:00Z',
+      created_by_user_id: 10,
+      revoked_by_user_id: null,
+      revoked_at: null,
+      created_at: '2026-12-19T00:00:00Z',
+      updated_at: '2026-12-19T00:00:00Z',
+      token: 'tok-abc',
+    })
+
+    const membersWithDisabled: TeamMember[] = [
+      baseMembers[0],
+      { ...baseMembers[1], wallet_enabled: false },
+    ]
+    const wrapper = mount(TeamMembersTab, {
+      props: {
+        team: baseTeam,
+        members: membersWithDisabled,
+        availableGroups: baseGroups,
+        writesEnabled: true,
+      },
+      global: {
+        plugins: [createTestI18n('zh')],
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" data-test="dialog"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+
+    // 1. Disabled member shows clear disabled badge instead of budget bars
+    const disabledCell = wrapper.find('[data-test="member-wallet-disabled-cell"]')
+    expect(disabledCell.exists()).toBe(true)
+    expect(disabledCell.text()).toContain('团队钱包已禁用')
+
+    // 2. Open policy modal for member #11, toggle wallet_enabled ON and save
+    const policyBtn = wrapper.findAll('tbody tr')[1].findAll('button')[0]
+    await policyBtn.trigger('click')
+    const memberToggle = wrapper.find('[data-test="member-policy-wallet-enabled-toggle"]')
+    expect(memberToggle.exists()).toBe(true)
+    expect(memberToggle.attributes('aria-checked')).toBe('false')
+    await memberToggle.trigger('click')
+    expect(memberToggle.attributes('aria-checked')).toBe('true')
+    await wrapper.find('#member-policy-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateMemberMock).toHaveBeenCalledTimes(1)
+    expect(updateMemberMock.mock.calls[0][2].wallet_enabled).toBe(true)
+
+    // 3. Open invite modal: default_wallet_enabled is ON with budget inputs visible; turning OFF hides caps and submits false
+    const inviteBtn = wrapper.findAll('button').find((b) => b.text().includes('邀请成员'))
+    expect(inviteBtn).toBeDefined()
+    await inviteBtn!.trigger('click')
+    const inviteToggle = wrapper.find('[data-test="invite-default-wallet-enabled-toggle"]')
+    expect(inviteToggle.exists()).toBe(true)
+    expect(inviteToggle.attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('[data-test="invite-default-budget-fields"]').exists()).toBe(true)
+
+    await inviteToggle.trigger('click')
+    expect(inviteToggle.attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-test="invite-default-budget-fields"]').exists()).toBe(false)
+
+    await wrapper.find('#team-invite-form').trigger('submit')
+    await flushPromises()
+
+    expect(createInvitationMock).toHaveBeenCalledTimes(1)
+    expect(createInvitationMock.mock.calls[0][1]).toMatchObject({
+      default_wallet_enabled: false,
+      default_daily_cap: 0,
+      default_monthly_cap: 0,
+    })
   })
 })

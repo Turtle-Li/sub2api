@@ -120,6 +120,58 @@ func (k *APIKey) EffectiveOwnerUserID() int64 {
 	return k.UserID
 }
 
+// EffectiveUsageActorUserID returns the real human user ID to attribute usage and error logs to.
+// When a request bills against a team wallet via CloneForTeamBilling(), apiKey.UserID is switched
+// to the team's virtual principal user (team-principal-{id}@team.sub2api.invalid) for wallet
+// locking and balance deduction, while the actual caller remains on OwnerUserID (unified keys)
+// or Team.MemberUserID (legacy member-bound sk-team- keys).
+// Only an unbound shared legacy team key falls back to fallbackUserID / apiKey.UserID.
+func (k *APIKey) EffectiveUsageActorUserID(fallbackUserID int64) int64 {
+	if k != nil {
+		isPrincipalID := func(id int64) bool {
+			if id <= 0 {
+				return false
+			}
+			if k.TeamPrincipalUser != nil && k.TeamPrincipalUser.ID == id {
+				return true
+			}
+			if k.Team != nil && k.Team.PrincipalUserID > 0 && k.Team.PrincipalUserID == id {
+				return true
+			}
+			return false
+		}
+		if k.OwnerUserID > 0 && !isPrincipalID(k.OwnerUserID) {
+			return k.OwnerUserID
+		}
+		if k.OwnerUser != nil && k.OwnerUser.ID > 0 && !isPrincipalID(k.OwnerUser.ID) && !IsTeamPrincipalEmail(k.OwnerUser.Email) {
+			return k.OwnerUser.ID
+		}
+		if k.Team != nil && k.Team.MemberUserID != nil && *k.Team.MemberUserID > 0 && !isPrincipalID(*k.Team.MemberUserID) {
+			return *k.Team.MemberUserID
+		}
+	}
+	if fallbackUserID > 0 {
+		return fallbackUserID
+	}
+	if k != nil && k.UserID > 0 {
+		return k.UserID
+	}
+	if k != nil && k.User != nil && k.User.ID > 0 {
+		return k.User.ID
+	}
+	return 0
+}
+
+// ResolveUsageLogActorUserID resolves the user_id to persist on usage_logs while keeping
+// billing commands bound to the wallet principal (user.ID).
+func ResolveUsageLogActorUserID(apiKey *APIKey, user *User) int64 {
+	var fallback int64
+	if user != nil {
+		fallback = user.ID
+	}
+	return apiKey.EffectiveUsageActorUserID(fallback)
+}
+
 // CloneForTeamBilling returns a shallow clone configured to bill and rate-limit against the team principal.
 func (k *APIKey) CloneForTeamBilling() *APIKey {
 	if k == nil {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -45,6 +45,7 @@ describe('AnnouncementPopup', () => {
 
   it('renders mixed Markdown and HTML inside the shared styled container', async () => {
     const store = useAnnouncementStore()
+    vi.spyOn(store, 'markAsRead').mockResolvedValue(true)
     store.currentPopup = {
       id: 1,
       title: 'Mixed content announcement',
@@ -84,6 +85,7 @@ describe('AnnouncementPopup', () => {
   it('previews an admin announcement without marking it as read', async () => {
     const store = useAnnouncementStore()
     const dismissPopup = vi.spyOn(store, 'dismissPopup')
+    const markAsRead = vi.spyOn(store, 'markAsRead').mockResolvedValue(true)
     const wrapper = mount(AnnouncementPopup, {
       props: {
         announcement,
@@ -95,6 +97,7 @@ describe('AnnouncementPopup', () => {
     expect(document.body.querySelector('.markdown-body h2')?.textContent).toBe('Preview heading')
     expect(document.body.querySelector('.markdown-body script')).toBeNull()
     expect(document.body.textContent).toContain('common.close')
+    expect(markAsRead).not.toHaveBeenCalled()
 
     const dismissButton = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="announcement-popup-dismiss"]',
@@ -110,20 +113,38 @@ describe('AnnouncementPopup', () => {
     wrapper.unmount()
   })
 
-  it('keeps the existing user popup dismissal behavior', async () => {
+  it('auto-marks read on open, hides legacy mark-read footer, and supports direct CTA navigation', async () => {
     const store = useAnnouncementStore()
-    store.currentPopup = announcement
+    const markAsRead = vi.spyOn(store, 'markAsRead').mockResolvedValue(true)
     const dismissPopup = vi.spyOn(store, 'dismissPopup').mockResolvedValue()
-    const wrapper = mount(AnnouncementPopup)
+    const push = vi.fn()
 
-    const dismissButton = document.body.querySelector<HTMLButtonElement>(
-      '[data-testid="announcement-popup-dismiss"]',
+    store.currentPopup = {
+      ...announcement,
+      id: 9,
+      content: '全新 CLI 一键配置上线。[去配置 CLI](/settings/cli)',
+    }
+
+    const wrapper = mount(AnnouncementPopup, {
+      global: {
+        mocks: { $router: { push } },
+      },
+    })
+    await flushPromises()
+
+    expect(markAsRead).toHaveBeenCalledTimes(1)
+    expect(markAsRead).toHaveBeenCalledWith(9)
+    expect(document.body.textContent).not.toContain('announcements.markRead')
+
+    const actionButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="announcement-popup-action"]',
     )
-    dismissButton?.click()
+    expect(actionButton?.textContent).toContain('去配置 CLI')
+    actionButton?.click()
     await wrapper.vm.$nextTick()
 
     expect(dismissPopup).toHaveBeenCalledTimes(1)
-    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(push).toHaveBeenCalledWith('/settings/cli')
     wrapper.unmount()
   })
 })

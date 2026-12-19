@@ -1,0 +1,91 @@
+# 轻量多知识库中台：Tencent WeKnora Lite（SQLite-vec 向量 + FTS5 混合检索 + 内置 anydoc 解析，适配 2C4G / 共存 4C8G）
+#
+# 设计特点：
+# - 对齐 Tencent/WeKnora 官方最新契约：DB_DRIVER=sqlite + RETRIEVE_DRIVER=sqlite + STREAM_MANAGER_TYPE=memory
+# - 零 PG/Redis/MinIO/Neo4j/Docker沙箱负担，全部外调 API（对话走 TTAPI，Embedding/Rerank 走硅基流动/百炼等）
+# - 官方 app 镜像已内置 Rust anydoc 进程内文档解析引擎，无需常驻 Python docreader 即可解析常规办公文档
+# - 默认仅监听 `127.0.0.1`；将 `WEKNORA_BIND_IP` 设为 Tailnet 私网 IP（如 `100.70.222.94`）即免域名、免备案、零公网暴露
+
+services:
+  app:
+    image: ${WEKNORA_IMAGE_PREFIX:-}wechatopenai/weknora-app:${WEKNORA_VERSION:-latest}
+    container_name: weknora-app
+    restart: unless-stopped
+    mem_limit: ${WEKNORA_APP_MEM_LIMIT:-2560m}
+    cpus: "${WEKNORA_APP_CPUS:-2.0}"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - GIN_MODE=release
+      - LOG_LEVEL=info
+      - AUTO_MIGRATE=true
+      - DB_DRIVER=sqlite
+      - DB_PATH=/data/weknora.db
+      - RETRIEVE_DRIVER=sqlite
+      - STREAM_MANAGER_TYPE=memory
+      - REDIS_ADDR=
+      - STORAGE_TYPE=local
+      - LOCAL_STORAGE_BASE_DIR=/data/files
+      - NEO4J_ENABLE=false
+      - ENABLE_GRAPH_RAG=false
+      - WEKNORA_SANDBOX_MODE=disabled
+      - WEKNORA_SANDBOX_DOCKER_ENABLED=false
+      - CONCURRENCY_POOL_SIZE=${CONCURRENCY_POOL_SIZE:-3}
+      - WEKNORA_OUTBOUND_DIAL_TIMEOUT=${WEKNORA_OUTBOUND_DIAL_TIMEOUT:-15s}
+      - DOCREADER_ADDR=${DOCREADER_ADDR:-}
+      - JWT_SECRET=${WEKNORA_JWT_SECRET:?set WEKNORA_JWT_SECRET in .env}
+      - SYSTEM_AES_KEY=${WEKNORA_SYSTEM_AES_KEY:?set 32-char WEKNORA_SYSTEM_AES_KEY in .env}
+      - GOMEMLIMIT=${WEKNORA_GOMEMLIMIT:-2048MiB}
+    volumes:
+      - ./data:/data
+    ports:
+      - "${WEKNORA_BIND_IP:-127.0.0.1}:${WEKNORA_APP_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    networks:
+      - weknora-net
+
+  frontend:
+    image: ${WEKNORA_IMAGE_PREFIX:-}wechatopenai/weknora-ui:${WEKNORA_VERSION:-latest}
+    container_name: weknora-ui
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    environment:
+      - APP_HOST=app
+      - APP_PORT=8080
+      - APP_SCHEME=http
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-50}
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${WEKNORA_BIND_IP:-127.0.0.1}:${WEKNORA_UI_PORT:-18081}:80"
+    networks:
+      - weknora-net
+
+  # 可选：当后续需要高级扫描件/复杂多栏版面 OCR 时按需开启：
+  # docker compose --profile docreader up -d
+  docreader:
+    image: ${WEKNORA_IMAGE_PREFIX:-}wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
+    container_name: weknora-docreader
+    profiles: ["docreader"]
+    restart: unless-stopped
+    mem_limit: ${WEKNORA_DOCREADER_MEM_LIMIT:-2048m}
+    cpus: "${WEKNORA_DOCREADER_CPUS:-1.5}"
+    environment:
+      - TZ=Asia/Shanghai
+    expose:
+      - "50051"
+    networks:
+      - weknora-net
+
+networks:
+  weknora-net:
+    name: weknora-net
+    driver: bridge

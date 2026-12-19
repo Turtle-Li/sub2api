@@ -21,7 +21,19 @@
         </template>
       </div>
 
-      <RouterLink to="/status" class="ml-auto text-sm font-medium text-gray-700 transition-colors hover:text-gray-950 dark:text-zinc-300 dark:hover:text-white">{{ t('nav.channelStatus') }}</RouterLink>
+      <div class="ml-auto flex items-center gap-4">
+        <a
+          v-if="docUrl"
+          :href="docUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-test="plaza-nav-docs"
+          class="text-sm font-medium text-gray-700 transition-colors hover:text-gray-950 dark:text-zinc-300 dark:hover:text-white"
+        >
+          {{ t('nav.docs') }}
+        </a>
+        <RouterLink to="/status" class="text-sm font-medium text-gray-700 transition-colors hover:text-gray-950 dark:text-zinc-300 dark:hover:text-white">{{ t('nav.channelStatus') }}</RouterLink>
+      </div>
       <!-- 右:登录 / 回到后台 -->
       <RouterLink
         v-if="isAuthenticated"
@@ -60,6 +72,7 @@ const siteName = computed(() => settings.value?.site_name || 'Sub2API')
 const siteLogo = computed(() =>
   sanitizeUrl(settings.value?.site_logo || '', { allowRelative: true, allowDataUrl: true })
 )
+const docUrl = computed(() => sanitizeUrl(settings.value?.doc_url || appStore.docUrl || ''))
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/dashboard'))
 </script>

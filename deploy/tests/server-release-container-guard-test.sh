@@ -385,6 +385,9 @@ chmod +x "${FAKE_BIN}/cut"
 
 cat >"${FAKE_BIN}/flock" <<'EOF'
 #!/usr/bin/env bash
+if [ -n "${FAKE_FLOCK_ARGS_FILE:-}" ]; then
+  printf '%s\n' "$*" >>"$FAKE_FLOCK_ARGS_FILE"
+fi
 if [ -n "${FAKE_FLOCK_COUNT_FILE:-}" ]; then
   count=0
   if [ -r "$FAKE_FLOCK_COUNT_FILE" ]; then
@@ -433,6 +436,7 @@ run_release() {
     FAKE_MARK_NEW_RUNNING="${FAKE_MARK_NEW_RUNNING:-0}" \
     FAKE_NEW_RUNNING_MARKER="$NEW_RUNNING_MARKER" \
     FAKE_NODE_STATE_BACKGROUND="${FAKE_NODE_STATE_BACKGROUND:-active}" \
+    FAKE_FLOCK_ARGS_FILE="${FAKE_FLOCK_ARGS_FILE:-}" \
     FAKE_FLOCK_COUNT_FILE="${FAKE_FLOCK_COUNT_FILE:-}" \
     FAKE_FLOCK_FAIL_ON_CALL="${FAKE_FLOCK_FAIL_ON_CALL:-}" \
     SUB2API_APP_DIR="$APP_DIR" \
@@ -648,16 +652,43 @@ fi
 
 maintenance_output="${TEST_ROOT}/maintenance-lock.log"
 flock_count_file="${TEST_ROOT}/flock-count"
-if FAKE_FLOCK_COUNT_FILE="$flock_count_file" \
+flock_args_file="${TEST_ROOT}/flock-args"
+if FAKE_FLOCK_ARGS_FILE="$flock_args_file" \
+  FAKE_FLOCK_COUNT_FILE="$flock_count_file" \
   FAKE_FLOCK_FAIL_ON_CALL=2 \
   run_release >"$maintenance_output" 2>&1; then
   fail 'maintenance lock contention was accepted'
 fi
 assert_contains "$maintenance_output" \
   'production maintenance or runtime recovery is already running'
+assert_contains "$flock_args_file" '-w 15 8'
 if [ -s "$DOCKER_CALLS" ]; then
   fail 'Docker was inspected before the maintenance lock was acquired'
 fi
+
+: >"$flock_args_file"
+rm -f "$flock_count_file"
+if SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS=0 \
+  FAKE_FLOCK_ARGS_FILE="$flock_args_file" \
+  FAKE_FLOCK_COUNT_FILE="$flock_count_file" \
+  FAKE_FLOCK_FAIL_ON_CALL=2 \
+  run_release >"${TEST_ROOT}/maintenance-lock-nowait.log" 2>&1; then
+  fail 'non-blocking maintenance lock contention was accepted'
+fi
+assert_contains "$flock_args_file" '-n 8'
+
+for bad_wait in '' '08' 'abc' '121' '18446744073709551616' '18446744073709551631'; do
+  : >"$DOCKER_CALLS"
+  if SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS="$bad_wait" \
+    run_release >"${TEST_ROOT}/maintenance-lock-badwait.log" 2>&1; then
+    fail "invalid SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS=${bad_wait} was accepted"
+  fi
+  assert_contains "${TEST_ROOT}/maintenance-lock-badwait.log" \
+    'SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS must be an integer between 0 and 120'
+  if [ -s "$DOCKER_CALLS" ]; then
+    fail "Docker was touched before rejecting SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS=${bad_wait}"
+  fi
+done
 
 # A safe-looking second private lock must not let the release path split away
 # from the certificate/runtime maintenance domain in production mode.

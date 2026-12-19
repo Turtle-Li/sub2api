@@ -1,0 +1,8 @@
+# 兼容旧帮助页路径与常见短链
+/helpcenter /guide/quickstart 301
+/helpcenter/* /guide/quickstart 301
+/quickstart /guide/quickstart 301
+/errors /faq/error-codes 301
+/models /models/overview 301
+/studio /studio/creative-canvas 301
+/team /account/teams 301

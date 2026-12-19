@@ -50,11 +50,13 @@ type BGMReservation struct {
 }
 
 type BGMJob struct {
-	AssetID   string
-	UserID    int64
-	AccountID int64
-	State     string
-	Deadline  time.Time
+	AssetID    string
+	UserID     int64
+	AccountID  int64
+	HoldAmount float64
+	Currency   string
+	State      string
+	Deadline   time.Time
 }
 
 type BGMSpare struct {
@@ -62,6 +64,7 @@ type BGMSpare struct {
 	ByteSize                                                                            int64
 	DurationMS, IntroMS, BuildMS, ClimaxMS                                              int
 	EnergyCurve                                                                         []float64
+	MediaMetadata                                                                       *BGMSpareMediaMetadata
 }
 
 type BGMStudioQuote struct {
@@ -240,11 +243,17 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	if errors.Is(lookupErr, ErrBGMIdempotencyConflict) {
 		if prior, err := normalizeBGMRequestForReplay(original, true); err == nil {
 			if replay, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, bgmRequestDigest(prior, boardID)); err != nil || replay != nil {
+				if replay != nil {
+					replay.HydrateMediaContract(time.Now().UTC())
+				}
 				return replay, err
 			}
 		}
 	}
 	if lookupErr != nil || existing != nil {
+		if existing != nil {
+			existing.HydrateMediaContract(time.Now().UTC())
+		}
 		return existing, lookupErr
 	}
 	_, res, ids, err := s.bgmPricing.price(ctx, userID, r.Model)
@@ -269,6 +278,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	if err != nil || !dispatch {
 		if err == nil {
 			s.bgmInvalidate(ctx, invalidateUID)
+			a.HydrateMediaContract(time.Now().UTC())
 		}
 		return a, err
 	}
@@ -288,6 +298,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 		if e := s.bgmStore.SetBGMSubmitted(saveCtx, a, "", true); e != nil {
 			return nil, e
 		}
+		a.HydrateMediaContract(time.Now().UTC())
 		return a, nil
 	}
 	if err != nil {
@@ -300,6 +311,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 			return nil, e
 		}
 		s.bgmInvalidate(saveCtx, invalidateUID)
+		a.HydrateMediaContract(time.Now().UTC())
 		return a, nil
 	}
 	_, task, _ := strings.Cut(ref, ":")
@@ -307,6 +319,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	if err := s.bgmStore.SetBGMSubmitted(saveCtx, a, task, false); err != nil {
 		return nil, err
 	}
+	a.HydrateMediaContract(time.Now().UTC())
 	return a, nil
 }
 
@@ -403,7 +416,18 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 				other := *a
 				other.ID = uuid.NewString()
 				other.BillingRequestID = nil
+				other.ContentSHA256 = ""
+				other.MediaProbe = nil
+				other.TTSTiming = nil
+				other.MediaRef = nil
 				m := *a.Metadata
+				m.ContentSHA256 = ""
+				m.MediaProbe = nil
+				m.TTSTiming = nil
+				m.EnergyCurve = nil
+				m.IntroMS = 0
+				m.BuildMS = 0
+				m.ClimaxMS = 0
 				other.Metadata = &m
 				if a.Metadata.BGMMode == BGMModeCustomDual {
 					other.Title = firstBGMRuneString(a.Title, AudioStudioMaxTitleRunes-7) + " · 版本 B"
@@ -418,7 +442,14 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 				if a.Metadata.BGMMode == BGMModeCustomDual {
 					b = &other
 				} else {
-					spare = &BGMSpare{ID: other.ID, PresetTag: m.PresetTag, Model: other.Model, ProviderID: m.ProviderID, Title: other.Title, Prompt: m.Prompt, StorageKey: other.StorageKey, MimeType: other.MimeType, UpstreamTask: m.UpstreamTask, ByteSize: other.ByteSize, DurationMS: other.DurationMS, IntroMS: m.IntroMS, BuildMS: m.BuildMS, ClimaxMS: m.ClimaxMS, EnergyCurve: m.EnergyCurve}
+					var spareMeta *BGMSpareMediaMetadata
+					if other.Metadata != nil && (other.Metadata.ContentSHA256 != "" || other.Metadata.MediaProbe != nil) {
+						spareMeta = (&BGMSpareMediaMetadata{
+							ContentSHA256: other.Metadata.ContentSHA256,
+							MediaProbe:    other.Metadata.MediaProbe,
+						}).Clone()
+					}
+					spare = &BGMSpare{ID: other.ID, PresetTag: m.PresetTag, Model: other.Model, ProviderID: m.ProviderID, Title: other.Title, Prompt: m.Prompt, StorageKey: other.StorageKey, MimeType: other.MimeType, UpstreamTask: m.UpstreamTask, ByteSize: other.ByteSize, DurationMS: other.DurationMS, IntroMS: m.IntroMS, BuildMS: m.BuildMS, ClimaxMS: m.ClimaxMS, EnergyCurve: m.EnergyCurve, MediaMetadata: spareMeta}
 				}
 			}
 			// A connection error around COMMIT cannot distinguish success from rollback.
@@ -434,15 +465,22 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 			}
 			s.bgmInvalidate(ctx, a.UserID)
 			if rec := GlobalMediaActivityRecorder(); rec != nil {
+				var chargedPtr *float64
+				if j.HoldAmount > 0 || strings.TrimSpace(j.Currency) != "" {
+					charged := j.HoldAmount
+					chargedPtr = &charged
+				}
 				rec.RecordTerminal(MediaActivityTerminalUpdate{
-					ResourceID:  a.ID,
-					Operation:   MediaActivityOpBGM,
-					Source:      MediaActivitySourceCLI,
-					UserID:      a.UserID,
-					CreatedHint: a.CreatedAt,
-					Status:      MediaActivityStatusSucceeded,
-					RefundState: MediaActivityRefundNone,
-					FinishedAt:  time.Now().UTC(),
+					ResourceID:    a.ID,
+					Operation:     MediaActivityOpBGM,
+					Source:        MediaActivitySourceCLI,
+					UserID:        a.UserID,
+					CreatedHint:   a.CreatedAt,
+					Status:        MediaActivityStatusSucceeded,
+					ChargedAmount: chargedPtr,
+					Currency:      strings.TrimSpace(j.Currency),
+					RefundState:   MediaActivityRefundNone,
+					FinishedAt:    time.Now().UTC(),
 				})
 			}
 			return a, nil
@@ -462,22 +500,32 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		st := MediaActivityStatusFailed
 		refund := MediaActivityRefundFull
 		errCode := "JOB_FAILED"
+		zero := 0.0
+		chargedPtr := &zero
 		if a.Status == CanvasAudioStatusCompleted {
 			st = MediaActivityStatusSucceeded
 			refund = MediaActivityRefundNone
 			errCode = ""
+			if j.HoldAmount > 0 || strings.TrimSpace(j.Currency) != "" {
+				charged := j.HoldAmount
+				chargedPtr = &charged
+			} else {
+				chargedPtr = nil
+			}
 		}
 		rec.RecordTerminal(MediaActivityTerminalUpdate{
-			ResourceID:  a.ID,
-			Operation:   MediaActivityOpBGM,
-			Source:      MediaActivitySourceCLI,
-			UserID:      a.UserID,
-			CreatedHint: a.CreatedAt,
-			Status:      st,
-			ErrorCode:   errCode,
-			ErrorDetail: a.ErrorMessage,
-			RefundState: refund,
-			FinishedAt:  time.Now().UTC(),
+			ResourceID:    a.ID,
+			Operation:     MediaActivityOpBGM,
+			Source:        MediaActivitySourceCLI,
+			UserID:        a.UserID,
+			CreatedHint:   a.CreatedAt,
+			Status:        st,
+			ErrorCode:     errCode,
+			ErrorDetail:   a.ErrorMessage,
+			ChargedAmount: chargedPtr,
+			Currency:      strings.TrimSpace(j.Currency),
+			RefundState:   refund,
+			FinishedAt:    time.Now().UTC(),
 		})
 	}
 	return a, nil
@@ -491,11 +539,32 @@ func (s *AudioStudioService) stageBGMTake(ctx context.Context, a *CanvasAudioAss
 	if !ok {
 		return ErrAudioAssetUnsupportedMedia
 	}
+	if a.Metadata == nil {
+		a.Metadata = &CanvasAudioMetadata{}
+	}
+	// Reset per-take derived attributes so a copied take can never inherit a sibling's digest/probe.
+	a.Metadata.ContentSHA256 = ""
+	a.Metadata.MediaProbe = nil
+	a.Metadata.EnergyCurve = nil
+	a.Metadata.IntroMS = 0
+	a.Metadata.BuildMS = 0
+	a.Metadata.ClimaxMS = 0
+
 	key := buildCanvasAudioStorageKey(a.UserID, uuid.NewString(), ext)
 	if a.Metadata.BGMMode == BGMModePresetPool && a.BillingRequestID == nil {
 		key = "canvas-bgm-spare/" + a.Metadata.PresetTag + "/" + uuid.NewString() + "." + ext
 	}
+	sha, probe, fallbackDur := ProbeAudioMedia(ctx, t.AudioBytes, mime)
+	a.Metadata.ContentSHA256 = sha
+	a.Metadata.MediaProbe = probe.Clone()
 	a.DurationMS = s.analyzeBGM(ctx, a.Metadata, t.AudioBytes, ext, t.DurationMS)
+	if a.DurationMS == 0 {
+		if ms := probe.EffectiveDurationMS(); ms > 0 {
+			a.DurationMS = int(ms)
+		} else {
+			a.DurationMS = fallbackDur
+		}
+	}
 	if err := s.blobs.Put(ctx, key, mime, t.AudioBytes); err != nil {
 		return err
 	}
@@ -505,6 +574,7 @@ func (s *AudioStudioService) stageBGMTake(ctx context.Context, a *CanvasAudioAss
 	a.Status = CanvasAudioStatusCompleted
 	a.ErrorMessage = ""
 	a.UpdatedAt = time.Now().UTC()
+	a.HydrateMediaContract(a.UpdatedAt)
 	return nil
 }
 

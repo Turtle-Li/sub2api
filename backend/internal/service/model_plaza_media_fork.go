@@ -209,17 +209,19 @@ type cachedMediaPlazaModel struct {
 	model MediaPlazaModel
 
 	// Video parity metadata (only set for video models).
-	videoIsCC         bool
-	videoBasePlusStep bool
-	videoBaseSeconds  int
-	videoBasePrice    float64
-	videoStepPrice    float64
-	videoPerSecond    float64
-	videoRawRate      float64
-	videoConsumption  float64
-	videoPolicy       PricingCurrencySettings
-	videoExampleRes   string
-	videoExampleSecs  int
+	videoIsCC              bool
+	videoBasePlusStep      bool
+	videoPerRequest        bool
+	videoPerRequestPreRate float64
+	videoBaseSeconds       int
+	videoBasePrice         float64
+	videoStepPrice         float64
+	videoPerSecond         float64
+	videoRawRate           float64
+	videoConsumption       float64
+	videoPolicy            PricingCurrencySettings
+	videoExampleRes        string
+	videoExampleSecs       int
 
 	// Image example metadata.
 	imageExampleSize string
@@ -942,24 +944,60 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	}
 
 	if m.ID == MuseVideoModel {
+		strategy, _, unitPrice, ok := museVideoGroupPricing(g)
+		if !ok {
+			return cachedMediaPlazaModel{}, false
+		}
+		if strategy == MuseVideoBillingPerRequest {
+			cost := s.openAIGateway.calculateOpenAIVideoCost(ctx, MuseVideoModel, key, &OpenAIForwardResult{
+				VideoCount: 1, VideoDurationSeconds: m.DefaultSeconds, VideoResolution: VideoBillingResolution720P,
+			}, 1.0)
+			finalizeUsageCurrency(cost, key, false)
+			perVideo := QuantizeUsageBillingAmount(cost.ActualCost)
+			if !finitePositiveVideoCost(perVideo) {
+				return cachedMediaPlazaModel{}, false
+			}
+			pv := perVideo
+			return cachedMediaPlazaModel{
+				model: MediaPlazaModel{
+					ID:       m.ID,
+					Label:    m.Label,
+					Provider: m.Provider,
+					Pricing: MediaPlazaPricing{
+						Mode:     MediaPlazaPricingModePerVideo,
+						Currency: costCurrency(cost),
+						Tiers:    []MediaPlazaPricingTier{{Label: "default", PricePerVideo: &pv}},
+					},
+					Limits:   limits,
+					Official: official,
+				},
+				videoPerRequest:        true,
+				videoPerRequestPreRate: perVideo,
+				videoExampleRes:        "default",
+				videoExampleSecs:       m.DefaultSeconds,
+			}, true
+		}
 		rawRate := resolveRawTierRate(VideoBillingResolution720P)
+		if !finitePositiveVideoCost(rawRate) {
+			rawRate = unitPrice
+		}
 		if !finitePositiveVideoCost(rawRate) {
 			return cachedMediaPlazaModel{}, false
 		}
-		perVideo := preRateAmount(rawRate, m.DefaultSeconds)
-		if !finitePositiveVideoCost(perVideo) {
+		perSec := preRateAmount(rawRate, 1)
+		if !finitePositiveVideoCost(perSec) {
 			return cachedMediaPlazaModel{}, false
 		}
-		pv := perVideo
+		ps := perSec
 		return cachedMediaPlazaModel{
 			model: MediaPlazaModel{
 				ID:       m.ID,
 				Label:    m.Label,
 				Provider: m.Provider,
 				Pricing: MediaPlazaPricing{
-					Mode:     MediaPlazaPricingModePerVideo,
+					Mode:     MediaPlazaPricingModePerSecond,
 					Currency: currency,
-					Tiers:    []MediaPlazaPricingTier{{Label: "default", PricePerVideo: &pv}},
+					Tiers:    []MediaPlazaPricingTier{{Label: VideoBillingResolution720P, PricePerSecond: &ps}},
 				},
 				Limits:   limits,
 				Official: official,
@@ -967,7 +1005,7 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 			videoRawRate:     rawRate,
 			videoConsumption: consumption,
 			videoPolicy:      currencyPolicy,
-			videoExampleRes:  "default",
+			videoExampleRes:  VideoBillingResolution720P,
 			videoExampleSecs: m.DefaultSeconds,
 		}, true
 	}
@@ -1073,7 +1111,10 @@ func videoModelResolutions(m VideoStudioModel) []string {
 	case KlingVideoModel:
 		return []string{VideoBillingResolution720P}
 	case MuseVideoModel:
-		return []string{"default"}
+		if m.BillingStrategy == MuseVideoBillingPerRequest {
+			return []string{"default"}
+		}
+		return []string{VideoBillingResolution720P}
 	}
 	return nil
 }
@@ -1458,7 +1499,9 @@ func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel
 			return out
 		}
 		var amount float64
-		if cm.videoIsCC {
+		if cm.videoPerRequest {
+			amount = QuantizeUsageBillingAmount(cm.videoPerRequestPreRate * effective)
+		} else if cm.videoIsCC {
 			if cm.videoBasePlusStep {
 				extra := cm.videoExampleSecs - cm.videoBaseSeconds
 				if extra < 0 {

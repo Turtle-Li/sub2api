@@ -283,6 +283,24 @@
             </dd>
           </div>
           <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2">
+            <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'Team Wallet Access' : '团队钱包权限' }}</dt>
+            <dd>
+              <span
+                v-if="selfMember.wallet_enabled === false"
+                data-test="overview-self-wallet-disabled-badge"
+                class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              >
+                {{ t('team.members.walletDisabledBadge') }}
+              </span>
+              <span
+                v-else
+                class="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+              >
+                {{ t('team.members.inviteWalletTagEnabled') }}
+              </span>
+            </dd>
+          </div>
+          <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2">
             <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'My Team Effective Concurrency' : '我的团队生效并发' }}</dt>
             <dd class="font-semibold tabular-nums text-gray-900 dark:text-white">
               {{ selfMemberEffectiveConcurrency || t('team.common.unlimited') }}
@@ -471,6 +489,8 @@ const props = defineProps<{
   team: Team
   wallet: TeamWallet | null
   members: TeamMember[]
+  currentUserId?: number
+  pendingVoiceRequests?: number
   availableGroups: TeamAvailableGroup[]
   subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
@@ -480,6 +500,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'navigate-billing', action: 'recharge' | 'transfer' | 'redeem'): void
   (event: 'navigate-invite'): void
+  (event: 'navigate-voices'): void
 }>()
 
 const { t, locale } = useI18n()
@@ -499,7 +520,13 @@ const topProjects = ref<TeamReportBreakdownItem[]>([])
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
-const selfMember = computed(() => props.members[0] || null)
+const selfMember = computed(() => {
+  if (props.currentUserId) {
+    const exact = props.members.find((m) => m.user_id === props.currentUserId)
+    if (exact) return exact
+  }
+  return props.members.find((m) => !m.details_redacted) || props.members[0] || null
+})
 const selfMemberEffectiveConcurrency = computed(() => {
   const m = selfMember.value
   if (!m) return 0

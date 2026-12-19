@@ -1,4 +1,4 @@
-.PHONY: build generate test test-unit test-integration test-e2e
+.PHONY: build generate test test-unit test-integration test-e2e test-ci-unit-other test-ci-service-shard test-ci-integration test-ci-verify-shards
 
 VERSION ?= $(shell ./scripts/resolve-version.sh)
 LDFLAGS ?= -s -w -X main.Version=$(VERSION)
@@ -28,6 +28,20 @@ test-unit:
 
 test-integration:
 	go test -tags=integration ./...
+
+# Fork CI helpers: preserve upstream test-unit / test-integration semantics while
+# enabling deduplicated integration and sharded internal/service runs.
+test-ci-unit-other:
+	python3 ../scripts/fork/go_ci_test_runner.py --backend-dir . unit-other
+
+test-ci-service-shard:
+	python3 ../scripts/fork/go_ci_test_runner.py --backend-dir . service-shard --shard $(or $(SHARD),0) --total 4
+
+test-ci-verify-shards:
+	python3 ../scripts/fork/go_ci_test_runner.py --backend-dir . verify-shards
+
+test-ci-integration:
+	python3 ../scripts/fork/go_ci_test_runner.py --backend-dir . integration
 
 test-e2e:
 	./scripts/e2e-test.sh

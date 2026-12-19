@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	infra "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -19,11 +20,12 @@ import (
 )
 
 type audioOperation struct {
-	store  service.CLIPaidStore
-	voices service.VoiceEnrollmentStore
-	key    service.CLIPaidKey
-	quote  bool
-	user   *service.User
+	store        service.CLIPaidStore
+	voices       service.VoiceEnrollmentStore
+	audioService *service.AudioStudioService
+	key          service.CLIPaidKey
+	quote        bool
+	user         *service.User
 }
 
 func (h *CLIOAuthHandler) audioOperation(c *gin.Context, kind string, quote bool) (audioOperation, bool) {
@@ -76,19 +78,75 @@ func (o *audioOperation) claim(c *gin.Context, hash, public string) bool {
 		return false
 	}
 	if r.Code >= 200 && r.Code < 600 && json.Valid(r.Body) {
+		body := r.Body
+		if r.Code >= 200 && r.Code < 300 {
+			body = o.projectReplayedAudioBody(c.Request.Context(), body, r.Resource)
+		}
 		c.Header("X-Idempotency-Replayed", "true")
-		c.Data(r.Code, "application/json", r.Body)
+		c.Data(r.Code, "application/json", body)
 	} else {
 		cliPending(c, 409, "IDEMPOTENCY_IN_PROGRESS", id, r.Resource)
 	}
 	return false
 }
+
+// projectReplayedAudioBody recomputes dynamic media_ref fetchability on idempotency
+// replays so deleted, expired, or unpersisted audio assets never advertise stale
+// fetchable=true/fetch_path commitments. Defaults conservatively to fetchable=false.
+func (o *audioOperation) projectReplayedAudioBody(ctx context.Context, raw []byte, resource string) []byte {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+		return raw
+	}
+	target := root
+	if dataMap, ok := root["data"].(map[string]any); ok && dataMap != nil {
+		target = dataMap
+	}
+	refMap, ok := target["media_ref"].(map[string]any)
+	if !ok || refMap == nil {
+		return raw
+	}
+
+	// Conservatively clear dynamic availability first.
+	refMap["fetchable"] = false
+	delete(refMap, "fetch_path")
+
+	assetID := strings.TrimSpace(resource)
+	if assetID == "" {
+		if v, ok := target["audio_asset_id"].(string); ok {
+			assetID = strings.TrimSpace(v)
+		}
+	}
+	if assetID == "" {
+		if v, ok := target["id"].(string); ok {
+			assetID = strings.TrimSpace(v)
+		}
+	}
+	if assetID != "" && service.CanvasID(assetID) && o.audioService != nil && o.user != nil {
+		if live, err := o.audioService.PeekAssetForUser(ctx, o.user.ID, assetID); err == nil && live != nil && live.MediaRef != nil {
+			if live.MediaRef.Fetchable && strings.TrimSpace(live.MediaRef.FetchPath) != "" {
+				refMap["fetchable"] = true
+				refMap["fetch_path"] = live.MediaRef.FetchPath
+			}
+		}
+	}
+	reencoded, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return reencoded
+}
+
 func (o audioOperation) finish(c *gin.Context, state string, status int, data any, resource string, emit bool) {
-	b, _ := json.Marshal(data)
+	o.finishWithLive(c, state, status, data, data, resource, emit)
+}
+
+func (o audioOperation) finishWithLive(c *gin.Context, state string, status int, storedData, liveData any, resource string, emit bool) {
+	storedBytes, _ := json.Marshal(storedData)
 	if !o.quote {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 		defer cancel()
-		if err := o.store.FinishCLI(ctx, o.key, service.CLIPaidReceipt{State: state, Resource: resource, Code: status, Body: b}); err != nil {
+		if err := o.store.FinishCLI(ctx, o.key, service.CLIPaidReceipt{State: state, Resource: resource, Code: status, Body: storedBytes}); err != nil {
 			if !c.Writer.Written() {
 				cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", o.key.OperationID(), resource)
 			}
@@ -96,7 +154,8 @@ func (o audioOperation) finish(c *gin.Context, state string, status int, data an
 		}
 	}
 	if emit {
-		c.Data(status, "application/json", b)
+		liveBytes, _ := json.Marshal(liveData)
+		c.Data(status, "application/json", liveBytes)
 	}
 }
 func (o audioOperation) reject(c *gin.Context, err error) {

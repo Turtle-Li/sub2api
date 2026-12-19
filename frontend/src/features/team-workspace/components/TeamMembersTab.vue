@@ -70,7 +70,7 @@
                 {{ t('team.common.noData') }}
               </td>
             </tr>
-            <tr v-for="m in members" :key="m.user_id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
+            <tr v-for="m in sortedMembers" :key="m.user_id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
               <td class="whitespace-nowrap px-5 py-3.5">
                 <div class="flex items-center gap-3">
                   <div
@@ -84,7 +84,16 @@
                     {{ memberAvatarLetter(m) }}
                   </div>
                   <div class="min-w-0">
-                    <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
+                    <div class="flex items-center gap-1.5">
+                      <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
+                      <span
+                        v-if="currentUserId && m.user_id === currentUserId"
+                        data-test="member-self-badge"
+                        class="inline-flex rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                      >
+                        {{ isEnLocale ? 'You' : '我' }}
+                      </span>
+                    </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400">{{ m.email || `UID ${m.user_id}` }}</p>
                   </div>
                 </div>
@@ -100,7 +109,10 @@
                 </span>
               </td>
               <td v-if="isSeatMode" class="px-4 py-3.5 text-xs tabular-nums">
-                <template v-if="memberSeat(m)">
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <template v-else-if="memberSeat(m)">
                   <div class="flex items-center gap-1.5">
                     <span class="inline-flex rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
                       #{{ memberSeat(m)!.seat_no }}
@@ -121,43 +133,61 @@
                 </span>
               </td>
               <td class="px-4 py-3.5 space-y-2">
-                <BudgetProgressBar
-                  :label="t('team.common.daily')"
-                  :spent="m.daily_spent"
-                  :cap="m.daily_budget_cap"
-                  :alert-threshold-pct="m.alert_threshold_pct"
-                />
-                <BudgetProgressBar
-                  :label="t('team.common.monthly')"
-                  :spent="m.monthly_spent"
-                  :cap="m.monthly_budget_cap"
-                  :alert-threshold-pct="m.alert_threshold_pct"
-                />
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <div v-else-if="m.wallet_enabled === false" data-test="member-wallet-disabled-cell" class="space-y-1">
+                  <span class="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300">
+                    {{ t('team.members.walletDisabledBadge') }}
+                  </span>
+                  <p class="text-[11px] text-gray-400 dark:text-gray-500">
+                    {{ t('team.members.walletDisabledDesc') }}
+                  </p>
+                </div>
+                <template v-else>
+                  <BudgetProgressBar
+                    :label="t('team.common.daily')"
+                    :spent="m.daily_spent"
+                    :cap="m.daily_budget_cap"
+                    :alert-threshold-pct="m.alert_threshold_pct"
+                  />
+                  <BudgetProgressBar
+                    :label="t('team.common.monthly')"
+                    :spent="m.monthly_spent"
+                    :cap="m.monthly_budget_cap"
+                    :alert-threshold-pct="m.alert_threshold_pct"
+                  />
+                </template>
               </td>
               <td class="whitespace-nowrap px-4 py-3.5 text-xs text-gray-600 tabular-nums dark:text-gray-300">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-semibold text-gray-900 dark:text-white">
-                    {{
-                      memberEffectiveConcurrency(m) > 0
-                        ? (isEnLocale ? `Eff ${memberEffectiveConcurrency(m)}` : `生效并发 ${memberEffectiveConcurrency(m)}`)
-                        : (isEnLocale ? 'Shared Pool' : '共享团队总池')
-                    }}
-                  </span>
-                  <span
-                    v-if="isPersonalFloorBoosting(m)"
-                    class="rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
-                    :title="isEnLocale ? 'Personal concurrency is higher than team allocation' : '个人有效并发高于团队配额，已按较高值生效'"
-                  >
-                    {{ isEnLocale ? 'Personal Floor' : '按个人较高值' }}
-                  </span>
-                </div>
-                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ isEnLocale ? 'Team' : '团队配额' }} {{ m.concurrency_limit > 0 ? m.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
-                  · {{ isEnLocale ? 'Personal' : '个人' }} {{ m.personal_effective_concurrency || '—' }}
-                </div>
-                <div class="mt-0.5 text-[11px] text-gray-400">
-                  RPM {{ m.rpm_limit || t('team.common.unlimited') }} · Keys {{ m.max_api_keys || t('team.common.unlimited') }}
-                </div>
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <template v-else>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-semibold text-gray-900 dark:text-white">
+                      {{
+                        memberEffectiveConcurrency(m) > 0
+                          ? (isEnLocale ? `Eff ${memberEffectiveConcurrency(m)}` : `生效并发 ${memberEffectiveConcurrency(m)}`)
+                          : (isEnLocale ? 'Shared Pool' : '共享团队总池')
+                      }}
+                    </span>
+                    <span
+                      v-if="isPersonalFloorBoosting(m)"
+                      class="rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                      :title="isEnLocale ? 'Personal concurrency is higher than team allocation' : '个人有效并发高于团队配额，已按较高值生效'"
+                    >
+                      {{ isEnLocale ? 'Personal Floor' : '按个人较高值' }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ isEnLocale ? 'Team' : '团队配额' }} {{ m.concurrency_limit > 0 ? m.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
+                    · {{ isEnLocale ? 'Personal' : '个人' }} {{ m.personal_effective_concurrency || '—' }}
+                  </div>
+                  <div class="mt-0.5 text-[11px] text-gray-400">
+                    RPM {{ m.rpm_limit || t('team.common.unlimited') }} · Keys {{ m.max_api_keys || t('team.common.unlimited') }}
+                  </div>
+                </template>
               </td>
               <td v-if="isManager" class="whitespace-nowrap px-5 py-3.5 text-right">
                 <div v-if="canManageMember(m)" class="inline-flex items-center justify-end gap-1.5">
@@ -220,6 +250,7 @@
               <th class="px-5 py-3">ID / 类型</th>
               <th class="px-4 py-3">{{ t('team.members.targetEmail') }}</th>
               <th class="px-4 py-3">{{ t('team.common.role') }}</th>
+              <th class="px-4 py-3">{{ t('team.members.inviteWalletCol') }}</th>
               <th class="px-4 py-3">使用次数</th>
               <th class="px-4 py-3">{{ t('team.common.status') }}</th>
               <th class="px-4 py-3">过期时间</th>
@@ -228,7 +259,7 @@
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
             <tr v-if="invitations.length === 0">
-              <td colspan="7" class="px-5 py-6 text-center text-xs text-gray-400">{{ t('team.common.noData') }}</td>
+              <td colspan="8" class="px-5 py-6 text-center text-xs text-gray-400">{{ t('team.common.noData') }}</td>
             </tr>
             <tr v-for="inv in invitations" :key="inv.id">
               <td class="px-5 py-3 text-xs">
@@ -237,6 +268,22 @@
               </td>
               <td class="px-4 py-3 text-xs text-gray-600 dark:text-gray-300">{{ inv.target_email || '—' }}</td>
               <td class="px-4 py-3 text-xs">{{ t(`team.roles.${inv.role}`) }}</td>
+              <td class="px-4 py-3 text-xs">
+                <span
+                  v-if="inv.default_wallet_enabled === false"
+                  class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ t('team.members.inviteWalletTagDisabled') }}
+                </span>
+                <div v-else class="flex flex-wrap items-center gap-1.5">
+                  <span class="inline-flex rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+                    {{ t('team.members.inviteWalletTagEnabled') }}
+                  </span>
+                  <span class="text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
+                    {{ formatInviteWalletBudget(inv) }}
+                  </span>
+                </div>
+              </td>
               <td class="px-4 py-3 text-xs tabular-nums">{{ inv.used_count }} / {{ inv.max_uses }}</td>
               <td class="px-4 py-3">
                 <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="statusBadgeClass(inv.status)">
@@ -268,6 +315,41 @@
         <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-gray-300">
           {{ editingMember.username || `#${editingMember.user_id}` }} ({{ editingMember.email }})
         </div>
+        <!-- Team Wallet Permission Switch -->
+        <div
+          class="rounded-xl border px-3.5 py-3 transition"
+          :class="policyForm.wallet_enabled
+            ? 'border-gray-200 bg-gray-50/60 dark:border-dark-600 dark:bg-dark-900/50'
+            : 'border-amber-200/80 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-950/20'"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-xs font-semibold text-gray-900 dark:text-white">
+                {{ t('team.members.walletEnabledLabel') }}
+              </p>
+              <p
+                class="mt-0.5 text-[11px] leading-4"
+                :class="policyForm.wallet_enabled ? 'text-gray-500 dark:text-gray-400' : 'text-amber-700 dark:text-amber-300'"
+              >
+                {{ policyForm.wallet_enabled ? t('team.members.walletEnabledHint') : t('team.members.walletDisabledHint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-test="member-policy-wallet-enabled-toggle"
+              :aria-checked="policyForm.wallet_enabled"
+              class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+              :class="policyForm.wallet_enabled ? 'bg-primary-600' : 'bg-gray-300 dark:bg-dark-600'"
+              @click="policyForm.wallet_enabled = !policyForm.wallet_enabled"
+            >
+              <span
+                class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
+                :class="policyForm.wallet_enabled ? 'translate-x-4' : 'translate-x-0'"
+              />
+            </button>
+          </div>
+        </div>
         <div v-if="isOwner" class="grid gap-4 sm:grid-cols-2">
           <div>
             <label class="input-label">{{ t('team.common.role') }}</label>
@@ -281,18 +363,18 @@
             <input v-model.number="policyForm.max_api_keys" type="number" min="0" class="input mt-1 w-full" />
           </div>
         </div>
-        <div class="grid gap-4 sm:grid-cols-3">
+        <div class="grid gap-4 sm:grid-cols-3" :class="!policyForm.wallet_enabled ? 'opacity-55' : ''">
           <div>
             <label class="input-label">{{ t('team.common.dailyCap') }}</label>
-            <input v-model.number="policyForm.daily_budget_cap" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+            <input v-model.number="policyForm.daily_budget_cap" type="number" step="0.01" min="0" :disabled="!policyForm.wallet_enabled" class="input mt-1 w-full" />
           </div>
           <div>
             <label class="input-label">{{ t('team.common.monthlyCap') }}</label>
-            <input v-model.number="policyForm.monthly_budget_cap" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+            <input v-model.number="policyForm.monthly_budget_cap" type="number" step="0.01" min="0" :disabled="!policyForm.wallet_enabled" class="input mt-1 w-full" />
           </div>
           <div>
             <label class="input-label">{{ t('team.members.alertThreshold') }}</label>
-            <input v-model.number="policyForm.alert_threshold_pct" type="number" min="0" max="100" class="input mt-1 w-full" />
+            <input v-model.number="policyForm.alert_threshold_pct" type="number" min="0" max="100" :disabled="!policyForm.wallet_enabled" class="input mt-1 w-full" />
           </div>
         </div>
         <div class="grid gap-4 sm:grid-cols-3">
@@ -494,14 +576,49 @@
           />
         </div>
 
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label class="input-label">{{ t('team.members.defaultDailyCap') }}</label>
-            <input v-model.number="inviteForm.default_daily_cap" type="number" min="0" step="0.01" class="input mt-1 w-full" />
+        <!-- Team Wallet Preset for Invited Members -->
+        <div
+          class="space-y-3 rounded-xl border px-3.5 py-3 transition"
+          :class="inviteForm.default_wallet_enabled
+            ? 'border-gray-200 bg-gray-50/50 dark:border-dark-600 dark:bg-dark-900/40'
+            : 'border-amber-200/80 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-950/20'"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-xs font-semibold text-gray-900 dark:text-white">
+                {{ t('team.members.inviteWalletEnabledLabel') }}
+              </p>
+              <p
+                class="mt-0.5 text-[11px] leading-4"
+                :class="inviteForm.default_wallet_enabled ? 'text-gray-500 dark:text-gray-400' : 'text-amber-700 dark:text-amber-300'"
+              >
+                {{ inviteForm.default_wallet_enabled ? t('team.members.inviteWalletEnabledHint') : t('team.members.inviteWalletDisabledHint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-test="invite-default-wallet-enabled-toggle"
+              :aria-checked="inviteForm.default_wallet_enabled"
+              class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+              :class="inviteForm.default_wallet_enabled ? 'bg-primary-600' : 'bg-gray-300 dark:bg-dark-600'"
+              @click="inviteForm.default_wallet_enabled = !inviteForm.default_wallet_enabled"
+            >
+              <span
+                class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
+                :class="inviteForm.default_wallet_enabled ? 'translate-x-4' : 'translate-x-0'"
+              />
+            </button>
           </div>
-          <div>
-            <label class="input-label">{{ t('team.members.defaultMonthlyCap') }}</label>
-            <input v-model.number="inviteForm.default_monthly_cap" type="number" min="0" step="0.01" class="input mt-1 w-full" />
+          <div v-if="inviteForm.default_wallet_enabled" data-test="invite-default-budget-fields" class="grid gap-4 border-t border-gray-200/70 pt-3 dark:border-dark-600/80 sm:grid-cols-2">
+            <div>
+              <label class="input-label">{{ t('team.members.defaultDailyCap') }}</label>
+              <input v-model.number="inviteForm.default_daily_cap" type="number" min="0" step="0.01" class="input mt-1 w-full" />
+            </div>
+            <div>
+              <label class="input-label">{{ t('team.members.defaultMonthlyCap') }}</label>
+              <input v-model.number="inviteForm.default_monthly_cap" type="number" min="0" step="0.01" class="input mt-1 w-full" />
+            </div>
           </div>
         </div>
 
@@ -619,6 +736,7 @@ const EXPIRES_PRESETS = [
 const props = defineProps<{
   team: Team
   members: TeamMember[]
+  currentUserId?: number
   availableGroups: TeamAvailableGroup[]
   subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
@@ -636,6 +754,21 @@ const appStore = useAppStore()
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
+
+const ROLE_DISPLAY_ORDER: Record<string, number> = { owner: 0, admin: 1, member: 2 }
+const sortedMembers = computed(() =>
+  [...props.members].sort((a, b) => {
+    const rankDiff = (ROLE_DISPLAY_ORDER[a.role] ?? 9) - (ROLE_DISPLAY_ORDER[b.role] ?? 9)
+    if (rankDiff !== 0) return rankDiff
+    return a.user_id - b.user_id
+  })
+)
+
+function isPeerRedacted(m: TeamMember): boolean {
+  if (isManager.value) return false
+  if (m.details_redacted === true) return true
+  return Boolean(props.currentUserId && m.user_id !== props.currentUserId)
+}
 const teamEffectiveConcurrency = computed(() => props.team.effective_concurrency ?? props.team.concurrency ?? 0)
 const canCreateInvite = computed(() => isManager.value && props.writesEnabled && props.team.status === 'active')
 const isSeatMode = computed(
@@ -686,6 +819,7 @@ const processingAction = ref(false)
 
 const policyForm = reactive({
   role: 'member' as 'admin' | 'member',
+  wallet_enabled: true,
   daily_budget_cap: 0,
   monthly_budget_cap: 0,
   alert_threshold_pct: 80,
@@ -709,6 +843,7 @@ const inviteForm = reactive({
   role: 'member' as 'admin' | 'member',
   max_uses: 1,
   expires_in_hours: 24,
+  default_wallet_enabled: true,
   default_daily_cap: 0,
   default_monthly_cap: 0,
 })
@@ -775,9 +910,22 @@ async function loadInvitations() {
   }
 }
 
+function formatInviteWalletBudget(inv: TeamInvitation): string {
+  const daily = Number(inv.default_daily_cap) || 0
+  const monthly = Number(inv.default_monthly_cap) || 0
+  if (daily <= 0 && monthly <= 0) {
+    return t('team.members.inviteWalletUnlimited')
+  }
+  const parts: string[] = []
+  if (daily > 0) parts.push(`${t('team.common.daily')} $${daily}`)
+  if (monthly > 0) parts.push(`${t('team.common.monthly')} $${monthly}`)
+  return parts.join(' / ')
+}
+
 function openPolicyModal(m: TeamMember) {
   editingMember.value = m
   policyForm.role = m.role === 'admin' ? 'admin' : 'member'
+  policyForm.wallet_enabled = m.wallet_enabled !== false
   policyForm.daily_budget_cap = m.daily_budget_cap
   policyForm.monthly_budget_cap = m.monthly_budget_cap
   policyForm.alert_threshold_pct = m.alert_threshold_pct
@@ -793,6 +941,7 @@ async function submitPolicy() {
   submittingPolicy.value = true
   try {
     const payload: TeamMemberPatchRequest = {
+      wallet_enabled: Boolean(policyForm.wallet_enabled),
       daily_budget_cap: Number(policyForm.daily_budget_cap) || 0,
       monthly_budget_cap: Number(policyForm.monthly_budget_cap) || 0,
       alert_threshold_pct: Number(policyForm.alert_threshold_pct) || 0,
@@ -853,6 +1002,7 @@ function openInviteModal() {
   inviteForm.role = 'member'
   inviteForm.max_uses = 1
   inviteForm.expires_in_hours = 24
+  inviteForm.default_wallet_enabled = true
   inviteForm.default_daily_cap = 0
   inviteForm.default_monthly_cap = 0
   customMaxUses.value = false
@@ -864,14 +1014,16 @@ async function submitInvitation() {
   submittingInvite.value = true
   try {
     const isLink = inviteForm.invite_type === 'link'
+    const allowWallet = Boolean(inviteForm.default_wallet_enabled)
     const created = await teamAPI.createInvitation(props.team.id, {
       invite_type: inviteForm.invite_type,
       target_email: isLink ? undefined : inviteForm.target_email,
       role: isLink ? 'member' : isOwner.value ? inviteForm.role : 'member',
       max_uses: isLink ? Math.max(1, Math.min(100, Number(inviteForm.max_uses) || 1)) : 1,
       expires_in_hours: Math.max(1, Math.min(720, Number(inviteForm.expires_in_hours) || 24)),
-      default_daily_cap: Number(inviteForm.default_daily_cap) || 0,
-      default_monthly_cap: Number(inviteForm.default_monthly_cap) || 0,
+      default_wallet_enabled: allowWallet,
+      default_daily_cap: allowWallet ? (Number(inviteForm.default_daily_cap) || 0) : 0,
+      default_monthly_cap: allowWallet ? (Number(inviteForm.default_monthly_cap) || 0) : 0,
     })
     showInviteModal.value = false
     createdInvite.value = created

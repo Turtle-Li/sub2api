@@ -36,6 +36,7 @@
             <div
               v-for="tab in userTopNavTabs"
               :key="tab.key"
+              :data-test="`top-nav-${tab.key}`"
               class="group/nav relative"
             >
               <router-link
@@ -44,6 +45,12 @@
                 :class="{ 'is-active': tab.active }"
               >
                 <span>{{ tab.label }}</span>
+                <ReminderBadge
+                  v-if="topNavTabReminderCount(tab) > 0"
+                  :count="topNavTabReminderCount(tab)"
+                  corner
+                  class="absolute -right-0.5 -top-0.5 !ring-[#0d1018]"
+                />
                 <svg
                   v-if="tab.children?.length"
                   class="ml-1 h-3 w-3 opacity-55 transition-transform duration-150 group-hover/nav:rotate-180"
@@ -69,7 +76,17 @@
                     class="us-top-submenu-item"
                     :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
                   >
-                    <span class="block text-[12.5px] font-medium">{{ child.label }}</span>
+                    <span class="flex items-center text-[12.5px] font-medium">
+                      <span class="relative inline-flex max-w-full items-center">
+                        <span class="truncate">{{ child.label }}</span>
+                        <ReminderBadge
+                          v-if="topNavChildReminderCount(child) > 0"
+                          :count="topNavChildReminderCount(child)"
+                          corner
+                          class="absolute -right-4 -top-1 !ring-[#151a26]"
+                        />
+                      </span>
+                    </span>
                     <span v-if="child.desc" class="mt-0.5 block text-[11px] text-[#8d96ab]">{{ child.desc }}</span>
                   </router-link>
                 </div>
@@ -101,23 +118,21 @@
         class="flex shrink-0 items-center gap-2.5"
         data-test="studio-header-right"
       >
-        <!-- Prominent Direct AI CLI Entry -->
+        <!-- Compact Direct CLI Entry -->
         <router-link
           to="/settings/cli"
-          :title="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
-          :aria-label="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
+          :title="isEnLocale ? 'AI CLI Setup' : 'CLI 一键配置'"
+          :aria-label="isEnLocale ? 'AI CLI Setup' : 'CLI 一键配置'"
           data-test="header-ai-cli"
-          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-semibold transition-all active:scale-[0.98]"
+          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12px] font-medium tracking-[0.01em] transition-all active:scale-[0.98]"
           :class="{ 'is-active': route.path.startsWith('/settings/cli') }"
         >
-          <span class="us-cli-cta-dot h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
-          <Icon name="terminal" size="xs" class="shrink-0" aria-hidden="true" />
-          <span class="hidden sm:inline">{{ isEnLocale ? 'Connect CLI' : '接入 CLI' }}</span>
-          <span class="sm:hidden">CLI</span>
+          <Icon name="terminal" size="xs" class="shrink-0 opacity-85" aria-hidden="true" />
+          <span>CLI</span>
         </router-link>
 
-        <!-- Subtle Notification Trigger -->
-        <AnnouncementBell class="us-studio-bell shrink-0" />
+        <!-- Unified Message Center Trigger -->
+        <AnnouncementBell variant="studio" class="us-studio-bell shrink-0" />
 
         <!-- Active Subscription Compact Pill (renders only when user has active subscriptions) -->
         <SubscriptionProgressMini v-if="subscriptionFeatureEnabled" class="us-studio-sub shrink-0" />
@@ -444,24 +459,38 @@
                 </router-link>
               </div>
 
-              <!-- Preferences Row: Clean Text Language Switch + Classic UI Toggle -->
+              <!-- Preferences Row: Unified Segmented Language Switch + Classic UI Toggle -->
               <div class="space-y-2 border-t border-white/[0.08] px-3.5 py-3">
                 <div class="flex items-center justify-between">
                   <span class="text-[11.5px] text-[#8d96ab]">{{ isEnLocale ? 'Language' : '界面语言' }}</span>
-                  <div class="inline-flex rounded-full border border-white/[0.1] bg-white/[0.04] p-0.5">
+                  <div
+                    role="group"
+                    :aria-label="isEnLocale ? 'Switch language' : '切换界面语言'"
+                    class="inline-flex h-7 items-center rounded-full border border-white/[0.12] bg-white/[0.045] p-[2.5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                  >
                     <button
                       type="button"
+                      :aria-pressed="!isEnLocale"
                       @click="handleStudioLocale('zh')"
-                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                      :class="!isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                      class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
+                      :class="
+                        !isEnLocale
+                          ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.28)]'
+                          : 'text-[#8d98b0] hover:text-white'
+                      "
                     >
-                      中文
+                      中
                     </button>
                     <button
                       type="button"
+                      :aria-pressed="isEnLocale"
                       @click="handleStudioLocale('en')"
-                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                      :class="isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                      class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
+                      :class="
+                        isEnLocale
+                          ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.28)]'
+                          : 'text-[#8d98b0] hover:text-white'
+                      "
                     >
                       EN
                     </button>
@@ -1099,9 +1128,11 @@ import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { tryUseReminderStore } from '@/stores/reminders'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
+import ReminderBadge from '@/components/common/ReminderBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { BRAND_MEDIA } from '@/config/brandMedia'
@@ -1125,6 +1156,44 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
+const reminderStore = tryUseReminderStore()
+
+function topNavPathOf(to: string | { path: string; query?: Record<string, string> }): string {
+  return typeof to === 'string' ? to : to.path
+}
+
+function topNavChildReminderCount(child: TopNavChild): number {
+  if (!reminderStore) return 0
+  return reminderStore.getPathCount(topNavPathOf(child.to))
+}
+
+function topNavTabReminderCount(tab: TopNavTab): number {
+  if (!reminderStore) return 0
+  let total = reminderStore.getPathCount(topNavPathOf(tab.to))
+  if (tab.children?.length) {
+    const seen = new Set<string>([topNavPathOf(tab.to)])
+    for (const child of tab.children) {
+      const p = topNavPathOf(child.to)
+      if (seen.has(p)) continue
+      seen.add(p)
+      total += reminderStore.getPathCount(p)
+    }
+  }
+  return total
+}
+
+watch(
+  () => authStore.isAuthenticated,
+  (authed) => {
+    if (!reminderStore) return
+    if (authed) {
+      void reminderStore.fetchSummary()
+    } else {
+      reminderStore.reset()
+    }
+  },
+  { immediate: true }
+)
 
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
 const isUserRoute = computed(() => !route.path.startsWith('/admin'))
@@ -1185,8 +1254,21 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.playground)) {
     studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
   }
+
+  const modelsChildren: TopNavChild[] = []
   if (modelPlazaEnabled.value) {
-    studioChildren.push({ label: isEn ? 'Model Plaza' : '模型广场', desc: isEn ? 'Catalog & live pricing' : '全线模型与实时定价', to: { path: '/model-plaza', query: { embedded: '1' } } })
+    modelsChildren.push({
+      label: isEn ? 'Model Plaza' : '模型广场',
+      desc: isEn ? 'Catalog & live pricing' : '全线模型与实时定价',
+      to: { path: '/model-plaza', query: { embedded: '1' } },
+    })
+  }
+  if (channelStatusEnabled.value) {
+    modelsChildren.push({
+      label: isEn ? 'Model Status' : '模型状态',
+      desc: isEn ? 'Live availability & latency' : '实时可用性与延迟监控',
+      to: '/monitor',
+    })
   }
 
   const devChildren: TopNavChild[] = [
@@ -1198,9 +1280,6 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   }
   if (isFeatureFlagEnabled(FeatureFlags.availableChannels)) {
     devChildren.push({ label: isEn ? 'Channels' : '可用渠道', desc: isEn ? 'Routes & multipliers' : '路由池与倍率查看', to: '/available-channels' })
-  }
-  if (channelStatusEnabled.value) {
-    devChildren.push({ label: isEn ? 'Node Status' : '模型健康状态', desc: isEn ? 'Live latency monitor' : '节点实时监控', to: '/monitor' })
   }
 
   const billingChildren: TopNavChild[] = []
@@ -1227,7 +1306,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     })
   }
 
-  return [
+  const tabs: TopNavTab[] = [
     {
       key: 'overview',
       label: isEn ? 'Workspace' : '工作台',
@@ -1244,10 +1323,24 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/image-studio') ||
         p.startsWith('/creative-canvas') ||
         p.startsWith('/batch-image') ||
-        p.startsWith('/playground') ||
-        p.startsWith('/model-plaza'),
+        p.startsWith('/playground'),
       children: studioChildren,
     },
+  ]
+
+  if (modelsChildren.length > 0) {
+    tabs.push({
+      key: 'models',
+      label: modelPlazaEnabled.value
+        ? (isEn ? 'Model Plaza' : '模型广场')
+        : (isEn ? 'Model Status' : '模型状态'),
+      to: modelsChildren[0].to,
+      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status'),
+      children: modelsChildren.length > 1 ? modelsChildren : undefined,
+    })
+  }
+
+  tabs.push(
     {
       key: 'developer',
       label: isEn ? 'API & CLI' : 'API 与 CLI',
@@ -1255,7 +1348,6 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       active:
         p.startsWith('/keys') ||
         p.startsWith('/available-channels') ||
-        p.startsWith('/monitor') ||
         p.startsWith('/settings/cli') ||
         p.startsWith('/settings/mcp'),
       children: devChildren,
@@ -1278,7 +1370,9 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/redeem'),
       children: billingChildren,
     },
-  ]
+  )
+
+  return tabs
 })
 
 const user = computed(() => authStore.user)

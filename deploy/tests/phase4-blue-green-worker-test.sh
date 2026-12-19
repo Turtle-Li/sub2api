@@ -212,7 +212,11 @@ PY
 printf '#!/bin/sh\nprintf "0\\n"\n' >"$ROOT/bin/id"
 cat >"$ROOT/bin/flock" <<'SH'
 #!/usr/bin/env bash
-[ "$*" = '-n 8' ] || exit 1
+printf '%s\n' "$*" >>"$FIXTURE_ROOT/flock-args"
+case "$*" in
+  '-n 8'|'-w '[0-9]*' 8') ;;
+  *) exit 1 ;;
+esac
 printf 'lock\n' >>"$FIXTURE_ROOT/events"
 [ "${LOCK_BUSY:-0}" = 0 ]
 SH
@@ -227,6 +231,10 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 has() { grep -Fq -- "$2" "$1" || fail "missing $2 in ${1##*/}"; }
 lacks() { if grep -Fq -- "$2" "$1"; then fail "unexpected $2 in ${1##*/}"; fi; }
 run_worker() {
+  local -a extra_env=()
+  if [ "${LOCK_WAIT_SET:-0}" = 1 ]; then
+    extra_env+=("SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS=${LOCK_WAIT-}")
+  fi
   env -i "PATH=$ROOT/bin:$PATH" "TMPDIR=$ROOT/tmp" "FIXTURE_ROOT=$ROOT" \
     "SUB2API_APP_DIR=$ROOT" \
     SUB2API_WORKER_RELEASE_HEALTH_ATTEMPTS=1 \
@@ -238,6 +246,7 @@ run_worker() {
     "SUB2API_INTERNAL_HEALTH_TOKEN_FILE=${TOKEN_FILE:-}" "SUB2API_WORKER_BACKGROUND_STATE_FILE=${BACKGROUND_FILE:-}" \
     "SUB2API_TRAFFIC_STATE_FILE_HOST=$ROOT/traffic-state" \
     "SUB2API_WORKER_HEALTH_ADDR=${WORKER_ADDR:-127.0.0.1:18089}" "SUB2API_WORKER_CONTAINER=${WORKER_NAME:-sub2api-worker}" \
+    ${extra_env[@]+"${extra_env[@]}"} \
     bash "$DIR/../sub2api-worker-release.sh" "$@" >"$ROOT/output" 2>&1
 }
 fixture() { "$ROOT/bin/docker" fixture "$@"; }
@@ -257,10 +266,28 @@ PY
 fixture reset
 run_worker --status
 has "$ROOT/output" 'exists=false'
+: >"$ROOT/flock-args"
 if HOLD_LOCK=true LOCK_BUSY=1 run_worker --sync sub2api:fixed-one; then fail 'busy lock allowed create'; fi
 has "$ROOT/output" 'maintenance or runtime recovery is already running'
+has "$ROOT/flock-args" '-w 15 8'
 lacks "$ROOT/events" 'create'
+for bad_wait in '' '08' 'abc' '121' '18446744073709551616' '18446744073709551631'; do
+  : >"$ROOT/events"
+  if HOLD_LOCK=true LOCK_WAIT_SET=1 LOCK_WAIT="$bad_wait" run_worker --sync sub2api:fixed-one; then
+    fail "worker accepted invalid SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS=${bad_wait}"
+  fi
+  has "$ROOT/output" 'SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS must be an integer between 0 and 120'
+  lacks "$ROOT/events" 'create'
+done
+: >"$ROOT/flock-args"
+if HOLD_LOCK=true LOCK_WAIT_SET=1 LOCK_WAIT=0 LOCK_BUSY=1 run_worker --sync sub2api:fixed-one; then fail 'zero-wait busy lock allowed create'; fi
+has "$ROOT/flock-args" '-n 8'
+: >"$ROOT/flock-args"
+HOLD_LOCK=true LOCK_WAIT_SET=1 LOCK_WAIT=30 run_worker --status
+has "$ROOT/flock-args" '-w 30 8'
+: >"$ROOT/flock-args"
 HOLD_LOCK=true run_worker --sync sub2api:fixed-one
+has "$ROOT/flock-args" '-w 15 8'
 check_old
 has "$ROOT/output" 'source=sub2api-green ready=true'
 run_worker --status

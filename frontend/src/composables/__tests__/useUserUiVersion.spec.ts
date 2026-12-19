@@ -21,32 +21,32 @@ describe('useUserUiVersion', () => {
     vi.restoreAllMocks()
   })
 
-  it('defaults to classic UI during gradual rollout when no preference is stored', () => {
-    expect(DEFAULT_USER_UI_VERSION).toBe('classic')
+  it('defaults to next UI when no preference is stored', () => {
+    expect(DEFAULT_USER_UI_VERSION).toBe('next')
     const { uiVersion, isClassicUi, isNextUi } = useUserUiVersion()
-    expect(uiVersion.value).toBe('classic')
-    expect(isClassicUi.value).toBe(true)
-    expect(isNextUi.value).toBe(false)
-  })
-
-  it('persists toggle between classic and next and restores theme on classic return', () => {
-    const { uiVersion, isNextUi } = useUserUiVersion()
-
-    // Switch to new UI: applies dark charcoal by default when user has no saved light preference
-    const next1 = toggleUserUiVersion()
-    expect(next1).toBe('next')
     expect(uiVersion.value).toBe('next')
     expect(isNextUi.value).toBe(true)
-    expect(window.localStorage.getItem(USER_UI_VERSION_STORAGE_KEY)).toBe('next')
-    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(isClassicUi.value).toBe(false)
+  })
+
+  it('persists toggle between next and classic and restores theme on classic return', () => {
+    const { uiVersion, isNextUi } = useUserUiVersion()
 
     // Switch back to classic UI: restores light mode when system prefers light & no saved theme
-    const next2 = toggleUserUiVersion()
-    expect(next2).toBe('classic')
+    const next1 = toggleUserUiVersion()
+    expect(next1).toBe('classic')
     expect(uiVersion.value).toBe('classic')
     expect(isNextUi.value).toBe(false)
     expect(window.localStorage.getItem(USER_UI_VERSION_STORAGE_KEY)).toBe('classic')
     expect(document.documentElement.classList.contains('dark')).toBe(false)
+
+    // Switch back to next UI: applies dark charcoal studio aesthetic
+    const next2 = toggleUserUiVersion()
+    expect(next2).toBe('next')
+    expect(uiVersion.value).toBe('next')
+    expect(isNextUi.value).toBe(true)
+    expect(window.localStorage.getItem(USER_UI_VERSION_STORAGE_KEY)).toBe('next')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
   })
 
   it('forces unified dark mode in next UI even if classic saved light, and restores light on classic return', () => {
@@ -67,12 +67,12 @@ describe('useUserUiVersion', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true)
   })
 
-  it('supports URL query override ?ui=next and persists it', () => {
-    window.history.replaceState({}, '', '/dashboard?ui=next')
+  it('supports URL query override ?ui=classic and persists it', () => {
+    window.history.replaceState({}, '', '/dashboard?ui=classic')
     __resetUserUiVersionForTest()
-    const { uiVersion, isNextUi } = useUserUiVersion()
-    expect(uiVersion.value).toBe('next')
-    expect(isNextUi.value).toBe(true)
-    expect(window.localStorage.getItem(USER_UI_VERSION_STORAGE_KEY)).toBe('next')
+    const { uiVersion, isClassicUi } = useUserUiVersion()
+    expect(uiVersion.value).toBe('classic')
+    expect(isClassicUi.value).toBe(true)
+    expect(window.localStorage.getItem(USER_UI_VERSION_STORAGE_KEY)).toBe('classic')
   })
 })

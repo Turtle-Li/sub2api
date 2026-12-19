@@ -12,6 +12,12 @@ two consecutive probe failures or uncalibrated partial unexpected-model rounds
 send notify-only Feishu alerts (without pausing scheduling) when
 `notify_on_mismatch` is enabled. Accounts already paused stay paused.
 
+Since 2026-12-19, per owner requirement:
+- Feishu alerts include the sanitized account name alongside the numeric account ID (`账号：<name>（ID：<id>）`), while still excluding credentials, prompts, provider responses and webhook URLs.
+- Calibrated mismatches are classified into `minor` (adjacent minor-version drift within the same family, major version and tier, e.g. `gpt-6.3-astra → gpt-6.2-astra`, notify-only without pausing) and `severe` (cross-generation, cross-tier, or multi-minor degradation, e.g. `gpt-6.3-astra → gpt-5.6-luna`).
+- When `pause_on_mismatch` is enabled and a `severe` mismatch occurs, both business scheduling (`SetSchedulable(false)`) and regular ModelTrace probing are paused via `extra.modeltrace.auto_pause`.
+- When `auto_recover_paused_account` is also enabled, the scheduler runs one verification probe after `auto_recovery_cooldown_hours` (default `24`, range `1–168`, e.g. 24h or 36h): a `match` or `minor` result automatically restores `SetSchedulable(true)` and regular monitoring (sending a Feishu recovery notice if notifications are enabled); a repeated `severe` result extends another cooldown cycle; an `inconclusive` probe retries after 1 hour without resuming traffic. Manual admin resumption clears `auto_pause` automatically.
+
 ## Legacy Behavior
 
 Legacy probes record their mapped expected model, verdict and action outcomes

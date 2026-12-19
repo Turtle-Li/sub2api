@@ -62,6 +62,9 @@ type VideoStudioJob struct {
 	Receipt           string                 `json:"-"`
 	MediaArchived     bool                   `json:"media_archived,omitempty"`
 	MediaSizeBytes    int64                  `json:"media_size_bytes,omitempty"`
+	MediaSHA256       string                 `json:"content_sha256,omitempty"`
+	MediaProbe        *MediaStreamProbe      `json:"media_probe,omitempty"`
+	MediaRef          *MediaAssetRef         `json:"media_ref,omitempty"`
 	MediaObjectKey    string                 `json:"-"`
 	MediaContentType  string                 `json:"-"`
 	PosterObjectKey   string                 `json:"-"`
@@ -144,6 +147,27 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	if j.Status == "submitting" && now.Sub(j.CreatedAt) > 5*time.Minute {
 		j.Status = "uncertain"
 	}
+	j.MediaSHA256 = NormalizeSHA256Hex(j.MediaSHA256)
+	if j.MediaProbe != nil {
+		j.MediaProbe = j.MediaProbe.Clone()
+	}
+	if j.ID != "" {
+		fetchable := j.Status == "completed" && j.MediaDeletedAt == nil && (j.MediaArchived || j.Receipt != "")
+		fetchPath := ""
+		if fetchable {
+			fetchPath = "/video/jobs/" + j.ID + "/content"
+		}
+		j.MediaRef = &MediaAssetRef{
+			ResourceType:  MediaResourceTypeVideo,
+			ResourceID:    j.ID,
+			TakeID:        j.ID,
+			ContentSHA256: j.MediaSHA256,
+			ByteSize:      j.MediaSizeBytes,
+			MimeType:      strings.TrimSpace(j.MediaContentType),
+			Fetchable:     fetchable,
+			FetchPath:     fetchPath,
+		}
+	}
 	return j
 }
 
@@ -152,6 +176,12 @@ var ErrVideoStudioNotFound = errors.New("video studio job not found")
 // Writes only metadata observed in the delivered file; it cannot affect a wallet or a receipt.
 type VideoStudioDurationWriter interface {
 	RecordVideoStudioDuration(context.Context, VideoStudioJob, int64) error
+}
+
+// VideoStudioMediaMetadataWriter optionally persists measured stream probe metadata alongside
+// actual_duration_ms while keeping legacy VideoStudioDurationWriter implementations compatible.
+type VideoStudioMediaMetadataWriter interface {
+	RecordVideoStudioMediaMetadata(context.Context, VideoStudioJob, int64, *MediaStreamProbe) error
 }
 
 type VideoStudioStore interface {

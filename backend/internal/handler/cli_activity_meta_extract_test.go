@@ -135,3 +135,67 @@ func TestUserUsageWalletScopeQueryParam(t *testing.T) {
 		t.Fatalf("expected 400 for invalid wallet_scope, got %d", rec.Code)
 	}
 }
+
+func TestBuildVideoAndImageActivityMetaAndLargePayloadModelPeek(t *testing.T) {
+	t.Parallel()
+
+	// Large >64KiB payload with base64 reference image must still yield model via peekModelFieldFromRaw.
+	largePadding := strings.Repeat("A", 80<<10)
+	largeRaw := []byte(`{"model":"muse-video","seconds":30,"size":"16:9","references":["data:image/png;base64,` + largePadding + `"]}`)
+	if got := peekModelFieldFromRaw(largeRaw); got != "muse-video" {
+		t.Fatalf("expected muse-video from large payload, got %q", got)
+	}
+
+	// Video submission metadata extraction across modes.
+	vm := buildVideoStudioActivityMeta(studioSubmission{
+		Model:      "muse-video",
+		Seconds:    30,
+		Size:       "16:9",
+		Prompt:     "barista",
+		References: studioReferences{"data:image/png;base64,abc"},
+	})
+	if vm == nil || vm.DurationSec != 30 || vm.Resolution != "16:9" || vm.Mode != "image_to_video" || !vm.HasReferenceImage {
+		t.Fatalf("unexpected muse ref video meta: %+v", vm)
+	}
+
+	vmExtend := buildVideoStudioActivityMeta(studioSubmission{
+		Model:     "muse-video",
+		Seconds:   15,
+		Size:      "9:16",
+		VideoMode: "extend",
+	})
+	if vmExtend == nil || vmExtend.Mode != "extend" || vmExtend.DurationSec != 15 {
+		t.Fatalf("unexpected extend video meta: %+v", vmExtend)
+	}
+
+	vmFrames := buildVideoStudioActivityMeta(studioSubmission{
+		Model:   "seedance-2.5",
+		Seconds: 21,
+		Size:    "720x1280",
+		First:   "https://example.com/a.png",
+		Last:    "https://example.com/b.png",
+	})
+	if vmFrames == nil || vmFrames.Mode != "first_last_frame" || vmFrames.DurationSec != 21 || vmFrames.Resolution != "720x1280" {
+		t.Fatalf("unexpected frames video meta: %+v", vmFrames)
+	}
+
+	// Image submission metadata extraction.
+	im := buildBatchImageActivityMeta(service.BatchImageSubmitRequest{
+		Model:       "gemini-3.1-flash-image",
+		ImageSize:   "2K",
+		AspectRatio: "16:9",
+		Items: []service.BatchImageSubmitItem{
+			{Prompt: "scene 1", OutputCount: 2},
+			{Prompt: "scene 2", ReferenceImages: []service.BatchImageReferenceInput{{ID: "r1"}}},
+		},
+	})
+	if im == nil || im.ImageCount != 3 || im.Resolution != "2K" || im.AspectRatio != "16:9" || !im.HasReferenceImage || im.Mode != "image_to_image" {
+		t.Fatalf("unexpected batch image meta: %+v", im)
+	}
+
+	// Response parser fallback captures model from data.model.
+	parsed := parseCLIActivityResponse([]byte(`{"ok":true,"data":{"id":"job-1","model":"seedance-2.5","status":"queued"}}`))
+	if parsed.resourceID != "job-1" || parsed.model != "seedance-2.5" {
+		t.Fatalf("unexpected parsed response: %+v", parsed)
+	}
+}

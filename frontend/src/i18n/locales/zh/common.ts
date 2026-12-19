@@ -165,6 +165,8 @@ export default {
   nav: {
     dashboard: '仪表盘',
     announcements: '公告',
+    supportKbAudit: 'AI 客服审核',
+    supportKbAuditDesc: '审核 AI 客服未解问题与用户点踩反馈，持续优化知识库',
     apiKeys: 'API 密钥',
     batchImage: '批量生图',
     usage: '使用记录',

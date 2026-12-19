@@ -2,9 +2,10 @@
   <div ref="rootRef" class="relative inline-block text-left">
     <button
       type="button"
-      class="group flex min-w-[230px] max-w-[320px] items-center justify-between gap-3 rounded-xl border border-gray-200/90 bg-white px-3 py-2 text-left shadow-sm transition hover:border-primary-300 hover:shadow dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-500/60"
-      :aria-expanded="open"
-      aria-haspopup="listbox"
+      class="group flex min-w-[230px] max-w-[320px] items-center justify-between gap-3 rounded-xl border border-gray-200/90 bg-white px-3 py-2 text-left shadow-sm transition dark:border-dark-600 dark:bg-dark-800"
+      :class="hasDropdown ? 'hover:border-primary-300 hover:shadow dark:hover:border-primary-500/60' : 'cursor-default'"
+      :aria-expanded="hasDropdown ? open : undefined"
+      :aria-haspopup="hasDropdown ? 'listbox' : undefined"
       @click="toggleOpen"
     >
       <div class="flex min-w-0 items-center gap-2.5">
@@ -33,6 +34,7 @@
       </div>
 
       <svg
+        v-if="hasDropdown"
         class="h-4 w-4 shrink-0 text-gray-400 transition-transform duration-200 group-hover:text-gray-600 dark:group-hover:text-gray-200"
         :class="{ 'rotate-180': open }"
         fill="none"
@@ -53,7 +55,7 @@
       leave-to-class="translate-y-1 opacity-0 scale-95"
     >
       <div
-        v-if="open"
+        v-if="open && hasDropdown"
         role="listbox"
         class="absolute left-0 z-40 mt-2 w-80 origin-top-left rounded-2xl border border-gray-200 bg-white shadow-xl ring-1 ring-black/5 dark:border-dark-600 dark:bg-dark-800 dark:ring-white/5"
       >
@@ -117,7 +119,11 @@
           </button>
         </div>
 
-        <div class="rounded-b-2xl border-t border-gray-100 bg-gray-50/70 p-1.5 dark:border-dark-700 dark:bg-dark-900/50">
+        <div
+          v-if="allowCreateOrJoin"
+          data-test="switcher-create-or-join-actions"
+          class="rounded-b-2xl border-t border-gray-100 bg-gray-50/70 p-1.5 dark:border-dark-700 dark:bg-dark-900/50"
+        >
           <div
             v-if="writesEnabled"
             class="group/create relative"
@@ -175,8 +181,10 @@ const props = withDefaults(defineProps<{
   modelValue: number
   writesEnabled: boolean
   canCreateTeam?: boolean
+  allowCreateOrJoin?: boolean
 }>(), {
   canCreateTeam: false,
+  allowCreateOrJoin: true,
 })
 
 const emit = defineEmits<{
@@ -189,6 +197,7 @@ const rootRef = ref<HTMLElement | null>(null)
 const open = ref(false)
 
 const selectedTeam = computed(() => props.teams.find((item) => item.id === props.modelValue) || props.teams[0] || null)
+const hasDropdown = computed(() => props.teams.length > 1 || props.allowCreateOrJoin)
 
 function teamMonogram(name?: string): string {
   const trimmed = (name || '').trim()
@@ -203,6 +212,7 @@ function roleBadgeClass(role: TeamRole): string {
 }
 
 function toggleOpen() {
+  if (!hasDropdown.value) return
   open.value = !open.value
 }
 

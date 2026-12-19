@@ -28,12 +28,26 @@ func isBatchImageArchiveClientRequired(err error) bool {
 }
 
 func downloadImageFromResultArchive(ctx context.Context, c *client.Client, jobID, itemID, outPath string) (int64, string, error) {
+	res, err := downloadImageFromResultArchiveVerified(ctx, c, jobID, itemID, 0, outPath)
+	if err != nil {
+		return 0, "", err
+	}
+	return res.Bytes, res.ContentType, nil
+}
+
+// downloadImageFromResultArchiveVerified downloads the JSONL archive, extracts the target
+// image item at imageIndex, writes it atomically to outPath, and returns the SHA-256 of
+// the extracted image bytes (never the archive wrapper bytes).
+func downloadImageFromResultArchiveVerified(ctx context.Context, c *client.Client, jobID, itemID string, imageIndex int, outPath string) (client.DownloadResult, error) {
+	if imageIndex < 0 {
+		return client.DownloadResult{}, fmt.Errorf("invalid image index %d", imageIndex)
+	}
 	raw, _, err := c.DoJSON(ctx, client.RequestOptions{
 		Method: http.MethodGet,
 		Path:   "/image/jobs/" + url.PathEscape(jobID) + "/result-files",
 	})
 	if err != nil {
-		return 0, "", err
+		return client.DownloadResult{}, err
 	}
 	var listing struct {
 		Data []struct {
@@ -41,15 +55,15 @@ func downloadImageFromResultArchive(ctx context.Context, c *client.Client, jobID
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &listing); err != nil {
-		return 0, "", fmt.Errorf("decode result-files response: %w", err)
+		return client.DownloadResult{}, fmt.Errorf("decode result-files response: %w", err)
 	}
 	if len(listing.Data) == 0 {
-		return 0, "", errors.New("result archive has no downloadable files")
+		return client.DownloadResult{}, errors.New("result archive has no downloadable files")
 	}
 
 	tmpDir, err := os.MkdirTemp("", "ttapi-img-archive-*")
 	if err != nil {
-		return 0, "", err
+		return client.DownloadResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
@@ -61,24 +75,28 @@ func downloadImageFromResultArchive(ctx context.Context, c *client.Client, jobID
 		}
 		archivePath := filepath.Join(tmpDir, fmt.Sprintf("part-%d.jsonl", i))
 		if _, _, err := c.DownloadExternalSignedURL(ctx, signedURL, archivePath); err != nil {
-			return 0, "", err
+			return client.DownloadResult{}, err
 		}
-		imgBytes, mimeType, found, err := extractItemImageFromJSONL(archivePath, target)
+		imgBytes, mimeType, found, err := extractItemImageFromJSONL(archivePath, target, imageIndex)
 		if err != nil {
-			return 0, "", err
+			return client.DownloadResult{}, err
 		}
 		if !found {
 			continue
 		}
 		if err := writeBytesAtomic(outPath, imgBytes); err != nil {
-			return 0, "", err
+			return client.DownloadResult{}, err
 		}
-		return int64(len(imgBytes)), mimeType, nil
+		return client.DownloadResult{
+			Bytes:         int64(len(imgBytes)),
+			ContentType:   mimeType,
+			ContentSHA256: computeCLIBytesSHA256(imgBytes),
+		}, nil
 	}
-	return 0, "", fmt.Errorf("item %q not found in result archive", target)
+	return client.DownloadResult{}, fmt.Errorf("item %q not found in result archive", target)
 }
 
-func extractItemImageFromJSONL(archivePath, targetID string) ([]byte, string, bool, error) {
+func extractItemImageFromJSONL(archivePath, targetID string, imageIndex int) ([]byte, string, bool, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, "", false, err
@@ -93,7 +111,7 @@ func extractItemImageFromJSONL(archivePath, targetID string) ([]byte, string, bo
 		}
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 0 {
-			data, mime, ok, err := decodeArchiveRowImage(trimmed, targetID)
+			data, mime, ok, err := decodeArchiveRowImage(trimmed, targetID, imageIndex)
 			if err != nil {
 				return nil, "", false, err
 			}
@@ -140,7 +158,7 @@ type archiveRow struct {
 	} `json:"response"`
 }
 
-func decodeArchiveRowImage(raw []byte, targetID string) ([]byte, string, bool, error) {
+func decodeArchiveRowImage(raw []byte, targetID string, imageIndex int) ([]byte, string, bool, error) {
 	var row archiveRow
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return nil, "", false, nil
@@ -157,6 +175,7 @@ func decodeArchiveRowImage(raw []byte, targetID string) ([]byte, string, bool, e
 	if len(candidates) == 0 {
 		candidates = row.Candidates
 	}
+	seen := 0
 	for _, cand := range candidates {
 		for _, part := range cand.Content.Parts {
 			if part.Thought {
@@ -167,6 +186,10 @@ func decodeArchiveRowImage(raw []byte, targetID string) ([]byte, string, bool, e
 				inline = part.InlineAlt
 			}
 			if inline == nil || strings.TrimSpace(inline.Data) == "" {
+				continue
+			}
+			if seen != imageIndex {
+				seen++
 				continue
 			}
 			decoded, err := decodeBase64Flexible(inline.Data)
@@ -191,11 +214,18 @@ func decodeArchiveRowImage(raw []byte, targetID string) ([]byte, string, bool, e
 		if strings.TrimSpace(item.B64JSON) == "" {
 			continue
 		}
+		if seen != imageIndex {
+			seen++
+			continue
+		}
 		decoded, err := decodeBase64Flexible(item.B64JSON)
 		if err != nil {
 			return nil, "", false, fmt.Errorf("decode archive b64_json: %w", err)
 		}
 		return decoded, strings.ToLower(http.DetectContentType(decoded)), true, nil
+	}
+	if seen > 0 && imageIndex >= seen {
+		return nil, "", false, fmt.Errorf("item %q image_index %d out of range (count=%d)", targetID, imageIndex, seen)
 	}
 	return nil, "", false, fmt.Errorf("item %q matched in result archive but contained no image data", targetID)
 }

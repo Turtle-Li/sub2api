@@ -3,10 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -100,91 +103,201 @@ func (c *Client) DoJSON(ctx context.Context, opts RequestOptions) (json.RawMessa
 }
 
 // DoRaw sends an authenticated request and returns raw response bytes + headers
-// (for binary endpoints such as TTS synthesis).
+// (for binary endpoints). Rejects 206 Partial Content.
 func (c *Client) DoRaw(ctx context.Context, opts RequestOptions) ([]byte, http.Header, error) {
+	body, _, header, err := c.DoRawStrict(ctx, opts)
+	return body, header, err
+}
+
+// DoRawStrict sends an authenticated request for paid binary endpoints (such as TTS).
+// It rejects 206 Partial Content, validates Content-Length truncation, and preserves the
+// received HTTP status code and response headers even if reading the response body fails.
+func (c *Client) DoRawStrict(ctx context.Context, opts RequestOptions) ([]byte, int, http.Header, error) {
 	resp, body, err := c.doAuthenticated(ctx, opts)
 	if err != nil {
-		return nil, nil, err
+		if resp != nil {
+			return nil, resp.StatusCode, resp.Header, err
+		}
+		return nil, 0, nil, err
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		return nil, resp.StatusCode, resp.Header, &APIError{
+			StatusCode: resp.StatusCode,
+			Code:       "UNEXPECTED_PARTIAL_CONTENT",
+			Message:    "received unexpected 206 Partial Content response",
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.Header, parseAPIError(resp.StatusCode, resp.Header, body)
+		return nil, resp.StatusCode, resp.Header, parseAPIError(resp.StatusCode, resp.Header, body)
 	}
-	return body, resp.Header, nil
+	return body, resp.StatusCode, resp.Header, nil
+}
+
+// DownloadResult describes a completed streaming download and its verified digest.
+type DownloadResult struct {
+	Bytes         int64
+	ContentType   string
+	ContentSHA256 string
+	ExpectedSHA   string
+	Verified      bool
 }
 
 // DownloadAuthenticated downloads a binary artifact from an authenticated CLI API path
-// into outPath using streaming I/O (never buffering large binaries in memory or silently
-// truncating). If the server responds with a 302/307 redirect (e.g., short-lived signed
-// COS URL), it fetches the redirect target WITHOUT forwarding any Authorization header
-// and refuses further redirects.
+// into outPath using streaming I/O and atomic verified commit.
 func (c *Client) DownloadAuthenticated(ctx context.Context, path string, query url.Values, outPath string) (int64, string, error) {
+	res, err := c.DownloadAuthenticatedVerified(ctx, path, query, outPath)
+	if err != nil {
+		return 0, "", err
+	}
+	return res.Bytes, res.ContentType, nil
+}
+
+// DownloadAuthenticatedVerified downloads a binary artifact into outPath, preserving any
+// server-declared X-TTAPI-Content-Sha256 from the initial authenticated hop across 302/303/307
+// signed external redirects (without forwarding credentials or internal headers) and verifying
+// byte length and SHA-256 BEFORE renaming over outPath.
+func (c *Client) DownloadAuthenticatedVerified(ctx context.Context, path string, query url.Values, outPath string) (DownloadResult, error) {
 	resp, err := c.doAuthenticatedStream(ctx, RequestOptions{
 		Method: http.MethodGet,
 		Path:   path,
 		Query:  query,
 	})
 	if err != nil {
-		return 0, "", err
+		return DownloadResult{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusSeeOther {
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		rawExpectedSHA := strings.TrimSpace(resp.Header.Get("X-TTAPI-Content-Sha256"))
+		expectedSHA := normalizeSHA256Hex(rawExpectedSHA)
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if loc == "" {
-			return 0, "", errors.New("redirect response missing Location header")
+		if rawExpectedSHA != "" && expectedSHA == "" {
+			return DownloadResult{}, &APIError{
+				StatusCode:  http.StatusBadGateway,
+				Code:        "MALFORMED_CONTENT_HASH",
+				Message:     "server returned malformed X-TTAPI-Content-Sha256 header on download redirect",
+				RetryPolicy: "retry_download",
+			}
 		}
-		return c.DownloadExternalSignedURL(ctx, loc, outPath)
+		if loc == "" {
+			return DownloadResult{}, errors.New("redirect response missing Location header")
+		}
+		return c.DownloadExternalSignedURLVerified(ctx, loc, outPath, expectedSHA)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Never read or echo bodies of unsupported 3xx redirects (e.g. 301/308),
+		// because proxy/gateway HTML redirect pages often embed signed URLs.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return DownloadResult{}, &APIError{
+			StatusCode:  resp.StatusCode,
+			Code:        "UNSUPPORTED_DOWNLOAD_REDIRECT",
+			Message:     fmt.Sprintf("download received unsupported HTTP %d redirect", resp.StatusCode),
+			RetryPolicy: "do_not_retry",
+		}
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return DownloadResult{}, &APIError{
+			StatusCode:  resp.StatusCode,
+			Code:        "UNEXPECTED_PARTIAL_CONTENT",
+			Message:     "full download received unexpected 206 Partial Content response",
+			RetryPolicy: "retry_download",
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return 0, "", parseAPIError(resp.StatusCode, resp.Header, errBody)
+		return DownloadResult{}, parseAPIError(resp.StatusCode, resp.Header, errBody)
 	}
-	n, err := writeFileAtomic(outPath, resp.Body)
+	rawExpectedSHA := strings.TrimSpace(resp.Header.Get("X-TTAPI-Content-Sha256"))
+	expectedSHA := normalizeSHA256Hex(rawExpectedSHA)
+	if rawExpectedSHA != "" && expectedSHA == "" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return DownloadResult{}, &APIError{
+			StatusCode:  http.StatusBadGateway,
+			Code:        "MALFORMED_CONTENT_HASH",
+			Message:     "server returned malformed X-TTAPI-Content-Sha256 header",
+			RetryPolicy: "retry_download",
+		}
+	}
+	n, actualSHA, err := writeFileAtomicVerified(outPath, resp.Body, resp.ContentLength, expectedSHA)
 	if err != nil {
-		return 0, "", err
+		return DownloadResult{}, err
 	}
-	if resp.ContentLength > 0 && n != resp.ContentLength {
-		_ = os.Remove(outPath)
-		return 0, "", fmt.Errorf("downloaded file truncated: expected %d bytes, got %d", resp.ContentLength, n)
-	}
-	return n, resp.Header.Get("Content-Type"), nil
+	return DownloadResult{
+		Bytes:         n,
+		ContentType:   resp.Header.Get("Content-Type"),
+		ContentSHA256: actualSHA,
+		ExpectedSHA:   expectedSHA,
+		Verified:      expectedSHA != "" && actualSHA == expectedSHA,
+	}, nil
 }
 
 // DownloadExternalSignedURL downloads a signed object URL (such as private COS)
 // without sending any TTAPI Authorization header and rejecting HTTP redirects.
 func (c *Client) DownloadExternalSignedURL(ctx context.Context, targetURL string, outPath string) (int64, string, error) {
+	res, err := c.DownloadExternalSignedURLVerified(ctx, targetURL, outPath, "")
+	if err != nil {
+		return 0, "", err
+	}
+	return res.Bytes, res.ContentType, nil
+}
+
+var errExternalRedirectForbidden = errors.New("redirects are forbidden for signed external downloads")
+
+// DownloadExternalSignedURLVerified downloads a signed external object URL without forwarding
+// any TTAPI credentials or internal headers, verifies expectedSHA (if non-empty) and Content-Length
+// before committing outPath, rejects 206 Partial Content, and uses strictly sanitized error messages
+// without echoing external response bodies or signed query strings.
+func (c *Client) DownloadExternalSignedURLVerified(ctx context.Context, targetURL string, outPath string, expectedSHA string) (DownloadResult, error) {
 	parsed, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return 0, "", errors.New("invalid signed download URL")
+		return DownloadResult{}, errors.New("invalid signed download URL")
 	}
+	expectedSHA = normalizeSHA256Hex(expectedSHA)
 	extClient := &http.Client{
 		Timeout: 5 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("redirects are forbidden for signed external downloads")
+			return errExternalRedirectForbidden
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return 0, "", err
+		return DownloadResult{}, fmt.Errorf("prepare external download (%s): invalid request", redactExternalURL(parsed))
 	}
 	resp, err := extClient.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("download external object: %w", err)
+		return DownloadResult{}, fmt.Errorf("download external object (%s): %s", redactExternalURL(parsed), classifyExternalTransportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 0, "", &APIError{
-			StatusCode: resp.StatusCode,
-			Code:       "EXTERNAL_DOWNLOAD_FAILED",
-			Message:    strings.TrimSpace(string(snippet)),
+	if resp.StatusCode == http.StatusPartialContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return DownloadResult{}, &APIError{
+			StatusCode:  resp.StatusCode,
+			Code:        "UNEXPECTED_PARTIAL_CONTENT",
+			Message:     "signed external download received unexpected 206 Partial Content response",
+			RetryPolicy: "retry_download",
 		}
 	}
-	n, err := writeFileAtomic(outPath, resp.Body)
-	if err != nil {
-		return 0, "", err
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return DownloadResult{}, &APIError{
+			StatusCode:  resp.StatusCode,
+			Code:        "EXTERNAL_DOWNLOAD_FAILED",
+			Message:     fmt.Sprintf("signed external download failed with HTTP %d (%s)", resp.StatusCode, redactExternalURL(parsed)),
+			RetryPolicy: "retry_download",
+		}
 	}
-	return n, resp.Header.Get("Content-Type"), nil
+	n, actualSHA, err := writeFileAtomicVerified(outPath, resp.Body, resp.ContentLength, expectedSHA)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	return DownloadResult{
+		Bytes:         n,
+		ContentType:   resp.Header.Get("Content-Type"),
+		ContentSHA256: actualSHA,
+		ExpectedSHA:   expectedSHA,
+		Verified:      expectedSHA != "" && actualSHA == expectedSHA,
+	}, nil
 }
 
 func (c *Client) doAuthenticated(ctx context.Context, opts RequestOptions) (*http.Response, []byte, error) {
@@ -196,10 +309,13 @@ func (c *Client) doAuthenticated(ctx context.Context, opts RequestOptions) (*htt
 	const maxBufferedBytes = 256 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBytes+1))
 	if err != nil {
-		return nil, nil, err
+		return resp, nil, err
 	}
 	if len(raw) > maxBufferedBytes {
-		return nil, nil, fmt.Errorf("response body exceeds %d MiB buffered limit", maxBufferedBytes>>20)
+		return resp, nil, fmt.Errorf("response body exceeds %d MiB buffered limit", maxBufferedBytes>>20)
+	}
+	if resp.ContentLength >= 0 && int64(len(raw)) != resp.ContentLength {
+		return resp, nil, fmt.Errorf("response body truncated: expected %d bytes, got %d", resp.ContentLength, len(raw))
 	}
 	return resp, raw, nil
 }
@@ -260,6 +376,11 @@ func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentia
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
+		// Go's net/http parses Location headers before invoking CheckRedirect and embeds
+		// the raw Location string (which may carry signed query parameters) into the error.
+		if strings.Contains(err.Error(), "Location header") {
+			return nil, errors.New("invalid signed download URL")
+		}
 		return nil, err
 	}
 	if c.OnHints != nil {
@@ -354,6 +475,16 @@ func unwrapEnvelope(raw []byte) json.RawMessage {
 }
 
 func parseAPIError(status int, header http.Header, body []byte) *APIError {
+	// Never parse or echo any JSON/HTML body on 3xx redirects (e.g. 301/308),
+	// because gateways or proxies may embed signed URLs inside redirect payloads.
+	if status >= 300 && status < 400 {
+		return &APIError{
+			StatusCode:  status,
+			Code:        "UNSUPPORTED_REDIRECT",
+			Message:     fmt.Sprintf("HTTP %d redirect", status),
+			RetryPolicy: "do_not_retry",
+		}
+	}
 	apiErr := &APIError{
 		StatusCode: status,
 		Message:    http.StatusText(status),
@@ -447,14 +578,58 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 	return apiErr
 }
 
-func writeFileAtomic(outPath string, r io.Reader) (int64, error) {
+func normalizeSHA256Hex(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return s
+}
+
+func redactExternalURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cp := *u
+	cp.RawQuery = ""
+	cp.Fragment = ""
+	cp.User = nil
+	return cp.String()
+}
+
+func classifyExternalTransportError(err error) string {
+	switch {
+	case err == nil:
+		return "unknown transport error"
+	case errors.Is(err, errExternalRedirectForbidden):
+		return errExternalRedirectForbidden.Error()
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request timed out"
+	default:
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return "request timed out"
+		}
+		return "network transport error"
+	}
+}
+
+func writeFileAtomicVerified(outPath string, r io.Reader, expectedBytes int64, expectedSHA string) (int64, string, error) {
 	dir := filepath.Dir(outPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return 0, fmt.Errorf("create output directory: %w", err)
+		return 0, "", fmt.Errorf("create output directory: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".ttapi-dl-*.tmp")
 	if err != nil {
-		return 0, fmt.Errorf("create temp download file: %w", err)
+		return 0, "", fmt.Errorf("create temp download file: %w", err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -463,17 +638,33 @@ func writeFileAtomic(outPath string, r io.Reader) (int64, error) {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	n, err := io.Copy(tmp, r)
+	hasher := sha256.New()
+	n, err := io.Copy(tmp, io.TeeReader(r, hasher))
 	if err != nil {
 		_ = tmp.Close()
-		return 0, fmt.Errorf("write download file: %w", err)
+		return 0, "", fmt.Errorf("write download file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return 0, err
+		return 0, "", err
+	}
+	if expectedBytes >= 0 && n != expectedBytes {
+		return 0, "", &APIError{
+			Code:        "DOWNLOAD_TRUNCATED",
+			Message:     fmt.Sprintf("downloaded file size mismatch: expected %d bytes, got %d", expectedBytes, n),
+			RetryPolicy: "retry_download",
+		}
+	}
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA != "" && actualSHA != expectedSHA {
+		return 0, "", &APIError{
+			Code:        "CONTENT_HASH_MISMATCH",
+			Message:     fmt.Sprintf("downloaded file SHA-256 mismatch: expected %s, got %s", expectedSHA, actualSHA),
+			RetryPolicy: "retry_download",
+		}
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	cleanup = false
-	return n, nil
+	return n, actualSHA, nil
 }

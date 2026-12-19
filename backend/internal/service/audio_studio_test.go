@@ -100,10 +100,19 @@ func (s *memAudioAssetStore) ListForUser(_ context.Context, userID int64, filter
 func (s *memAudioAssetStore) UpdateStatusAndContent(_ context.Context, asset *CanvasAudioAsset) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, ok := s.assets[asset.ID]; ok && cur.UserID == asset.UserID {
-		cp := *asset
-		s.assets[asset.ID] = &cp
+	cur, ok := s.assets[asset.ID]
+	if !ok || cur.UserID != asset.UserID {
+		return ErrAudioAssetStateConflict
 	}
+	if cur.Status != CanvasAudioStatusPending && cur.Status != CanvasAudioStatusProcessing {
+		return ErrAudioAssetStateConflict
+	}
+	cp := *asset
+	if asset.Metadata != nil {
+		mc := *asset.Metadata
+		cp.Metadata = &mc
+	}
+	s.assets[asset.ID] = &cp
 	return nil
 }
 

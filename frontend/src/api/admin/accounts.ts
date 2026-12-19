@@ -618,6 +618,38 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
   return data
 }
 
+export interface BatchPinResult {
+  success: number
+  failed: number
+  success_ids: number[]
+  failed_ids: number[]
+  errors?: Array<{ account_id: number; error: string }>
+}
+
+/**
+ * Pin or unpin an account in admin account list views.
+ * @param id - Account ID
+ * @param pinned - Whether the account should be pinned to the top
+ * @returns Updated account
+ */
+export async function setPinned(id: number, pinned: boolean): Promise<Account> {
+  const { data } = await apiClient.put<Account>(`/admin/accounts/${id}/pin`, {
+    pinned
+  })
+  return data
+}
+
+/**
+ * Pin or unpin multiple accounts in one request.
+ */
+export async function batchSetPinned(accountIds: number[], pinned: boolean): Promise<BatchPinResult> {
+  const { data } = await apiClient.post<BatchPinResult>('/admin/accounts/batch-pin', {
+    account_ids: accountIds,
+    pinned
+  })
+  return data
+}
+
 /**
  * Get available models for an account
  * @param id - Account ID
@@ -1209,6 +1241,8 @@ export const accountsAPI = {
   getTempUnschedulableStatus,
   resetTempUnschedulable,
   setSchedulable,
+  setPinned,
+  batchSetPinned,
   getAvailableModels,
   syncUpstreamModels,
   syncUpstreamModelsPreview,

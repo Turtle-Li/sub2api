@@ -67,12 +67,13 @@ var schedulerNeutralExtraKeyPrefixes = []string{
 }
 
 var schedulerNeutralExtraKeys = map[string]struct{}{
-	"codex_usage_updated_at":     {},
-	"codex_credits_snapshot":     {},
-	"codex_referral_snapshot":    {},
-	"grok_billing_snapshot":      {},
-	"session_window_utilization": {},
-	"modeltrace":                 {},
+	"codex_usage_updated_at":        {},
+	"codex_credits_snapshot":        {},
+	"codex_referral_snapshot":       {},
+	"grok_billing_snapshot":         {},
+	"session_window_utilization":    {},
+	"modeltrace":                    {},
+	service.AccountPinnedAtExtraKey: {},
 }
 
 const postgresParameterBatchSize = 50000
@@ -1836,6 +1837,15 @@ func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platfor
 	return r.accountsToService(ctx, accounts)
 }
 
+func accountPinnedSortExpression(extra string) string {
+	return "CASE WHEN jsonb_typeof(" + extra + " -> '" + service.AccountPinnedAtExtraKey + "') = 'string' AND NULLIF(btrim(" + extra + " ->> '" + service.AccountPinnedAtExtraKey + "'), '') IS NOT NULL THEN 0 ELSE 1 END"
+}
+
+func accountPinnedOrder(s *entsql.Selector) {
+	extra := s.C(dbaccount.FieldExtra)
+	s.OrderExpr(entsql.Expr(accountPinnedSortExpression(extra) + " ASC"))
+}
+
 func accountListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderAsc)
@@ -1848,6 +1858,7 @@ func accountListOrder(params pagination.PaginationParams) []func(*entsql.Selecto
 		}
 		return []func(*entsql.Selector){func(s *entsql.Selector) {
 			extra := s.C(dbaccount.FieldExtra)
+			s.OrderExpr(entsql.Expr(accountPinnedSortExpression(extra) + " ASC"))
 			expression := upstreamBillingRateSortExpression(extra)
 			s.OrderExpr(entsql.Expr(expression + " " + direction + " NULLS LAST"))
 			s.OrderBy(tieOrder(s.C(dbaccount.FieldID)))
@@ -1886,12 +1897,12 @@ func accountListOrder(params pagination.PaginationParams) []func(*entsql.Selecto
 	}
 
 	if sortOrder == pagination.SortOrderDesc {
-		return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(dbaccount.FieldID)}
+		return []func(*entsql.Selector){accountPinnedOrder, dbent.Desc(field), dbent.Desc(dbaccount.FieldID)}
 	}
 	if defaultOrder {
-		return []func(*entsql.Selector){dbent.Asc(dbaccount.FieldName), dbent.Asc(dbaccount.FieldID)}
+		return []func(*entsql.Selector){accountPinnedOrder, dbent.Asc(dbaccount.FieldName), dbent.Asc(dbaccount.FieldID)}
 	}
-	return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(dbaccount.FieldID)}
+	return []func(*entsql.Selector){accountPinnedOrder, dbent.Asc(field), dbent.Asc(dbaccount.FieldID)}
 }
 
 func upstreamBillingRateSortExpression(extra string) string {
@@ -3737,6 +3748,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		defer func() { _ = tx.Rollback() }()
 	}
 	extraExpression := applySchedulingWeightClear("COALESCE(extra, '{}'::jsonb) || $1::jsonb", updates)
+	extraExpression = applyPinnedAtClear(extraExpression, updates)
 	if clearProbeSnapshot {
 		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
 	}
@@ -3942,6 +3954,65 @@ func applySchedulingWeightClear(expression string, updates map[string]any) strin
 		return "(" + expression + ") - '" + service.AccountExtraSchedulingWeight + "'"
 	}
 	return expression
+}
+
+func applyPinnedAtClear(expression string, updates map[string]any) string {
+	if pinnedAt, present := updates[service.AccountPinnedAtExtraKey]; present && pinnedAt == nil {
+		return "(" + expression + ") - '" + service.AccountPinnedAtExtraKey + "'"
+	}
+	return expression
+}
+
+// BulkSetPinned sets or clears the pinned_at presentation timestamp on multiple accounts
+// without enqueuing scheduler outbox events.
+func (r *accountRepository) BulkSetPinned(ctx context.Context, ids []int64, pinnedAt *string) ([]int64, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.BulkSetPinned(ctx, ids, pinnedAt)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	exec := r.sql
+	if contextTx := dbent.TxFromContext(ctx); contextTx != nil {
+		exec = contextTx.Client()
+	} else if exec == nil && r.client != nil {
+		exec = r.client
+	}
+	if exec == nil {
+		return nil, errors.New("account repository sql executor is nil")
+	}
+
+	var (
+		query string
+		args  []any
+	)
+	if pinnedAt != nil {
+		query = "UPDATE accounts SET extra = COALESCE(extra, '{}'::jsonb) || jsonb_build_object('" + service.AccountPinnedAtExtraKey + "', $1::text), updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL RETURNING id"
+		args = []any{*pinnedAt, pq.Array(ids)}
+	} else {
+		query = "UPDATE accounts SET extra = COALESCE(extra, '{}'::jsonb) - '" + service.AccountPinnedAtExtraKey + "', updated_at = NOW() WHERE id = ANY($1) AND deleted_at IS NULL RETURNING id"
+		args = []any{pq.Array(ids)}
+	}
+
+	rows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	updatedIDs := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		updatedIDs = append(updatedIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return updatedIDs, nil
 }
 
 func shouldEnqueueSchedulerOutboxForExtraUpdates(updates map[string]any) bool {

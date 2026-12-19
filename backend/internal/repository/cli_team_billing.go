@@ -88,6 +88,7 @@ func (r *cliOAuthRepository) FindActiveCLITeam(ctx context.Context, userID int64
 	JOIN users mu ON mu.id = m.user_id AND mu.status = 'active' AND mu.deleted_at IS NULL
 	WHERE m.user_id = $1
 	  AND m.status = 'active'
+	  AND COALESCE(m.wallet_enabled, TRUE) = TRUE
 	  AND t.status = 'active'
 	  AND t.deleted_at IS NULL
 	ORDER BY m.joined_at ASC, m.id ASC

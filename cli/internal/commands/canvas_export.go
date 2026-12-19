@@ -294,9 +294,14 @@ func (a *App) canvasDownload(ctx context.Context, api *apiHelper, label, path st
 	if f.NArg() != 0 || strings.TrimSpace(*out) == "" {
 		return nil, errors.New("--out <file> is required")
 	}
-	n, mime, err := api.c.DownloadAuthenticated(ctx, path, nil, *out)
+	dl, err := api.c.DownloadAuthenticatedVerified(ctx, path, nil, *out)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": *out, "bytes": n, "content_type": mime}, nil
+	return map[string]any{
+		"path":           *out,
+		"bytes":          dl.Bytes,
+		"content_type":   dl.ContentType,
+		"content_sha256": dl.ContentSHA256,
+	}, nil
 }

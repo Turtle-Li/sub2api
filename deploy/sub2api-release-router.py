@@ -154,12 +154,39 @@ class Router:
 
     def ready(self, slot, address=None):
         row = self.slot_stat(slot)
-        if row.get("status") != "UP" or row.get("check_status") != "L7OK" or row.get("check_code") != "200":
-            raise RouterError(f"private HAProxy health is not UP for {slot}")
         if address is not None and row.get("addr") not in {address, f"{address}:8080"}:
             raise RouterError(f"HAProxy address does not match the running container for {slot}")
+        status = (row.get("status") or "").strip()
+        check_status = (row.get("check_status") or "").strip()
+        check_code = (row.get("check_code") or "").strip()
+        if not status or not check_status:
+            raise RouterError(f"incomplete HAProxy health stats for {slot}")
+        if status == "UP" and check_status == "L7OK" and check_code == "200":
+            return
+        known_active_status = (
+            status in {"UP", "DOWN"}
+            or re.fullmatch(r"(?:UP|DOWN) [0-9]+/[0-9]+", status) is not None
+        )
+        if not known_active_status:
+            raise RouterError(f"unrecognized HAProxy health state for {slot}")
+        if check_status in {"L7OK", "L7OKC", "L7STS"}:
+            if not re.fullmatch(r"[1-5][0-9]{2}", check_code):
+                raise RouterError(f"incomplete HAProxy health stats for {slot}")
+            raise RouterError(f"private HAProxy health is not UP for {slot}")
+        if check_status in {"L7TOUT", "L4TOUT", "L4CON", "L4OK", "L7RSP", "INI", "SOCKERR"}:
+            if check_code and not re.fullmatch(r"[0-9]{1,3}", check_code):
+                raise RouterError(f"incomplete HAProxy health stats for {slot}")
+            raise RouterError(f"private HAProxy health is not UP for {slot}")
+        raise RouterError(f"unrecognized HAProxy health state for {slot}")
 
-    def change(self, expected, target, reconcile=False):
+    def errors_value(self, slot):
+        row = self.slot_stat(slot)
+        values = [row.get(field, "") for field in ("hrsp_5xx", "econ", "eresp")]
+        if any(not re.fullmatch(r"[0-9]{1,18}", value) for value in values):
+            raise RouterError("missing HAProxy server error counters")
+        return " ".join(values)
+
+    def change(self, expected, target, reconcile=False, expected_errors=None):
         require_lock()
         intent = self.read_intent()
         actual = self.live() if reconcile else self.converged()
@@ -177,6 +204,11 @@ class Router:
         for slot, end in SLOTS.items():
             if target != 100 - end:
                 self.ready(slot)
+        if expected_errors is not None and target != SLOTS[intent["source"]]:
+            if not re.fullmatch(r"[0-9]{1,18} [0-9]{1,18} [0-9]{1,18}", expected_errors):
+                raise RouterError("invalid expected HAProxy error baseline")
+            if self.errors_value(intent["target"]) != expected_errors:
+                raise RouterError("canary error count changed before route update")
         if target != SLOTS[intent["source"]] and not intent["exposed"]:
             # Recorded before *any* possible customer exposure, including a
             # restart that consumes route.map before the socket sees the write.
@@ -186,12 +218,17 @@ class Router:
         if self.cli(f"set map {self.route} green {target}") or self.converged() != target:
             raise RouterError("HAProxy route change did not converge; retain the release intent")
 
-    def shutdown_source(self):
+    def shutdown_source(self, expected_errors=None):
         require_lock()
         intent = self.read_intent()
         if intent["incident"] == "none" or self.converged() != SLOTS[intent["target"]]:
             raise RouterError("emergency shutdown requires an incident and exclusive target routing")
         self.ready(intent["target"])
+        if expected_errors is not None:
+            if not re.fullmatch(r"[0-9]{1,18} [0-9]{1,18} [0-9]{1,18}", expected_errors):
+                raise RouterError("invalid expected HAProxy error baseline")
+            if self.errors_value(intent["target"]) != expected_errors:
+                raise RouterError("canary error count changed before disconnecting source")
         color = intent["source"].removeprefix("sub2api-")
         if self.cli(f"shutdown sessions server app_{color}/slot"):
             raise RouterError("HAProxy could not shut down isolated source sessions")
@@ -231,8 +268,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("view", "selected", "startup-selected", "status", "live", "intent", "idle", "prepared",
-                 "shutdown-source", "clear-intent"):
+                 "clear-intent"):
         commands.add_parser(name)
+    shutdown_cmd = commands.add_parser("shutdown-source")
+    shutdown_cmd.add_argument("--expected-errors")
     for name in ("init", "empty", "errors"):
         commands.add_parser(name).add_argument("slot", choices=SLOTS)
     ready = commands.add_parser("ready")
@@ -242,6 +281,7 @@ def main():
     change.add_argument("expected", type=percent)
     change.add_argument("target", type=percent)
     change.add_argument("--reconcile", action="store_true")
+    change.add_argument("--expected-errors")
     begin = commands.add_parser("begin")
     for name in ("source", "target", "revision", "image", "incident"):
         begin.add_argument(name)
@@ -278,15 +318,11 @@ def main():
         if row.get("scur") != "0" or row.get("qcur") != "0":
             raise RouterError(f"{args.slot} still has active or queued requests")
     elif args.command == "errors":
-        row = router.slot_stat(args.slot)
-        values = [row.get(field, "") for field in ("hrsp_5xx", "econ", "eresp")]
-        if any(not re.fullmatch(r"[0-9]{1,18}", value) for value in values):
-            raise RouterError("missing HAProxy server error counters")
-        print(*values)
+        print(router.errors_value(args.slot))
     elif args.command == "change":
         # Normal writes require an approved local intent. Reconciliation can
         # resolve a discordant previous write, never choose a third endpoint.
-        router.change(args.expected, args.target, args.reconcile)
+        router.change(args.expected, args.target, args.reconcile, args.expected_errors)
     elif args.command == "begin":
         require_lock()
         if os.path.lexists(router.intent):
@@ -332,7 +368,7 @@ def main():
         router.intent.unlink()
         router.sync_directory()
     elif args.command == "shutdown-source":
-        router.shutdown_source()
+        router.shutdown_source(args.expected_errors)
 
 
 if __name__ == "__main__":

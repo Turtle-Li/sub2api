@@ -231,6 +231,7 @@
           @clear="clearSelection"
           @select-page="selectPage"
           @select-all-results="handleSelectAllResults"
+          @toggle-pin="handleBulkTogglePin"
           @toggle-schedulable="handleBulkToggleSchedulable"
           @add-to-pool="openAssignToPool"
         />
@@ -266,7 +267,22 @@
           </template>
           <template #cell-name="{ row, value }">
             <div class="flex flex-col">
-              <div class="flex items-center gap-1">
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                  :class="row.pinned
+                    ? 'bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-400 dark:hover:bg-amber-900/50'
+                    : 'text-gray-300 hover:bg-gray-100 hover:text-amber-500 dark:text-dark-600 dark:hover:bg-dark-700 dark:hover:text-amber-400'"
+                  :title="row.pinned ? t('admin.accounts.unpinAccount') : t('admin.accounts.pinAccount')"
+                  :aria-label="row.pinned ? t('admin.accounts.unpinAccount') : t('admin.accounts.pinAccount')"
+                  :aria-pressed="Boolean(row.pinned)"
+                  :disabled="pinningAccountIds.has(row.id)"
+                  data-testid="account-pin-toggle"
+                  @click.stop="handleTogglePin(row)"
+                >
+                  <Icon name="pin" size="xs" :class="{ 'animate-pulse': pinningAccountIds.has(row.id) }" />
+                </button>
                 <HelpTooltip
                   v-if="accountHomepageUrl(row)"
                   :content="accountHomepageUrl(row)"
@@ -577,7 +593,7 @@
     <AccountTestModal v-if="loadedModals.test" :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal v-if="loadedModals.stats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel v-if="loadedModals.schedule" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @toggle-pin="handleTogglePin" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal v-if="loadedModals.sync" :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal v-if="loadedModals.importData" :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -857,6 +873,7 @@ const showSchedulePanel = ref(false)
 const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
 const togglingSchedulable = ref<number | null>(null)
+const pinningAccountIds = reactive(new Set<number>())
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
@@ -2627,6 +2644,29 @@ const normalizeBulkSchedulableResult = (
     hasCounts: hasExplicitCounts
   }
 }
+const handleBulkTogglePin = async (pinned: boolean) => {
+  const accountIds = [...selIds.value]
+  if (accountIds.length === 0) return
+  try {
+    const result = await adminAPI.accounts.batchSetPinned(accountIds, pinned)
+    if (result.failed > 0) {
+      appStore.showError(t('admin.accounts.bulkActions.pinPartial', { success: result.success, failed: result.failed }))
+      const failedIds = result.failed_ids?.length ? result.failed_ids : (result.errors?.map(error => error.account_id) ?? [])
+      setSelectedIds(failedIds.length > 0 ? failedIds : accountIds)
+    } else {
+      const message = pinned
+        ? t('admin.accounts.bulkActions.pinSuccess', { count: result.success })
+        : t('admin.accounts.bulkActions.unpinSuccess', { count: result.success })
+      appStore.showSuccess(message)
+      clearSelection()
+    }
+    await reload()
+    refreshPoolModal()
+  } catch (error) {
+    console.error('Failed to bulk toggle pin:', error)
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.pinFailed')))
+  }
+}
 const handleBulkToggleSchedulable = async (schedulable: boolean) => {
   const accountIds = [...selIds.value]
   try {
@@ -3230,6 +3270,22 @@ const confirmCreateSparkShadow = async () => {
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
 const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload(); refreshPoolModal() } catch (error) { console.error('Failed to delete account:', error) } }
+const handleTogglePin = async (a: Account) => {
+  if (pinningAccountIds.has(a.id)) return
+  const nextPinned = !a.pinned
+  pinningAccountIds.add(a.id)
+  try {
+    await adminAPI.accounts.setPinned(a.id, nextPinned)
+    appStore.showSuccess(nextPinned ? t('admin.accounts.pinnedSuccess') : t('admin.accounts.unpinnedSuccess'))
+    await load()
+    refreshPoolModal()
+  } catch (error) {
+    console.error('Failed to toggle account pin:', error)
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.pinFailed')))
+  } finally {
+    pinningAccountIds.delete(a.id)
+  }
+}
 const handleToggleSchedulable = async (a: Account) => {
   const nextSchedulable = !a.schedulable
   togglingSchedulable.value = a.id

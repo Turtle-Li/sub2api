@@ -43,6 +43,7 @@ type Server struct {
 	ObjectPrefix      string
 	HTTP              *http.Client
 	FetchHTTP         *http.Client
+	FetchEnabled      bool
 	FetchAllowedHosts []string
 	fetchLocks        [256]sync.Mutex
 	fetchActive       int
@@ -73,7 +74,7 @@ func (s *Server) Control() http.Handler {
 	mux.HandleFunc("GET /v1/slots/{id}/thumbnail", s.preview)
 	mux.HandleFunc("DELETE /v1/slots/{id}", s.acknowledge)
 	mux.HandleFunc("PUT /v1/objects/{id}", s.relayObject)
-	if len(s.FetchAllowedHosts) > 0 {
+	if s.fetchEnabled() {
 		mux.HandleFunc("POST /v1/fetch-objects/{id}", s.withFetch(s.stageFetch))
 		mux.HandleFunc("POST /v1/fetch-objects/{id}/publish", s.withFetch(s.publishFetch))
 		mux.HandleFunc("DELETE /v1/fetch-objects/{id}", s.withFetch(s.deleteFetch))

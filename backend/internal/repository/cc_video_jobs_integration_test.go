@@ -246,7 +246,7 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	})
 	ops := &opsRepository{db: integrationDB}
 	rule := &service.OpsAlertRule{Severity: "P0", Name: "CC Video"}
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE metric_type='cc_video_incident' AND notify_email AND notify_feishu`).Scan(&rule.ID))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE metric_type='cc_video_incident' AND NOT notify_email AND notify_feishu`).Scan(&rule.ID))
 	scan := func(n int) {
 		t.Helper()
 		events, e := ops.SyncCCVideoAlerts(ctx, rule, &g.ID)
@@ -501,6 +501,8 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	require.NoError(t, repo.AttachVideoReceipt(ctx, held.ID, held.PublicID, "cold-studio"))
 	lease = archive(held)
 	exec(`UPDATE cc_video_jobs SET upstream_succeeded_at=NOW()-INTERVAL '4 minutes' WHERE id=$1`, held.ID)
+	scan(0)
+	exec(`UPDATE cc_video_jobs SET upstream_succeeded_at=NOW()-INTERVAL '11 minutes' WHERE id=$1`, held.ID)
 	scan(1)
 	ok, err = repo.ParkCCDelivery(ctx, held.ID, lease, "upstream_temporary", "media unavailable")
 	require.NoError(t, err)

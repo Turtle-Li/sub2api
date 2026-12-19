@@ -77,11 +77,13 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
   async function dismissPopup() {
     if (!currentPopup.value) return
-    const id = currentPopup.value.id
+    const target = currentPopup.value
     currentPopup.value = null
 
-    // Mark as read (fire-and-forget, UI already updated)
-    markAsRead(id)
+    // Mark as read only when open-as-read hasn't already recorded it
+    if (!target.read_at) {
+      void markAsRead(target.id)
+    }
 
     // Show next popup after a short delay
     if (popupQueue.value.length > 0) {

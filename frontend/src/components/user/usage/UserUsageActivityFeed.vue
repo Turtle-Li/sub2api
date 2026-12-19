@@ -127,27 +127,17 @@
               </div>
             </div>
 
-            <!-- Col 2: Time, API Key & Wallet Scope (Fixed-Track Badge Alignment) -->
+            <!-- Col 2: Time & API Key -->
             <div class="min-w-0">
               <p class="font-mono text-[12px] tabular-nums text-gray-800 dark:text-zinc-200">
                 {{ formatShortTime(log.created_at) }}
               </p>
-              <div class="mt-1 grid grid-cols-[minmax(0,1fr)_96px] items-center gap-2">
-                <span
-                  class="min-w-0 truncate text-[11px] text-gray-500 dark:text-zinc-400"
-                  :title="log.api_key?.name || undefined"
-                >
-                  {{ log.api_key?.name || '—' }}
-                </span>
-                <div class="min-w-0">
-                  <WalletScopeBadge
-                    :scope="log.wallet_scope"
-                    :team-id="log.team_id"
-                    :team-name="log.team_name"
-                    size="xs"
-                  />
-                </div>
-              </div>
+              <p
+                class="mt-1 truncate text-[11px] text-gray-500 dark:text-zinc-400"
+                :title="log.api_key?.name || undefined"
+              >
+                {{ log.api_key?.name || '—' }}
+              </p>
             </div>
 
             <!-- Col 3: Token / Multimodal / Cache TTL Summary -->
@@ -222,7 +212,7 @@
               </p>
             </div>
 
-            <!-- Col 5: Billed Cost + Fast Tier Bolt + Long Context Multiplier Badge -->
+            <!-- Col 5: Billed Cost + Wallet Cost Tag + Fast Tier Bolt + Long Context Multiplier Badge -->
             <div class="min-w-0 text-right font-mono">
               <div class="flex items-center justify-end gap-1">
                 <UsageServiceTierBadge :service-tier="log.service_tier" />
@@ -232,6 +222,12 @@
                 >
                   {{ extraServiceTierTag(log) }}
                 </span>
+                <WalletScopeBadge
+                  variant="cost-tag"
+                  :scope="log.wallet_scope"
+                  :team-id="log.team_id"
+                  :team-name="log.team_name"
+                />
                 <p class="text-[13px] font-semibold tabular-nums text-gray-900 dark:text-white">
                   {{ usageCurrencySymbol(log) }}{{ formatCost(log.actual_cost) }}
                 </p>
@@ -300,12 +296,6 @@
                   >
                     {{ isEn ? 'Compaction' : '远程压缩' }}
                   </span>
-                  <WalletScopeBadge
-                    :scope="log.wallet_scope"
-                    :team-id="log.team_id"
-                    :team-name="log.team_name"
-                    size="xs"
-                  />
                 </div>
               </div>
 
@@ -313,6 +303,12 @@
                 <div class="text-right font-mono">
                   <div class="flex items-center justify-end gap-1">
                     <UsageServiceTierBadge :service-tier="log.service_tier" />
+                    <WalletScopeBadge
+                      variant="cost-tag"
+                      :scope="log.wallet_scope"
+                      :team-id="log.team_id"
+                      :team-name="log.team_name"
+                    />
                     <p class="text-[13px] font-semibold tabular-nums text-gray-900 dark:text-white">
                       {{ usageCurrencySymbol(log) }}{{ formatCost(log.actual_cost) }}
                     </p>
@@ -492,6 +488,15 @@
               </p>
               <p class="font-sans text-[11px] text-gray-500 dark:text-zinc-400">
                 {{ isEn ? 'Tier' : '服务等级' }} · {{ getUsageServiceTierLabel(log.service_tier, t) }}
+              </p>
+              <p class="font-sans text-[11px] text-gray-500 dark:text-zinc-400">
+                {{
+                  log.wallet_scope === 'team' || (log.team_id != null && log.team_id > 0)
+                    ? (isEn
+                        ? `Wallet · Team${log.team_name ? ` (${log.team_name})` : ''}`
+                        : `扣费 · 团队${log.team_name ? `（${log.team_name}）` : ''}`)
+                    : (isEn ? 'Wallet · Personal' : '扣费 · 个人')
+                }}
               </p>
             </div>
 

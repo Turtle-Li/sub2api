@@ -388,6 +388,18 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				c.Abort()
 				return
 			}
+			hold := price
+			SetCLIActivityMeta(c, func(am *CLIActivityMeta) {
+				if q.Model != "" {
+					am.Model = q.Model
+				}
+				if hold > 0 {
+					am.HoldAmount = &hold
+				}
+				if m.Currency != "" {
+					am.Currency = m.Currency
+				}
+			})
 		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		if service.IsCCVideoModel(q.Model) {
@@ -561,6 +573,15 @@ func findStudioJob(c *gin.Context, store service.VideoStudioStore, ctx context.C
 		return service.VideoStudioJob{}, service.ErrVideoStudioNotFound
 	}
 	return r.FindBoundVideoStudioJob(ctx, user, k.ID, *k.GroupID, id)
+}
+
+// VideoStudioJobReader exposes pure read-only video studio job lookup for
+// idempotency replay projection without exposing mutating store methods.
+func (h *OpenAIGatewayHandler) VideoStudioJobReader() CLIVideoJobReader {
+	if h == nil || h.apiKeyService == nil {
+		return nil
+	}
+	return h.apiKeyService.VideoStudioStore()
 }
 
 func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
@@ -785,6 +806,9 @@ func (h *OpenAIGatewayHandler) CLIVideoStudioContent(c *gin.Context) {
 		if result, err := h.gatewayService.PresignArchivedVideoStudioContent(c.Request.Context(), j, videoStudioCredentialExpiry(c, j)); err == nil && result != nil && result.Direct && result.URL != "" {
 			c.Header("Cache-Control", "private, no-store")
 			c.Header("Referrer-Policy", "no-referrer")
+			if sha := service.NormalizeSHA256Hex(j.MediaSHA256); sha != "" {
+				c.Header(service.MediaHeaderContentSHA256, sha)
+			}
 			c.Redirect(http.StatusFound, result.URL)
 			return
 		}
@@ -852,9 +876,13 @@ func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.Vide
 			if size <= 0 {
 				size = -1
 			}
-			c.DataFromReader(http.StatusOK, size, contentType, reader, map[string]string{
+			headers := map[string]string{
 				"X-Content-Type-Options": "nosniff",
-			})
+			}
+			if sha := service.NormalizeSHA256Hex(j.MediaSHA256); sha != "" {
+				headers[service.MediaHeaderContentSHA256] = sha
+			}
+			c.DataFromReader(http.StatusOK, size, contentType, reader, headers)
 			return
 		}
 		if !errors.Is(err, service.ErrStudioThumbnailObjectMissing) {

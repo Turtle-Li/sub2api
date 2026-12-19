@@ -1,0 +1,38 @@
+services:
+  docs-site:
+    image: docker.m.daocloud.io/library/node:22-alpine
+    container_name: ttapi-docs-site
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    env_file:
+      - /opt/weknora/support-kb.env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "18082"
+      DOCS_DIST_DIR: /app/docs/.vitepress/dist
+      DOCS_DATA_DIR: /data
+      WEKNORA_BASE_URL: http://weknora-app:8080
+      TTAPI_ORIGIN: https://ttapi.cloud
+      TTAPI_ALLOWED_ORIGINS: https://docs.ttapi.cloud,https://ttapi.cloud,http://100.70.222.94:18082
+    volumes:
+      - /opt/docs-site/app:/app:ro
+      - /opt/docs-site/data:/data
+    ports:
+      - "100.70.222.94:18082:18082"
+      - "127.0.0.1:18082:18082"
+    networks:
+      - weknora-net
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:18082/health | grep -q '\"status\":\"ok\"'"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  weknora-net:
+    external: true
+    name: weknora-net

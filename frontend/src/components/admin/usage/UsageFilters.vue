@@ -149,6 +149,12 @@
           <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="emitChange" />
         </div>
 
+        <!-- Wallet Scope Filter (usage only) -->
+        <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[160px]">
+          <label for="usage-wallet-scope" class="input-label">{{ isEn ? 'Wallet' : '归属钱包' }}</label>
+          <Select id="usage-wallet-scope" v-model="filters.wallet_scope" :options="walletScopeOptions" @change="emitChange" />
+        </div>
+
         <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('admin.usage.upstreamModelAudit') }}</label>
           <Select v-model="filters.upstream_model_mismatch" :options="upstreamModelMismatchOptions" @change="emitChange" />
@@ -248,7 +254,8 @@ const emit = defineEmits([
   'cleanup'
 ])
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const filters = toRef(props, 'modelValue')
 
 const userSearchRef = ref<HTMLElement | null>(null)
@@ -331,6 +338,12 @@ const billingModeOptions = ref<SelectOption[]>([
   { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
   { value: 'image', label: t('admin.usage.billingModeImage') },
   { value: 'video', label: t('admin.usage.billingModeVideo') }
+])
+
+const walletScopeOptions = computed<SelectOption[]>(() => [
+  { value: null, label: isEn.value ? 'All' : '全部' },
+  { value: 'personal', label: isEn.value ? 'Personal' : '个人' },
+  { value: 'team', label: isEn.value ? 'Team' : '团队' }
 ])
 
 const upstreamModelMismatchOptions = ref<SelectOption[]>([

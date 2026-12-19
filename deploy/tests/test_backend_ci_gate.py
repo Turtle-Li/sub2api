@@ -41,3 +41,28 @@ class BackendCIGateTest(unittest.TestCase):
         release = workflow.split("  build-and-deploy:\n", 1)[1]
         self.assertIn("    needs: verify-backend-ci\n", release.split("    steps:\n")[0])
         self.assertIn('head_sha=${GITHUB_SHA}', workflow)
+
+    def test_backend_ci_retains_aggregate_test_gate_and_cache_isolation(self):
+        ci_workflow = (DEPLOY.parent / ".github/workflows/backend-ci.yml").read_text()
+        # Aggregate `test` job must run always() and require every split backend job to succeed.
+        self.assertIn("  test:\n", ci_workflow)
+        aggregate = ci_workflow.split("  test:\n", 1)[1].split("\n  frontend:\n", 1)[0]
+        self.assertIn("if: always()", aggregate)
+        for dep in (
+            "regen-check",
+            "test-unit-other",
+            "test-unit-service",
+            "test-integration",
+            "test-integration-service",
+            "test-integration-cmd-server",
+        ):
+            self.assertIn(f"- {dep}\n", aggregate)
+            self.assertIn(f"needs.{dep}.result", aggregate)
+        self.assertIn("--scope non-service", ci_workflow)
+        self.assertIn("--scope service-only", ci_workflow)
+        self.assertIn('!= "success"', aggregate)
+        # Embedded lint in frontend must never overwrite the shared full-repo golangci-lint cache.
+        frontend_section = ci_workflow.split("  frontend:\n", 1)[1].split("\n  golangci-lint:\n", 1)[0]
+        self.assertIn("skip-save-cache: true", frontend_section)
+        # Shard 0 must verify Go RE2 shard completeness.
+        self.assertIn("--verify-shards", ci_workflow)

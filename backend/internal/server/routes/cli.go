@@ -121,8 +121,12 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 			imgChain = append(imgChain, limiter.CLIPaid())
 			vidChain = append(vidChain, limiter.CLIPaid())
 		}
+		var videoReader handler.CLIVideoJobReader
+		if video != nil {
+			videoReader = video.VideoStudioJobReader()
+		}
 		imgChain = append(imgChain, middleware.RequestBodyLimit(imageLimit, budget), handler.CLIPaidGate(store, "image:create", isQuote), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
-		vidChain = append(vidChain, middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.CLIPaidGate(store, "video:create", isQuote), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
+		vidChain = append(vidChain, middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.CLIPaidGateWithVideoReader(store, videoReader, "video:create", isQuote), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
 		i.POST(path, imgChain...)
 		v.POST(path, vidChain...)
 	}

@@ -88,6 +88,18 @@ export default {
   // Announcements Page
   announcements: {
     title: '公告',
+    centerTitle: '消息中心',
+    tabAll: '全部',
+    tabMessages: '待办提醒',
+    tabNotices: '系统公告',
+    actionSection: '待处理提醒',
+    noticeSection: '系统公告',
+    actionEmpty: '暂无待处理提醒',
+    actionEmptyDescription: '所有审批与站内提醒都已处理完成',
+    releaseBadge: '系统公告',
+    previewBadge: '预览模式',
+    queueIndicator: '第 {current} / {total} 条公告',
+    gotIt: '我知道了',
     description: '查看系统公告',
     unreadOnly: '仅显示未读',
     markRead: '标记已读',

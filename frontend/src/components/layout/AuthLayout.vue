@@ -1,71 +1,11 @@
 <template>
-  <!-- Classic Centered Auth Layout (when user chooses Classic UI) -->
-  <div
-    v-if="!isNextUi"
-    data-test="auth-classic-shell"
-    class="relative flex min-h-screen flex-col justify-center overflow-hidden bg-gray-50 px-4 py-12 dark:bg-dark-950 sm:px-6 lg:px-8"
-  >
-    <div class="bg-mesh-gradient pointer-events-none fixed inset-0" aria-hidden="true"></div>
-
-    <!-- Top-Right Switch to New UI -->
-    <div class="fixed right-4 top-4 z-20 sm:right-6 sm:top-6">
-      <button
-        type="button"
-        data-test="auth-ui-version-toggle"
-        @click="toggleUserUiVersion"
-        class="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-violet-700 shadow-sm backdrop-blur-md transition-all hover:bg-violet-50 dark:border-violet-400/35 dark:bg-dark-800/90 dark:text-violet-200 dark:hover:bg-dark-700"
-      >
-        <span class="h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-300"></span>
-        <span>{{ isEnglish ? 'Try New UI' : '体验新版界面' }}</span>
-      </button>
-    </div>
-
-    <div class="relative z-10 mx-auto w-full max-w-[420px]">
-      <div v-if="settingsLoaded" class="mb-7 text-center">
-        <router-link to="/" class="inline-flex flex-col items-center gap-3">
-          <div class="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-gray-200/80 bg-white p-1.5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
-            <img :src="resolvedBrandLogo" alt="Logo" class="h-full w-full object-contain" />
-          </div>
-          <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{{ siteName }}</h1>
-        </router-link>
-        <p v-if="customSubtitle" class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">
-          {{ customSubtitle }}
-        </p>
-      </div>
-
-      <div class="card p-7 shadow-lg sm:p-8">
-        <slot />
-      </div>
-
-      <div class="mt-5 text-center text-sm text-gray-600 dark:text-dark-400">
-        <slot name="footer" />
-      </div>
-
-      <p class="mt-6 text-center text-xs text-gray-400 dark:text-dark-500">
-        &copy; {{ currentYear }} {{ siteName }}
-      </p>
-    </div>
-  </div>
-
   <!-- Next-Gen Full-Bleed Jimeng-Style Split Theater Auth Layout -->
   <div
-    v-else
     data-ui-shell="auth"
     data-test="auth-next-shell"
     :data-user-theme="userTheme"
     class="us-auth-root relative min-h-screen overflow-hidden"
   >
-    <!-- Top-Right Subtle Switch Back to Classic -->
-    <div class="fixed right-4 top-4 z-30 sm:right-6 sm:top-6">
-      <button
-        type="button"
-        data-test="auth-ui-version-toggle"
-        @click="toggleUserUiVersion"
-        class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 text-xs font-medium text-white/80 backdrop-blur-md transition-colors hover:border-white/30 hover:bg-black/50 hover:text-white"
-      >
-        <span>{{ isEnglish ? 'Classic UI' : '切回经典旧版' }}</span>
-      </button>
-    </div>
     <!-- Full-Bleed Jimeng-Style Crossfade Backdrop (Video + Multi-Scene Cinema Stills) -->
     <div class="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
       <div
@@ -294,7 +234,6 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
 import { useUserShellTheme } from '@/composables/useUserShellTheme'
-import { useUserUiVersion } from '@/composables/useUserUiVersion'
 import { AUTH_SHOWCASE_SLIDES, BRAND_MEDIA, shouldPlayAmbientVideo } from '@/config/brandMedia'
 
 const SLIDE_INTERVAL_MS = 5500
@@ -302,7 +241,6 @@ const SLIDE_INTERVAL_MS = 5500
 const appStore = useAppStore()
 const { locale } = useI18n()
 const { userTheme } = useUserShellTheme()
-const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
 
 const enableAmbientVideo = ref(false)
 const videoReady = ref(false)
@@ -349,6 +287,9 @@ function selectSlide(idx: number) {
 }
 
 onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.add('dark')
+  }
   appStore.fetchPublicSettings()
   enableAmbientVideo.value = shouldPlayAmbientVideo()
   startSlideTimer()

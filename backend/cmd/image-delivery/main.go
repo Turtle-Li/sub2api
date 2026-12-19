@@ -56,12 +56,19 @@ func main() {
 	transport.DialContext = (&net.Dialer{Timeout: 4 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 4 * time.Second
 	transport.ResponseHeaderTimeout = 12 * time.Second
+	fetchSet, fetchEnabled, err := shanghaidelivery.ParseFetchEnabled(os.Getenv("IMAGE_DELIVERY_FETCH_ENABLED"))
+	if err != nil {
+		log.Fatal("invalid video fetch enabled flag")
+	}
 	hosts, err := shanghaidelivery.ParseFetchAllowedHosts(os.Getenv("IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS"))
 	if err != nil {
 		log.Fatal("invalid video fetch host list")
 	}
+	if fetchSet && !fetchEnabled {
+		hosts = nil
+	}
 	transfer := &shanghaidelivery.Server{Root: root, Controller: controller, IngressURL: ingress, COSHost: host, ObjectPrefix: prefix,
-		FetchAllowedHosts: hosts, FetchHTTP: shanghaidelivery.NewFetchHTTP(),
+		FetchEnabled: fetchEnabled, FetchAllowedHosts: hosts, FetchHTTP: shanghaidelivery.NewFetchHTTP(),
 		HTTP: &http.Client{Transport: transport, Timeout: shanghaidelivery.PutTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	control := server(net.JoinHostPort(listen.String(), shanghaidelivery.ControlPort), transfer.Control())

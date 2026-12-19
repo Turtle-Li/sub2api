@@ -83,9 +83,22 @@ func cliFunding(c *gin.Context, user int64, amount float64, bonus bool, model st
 	return true
 }
 
+// CLIVideoJobReader provides pure read-only video job lookup used when replaying
+// stored video:create idempotency receipts so expired or deleted videos never
+// advertise stale fetchable=true/fetch_path commitments.
+type CLIVideoJobReader interface {
+	FindVideoStudioJob(ctx context.Context, userID int64, id string) (service.VideoStudioJob, error)
+}
+
 // This gate precedes all wallet/policy/dispatch middleware, so an already
 // completed receipt does not depend on today's wallet, prices or balance.
 func CLIPaidGate(store service.CLIPaidStore, operation string, quoteRoute bool) gin.HandlerFunc {
+	return CLIPaidGateWithVideoReader(store, nil, operation, quoteRoute)
+}
+
+// CLIPaidGateWithVideoReader wraps CLIPaidGate with an optional read-only video job
+// reader for live media_ref lifecycle projection on completed video:create replays.
+func CLIPaidGateWithVideoReader(store service.CLIPaidStore, videoReader CLIVideoJobReader, operation string, quoteRoute bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		params, err := url.ParseQuery(c.Request.URL.RawQuery)
 		if err != nil || !validCLIPaidQuery(params) {
@@ -137,16 +150,47 @@ func CLIPaidGate(store service.CLIPaidStore, operation string, quoteRoute bool) 
 		case "video:create":
 			q, e := decodeStudioSubmissionMode(raw, quote)
 			if e != nil {
+				if model := peekModelFieldFromRaw(raw); model != "" {
+					SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+						m.Model = model
+					})
+				}
 				middleware.AbortWithError(c, 400, "INVALID_VIDEO_REQUEST", e.Error())
 				return
 			}
+			videoMeta := buildVideoStudioActivityMeta(q)
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if q.Model != "" {
+					m.Model = q.Model
+				}
+				if q.ID != "" {
+					m.ResourceID = q.ID
+				}
+				if videoMeta != nil && !videoMeta.IsEmpty() {
+					m.Meta = videoMeta
+				}
+			})
 			hash, resource = q.fingerprint(), q.ID
 		case "image:create":
 			var q service.BatchImageSubmitRequest
 			if json.Unmarshal(raw, &q) != nil {
+				if model := peekModelFieldFromRaw(raw); model != "" {
+					SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+						m.Model = model
+					})
+				}
 				middleware.AbortWithError(c, 400, "INVALID_IMAGE_REQUEST", "Invalid image request")
 				return
 			}
+			imgMeta := buildBatchImageActivityMeta(q)
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if model := strings.TrimSpace(q.Model); model != "" {
+					m.Model = model
+				}
+				if imgMeta != nil && !imgMeta.IsEmpty() {
+					m.Meta = imgMeta
+				}
+			})
 			c.Set("cli_image_request", q)
 			hash = service.HashBatchImageSubmitRequest(q)
 		default:
@@ -157,11 +201,15 @@ func CLIPaidGate(store service.CLIPaidStore, operation string, quoteRoute bool) 
 			return
 		}
 		k := service.CLIPaidKey{UserID: p.User.ID, GrantID: p.Grant.ID, Operation: operation, KeyHash: cliHash([]byte(values[0])), RequestHash: hash}
-		runClaimedCLI(c, store, k, resource)
+		runClaimedCLIWithVideoReader(c, store, videoReader, k, resource)
 	}
 }
 
 func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaidKey, resource string) {
+	runClaimedCLIWithVideoReader(c, store, nil, k, resource)
+}
+
+func runClaimedCLIWithVideoReader(c *gin.Context, store service.CLIPaidStore, videoReader CLIVideoJobReader, k service.CLIPaidKey, resource string) {
 	opID := k.OperationID()
 	rec, owned, err := store.ClaimCLI(c.Request.Context(), k, resource)
 	if err != nil {
@@ -179,8 +227,12 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 		switch rec.State {
 		case "completed", "failed":
 			if rec.Code >= 200 && rec.Code < 600 && json.Valid(rec.Body) {
+				body := rec.Body
+				if k.Operation == "video:create" && rec.State == "completed" && rec.Code >= 200 && rec.Code < 300 {
+					body = projectReplayedVideoBody(c.Request.Context(), videoReader, k.UserID, body, rec.Resource)
+				}
 				c.Header("X-Idempotency-Replayed", "true")
-				c.Data(rec.Code, "application/json", rec.Body)
+				c.Data(rec.Code, "application/json", body)
 				c.Abort()
 				return
 			}
@@ -202,9 +254,13 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 		c.Next()
 	}()
 	rec = cliDispatchReceipt(c, w, k, resource)
+	storedRec := rec
+	if k.Operation == "video:create" && rec.State == "completed" && rec.Code >= 200 && rec.Code < 300 {
+		storedRec.Body = stripDynamicMediaRef(rec.Body)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 	defer cancel()
-	if err = store.FinishCLI(ctx, k, rec); err != nil {
+	if err = store.FinishCLI(ctx, k, storedRec); err != nil {
 		cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", opID, rec.Resource)
 		return
 	}
@@ -213,6 +269,95 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 	}
 	c.Data(rec.Code, "application/json", rec.Body)
 	c.Abort()
+}
+
+// stripDynamicMediaRef clears dynamic fetchable/fetch_path fields before persisting
+// a durable idempotency receipt.
+func stripDynamicMediaRef(raw []byte) []byte {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+		return raw
+	}
+	target := root
+	if dataMap, ok := root["data"].(map[string]any); ok && dataMap != nil {
+		target = dataMap
+	}
+	refMap, ok := target["media_ref"].(map[string]any)
+	if !ok || refMap == nil {
+		return raw
+	}
+	refMap["fetchable"] = false
+	delete(refMap, "fetch_path")
+	out, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// projectReplayedVideoBody recomputes live media_ref availability on completed
+// video:create replays using pure read-only job lookup (never polling upstream,
+// archiving, or settling). Synthesizes a conservative stable media_ref when a
+// reconciled or legacy completed receipt omitted it, defaulting to fetchable=false.
+func projectReplayedVideoBody(ctx context.Context, reader CLIVideoJobReader, userID int64, raw []byte, resource string) []byte {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+		return raw
+	}
+	target := root
+	if dataMap, ok := root["data"].(map[string]any); ok && dataMap != nil {
+		target = dataMap
+	}
+	videoID := strings.TrimSpace(resource)
+	if videoID == "" {
+		if v, ok := target["id"].(string); ok {
+			videoID = strings.TrimSpace(v)
+		}
+	}
+	refMap, ok := target["media_ref"].(map[string]any)
+	if !ok || refMap == nil {
+		if videoID == "" {
+			return raw
+		}
+		refMap = map[string]any{
+			"resource_type": service.MediaResourceTypeVideo,
+			"resource_id":   videoID,
+			"take_id":       videoID,
+			"fetchable":     false,
+		}
+		target["media_ref"] = refMap
+	}
+	refMap["fetchable"] = false
+	delete(refMap, "fetch_path")
+
+	if videoID != "" && reader != nil && userID > 0 {
+		if job, err := reader.FindVideoStudioJob(ctx, userID, videoID); err == nil &&
+			job.ID == videoID &&
+			job.UserID == userID &&
+			job.KeyID == service.VideoStudioWalletSlot {
+			vis := job.Visible(time.Now().UTC())
+			if vis.MediaRef != nil {
+				if vis.MediaRef.ContentSHA256 != "" && refMap["content_sha256"] == nil {
+					refMap["content_sha256"] = vis.MediaRef.ContentSHA256
+				}
+				if vis.MediaRef.ByteSize > 0 && refMap["byte_size"] == nil {
+					refMap["byte_size"] = vis.MediaRef.ByteSize
+				}
+				if vis.MediaRef.MimeType != "" && refMap["mime_type"] == nil {
+					refMap["mime_type"] = vis.MediaRef.MimeType
+				}
+				if vis.MediaRef.Fetchable && strings.TrimSpace(vis.MediaRef.FetchPath) != "" {
+					refMap["fetchable"] = true
+					refMap["fetch_path"] = vis.MediaRef.FetchPath
+				}
+			}
+		}
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func cliKnownResourceStatus(status string) bool {
@@ -368,9 +513,138 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 	if !cliFunding(c, p.User.ID, cost, true, model) {
 		return
 	}
+	if !c.GetBool(cliQuoteOnly) {
+		hold := cost
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			if model != "" {
+				m.Model = model
+			}
+			if hold > 0 {
+				m.HoldAmount = &hold
+			}
+			if price.Currency != "" {
+				m.Currency = price.Currency
+			}
+		})
+	}
 	if c.GetBool(cliQuoteOnly) {
 		revision, _ := json.Marshal(price)
 		response.Success(c, gin.H{"model": model, "expected_output_count": n, "estimated_max_cost": cost, "currency": price.Currency, "pricing_revision": cliHash(revision), "funding_source": "balance_or_bonus", "bonus_balance_allowed": true, "dry_run": true})
 		c.Abort()
 	}
+}
+
+func peekModelFieldFromRaw(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var head struct {
+		Model       string `json:"model"`
+		TargetModel string `json:"target_model"`
+	}
+	if json.Unmarshal(raw, &head) != nil {
+		return ""
+	}
+	model := firstNonEmpty(strings.TrimSpace(head.Model), strings.TrimSpace(head.TargetModel))
+	if len(model) > 96 {
+		model = model[:96]
+	}
+	return model
+}
+
+func buildVideoStudioActivityMeta(q studioSubmission) *service.MediaActivityMeta {
+	m := &service.MediaActivityMeta{}
+	if q.Seconds > 0 && q.Seconds <= 300 {
+		m.DurationSec = q.Seconds
+	}
+	m.Resolution = firstNonEmpty(strings.TrimSpace(q.Resolution), strings.TrimSpace(q.Size))
+	if len(m.Resolution) > 32 {
+		m.Resolution = m.Resolution[:32]
+	}
+	hasFirst := strings.TrimSpace(q.First) != ""
+	hasLast := strings.TrimSpace(q.Last) != ""
+	hasRefImg := hasFirst
+	hasRefVideo := false
+	for _, ref := range q.References {
+		switch studioMediaKind(ref) {
+		case "video":
+			hasRefVideo = true
+		case "image":
+			hasRefImg = true
+		}
+	}
+	for _, item := range q.Media {
+		switch item.Type {
+		case "first_frame":
+			hasFirst = true
+			hasRefImg = true
+		case "last_frame":
+			hasLast = true
+		case "reference_image":
+			hasRefImg = true
+		case "reference_video":
+			hasRefVideo = true
+		}
+	}
+	m.HasReferenceImage = hasRefImg
+	switch strings.ToLower(strings.TrimSpace(q.VideoMode)) {
+	case "extend":
+		m.Mode = "extend"
+	case "edit":
+		m.Mode = "edit"
+	default:
+		switch {
+		case hasFirst && hasLast:
+			m.Mode = "first_last_frame"
+		case hasRefImg || hasRefVideo || len(q.References) > 0 || len(q.Media) > 0:
+			m.Mode = "image_to_video"
+		case strings.TrimSpace(q.Prompt) != "":
+			m.Mode = "text_to_video"
+		}
+	}
+	if m.IsEmpty() {
+		return nil
+	}
+	return m
+}
+
+func buildBatchImageActivityMeta(q service.BatchImageSubmitRequest) *service.MediaActivityMeta {
+	m := &service.MediaActivityMeta{}
+	totalImages := 0
+	hasRef := len(q.SharedReferenceImages) > 0
+	hasPrompt := false
+	for _, item := range q.Items {
+		cnt := item.OutputCount
+		if cnt <= 0 {
+			cnt = 1
+		}
+		totalImages += cnt
+		if len(item.ReferenceImages) > 0 {
+			hasRef = true
+		}
+		if strings.TrimSpace(item.Prompt) != "" {
+			hasPrompt = true
+		}
+	}
+	if totalImages > 0 && totalImages <= 1000 {
+		m.ImageCount = totalImages
+	}
+	m.Resolution = strings.TrimSpace(q.ImageSize)
+	if len(m.Resolution) > 32 {
+		m.Resolution = m.Resolution[:32]
+	}
+	m.AspectRatio = strings.TrimSpace(q.AspectRatio)
+	if len(m.AspectRatio) > 16 {
+		m.AspectRatio = m.AspectRatio[:16]
+	}
+	m.HasReferenceImage = hasRef
+	if hasRef {
+		m.Mode = "image_to_image"
+	} else if hasPrompt {
+		m.Mode = "text_to_image"
+	}
+	if m.IsEmpty() {
+		return nil
+	}
+	return m
 }

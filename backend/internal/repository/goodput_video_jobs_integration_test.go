@@ -197,7 +197,7 @@ func TestGoodPutVideoIncidentsAreDurableAndIndependent(t *testing.T) {
 	account := mustCreateAccount(t, client, &service.Account{Name: "GoodPut incidents " + uuid.NewString(), Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI})
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Balance: 20})
 	var ruleID int64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE metric_type=$1 AND enabled AND notify_email`, service.OpsAlertMetricGoodPutVideoIncident).Scan(&ruleID))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE metric_type=$1 AND enabled AND NOT notify_email AND notify_feishu`, service.OpsAlertMetricGoodPutVideoIncident).Scan(&ruleID))
 	rule := &service.OpsAlertRule{ID: ruleID, Name: "H3 incident", Severity: "P1", WindowMinutes: 15}
 	reserve := func() service.DurableVideoJob {
 		t.Helper()
@@ -239,12 +239,13 @@ func TestGoodPutVideoIncidentsAreDurableAndIndependent(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 	events = read()
-	require.Len(t, events, 1, "a separate incident is not suppressed by the unresolved one")
-	recovered := events[0]
-	require.Equal(t, service.OpsAlertStatusResolved, recovered.Status, "repair before the next scan is still reported once")
-	require.Equal(t, publicID, recovered.Dimensions["task_id"])
-	require.NotContains(t, recovered.Description, "video_private_receipt")
-	require.NoError(t, ops.UpdateAlertEventEmailSent(ctx, recovered.ID, true))
+	require.Empty(t, events, "already-recovered incidents stay quiet instead of dispatching an outbound alert")
+	var recoveredID int64
+	var recoveredStatus, recoveredDesc string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id, status, description FROM ops_alert_events WHERE rule_id=$1 AND goodput_video_job_id=$2 AND goodput_video_incident='settlement'`, ruleID, job.ID).Scan(&recoveredID, &recoveredStatus, &recoveredDesc))
+	require.Equal(t, service.OpsAlertStatusResolved, recoveredStatus)
+	require.NotContains(t, recoveredDesc, "video_private_receipt")
+	require.NoError(t, ops.UpdateAlertEventEmailSent(ctx, recoveredID, true))
 
 	require.NoError(t, ledger.RecordGoodPutContentOutcome(ctx, job.ID, true))
 	require.Empty(t, read(), "give transient download failures time to recover")
@@ -254,7 +255,7 @@ func TestGoodPutVideoIncidentsAreDurableAndIndependent(t *testing.T) {
 	require.Len(t, events, 1)
 	delivery := events[0]
 	require.Equal(t, service.OpsAlertStatusFiring, delivery.Status)
-	require.NotEqual(t, recovered.ID, delivery.ID)
+	require.NotEqual(t, recoveredID, delivery.ID)
 	require.NoError(t, ops.UpdateAlertEventEmailSent(ctx, delivery.ID, true))
 	require.NoError(t, ledger.RecordGoodPutContentOutcome(ctx, job.ID, false))
 	require.Empty(t, read())

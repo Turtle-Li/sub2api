@@ -311,4 +311,54 @@ describe('MediaActivityPanel', () => {
       expect.any(AbortSignal)
     )
   })
+
+  it('exposes dedicated specs column, quick-copy task ref, and minute-second duration in admin view', async () => {
+    listAdmin.mockResolvedValueOnce({
+      items: [
+        {
+          id: 88,
+          created_at: '2026-12-18T14:47:13Z',
+          updated_at: '2026-12-18T15:04:23Z',
+          finished_at: '2026-12-18T15:04:23Z',
+          user_id: 1,
+          username: 'lijiayu',
+          source: 1,
+          source_label: 'cli',
+          operation: 2,
+          operation_label: 'video',
+          device_name: 'Seedance2.5-AB-Test',
+          resource_id: '3c65e5c8-3d05-47b4-ad36-5fec9385c5cb',
+          model: 'seedance-2.5',
+          status: 2,
+          status_label: 'succeeded',
+          http_status: 202,
+          charged_amount: 8.4,
+          currency: 'CNY',
+          refund_state: 0,
+          refund_label: 'none',
+          duration_ms: 1030000,
+          repeat_count: 1,
+          meta: {
+            duration_sec: 21,
+            resolution: '720x1280',
+            mode: 'image_to_video',
+            has_reference_image: true,
+          },
+        },
+      ],
+      has_more: false,
+    })
+
+    const wrapper = mount(MediaActivityPanel, {
+      props: { mode: 'admin' },
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="media-admin-specs-col"]').text()).toContain('21s · 720x1280')
+    expect(wrapper.find('[data-testid="media-admin-specs-col"]').text()).toContain('图生视频')
+    expect(wrapper.find('[data-testid="media-admin-inline-ref"]').text()).toContain('3c65e5c8')
+    expect(wrapper.text()).toContain('seedance-2.5')
+    expect(wrapper.text()).toContain('17m 10s')
+  })
 })

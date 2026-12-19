@@ -360,3 +360,29 @@ func TestCCVideoOpsAlertPlansBothChannels(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoOpsAlertFeishuOnlyAndSkipsResolved(t *testing.T) {
+	t.Setenv(runtimegate.StateFileEnv, "")
+	for _, metric := range []string{OpsAlertMetricCCVideoIncident, OpsAlertMetricGoodPutVideoIncident, OpsAlertMetricWorkBuddyVideoIncident, OpsAlertMetricHiAPIVideoIncident, OpsAlertMetricMuseVideoIncident, OpsAlertMetricCCVideoHealth} {
+		t.Run(metric, func(t *testing.T) {
+			rule := &OpsAlertRule{ID: 7, Name: metric, Enabled: true, Severity: "P0", MetricType: metric, NotifyEmail: false, NotifyFeishu: true, WindowMinutes: 15, SustainedMinutes: 1, Operator: ">"}
+			repo := &ccOpsTestRepo{targetedAlertTestRepo: &targetedAlertTestRepo{rule: rule}}
+			sender := &targetedAlertTestSender{}
+			ops := &OpsService{opsRepo: repo, settingRepo: targetedAlertPlanningSettingRepo{}}
+			evaluator := NewOpsAlertEvaluatorService(ops, repo, &EmailService{}, nil, nil, nil, sender)
+
+			evaluator.evaluateOnce(time.Minute)
+			require.NotNil(t, repo.queued)
+			require.Equal(t, []OpsAlertDeliveryTarget{{Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget}}, repo.queued.DeliveryPlan)
+
+			now := time.Now().UTC()
+			repo.event = &OpsAlertEvent{ID: 88, RuleID: rule.ID, Severity: "P0", Status: OpsAlertStatusResolved, FiredAt: now.Add(-time.Minute)}
+			delivery := &OpsAlertDelivery{ID: 99, EventID: 88, Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget, CreatedAt: now.Add(-time.Minute)}
+			require.NoError(t, evaluator.dispatchAlertDelivery(t.Context(), delivery, now))
+			require.Len(t, repo.outcomes, 1)
+			require.Equal(t, OpsAlertDeliverySkipped, repo.outcomes[0].Status)
+			require.Equal(t, "incident_resolved", repo.outcomes[0].ErrorCode)
+			require.Empty(t, sender.texts)
+		})
+	}
+}

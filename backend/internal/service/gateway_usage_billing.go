@@ -1719,7 +1719,7 @@ func (s *GatewayService) buildRecordUsageLog(
 	}
 	usageLog := &UsageLog{
 		EntryGroupID:             BundleEntryGroupID(ctx),
-		UserID:                   user.ID,
+		UserID:                   ResolveUsageLogActorUserID(apiKey, user),
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,
 		RequestID:                requestID,

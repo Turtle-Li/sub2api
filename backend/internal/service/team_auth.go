@@ -54,6 +54,9 @@ func (s *APIKeyService) AuthorizeTeamGatewayKey(ctx context.Context, key *APIKey
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		return nil, ErrTeamEndpointNotSupported
 	}
+	if key != nil && key.Team != nil && key.Team.KeyScope == "member" && key.Team.MemberWalletDisabled {
+		return nil, ErrTeamMemberWalletDisabled
+	}
 	if key == nil || !key.Team.IsActive() || !key.IsActive() || key.IsExpired() || !key.AllowsTeamGroup(key.Group) {
 		return nil, ErrTeamGatewayPolicy
 	}
@@ -296,6 +299,7 @@ type APIKeyTeamSnapshot struct {
 	MemberUserStatus           string                        `json:"member_user_status"`
 	MemberStatus               string                        `json:"member_status"`
 	MemberRole                 string                        `json:"member_role"`
+	MemberWalletDisabled       bool                          `json:"member_wallet_disabled,omitempty"`
 	MemberPersonalConcurrency  int                           `json:"member_personal_concurrency,omitempty"`
 	IsUnifiedKey               bool                          `json:"is_unified_key,omitempty"`
 	KeyScope                   string                        `json:"key_scope"`
@@ -383,5 +387,5 @@ func (b TeamUsageBilling) BudgetDimensionsForKey(id int64) ([]TeamBudgetDimensio
 func (s *APIKeyTeamSnapshot) IsActive() bool {
 	return s != nil && s.TeamID > 0 && s.TeamStatus == StatusActive && s.BindingStatus == StatusActive &&
 		(s.KeyScope == "service" || (s.KeyScope == "member" && s.MemberUserID != nil &&
-			s.MemberStatus == StatusActive && s.MemberUserStatus == StatusActive))
+			s.MemberStatus == StatusActive && s.MemberUserStatus == StatusActive && !s.MemberWalletDisabled))
 }

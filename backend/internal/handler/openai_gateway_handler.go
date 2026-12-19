@@ -5924,8 +5924,8 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 	meta.APIKeyID = apiKey.ID
 	meta.GroupID = apiKey.GroupID
 	meta.APIKeyPrefix = keyPrefix(apiKey.Key, 8)
-	if apiKey.User != nil {
-		meta.UserID = apiKey.User.ID
+	if actorUserID := opsErrorLogActorUserID(apiKey); actorUserID != nil {
+		meta.UserID = *actorUserID
 	}
 	enqueueOpsErrorLog(h.opsService, buildCyberSessionBlockedOpsEntry(meta))
 }
@@ -6010,6 +6010,10 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithContext(parent conte
 	if apiKey != nil {
 		apiKeyPrefix = keyPrefix(apiKey.Key, 8)
 	}
+	opsUserID := userID
+	if actorUserID := opsErrorLogActorUserID(apiKey); actorUserID != nil {
+		opsUserID = *actorUserID
+	}
 	opsMeta := cyberPolicyOpsErrorMeta{
 		RequestID:       requestID,
 		ClientRequestID: clientRequestID,
@@ -6020,7 +6024,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithContext(parent conte
 		InboundEndpoint: inboundEndpoint,
 		UserAgent:       userAgent,
 		APIKeyPrefix:    apiKeyPrefix,
-		UserID:          userID,
+		UserID:          opsUserID,
 		APIKeyID:        apiKeyID,
 		AccountID:       accountID,
 		GroupID:         groupID,

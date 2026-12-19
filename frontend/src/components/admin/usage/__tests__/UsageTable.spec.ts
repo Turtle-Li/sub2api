@@ -1293,3 +1293,88 @@ describe('admin UsageTable username column', () => {
     expect(wrapper.get('[data-request-id="req-no-user"]').text()).toBe('-')
   })
 })
+
+describe('admin UsageTable user column & team wallet attribution', () => {
+  const DataTableStubWithUser = {
+    props: ['data'],
+    template: `
+      <div>
+        <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+          <div data-cell="user"><slot name="cell-user" :row="row" /></div>
+          <div data-cell="cost"><slot name="cell-cost" :row="row" /></div>
+        </div>
+      </div>
+    `,
+  }
+
+  it('keeps user column clean and renders compact team/personal cost-tag badges beside billed cost', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            request_id: 'req-member-team',
+            user_id: 42,
+            wallet_scope: 'team',
+            team_id: 2,
+            team_name: '研发核心组',
+            user: { id: 42, email: 'alice@example.com' },
+          },
+          {
+            ...baseImageRow,
+            request_id: 'req-legacy-shared-key',
+            user_id: 200,
+            wallet_scope: 'team',
+            team_id: 2,
+            team_name: '研发核心组',
+            user: { id: 200, email: 'team-principal-2@team.sub2api.invalid' },
+          },
+          {
+            ...baseImageRow,
+            request_id: 'req-member-personal',
+            user_id: 42,
+            wallet_scope: 'personal',
+            user: { id: 42, email: 'alice@example.com' },
+          },
+        ],
+        loading: false,
+        columns: [
+          { key: 'user', label: 'User' },
+          { key: 'cost', label: 'Cost' },
+        ],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStubWithUser,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    const teamMemberRow = wrapper.get('[data-request-id="req-member-team"]')
+    const teamUserCell = teamMemberRow.get('[data-cell="user"]')
+    const teamCostCell = teamMemberRow.get('[data-cell="cost"]')
+    expect(teamUserCell.text()).toContain('alice@example.com')
+    expect(teamUserCell.text()).toContain('#42')
+    expect(teamUserCell.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(false)
+    const teamTag = teamCostCell.get('[data-testid="wallet-scope-badge-team"]')
+    expect(teamTag.text().trim()).toBe('团')
+    expect(teamTag.attributes('title')).toContain('研发核心组')
+
+    const legacySharedRow = wrapper.get('[data-request-id="req-legacy-shared-key"]')
+    expect(legacySharedRow.get('[data-cell="user"]').text()).not.toContain('team-principal-2@team.sub2api.invalid')
+    expect(legacySharedRow.get('[data-cell="user"] button').attributes('title')).toBe('team-principal-2@team.sub2api.invalid')
+    const legacyTag = legacySharedRow.get('[data-cell="cost"] [data-testid="wallet-scope-badge-team"]')
+    expect(legacyTag.text().trim()).toBe('团')
+    expect(legacyTag.attributes('title')).toContain('研发核心组')
+
+    const personalRow = wrapper.get('[data-request-id="req-member-personal"]')
+    expect(personalRow.get('[data-cell="user"]').text()).toContain('alice@example.com')
+    expect(personalRow.get('[data-cell="user"]').find('[data-testid="wallet-scope-badge-personal"]').exists()).toBe(false)
+    const personalTag = personalRow.get('[data-cell="cost"] [data-testid="wallet-scope-badge-personal"]')
+    expect(personalTag.text().trim()).toBe('个')
+    expect(personalTag.attributes('title')).toContain('个人钱包')
+  })
+})

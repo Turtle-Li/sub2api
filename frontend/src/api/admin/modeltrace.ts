@@ -12,9 +12,22 @@ export interface ModelTraceRecord {
   requests?: ModelTraceRequestRecord[]
   expected_model?: string
   match_status?: 'match' | 'mismatch' | 'inconclusive' | 'uncovered'
+  mismatch_severity?: 'minor' | 'severe'
   account_paused?: boolean
+  account_resumed?: boolean
   notification_status?: 'sent' | 'failed' | 'cooldown'
   action_error?: string
+}
+
+export interface ModelTraceAutoPauseState {
+  active: boolean
+  paused_at: string
+  next_probe_at: string
+  trigger_model: string
+  expected_model: string
+  detected_model: string
+  severity?: string
+  retry_count?: number
 }
 
 export interface ModelTraceRequestRecord {
@@ -52,6 +65,7 @@ export interface ModelTraceMonitorItem {
   type: AccountType
   schedulable?: boolean
   last_run_at?: string
+  auto_pause?: ModelTraceAutoPauseState
   models: Record<string, ModelTraceModelConfig>
 }
 
@@ -68,6 +82,8 @@ export interface ModelTraceGlobalConfig {
   cron_expression: string
   notify_on_mismatch: boolean
   pause_on_mismatch: boolean
+  auto_recover_paused_account: boolean
+  auto_recovery_cooldown_hours: number
   notification_cooldown_minutes: number
   allowed_detections: Record<string, string[]>
 }

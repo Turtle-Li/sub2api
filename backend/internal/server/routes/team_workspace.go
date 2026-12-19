@@ -11,6 +11,10 @@ func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler
 	if h == nil {
 		return
 	}
+	// Unified pending-approval reminders feed (team voice approvals, admin invoice requests, etc.).
+	// Registered outside h.Guard so non-team reminders remain available even if team workspace is disabled.
+	v1.GET("/reminders/summary", h.PendingRemindersSummary)
+
 	teams := v1.Group("/teams", h.Guard)
 	teams.GET("", h.List(false))
 	teams.POST("", h.Create)

@@ -1,60 +1,6 @@
 <template>
-  <!-- Unauthenticated Landing Page (Seamless Login / Register Handoff) -->
-  <AuthLayout v-if="!isAuthenticated">
-    <div class="space-y-6 text-center" data-test="invite-guest-landing">
-      <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-500 text-white shadow-lg shadow-violet-500/25">
-        <svg class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"
-          />
-        </svg>
-      </div>
-
-      <div>
-        <span class="inline-flex items-center rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200">
-          {{ t('team.join.badge') }}
-        </span>
-        <h2 class="mt-3 text-balance text-xl font-semibold tracking-tight text-gray-900 dark:text-white">
-          {{ t('team.join.guestTitle') }}
-        </h2>
-        <p class="mt-2 text-balance text-sm leading-6 text-gray-500 dark:text-[#9ca4b8]">
-          {{ t('team.join.guestDesc') }}
-        </p>
-      </div>
-
-      <div
-        v-if="extractedToken"
-        data-test="guest-token-saved-banner"
-        class="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-left text-xs leading-5 text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-200"
-      >
-        <svg class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-        </svg>
-        <span>{{ t('team.join.guestTokenReady') }}</span>
-      </div>
-
-      <div class="space-y-2.5 pt-1">
-        <RouterLink
-          v-if="registrationEnabled"
-          :to="{ path: '/register', query: { redirect: '/teams/join' } }"
-          data-test="guest-register-link"
-          class="btn btn-primary w-full py-2.5"
-        >
-          {{ t('team.join.guestRegisterBtn') }}
-        </RouterLink>
-        <RouterLink
-          :to="{ path: '/login', query: { redirect: '/teams/join' } }"
-          data-test="guest-login-link"
-          class="btn w-full py-2.5"
-          :class="registrationEnabled ? 'btn-secondary' : 'btn-primary'"
-        >
-          {{ t('team.join.guestLoginBtn') }}
-        </RouterLink>
-      </div>
-    </div>
-  </AuthLayout>
+  <!-- Unauthenticated fallback: guard normally redirects to /login before mount -->
+  <div v-if="!isAuthenticated" data-test="invite-guest-redirecting" class="min-h-screen" />
 
   <!-- Authenticated Join Experience -->
   <AppLayout v-else>
@@ -94,6 +40,26 @@
           <div class="mt-7 flex flex-wrap justify-center gap-3">
             <button type="button" class="btn btn-primary rounded-full px-7 py-2.5" @click="goToTeam(preview.team_id)">
               {{ t('team.join.goToWorkspaceBtn') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- State 2.5: Already in Another Team (Single-Team Constraint) -->
+        <div v-else-if="preview && preview.already_in_other_team" class="relative text-center" data-test="invite-already-in-other-team">
+          <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300">
+            <svg class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+            </svg>
+          </div>
+          <h2 class="mt-5 text-balance text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">
+            当前账号已加入其他团队
+          </h2>
+          <p class="mx-auto mt-2 max-w-md text-balance text-sm leading-6 text-gray-500 dark:text-[#98a1b5]">
+            每个账号最多只能属于一个团队{{ preview.current_team_name ? `（当前所在团队：「${preview.current_team_name}」）` : '' }}。请先退出或归档当前团队后，再加入「{{ preview.team_name }}」。
+          </p>
+          <div class="mt-7 flex flex-wrap justify-center gap-3">
+            <button type="button" class="btn btn-primary rounded-full px-7 py-2.5" @click="handleSkip">
+              前往我的团队工作台
             </button>
           </div>
         </div>
@@ -277,18 +243,17 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import AuthLayout from '@/components/layout/AuthLayout.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { TeamInvitePreview } from '@/types/team'
 import {
+  captureTeamInviteTokenFromLocation,
   clearPendingTeamInviteToken,
   extractInviteTokenFromInput,
   extractTeamErrorMessage,
   formatDateTime,
   loadPendingTeamInviteToken,
-  savePendingTeamInviteToken,
 } from '@/features/team-workspace/utils'
 
 const { t } = useI18n()
@@ -297,7 +262,6 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const isAuthenticated = computed(() => authStore.isAuthenticated)
-const registrationEnabled = computed(() => appStore.cachedPublicSettings?.registration_enabled !== false)
 
 const rawInput = ref('')
 const previewing = ref(false)
@@ -334,7 +298,11 @@ async function handlePreview() {
   try {
     preview.value = await teamAPI.previewInvitation(token)
   } catch (err) {
-    clearPendingTeamInviteToken()
+    const status = typeof err === 'object' && err !== null ? (err as { status?: number }).status : undefined
+    // Preserve pending token on 401 (session expired / redirecting to login) or transient network errors
+    if (status !== 401 && status !== 0) {
+      clearPendingTeamInviteToken()
+    }
     previewError.value = extractTeamErrorMessage(err)
   } finally {
     previewing.value = false
@@ -379,17 +347,13 @@ function resetToManualInput() {
 }
 
 onMounted(async () => {
-  if (!appStore.publicSettingsLoaded) {
-    await appStore.fetchPublicSettings().catch(() => {})
-  }
-
   let initialToken = ''
-  if (typeof window !== 'undefined' && window.location.hash) {
-    const fromHash = extractInviteTokenFromInput(window.location.hash)
-    if (fromHash) {
-      initialToken = fromHash
-      savePendingTeamInviteToken(fromHash)
-      // Strip hash fragment from browser history bar after extraction
+  if (typeof window !== 'undefined') {
+    const queryToken = new URLSearchParams(window.location.search).get('token')
+    const captured = captureTeamInviteTokenFromLocation(window.location.hash, queryToken)
+    if (captured) {
+      initialToken = captured
+      // Strip hash/query fragment from browser history bar after extraction
       window.history.replaceState(null, '', window.location.pathname)
     }
   }
@@ -397,11 +361,19 @@ onMounted(async () => {
     initialToken = loadPendingTeamInviteToken()
   }
 
+  // Fallback redirect if mounted unauthenticated without hitting router guard
+  if (!isAuthenticated.value) {
+    await router.replace({ path: '/login', query: { redirect: '/teams/join' } })
+    return
+  }
+
+  if (!appStore.publicSettingsLoaded) {
+    await appStore.fetchPublicSettings().catch(() => {})
+  }
+
   if (initialToken) {
     rawInput.value = initialToken
-    if (isAuthenticated.value) {
-      await handlePreview()
-    }
+    await handlePreview()
   }
 })
 </script>

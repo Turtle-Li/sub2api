@@ -147,3 +147,66 @@ func TestUnifiedAPIKeySnapshotRoundTripAndClones(t *testing.T) {
 	require.Nil(t, personalView.TeamAttribution)
 	require.False(t, personalView.IsTeamCredential())
 }
+
+type stubTeamWalletSettingRepo struct {
+	SettingRepository
+}
+
+func (stubTeamWalletSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if key == SettingKeyTeamWorkspaceEnabled {
+		return "true", nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func TestTeamMemberWalletDisabledGateAndSnapshot(t *testing.T) {
+	memberID := int64(42)
+	groupID := int64(9)
+	principal := &User{
+		ID:          9001,
+		Email:       "team-principal-3@team.sub2api.invalid",
+		Status:      StatusActive,
+		Role:        RoleUser,
+		Balance:     500,
+		Concurrency: 50,
+	}
+	baseSnap := func(disabled bool, scope string) *APIKeyTeamSnapshot {
+		return &APIKeyTeamSnapshot{
+			TeamID:               3,
+			PrincipalUserID:      principal.ID,
+			TeamStatus:           StatusActive,
+			MemberUserID:         &memberID,
+			MemberUserStatus:     StatusActive,
+			MemberStatus:         StatusActive,
+			MemberRole:           "member",
+			MemberWalletDisabled: disabled,
+			KeyScope:             scope,
+			BindingStatus:        StatusActive,
+		}
+	}
+
+	// Default zero value (legacy cached snapshots without the field) stays active.
+	require.True(t, baseSnap(false, "member").IsActive())
+	// Disabled member wallet immediately deactivates member-scoped snapshots in memory.
+	require.False(t, baseSnap(true, "member").IsActive())
+	// Service-scoped keys are unaffected by member wallet toggles.
+	require.True(t, baseSnap(true, "service").IsActive())
+
+	svc := &APIKeyService{teamSettings: &SettingService{settingRepo: stubTeamWalletSettingRepo{}}}
+	key := &APIKey{
+		ID:      888,
+		UserID:  principal.ID,
+		User:    principal,
+		GroupID: &groupID,
+		Group: &Group{
+			ID:               groupID,
+			Status:           StatusActive,
+			SubscriptionType: SubscriptionTypeStandard,
+		},
+		Status: StatusActive,
+		Team:   baseSnap(true, "member"),
+	}
+	resolved, err := svc.AuthorizeTeamGatewayKey(context.Background(), key, nil)
+	require.Nil(t, resolved)
+	require.ErrorIs(t, err, ErrTeamMemberWalletDisabled)
+}

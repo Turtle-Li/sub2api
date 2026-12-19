@@ -120,11 +120,35 @@
               {{ t('nav.modelPlaza') }}
             </router-link>
             <router-link to="/status" class="tt-hero-nav-link">{{ t('nav.channelStatus') }}</router-link>
+            <a
+              v-if="docUrl"
+              :href="docUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-test="home-nav-docs"
+              class="tt-hero-nav-link"
+            >
+              {{ t('home.docs') }}
+            </a>
           </div>
         </div>
 
         <div class="flex shrink-0 items-center gap-3.5">
-          <LocaleSwitcher :reload-on-change="false" />
+          <a
+            v-if="docUrl"
+            :href="docUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-test="home-mobile-docs"
+            class="tt-hero-nav-link md:hidden"
+          >
+            {{ t('home.docs') }}
+          </a>
+          <LocaleSwitcher
+            :reload-on-change="false"
+            :tone="!isDark && isScrolled ? 'auto' : 'dark'"
+            size="lg"
+          />
 
           <router-link v-if="isAuthenticated" :to="dashboardPath" class="tt-nav-cta">
             <span>{{ t('home.dashboard') }}</span>

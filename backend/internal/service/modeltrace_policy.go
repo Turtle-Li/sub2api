@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/lmdetector"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
@@ -13,9 +15,16 @@ import (
 
 const (
 	modelTraceAlertKindMismatch             = "mismatch"
+	modelTraceAlertKindMinorMismatch        = "minor_mismatch"
 	modelTraceAlertKindSuspectedDegradation = "suspected_degradation"
 	modelTraceAlertKindProbeError           = "probe_error"
 	modelTraceConsecutiveFailureThreshold   = 2
+
+	modelTraceSeverityMinor  = "minor"
+	modelTraceSeveritySevere = "severe"
+
+	modelTraceInconclusiveRecoveryRetryDelay = time.Hour
+	modelTraceMaxDisplayAccountNameRunes     = 80
 )
 
 type ModelTraceAlertState struct {
@@ -25,11 +34,140 @@ type ModelTraceAlertState struct {
 	NotifiedAt    time.Time `json:"notified_at"`
 }
 
+// ModelTraceAutoPauseState tracks an account whose business traffic and regular
+// fingerprint monitoring were paused due to a severe fingerprint mismatch.
+type ModelTraceAutoPauseState struct {
+	Active        bool      `json:"active"`
+	PausedAt      time.Time `json:"paused_at"`
+	NextProbeAt   time.Time `json:"next_probe_at"`
+	TriggerModel  string    `json:"trigger_model"`
+	ExpectedModel string    `json:"expected_model"`
+	DetectedModel string    `json:"detected_model"`
+	Severity      string    `json:"severity,omitempty"`
+	RetryCount    int       `json:"retry_count,omitempty"`
+}
+
+func (a *ModelTraceAutoPauseState) isActive() bool {
+	return a != nil && a.Active
+}
+
 func (a *ModelTraceAlertState) effectiveKind() string {
 	if a == nil || a.Kind == "" {
 		return modelTraceAlertKindMismatch
 	}
 	return a.Kind
+}
+
+func modelTraceFormatAccountLabel(account *Account) string {
+	if account == nil {
+		return "未知账号"
+	}
+	var b strings.Builder
+	lastSpace := false
+	runes := 0
+	for _, r := range strings.TrimSpace(account.Name) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if b.Len() > 0 && !lastSpace {
+				_ = b.WriteByte(' ')
+				lastSpace = true
+				runes++
+			}
+			continue
+		}
+		if runes >= modelTraceMaxDisplayAccountNameRunes {
+			_, _ = b.WriteString("...")
+			break
+		}
+		_, _ = b.WriteRune(r)
+		lastSpace = false
+		runes++
+	}
+	cleanName := strings.TrimSpace(b.String())
+	if cleanName == "" {
+		return fmt.Sprintf("未命名（ID：%d）", account.ID)
+	}
+	return fmt.Sprintf("%s（ID：%d）", cleanName, account.ID)
+}
+
+type parsedModelTraceModel struct {
+	prefix string
+	major  int
+	minor  int
+	tier   string
+}
+
+func parseModelTraceVersionedModel(modelID string) (parsedModelTraceModel, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(modelID))
+	if normalized == "" {
+		return parsedModelTraceModel{}, false
+	}
+	parts := strings.Split(normalized, "-")
+	for i, part := range parts {
+		major, minor, ok := parseModelTraceVersionToken(part)
+		if !ok {
+			continue
+		}
+		prefix := strings.Join(parts[:i], "-")
+		if prefix == "" {
+			return parsedModelTraceModel{}, false
+		}
+		tier := strings.Join(parts[i+1:], "-")
+		return parsedModelTraceModel{
+			prefix: prefix,
+			major:  major,
+			minor:  minor,
+			tier:   tier,
+		}, true
+	}
+	return parsedModelTraceModel{}, false
+}
+
+func parseModelTraceVersionToken(token string) (int, int, bool) {
+	token = strings.TrimPrefix(token, "v")
+	if token == "" {
+		return 0, 0, false
+	}
+	dot := strings.IndexByte(token, '.')
+	if dot < 0 {
+		major, err := strconv.Atoi(token)
+		if err != nil || major < 0 {
+			return 0, 0, false
+		}
+		return major, 0, true
+	}
+	majorStr := token[:dot]
+	minorStr := token[dot+1:]
+	if majorStr == "" || minorStr == "" || strings.ContainsRune(minorStr, '.') {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(majorStr)
+	minor, err2 := strconv.Atoi(minorStr)
+	if err1 != nil || err2 != nil || major < 0 || minor < 0 {
+		return 0, 0, false
+	}
+	return major, minor, true
+}
+
+// modelTraceMismatchSeverity distinguishes adjacent minor-version drift within
+// the same family and tier (e.g. gpt-6.3-astra -> gpt-6.2-astra) from severe
+// degradation or cross-tier/cross-generation mismatches (e.g. -> gpt-5.6-luna).
+func modelTraceMismatchSeverity(expected, detected string) string {
+	exp, expOK := parseModelTraceVersionedModel(expected)
+	det, detOK := parseModelTraceVersionedModel(detected)
+	if !expOK || !detOK {
+		return modelTraceSeveritySevere
+	}
+	if exp.prefix != det.prefix || exp.tier != det.tier || exp.major != det.major {
+		return modelTraceSeveritySevere
+	}
+	diff := exp.minor - det.minor
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff <= 1 {
+		return modelTraceSeverityMinor
+	}
+	return modelTraceSeveritySevere
 }
 
 func modelTraceLegacyBankHasModel(id string) bool {
@@ -166,15 +304,189 @@ func modelTracePrimaryError(record *ModelTraceRecord) string {
 	return "未达到校准所需有效样本数"
 }
 
-func (s *ModelTraceService) applyMismatchPolicy(ctx context.Context, account *Account, model *ModelTraceModelConfig, cfg ModelTraceGlobalConfig) {
+func (s *ModelTraceService) formatAlertTime(t time.Time) string {
+	if t.IsZero() {
+		t = s.now()
+	}
+	if s.location != nil {
+		return t.In(s.location).Format(time.RFC3339)
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func (s *ModelTraceService) hasOtherSevereModel(accountCfg *ModelTraceAccountConfig, currentModelID string) bool {
+	if accountCfg == nil || !accountCfg.AutoPause.isActive() {
+		return false
+	}
+	pausedAt := accountCfg.AutoPause.PausedAt
+	for modelID, model := range accountCfg.Models {
+		if modelID == currentModelID || model == nil || model.Latest == nil {
+			continue
+		}
+		if model.Latest.MatchStatus == "mismatch" &&
+			model.Latest.MismatchSeverity == modelTraceSeveritySevere &&
+			!model.Latest.TestedAt.Before(pausedAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ModelTraceService) applyAutoRecoveryIfEligible(
+	ctx context.Context,
+	account *Account,
+	accountCfg *ModelTraceAccountConfig,
+	modelID string,
+	model *ModelTraceModelConfig,
+	cfg ModelTraceGlobalConfig,
+) bool {
+	if account == nil || accountCfg == nil || !accountCfg.AutoPause.isActive() {
+		return false
+	}
+	// If an administrator manually resumed scheduling, clear auto-pause state.
+	if account.Schedulable {
+		accountCfg.AutoPause = nil
+		return true
+	}
+	if !cfg.AutoRecoverPausedAccount {
+		return false
+	}
+	if s.hasOtherSevereModel(accountCfg, modelID) {
+		return false
+	}
 	record := model.Latest
+	if record == nil {
+		return false
+	}
+	if err := s.accountRepo.SetSchedulable(ctx, account.ID, true); err != nil {
+		record.ActionError = "Could not resume account scheduling"
+		baseTime := record.TestedAt
+		if baseTime.IsZero() {
+			baseTime = s.now()
+		}
+		accountCfg.AutoPause.NextProbeAt = baseTime.Add(modelTraceInconclusiveRecoveryRetryDelay)
+		return true
+	}
+	account.Schedulable = true
+	record.AccountResumed = true
+	accountCfg.AutoPause = nil
+	model.Alert = nil
+
+	if cfg.NotifyOnMismatch {
+		detail := "指纹恢复匹配，已自动恢复账号业务调度与常规指纹监控"
+		if record.MatchStatus == "mismatch" && record.MismatchSeverity == modelTraceSeverityMinor {
+			detail = "复检为轻度同系列版本漂移（无严重降质），已自动恢复账号业务调度与常规指纹监控"
+		}
+		message := fmt.Sprintf(
+			"【Sub2】ModelTrace 指纹恢复正常（已自动放开）\n账号：%s\n预期模型：%q\n复检指纹：%q\n归因概率：%.1f%%\n处理：%s\n检测时间：%s",
+			modelTraceFormatAccountLabel(account),
+			record.ExpectedModel,
+			record.DetectedModel,
+			record.Probability*100,
+			detail,
+			s.formatAlertTime(record.TestedAt),
+		)
+		if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {
+			record.NotificationStatus = "failed"
+		} else {
+			record.NotificationStatus = "sent"
+		}
+	}
+	return true
+}
+
+func (s *ModelTraceService) applyMismatchPolicy(
+	ctx context.Context,
+	account *Account,
+	accountCfg *ModelTraceAccountConfig,
+	modelID string,
+	model *ModelTraceModelConfig,
+	cfg ModelTraceGlobalConfig,
+) {
+	record := model.Latest
+	severity := record.MismatchSeverity
+	if severity == "" {
+		severity = modelTraceMismatchSeverity(record.ExpectedModel, record.DetectedModel)
+		record.MismatchSeverity = severity
+	}
+
+	// Minor adjacent-version drift (e.g. gpt-6.3-astra -> gpt-6.2-astra) never pauses the account.
+	if severity == modelTraceSeverityMinor {
+		if accountCfg.AutoPause.isActive() {
+			if s.applyAutoRecoveryIfEligible(ctx, account, accountCfg, modelID, model, cfg) {
+				return
+			}
+		}
+		if !cfg.NotifyOnMismatch {
+			return
+		}
+		if alert := model.Alert; alert != nil &&
+			alert.effectiveKind() == modelTraceAlertKindMinorMismatch &&
+			alert.ExpectedModel == record.ExpectedModel &&
+			alert.DetectedModel == record.DetectedModel &&
+			record.TestedAt.Before(alert.NotifiedAt.Add(time.Duration(cfg.NotificationCooldownMinutes)*time.Minute)) {
+			record.NotificationStatus = "cooldown"
+			return
+		}
+		message := fmt.Sprintf(
+			"【Sub2】ModelTrace 轻度指纹漂移\n账号：%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：同系列邻近版本漂移，仅提醒未暂停账号与监控\n检测时间：%s",
+			modelTraceFormatAccountLabel(account),
+			record.ExpectedModel,
+			record.DetectedModel,
+			record.Probability*100,
+			s.formatAlertTime(record.TestedAt),
+		)
+		if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {
+			record.NotificationStatus = "failed"
+			return
+		}
+		record.NotificationStatus = "sent"
+		model.Alert = &ModelTraceAlertState{
+			Kind:          modelTraceAlertKindMinorMismatch,
+			ExpectedModel: record.ExpectedModel,
+			DetectedModel: record.DetectedModel,
+			NotifiedAt:    record.TestedAt,
+		}
+		return
+	}
+
+	// Severe mismatch (e.g. gpt-6.3-astra -> gpt-5.6-luna).
+	wasAutoPaused := accountCfg != nil && accountCfg.AutoPause.isActive()
 	if cfg.PauseOnMismatch {
 		if !account.Schedulable {
 			record.AccountPaused = true
 		} else if err := s.accountRepo.SetSchedulable(ctx, account.ID, false); err != nil {
 			record.ActionError = "Could not pause account scheduling"
 		} else {
+			account.Schedulable = false
 			record.AccountPaused = true
+		}
+		if record.AccountPaused && accountCfg != nil {
+			baseTime := record.TestedAt
+			if baseTime.IsZero() {
+				baseTime = s.now()
+			}
+			cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
+			nextProbeAt := baseTime.Add(time.Duration(cooldownHours) * time.Hour)
+			if wasAutoPaused {
+				accountCfg.AutoPause.Active = true
+				accountCfg.AutoPause.NextProbeAt = nextProbeAt
+				accountCfg.AutoPause.TriggerModel = modelID
+				accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
+				accountCfg.AutoPause.DetectedModel = record.DetectedModel
+				accountCfg.AutoPause.Severity = modelTraceSeveritySevere
+				accountCfg.AutoPause.RetryCount++
+			} else {
+				accountCfg.AutoPause = &ModelTraceAutoPauseState{
+					Active:        true,
+					PausedAt:      baseTime,
+					NextProbeAt:   nextProbeAt,
+					TriggerModel:  modelID,
+					ExpectedModel: record.ExpectedModel,
+					DetectedModel: record.DetectedModel,
+					Severity:      modelTraceSeveritySevere,
+				}
+			}
 		}
 	}
 	if !cfg.NotifyOnMismatch {
@@ -190,12 +502,29 @@ func (s *ModelTraceService) applyMismatchPolicy(ctx context.Context, account *Ac
 	}
 	action := "仅记录异常"
 	if record.AccountPaused {
-		action = "账号业务调度已暂停，需管理员手动恢复"
+		if cfg.AutoRecoverPausedAccount && accountCfg != nil && accountCfg.AutoPause.isActive() {
+			cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
+			if wasAutoPaused {
+				action = fmt.Sprintf(
+					"复检仍为严重异常，继续暂停账号调用与常规监控，预计 %d 小时后（%s）再次复检",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+				)
+			} else {
+				action = fmt.Sprintf(
+					"账号业务调度与常规指纹监控已暂停，预计 %d 小时后（%s）自动复检，正常后自动放开",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+				)
+			}
+		} else {
+			action = "账号业务调度与常规指纹监控已暂停，需管理员手动恢复"
+		}
 	} else if record.ActionError != "" {
 		action = "暂停账号失败，请人工处理"
 	}
-	message := fmt.Sprintf("【Sub2】ModelTrace 指纹异常\n账号 ID：%d\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：%s\n检测时间：%s",
-		account.ID, record.ExpectedModel, record.DetectedModel, record.Probability*100, action, record.TestedAt.UTC().Format(time.RFC3339))
+	message := fmt.Sprintf("【Sub2】ModelTrace 严重指纹异常\n账号：%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：%s\n检测时间：%s",
+		modelTraceFormatAccountLabel(account), record.ExpectedModel, record.DetectedModel, record.Probability*100, action, s.formatAlertTime(record.TestedAt))
 	if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {
 		record.NotificationStatus = "failed"
 		return
@@ -232,16 +561,17 @@ func (s *ModelTraceService) applyUnhealthyPolicy(
 	}
 	validSamples, totalSamples := modelTraceSampleCounts(record)
 	reason := modelTracePrimaryError(record)
+	accountLabel := modelTraceFormatAccountLabel(account)
 	var message string
 	if kind == modelTraceAlertKindSuspectedDegradation {
 		message = fmt.Sprintf(
-			"【Sub2】ModelTrace 疑似降质/探测异常\n账号 ID：%d\n预期模型：%q\n疑似指纹：%q（未校准，有效样本 %d/%d）\n连续异常：%d 轮\n本轮报错：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
-			account.ID, record.ExpectedModel, record.DetectedModel, validSamples, totalSamples, streak, reason, record.TestedAt.UTC().Format(time.RFC3339),
+			"【Sub2】ModelTrace 疑似降质/探测异常\n账号：%s\n预期模型：%q\n疑似指纹：%q（未校准，有效样本 %d/%d）\n连续异常：%d 轮\n本轮报错：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
+			accountLabel, record.ExpectedModel, record.DetectedModel, validSamples, totalSamples, streak, reason, s.formatAlertTime(record.TestedAt),
 		)
 	} else {
 		message = fmt.Sprintf(
-			"【Sub2】ModelTrace 探测连续失败\n账号 ID：%d\n预期模型：%q\n连续异常：%d 轮（本轮有效样本 %d/%d）\n失败原因：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
-			account.ID, record.ExpectedModel, streak, validSamples, totalSamples, reason, record.TestedAt.UTC().Format(time.RFC3339),
+			"【Sub2】ModelTrace 探测连续失败\n账号：%s\n预期模型：%q\n连续异常：%d 轮（本轮有效样本 %d/%d）\n失败原因：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
+			accountLabel, record.ExpectedModel, streak, validSamples, totalSamples, reason, s.formatAlertTime(record.TestedAt),
 		)
 	}
 	if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {

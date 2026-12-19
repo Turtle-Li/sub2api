@@ -106,15 +106,19 @@ func lockCLITeamTx(ctx context.Context, tx *sql.Tx, teamID, principalUID, actorU
 	}
 
 	var memberStatus sql.NullString
+	var memberWalletEnabled sql.NullBool
 	var mDaily, mMonthly sql.NullString
-	mErr := tx.QueryRowContext(ctx, `SELECT status, daily_budget_cap::text, monthly_budget_cap::text, COALESCE(allowed_models, '[]'::jsonb)
+	mErr := tx.QueryRowContext(ctx, `SELECT status, COALESCE(wallet_enabled, TRUE), daily_budget_cap::text, monthly_budget_cap::text, COALESCE(allowed_models, '[]'::jsonb)
 		FROM team_members
-		WHERE team_id = $1 AND user_id = $2`, teamID, actorUID).Scan(&memberStatus, &mDaily, &mMonthly, &p.MemberAllowedJSON)
+		WHERE team_id = $1 AND user_id = $2`, teamID, actorUID).Scan(&memberStatus, &memberWalletEnabled, &mDaily, &mMonthly, &p.MemberAllowedJSON)
 	if mErr != nil && !errors.Is(mErr, sql.ErrNoRows) {
 		return nil, mErr
 	}
 	if requireActiveMember && (!memberStatus.Valid || memberStatus.String != "active") {
 		return nil, service.ErrTeamForbidden
+	}
+	if requireActiveMember && memberWalletEnabled.Valid && !memberWalletEnabled.Bool {
+		return nil, service.ErrTeamMemberWalletDisabled
 	}
 	if mDaily.Valid && mDaily.String != "" {
 		if d, parseErr := decimal.NewFromString(mDaily.String); parseErr == nil {

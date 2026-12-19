@@ -32,9 +32,9 @@
               v-if="row.user?.email"
               class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
               @click="$emit('userClick', row.user_id, row.user?.email)"
-              :title="t('admin.usage.clickToViewBalance')"
+              :title="isTeamPrincipalEmail(row.user.email) ? row.user.email : t('admin.usage.clickToViewBalance')"
             >
-              {{ row.user.email }}
+              {{ displayUserLabel(row) }}
             </button>
             <span v-else class="font-medium text-gray-900 dark:text-white">-</span>
             <span v-if="row.user?.deleted_at" class="ml-1 inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-100 text-rose-600 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/20 dark:text-rose-400 dark:ring-rose-500/30">
@@ -240,6 +240,13 @@
           <div class="text-sm">
             <div class="flex items-center gap-1.5">
               <span class="font-medium text-green-600 dark:text-green-400">{{ usageCurrencySymbol(row) }}{{ row.actual_cost?.toFixed(6) || '0.000000' }}</span>
+              <WalletScopeBadge
+                variant="cost-tag"
+                :scope="isTeamWalletRow(row) ? 'team' : 'personal'"
+                :team-id="row.team_id"
+                :team-name="row.team_name"
+                :show-personal="true"
+              />
               <UsageServiceTierBadge :service-tier="row.service_tier" />
               <span
                 v-if="row.long_context_billing_applied"
@@ -529,6 +536,15 @@
             <span class="text-gray-400">{{ t('usage.userBilled') }}</span>
             <span class="font-semibold text-green-400">{{ usageCurrencySymbol(tooltipData) }}{{ tooltipData?.actual_cost?.toFixed(8) || '0.00000000' }}</span>
           </div>
+          <div v-if="tooltipData" class="flex items-center justify-between gap-6">
+            <span class="text-gray-400">{{ isEnLocale ? 'Wallet' : '扣费钱包' }}</span>
+            <span
+              class="font-medium"
+              :class="isTeamWalletRow(tooltipData) ? 'text-violet-300' : 'text-sky-300'"
+            >
+              {{ formatWalletTooltipLabel(tooltipData) }}
+            </span>
+          </div>
           <!-- Account billing (separated from user billing) -->
           <template v-if="showAccountBilling">
             <div class="flex items-center justify-between gap-6 border-t border-gray-700 pt-1.5">
@@ -606,6 +622,7 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
+import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { fetchBatch, getEntry } from '@/utils/ipGeoLookup'
 import type { AdminUsageLog } from '@/types'
@@ -638,12 +655,40 @@ const emit = defineEmits<{
   sort: [key: string, order: 'asc' | 'desc']
   ipGeoBatchFailed: []
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const appStore = useAppStore()
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
 const ipGeoBatchLoading = ref(false)
+
+const TEAM_PRINCIPAL_EMAIL_SUFFIX = '@team.sub2api.invalid'
+
+const isTeamPrincipalEmail = (email?: string | null): boolean => {
+  const normalized = (email || '').trim().toLowerCase()
+  return normalized.startsWith('team-principal-') && normalized.endsWith(TEAM_PRINCIPAL_EMAIL_SUFFIX)
+}
+
+const isTeamWalletRow = (row: AdminUsageLog): boolean =>
+  row.wallet_scope === 'team' ||
+  (row.team_id != null && row.team_id > 0) ||
+  isTeamPrincipalEmail(row.user?.email)
+
+const displayUserLabel = (row: AdminUsageLog): string => {
+  const email = row.user?.email?.trim() || ''
+  if (!isTeamPrincipalEmail(email)) return email
+  return isEnLocale.value ? 'Team Shared Key' : '团队共享 Key'
+}
+
+const formatWalletTooltipLabel = (row: AdminUsageLog): string => {
+  if (isTeamWalletRow(row)) {
+    const name = row.team_name?.trim()
+    if (isEnLocale.value) return name ? `Team (${name})` : 'Team'
+    return name ? `团队（${name}）` : '团队'
+  }
+  return isEnLocale.value ? 'Personal' : '个人'
+}
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))
 

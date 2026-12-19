@@ -3,8 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,6 +35,7 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 			response.Success(c, q)
 			return
 		}
+		op.audioService = audio.audioService
 		body, _ := json.Marshal(r)
 		if !op.claim(c, cliHash(body), "") {
 			return
@@ -42,6 +45,14 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 			op.reject(c, qErr)
 			return
 		}
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			if model := strings.TrimSpace(q.Model); model != "" {
+				m.Model = model
+			}
+			if cur := strings.TrimSpace(q.Currency); cur != "" {
+				m.Currency = cur
+			}
+		})
 		if _, fErr := op.fund(c, q.EstimatedCost, q.Model); fErr != nil {
 			op.reject(c, fErr)
 			return
@@ -52,6 +63,52 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 			op.reject(c, err)
 			return
 		}
-		op.finish(c, "completed", http.StatusOK, response.Response{Code: 0, Message: "success", Data: a}, a.ID, true)
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			if model := firstNonEmpty(strings.TrimSpace(a.Model), strings.TrimSpace(q.Model)); model != "" {
+				m.Model = model
+			}
+			if id := strings.TrimSpace(a.ID); id != "" {
+				m.ResourceID = id
+			}
+			m.OperationID = op.key.OperationID()
+			if cur := strings.TrimSpace(q.Currency); cur != "" {
+				m.Currency = cur
+			}
+			if q.EstimatedCost > 0 {
+				hold := q.EstimatedCost
+				m.HoldAmount = &hold
+			}
+			switch a.Status {
+			case service.CanvasAudioStatusCompleted:
+				// Spare-pool claims settle synchronously in ReserveBGM and never enter pollManagedBGM.
+				charged := q.EstimatedCost
+				m.ChargedAmount = &charged
+				m.Status = service.MediaActivityStatusSucceeded
+			case service.CanvasAudioStatusFailed:
+				zero := 0.0
+				m.ChargedAmount = &zero
+				m.Status = service.MediaActivityStatusFailed
+				m.ErrorCode = "JOB_FAILED"
+				m.ErrorDetail = a.ErrorMessage
+			}
+		})
+		// Strip dynamic fetchable/fetch_path from the persisted idempotency receipt;
+		// replays re-project live availability via audioOperation.projectReplayedAudioBody.
+		storedAsset := *a
+		if storedAsset.MediaRef != nil {
+			staticRef := storedAsset.MediaRef.Clone()
+			staticRef.Fetchable = false
+			staticRef.FetchPath = ""
+			storedAsset.MediaRef = staticRef
+		}
+		op.finishWithLive(
+			c,
+			"completed",
+			http.StatusOK,
+			response.Response{Code: 0, Message: "success", Data: &storedAsset},
+			response.Response{Code: 0, Message: "success", Data: a},
+			a.ID,
+			true,
+		)
 	}
 }

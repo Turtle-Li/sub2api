@@ -49,6 +49,7 @@ export interface Team {
   alert_threshold_pct?: number
   low_balance_alert_threshold?: number
   allow_member_create_key?: boolean
+  my_wallet_enabled?: boolean
   max_members?: number
   max_api_keys?: number
   concurrency?: number
@@ -119,10 +120,12 @@ export interface TeamMember {
   user_id: number
   email: string
   username: string
+  details_redacted?: boolean
   daily_spent: number
   monthly_spent: number
   role: TeamMemberRole
   status: TeamMemberStatus
+  wallet_enabled?: boolean
   daily_budget_cap: number
   monthly_budget_cap: number
   alert_threshold_pct: number
@@ -143,6 +146,7 @@ export interface TeamMember {
 
 export interface TeamMemberPatchRequest {
   role?: 'admin' | 'member'
+  wallet_enabled?: boolean
   daily_budget_cap?: number
   monthly_budget_cap?: number
   alert_threshold_pct?: number
@@ -159,6 +163,7 @@ export interface TeamInvitation {
   invite_type: TeamInviteType
   target_email: string
   role: 'admin' | 'member'
+  default_wallet_enabled?: boolean
   default_daily_cap: number
   default_monthly_cap: number
   max_uses: number
@@ -176,6 +181,7 @@ export interface TeamInvitationCreateRequest {
   invite_type: TeamInviteType
   target_email?: string
   role?: 'admin' | 'member'
+  default_wallet_enabled?: boolean
   default_daily_cap?: number
   default_monthly_cap?: number
   max_uses?: number
@@ -193,10 +199,13 @@ export interface TeamInvitePreview {
   team_description?: string
   role: 'admin' | 'member'
   invite_type: TeamInviteType
+  default_wallet_enabled?: boolean
   expires_at: string
   max_uses?: number
   remaining_uses?: number
   already_member?: boolean
+  already_in_other_team?: boolean
+  current_team_name?: string
 }
 
 export interface TeamProjectSummary {

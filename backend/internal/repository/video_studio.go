@@ -74,7 +74,7 @@ const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.m
  COALESCE(j.receipt,''),j.state,j.billing_review,j.created_at,j.parameters,
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.actual_cost, j.charged_amount) ELSE j.charged_amount END,
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.currency, j.charged_currency) ELSE j.charged_currency END,COALESCE(j.actual_duration_ms,0),
- COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.poster_object_key,''),
+ COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.media_sha256,''),j.media_probe,COALESCE(j.poster_object_key,''),
  COALESCE(j.media_archived_at,cc.archived_at),j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,''),
  CASE WHEN cc.state='review' AND cc.review_reason='archive_stalled' THEN 'delivery_delayed' ELSE '' END,
  CASE WHEN cc.id IS NOT NULL OR j.receipt LIKE 'ccv\_%' ESCAPE '\' THEN 'cc' ELSE j.lane END
@@ -91,14 +91,21 @@ type studioScanner interface{ Scan(...any) error }
 func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 	var j service.VideoStudioJob
 	var params []byte
+	var probeRaw []byte
 	err := row.Scan(
 		&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint,
 		&j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS,
-		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.PosterObjectKey,
+		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.MediaSHA256, &probeRaw, &j.PosterObjectKey,
 		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase, &j.Lane,
 	)
 	if err == nil && len(params) > 0 {
 		err = json.Unmarshal(params, &j.Parameters)
+	}
+	if err == nil && len(probeRaw) > 0 && string(probeRaw) != "null" {
+		var p service.MediaStreamProbe
+		if json.Unmarshal(probeRaw, &p) == nil {
+			j.MediaProbe = &p
+		}
 	}
 	return j, err
 }
@@ -170,17 +177,50 @@ func (r *apiKeyRepository) UpdateVideoStudioJob(ctx context.Context, user int64,
 
 // Both interactive completion and the existing reconciliation worker observe the same private receipt.
 func recordStudioDuration(ctx context.Context, db sqlExecutor, j service.VideoStudioJob, ms int64) error {
-	if ms <= 0 || ms > 1<<53-1 || j.Receipt == "" {
+	return recordStudioMediaMetadata(ctx, db, j, ms, nil)
+}
+
+// recordStudioMediaMetadata backfills actual_duration_ms and media_probe independently
+// (so rows with legacy actual_duration_ms can still receive media_probe) and enforces a
+// strict symmetric media_object_key fence: an empty key only matches unarchived rows
+// (media_object_key IS NULL), while a non-empty key must match the exact archived object.
+func recordStudioMediaMetadata(ctx context.Context, db sqlExecutor, j service.VideoStudioJob, ms int64, probe *service.MediaStreamProbe) error {
+	if j.Receipt == "" {
 		return nil
 	}
-	_, err := db.ExecContext(ctx, `UPDATE video_studio_jobs SET actual_duration_ms=$7
+	if ms < 0 || ms > 1<<53-1 {
+		ms = 0
+	}
+	var probeArg any
+	if probe != nil && probe.Measured {
+		raw, err := json.Marshal(probe)
+		if err == nil && len(raw) > 0 && string(raw) != "null" {
+			probeArg = string(raw)
+		}
+	}
+	if ms == 0 && probeArg == nil {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, `UPDATE video_studio_jobs
+ SET actual_duration_ms = CASE WHEN actual_duration_ms IS NULL AND $7 > 0 THEN $7 ELSE actual_duration_ms END,
+     media_probe = CASE WHEN media_probe IS NULL AND $8::jsonb IS NOT NULL THEN $8::jsonb ELSE media_probe END
  WHERE user_id=$1 AND id=$2 AND api_key_id=$3 AND group_id=$4 AND model=$5 AND receipt=$6
- AND state NOT IN ('failed','expired') AND actual_duration_ms IS NULL`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Receipt, ms)
+   AND state NOT IN ('failed','expired')
+   AND (($9 = '' AND media_object_key IS NULL) OR ($9 <> '' AND media_object_key = $9))
+   AND ((actual_duration_ms IS NULL AND $7 > 0) OR (media_probe IS NULL AND $8::jsonb IS NOT NULL))`,
+		j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Receipt, ms, probeArg, j.MediaObjectKey)
 	return err
 }
+
 func (r *apiKeyRepository) RecordVideoStudioDuration(ctx context.Context, j service.VideoStudioJob, ms int64) error {
 	return recordStudioDuration(ctx, r.sql, j, ms)
 }
+func (r *apiKeyRepository) RecordVideoStudioMediaMetadata(ctx context.Context, j service.VideoStudioJob, ms int64, probe *service.MediaStreamProbe) error {
+	return recordStudioMediaMetadata(ctx, r.sql, j, ms, probe)
+}
 func (r *usageBillingRepository) RecordVideoStudioDuration(ctx context.Context, j service.VideoStudioJob, ms int64) error {
 	return recordStudioDuration(ctx, r.db, j, ms)
+}
+func (r *usageBillingRepository) RecordVideoStudioMediaMetadata(ctx context.Context, j service.VideoStudioJob, ms int64, probe *service.MediaStreamProbe) error {
+	return recordStudioMediaMetadata(ctx, r.db, j, ms, probe)
 }

@@ -37,9 +37,13 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 	}
 	policy := s.GetGlobalConfig(saveCtx)
 	record.MatchStatus = modelTraceMatchStatus(record, policy)
+	if record.MatchStatus == "mismatch" {
+		record.MismatchSeverity = modelTraceMismatchSeverity(record.ExpectedModel, record.DetectedModel)
+	}
 	mappingChanged := !modelTraceAccountSupported(account) || !strings.EqualFold(strings.TrimSpace(account.GetMappedModel(modelID)), record.ExpectedModel)
 	if mappingChanged {
 		record.MatchStatus = "inconclusive"
+		record.MismatchSeverity = ""
 		record.ActionError = "Model mapping changed during probe; repeat the probe"
 	}
 	if model.Latest != nil {
@@ -52,7 +56,7 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 	if record.MatchStatus == "match" {
 		model.Alert = nil
 	}
-	now := time.Now()
+	now := s.now()
 	cfg.LastRunAt = &now
 	if err := s.accountRepo.UpdateExtra(saveCtx, accountID, map[string]any{ModelTraceExtraKey: cfg}); err != nil {
 		return nil, fmt.Errorf("save modeltrace result: %w", err)
@@ -60,18 +64,39 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 	if !mappingChanged && cfg.IsEnabled() {
 		actionExecuted := false
 		switch {
-		case record.MatchStatus == "mismatch" && (policy.NotifyOnMismatch || policy.PauseOnMismatch):
+		case record.MatchStatus == "match" && cfg.AutoPause.isActive():
 			actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
-			s.applyMismatchPolicy(actionCtx, account, model, policy)
+			actionExecuted = s.applyAutoRecoveryIfEligible(actionCtx, account, cfg, modelID, model, policy)
+			actionCancel()
+		case record.MatchStatus == "mismatch" && (policy.NotifyOnMismatch || policy.PauseOnMismatch || cfg.AutoPause.isActive()):
+			actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+			s.applyMismatchPolicy(actionCtx, account, cfg, modelID, model, policy)
 			actionCancel()
 			actionExecuted = true
-		case policy.NotifyOnMismatch:
-			if kind := modelTraceUnhealthyKind(record, policy); kind != "" {
-				if streak := modelTraceUnhealthyStreak(record, model.History, policy); streak >= modelTraceConsecutiveFailureThreshold {
-					actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
-					s.applyUnhealthyPolicy(actionCtx, account, model, policy, kind, streak)
-					actionCancel()
+		default:
+			if cfg.AutoPause.isActive() {
+				if account.Schedulable {
+					cfg.AutoPause = nil
 					actionExecuted = true
+				} else if record.MatchStatus == "inconclusive" && policy.AutoRecoverPausedAccount {
+					probeAt := record.TestedAt
+					if probeAt.IsZero() {
+						probeAt = now
+					}
+					if !probeAt.Before(cfg.AutoPause.NextProbeAt) {
+						cfg.AutoPause.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
+						actionExecuted = true
+					}
+				}
+			}
+			if policy.NotifyOnMismatch {
+				if kind := modelTraceUnhealthyKind(record, policy); kind != "" {
+					if streak := modelTraceUnhealthyStreak(record, model.History, policy); streak >= modelTraceConsecutiveFailureThreshold {
+						actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+						s.applyUnhealthyPolicy(actionCtx, account, model, policy, kind, streak)
+						actionCancel()
+						actionExecuted = true
+					}
 				}
 			}
 		}
@@ -84,7 +109,8 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 		}
 	}
 	logger.FromContext(ctx).Info("modeltrace.result_saved", zap.Bool("success", record.Error == ""),
-		zap.String("match_status", record.MatchStatus), zap.Bool("account_paused", record.AccountPaused),
+		zap.String("match_status", record.MatchStatus), zap.String("mismatch_severity", record.MismatchSeverity),
+		zap.Bool("account_paused", record.AccountPaused), zap.Bool("account_resumed", record.AccountResumed),
 		zap.String("notification_status", record.NotificationStatus), zap.String("action_error", record.ActionError))
 	return record, nil
 }

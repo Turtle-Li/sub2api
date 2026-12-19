@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +60,8 @@ type VideoStudioArchiveMetadata struct {
 	MediaObjectKey   string
 	MediaContentType string
 	MediaSizeBytes   int64
+	MediaSHA256      string
+	MediaProbe       *MediaStreamProbe
 	PosterObjectKey  string
 	ArchivedAt       time.Time
 	ExpiresAt        time.Time
@@ -224,6 +228,9 @@ func (s *MediaCloudService) GetUserUsage(ctx context.Context, userID int64) (*Us
 // ArchiveVideo uploads a completed video file (and optional JPEG poster) to private COS
 // and persists the archive metadata on video_studio_jobs, then asynchronously triggers
 // oldest-first FIFO quota cleanup if the user exceeds their membership tier quota.
+// ArchiveVideo persists a completed video file without inheriting any prior probe
+// metadata from VideoStudioJob. Callers that probed the exact same candidate file
+// must use ArchiveVideoWithProbe and pass that probe explicitly.
 func (s *MediaCloudService) ArchiveVideo(
 	ctx context.Context,
 	j VideoStudioJob,
@@ -231,6 +238,18 @@ func (s *MediaCloudService) ArchiveVideo(
 	videoSize int64,
 	contentType string,
 	posterJPEG []byte,
+) (*VideoStudioArchiveMetadata, error) {
+	return s.ArchiveVideoWithProbe(ctx, j, videoFile, videoSize, contentType, posterJPEG, nil)
+}
+
+func (s *MediaCloudService) ArchiveVideoWithProbe(
+	ctx context.Context,
+	j VideoStudioJob,
+	videoFile *os.File,
+	videoSize int64,
+	contentType string,
+	posterJPEG []byte,
+	candidateProbe *MediaStreamProbe,
 ) (*VideoStudioArchiveMetadata, error) {
 	if !s.ArchiveEnabled() {
 		return nil, ErrMediaCloudUnavailable
@@ -258,6 +277,14 @@ func (s *MediaCloudService) ArchiveVideo(
 	if _, err := videoFile.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek video archive file: %w", err)
 	}
+	hasher := sha256.New()
+	if hashedBytes, hashErr := io.CopyN(hasher, videoFile, videoSize); hashErr != nil || hashedBytes != videoSize {
+		return nil, fmt.Errorf("hash video archive file: %w", hashErr)
+	}
+	mediaSHA256 := hex.EncodeToString(hasher.Sum(nil))
+	if _, err := videoFile.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind video archive file: %w", err)
+	}
 	if err := s.objectStore.Put(ctx, mediaKey, ct, videoFile, videoSize); err != nil {
 		if j.IsCCLane() {
 			return nil, ccArchiveError{"cos_put_failed", "video object upload failed", false}
@@ -276,12 +303,16 @@ func (s *MediaCloudService) ArchiveVideo(
 		}
 	}
 
-	return s.recordVideoArchive(ctx, j, mediaKey, ct, videoSize, posterKey, uploadedKeys)
+	var probeCopy *MediaStreamProbe
+	if candidateProbe != nil && candidateProbe.Measured {
+		probeCopy = candidateProbe.Clone()
+	}
+	return s.recordVideoArchive(ctx, j, mediaKey, ct, videoSize, mediaSHA256, probeCopy, posterKey, uploadedKeys)
 }
 
 // Both upload paths use the same CAS, retention and race-loser cleanup. Never
 // remove the candidate when the database commit result is ambiguous.
-func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudioJob, mediaKey, ct string, videoSize int64, posterKey string, uploadedKeys []string) (*VideoStudioArchiveMetadata, error) {
+func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudioJob, mediaKey, ct string, videoSize int64, mediaSHA256 string, mediaProbe *MediaStreamProbe, posterKey string, uploadedKeys []string) (*VideoStudioArchiveMetadata, error) {
 	policy, err := s.GetUserPolicy(ctx, j.UserID)
 	if err != nil {
 		policy = defaultMediaCloudPolicy(0)
@@ -293,6 +324,8 @@ func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudi
 		MediaObjectKey:   mediaKey,
 		MediaContentType: ct,
 		MediaSizeBytes:   videoSize,
+		MediaSHA256:      NormalizeSHA256Hex(mediaSHA256),
+		MediaProbe:       mediaProbe.Clone(),
 		PosterObjectKey:  posterKey,
 		ArchivedAt:       now,
 		ExpiresAt:        now.Add(time.Duration(policy.RetentionDays) * 24 * time.Hour),

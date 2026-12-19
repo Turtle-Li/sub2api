@@ -68,6 +68,46 @@ class GitHubAwsRunnerSshWorkflowTest(unittest.TestCase):
         self.assertIn("default: false\n", options[1])
         self.assertIn("!inputs.build_only && inputs.deploy_caddy", self.workflow)
 
+    def test_build_uses_official_action_with_immutable_identity_and_deferred_ssh(self) -> None:
+        self.assertIn("uses: docker/build-push-action@v6", self.workflow)
+        self.assertIn("context: .", self.workflow)
+        self.assertIn("file: Dockerfile", self.workflow)
+        self.assertIn("platforms: linux/amd64", self.workflow)
+        self.assertIn("load: true", self.workflow)
+        self.assertIn("push: false", self.workflow)
+        self.assertIn("provenance: false", self.workflow)
+        self.assertIn("org.opencontainers.image.revision=${{ steps.metadata.outputs.commit }}", self.workflow)
+        self.assertIn("org.opencontainers.image.version=${{ steps.metadata.outputs.version }}", self.workflow)
+        self.assertIn(
+            "BUILD_DATE=$(TZ=UTC0 git show -s --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ' \"$SOURCE_COMMIT\")",
+            self.workflow,
+        )
+        self.assertNotIn("BUILD_DATE=$(date -u", self.workflow)
+        self.assertIn("cache-from: type=gha,scope=sub2api-production-linux-amd64", self.workflow)
+        self.assertIn("cache-to: type=gha,mode=max,scope=sub2api-production-linux-amd64", self.workflow)
+        # SSH credentials must not be materialized before build, archive, and main-tip checks.
+        build_idx = self.workflow.index("Build production linux/amd64 image")
+        confirm_main_idx = self.workflow.index("Confirm main has not advanced")
+        ssh_setup_idx = self.workflow.index("Configure restricted SSH client")
+        image_upload_idx = self.workflow.index("Upload image and start verified blue-green release")
+        ssh_cleanup_idx = self.workflow.index("Clean up restricted SSH credentials")
+        self.assertLess(build_idx, confirm_main_idx)
+        self.assertLess(confirm_main_idx, ssh_setup_idx)
+        self.assertLess(ssh_setup_idx, image_upload_idx)
+        self.assertLess(image_upload_idx, ssh_cleanup_idx)
+
+    def test_standby_resolves_immutable_input_within_same_run_without_cross_job_numeric_output(self) -> None:
+        self.assertNotIn("standby_input_id:", self.workflow)
+        self.assertIn("deploy/standby/resolve-standby-input.py", self.workflow)
+        standby_section = self.workflow.split("  standby-candidate:\n", 1)[1]
+        self.assertIn("actions: read", standby_section)
+        self.assertIn("--repo-id", standby_section)
+        self.assertIn("--current-attempt", standby_section)
+        self.assertIn('--download-dir "${RUNNER_TEMP}/standby-check"', standby_section)
+        resolve_idx = standby_section.index("Resolve and verify the primary job's immutable input artifact in this run")
+        standby_tests_idx = standby_section.index("Verify scheduler, both failover directions, final forwarding and config")
+        self.assertLess(resolve_idx, standby_tests_idx)
+
     def test_summary_reports_the_real_outcome_of_each_release_step(self) -> None:
         step = re.search(
             r"(?m)^      - name: Record release summary\n((?:^ {8}.*\n|^\n)+)",

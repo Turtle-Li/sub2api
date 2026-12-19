@@ -70,7 +70,7 @@ func (s *OpenAIGatewayService) fetchCCArchive(ctx context.Context, relay ccShang
 		s.noteCCHost(ctx, strings.ToLower(u.Hostname()), false)
 	}
 	if j.APIKeyID == 0 {
-		meta, err := s.mediaCloud.recordVideoArchive(ctx, *row, key, receipt.ContentType, receipt.Bytes, "", []string{key})
+		meta, err := s.mediaCloud.recordVideoArchive(ctx, *row, key, receipt.ContentType, receipt.Bytes, NormalizeSHA256Hex(receipt.SHA256), nil, "", []string{key})
 		if err != nil {
 			return "", err
 		}
@@ -80,6 +80,7 @@ func (s *OpenAIGatewayService) fetchCCArchive(ctx context.Context, relay ccShang
 		row.MediaObjectKey = key
 		row.MediaSizeBytes = meta.MediaSizeBytes
 		row.MediaContentType = meta.MediaContentType
+		row.MediaSHA256 = meta.MediaSHA256
 		row.MediaArchivedAt = &meta.ArchivedAt
 		row.MediaExpiresAt = &meta.ExpiresAt
 	}

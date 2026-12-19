@@ -354,7 +354,7 @@ func TestWebPInputIsDetectedAndDecoded(t *testing.T) {
 	decoded, err := png.Decode(bytes.NewReader(pngSource))
 	require.NoError(t, err)
 	var webpSource bytes.Buffer
-	require.NoError(t, webp.Encode(&webpSource, decoded, webp.Options{Lossless: true, Quality: 100, Method: 6}))
+	require.NoError(t, webp.Encode(&webpSource, decoded, webp.Options{Lossless: true, Quality: 100, Method: 0}))
 
 	config := DefaultConfig()
 	config.Enabled = true

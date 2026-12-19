@@ -9,23 +9,16 @@ vi.mock('@/i18n', () => ({
   setLocale,
   availableLocales: [
     { code: 'en', name: 'English', flag: '🇺🇸' },
-    { code: 'zh', name: '中文', flag: '🇨🇳' }
-  ]
+    { code: 'zh', name: '中文', flag: '🇨🇳' },
+  ],
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh' } }) }))
 
 const reload = vi.fn()
 
-const mountSwitcher = (props: { reloadOnChange?: boolean } = {}) =>
-  mount(LocaleSwitcher, { props, global: { stubs: { Icon: true, transition: false } } })
-
-const choose = async (wrapper: ReturnType<typeof mountSwitcher>, name: string) => {
-  await wrapper.get('button').trigger('click')
-  const option = wrapper.findAll('button').find((button) => button.text().includes(name))
-  await option!.trigger('click')
-  await flushPromises()
-}
+const mountSwitcher = (props: { reloadOnChange?: boolean; tone?: 'auto' | 'dark'; size?: 'sm' | 'md' | 'lg' } = {}) =>
+  mount(LocaleSwitcher, { props })
 
 describe('LocaleSwitcher', () => {
   beforeEach(() => {
@@ -38,11 +31,23 @@ describe('LocaleSwitcher', () => {
     vi.unstubAllGlobals()
   })
 
+  it('renders a segmented 中 / EN pill without flag emojis', () => {
+    const wrapper = mountSwitcher()
+    const buttons = wrapper.findAll('button')
+
+    expect(buttons.map((b) => b.text())).toEqual(['中', 'EN'])
+    expect(wrapper.text()).not.toContain('🇨🇳')
+    expect(wrapper.text()).not.toContain('🇺🇸')
+    expect(wrapper.get('[data-test="locale-option-zh"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-test="locale-option-en"]').attributes('aria-pressed')).toBe('false')
+  })
+
   // 分组名称等内容由后端按请求语言返回，已加载的数据要靠整页刷新换成新语言
-  it('reloads the page after switching to another language', async () => {
+  it('switches language in one click and reloads the page by default', async () => {
     const wrapper = mountSwitcher()
 
-    await choose(wrapper, 'English')
+    await wrapper.get('[data-test="locale-option-en"]').trigger('click')
+    await flushPromises()
 
     expect(setLocale).toHaveBeenCalledWith('en')
     expect(reload).toHaveBeenCalledTimes(1)
@@ -50,18 +55,20 @@ describe('LocaleSwitcher', () => {
   })
 
   it('switches locale seamlessly without reloading when reloadOnChange is false', async () => {
-    const wrapper = mountSwitcher({ reloadOnChange: false })
+    const wrapper = mountSwitcher({ reloadOnChange: false, tone: 'dark' })
 
-    await choose(wrapper, 'English')
+    await wrapper.get('[data-test="locale-option-en"]').trigger('click')
+    await flushPromises()
 
     expect(setLocale).toHaveBeenCalledWith('en')
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('does nothing when the current language is chosen again', async () => {
+  it('does nothing when the current language segment is clicked again', async () => {
     const wrapper = mountSwitcher()
 
-    await choose(wrapper, '中文')
+    await wrapper.get('[data-test="locale-option-zh"]').trigger('click')
+    await flushPromises()
 
     expect(setLocale).not.toHaveBeenCalled()
     expect(reload).not.toHaveBeenCalled()

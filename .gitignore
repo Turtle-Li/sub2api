@@ -233,6 +233,7 @@ docs/features/*
 !docs/features/CREATIVE_CANVAS_INTEGRATION.md
 !docs/features/CREATIVE_CANVAS_CONTINUATIONS.md
 !docs/features/VIRTUAL_BUNDLE_GROUPS_DESIGN.md
+!docs/features/AI_VIDEO_EDITING_SPEC_V1.md
 !docs/features/evidence/
 docs/features/evidence/*
 !docs/features/evidence/daily-request-quota/

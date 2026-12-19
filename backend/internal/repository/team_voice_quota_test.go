@@ -24,12 +24,12 @@ func TestTeamWorkspaceRepository_ReviewTeamVoiceQuotaRequestEnforcesTeamCapacity
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	mock.ExpectQuery(`SELECT requester_user_id, requested_count, status\s+FROM team_voice_quota_requests`).
 		WithArgs(int64(55), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"requester_user_id", "requested_count", "status"}).
@@ -193,12 +193,12 @@ func TestTeamWorkspaceRepository_RevokeConsumedVoiceQuotaGrantMarksRevokedAt(t *
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	mock.ExpectQuery(`SELECT status, approved_count, consumed_count, revoked_at\s+FROM team_voice_quota_requests`).
 		WithArgs(int64(88), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"status", "approved_count", "consumed_count", "revoked_at"}).
@@ -235,12 +235,12 @@ func TestTeamWorkspaceRepository_FinalizeTeamVoiceDeletionEnforcesSourceStatusCA
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
 		WithArgs(int64(7), int64(10), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(10), "active", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "owner", true))
 	// Simulate concurrent state mismatch (e.g. voice is pending_reconcile, not disabled_locally): 0 rows returned!
 	mock.ExpectQuery(`UPDATE user_custom_voices\s+SET status = \$3`).
 		WithArgs(int64(7), "cv_reconciling", "deleted", "disabled_locally").

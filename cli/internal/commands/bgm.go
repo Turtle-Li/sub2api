@@ -17,11 +17,12 @@ import (
 const bgmAssetsPath = "/canvases/audio/assets/"
 
 type bgmAssetResult struct {
-	ID           string `json:"id"`
-	Status       string `json:"status"`
-	Kind         string `json:"kind"`
-	ErrorMessage string `json:"error_message"`
-	DurationMS   int    `json:"duration_ms"`
+	ID           string            `json:"id"`
+	Status       string            `json:"status"`
+	Kind         string            `json:"kind"`
+	ErrorMessage string            `json:"error_message"`
+	DurationMS   int               `json:"duration_ms"`
+	MediaRef     *cliMediaAssetRef `json:"media_ref,omitempty"`
 	Metadata     struct {
 		EnergyCurve []float64 `json:"energy_curve"`
 	} `json:"metadata"`
@@ -61,7 +62,24 @@ func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, e
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: ttapi bgm download <asset_id> --out <file>")
 		}
-		return a.canvasDownload(ctx, api, "bgm download", bgmAssetsPath+url.PathEscape(args[1])+"/content", args[2:])
+		out, err := a.canvasDownload(ctx, api, "bgm download", bgmAssetsPath+url.PathEscape(args[1])+"/content", args[2:])
+		if err != nil {
+			return nil, err
+		}
+		if m, ok := out.(map[string]any); ok {
+			p, _ := m["path"].(string)
+			sha, _ := m["content_sha256"].(string)
+			ct, _ := m["content_type"].(string)
+			sz, _ := m["bytes"].(int64)
+			m["asset_id"] = args[1]
+			if ref := buildAudioAssetMediaRef(args[1], sha, ct, sz); ref != nil {
+				m["media_ref"] = ref
+			}
+			if probe := probeLocalAudioFile(ctx, p); probe != nil {
+				m["media_probe"] = probe
+			}
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("unknown bgm subcommand %q (run `ttapi bgm --help`)", args[0])
 	}
@@ -160,13 +178,20 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	}
 	result["asset"] = raw
 	if *out != "" {
-		n, mime, err := api.c.DownloadAuthenticated(ctx, assetPath+"/content", nil, *out)
+		dl, err := api.c.DownloadAuthenticatedVerified(ctx, assetPath+"/content", nil, *out)
 		if err != nil {
 			return nil, fmt.Errorf("download completed BGM asset %s: %w", asset.ID, err)
 		}
 		result["path"] = *out
-		result["bytes"] = n
-		result["content_type"] = mime
+		result["bytes"] = dl.Bytes
+		result["content_type"] = dl.ContentType
+		result["content_sha256"] = dl.ContentSHA256
+		if ref := mergeAudioAssetMediaRef(asset.MediaRef, asset.ID, dl.ContentSHA256, dl.ContentType, dl.Bytes); ref != nil {
+			result["media_ref"] = ref
+		}
+		if probe := probeLocalAudioFile(ctx, *out); probe != nil {
+			result["media_probe"] = probe
+		}
 	}
 	return result, nil
 }

@@ -124,4 +124,18 @@ describe('HomeView TTAI redesign', () => {
     expect(authedDestinations).toContain('/settings/cli')
     expect(authedDestinations).toContain('/video-studio')
   })
+
+  it('exposes official docs link in top navbar (desktop & mobile) and footer for guests when doc_url is configured', () => {
+    const emptyWrapper = mountTtaiHome({ doc_url: '' })
+    expect(emptyWrapper.find('[data-test="home-nav-docs"]').exists()).toBe(false)
+    expect(emptyWrapper.find('[data-test="home-mobile-docs"]').exists()).toBe(false)
+
+    const docsWrapper = mountTtaiHome({ doc_url: 'https://docs.ttapi.cloud' })
+    const navLink = docsWrapper.get('[data-test="home-nav-docs"]')
+    const mobileLink = docsWrapper.get('[data-test="home-mobile-docs"]')
+    expect(navLink.attributes('href')).toBe('https://docs.ttapi.cloud/')
+    expect(navLink.attributes('target')).toBe('_blank')
+    expect(navLink.attributes('rel')).toContain('noopener')
+    expect(mobileLink.attributes('href')).toBe('https://docs.ttapi.cloud/')
+  })
 })

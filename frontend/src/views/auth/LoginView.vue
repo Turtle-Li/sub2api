@@ -70,7 +70,7 @@
             <span></span>
             <router-link
               v-if="passwordResetEnabled && !backendModeEnabled"
-              to="/forgot-password"
+              :to="forgotPasswordLink"
               class="text-sm font-medium text-violet-600 transition-colors hover:text-violet-500 dark:text-violet-300 dark:hover:text-violet-200"
             >
               {{ t('auth.forgotPassword') }}
@@ -226,7 +226,7 @@ import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
-import { sanitizeInternalRedirectPath } from '@/features/team-workspace/utils'
+import { loadPendingTeamInviteToken, sanitizeInternalRedirectPath } from '@/features/team-workspace/utils'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
 import DingTalkOAuthSection from '@/components/auth/DingTalkOAuthSection.vue'
 import OidcOAuthSection from '@/components/auth/OidcOAuthSection.vue'
@@ -265,6 +265,15 @@ const appStore = useAppStore()
 const safeRedirectQuery = computed(() =>
   sanitizeInternalRedirectPath(router.currentRoute.value.query.redirect)
 )
+function resolvePostLoginRedirect(): string {
+  if (safeRedirectQuery.value) {
+    return safeRedirectQuery.value
+  }
+  if (loadPendingTeamInviteToken()) {
+    return '/teams/join'
+  }
+  return authStore.isAdmin ? '/admin/dashboard' : '/dashboard'
+}
 const registerLink = computed(() =>
   safeRedirectQuery.value ? { path: '/register', query: { redirect: safeRedirectQuery.value } } : '/register'
 )
@@ -336,6 +345,11 @@ const totpModalRef = ref<InstanceType<typeof TotpLoginModal> | null>(null)
 const formData = reactive({
   email: '',
   password: ''
+})
+
+const forgotPasswordLink = computed(() => {
+  const email = formData.email.trim()
+  return email ? { path: '/forgot-password', query: { email } } : '/forgot-password'
 })
 
 const errors = reactive({
@@ -611,8 +625,7 @@ async function handleLogin(): Promise<void> {
     appStore.showSuccess(t('auth.loginSuccess'))
 
     // Redirect to dashboard or intended route
-    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
-    await router.push(redirectTo)
+    await router.push(resolvePostLoginRedirect())
   } catch (error: unknown) {
     errorMessage.value = extractI18nErrorMessage(error, t, 'auth.errors', t('auth.loginFailed'))
 
@@ -652,8 +665,7 @@ async function handlePasskeyLogin(): Promise<void> {
     await authStore.loginWithPasskey(proof)
     clearAllAffiliateReferralCodes()
     appStore.showSuccess(t('auth.loginSuccess'))
-    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
-    await router.push(redirectTo)
+    await router.push(resolvePostLoginRedirect())
   } catch (error: unknown) {
     const fallback = error instanceof DOMException && error.name === 'NotAllowedError'
       ? t('auth.passkeyCancelled')
@@ -721,8 +733,7 @@ async function handle2FAVerify(code: string): Promise<void> {
     appStore.showSuccess(t('auth.loginSuccess'))
 
     // Redirect to dashboard or intended route
-    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
-    await router.push(redirectTo)
+    await router.push(resolvePostLoginRedirect())
   } catch (error: unknown) {
     const err = error as { message?: string; response?: { data?: { message?: string } } }
     const message = err.response?.data?.message || err.message || t('profile.totp.loginFailed')

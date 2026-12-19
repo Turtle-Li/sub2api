@@ -1,0 +1,87 @@
+---
+id: faq-client-and-network
+title: 客户端接入、网络与环境排障 FAQ
+category: 常见问题
+module: faq
+summary: 集中解答客户端接入中最常见的 10 个实战坑点：Base URL 重复 /v1、Shell 环境变量覆盖、claude_code_only 提示、Cursor/Cherry Studio 拉不到模型、PowerShell 拦截与代理证书报错。
+keywords:
+  - 客户端报错
+  - Base URL
+  - 404 Not Found
+  - claude_code_only
+  - 环境变量覆盖
+  - PowerShell 拦截
+  - 网络代理
+  - 流式中断
+  - 拉不到模型
+audience: developer
+updated_at: 2026-12-19
+ai_kb: true
+---
+
+# 客户端接入、网络与环境排障 FAQ
+
+本页收录开发者与客户端用户反馈最多的真实环境排障问题，每一条都可以直接照步骤自查定位。
+
+## 为什么请求报 `404 Not Found` 或路径错误？
+
+最常见原因是 **Base URL 多写了或少写了 `/v1`**：
+- **OpenAI 兼容客户端（Codex / Cursor / Cherry Studio / OpenAI SDK）**：Base URL 填 `https://api.ttapi.cloud/v1`；如果客户端底层会自动补 `/v1`，拼出 `/v1/v1/chat/completions` 就会 404，此时改为填 `https://api.ttapi.cloud` 即可。
+- **Anthropic（Claude Code / Cline Anthropic 模式）**：Base URL 填 `https://api.ttapi.cloud`（**不要带 `/v1`**）。
+- **Gemini 原生协议**：Base URL 填 `https://api.ttapi.cloud`。
+
+## 明明在 CC Switch 里导入并启用了，为什么终端还在连旧地址？
+
+大概率是被**本地 Shell 环境变量或项目 `.env` 覆盖**了。请在终端运行以下命令自查：
+
+```bash
+env | grep -E "OPENAI|ANTHROPIC|GEMINI|TTAPI"
+```
+
+如果输出里依然残留着旧服务商的 `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` / `OPENAI_API_KEY`，请检查 `~/.zshrc`、`~/.bashrc`、`~/.profile` 或当前项目根目录下的 `.env`，清理旧变量后**重新打开终端窗口**再试。
+
+## 为什么提示 `claude_code_only` 或拒绝非 Claude Code 请求？
+
+部分专属或订阅类 Anthropic 分组为了符合上游客户端策略，开启了 **`claude_code_only`** 限制，仅接受标准 **Claude Code** 客户端请求。如果你需要在通用聊天软件（如 Cherry Studio）、网页 Playground 或自研后端脚本里调用 Claude，请改用不带该限制的标准按量 Anthropic 分组密钥。
+
+## 在 Cherry Studio / Cursor 里点击“获取模型列表”为空或失败？
+
+1. 先用最简单的 `curl` 测试你的 Key 和网络是否通畅：
+   ```bash
+   curl -sS https://api.ttapi.cloud/v1/models -H "Authorization: Bearer sk-your-key"
+   ```
+2. 若 `curl` 返回正常 JSON 而客户端拉不到，通常是客户端的 Base URL 路径拼错或勾选了不匹配的协议类型。
+3. 也可以跳过自动拉取，直接去 [模型广场](https://ttapi.cloud/model-plaza) 复制你密钥所在分组的精确 Model ID，在客户端里**手动添加模型名**使用。
+
+## 为什么长代码生成到一半突然断掉或报超时？
+
+1. 确认客户端开启了 **流式输出（`stream: true`）**，避免非流式等待整段输出导致中间网关/代理超过 60 秒空闲断连。
+2. 若开启了本地代理软件（如 Clash / Surge / V2Ray），检查代理节点本身是否不稳定或存在短超时规则；建议将 `api.ttapi.cloud` 切到稳定低延迟线路或直连测试对比。
+3. 如使用 Codex WebSocket 长连接遇到偶发断连，更新到最新版客户端并避免同一账号同时开启过多重型并发任务。
+
+## 为什么传带图片或多文件的大上下文时收到 `413` 中文提示？
+
+TTAPI 网关为保护链路稳定性，单次请求体上限为 **128 MiB**，超限会直接拦截返回 `413` 提示“请求体过大”。请压缩高清原图分辨率（例如转成 1080p JPEG/WebP）或清理不必要的历史图片附件后再发送。
+
+## Windows 执行 `install.ps1` 安装 TTAPI CLI 提示脚本执行策略受限？
+
+在 PowerShell 中为当前进程临时放行脚本执行策略，再运行安装命令：
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+irm "https://ttapi.cloud/cli/install.ps1" | iex
+```
+
+## Linux 容器里没有 `HOME` 目录或没有 `curl`，怎么装 TTAPI CLI？
+
+- 没有 `curl` 时使用 `wget` 版本一键安装命令（见 [TTAPI CLI 安装页](/cli/)）。
+- 没有 `HOME` 目录时，安装与运行前显式导出绝对路径环境变量：
+  ```bash
+  export TTAPI_INSTALL_DIR="/opt/bin"
+  export TTAPI_CONFIG_DIR="/var/lib/ttapi-cli"
+  ```
+- 远程无界面服务器务必使用两阶段非阻塞设备码登录：`ttapi login --base-url "https://ttapi.cloud" --device --no-wait --json`。
+
+## 调用时遇到 `SSL certificate` 或公司内网代理拦截报错怎么办？
+
+部分企业内网或透明代理会替换 HTTPS 证书导致 Node / Python / CLI 校验失败。请确认系统时间准确、尝试切到手机热点或关闭中间人抓包代理排查；在 Python / Node 环境可检查是否误设置了过期的 `HTTPS_PROXY` 或 `NODE_EXTRA_CA_CERTS` 环境变量。

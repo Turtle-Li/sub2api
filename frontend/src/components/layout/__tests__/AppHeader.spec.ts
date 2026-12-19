@@ -1,7 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import { __resetUserUiVersionForTest, setUserUiVersion } from '@/composables/useUserUiVersion'
 import enCli from '@/i18n/locales/en/fork/cli'
 import zhCli from '@/i18n/locales/zh/fork/cli'
 import enMembership from '@/i18n/locales/en/fork/membership'
@@ -166,14 +167,17 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
     },
   })
 
-function mountHeader(locale: 'zh' | 'en' = 'zh', options?: { attachTo?: HTMLElement; enablePlaza?: boolean }) {
+function mountHeader(
+  locale: 'zh' | 'en' = 'zh',
+  options?: { attachTo?: HTMLElement; enablePlaza?: boolean; publicSettings?: Record<string, unknown> }
+) {
   const pinia = createPinia()
-  if (options?.enablePlaza) {
+  if (options?.enablePlaza || options?.publicSettings) {
     const realAppStore = useRealAppStore(pinia)
     realAppStore.cachedPublicSettings = {
       ...(realAppStore.cachedPublicSettings ?? {}),
-      model_plaza_enabled: true,
-      channel_monitor_enabled: true,
+      ...(options?.enablePlaza ? { model_plaza_enabled: true, channel_monitor_enabled: true } : {}),
+      ...(options?.publicSettings ?? {}),
     } as typeof realAppStore.cachedPublicSettings
   }
   return mount(AppHeader, {
@@ -192,9 +196,15 @@ function mountHeader(locale: 'zh' | 'en' = 'zh', options?: { attachTo?: HTMLElem
 }
 
 describe('AppHeader subtle member avatar frame & identity pill', () => {
+  beforeEach(() => {
+    setUserUiVersion('classic')
+  })
+
   afterEach(() => {
     shellState.identity = null
     authState.user.avatar_url = ''
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
   })
 
   it.each(membershipLevels)('renders compact subtle MemberAvatarFrame without LV text or corner badge for Lv.%s', (level) => {
@@ -320,6 +330,10 @@ describe('AppHeader subtle member avatar frame & identity pill', () => {
 })
 
 describe('AppHeader responsive width constraints and keyboard accessibility', () => {
+  beforeEach(() => {
+    setUserUiVersion('classic')
+  })
+
   afterEach(() => {
     shellState.identity = null
     authState.user.username = '测试用户'
@@ -329,6 +343,8 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     routeState.name = 'Dashboard'
     routeState.path = '/dashboard'
     routeState.meta = { title: '仪表盘', description: '' }
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
   })
 
   it('folds top-bar secondary links into the user menu below sm while keeping all actions, touch targets and membership badge accessible for 320px', async () => {
@@ -604,9 +620,9 @@ describe('AppHeader dropdown quick check-in', () => {
     expect(simpleWrapper.find('[data-test="dropdown-quick-checkin"]').exists()).toBe(false)
   })
 
-  it('renders a prominent direct Connect CLI button in the top-right studio header utility bar', async () => {
-    const { setUserUiVersion } = await import('@/composables/useUserUiVersion')
-    setUserUiVersion('next')
+  it('renders a compact direct CLI button in the top-right studio header utility bar', async () => {
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
     try {
       routeState.path = '/dashboard'
       const wrapper = mountHeader('zh')
@@ -614,16 +630,82 @@ describe('AppHeader dropdown quick check-in', () => {
       const cliLink = rightCluster.getComponent(RouterLinkStub)
       expect(cliLink.attributes('data-test')).toBe('header-ai-cli')
       expect(cliLink.props('to')).toBe('/settings/cli')
-      expect(cliLink.text()).toContain('接入 CLI')
+      expect(cliLink.text().trim()).toBe('CLI')
+      expect(cliLink.text()).not.toContain('接入')
+      expect(cliLink.attributes('title')).toBe('CLI 一键配置')
       expect(cliLink.classes()).not.toContain('is-active')
 
       routeState.path = '/settings/cli'
       const activeWrapper = mountHeader('en')
       const activeCliLink = activeWrapper.get('[data-test="studio-header-right"] [data-test="header-ai-cli"]')
-      expect(activeCliLink.text()).toContain('Connect CLI')
+      expect(activeCliLink.text().trim()).toBe('CLI')
+      expect(activeCliLink.text()).not.toContain('Connect')
+      expect(activeCliLink.attributes('title')).toBe('AI CLI Setup')
       expect(activeCliLink.classes()).toContain('is-active')
     } finally {
-      setUserUiVersion('classic')
+      window.localStorage.clear()
+      __resetUserUiVersionForTest()
+      routeState.path = '/dashboard'
+    }
+  })
+
+  it('groups Model Plaza and Model Status under a dedicated top-level Models nav tab', async () => {
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
+    try {
+      routeState.path = '/model-plaza'
+      const wrapper = mountHeader('zh', { enablePlaza: true })
+
+      const topNav = wrapper.get('.us-top-nav')
+      const tabKeys = topNav.findAll('[data-test^="top-nav-"]').map((el) => el.attributes('data-test'))
+      expect(tabKeys).toEqual([
+        'top-nav-overview',
+        'top-nav-studio',
+        'top-nav-models',
+        'top-nav-developer',
+        'top-nav-usage',
+        'top-nav-billing',
+      ])
+
+      const modelsTab = wrapper.get('[data-test="top-nav-models"]')
+      const modelsMainLink = modelsTab.get('.us-top-nav-item')
+      expect(modelsMainLink.text()).toContain('模型广场')
+      expect(modelsMainLink.classes()).toContain('is-active')
+      const modelsSubItems = modelsTab.findAll('.us-top-submenu-item').map((el) => el.text())
+      expect(modelsSubItems.some((txt) => txt.includes('模型广场'))).toBe(true)
+      expect(modelsSubItems.some((txt) => txt.includes('模型状态'))).toBe(true)
+
+      // Studio and Developer submenus no longer contain Model Plaza or Model Status
+      const studioSubText = wrapper.get('[data-test="top-nav-studio"] .us-top-submenu').text()
+      expect(studioSubText).not.toContain('模型广场')
+      expect(wrapper.get('[data-test="top-nav-studio"] .us-top-nav-item').classes()).not.toContain('is-active')
+
+      const devSubText = wrapper.get('[data-test="top-nav-developer"] .us-top-submenu').text()
+      expect(devSubText).not.toContain('模型健康状态')
+      expect(devSubText).not.toContain('模型状态')
+
+      // Visiting /monitor activates top-nav-models instead of top-nav-developer
+      routeState.path = '/monitor'
+      const monitorWrapper = mountHeader('zh', { enablePlaza: true })
+      expect(monitorWrapper.get('[data-test="top-nav-models"] .us-top-nav-item').classes()).toContain('is-active')
+      expect(monitorWrapper.get('[data-test="top-nav-developer"] .us-top-nav-item').classes()).not.toContain('is-active')
+
+      // When only channel monitor is enabled, renders direct Model Status link without submenu
+      const statusOnlyWrapper = mountHeader('zh', {
+        publicSettings: { model_plaza_enabled: false, channel_monitor_enabled: true },
+      })
+      const statusOnlyTab = statusOnlyWrapper.get('[data-test="top-nav-models"]')
+      expect(statusOnlyTab.get('.us-top-nav-item').text()).toContain('模型状态')
+      expect(statusOnlyTab.find('.us-top-submenu').exists()).toBe(false)
+
+      // When both are disabled, hides top-nav-models cleanly
+      const hiddenWrapper = mountHeader('zh', {
+        publicSettings: { model_plaza_enabled: false, channel_monitor_enabled: false },
+      })
+      expect(hiddenWrapper.find('[data-test="top-nav-models"]').exists()).toBe(false)
+    } finally {
+      window.localStorage.clear()
+      __resetUserUiVersionForTest()
       routeState.path = '/dashboard'
     }
   })

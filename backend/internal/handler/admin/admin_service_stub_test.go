@@ -586,6 +586,22 @@ func (s *stubAdminService) SetAccountSchedulable(ctx context.Context, id int64, 
 	return &account, nil
 }
 
+func (s *stubAdminService) SetAccountPinned(ctx context.Context, id int64, pinned bool) (*service.Account, error) {
+	account := service.Account{ID: id, Name: "account", Status: service.StatusActive}
+	if pinned {
+		account.Extra = map[string]any{service.AccountPinnedAtExtraKey: "2026-12-19T00:00:00.000000000Z"}
+	}
+	return &account, nil
+}
+
+func (s *stubAdminService) BatchSetAccountsPinned(ctx context.Context, ids []int64, pinned bool) (*service.BatchPinAccountsResult, error) {
+	return &service.BatchPinAccountsResult{
+		Success:    len(ids),
+		SuccessIDs: append([]int64(nil), ids...),
+		FailedIDs:  []int64{},
+	}, nil
+}
+
 func (s *stubAdminService) BulkUpdateAccounts(ctx context.Context, input *service.BulkUpdateAccountsInput) (*service.BulkUpdateAccountsResult, error) {
 	s.lastBulkUpdateAccountInput = input
 	if s.bulkUpdateAccountErr != nil {

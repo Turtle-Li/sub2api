@@ -31,12 +31,13 @@ func validStudioJPEG(b []byte) bool {
 type studioVideoPreview struct {
 	jpeg       []byte
 	durationMS int64
+	probe      *MediaStreamProbe
 }
 
 func decodeStudioVideoMedia(
 	ctx context.Context,
 	open func(context.Context) (*http.Response, error),
-	onArchive func(file *os.File, size int64, contentType string, posterJPEG []byte),
+	onArchive func(file *os.File, size int64, contentType string, posterJPEG []byte, probe *MediaStreamProbe),
 ) (*studioVideoPreview, error) {
 	binary, ffmpegErr := exec.LookPath("ffmpeg")
 	if ffmpegErr != nil && onArchive == nil {
@@ -82,11 +83,20 @@ func decodeStudioVideoMedia(
 	encode := func() ([]byte, error) {
 		return encodeStudioFrame(ctx, file, format, binary, ffmpegErr)
 	}
-	// Never let ffprobe estimate from a truncated fragment. A complete ordinary MOV header can stand alone.
-	preview := func(jpeg []byte, complete bool) *studioVideoPreview {
+	// Never let ffprobe estimate from a truncated fragment. A complete ordinary MOV header can stand alone
+	// for legacy duration fallback, but only a complete media file may populate measured MediaStreamProbe.
+	preview := func(jpeg []byte, complete bool, probed *MediaStreamProbe) *studioVideoPreview {
 		result := &studioVideoPreview{jpeg: jpeg}
 		if complete {
-			result.durationMS = studioFileDurationMS(ctx, file, format)
+			if probed == nil {
+				probed = probeStudioVideoMedia(ctx, file, format)
+			}
+			result.probe = probed
+			if ms := probed.EffectiveDurationMS(); ms > 0 {
+				result.durationMS = ms
+			} else {
+				result.durationMS = studioFileDurationMS(ctx, file, format)
+			}
 		} else if format == "mov" && n == studioFramePrefix {
 			prefix := make([]byte, studioFramePrefix)
 			if _, err := file.ReadAt(prefix, 0); err == nil {
@@ -109,12 +119,16 @@ func decodeStudioVideoMedia(
 			}
 		}
 		frame, frameErr := encode()
+		var probed *MediaStreamProbe
+		if complete {
+			probed = probeStudioVideoMedia(ctx, file, format)
+		}
 		var result *studioVideoPreview
 		if frameErr == nil {
-			result = preview(frame, complete)
+			result = preview(frame, complete, probed)
 		}
 		if complete {
-			onArchive(file, total, contentType, frame)
+			onArchive(file, total, contentType, frame, probed)
 		}
 		if frameErr != nil {
 			return nil, frameErr
@@ -124,7 +138,7 @@ func decodeStudioVideoMedia(
 
 	frame, err := encode()
 	if err == nil {
-		return preview(frame, res.ContentLength == n || (res.ContentLength < 0 && n < studioFramePrefix)), nil
+		return preview(frame, res.ContentLength == n || (res.ContentLength < 0 && n < studioFramePrefix), nil), nil
 	}
 	if ctx.Err() != nil || n < studioFramePrefix || res.ContentLength == n || res.ContentLength > studioFrameMaxSource {
 		return nil, err
@@ -140,7 +154,43 @@ func decodeStudioVideoMedia(
 	if err != nil {
 		return nil, err
 	}
-	return preview(frame, true), nil
+	return preview(frame, true, nil), nil
+}
+
+// probeStudioVideoMedia runs one sandboxed ffprobe pass on a complete local seekable file.
+// Failure returns nil and never affects poster extraction, archiving, or billing.
+func probeStudioVideoMedia(ctx context.Context, file *os.File, format string) *MediaStreamProbe {
+	binary, err := exec.LookPath("ffprobe")
+	if err != nil || file == nil {
+		return nil
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, binary,
+		"-v", "error",
+		"-max_alloc", "67108864",
+		"-cpucount", "1",
+		"-protocol_whitelist", "fd",
+		"-f", format,
+		"-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,start_time,sample_rate,channels:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation",
+		"-of", "json",
+		"-i", "fd:",
+	)
+	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Stdin = file
+	var out studioFrameBuffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil
+	}
+	probe, err := ParseFFprobeStreamJSON(out.Bytes())
+	if err != nil {
+		return nil
+	}
+	return probe
 }
 
 // The probe only sees the same complete, anonymous file used for the poster. A missing probe or

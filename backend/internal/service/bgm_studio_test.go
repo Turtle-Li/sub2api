@@ -351,3 +351,110 @@ func TestBGMPricingAllowsNonExclusivePublicGroupForAllActiveUsers(t *testing.T) 
 	_, _, _, err = pricing.price(t.Context(), newUser.ID, "suno-v6")
 	require.ErrorIs(t, err, ErrBGMProviderNotConfigured)
 }
+
+func TestPollManagedBGMRecordsTerminalBillingAmount(t *testing.T) {
+	t.Run("completed async BGM records charged_amount and currency", func(t *testing.T) {
+		activityRepo := &stubMediaActivityRepo{}
+		rec := NewMediaActivityRecorder(activityRepo)
+		t.Cleanup(func() { SetGlobalMediaActivityRecorder(nil) })
+
+		ctx := t.Context()
+		assets, blobs := newMemAudioAssetStore(), newMemAudioBlobStore()
+		a := &CanvasAudioAsset{
+			ID:        "30720a30-c584-452b-8ed2-e7106c003ec9",
+			UserID:    89,
+			Status:    CanvasAudioStatusProcessing,
+			CreatedAt: time.Now().UTC().Add(-30 * time.Second),
+			Metadata:  &CanvasAudioMetadata{BGMMode: BGMModePresetPool, PresetTag: "ambient-zen", UpstreamTask: "task-ok"},
+		}
+		require.NoError(t, assets.Create(ctx, a))
+		store := &bgmDualPollStore{
+			job: BGMJob{
+				AssetID:    a.ID,
+				UserID:     a.UserID,
+				AccountID:  266,
+				HoldAmount: 0.42,
+				Currency:   "CNY",
+				Deadline:   time.Now().Add(time.Minute),
+			},
+		}
+		p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(266, 1)}}
+		p.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[{"audioUrl":"https://media.example.com/a"}]}}}`), nil
+		})}
+		p.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			media := make([]byte, 417*2)
+			for _, offset := range []int{0, 417} {
+				copy(media[offset:], []byte{255, 251, 144, 0})
+			}
+			return bgmMockResponse(r, 200, string(media)), nil
+		})}
+
+		s := &AudioStudioService{store: assets, blobs: blobs, bgmStore: store, bgmPricing: &bgmPricingService{kie: p}}
+		got, err := s.pollManagedBGM(ctx, a)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusCompleted, got.Status)
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, rec.Stop(stopCtx))
+
+		activityRepo.mu.Lock()
+		defer activityRepo.mu.Unlock()
+		require.Len(t, activityRepo.updates, 1)
+		u := activityRepo.updates[0]
+		require.Equal(t, a.ID, u.ResourceID)
+		require.Equal(t, MediaActivityOpBGM, u.Operation)
+		require.Equal(t, MediaActivityStatusSucceeded, u.Status)
+		require.NotNil(t, u.ChargedAmount)
+		require.InDelta(t, 0.42, *u.ChargedAmount, 1e-9)
+		require.Equal(t, "CNY", u.Currency)
+		require.Equal(t, MediaActivityRefundNone, u.RefundState)
+	})
+
+	t.Run("timed out BGM records zero charged_amount and full refund with currency", func(t *testing.T) {
+		activityRepo := &stubMediaActivityRepo{}
+		rec := NewMediaActivityRecorder(activityRepo)
+		t.Cleanup(func() { SetGlobalMediaActivityRecorder(nil) })
+
+		ctx := t.Context()
+		assets, blobs := newMemAudioAssetStore(), newMemAudioBlobStore()
+		a := &CanvasAudioAsset{
+			ID:        "0d703023-2b48-4ae9-a5e3-55208c5c2002",
+			UserID:    89,
+			Status:    CanvasAudioStatusProcessing,
+			CreatedAt: time.Now().UTC().Add(-25 * time.Minute),
+			Metadata:  &CanvasAudioMetadata{BGMMode: BGMModePresetPool, PresetTag: "ambient-zen", UpstreamTask: "task-timeout"},
+		}
+		require.NoError(t, assets.Create(ctx, a))
+		store := &bgmDualPollStore{
+			job: BGMJob{
+				AssetID:    a.ID,
+				UserID:     a.UserID,
+				AccountID:  266,
+				HoldAmount: 0.42,
+				Currency:   "CNY",
+				Deadline:   time.Now().Add(-time.Minute),
+			},
+		}
+
+		s := &AudioStudioService{store: assets, blobs: blobs, bgmStore: store}
+		got, err := s.pollManagedBGM(ctx, a)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusFailed, got.Status)
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, rec.Stop(stopCtx))
+
+		activityRepo.mu.Lock()
+		defer activityRepo.mu.Unlock()
+		require.Len(t, activityRepo.updates, 1)
+		u := activityRepo.updates[0]
+		require.Equal(t, MediaActivityStatusFailed, u.Status)
+		require.NotNil(t, u.ChargedAmount)
+		require.InDelta(t, 0.0, *u.ChargedAmount, 1e-9)
+		require.Equal(t, "CNY", u.Currency)
+		require.Equal(t, MediaActivityRefundFull, u.RefundState)
+	})
+}

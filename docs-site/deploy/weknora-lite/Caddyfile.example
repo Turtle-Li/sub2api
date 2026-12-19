@@ -1,0 +1,21 @@
+# 独立知识库中台宿主机 Caddyfile 示例（请将域名改为你的实际子域名，如 kb.ttapi.cloud）
+# 注意：本文件仅用于独立 2C 4G 知识库小机，严禁覆盖东京主站 Caddyfile！
+
+kb.ttapi.cloud {
+	encode zstd gzip
+
+	# 限制上传体积（防恶意超大文件打爆 2C 4G 小机内存）
+	request_body {
+		max_size 32MiB
+	}
+
+	# WeKnora API（供 Cloudflare Pages / 同步脚本调用，需携带 X-API-Key）
+	handle /api/* {
+		reverse_proxy 127.0.0.1:18080
+	}
+
+	# WeKnora 管理后台 UI（建议配合 Cloudflare Access 或 IP 白名单保护管理台）
+	handle {
+		reverse_proxy 127.0.0.1:18081
+	}
+}

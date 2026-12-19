@@ -179,47 +179,129 @@ describe('KeysView compact billing wallet switches', () => {
     createKey.mockResolvedValue({ id: 99, key: 'sk-created' })
   })
 
-  it('switches personal/team and fallback inline in the API key list without a popover menu', async () => {
+  it('switches personal/team in place without reloading the table and keeps fallback inside a non-shifting popover', async () => {
     const keys = [
       makeKey({ id: 1, name: 'Personal Key', wallet_scope: 'personal', wallet_billing_mode: 'personal' }),
       makeKey({ id: 2, name: 'Team Fallback Key', wallet_scope: 'team', wallet_billing_mode: 'team_then_personal', team_id: 2, team_name: '众妙文化' }),
       makeKey({ id: 3, name: 'Strict Team Key', wallet_scope: 'team', wallet_billing_mode: 'team', team_id: 2, team_name: '众妙文化' }),
     ]
     listKeys.mockResolvedValue({ items: keys, total: 3, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockImplementation(async (id: number, payload: { wallet_billing_mode?: string }) => ({
+      id,
+      wallet_billing_mode: payload.wallet_billing_mode,
+      wallet_scope: payload.wallet_billing_mode === 'personal' ? 'personal' : 'team',
+      team_id: payload.wallet_billing_mode === 'personal' ? null : 2,
+      team_name: payload.wallet_billing_mode === 'personal' ? '' : '众妙文化',
+    }))
+
+    const wrapper = mountKeysView()
+    await flushPromises()
+    expect(listKeys).toHaveBeenCalledTimes(1)
+
+    // No inline fallback chip next to any row — all Personal|Team switches stay strictly aligned
+    expect(wrapper.find('[data-testid="key-wallet-fallback-btn-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-btn-2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-btn-3"]').exists()).toBe(false)
+
+    // Subtle corner dot only appears on team_then_personal row
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-3"]').exists()).toBe(false)
+
+    // Clicking Team switches personal -> team_then_personal in place without reloading listKeys
+    await wrapper.find('[data-testid="key-wallet-team-btn-1"]').trigger('click')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(1, { wallet_billing_mode: 'team_then_personal' })
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="key-wallet-team-btn-1"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-1"]').exists()).toBe(true)
+
+    // Clicking an active Team button opens the lightweight popover to toggle fallback without reloading
+    await wrapper.find('[data-testid="key-wallet-team-btn-2"]').trigger('click')
+    await flushPromises()
+    const fallbackBtn2 = document.body.querySelector('[data-testid="key-wallet-fallback-btn-2"]') as HTMLButtonElement | null
+    expect(fallbackBtn2).not.toBeNull()
+    expect(fallbackBtn2?.getAttribute('aria-checked')).toBe('true')
+    fallbackBtn2!.click()
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(2, { wallet_billing_mode: 'team' })
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-2"]').exists()).toBe(false)
+
+    // Clicking active Team button on strict team key opens popover with fallback OFF; toggling enables fallback
+    await wrapper.find('[data-testid="key-wallet-team-btn-3"]').trigger('click')
+    await flushPromises()
+    const fallbackBtn3 = document.body.querySelector('[data-testid="key-wallet-fallback-btn-3"]') as HTMLButtonElement | null
+    expect(fallbackBtn3).not.toBeNull()
+    expect(fallbackBtn3?.getAttribute('aria-checked')).toBe('false')
+    fallbackBtn3!.click()
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(3, { wallet_billing_mode: 'team_then_personal' })
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="key-wallet-fallback-indicator-3"]').exists()).toBe(true)
+
+    // Clicking Personal reverts directly to personal in place without reloading
+    await wrapper.find('[data-testid="key-wallet-personal-btn-2"]').trigger('click')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(2, { wallet_billing_mode: 'personal' })
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="key-wallet-personal-btn-2"]').attributes('aria-pressed')).toBe('true')
+
+    wrapper.unmount()
+  })
+
+  it('rolls back optimistic row state on update error and explains exclusive group fallback lock inside popover', async () => {
+    const keys = [
+      makeKey({ id: 1, name: 'Personal Key', wallet_scope: 'personal', wallet_billing_mode: 'personal' }),
+      makeKey({
+        id: 4,
+        name: 'Exclusive Bundle Key',
+        group_id: 52,
+        group: { id: 52, name: '视频创作', platform: 'openai', subscription_type: 'standard', is_exclusive: true, rate_multiplier: 1, status: 'active' } as any,
+        wallet_scope: 'team',
+        wallet_billing_mode: 'team_then_personal',
+        team_id: 2,
+        team_name: '众妙文化',
+      }),
+    ]
+    listTeams.mockResolvedValue([
+      {
+        id: 2,
+        slug: 'zm',
+        name: '众妙文化',
+        description: '',
+        owner_user_id: 10,
+        status: 'active',
+        role: 'owner',
+        allow_member_create_key: true,
+        exclusive_group_ids: [],
+        allowed_group_ids: [],
+        created_at: '',
+        updated_at: '',
+      },
+    ])
+    listKeys.mockResolvedValue({ items: keys, total: 2, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockRejectedValueOnce({ response: { data: { message: '当前团队余额策略受限' } } })
 
     const wrapper = mountKeysView()
     await flushPromises()
 
-    // Personal key shows inline Personal|Team switch and hides Fallback chip
-    expect(wrapper.find('[data-testid="key-wallet-personal-btn-1"]').attributes('aria-pressed')).toBe('true')
-    expect(wrapper.find('[data-testid="key-wallet-team-btn-1"]').attributes('aria-pressed')).toBe('false')
-    expect(wrapper.find('[data-testid="key-wallet-fallback-btn-1"]').exists()).toBe(false)
-
-    // Clicking Team switches personal -> team_then_personal directly
+    // Failed toggle rolls back row 1 to personal without reloading listKeys
     await wrapper.find('[data-testid="key-wallet-team-btn-1"]').trigger('click')
     await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(1, { wallet_billing_mode: 'team_then_personal' })
+    expect(showError).toHaveBeenCalledWith('当前团队余额策略受限')
+    expect(wrapper.find('[data-testid="key-wallet-personal-btn-1"]').attributes('aria-pressed')).toBe('true')
+    expect(listKeys).toHaveBeenCalledTimes(1)
 
-    // Team fallback key shows Fallback chip ON; clicking toggles to strict team
-    const fallbackBtn2 = wrapper.find('[data-testid="key-wallet-fallback-btn-2"]')
-    expect(fallbackBtn2.exists()).toBe(true)
-    expect(fallbackBtn2.attributes('aria-checked')).toBe('true')
-    await fallbackBtn2.trigger('click')
+    // Opening popover on exclusive group key explains why fallback cannot be turned off
+    await wrapper.find('[data-testid="key-wallet-team-btn-4"]').trigger('click')
     await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(2, { wallet_billing_mode: 'team' })
+    const lockReason = document.body.querySelector('[data-testid="key-wallet-fallback-lock-reason"]')
+    const fallbackBtn4 = document.body.querySelector('[data-testid="key-wallet-fallback-btn-4"]') as HTMLButtonElement | null
+    expect(lockReason?.textContent).toContain('专属分组尚未授权给该团队')
+    expect(fallbackBtn4?.disabled).toBe(true)
 
-    // Strict team key shows Fallback chip OFF; clicking enables team_then_personal
-    const fallbackBtn3 = wrapper.find('[data-testid="key-wallet-fallback-btn-3"]')
-    expect(fallbackBtn3.exists()).toBe(true)
-    expect(fallbackBtn3.attributes('aria-checked')).toBe('false')
-    await fallbackBtn3.trigger('click')
-    await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(3, { wallet_billing_mode: 'team_then_personal' })
-
-    // Clicking Personal on a team key reverts directly to personal
-    await wrapper.find('[data-testid="key-wallet-personal-btn-2"]').trigger('click')
-    await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(2, { wallet_billing_mode: 'personal' })
+    wrapper.unmount()
   })
 
   it('uses compact dual switches in the create API key modal for personal / team_then_personal / team', async () => {

@@ -65,13 +65,12 @@ WHERE e.rule_id=$1 AND e.status='firing' AND e.goodput_video_job_id=job.id
 }
 
 func pendingVideoIncidentNotifications(ctx context.Context, tx *sql.Tx, ruleID int64, jobColumn string) ([]*service.OpsAlertEvent, error) {
-	// A real incident may recover before its first notification. Give those
-	// events a short delivery window without sending a second recovery email.
+	// Only notify while an incident is still firing; recovered tasks stay quiet.
 	rows, err := tx.QueryContext(ctx, opsAlertEventRead+`
 WHERE rule_id=$1 AND `+jobColumn+` IS NOT NULL AND NOT email_sent
 	AND NOT (dimensions ? '`+opsAlertDeliveryPlanKey+`')
-  AND (status='firing' OR ($2 AND status='resolved' AND fired_at > NOW()-INTERVAL '30 minutes'))
-ORDER BY fired_at DESC,id DESC LIMIT 16`, ruleID, jobColumn == "goodput_video_job_id" || jobColumn == "workbuddy_video_job_id")
+  AND status='firing'
+ORDER BY fired_at DESC,id DESC LIMIT 16`, ruleID)
 	if err != nil {
 		return nil, err
 	}

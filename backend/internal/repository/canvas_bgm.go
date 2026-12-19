@@ -178,11 +178,12 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 func claimBGMSpare(ctx context.Context, tx *sql.Tx, a *service.CanvasAudioAsset) error {
 	var id string
 	var curve []byte
-	err := tx.QueryRowContext(ctx, `SELECT id::text,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json
+	var mediaMetaRaw []byte
+	err := tx.QueryRowContext(ctx, `SELECT id::text,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json,media_metadata
  FROM canvas_bgm_spare_pool WHERE preset_tag=$1 AND status='available' AND model=$2 AND provider_id=$3
  AND created_at >= NOW() - INTERVAL '30 days'
  ORDER BY created_at ASC,id ASC FOR UPDATE SKIP LOCKED LIMIT 1`, a.Metadata.PresetTag, a.Model, a.Metadata.ProviderID).
-		Scan(&id, &a.StorageKey, &a.MimeType, &a.ByteSize, &a.DurationMS, &a.Metadata.IntroMS, &a.Metadata.BuildMS, &a.Metadata.ClimaxMS, &curve)
+		Scan(&id, &a.StorageKey, &a.MimeType, &a.ByteSize, &a.DurationMS, &a.Metadata.IntroMS, &a.Metadata.BuildMS, &a.Metadata.ClimaxMS, &curve, &mediaMetaRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -191,6 +192,18 @@ func claimBGMSpare(ctx context.Context, tx *sql.Tx, a *service.CanvasAudioAsset)
 	}
 	if err = json.Unmarshal(curve, &a.Metadata.EnergyCurve); err != nil {
 		return err
+	}
+	if len(mediaMetaRaw) > 0 && string(mediaMetaRaw) != "null" {
+		var spareMeta service.BGMSpareMediaMetadata
+		if json.Unmarshal(mediaMetaRaw, &spareMeta) == nil {
+			// Transfer strictly allowlisted media digest & probe only; never copy prior owner/prompt/task identity.
+			if sha := service.NormalizeSHA256Hex(spareMeta.ContentSHA256); sha != "" {
+				a.Metadata.ContentSHA256 = sha
+			}
+			if spareMeta.MediaProbe != nil {
+				a.Metadata.MediaProbe = spareMeta.MediaProbe.Clone()
+			}
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE canvas_bgm_spare_pool SET status='claimed',claimed_by_user_id=$2,claimed_at=NOW() WHERE id=$1`, id, a.UserID); err != nil {
 		return err
@@ -269,7 +282,7 @@ func (r *canvasAudioAssetRepository) AcquireBGMPoll(ctx context.Context, asset, 
 	var j service.BGMJob
 	err := r.db.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET poll_after=NOW()+INTERVAL '2 minutes',poll_token=$2
  WHERE asset_id=$1 AND poll_after<=NOW() AND (state='processing' OR (state IN ('unknown','submitting') AND deadline_at<=NOW()))
- RETURNING asset_id::text,user_id,COALESCE(account_id,0),state,deadline_at`, asset, token).Scan(&j.AssetID, &j.UserID, &j.AccountID, &j.State, &j.Deadline)
+ RETURNING asset_id::text,user_id,COALESCE(account_id,0),COALESCE(hold_amount,0)::double precision,COALESCE(currency,''),state,deadline_at`, asset, token).Scan(&j.AssetID, &j.UserID, &j.AccountID, &j.HoldAmount, &j.Currency, &j.State, &j.Deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -371,8 +384,19 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 		if string(curve) == "null" {
 			curve = []byte("[]")
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO canvas_bgm_spare_pool(id,preset_tag,model,provider_id,title,prompt,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json,upstream_task_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`, spare.ID, spare.PresetTag, spare.Model, spare.ProviderID, spare.Title, spare.Prompt, spare.StorageKey, spare.MimeType, spare.ByteSize, spare.DurationMS, spare.IntroMS, spare.BuildMS, spare.ClimaxMS, string(curve), spare.UpstreamTask); err != nil {
+		var mediaMetaArg any
+		if spare.MediaMetadata != nil {
+			clean := spare.MediaMetadata.Clone()
+			if clean.ContentSHA256 != "" || clean.MediaProbe != nil {
+				rawMeta, metaErr := json.Marshal(clean)
+				if metaErr != nil {
+					return false, metaErr
+				}
+				mediaMetaArg = string(rawMeta)
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO canvas_bgm_spare_pool(id,preset_tag,model,provider_id,title,prompt,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json,upstream_task_id,media_metadata)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb)`, spare.ID, spare.PresetTag, spare.Model, spare.ProviderID, spare.Title, spare.Prompt, spare.StorageKey, spare.MimeType, spare.ByteSize, spare.DurationMS, spare.IntroMS, spare.BuildMS, spare.ClimaxMS, string(curve), spare.UpstreamTask, mediaMetaArg); err != nil {
 			return false, err
 		}
 	}

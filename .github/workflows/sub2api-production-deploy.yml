@@ -63,8 +63,6 @@ jobs:
   build-and-deploy:
     name: Build verified image and optionally deploy
     needs: verify-backend-ci
-    outputs:
-      standby_input_id: ${{ steps.standby_input.outputs.artifact-id }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -89,25 +87,6 @@ jobs:
           command -v sha256sum >/dev/null
           command -v tar >/dev/null
           command -v zstd >/dev/null
-
-      - name: Configure restricted SSH client
-        if: ${{ !inputs.build_only }}
-        env:
-          DEPLOY_HOST: ${{ secrets.SUB2API_DEPLOY_HOST }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.SUB2API_DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_KEY: ${{ secrets.SUB2API_DEPLOY_SSH_KEY }}
-          DEPLOY_PORT: ${{ secrets.SUB2API_DEPLOY_PORT }}
-          DEPLOY_USER: ${{ secrets.SUB2API_DEPLOY_USER }}
-        run: |
-          umask 077
-          mkdir -p "$HOME/.ssh"
-          # GitHub secrets commonly omit the final newline. OpenSSH's key
-          # loader requires it on some runner images; normalize CRLF as well.
-          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$HOME/.ssh/id_ed25519"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/id_ed25519"
-          chmod 600 "$HOME/.ssh/known_hosts"
-          ssh-keygen -y -f "$HOME/.ssh/id_ed25519" >/dev/null
 
       - name: Checkout production source
         uses: actions/checkout@v6
@@ -134,7 +113,11 @@ jobs:
           case "$VERSION" in
             ''|*[!0-9A-Za-z._+-]*) echo "Invalid release version" >&2; exit 1 ;;
           esac
-          BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          BUILD_DATE=$(TZ=UTC0 git show -s --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ' "$SOURCE_COMMIT")
+          case "$BUILD_DATE" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "Invalid immutable commit build date: $BUILD_DATE" >&2; exit 1 ;;
+          esac
           IMAGE_TAG="sub2api:github-${SOURCE_COMMIT}"
           {
             echo "commit=$SOURCE_COMMIT"
@@ -146,39 +129,41 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # Use official build-push-action so BuildKit receives GitHub Actions cache
+      # runtime credentials (bare `run: docker buildx build --cache-to type=gha`
+      # silently skipped GHA cache import/export). SSH keys are intentionally not
+      # written to disk until after build, verification, and main-tip checks.
       - name: Build production linux/amd64 image
-        env:
-          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
-          IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
-          SOURCE_COMMIT: ${{ steps.metadata.outputs.commit }}
-          VERSION: ${{ steps.metadata.outputs.version }}
-        run: |
-          docker buildx build \
-            --platform linux/amd64 \
-            --load \
-            --progress=plain \
-            --provenance=false \
-            --tag "$IMAGE_TAG" \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${SOURCE_COMMIT}" \
-            --label "org.opencontainers.image.version=${VERSION}" \
-            --label "org.opencontainers.image.created=${BUILD_DATE}" \
-            --build-arg "GOPROXY=https://proxy.golang.org,direct" \
-            --build-arg "GOSUMDB=sum.golang.org" \
-            --build-arg "BUILD_GOMAXPROCS=4" \
-            --build-arg "BUILD_GO_PARALLELISM=4" \
-            --build-arg "BUILD_GO_MEMORY_LIMIT=6GiB" \
-            --build-arg "COMMIT=${SOURCE_COMMIT}" \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "DATE=${BUILD_DATE}" \
-            --cache-from "type=gha,scope=sub2api-production-linux-amd64" \
-            --cache-to "type=gha,mode=max,scope=sub2api-production-linux-amd64" \
-            --file Dockerfile \
-            .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ steps.metadata.outputs.image_tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.metadata.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.metadata.outputs.version }}
+            org.opencontainers.image.created=${{ steps.metadata.outputs.build_date }}
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+            BUILD_GOMAXPROCS=4
+            BUILD_GO_PARALLELISM=4
+            BUILD_GO_MEMORY_LIMIT=6GiB
+            COMMIT=${{ steps.metadata.outputs.commit }}
+            VERSION=${{ steps.metadata.outputs.version }}
+            DATE=${{ steps.metadata.outputs.build_date }}
+          cache-from: type=gha,scope=sub2api-production-linux-amd64
+          cache-to: type=gha,mode=max,scope=sub2api-production-linux-amd64
 
       - name: Verify image identity
         id: image
         env:
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
           SOURCE_COMMIT: ${{ steps.metadata.outputs.commit }}
           VERSION: ${{ steps.metadata.outputs.version }}
@@ -188,6 +173,7 @@ jobs:
           test "$(docker image inspect "$IMAGE_TAG" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/${GITHUB_REPOSITORY}"
           test "$(docker image inspect "$IMAGE_TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_COMMIT"
           test "$(docker image inspect "$IMAGE_TAG" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$VERSION"
+          test "$(docker image inspect "$IMAGE_TAG" --format '{{index .Config.Labels "org.opencontainers.image.created"}}')" = "$BUILD_DATE"
           IMAGE_ID=$(docker image inspect "$IMAGE_TAG" --format '{{.Id}}')
           case "$IMAGE_ID" in
             sha256:*) ;;
@@ -309,6 +295,25 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Configure restricted SSH client
+        if: ${{ !inputs.build_only }}
+        env:
+          DEPLOY_HOST: ${{ secrets.SUB2API_DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SUB2API_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.SUB2API_DEPLOY_SSH_KEY }}
+          DEPLOY_PORT: ${{ secrets.SUB2API_DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.SUB2API_DEPLOY_USER }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          # GitHub secrets commonly omit the final newline. OpenSSH's key
+          # loader requires it on some runner images; normalize CRLF as well.
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh-keygen -y -f "$HOME/.ssh/id_ed25519" >/dev/null
+
       - name: Upload image and start verified blue-green release
         id: deploy_image
         if: ${{ !inputs.build_only }}
@@ -361,6 +366,10 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST" \
             "deploy-caddy ${SOURCE_COMMIT} ${CADDY_DIGEST}" \
             < "$CADDY_CONFIG"
+
+      - name: Clean up restricted SSH credentials
+        if: ${{ always() && !inputs.build_only }}
+        run: rm -f "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
 
       - name: Record release summary
         if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
@@ -438,11 +447,28 @@ jobs:
     if: ${{ success() && !inputs.build_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Resolve and verify the primary job's immutable input artifact in this run
+        id: standby_input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          python3 deploy/standby/resolve-standby-input.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --repo-id "${GITHUB_REPOSITORY_ID}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --current-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --sha "${GITHUB_SHA}" \
+            --branch main \
+            --download-dir "${RUNNER_TEMP}/standby-check"
       - name: Rehearse the operator receipt without network or deployment credentials
         run: bash deploy/tests/standby-receive-release-test.sh
       - uses: actions/setup-go@v6
@@ -461,15 +487,6 @@ jobs:
           required.add(('repository','TestOpenAIStandbyIsolatesSharedScheduler'))
           if required - passed: raise SystemExit(f'missing required standby tests: {required-passed}')
           PY
-      - name: Require the primary job's immutable input artifact ID
-        env:
-          INPUT_ARTIFACT: ${{ needs.build-and-deploy.outputs.standby_input_id }}
-        run: '[[ "$INPUT_ARTIFACT" =~ ^[1-9][0-9]*$ ]]'
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.build-and-deploy.outputs.standby_input_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/standby-check
       - name: Smoke the actual candidate without a database or upstream
         run: |
           cd "$RUNNER_TEMP/standby-check"

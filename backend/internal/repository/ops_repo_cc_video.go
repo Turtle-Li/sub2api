@@ -25,7 +25,7 @@ func (r *opsRepository) SyncCCVideoAlerts(ctx context.Context, rule *service.Ops
  jsonb_build_object('platform','openai','group_id',j.group_id,'task_id',left(COALESCE(NULLIF(j.public_id,''),j.id::text),12)||'…','incident',i.kind),NOW(),j.id,i.kind
  FROM cc_video_jobs j CROSS JOIN LATERAL (
  SELECT 'archive_slow' AS kind WHERE j.upstream_succeeded_at IS NOT NULL AND j.archived_at IS NULL AND (j.archive_attempts - CASE WHEN j.archive_lease_token<>'' THEN 1 ELSE 0 END>=2
- OR j.upstream_succeeded_at<=NOW()-INTERVAL '3 minutes')
+ OR j.upstream_succeeded_at<=NOW()-INTERVAL '10 minutes')
  UNION ALL SELECT 'archive_stalled' WHERE j.state='review' AND j.review_reason='archive_stalled'
  UNION ALL SELECT 'source_expiring' WHERE j.state='review' AND j.review_reason='archive_stalled' AND j.created_at<=NOW()-INTERVAL '20 hours'
  UNION ALL SELECT 'submit_review' WHERE j.state='review' AND j.upstream_succeeded_at IS NULL
@@ -77,8 +77,8 @@ func (r *opsRepository) QueueCCVideoAlert(ctx context.Context, event *service.Op
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `UPDATE ops_alert_events SET dimensions=dimensions || '{"`+opsAlertDeliveryPlanKey+`":true}'::jsonb
- WHERE id=$1 AND ((status='firing' AND (cc_video_job_id IS NOT NULL OR hiapi_video_job_id IS NOT NULL OR muse_video_job_id IS NOT NULL OR cc_video_health_key IS NOT NULL))
- OR ((goodput_video_job_id IS NOT NULL OR workbuddy_video_job_id IS NOT NULL) AND (status='firing' OR (status='resolved' AND fired_at>NOW()-INTERVAL '30 minutes'))))
+ WHERE id=$1 AND status='firing'
+ AND (cc_video_job_id IS NOT NULL OR hiapi_video_job_id IS NOT NULL OR muse_video_job_id IS NOT NULL OR cc_video_health_key IS NOT NULL OR goodput_video_job_id IS NOT NULL OR workbuddy_video_job_id IS NOT NULL)
  AND NOT (dimensions ? '`+opsAlertDeliveryPlanKey+`')`, event.ID)
 	if err != nil {
 		return err

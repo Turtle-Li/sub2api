@@ -39,7 +39,8 @@ function mountView() {
 }
 const globalConfig = {
   enabled: false, probe_count: 3, interval_seconds: 1, reasoning_effort: 'low', cron_expression: '*/30 * * * *',
-  notify_on_mismatch: false, pause_on_mismatch: false, notification_cooldown_minutes: 60,
+  notify_on_mismatch: false, pause_on_mismatch: false, auto_recover_paused_account: false, auto_recovery_cooldown_hours: 24,
+  notification_cooldown_minutes: 60,
   allowed_detections: { 'gpt-6.1-sol': ['gpt-6-astra'] },
 }
 
@@ -128,6 +129,8 @@ describe('ModelTrace explicit monitoring setup', () => {
     await settings?.trigger('click')
     await wrapper.get('#modeltrace-notify').setValue(true)
     await wrapper.get('#modeltrace-pause').setValue(true)
+    await wrapper.get('#modeltrace-auto-recover').setValue(true)
+    await wrapper.get('#modeltrace-recovery-cooldown').setValue(36)
     await wrapper.get('#modeltrace-cooldown').setValue(15)
     await wrapper.get('#modeltrace-allowed').setValue('gpt-6.1-sol = gpt-6-astra\ngpt-6-sol = gpt-6-sol, gpt-6-astra')
     const save = wrapper.findAll('button').find(button => button.text() === 'common.save')
@@ -138,6 +141,8 @@ describe('ModelTrace explicit monitoring setup', () => {
       enabled: false,
       notify_on_mismatch: true,
       pause_on_mismatch: true,
+      auto_recover_paused_account: true,
+      auto_recovery_cooldown_hours: 36,
       notification_cooldown_minutes: 15,
       allowed_detections: { 'gpt-6.1-sol': ['gpt-6-astra'], 'gpt-6-sol': ['gpt-6-sol', 'gpt-6-astra'] },
     }))
@@ -174,6 +179,44 @@ describe('ModelTrace explicit monitoring setup', () => {
     expect(wrapper.text()).toContain('admin.modelTrace.notification.failed')
     expect(wrapper.text()).toContain('admin.modelTrace.callsPaused')
     expect(wrapper.text()).not.toContain('admin.modelTrace.probeErrorPrefix')
+    wrapper.unmount()
+  })
+
+  it('shows auto-pause cooldown badge and severity verdicts on cards', async () => {
+    mocks.getGlobalConfig.mockResolvedValue({ ...globalConfig, auto_recover_paused_account: true, auto_recovery_cooldown_hours: 36 })
+    mocks.listMonitors.mockResolvedValue([{
+      account_id: 241, account_name: 'lijy282189765@gmail.com', platform: 'openai', type: 'apikey', schedulable: false,
+      auto_pause: {
+        active: true,
+        paused_at: '2026-12-18T09:30:00Z',
+        next_probe_at: '2026-12-19T21:30:00Z',
+        trigger_model: 'gpt-6.3-astra',
+        expected_model: 'gpt-6.3-astra',
+        detected_model: 'gpt-5.6-luna',
+        severity: 'severe',
+      },
+      models: {
+        'gpt-6.3-astra': {
+          latest: {
+            detected_model: 'gpt-5.6-luna', expected_model: 'gpt-6.3-astra', probability: .99,
+            tested_at: '2026-12-18T09:30:00Z', latency_ms: 120, match_status: 'mismatch', mismatch_severity: 'severe',
+            account_paused: true, notification_status: 'sent',
+          },
+        },
+        'gpt-6.2-astra': {
+          latest: {
+            detected_model: 'gpt-6.3-astra', expected_model: 'gpt-6.2-astra', probability: .91,
+            tested_at: '2026-12-18T09:30:00Z', latency_ms: 100, match_status: 'mismatch', mismatch_severity: 'minor',
+            notification_status: 'sent',
+          },
+        },
+      },
+    }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.modelTrace.autoPauseCooldownBadge')
+    expect(wrapper.text()).toContain('admin.modelTrace.verdict.severeMismatch')
+    expect(wrapper.text()).toContain('admin.modelTrace.verdict.minorMismatch')
     wrapper.unmount()
   })
 

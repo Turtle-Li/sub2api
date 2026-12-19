@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -167,6 +168,8 @@ type BatchImagePublicItem struct {
 	FileExtension *string                `json:"file_extension"`
 	ImageCount    int                    `json:"image_count"`
 	PreviewSize   *BatchImagePreviewSize `json:"preview_size,omitempty"`
+	MediaRef      *MediaAssetRef         `json:"media_ref,omitempty"`
+	MediaRefs     []MediaAssetRef        `json:"media_refs,omitempty"`
 	Error         *BatchImagePublicError `json:"error"`
 }
 
@@ -1041,9 +1044,11 @@ func (s *BatchImagePublicService) ListItems(ctx context.Context, owner BatchImag
 	if err != nil {
 		return nil, err
 	}
+	job, _ := s.Repo.GetBatchImageJobByBatchIDForOwner(ctx, owner.UserID, owner.APIKeyID, batchID)
+	now := time.Now().UTC()
 	data := make([]BatchImagePublicItem, 0, len(items))
 	for _, item := range items {
-		data = append(data, BatchImageItemToPublic(item))
+		data = append(data, BatchImageItemToPublicForJob(job, item, now))
 	}
 	return &BatchImagePublicItemsResponse{
 		Object:  "list",
@@ -2199,6 +2204,13 @@ func BatchImageJobToPublic(job *BatchImageJob) *BatchImagePublicBatch {
 }
 
 func BatchImageItemToPublic(item *BatchImageItem) BatchImagePublicItem {
+	return BatchImageItemToPublicForJob(nil, item, time.Now().UTC())
+}
+
+// BatchImageItemToPublicForJob builds the public item representation and attaches a
+// composite media_ref (batch_id + custom_id + output_index). PreviewSize comes from
+// thumbnails and is intentionally NOT copied into MediaProbe.
+func BatchImageItemToPublicForJob(job *BatchImageJob, item *BatchImageItem, now time.Time) BatchImagePublicItem {
 	out := BatchImagePublicItem{
 		CustomID:      item.CustomID,
 		Status:        "failed",
@@ -2206,6 +2218,70 @@ func BatchImageItemToPublic(item *BatchImageItem) BatchImagePublicItem {
 		MimeType:      item.MimeType,
 		FileExtension: item.FileExtension,
 		ImageCount:    item.ImageCount,
+	}
+	batchID := strings.TrimSpace(item.JobID)
+	if job != nil && strings.TrimSpace(job.BatchID) != "" {
+		batchID = strings.TrimSpace(job.BatchID)
+	}
+	if batchID != "" && strings.TrimSpace(item.CustomID) != "" {
+		// Mirror BatchImageDownloadService.getCompletedJob / resolveDownloadableItem:
+		// only completed jobs with non-deleted, non-expired outputs can be fetched.
+		jobOutputAvailable := job != nil &&
+			job.Status == BatchImageJobStatusCompleted &&
+			job.OutputDeletedAt == nil &&
+			(job.OutputExpiresAt == nil || now.Before(*job.OutputExpiresAt))
+		isArchived := IsArchivedBatchImageItem(item)
+		parentID := ""
+		if job != nil && job.ParentBatchID != nil && strings.TrimSpace(*job.ParentBatchID) != "" {
+			parentID = strings.TrimSpace(*job.ParentBatchID)
+		}
+		mime := strings.TrimSpace(batchImageDerefString(item.MimeType))
+		buildRef := func(outputIdx int) MediaAssetRef {
+			idxCopy := outputIdx
+			var fetchable bool
+			var fetchPath string
+			var deliveryMode string
+			switch {
+			case item.Status == BatchImageItemStatusResultAvailable && isArchived:
+				deliveryMode = "result_archive"
+				fetchable = jobOutputAvailable
+				if fetchable {
+					fetchPath = "/image/jobs/" + url.PathEscape(batchID) + "/result-files"
+				}
+			case item.Status == BatchImageItemStatusSuccess:
+				deliveryMode = "direct"
+				fetchable = jobOutputAvailable && item.ImageCount > outputIdx
+				if fetchable {
+					fetchPath = "/image/jobs/" + url.PathEscape(batchID) + "/items/" + url.PathEscape(item.CustomID) + "/content"
+					if outputIdx > 0 {
+						fetchPath += "?image_index=" + strconv.Itoa(outputIdx)
+					}
+				}
+			}
+			return MediaAssetRef{
+				ResourceType:     MediaResourceTypeImage,
+				ResourceID:       batchID + ":" + item.CustomID + ":" + strconv.Itoa(outputIdx),
+				TakeID:           item.CustomID + ":" + strconv.Itoa(outputIdx),
+				MimeType:         mime,
+				Fetchable:        fetchable,
+				FetchPath:        fetchPath,
+				DeliveryMode:     deliveryMode,
+				ParentResourceID: parentID,
+				BatchID:          batchID,
+				CustomID:         item.CustomID,
+				OutputIndex:      &idxCopy,
+				Variant:          "original",
+			}
+		}
+		first := buildRef(0)
+		out.MediaRef = &first
+		if item.Status == BatchImageItemStatusSuccess && item.ImageCount > 1 {
+			refs := make([]MediaAssetRef, 0, item.ImageCount)
+			for i := 0; i < item.ImageCount; i++ {
+				refs = append(refs, buildRef(i))
+			}
+			out.MediaRefs = refs
+		}
 	}
 	if item.Status == BatchImageItemStatusPending {
 		out.Status = "pending"
