@@ -21,6 +21,8 @@ type Config struct {
 	Main, Key, Secret, Expected  string
 	Mode, Proxy                  string
 	Token, Signing, Webhook      string
+	FeishuAppID, FeishuAppSecret string
+	FeishuReceiveID, FeishuBase  string
 	SQLite, Listen, Ref, Samples string
 	Allowed                      map[string]bool
 	TTL, Poll                    time.Duration
@@ -96,18 +98,26 @@ func Load(path string) (c Config, err error) {
 	c.Token = get("FEISHU_APP_VERIFICATION_TOKEN")
 	c.Signing = get("FEISHU_SIGNING_SECRET")
 	c.Webhook = get("FEISHU_WEBHOOK_URL")
+	c.FeishuAppID = get("FEISHU_APP_ID")
+	c.FeishuAppSecret = get("FEISHU_APP_SECRET")
+	c.FeishuReceiveID = get("FEISHU_RECEIVE_ID")
+	c.FeishuBase = strings.TrimRight(get("FEISHU_API_BASE"), "/")
 	c.SQLite = get("SQLITE_PATH")
 	c.Listen = get("HTTP_LISTEN_ADDR")
 	c.Ref = get("LLM_ACCOUNT_REF")
 	c.Samples = get("SHADOW_SAMPLES_PATH")
 	c.Allowed = map[string]bool{}
 	allowRaw := get("FEISHU_APPROVER_ALLOWLIST")
+	firstApprover := ""
 	callbackAny := c.Token != "" || c.Signing != "" || allowRaw != ""
 	if callbackAny {
 		for _, s := range strings.Split(allowRaw, ",") {
 			s = strings.TrimSpace(s)
 			if !regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`).MatchString(s) {
 				return c, errors.New("invalid approver")
+			}
+			if firstApprover == "" {
+				firstApprover = s
 			}
 			c.Allowed[s] = true
 		}
@@ -120,10 +130,23 @@ func Load(path string) (c Config, err error) {
 	if !ok || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
 		return c, errors.New("analyzer requires a quota-limited user sk- key at an HTTPS /v1 endpoint")
 	}
-	if _, ok = endpoint(c.Webhook); !ok {
+	nativeApp := c.FeishuAppID != "" || c.FeishuAppSecret != "" || c.FeishuReceiveID != ""
+	if nativeApp {
+		if c.FeishuReceiveID == "" {
+			c.FeishuReceiveID = firstApprover
+		}
+		if !regexp.MustCompile(`^cli_[A-Za-z0-9_-]+$`).MatchString(c.FeishuAppID) || len(c.FeishuAppSecret) < 16 || !regexp.MustCompile(`^(?:ou|oc)_[A-Za-z0-9_-]+$`).MatchString(c.FeishuReceiveID) {
+			return c, errors.New("invalid Feishu app settings")
+		}
+		if c.FeishuBase != "" {
+			if fb, ok := endpoint(c.FeishuBase); !ok || fb.Path != "" {
+				return c, errors.New("invalid Feishu API base")
+			}
+		}
+	} else if _, ok = endpoint(c.Webhook); !ok {
 		return c, errors.New("invalid Feishu webhook")
 	}
-	if callbackAny && (len(c.Token) < 8 || len(c.Signing) < 32 || c.Signing == c.Secret || len(c.Allowed) == 0) {
+	if callbackAny && (len(c.Token) < 8 || len(c.Signing) < 16 || c.Signing == c.Secret || len(c.Allowed) == 0) {
 		return c, errors.New("invalid Feishu callback settings")
 	}
 	if c.Proxy != "" {

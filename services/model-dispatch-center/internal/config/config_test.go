@@ -48,6 +48,21 @@ func TestConfig(t *testing.T) {
 			t.Fatal("domestic https analyzer should be allowed", err)
 		}
 	})
+	t.Run("feishu native app direct mode", func(t *testing.T) {
+		t.Setenv("FEISHU_WEBHOOK_URL", "")
+		t.Setenv("FEISHU_APP_ID", "cli_test12345")
+		t.Setenv("FEISHU_APP_SECRET", strings.Repeat("a", 24))
+		t.Setenv("FEISHU_RECEIVE_ID", "")
+		c, err := Load(f)
+		if err != nil || c.FeishuAppID != "cli_test12345" || c.FeishuReceiveID != "ou_test" {
+			t.Fatalf("native app mode should default receive_id to first approver: err=%v recv=%s", err, c.FeishuReceiveID)
+		}
+		t.Setenv("FEISHU_RECEIVE_ID", "oc_group123")
+		c, err = Load(f)
+		if err != nil || c.FeishuReceiveID != "oc_group123" {
+			t.Fatalf("native app group chat_id failed: err=%v recv=%s", err, c.FeishuReceiveID)
+		}
+	})
 	t.Run("feishu notify-only webhook mode", func(t *testing.T) {
 		t.Setenv("FEISHU_APP_VERIFICATION_TOKEN", "")
 		t.Setenv("FEISHU_SIGNING_SECRET", "")
