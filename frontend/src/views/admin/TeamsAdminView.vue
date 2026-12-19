@@ -142,7 +142,7 @@
                 </svg>
               </span>
             </div>
-            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums" :class="teamStatsConcurrencyClass">
               {{ teamStats.currentConcurrency }}
               <span class="text-sm font-medium text-gray-400 dark:text-zinc-500">
                 / {{ teamStats.totalConcurrencyCap }}
@@ -1104,16 +1104,28 @@ function teamAvatarClass(team: Team): string {
   return 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white'
 }
 
+const teamStatsConcurrencyClass = computed(() => {
+  const cur = teamStats.value.currentConcurrency
+  const cap = teamStats.value.totalConcurrencyCap
+  if (cap > 0 && cur >= cap) {
+    return 'text-red-600 dark:text-red-400'
+  }
+  if (cur > 0) {
+    return 'text-yellow-600 dark:text-yellow-400'
+  }
+  return 'text-gray-900 dark:text-white'
+})
+
 function teamConcurrencyBadgeClass(team: Team): string {
   const cur = team.current_concurrency ?? 0
   const cap = team.effective_concurrency ?? team.concurrency ?? 50
   if (cap > 0 && cur >= cap) {
-    return 'bg-red-50 text-red-700 ring-red-500/25 dark:bg-red-500/15 dark:text-red-300'
+    return 'bg-red-100 text-red-700 ring-red-500/25 dark:bg-red-900/30 dark:text-red-400 dark:ring-red-400/25'
   }
   if (cur > 0) {
-    return 'bg-amber-50 text-amber-700 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300'
+    return 'bg-yellow-100 text-yellow-700 ring-yellow-500/25 dark:bg-yellow-900/30 dark:text-yellow-400 dark:ring-yellow-400/25'
   }
-  return 'bg-violet-50 text-violet-700 ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300'
+  return 'bg-gray-100 text-gray-600 ring-gray-500/15 dark:bg-gray-800 dark:text-gray-400 dark:ring-white/10'
 }
 
 function toggleActionMenu(team: Team, event: MouseEvent) {
