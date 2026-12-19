@@ -173,7 +173,11 @@ func (k *Kernel) apply(ctx context.Context, p plugin.Proposal, v plugin.Plan, a 
 		if err := k.DB.Move(p.ID, state, "expired"); err != nil {
 			return err
 		}
-		k.alert(ctx, p.ID+" CAS 版本冲突：已失效，下一轮重新 Plan")
+		model := p.Domain
+		if len(p.Observations) > 0 {
+			model = p.Observations[0].Model
+		}
+		k.alert(ctx, fmt.Sprintf("ℹ️ 模型 %s 审批卡已失效：因为刚刚有其他模型完成上线，主站版本号已更新，下一轮扫描将自动为您生成新版审批卡。", model))
 		return e
 	}
 	if e != nil || !result.Applied {

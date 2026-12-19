@@ -58,14 +58,18 @@ func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.
 		ID:      "act_" + plugin.Hash([]byte(eventKey)),
 	}
 	if err := s.Decide(ctx, a, ref); err != nil {
-		return deny("审批未生效：计划已过期、已处理或状态冲突")
+		return &callback.CardActionTriggerResponse{
+			Toast: &callback.Toast{Type: "warning", Content: "该审批已处理或已失效，卡片按钮已锁定"},
+			Card:  &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, false, ref.At)},
+		}, nil
 	}
-	msg := "已记录批准，正在异步发布"
+	msg := "已批准上线，正在执行并回读核验"
 	if a.Decision == "reject" {
-		msg = "已记录拒绝"
+		msg = "已拒绝，未改动线上配置"
 	}
 	return &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{Type: "success", Content: msg},
+		Card:  &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, true, ref.At)},
 	}, nil
 }
 

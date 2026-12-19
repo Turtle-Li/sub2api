@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,19 +118,40 @@ func TestLongConnCardActionSecurity(t *testing.T) {
 			},
 		}
 	}
-	// Unauthorized user rejected
+	svc.rememberCard("p1", cardSnapshot{
+		Title:  "🆕 新视频模型上线审批 · seedance-2.6",
+		Body:   "模型：seedance-2.6\n720p ¥0.54/秒",
+		Action: "upsert_model",
+	})
+	// Unauthorized user rejected and card must NOT be mutated
 	resp, err := svc.handleLongConnCardAction(context.Background(), baseEvent("ou_stranger", nil))
-	if err != nil || resp.Toast.Type != "error" || decided != 0 {
-		t.Fatalf("stranger must be denied: %+v %v %d", resp, err, decided)
+	if err != nil || resp.Toast.Type != "error" || resp.Card != nil || decided != 0 {
+		t.Fatalf("stranger must be denied without card update: %+v %v %d", resp, err, decided)
 	}
-	// Inline price form mutation rejected
+	// Inline price form mutation rejected and card must NOT be mutated
 	resp, err = svc.handleLongConnCardAction(context.Background(), baseEvent("ou_owner1", map[string]any{"price": "0.1"}))
-	if err != nil || resp.Toast.Type != "error" || decided != 0 {
-		t.Fatalf("form mutation must be denied: %+v %v %d", resp, err, decided)
+	if err != nil || resp.Toast.Type != "error" || resp.Card != nil || decided != 0 {
+		t.Fatalf("form mutation must be denied without card update: %+v %v %d", resp, err, decided)
 	}
-	// Authorized click succeeds
+	// Authorized click succeeds and returns green buttonless raw card
 	resp, err = svc.handleLongConnCardAction(context.Background(), baseEvent("ou_owner1", nil))
-	if err != nil || resp.Toast.Type != "success" || decided != 1 {
-		t.Fatalf("valid approval should succeed: %+v %v %d", resp, err, decided)
+	if err != nil || resp.Toast.Type != "success" || decided != 1 || resp.Card == nil || resp.Card.Type != "raw" {
+		t.Fatalf("valid approval should succeed with raw card update: %+v %v %d", resp, err, decided)
+	}
+	cardJSON := string(plugin.JSON(resp.Card.Data))
+	if !strings.Contains(cardJSON, `"template":"green"`) || !strings.Contains(cardJSON, "已批准执行 · seedance-2.6") || strings.Contains(cardJSON, `"tag":"button"`) || strings.Contains(cardJSON, `"tag":"action"`) {
+		t.Fatalf("approved card must be green and remove action buttons: %s", cardJSON)
+	}
+	// Expired / already-handled click updates stale card to grey without buttons
+	svc.Decide = func(_ context.Context, _ Action, _ plugin.Approval) error {
+		return errors.New("already handled")
+	}
+	resp, err = svc.handleLongConnCardAction(context.Background(), baseEvent("ou_owner1", nil))
+	if err != nil || resp.Toast.Type != "warning" || resp.Card == nil || resp.Card.Type != "raw" {
+		t.Fatalf("expired click should return warning + grey card: %+v %v", resp, err)
+	}
+	staleJSON := string(plugin.JSON(resp.Card.Data))
+	if !strings.Contains(staleJSON, `"template":"grey"`) || !strings.Contains(staleJSON, "已处理或已失效") || strings.Contains(staleJSON, `"tag":"button"`) {
+		t.Fatalf("stale card must be grey and buttonless: %s", staleJSON)
 	}
 }

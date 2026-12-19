@@ -21,6 +21,12 @@ import (
 
 const defaultFeishuAPIBase = "https://open.feishu.cn"
 
+type cardSnapshot struct {
+	Title  string
+	Body   string
+	Action string
+}
+
 type Service struct {
 	HTTP               *http.Client
 	URL, Secret, Token string
@@ -33,6 +39,8 @@ type Service struct {
 	mu          sync.Mutex
 	tenantToken string
 	tokenExpiry time.Time
+	cards       map[string]cardSnapshot
+	cardOrder   []string
 }
 
 type Action struct {
@@ -196,11 +204,87 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 	} else {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "（当前为仅通知模式，暂未开启卡片按钮审批）"}})
 	}
-	card := map[string]any{"header": map[string]any{"template": "blue", "title": map[string]string{"tag": "plain_text", "content": title}}, "elements": elements}
+	card := map[string]any{
+		"config":   map[string]any{"wide_screen_mode": true, "update_multi": true},
+		"header":   map[string]any{"template": "blue", "title": map[string]string{"tag": "plain_text", "content": title}},
+		"elements": elements,
+	}
+	s.rememberCard(v.ID, cardSnapshot{Title: title, Body: text, Action: p.Action})
 	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
 		return s.postNative(ctx, "interactive", card)
 	}
 	return s.post(ctx, map[string]any{"msg_type": "interactive", "card": card})
+}
+
+func (s *Service) rememberCard(planID string, snap cardSnapshot) {
+	if planID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cards == nil {
+		s.cards = make(map[string]cardSnapshot)
+	}
+	if _, exists := s.cards[planID]; !exists {
+		s.cardOrder = append(s.cardOrder, planID)
+		if len(s.cardOrder) > 200 {
+			evict := s.cardOrder[0]
+			s.cardOrder = s.cardOrder[1:]
+			delete(s.cards, evict)
+		}
+	}
+	s.cards[planID] = snap
+}
+
+func (s *Service) lookupCard(planID string) (cardSnapshot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap, ok := s.cards[planID]
+	return snap, ok
+}
+
+func (s *Service) buildResolvedCard(planID, decision string, handled bool, at time.Time) map[string]any {
+	cst := time.FixedZone("CST", 8*3600)
+	ts := at.In(cst).Format("15:04:05")
+	snap, ok := s.lookupCard(planID)
+
+	template := "grey"
+	title := "⌛ 该审批已处理或已失效"
+	statusLine := fmt.Sprintf("⌛ 状态（%s）：该方案此前已处理、已过期或版本已更新，按钮已失效。请查看最新的审批卡片或上线结果通知。", ts)
+	if handled {
+		if decision == "reject" {
+			template = "grey"
+			title = "🚫 已拒绝审批"
+			statusLine = fmt.Sprintf("🚫 处理结果（%s）：您已拒绝本次方案，未改动任何线上配置（按钮已锁定）。", ts)
+		} else {
+			template = "green"
+			title = "✅ 已批准执行"
+			statusLine = fmt.Sprintf("✅ 处理结果（%s）：您已批准上线，系统正在执行并做主站回读核验，完成后将另发结果通知（按钮已锁定，无需重复点击）。", ts)
+			if snap.Action == "delist_model" {
+				title = "✅ 已确认下架"
+				statusLine = fmt.Sprintf("✅ 处理结果（%s）：您已确认下架，系统正在执行并同步模型广场状态（按钮已锁定，无需重复点击）。", ts)
+			}
+		}
+	}
+	if ok && snap.Title != "" {
+		if _, suffix, found := strings.Cut(snap.Title, " · "); found {
+			title += " · " + suffix
+		}
+	}
+
+	elements := []any{}
+	if ok && snap.Body != "" {
+		elements = append(elements,
+			map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": snap.Body}},
+			map[string]any{"tag": "hr"},
+		)
+	}
+	elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": statusLine}})
+	return map[string]any{
+		"config":   map[string]any{"wide_screen_mode": true, "update_multi": true},
+		"header":   map[string]any{"template": template, "title": map[string]string{"tag": "plain_text", "content": title}},
+		"elements": elements,
+	}
 }
 
 // Accept signed native encrypted callbacks or v2 events signed by the trusted app gateway.
@@ -281,5 +365,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	io.WriteString(w, `{"toast":{"type":"success","content":"已记录"}}`)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"toast": map[string]string{"type": "success", "content": "已记录"},
+		"card":  map[string]any{"type": "raw", "data": s.buildResolvedCard(a.Plan, a.Decision, true, ref.At)},
+	})
 }
