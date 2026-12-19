@@ -78,6 +78,7 @@ const isComposing = ref(false)
 let lastCompositionEndAt = 0
 const showScrollBottomBtn = ref(false)
 const messages = ref<ChatMessage[]>([])
+const drawerEl = ref<HTMLElement | null>(null)
 const scrollBox = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 
@@ -247,7 +248,23 @@ onMounted(() => {
   }
 })
 
+watch(
+  drawerEl,
+  (el, prev) => {
+    if (prev) {
+      prev.removeEventListener('wheel', handleDrawerWheel)
+    }
+    if (el) {
+      el.addEventListener('wheel', handleDrawerWheel, { passive: false })
+    }
+  },
+  { flush: 'post' }
+)
+
 onBeforeUnmount(() => {
+  if (drawerEl.value) {
+    drawerEl.value.removeEventListener('wheel', handleDrawerWheel)
+  }
   resetStreamPump()
   if (cooldownTimer !== null && typeof window !== 'undefined') {
     window.clearInterval(cooldownTimer)
@@ -777,10 +794,10 @@ function handleKeydown(e: KeyboardEvent) {
     <transition name="tt-drawer-fade">
       <div
         v-if="open"
+        ref="drawerEl"
         class="tt-support-drawer"
         role="dialog"
         aria-label="TTAPI AI 智能客服"
-        @wheel="handleDrawerWheel"
       >
       <!-- Header -->
       <header class="tt-sd-head">
