@@ -555,6 +555,8 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 	videoIDs := make([]string, 0)
 	imageIDSet := make(map[string]struct{})
 	imageIDs := make([]string, 0)
+	bgmIDSet := make(map[string]struct{})
+	bgmIDs := make([]string, 0)
 
 	for _, it := range items {
 		rid := strings.TrimSpace(it.ResourceID)
@@ -578,6 +580,14 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 				if _, ok := imageIDSet[rid]; !ok {
 					imageIDSet[rid] = struct{}{}
 					imageIDs = append(imageIDs, rid)
+				}
+			}
+		case service.MediaActivityOpBGM:
+			needsBilling := it.ChargedAmount == nil || it.HoldAmount == nil || strings.TrimSpace(it.Currency) == ""
+			if needsBilling && mediaActivityUUIDPattern.MatchString(rid) {
+				if _, ok := bgmIDSet[rid]; !ok {
+					bgmIDSet[rid] = struct{}{}
+					bgmIDs = append(bgmIDs, rid)
 				}
 			}
 		}
@@ -714,6 +724,69 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 			}
 			if items[i].Meta.IsEmpty() {
 				items[i].Meta = nil
+			}
+		}
+	}
+
+	if len(bgmIDs) > 0 {
+		type bgmBillingKey struct {
+			userID  int64
+			assetID string
+		}
+		type bgmBillingSpec struct {
+			state        string
+			holdAmount   float64
+			actualAmount float64
+			currency     string
+		}
+		specs := make(map[bgmBillingKey]bgmBillingSpec, len(bgmIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT
+			user_id, asset_id::text, COALESCE(state,''),
+			COALESCE(hold_amount, 0)::double precision,
+			COALESCE(actual_amount, 0)::double precision,
+			COALESCE(currency, '')
+			FROM canvas_bgm_jobs
+			WHERE asset_id = ANY($1::uuid[])`, pq.Array(bgmIDs))
+		if err == nil {
+			for rows.Next() {
+				var uid int64
+				var assetID, state, currency string
+				var holdAmt, actualAmt float64
+				if rows.Scan(&uid, &assetID, &state, &holdAmt, &actualAmt, &currency) == nil {
+					specs[bgmBillingKey{userID: uid, assetID: assetID}] = bgmBillingSpec{
+						state:        strings.TrimSpace(state),
+						holdAmount:   holdAmt,
+						actualAmount: actualAmt,
+						currency:     strings.TrimSpace(currency),
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if items[i].Operation != service.MediaActivityOpBGM {
+				continue
+			}
+			spec, ok := specs[bgmBillingKey{userID: items[i].UserID, assetID: strings.TrimSpace(items[i].ResourceID)}]
+			if !ok {
+				continue
+			}
+			if items[i].HoldAmount == nil && spec.holdAmount > 0 {
+				hold := spec.holdAmount
+				items[i].HoldAmount = &hold
+			}
+			if items[i].ChargedAmount == nil {
+				switch spec.state {
+				case "completed":
+					actual := spec.actualAmount
+					items[i].ChargedAmount = &actual
+				case "failed":
+					zero := 0.0
+					items[i].ChargedAmount = &zero
+				}
+			}
+			if strings.TrimSpace(items[i].Currency) == "" && spec.currency != "" {
+				items[i].Currency = spec.currency
 			}
 		}
 	}

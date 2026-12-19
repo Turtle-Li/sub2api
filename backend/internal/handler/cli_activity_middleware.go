@@ -232,6 +232,10 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 			}
 			if meta.Status > 0 {
 				entry.Status = meta.Status
+				if (meta.Status == service.MediaActivityStatusSucceeded || meta.Status == service.MediaActivityStatusFailed) && entry.FinishedAt == nil {
+					fin := time.Now().UTC()
+					entry.FinishedAt = &fin
+				}
 			}
 			if meta.ErrorCode != "" {
 				entry.ErrorCode = meta.ErrorCode

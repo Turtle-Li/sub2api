@@ -269,7 +269,7 @@ func (r *canvasAudioAssetRepository) AcquireBGMPoll(ctx context.Context, asset, 
 	var j service.BGMJob
 	err := r.db.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET poll_after=NOW()+INTERVAL '2 minutes',poll_token=$2
  WHERE asset_id=$1 AND poll_after<=NOW() AND (state='processing' OR (state IN ('unknown','submitting') AND deadline_at<=NOW()))
- RETURNING asset_id::text,user_id,COALESCE(account_id,0),state,deadline_at`, asset, token).Scan(&j.AssetID, &j.UserID, &j.AccountID, &j.State, &j.Deadline)
+ RETURNING asset_id::text,user_id,COALESCE(account_id,0),COALESCE(hold_amount,0)::double precision,COALESCE(currency,''),state,deadline_at`, asset, token).Scan(&j.AssetID, &j.UserID, &j.AccountID, &j.HoldAmount, &j.Currency, &j.State, &j.Deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

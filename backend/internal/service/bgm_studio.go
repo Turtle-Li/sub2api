@@ -50,11 +50,13 @@ type BGMReservation struct {
 }
 
 type BGMJob struct {
-	AssetID   string
-	UserID    int64
-	AccountID int64
-	State     string
-	Deadline  time.Time
+	AssetID    string
+	UserID     int64
+	AccountID  int64
+	HoldAmount float64
+	Currency   string
+	State      string
+	Deadline   time.Time
 }
 
 type BGMSpare struct {
@@ -434,15 +436,22 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 			}
 			s.bgmInvalidate(ctx, a.UserID)
 			if rec := GlobalMediaActivityRecorder(); rec != nil {
+				var chargedPtr *float64
+				if j.HoldAmount > 0 || strings.TrimSpace(j.Currency) != "" {
+					charged := j.HoldAmount
+					chargedPtr = &charged
+				}
 				rec.RecordTerminal(MediaActivityTerminalUpdate{
-					ResourceID:  a.ID,
-					Operation:   MediaActivityOpBGM,
-					Source:      MediaActivitySourceCLI,
-					UserID:      a.UserID,
-					CreatedHint: a.CreatedAt,
-					Status:      MediaActivityStatusSucceeded,
-					RefundState: MediaActivityRefundNone,
-					FinishedAt:  time.Now().UTC(),
+					ResourceID:    a.ID,
+					Operation:     MediaActivityOpBGM,
+					Source:        MediaActivitySourceCLI,
+					UserID:        a.UserID,
+					CreatedHint:   a.CreatedAt,
+					Status:        MediaActivityStatusSucceeded,
+					ChargedAmount: chargedPtr,
+					Currency:      strings.TrimSpace(j.Currency),
+					RefundState:   MediaActivityRefundNone,
+					FinishedAt:    time.Now().UTC(),
 				})
 			}
 			return a, nil
@@ -462,22 +471,32 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		st := MediaActivityStatusFailed
 		refund := MediaActivityRefundFull
 		errCode := "JOB_FAILED"
+		zero := 0.0
+		chargedPtr := &zero
 		if a.Status == CanvasAudioStatusCompleted {
 			st = MediaActivityStatusSucceeded
 			refund = MediaActivityRefundNone
 			errCode = ""
+			if j.HoldAmount > 0 || strings.TrimSpace(j.Currency) != "" {
+				charged := j.HoldAmount
+				chargedPtr = &charged
+			} else {
+				chargedPtr = nil
+			}
 		}
 		rec.RecordTerminal(MediaActivityTerminalUpdate{
-			ResourceID:  a.ID,
-			Operation:   MediaActivityOpBGM,
-			Source:      MediaActivitySourceCLI,
-			UserID:      a.UserID,
-			CreatedHint: a.CreatedAt,
-			Status:      st,
-			ErrorCode:   errCode,
-			ErrorDetail: a.ErrorMessage,
-			RefundState: refund,
-			FinishedAt:  time.Now().UTC(),
+			ResourceID:    a.ID,
+			Operation:     MediaActivityOpBGM,
+			Source:        MediaActivitySourceCLI,
+			UserID:        a.UserID,
+			CreatedHint:   a.CreatedAt,
+			Status:        st,
+			ErrorCode:     errCode,
+			ErrorDetail:   a.ErrorMessage,
+			ChargedAmount: chargedPtr,
+			Currency:      strings.TrimSpace(j.Currency),
+			RefundState:   refund,
+			FinishedAt:    time.Now().UTC(),
 		})
 	}
 	return a, nil
