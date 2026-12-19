@@ -42,7 +42,7 @@ func checkSkillFrontmatter(t *testing.T, body string) string {
 	require.NoError(t, yaml.Unmarshal([]byte(header), &fm))
 	require.Equal(t, "ttapi-creative", fm.Name)
 	require.Equal(t, strconv.Itoa(latestCLISkill.Revision), fm.Metadata["skill_revision"])
-	require.Equal(t, "2.2.0", fm.Metadata["min_cli_version"])
+	require.Equal(t, "2.2.3", fm.Metadata["min_cli_version"])
 	return fm.Description
 }
 
@@ -130,7 +130,7 @@ func checkSkillHeaders(t *testing.T, w *httptest.ResponseRecorder, version strin
 	t.Helper()
 	require.Equal(t, "2.2.3", w.Header().Get("X-TTAPI-CLI-Latest"))
 	require.Equal(t, version, w.Header().Get("X-TTAPI-Skill-Version"))
-	require.Equal(t, "6", w.Header().Get("X-TTAPI-Skill-Revision"))
+	require.Equal(t, "7", w.Header().Get("X-TTAPI-Skill-Revision"))
 	require.Equal(t, "1", w.Header().Get("X-TTAPI-Skill-Min-Revision"))
 	require.Empty(t, w.Header().Get("X-TTAI-Skill-Version"))
 	require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
@@ -168,7 +168,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		var m cliPublicManifest
 		require.NoError(t, json.Unmarshal(manifest.Body.Bytes(), &m))
 		require.Equal(t, version, m.SkillVersion)
-		require.Equal(t, 6, m.SkillRevision)
+		require.Equal(t, 7, m.SkillRevision)
 		require.Equal(t, 1, m.SkillMinRevision)
 		require.Equal(t, latestCLISkill.Summary, m.SkillSummary)
 		require.Equal(t, cliSkillTopics, m.SkillTopics)
@@ -177,7 +177,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		probe := skillRequest(r, "/api/v1/cli/v1/probe")
 		require.Equal(t, http.StatusNoContent, probe.Code)
 		checkSkillHeaders(t, probe, version)
-		require.Equal(t, "1.0.0", probe.Header().Get("X-TTAPI-CLI-Min-Version"))
+		require.Equal(t, "2.2.3", probe.Header().Get("X-TTAPI-CLI-Min-Version"))
 		caps := skillRequest(r, "/api/v1/cli/v1/capabilities?module=canvas&detail=compact")
 		require.Equal(t, http.StatusOK, caps.Code, caps.Body.String())
 		checkSkillHeaders(t, caps, version)
@@ -209,6 +209,8 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		require.Equal(t, s.Revision, s.AgentPolicy.Revision)
 		require.NotEmpty(t, s.AgentPolicy.Rules)
 		require.LessOrEqual(t, len(s.AgentPolicy.Rules), 8)
+		require.Contains(t, s.AgentPolicy.Rules[0], "ttapi update --json")
+		require.Contains(t, s.AgentPolicy.Rules[0], "CLI_UPDATE_REQUIRED")
 		require.Equal(t, []any{}, s.Notices)
 	}
 }

@@ -2,8 +2,8 @@
 name: ttapi-creative
 description: 使用本机 ttapi CLI 登录 TTAPI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "6"
-  min_cli_version: "2.2.0"
+  skill_revision: "7"
+  min_cli_version: "2.2.3"
 ---
 
 # TTAPI Creative CLI Agent Skill
@@ -104,5 +104,5 @@ ttapi me --json
 | `audio` | `ttapi tts generate` 配音、`ttapi voice clone` 授权声纹、`ttapi bgm generate` 配乐 |
 | `canvas` | `ttapi canvas create` 建画布、编排与导出，含 `storyboard.json`、`export.json` 最小模板 |
 
-留意 `meta.notices`、`capabilities.skill` 与 `cli_release`。遇 `CLI_UPDATE_*` 提示运行 `ttapi update`，必需升级时先升级再继续。
+留意 `meta.notices`、`capabilities.skill` 与 `cli_release`。遇 `CLI_UPDATE_REQUIRED` / `CLI_UPDATE_AVAILABLE` 或 `cli_release.update_available: true` 时，先直接替用户执行 `ttapi update --json` 完成升级再继续（仅在无写权限或升级失败时提示用户手动处理）。
 遇 `SKILL_UPDATED` / `SKILL_BREAKING` 按 `action` 查阅最新指南；需批准的变更先征得用户同意，再用 `ttapi skill sync --json`。

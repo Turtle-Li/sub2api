@@ -36,6 +36,12 @@
       "template_sha256": "e28eb4fd0ec1b41b7af683bc01317d2d24ddc52b51c86f9afdf72afc98f3d4c2",
       "summary": "补齐团队计费上下文与报价 billing 判定规则，区分团队公账状态与个人余额并完善余额不足提示",
       "breaking": false
+    },
+    {
+      "revision": 7,
+      "template_sha256": "f7829850c4451ae02a9d1b07d7c433692b520d45ca90e01cf88b1f34335ccf21",
+      "summary": "强化 Agent 自动执行 ttapi update --json 升级引导，并将最低推荐 CLI 版本对齐至 2.2.3",
+      "breaking": false
     }
   ]
 }
