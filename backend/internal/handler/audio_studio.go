@@ -731,6 +731,17 @@ func (h *AudioStudioHandler) AssetContent(c *gin.Context) {
 
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", contentType)
+	// Only emit full-object SHA-256 on non-Range full responses so 206 Partial Content
+	// never carries a digest that disagrees with the returned byte slice.
+	if strings.TrimSpace(c.GetHeader("Range")) == "" && asset != nil {
+		sha := service.NormalizeSHA256Hex(asset.ContentSHA256)
+		if sha == "" && asset.Metadata != nil {
+			sha = service.NormalizeSHA256Hex(asset.Metadata.ContentSHA256)
+		}
+		if sha != "" {
+			c.Header(service.MediaHeaderContentSHA256, sha)
+		}
+	}
 
 	// Prefer native ReadSeeker (local files) so http.ServeContent handles Byte Range scrubbing cleanly.
 	if rs, ok := rc.(io.ReadSeeker); ok {

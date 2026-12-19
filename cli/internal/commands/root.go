@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -525,37 +526,81 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 	case "download":
 		fs := flag.NewFlagSet("image download", flag.ContinueOnError)
 		itemID := fs.String("item", "", "Item custom_id to download")
-		thumb := fs.Bool("thumbnail", false, "Download thumbnail instead of full image")
+		imageIndex := fs.Int("image-index", 0, "Output image index for multi-output items (requires --item)")
+		thumb := fs.Bool("thumbnail", false, "Download thumbnail instead of full image (requires --item)")
 		outPath := fs.String("out", "", "Destination file path")
 		if hasLeadingHelpArg(args[1:]) {
-			return formatFlagHelp(fs, "ttapi image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"), nil
+			return formatFlagHelp(fs, "ttapi image download <job_id> [--item <custom_id>] [--image-index <n>] [--thumbnail] --out <file>"), nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttapi image download <job_id> [--item <custom_id>] --out <file>")
+			return nil, errors.New("usage: ttapi image download <job_id> [--item <custom_id>] [--image-index <n>] --out <file>")
 		}
 		jobID := args[1]
-		if h, shown, err := parseFlagSet(fs, args[2:], "ttapi image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[2:], "ttapi image download <job_id> [--item <custom_id>] [--image-index <n>] [--thumbnail] --out <file>"); shown || err != nil {
 			return h, err
 		}
 		if strings.TrimSpace(*outPath) == "" {
 			return nil, errors.New("--out <file> is required")
 		}
+		cleanItem := strings.TrimSpace(*itemID)
+		if *imageIndex < 0 {
+			return nil, errors.New("--image-index must be >= 0")
+		}
+		if *thumb && cleanItem == "" {
+			return nil, errors.New("--thumbnail requires --item <custom_id>")
+		}
+		if *imageIndex > 0 && cleanItem == "" {
+			return nil, errors.New("--image-index requires --item <custom_id>")
+		}
+		if *imageIndex > 0 && *thumb {
+			return nil, errors.New("--thumbnail cannot be combined with --image-index > 0")
+		}
 		endpoint := "/image/jobs/" + url.PathEscape(jobID) + "/download"
-		if strings.TrimSpace(*itemID) != "" {
+		var query url.Values
+		if cleanItem != "" {
 			suffix := "/content"
 			if *thumb {
 				suffix = "/thumbnail"
+			} else if *imageIndex > 0 {
+				query = url.Values{"image_index": {strconv.Itoa(*imageIndex)}}
 			}
-			endpoint = "/image/jobs/" + url.PathEscape(jobID) + "/items/" + url.PathEscape(*itemID) + suffix
+			endpoint = "/image/jobs/" + url.PathEscape(jobID) + "/items/" + url.PathEscape(cleanItem) + suffix
 		}
-		n, ct, err := api.c.DownloadAuthenticated(ctx, endpoint, nil, *outPath)
-		if err != nil && strings.TrimSpace(*itemID) != "" && !*thumb && isBatchImageArchiveClientRequired(err) {
-			n, ct, err = downloadImageFromResultArchive(ctx, api.c, jobID, *itemID, *outPath)
+		fromArchive := false
+		dl, err := api.c.DownloadAuthenticatedVerified(ctx, endpoint, query, *outPath)
+		if err != nil && cleanItem != "" && !*thumb && isBatchImageArchiveClientRequired(err) {
+			dl, err = downloadImageFromResultArchiveVerified(ctx, api.c, jobID, cleanItem, *imageIndex, *outPath)
+			fromArchive = err == nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"job_id": jobID, "item": *itemID, "path": *outPath, "bytes": n, "content_type": ct}, nil
+		res := map[string]any{
+			"job_id":         jobID,
+			"item":           cleanItem,
+			"path":           *outPath,
+			"bytes":          dl.Bytes,
+			"content_type":   dl.ContentType,
+			"content_sha256": dl.ContentSHA256,
+		}
+		if cleanItem == "" {
+			if ref := buildImageArchiveMediaRef(jobID, dl.ContentSHA256, dl.ContentType, dl.Bytes); ref != nil {
+				res["media_ref"] = ref
+			}
+		} else {
+			if *imageIndex > 0 {
+				res["image_index"] = *imageIndex
+			}
+			if ref := buildImageMediaRef(jobID, cleanItem, *imageIndex, dl.ContentSHA256, dl.ContentType, dl.Bytes, *thumb, fromArchive); ref != nil {
+				res["media_ref"] = ref
+			}
+			if !*thumb {
+				if probe := probeLocalImageFile(*outPath); probe != nil {
+					res["media_probe"] = probe
+				}
+			}
+		}
+		return res, nil
 	default:
 		return a.cmdImageWrite(ctx, api, args[0], args[1:])
 	}
@@ -600,18 +645,38 @@ func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any,
 		if strings.TrimSpace(*outPath) == "" {
 			return nil, errors.New("--out <file> is required")
 		}
-		var n int64
-		var ct string
-		var err error
-		if args[0] == "poster" {
-			n, ct, err = api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(jobID)+"/poster", nil, *outPath)
+		var (
+			dl  client.DownloadResult
+			err error
+		)
+		isPoster := args[0] == "poster"
+		if isPoster {
+			dl, err = api.c.DownloadAuthenticatedVerified(ctx, "/video/jobs/"+url.PathEscape(jobID)+"/poster", nil, *outPath)
 		} else {
-			n, ct, err = a.downloadVideoContentWhenReady(ctx, api.c, jobID, *outPath, 5*time.Second, 20)
+			dl, err = a.downloadVideoContentWhenReadyVerified(ctx, api.c, jobID, *outPath, 5*time.Second, 20)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"job_id": jobID, "kind": args[0], "path": *outPath, "bytes": n, "content_type": ct}, nil
+		res := map[string]any{
+			"job_id":         jobID,
+			"kind":           args[0],
+			"path":           *outPath,
+			"bytes":          dl.Bytes,
+			"content_type":   dl.ContentType,
+			"content_sha256": dl.ContentSHA256,
+		}
+		if ref := buildVideoMediaRef(jobID, dl.ContentSHA256, dl.ContentType, dl.Bytes, isPoster); ref != nil {
+			res["media_ref"] = ref
+		}
+		if isPoster {
+			if probe := probeLocalImageFile(*outPath); probe != nil {
+				res["media_probe"] = probe
+			}
+		} else if probe := probeLocalMediaWithFFprobe(ctx, *outPath); probe != nil {
+			res["media_probe"] = probe
+		}
+		return res, nil
 	default:
 		return a.cmdVideoWrite(ctx, api, args[0], args[1:])
 	}

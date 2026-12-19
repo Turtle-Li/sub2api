@@ -231,6 +231,7 @@ func updateCanvasAudioAsset(ctx context.Context, q canvasAudioExecer, asset *ser
 		    error_message = $9,
 		    updated_at = $10
 		WHERE user_id = $1 AND id = $2
+		  AND status IN ('pending', 'processing')
 	`,
 		asset.UserID,
 		asset.ID,
@@ -248,7 +249,7 @@ func updateCanvasAudioAsset(ctx context.Context, q canvasAudioExecer, asset *ser
 	}
 	n, err := res.RowsAffected()
 	if err == nil && n != 1 {
-		return service.ErrAudioAssetNotFound
+		return service.ErrAudioAssetStateConflict
 	}
 	return err
 }

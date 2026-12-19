@@ -252,33 +252,58 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 		}
 	}
 
-	var onArchive func(*os.File, int64, string, []byte)
+	var (
+		onArchive  func(*os.File, int64, string, []byte, *MediaStreamProbe)
+		archiveWon bool
+	)
 	if wantArchive {
 		jobSnapshot := *j
-		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte) {
+		jobSnapshot.MediaProbe = nil
+		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte, probe *MediaStreamProbe) {
 			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 240*time.Second)
 			defer archiveCancel()
-			meta, archiveErr := s.mediaCloud.ArchiveVideo(archiveCtx, jobSnapshot, file, size, contentType, posterJPEG)
+			snap := jobSnapshot
+			snap.MediaProbe = nil
+			var candidateProbe *MediaStreamProbe
+			if probe != nil && probe.Measured {
+				candidateProbe = probe.Clone()
+			}
+			meta, archiveErr := s.mediaCloud.ArchiveVideoWithProbe(archiveCtx, snap, file, size, contentType, posterJPEG, candidateProbe)
 			if archiveErr != nil {
 				slog.Warn("video studio COS archive failed", "job_id", jobSnapshot.ID, "error", archiveErr)
 				return
 			}
-			if meta != nil {
-				j.MediaObjectKey = meta.MediaObjectKey
-				j.MediaContentType = meta.MediaContentType
-				j.MediaSizeBytes = meta.MediaSizeBytes
-				j.PosterObjectKey = meta.PosterObjectKey
-				archivedAt := meta.ArchivedAt
-				expiresAt := meta.ExpiresAt
-				j.MediaArchivedAt = &archivedAt
-				j.MediaExpiresAt = &expiresAt
+			if meta == nil {
+				// Another worker won the archive CAS with its own object key; do not
+				// attach this attempt's probe or duration to the winner's row.
+				return
 			}
+			archiveWon = true
+			j.MediaObjectKey = meta.MediaObjectKey
+			j.MediaContentType = meta.MediaContentType
+			j.MediaSizeBytes = meta.MediaSizeBytes
+			j.MediaSHA256 = meta.MediaSHA256
+			// Always overwrite in-memory probe & duration with the winning archive's
+			// measured values (clearing any stale pre-archive metadata when unprobed).
+			j.MediaProbe = meta.MediaProbe.Clone()
+			j.ActualDurationMS = meta.MediaProbe.EffectiveDurationMS()
+			j.PosterObjectKey = meta.PosterObjectKey
+			archivedAt := meta.ArchivedAt
+			expiresAt := meta.ExpiresAt
+			j.MediaArchivedAt = &archivedAt
+			j.MediaExpiresAt = &expiresAt
 		}
 	}
 
 	preview, err := decodeStudioVideoMedia(ctx, src.open, onArchive)
 	if err != nil {
 		slog.Info("video studio frame unavailable", "job_id", j.ID, "model", j.Model, "error", sanitizeCCDiagnostic(err.Error()))
+		return 0
+	}
+	// When archiving was requested but did not win (CAS lost, upload failure, uncertain DB
+	// error, or incomplete download before onArchive fired), never backfill metadata or
+	// return candidate duration from these unarchived bytes.
+	if wantArchive && !archiveWon {
 		return 0
 	}
 	if hasCache {
@@ -298,12 +323,21 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 			}
 		}
 	}
+	// If the job was already archived by another worker (!wantArchive && MediaObjectKey != ""),
+	// src.open read unverified upstream bytes rather than the archived object; never backfill
+	// duration or media_probe onto the already-archived row.
+	if !wantArchive && j.MediaObjectKey != "" {
+		return 0
+	}
 	if preview.durationMS > 0 {
 		j.ActualDurationMS = preview.durationMS
-		if writer != nil {
-			if err := writer.RecordVideoStudioDuration(ctx, *j, preview.durationMS); err != nil {
-				slog.Warn("video studio duration write unavailable", "job_id", j.ID)
-			}
+	}
+	if preview.probe != nil && preview.probe.Measured {
+		j.MediaProbe = preview.probe.Clone()
+	}
+	if writer != nil && (preview.durationMS > 0 || (preview.probe != nil && preview.probe.Measured)) {
+		if err := recordVideoStudioMediaMetadata(ctx, writer, *j, preview.durationMS, preview.probe); err != nil {
+			slog.Warn("video studio media metadata write unavailable", "job_id", j.ID)
 		}
 	}
 	return preview.durationMS
@@ -314,7 +348,9 @@ func (s *OpenAIGatewayService) archiveCCStudioFile(ctx context.Context, j *Video
 	if !runtimegate.SharedWorkAllowed() || !s.MediaCloudArchiveEnabled() {
 		return ErrMediaCloudUnavailable
 	}
-	meta, err := s.mediaCloud.ArchiveVideo(ctx, *j, file.File, file.size, file.contentType, nil)
+	snap := *j
+	snap.MediaProbe = nil
+	meta, err := s.mediaCloud.ArchiveVideoWithProbe(ctx, snap, file.File, file.size, file.contentType, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -324,6 +360,9 @@ func (s *OpenAIGatewayService) archiveCCStudioFile(ctx context.Context, j *Video
 	j.MediaObjectKey = meta.MediaObjectKey
 	j.MediaContentType = meta.MediaContentType
 	j.MediaSizeBytes = meta.MediaSizeBytes
+	j.MediaSHA256 = meta.MediaSHA256
+	j.MediaProbe = meta.MediaProbe.Clone()
+	j.ActualDurationMS = meta.MediaProbe.EffectiveDurationMS()
 	j.MediaArchivedAt = &meta.ArchivedAt
 	j.MediaExpiresAt = &meta.ExpiresAt
 	return nil
@@ -350,11 +389,29 @@ func (s *OpenAIGatewayService) previewCCStudioFile(ctx context.Context, j VideoS
 			}
 		}
 	}
-	if ms := studioFileDurationMS(ctx, file.File, format); ms > 0 {
+	probe := probeStudioVideoMedia(ctx, file.File, format)
+	ms := probe.EffectiveDurationMS()
+	if ms == 0 {
+		ms = studioFileDurationMS(ctx, file.File, format)
+	}
+	if ms > 0 || (probe != nil && probe.Measured) {
 		if writer := s.studioMediaWriter(); writer != nil {
-			_ = writer.RecordVideoStudioDuration(ctx, j, ms)
+			_ = recordVideoStudioMediaMetadata(ctx, writer, j, ms, probe)
 		}
 	}
+}
+
+func recordVideoStudioMediaMetadata(ctx context.Context, writer VideoStudioDurationWriter, j VideoStudioJob, durationMS int64, probe *MediaStreamProbe) error {
+	if writer == nil {
+		return nil
+	}
+	if metaWriter, ok := writer.(VideoStudioMediaMetadataWriter); ok {
+		return metaWriter.RecordVideoStudioMediaMetadata(ctx, j, durationMS, probe)
+	}
+	if durationMS > 0 {
+		return writer.RecordVideoStudioDuration(ctx, j, durationMS)
+	}
+	return nil
 }
 
 var ccPreviewSlots = make(chan struct{}, 2)

@@ -191,20 +191,42 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	if err != nil {
 		return nil, err
 	}
-	raw, headers, err := api.c.DoRaw(ctx, client.RequestOptions{
+	raw, statusCode, headers, err := api.c.DoRawStrict(ctx, client.RequestOptions{
 		Method:         http.MethodPost,
 		Path:           "/audio/tts",
 		Body:           body,
 		IdempotencyKey: key,
 	})
+	opID := ""
+	assetID := ""
+	if headers != nil {
+		opID = firstNonEmpty(headers.Get("X-TTAPI-Operation-Id"), headers.Get("X-TTAI-Operation-Id"), headers.Get("X-Sub2-Operation-Id"))
+		assetID = firstNonEmpty(headers.Get("X-TTAPI-Audio-Asset-Id"), headers.Get("X-TTAI-Audio-Asset-Id"), headers.Get("X-Sub2-Audio-Asset-Id"))
+	}
 	if err != nil {
+		// Once the server has already sent HTTP 200 or 206, generation/billing has likely
+		// completed; preserve operation_id and instruct do_not_retry instead of dropping headers.
+		if statusCode == http.StatusOK || statusCode == http.StatusPartialContent {
+			errCode := "TTS_RESPONSE_READ_FAILED"
+			errStatus := http.StatusBadGateway
+			if statusCode == http.StatusPartialContent {
+				errCode = "TTS_RESPONSE_UNEXPECTED_PARTIAL"
+				errStatus = http.StatusPartialContent
+			}
+			return nil, buildPaidTTSPostBillingError(errCode, errStatus, opID, assetID, err.Error())
+		}
 		return nil, err
 	}
 
 	// Idempotent replays of completed TTS return JSON metadata (audio_replayable:false)
 	// rather than binary audio; never overwrite the output audio file with JSON metadata.
 	contentType := strings.ToLower(strings.TrimSpace(headers.Get("Content-Type")))
-	if strings.EqualFold(headers.Get("X-Idempotency-Replayed"), "true") || strings.HasPrefix(contentType, "application/json") {
+	mediaType := contentType
+	if semi := strings.Index(mediaType, ";"); semi >= 0 {
+		mediaType = strings.TrimSpace(mediaType[:semi])
+	}
+	isJSONContent := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+	if strings.EqualFold(headers.Get("X-Idempotency-Replayed"), "true") || isJSONContent {
 		var env struct {
 			Data struct {
 				OperationID     string `json:"operation_id"`
@@ -220,48 +242,100 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		if json.Unmarshal(raw, &env) == nil {
 			if bid := strings.TrimSpace(*boardID); bid != "" {
 				saveStatus := firstNonEmpty(env.Data.AssetSaveStatus, env.AssetSaveStatus)
-				assetID := firstNonEmpty(env.Data.AudioAssetID, env.AudioAssetID)
-				if strings.EqualFold(saveStatus, "failed") || assetID == "" {
+				replayedAssetID := firstNonEmpty(env.Data.AudioAssetID, env.AudioAssetID)
+				if strings.EqualFold(saveStatus, "failed") || replayedAssetID == "" {
 					saveErrMsg := firstNonEmpty(env.Data.AssetSaveError, env.AssetSaveError, "canvas audio asset was not saved on original attempt")
-					opID := firstNonEmpty(env.Data.OperationID, env.OperationID, headers.Get("X-TTAPI-Operation-Id"), headers.Get("X-TTAPI-Operation-Id"), headers.Get("X-Sub2-Operation-Id"))
+					replayedOpID := firstNonEmpty(env.Data.OperationID, env.OperationID, opID)
 					return nil, &client.APIError{
 						StatusCode:  http.StatusPartialContent,
 						Code:        "TTS_CANVAS_ASSET_SAVE_FAILED",
-						Message:     fmt.Sprintf("replayed TTS operation %s was already billed (binary is not replayable), and saving to canvas %s failed (%s). Do NOT regenerate with a new key; upload the original local audio file via `ttapi canvas audio-upload --board-id %s --kind tts --file <path>`", opID, bid, saveErrMsg, bid),
-						OperationID: opID,
+						Message:     fmt.Sprintf("replayed TTS operation %s was already billed (binary is not replayable), and saving to canvas %s failed (%s). Do NOT regenerate with a new key; upload the original local audio file via `ttapi canvas audio-upload --board-id %s --kind tts --file <path>`", replayedOpID, bid, saveErrMsg, bid),
+						OperationID: replayedOpID,
 						RetryPolicy: "do_not_retry",
 					}
 				}
 			}
 		}
-		var meta any
-		if json.Unmarshal(raw, &meta) == nil {
+		var receiptMap map[string]any
+		if json.Unmarshal(raw, &receiptMap) == nil && isValidCLITTSReplayReceipt(receiptMap, opID) {
 			return map[string]any{
 				"replayed":        true,
 				"idempotency_key": key,
-				"receipt":         meta,
+				"receipt":         receiptMap,
 			}, nil
 		}
+		// Never fall through to binary audio write when the server indicated a JSON/replayed response.
+		return nil, buildPaidTTSPostBillingError("TTS_MALFORMED_REPLAY_RECEIPT", http.StatusBadGateway, opID, assetID, "server returned invalid JSON idempotency replay receipt")
 	}
 
-	if err := writeBytesAtomic(*outPath, raw); err != nil {
-		return nil, err
+	if len(raw) == 0 {
+		return nil, buildPaidTTSPostBillingError("TTS_EMPTY_AUDIO_RESPONSE", http.StatusBadGateway, opID, assetID, "server returned empty audio payload")
 	}
-	opID := firstNonEmpty(headers.Get("X-TTAPI-Operation-Id"), headers.Get("X-TTAPI-Operation-Id"), headers.Get("X-Sub2-Operation-Id"))
+	actualSHA := computeCLIBytesSHA256(raw)
+	rawExpectedSHA := strings.TrimSpace(firstNonEmpty(headers.Get("X-TTAPI-Content-Sha256"), headers.Get("X-TTAI-Content-Sha256"), headers.Get("X-Sub2-Content-Sha256")))
+	expectedSHA := normalizeCLISHA256(rawExpectedSHA)
+	if rawExpectedSHA != "" && expectedSHA == "" {
+		return nil, buildPaidTTSPostBillingError("MALFORMED_CONTENT_HASH", http.StatusBadGateway, opID, assetID, "server returned malformed X-TTAPI-Content-Sha256 header")
+	}
+	if expectedSHA != "" && actualSHA != expectedSHA {
+		return nil, buildPaidTTSPostBillingError("CONTENT_HASH_MISMATCH", http.StatusBadGateway, opID, assetID, fmt.Sprintf("expected sha256 %s, got %s", expectedSHA, actualSHA))
+	}
+	if reason, ok := validateCLITTSAudioPayload(raw, mediaType, *format); !ok {
+		return nil, buildPaidTTSPostBillingError("TTS_INVALID_AUDIO_PAYLOAD", http.StatusBadGateway, opID, assetID, reason)
+	}
+	if err := writeBytesAtomic(*outPath, raw); err != nil {
+		return nil, buildPaidTTSPostBillingError("TTS_OUTPUT_WRITE_FAILED", http.StatusInternalServerError, opID, assetID, fmt.Sprintf("failed to save local audio file: %v", err))
+	}
+	contentTypeResp := strings.TrimSpace(headers.Get("Content-Type"))
+	probe := probeTTSFromServerHeadersOrBytes(ctx, headers, raw, *outPath)
+	timingSource := firstNonEmpty(headers.Get("X-TTAPI-Timing-Source"), headers.Get("X-TTAI-Timing-Source"), headers.Get("X-Sub2-Timing-Source"), cliTTSTimingSourceUnavailable)
+	ttsTiming := &cliTTSTimingContract{
+		Text:         spoken,
+		TimingSource: timingSource,
+	}
+	if probe != nil && probe.Measured {
+		if probe.ActualAudioDurationMS > 0 {
+			ttsTiming.ActualDurationMS = int(probe.ActualAudioDurationMS)
+		} else if probe.ActualDurationMS > 0 {
+			ttsTiming.ActualDurationMS = int(probe.ActualDurationMS)
+		}
+	}
+	var mediaRef *cliMediaAssetRef
+	if assetID != "" {
+		mediaRef = buildAudioAssetMediaRef(assetID, actualSHA, contentTypeResp, int64(len(raw)))
+	} else if opID != "" {
+		// Bare TTS without --board-id is not persisted on server; keep stable operation identity
+		// with fetchable=false and never fabricate a download fetch_path.
+		mediaRef = &cliMediaAssetRef{
+			ResourceType:  "audio",
+			ResourceID:    opID,
+			TakeID:        opID,
+			ContentSHA256: actualSHA,
+			ByteSize:      int64(len(raw)),
+			MimeType:      contentTypeResp,
+			Fetchable:     false,
+		}
+	}
 	res := map[string]any{
 		"path":            *outPath,
 		"bytes":           len(raw),
-		"content_type":    headers.Get("Content-Type"),
+		"content_type":    contentTypeResp,
+		"content_sha256":  actualSHA,
+		"media_probe":     probe,
+		"tts_timing":      ttsTiming,
 		"operation_id":    opID,
-		"billed_chars":    firstNonEmpty(headers.Get("X-TTAPI-Billed-Chars"), headers.Get("X-TTAPI-Billed-Chars"), headers.Get("X-Sub2-Billed-Chars")),
-		"char_source":     firstNonEmpty(headers.Get("X-TTAPI-Char-Source"), headers.Get("X-TTAPI-Char-Source"), headers.Get("X-Sub2-Char-Source")),
+		"billed_chars":    firstNonEmpty(headers.Get("X-TTAPI-Billed-Chars"), headers.Get("X-TTAI-Billed-Chars"), headers.Get("X-Sub2-Billed-Chars")),
+		"char_source":     firstNonEmpty(headers.Get("X-TTAPI-Char-Source"), headers.Get("X-TTAI-Char-Source"), headers.Get("X-Sub2-Char-Source")),
 		"idempotency_key": key,
 	}
-	if assetID := firstNonEmpty(headers.Get("X-TTAPI-Audio-Asset-Id"), headers.Get("X-TTAPI-Audio-Asset-Id"), headers.Get("X-Sub2-Audio-Asset-Id")); assetID != "" {
+	if mediaRef != nil {
+		res["media_ref"] = mediaRef
+	}
+	if assetID != "" {
 		res["audio_asset_id"] = assetID
 		res["asset_save_status"] = "completed"
 	} else if bid := strings.TrimSpace(*boardID); bid != "" {
-		saveErrMsg := firstNonEmpty(headers.Get("X-TTAPI-Audio-Asset-Error"), headers.Get("X-TTAPI-Audio-Asset-Error"), headers.Get("X-Sub2-Audio-Asset-Error"))
+		saveErrMsg := firstNonEmpty(headers.Get("X-TTAPI-Audio-Asset-Error"), headers.Get("X-TTAI-Audio-Asset-Error"), headers.Get("X-Sub2-Audio-Asset-Error"))
 		if saveErrMsg == "" {
 			saveErrMsg = "server did not return audio_asset_id"
 		}
@@ -433,6 +507,130 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 		IdempotencyKey: key,
 	})
 	return raw, err
+}
+
+func isValidCLITTSReplayReceipt(obj map[string]any, headerOpID string) bool {
+	if len(obj) == 0 {
+		return false
+	}
+	if obj["error"] != nil {
+		return false
+	}
+	if codeNum, ok := obj["code"].(float64); ok && codeNum != 0 {
+		return false
+	}
+	if codeStr, ok := obj["code"].(string); ok && strings.TrimSpace(codeStr) != "" && codeStr != "0" {
+		return false
+	}
+	target := obj
+	if dataMap, ok := obj["data"].(map[string]any); ok && dataMap != nil {
+		target = dataMap
+	}
+	if target["error"] != nil {
+		return false
+	}
+	statusStr, _ := target["status"].(string)
+	genStatusStr, _ := target["generation_status"].(string)
+	completed := strings.EqualFold(strings.TrimSpace(statusStr), "completed") ||
+		strings.EqualFold(strings.TrimSpace(genStatusStr), "completed")
+	if !completed {
+		return false
+	}
+	if replayable, exists := target["audio_replayable"]; exists {
+		if b, ok := replayable.(bool); !ok || b {
+			return false
+		}
+	}
+	opFromBody, _ := target["operation_id"].(string)
+	opFromTop, _ := obj["operation_id"].(string)
+	assetFromBody, _ := target["audio_asset_id"].(string)
+	if strings.TrimSpace(firstNonEmpty(opFromBody, opFromTop, assetFromBody, headerOpID)) == "" {
+		return false
+	}
+	return true
+}
+
+func validateCLITTSAudioPayload(raw []byte, mediaType, reqFormat string) (string, bool) {
+	if len(raw) == 0 {
+		return "empty audio payload", false
+	}
+	if strings.HasPrefix(mediaType, "text/") ||
+		mediaType == "application/json" ||
+		strings.HasSuffix(mediaType, "+json") ||
+		mediaType == "application/xml" ||
+		mediaType == "application/xhtml+xml" ||
+		strings.HasSuffix(mediaType, "+xml") ||
+		strings.HasPrefix(mediaType, "image/") {
+		return fmt.Sprintf("server returned non-audio Content-Type %q", mediaType), false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "server returned whitespace-only non-audio payload", false
+	}
+	lowerPrefix := strings.ToLower(string(trimmed[:min(len(trimmed), 32)]))
+	if strings.HasPrefix(lowerPrefix, "<html") ||
+		strings.HasPrefix(lowerPrefix, "<!doctype") ||
+		strings.HasPrefix(lowerPrefix, "<?xml") ||
+		strings.HasPrefix(lowerPrefix, "<error") ||
+		strings.HasPrefix(lowerPrefix, "<body") ||
+		strings.HasPrefix(lowerPrefix, "<head") ||
+		strings.HasPrefix(lowerPrefix, "<title") {
+		return "server returned HTML/XML error document instead of audio", false
+	}
+	if (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed) {
+		return "server returned JSON document instead of audio", false
+	}
+	// Raw containerless PCM is only accepted when explicitly requested or declared.
+	cleanFmt := strings.ToLower(strings.TrimSpace(reqFormat))
+	if cleanFmt == "pcm" || mediaType == "audio/pcm" || mediaType == "audio/l16" {
+		return "", true
+	}
+	if hasKnownAudioMagic(raw) {
+		return "", true
+	}
+	return "server returned unrecognized non-audio binary payload", false
+}
+
+func hasKnownAudioMagic(b []byte) bool {
+	if len(b) >= 4 {
+		switch string(b[0:4]) {
+		case "RIFF", "OggS", "fLaC":
+			return true
+		}
+		// WebM / Matroska EBML header
+		if b[0] == 0x1a && b[1] == 0x45 && b[2] == 0xdf && b[3] == 0xa3 {
+			return true
+		}
+	}
+	if len(b) >= 3 && string(b[0:3]) == "ID3" {
+		return true
+	}
+	// MP4 / M4A container (....ftyp)
+	if len(b) >= 8 && string(b[4:8]) == "ftyp" {
+		return true
+	}
+	// MPEG audio (MP3) or ADTS AAC frame sync (11-bit 0x7FF)
+	if len(b) >= 2 && b[0] == 0xff && (b[1]&0xe0) == 0xe0 {
+		return true
+	}
+	return false
+}
+
+func buildPaidTTSPostBillingError(code string, statusCode int, opID, assetID, detail string) *client.APIError {
+	var msg string
+	if assetID != "" {
+		msg = fmt.Sprintf("TTS post-generation error (operation_id=%s, audio_asset_id=%s): %s. Audio was already generated, billed, and saved on server; do NOT regenerate with a new key — download via `ttapi bgm download %s --out <file>` instead.", opID, assetID, detail, assetID)
+	} else {
+		msg = fmt.Sprintf("TTS post-generation error (operation_id=%s): %s. Audio was already generated and billed (bare binary stream is not replayable); do NOT regenerate with a new key.", opID, detail)
+	}
+	return &client.APIError{
+		StatusCode:  statusCode,
+		Code:        code,
+		Message:     msg,
+		OperationID: opID,
+		ResourceID:  assetID,
+		RetryPolicy: "do_not_retry",
+	}
 }
 
 func writeBytesAtomic(outPath string, data []byte) error {

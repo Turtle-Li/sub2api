@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -436,15 +437,29 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 }
 
 func downloadSingleImageItem(ctx context.Context, c *client.Client, jobID, itemID, destPath string) (int64, string, error) {
+	dl, _, err := downloadSingleImageItemVerified(ctx, c, jobID, itemID, 0, destPath)
+	if err != nil {
+		return 0, "", err
+	}
+	return dl.Bytes, dl.ContentType, nil
+}
+
+func downloadSingleImageItemVerified(ctx context.Context, c *client.Client, jobID, itemID string, imageIndex int, destPath string) (client.DownloadResult, bool, error) {
 	endpoint := "/image/jobs/" + url.PathEscape(jobID) + "/download"
+	var query url.Values
 	if strings.TrimSpace(itemID) != "" {
 		endpoint = "/image/jobs/" + url.PathEscape(jobID) + "/items/" + url.PathEscape(itemID) + "/content"
+		if imageIndex > 0 {
+			query = url.Values{"image_index": {strconv.Itoa(imageIndex)}}
+		}
 	}
-	n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, destPath)
+	dl, err := c.DownloadAuthenticatedVerified(ctx, endpoint, query, destPath)
+	fromArchive := false
 	if err != nil && strings.TrimSpace(itemID) != "" && isBatchImageArchiveClientRequired(err) {
-		n, ct, err = downloadImageFromResultArchive(ctx, c, jobID, itemID, destPath)
+		dl, err = downloadImageFromResultArchiveVerified(ctx, c, jobID, itemID, imageIndex, destPath)
+		fromArchive = err == nil
 	}
-	return n, ct, err
+	return dl, fromArchive, err
 }
 
 func imageExtensionFromMeta(fileExt, mimeType string) string {
@@ -496,10 +511,12 @@ func downloadImageJobOutputs(ctx context.Context, api *apiHelper, jobID string, 
 		return nil, fmt.Errorf("fetch image job items for download: %w", err)
 	}
 	type imageJobItem struct {
-		CustomID      string `json:"custom_id"`
-		Status        string `json:"status"`
-		MimeType      string `json:"mime_type"`
-		FileExtension string `json:"file_extension"`
+		CustomID      string             `json:"custom_id"`
+		Status        string             `json:"status"`
+		MimeType      string             `json:"mime_type"`
+		FileExtension string             `json:"file_extension"`
+		ImageCount    int                `json:"image_count"`
+		MediaRefs     []cliMediaAssetRef `json:"media_refs"`
 	}
 	var itemsResp struct {
 		Data []imageJobItem `json:"data"`
@@ -507,37 +524,79 @@ func downloadImageJobOutputs(ctx context.Context, api *apiHelper, jobID string, 
 	if err := json.Unmarshal(itemsRaw, &itemsResp); err != nil {
 		return nil, fmt.Errorf("decode image job items: %w", err)
 	}
-	var ready []imageJobItem
+	type imageOutputTarget struct {
+		item        imageJobItem
+		outputIndex int
+		multiOutput bool
+	}
+	var targets []imageOutputTarget
 	for _, it := range itemsResp.Data {
 		st := strings.ToLower(strings.TrimSpace(it.Status))
 		if (st == "succeeded" || st == "success" || st == "result_available") && strings.TrimSpace(it.CustomID) != "" {
-			ready = append(ready, it)
+			if len(it.MediaRefs) > 0 {
+				multi := len(it.MediaRefs) > 1
+				for _, ref := range it.MediaRefs {
+					idx := 0
+					if ref.OutputIndex != nil {
+						if *ref.OutputIndex < 0 {
+							continue
+						}
+						idx = *ref.OutputIndex
+					}
+					targets = append(targets, imageOutputTarget{item: it, outputIndex: idx, multiOutput: multi})
+				}
+			} else if it.ImageCount > 1 {
+				for idx := 0; idx < it.ImageCount; idx++ {
+					targets = append(targets, imageOutputTarget{item: it, outputIndex: idx, multiOutput: true})
+				}
+			} else {
+				targets = append(targets, imageOutputTarget{item: it, outputIndex: 0, multiOutput: false})
+			}
 		}
 	}
 	if outFile != "" {
-		if len(ready) > 1 {
-			return nil, fmt.Errorf("image job %s produced %d images; use --out-dir <dir> instead of --out <file>", jobID, len(ready))
+		if len(targets) > 1 {
+			return nil, fmt.Errorf("image job %s produced %d images; use --out-dir <dir> instead of --out <file>", jobID, len(targets))
 		}
 		itemID := ""
-		if len(ready) == 1 {
-			itemID = ready[0].CustomID
+		outputIdx := 0
+		if len(targets) == 1 {
+			itemID = targets[0].item.CustomID
+			outputIdx = targets[0].outputIndex
 		}
-		n, ct, dlErr := downloadSingleImageItem(ctx, api.c, jobID, itemID, outFile)
+		dl, fromArchive, dlErr := downloadSingleImageItemVerified(ctx, api.c, jobID, itemID, outputIdx, outFile)
 		if dlErr != nil {
 			return nil, dlErr
 		}
+		dlEntry := map[string]any{
+			"job_id":         jobID,
+			"item":           itemID,
+			"path":           outFile,
+			"bytes":          dl.Bytes,
+			"content_type":   dl.ContentType,
+			"content_sha256": dl.ContentSHA256,
+		}
+		if strings.TrimSpace(itemID) == "" {
+			if ref := buildImageArchiveMediaRef(jobID, dl.ContentSHA256, dl.ContentType, dl.Bytes); ref != nil {
+				dlEntry["media_ref"] = ref
+			}
+		} else {
+			if outputIdx > 0 {
+				dlEntry["image_index"] = outputIdx
+			}
+			if ref := buildImageMediaRef(jobID, itemID, outputIdx, dl.ContentSHA256, dl.ContentType, dl.Bytes, false, fromArchive); ref != nil {
+				dlEntry["media_ref"] = ref
+			}
+			if probe := probeLocalImageFile(outFile); probe != nil {
+				dlEntry["media_probe"] = probe
+			}
+		}
 		return map[string]any{
-			"job": finalRaw,
-			"download": map[string]any{
-				"job_id":       jobID,
-				"item":         itemID,
-				"path":         outFile,
-				"bytes":        n,
-				"content_type": ct,
-			},
+			"job":      finalRaw,
+			"download": dlEntry,
 		}, nil
 	}
-	if len(ready) == 0 {
+	if len(targets) == 0 {
 		return nil, fmt.Errorf("image job %s has no downloadable succeeded items", jobID)
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -547,25 +606,40 @@ func downloadImageJobOutputs(ctx context.Context, api *apiHelper, jobID string, 
 	if readErr != nil {
 		return nil, fmt.Errorf("read output directory %q: %w", outDir, readErr)
 	}
-	used := make(map[string]struct{}, len(ready)+len(existing))
+	used := make(map[string]struct{}, len(targets)+len(existing))
 	for _, entry := range existing {
 		used[strings.ToLower(entry.Name())] = struct{}{}
 	}
-	downloads := make([]map[string]any, 0, len(ready))
-	for i, it := range ready {
+	downloads := make([]map[string]any, 0, len(targets))
+	for i, target := range targets {
+		it := target.item
 		base := sanitizeImageItemFilename(it.CustomID, i)
-		ext := imageExtensionFromMeta(it.FileExtension, it.MimeType)
-		dest, n, ct, dlErr := downloadSingleImageItemExclusive(ctx, api.c, jobID, it.CustomID, outDir, base, ext, used)
-		if dlErr != nil {
-			return nil, fmt.Errorf("download image item %q: %w", it.CustomID, dlErr)
+		if target.multiOutput {
+			base = fmt.Sprintf("%s_%d", base, target.outputIndex)
 		}
-		downloads = append(downloads, map[string]any{
-			"job_id":       jobID,
-			"item":         it.CustomID,
-			"path":         dest,
-			"bytes":        n,
-			"content_type": ct,
-		})
+		ext := imageExtensionFromMeta(it.FileExtension, it.MimeType)
+		dest, dl, fromArchive, dlErr := downloadSingleImageItemExclusiveVerified(ctx, api.c, jobID, it.CustomID, target.outputIndex, outDir, base, ext, used)
+		if dlErr != nil {
+			return nil, fmt.Errorf("download image item %q (index %d): %w", it.CustomID, target.outputIndex, dlErr)
+		}
+		entry := map[string]any{
+			"job_id":         jobID,
+			"item":           it.CustomID,
+			"path":           dest,
+			"bytes":          dl.Bytes,
+			"content_type":   dl.ContentType,
+			"content_sha256": dl.ContentSHA256,
+		}
+		if target.multiOutput || target.outputIndex > 0 {
+			entry["image_index"] = target.outputIndex
+		}
+		if ref := buildImageMediaRef(jobID, it.CustomID, target.outputIndex, dl.ContentSHA256, dl.ContentType, dl.Bytes, false, fromArchive); ref != nil {
+			entry["media_ref"] = ref
+		}
+		if probe := probeLocalImageFile(dest); probe != nil {
+			entry["media_probe"] = probe
+		}
+		downloads = append(downloads, entry)
 	}
 	return map[string]any{
 		"job":       finalRaw,
@@ -612,17 +686,25 @@ func publishExclusiveFile(src, dest string) error {
 }
 
 func downloadSingleImageItemExclusive(ctx context.Context, c *client.Client, jobID, itemID, outDir, base, ext string, used map[string]struct{}) (string, int64, string, error) {
-	tmpFile, err := os.CreateTemp(outDir, ".ttapi-img-*")
+	dest, dl, _, err := downloadSingleImageItemExclusiveVerified(ctx, c, jobID, itemID, 0, outDir, base, ext, used)
 	if err != nil {
 		return "", 0, "", err
+	}
+	return dest, dl.Bytes, dl.ContentType, nil
+}
+
+func downloadSingleImageItemExclusiveVerified(ctx context.Context, c *client.Client, jobID, itemID string, imageIndex int, outDir, base, ext string, used map[string]struct{}) (string, client.DownloadResult, bool, error) {
+	tmpFile, err := os.CreateTemp(outDir, ".ttapi-img-*")
+	if err != nil {
+		return "", client.DownloadResult{}, false, err
 	}
 	tmpPath := tmpFile.Name()
 	_ = tmpFile.Close()
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	n, ct, dlErr := downloadSingleImageItem(ctx, c, jobID, itemID, tmpPath)
+	dl, fromArchive, dlErr := downloadSingleImageItemVerified(ctx, c, jobID, itemID, imageIndex, tmpPath)
 	if dlErr != nil {
-		return "", 0, "", dlErr
+		return "", client.DownloadResult{}, false, dlErr
 	}
 	for seq := 1; ; seq++ {
 		filename := base + ext
@@ -639,10 +721,10 @@ func downloadSingleImageItemExclusive(ctx context.Context, c *client.Client, job
 				used[lower] = struct{}{}
 				continue
 			}
-			return "", 0, "", err
+			return "", client.DownloadResult{}, false, err
 		}
 		used[lower] = struct{}{}
-		return dest, n, ct, nil
+		return dest, dl, fromArchive, nil
 	}
 }
 
@@ -996,13 +1078,25 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		if *pollInterval > 0 && *pollInterval < retryWait {
 			retryWait = *pollInterval
 		}
-		n, ct, dlErr := a.downloadVideoContentWhenReady(ctx, api.c, pollJobID, *outPath, retryWait, 60)
+		dl, dlErr := a.downloadVideoContentWhenReadyVerified(ctx, api.c, pollJobID, *outPath, retryWait, 60)
 		if dlErr != nil {
 			return nil, dlErr
 		}
+		dlEntry := map[string]any{
+			"path":           *outPath,
+			"bytes":          dl.Bytes,
+			"content_type":   dl.ContentType,
+			"content_sha256": dl.ContentSHA256,
+		}
+		if ref := buildVideoMediaRef(pollJobID, dl.ContentSHA256, dl.ContentType, dl.Bytes, false); ref != nil {
+			dlEntry["media_ref"] = ref
+		}
+		if probe := probeLocalMediaWithFFprobe(ctx, *outPath); probe != nil {
+			dlEntry["media_probe"] = probe
+		}
 		return map[string]any{
 			"job":           finalRaw,
-			"download":      map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
+			"download":      dlEntry,
 			"request_id":    resolvedReqID,
 			"pricing_quote": resolvedQuoteID,
 		}, nil
@@ -1020,6 +1114,14 @@ func isVideoContentNotReady(err error) bool {
 // downloadVideoContentWhenReady retries read-only video content downloads when a
 // freshly completed job is still finalizing its COS archive (409 video_not_ready).
 func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Client, jobID, outPath string, retryInterval time.Duration, maxAttempts int) (int64, string, error) {
+	dl, err := a.downloadVideoContentWhenReadyVerified(ctx, c, jobID, outPath, retryInterval, maxAttempts)
+	if err != nil {
+		return 0, "", err
+	}
+	return dl.Bytes, dl.ContentType, nil
+}
+
+func (a *App) downloadVideoContentWhenReadyVerified(ctx context.Context, c *client.Client, jobID, outPath string, retryInterval time.Duration, maxAttempts int) (client.DownloadResult, error) {
 	endpoint := "/video/jobs/" + url.PathEscape(jobID) + "/content"
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -1031,13 +1133,13 @@ func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Clien
 		retryInterval = 2 * time.Second
 	}
 	for attempt := 1; ; attempt++ {
-		n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, outPath)
+		dl, err := c.DownloadAuthenticatedVerified(ctx, endpoint, nil, outPath)
 		if err == nil {
-			return n, ct, nil
+			return dl, nil
 		}
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && strings.EqualFold(apiErr.Code, "video_delivery_delayed") {
-			return 0, "", videoDelayedError(jobID)
+			return client.DownloadResult{}, videoDelayedError(jobID)
 		}
 		if !isVideoContentNotReady(err) && !transientJobRead(err) {
 			if errors.As(err, &apiErr) {
@@ -1046,15 +1148,15 @@ func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Clien
 					apiErr.Message = "视频存储暂时无法下载"
 				}
 				apiErr.Message += "；" + pending.Message
-				return 0, "", apiErr
+				return client.DownloadResult{}, apiErr
 			}
-			return 0, "", &client.APIError{Code: "VIDEO_DOWNLOAD_FAILED", ResourceID: jobID, RetryPolicy: "poll_only", Message: "视频下载失败，请检查网络与输出路径；" + pending.Message}
+			return client.DownloadResult{}, &client.APIError{Code: "VIDEO_DOWNLOAD_FAILED", ResourceID: jobID, RetryPolicy: "poll_only", Message: "视频下载失败，请检查网络与输出路径；" + pending.Message}
 		}
 		if a.Stderr != nil && isVideoContentNotReady(err) {
 			_, _ = fmt.Fprintf(a.Stderr, "视频 %s 正在归档，请勿重复生成（%d/%d）\n", jobID, attempt, maxAttempts)
 		}
 		if attempt >= maxAttempts {
-			return 0, "", pending
+			return client.DownloadResult{}, pending
 		}
 		delay := min(retryInterval*time.Duration(attempt), 5*time.Second)
 		if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
@@ -1064,7 +1166,7 @@ func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Clien
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return 0, "", pending
+			return client.DownloadResult{}, pending
 		case <-timer.C:
 		}
 	}

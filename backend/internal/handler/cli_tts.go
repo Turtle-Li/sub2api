@@ -195,6 +195,9 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 				}
 			}
 		}
+		if audio != nil {
+			o.audioService = audio.audioService
+		}
 		q.VoiceID, q.Text = "", ""
 		canonical, _ := json.Marshal(q)
 		if !o.claim(c, cliHash(canonical), "") {
@@ -406,7 +409,15 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			o.finish(c, "pending_reconcile", 503, cliPendingBody("AUDIO_TTS_PENDING_RECONCILE", state.op, ""), "", true)
 			return
 		}
+		audioBytes := w.buf.Bytes()
+		probeMime := w.header.Get("Content-Type")
+		if sniffed, _, ok := service.SniffAudioMIME(audioBytes, probeMime); ok {
+			probeMime = sniffed
+		}
+		audioSHA256, audioProbe, audioFallbackDur := service.ProbeAudioMedia(ctx, audioBytes, probeMime)
+
 		var savedAssetID string
+		var savedAsset *service.CanvasAudioAsset
 		var assetSaveStatus string
 		var assetSaveError string
 		if q.BoardID != "" && audio != nil && audio.audioService != nil {
@@ -422,14 +433,14 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			boardCopy := q.BoardID
 			billingReqID := "cli-tts:" + state.op
 			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-			asset, saveErr := audio.audioService.SaveCompletedAudio(
+			asset, saveErr := audio.audioService.SaveCompletedAudioWithProbe(
 				saveCtx,
 				o.user.ID,
 				&boardCopy,
 				service.CanvasAudioKindTTS,
 				service.CanvasAudioSourceTTSGenerated,
 				title,
-				w.buf.Bytes(),
+				audioBytes,
 				w.header.Get("Content-Type"),
 				q.Model,
 				q.Voice,
@@ -441,9 +452,13 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 					Speed:        q.Speed,
 					BillableChar: chars,
 				},
+				audioSHA256,
+				audioProbe,
+				audioFallbackDur,
 			)
 			saveCancel()
 			if saveErr == nil && asset != nil {
+				savedAsset = asset
 				savedAssetID = asset.ID
 				assetSaveStatus = "completed"
 			} else {
@@ -455,7 +470,17 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 				}
 			}
 		}
-		replayData := gin.H{"operation_id": state.op, "status": "completed", "generation_status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}
+		replayData := gin.H{
+			"operation_id":      state.op,
+			"status":            "completed",
+			"generation_status": "completed",
+			"audio_replayable":  false,
+			"billed_chars":      w.header.Get("X-Sub2-Billed-Chars"),
+			"content_sha256":    audioSHA256,
+			"byte_size":         len(audioBytes),
+			"media_probe":       audioProbe,
+			"tts_timing":        service.BuildTTSTimingUnavailable("", audioProbe),
+		}
 		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
 			m.Model = q.Model
 			m.OperationID = state.op
@@ -467,8 +492,36 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			m.Currency = currency
 			m.Status = service.MediaActivityStatusSucceeded
 		})
+		// Never freeze dynamic fetchable=true/fetch_path into durable idempotency receipts.
+		// Replays recompute live availability from current ownership and retention state.
 		if savedAssetID != "" {
 			replayData["audio_asset_id"] = savedAssetID
+			var staticRef *service.MediaAssetRef
+			if savedAsset != nil && savedAsset.MediaRef != nil {
+				staticRef = savedAsset.MediaRef.Clone()
+			} else {
+				staticRef = &service.MediaAssetRef{
+					ResourceType:  service.MediaResourceTypeAudio,
+					ResourceID:    savedAssetID,
+					TakeID:        savedAssetID,
+					ContentSHA256: audioSHA256,
+					ByteSize:      int64(len(audioBytes)),
+					MimeType:      probeMime,
+				}
+			}
+			staticRef.Fetchable = false
+			staticRef.FetchPath = ""
+			replayData["media_ref"] = staticRef
+		} else {
+			replayData["media_ref"] = &service.MediaAssetRef{
+				ResourceType:  service.MediaResourceTypeAudio,
+				ResourceID:    state.op,
+				TakeID:        state.op,
+				ContentSHA256: audioSHA256,
+				ByteSize:      int64(len(audioBytes)),
+				MimeType:      probeMime,
+				Fetchable:     false,
+			}
 		}
 		if assetSaveStatus != "" {
 			replayData["asset_save_status"] = assetSaveStatus
@@ -482,6 +535,29 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		}
 		setCLITTSHeader(c, "Billed-Chars", w.header.Get("X-Sub2-Billed-Chars"))
 		setCLITTSHeader(c, "Char-Source", w.header.Get("X-Sub2-Char-Source"))
+		if audioSHA256 != "" {
+			setCLITTSHeader(c, "Content-Sha256", audioSHA256)
+		}
+		if audioProbe != nil {
+			setCLITTSHeader(c, "Audio-Measured", strconv.FormatBool(audioProbe.Measured))
+			if audioProbe.Measured {
+				// Keep stream-level audio duration strictly separate from container duration
+				// so clients never mistake container duration for a measured audio stream duration.
+				if audioProbe.ActualAudioDurationMS > 0 {
+					setCLITTSHeader(c, "Audio-Duration-Ms", strconv.FormatInt(audioProbe.ActualAudioDurationMS, 10))
+				}
+				if audioProbe.ActualDurationMS > 0 {
+					setCLITTSHeader(c, "Container-Duration-Ms", strconv.FormatInt(audioProbe.ActualDurationMS, 10))
+				}
+				if audioProbe.AudioSampleRate > 0 {
+					setCLITTSHeader(c, "Audio-Sample-Rate", strconv.Itoa(audioProbe.AudioSampleRate))
+				}
+				if audioProbe.AudioChannels > 0 {
+					setCLITTSHeader(c, "Audio-Channels", strconv.Itoa(audioProbe.AudioChannels))
+				}
+			}
+		}
+		setCLITTSHeader(c, "Timing-Source", service.TTSTimingSourceUnavailable)
 		if savedAssetID != "" {
 			setCLITTSHeader(c, "Audio-Asset-Id", savedAssetID)
 		}
@@ -491,6 +567,6 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		if assetSaveError != "" {
 			setCLITTSHeader(c, "Audio-Asset-Error", assetSaveError)
 		}
-		c.Data(200, w.header.Get("Content-Type"), w.buf.Bytes())
+		c.Data(200, w.header.Get("Content-Type"), audioBytes)
 	}
 }

@@ -35,6 +35,7 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 			response.Success(c, q)
 			return
 		}
+		op.audioService = audio.audioService
 		body, _ := json.Marshal(r)
 		if !op.claim(c, cliHash(body), "") {
 			return
@@ -91,6 +92,23 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 				m.ErrorDetail = a.ErrorMessage
 			}
 		})
-		op.finish(c, "completed", http.StatusOK, response.Response{Code: 0, Message: "success", Data: a}, a.ID, true)
+		// Strip dynamic fetchable/fetch_path from the persisted idempotency receipt;
+		// replays re-project live availability via audioOperation.projectReplayedAudioBody.
+		storedAsset := *a
+		if storedAsset.MediaRef != nil {
+			staticRef := storedAsset.MediaRef.Clone()
+			staticRef.Fetchable = false
+			staticRef.FetchPath = ""
+			storedAsset.MediaRef = staticRef
+		}
+		op.finishWithLive(
+			c,
+			"completed",
+			http.StatusOK,
+			response.Response{Code: 0, Message: "success", Data: &storedAsset},
+			response.Response{Code: 0, Message: "success", Data: a},
+			a.ID,
+			true,
+		)
 	}
 }

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -96,6 +97,18 @@ func (r *mediaCloudRepository) UserMediaCloudUsage(ctx context.Context, userID i
 }
 
 func (r *mediaCloudRepository) SaveVideoStudioArchive(ctx context.Context, meta service.VideoStudioArchiveMetadata) (bool, error) {
+	var probeArg any
+	var durationArg any
+	if meta.MediaProbe != nil && meta.MediaProbe.Measured {
+		raw, err := json.Marshal(meta.MediaProbe)
+		if err == nil && len(raw) > 0 && string(raw) != "null" {
+			probeArg = string(raw)
+		}
+		if ms := meta.MediaProbe.EffectiveDurationMS(); ms > 0 && ms <= 1<<53-1 {
+			durationArg = ms
+		}
+	}
+	sha := service.NormalizeSHA256Hex(meta.MediaSHA256)
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE video_studio_jobs
 		SET media_object_key = $3,
@@ -103,12 +116,15 @@ func (r *mediaCloudRepository) SaveVideoStudioArchive(ctx context.Context, meta 
 		    media_size_bytes = $5,
 		    poster_object_key = NULLIF($6, ''),
 		    media_archived_at = $7,
-		    media_expires_at = $8
+		    media_expires_at = $8,
+		    media_sha256 = NULLIF($9, ''),
+		    media_probe = $10::jsonb,
+		    actual_duration_ms = $11
 		WHERE user_id = $1 AND id = $2
 		  AND media_object_key IS NULL
 		  AND media_deleted_at IS NULL
 		  AND state NOT IN ('failed', 'expired')
-	`, meta.UserID, meta.JobID, meta.MediaObjectKey, meta.MediaContentType, meta.MediaSizeBytes, meta.PosterObjectKey, meta.ArchivedAt, meta.ExpiresAt)
+	`, meta.UserID, meta.JobID, meta.MediaObjectKey, meta.MediaContentType, meta.MediaSizeBytes, meta.PosterObjectKey, meta.ArchivedAt, meta.ExpiresAt, sha, probeArg, durationArg)
 	if err != nil {
 		return false, err
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Gallery reads existing job/item metadata only; it never opens provider results.
@@ -87,8 +88,9 @@ func (s *BatchImagePublicService) Gallery(ctx context.Context, owner BatchImageO
 		last := rows[len(rows)-1]
 		page.NextCursor = fmt.Sprintf("%d:%d", last.Job.ID, last.Item.ID)
 	}
+	now := time.Now().UTC()
 	for _, row := range rows {
-		page.Data = append(page.Data, BatchImageGalleryEntry{Job: BatchImageJobToPublic(row.Job), Item: BatchImageItemToPublic(row.Item)})
+		page.Data = append(page.Data, BatchImageGalleryEntry{Job: BatchImageJobToPublic(row.Job), Item: BatchImageItemToPublicForJob(row.Job, row.Item, now)})
 	}
 	return page, nil
 }

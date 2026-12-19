@@ -48,6 +48,7 @@ const (
 
 var (
 	ErrAudioAssetNotFound         = errors.New("音频资产不存在或不可访问")
+	ErrAudioAssetStateConflict    = errors.New("音频资产状态已变更")
 	ErrAudioAssetInvalid          = errors.New("音频请求参数无效")
 	ErrAudioAssetUnsupportedMedia = errors.New("仅支持 MP3、WAV、M4A、OGG 或 FLAC 音频文件")
 	ErrAudioAssetTooLarge         = errors.New("音频文件超过大小限制")
@@ -56,28 +57,31 @@ var (
 )
 
 type CanvasAudioMetadata struct {
-	PresetTag      string    `json:"preset_tag,omitempty"`
-	BGMMode        string    `json:"bgm_mode,omitempty"`
-	BatchID        string    `json:"batch_id,omitempty"`
-	TakeLabel      string    `json:"take_label,omitempty"`
-	SiblingAssetID string    `json:"sibling_asset_id,omitempty"`
-	FromSparePool  bool      `json:"from_spare_pool,omitempty"`
-	EnergyCurve    []float64 `json:"energy_curve,omitempty"`
-	IntroMS        int       `json:"intro_ms,omitempty"`
-	BuildMS        int       `json:"build_ms,omitempty"`
-	ClimaxMS       int       `json:"climax_ms,omitempty"`
-	Model          string    `json:"model,omitempty"`
-	VoiceID        string    `json:"voice_id,omitempty"`
-	VoiceName      string    `json:"voice_name,omitempty"`
-	Speed          float64   `json:"speed,omitempty"`
-	Text           string    `json:"text,omitempty"`
-	Prompt         string    `json:"prompt,omitempty"`
-	Mood           string    `json:"mood,omitempty"`
-	Instrumental   *bool     `json:"instrumental,omitempty"`
-	ProviderID     string    `json:"provider_id,omitempty"`
-	UpstreamTask   string    `json:"upstream_task_id,omitempty"`
-	NodeID         string    `json:"node_id,omitempty"`
-	BillableChar   int       `json:"billable_chars,omitempty"`
+	PresetTag      string             `json:"preset_tag,omitempty"`
+	BGMMode        string             `json:"bgm_mode,omitempty"`
+	BatchID        string             `json:"batch_id,omitempty"`
+	TakeLabel      string             `json:"take_label,omitempty"`
+	SiblingAssetID string             `json:"sibling_asset_id,omitempty"`
+	FromSparePool  bool               `json:"from_spare_pool,omitempty"`
+	EnergyCurve    []float64          `json:"energy_curve,omitempty"`
+	IntroMS        int                `json:"intro_ms,omitempty"`
+	BuildMS        int                `json:"build_ms,omitempty"`
+	ClimaxMS       int                `json:"climax_ms,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	VoiceID        string             `json:"voice_id,omitempty"`
+	VoiceName      string             `json:"voice_name,omitempty"`
+	Speed          float64            `json:"speed,omitempty"`
+	Text           string             `json:"text,omitempty"`
+	Prompt         string             `json:"prompt,omitempty"`
+	Mood           string             `json:"mood,omitempty"`
+	Instrumental   *bool              `json:"instrumental,omitempty"`
+	ProviderID     string             `json:"provider_id,omitempty"`
+	UpstreamTask   string             `json:"upstream_task_id,omitempty"`
+	NodeID         string             `json:"node_id,omitempty"`
+	BillableChar   int                `json:"billable_chars,omitempty"`
+	ContentSHA256  string             `json:"content_sha256,omitempty"`
+	MediaProbe     *MediaStreamProbe  `json:"media_probe,omitempty"`
+	TTSTiming      *TTSTimingContract `json:"tts_timing,omitempty"`
 }
 
 type CanvasAudioAsset struct {
@@ -90,6 +94,10 @@ type CanvasAudioAsset struct {
 	MimeType         string               `json:"mime_type"`
 	DurationMS       int                  `json:"duration_ms"`
 	ByteSize         int64                `json:"byte_size"`
+	ContentSHA256    string               `json:"content_sha256,omitempty"`
+	MediaProbe       *MediaStreamProbe    `json:"media_probe,omitempty"`
+	TTSTiming        *TTSTimingContract   `json:"tts_timing,omitempty"`
+	MediaRef         *MediaAssetRef       `json:"media_ref,omitempty"`
 	StorageKey       string               `json:"-"`
 	Status           string               `json:"status"`
 	Model            string               `json:"model,omitempty"`
@@ -100,6 +108,57 @@ type CanvasAudioAsset struct {
 	CreatedAt        time.Time            `json:"created_at"`
 	UpdatedAt        time.Time            `json:"updated_at"`
 	ExpiresAt        *time.Time           `json:"expires_at,omitempty"`
+}
+
+// HydrateMediaContract projects persisted audio metadata onto canonical top-level P0 fields
+// (content_sha256, media_probe, tts_timing, media_ref) without exposing unfetchable links.
+func (a *CanvasAudioAsset) HydrateMediaContract(now time.Time) {
+	if a == nil {
+		return
+	}
+	if a.Metadata != nil {
+		if sha := NormalizeSHA256Hex(a.Metadata.ContentSHA256); sha != "" {
+			a.ContentSHA256 = sha
+		} else {
+			a.ContentSHA256 = NormalizeSHA256Hex(a.ContentSHA256)
+		}
+		if a.Metadata.MediaProbe != nil {
+			a.MediaProbe = a.Metadata.MediaProbe.Clone()
+		}
+		if a.Metadata.TTSTiming != nil {
+			a.TTSTiming = a.Metadata.TTSTiming.Clone()
+		}
+	} else {
+		a.ContentSHA256 = NormalizeSHA256Hex(a.ContentSHA256)
+	}
+	if a.ID == "" {
+		return
+	}
+	expired := a.ExpiresAt != nil && !now.Before(*a.ExpiresAt)
+	fetchable := a.Status == CanvasAudioStatusCompleted && strings.TrimSpace(a.StorageKey) != "" && !expired
+	fetchPath := ""
+	if fetchable {
+		fetchPath = "/canvases/audio/assets/" + a.ID + "/content"
+	}
+	ref := &MediaAssetRef{
+		ResourceType:  MediaResourceTypeAudio,
+		ResourceID:    a.ID,
+		TakeID:        a.ID,
+		ContentSHA256: a.ContentSHA256,
+		ByteSize:      a.ByteSize,
+		MimeType:      strings.TrimSpace(a.MimeType),
+		Fetchable:     fetchable,
+		FetchPath:     fetchPath,
+	}
+	if a.Metadata != nil {
+		ref.BatchID = strings.TrimSpace(a.Metadata.BatchID)
+		ref.NodeID = strings.TrimSpace(a.Metadata.NodeID)
+		ref.SiblingAssetID = strings.TrimSpace(a.Metadata.SiblingAssetID)
+		if lbl := strings.TrimSpace(a.Metadata.TakeLabel); lbl != "" {
+			ref.Variant = "take_" + strings.ToLower(lbl)
+		}
+	}
+	a.MediaRef = ref
 }
 
 type CanvasAudioAssetFilter struct {
@@ -358,7 +417,11 @@ func (s *AudioStudioService) FindByBillingRequestID(ctx context.Context, userID 
 	if userID <= 0 || reqID == "" {
 		return nil, nil
 	}
-	return s.store.GetByBillingRequestID(ctx, userID, reqID)
+	asset, err := s.store.GetByBillingRequestID(ctx, userID, reqID)
+	if err == nil && asset != nil {
+		asset.HydrateMediaContract(time.Now().UTC())
+	}
+	return asset, err
 }
 
 func (s *AudioStudioService) SaveCompletedAudio(
@@ -371,6 +434,42 @@ func (s *AudioStudioService) SaveCompletedAudio(
 	model, voiceID string,
 	billingRequestID *string,
 	meta *CanvasAudioMetadata,
+) (*CanvasAudioAsset, error) {
+	return s.saveCompletedAudio(ctx, userID, boardID, kind, source, title, audioBytes, declaredMime, model, voiceID, billingRequestID, meta, "", nil, 0)
+}
+
+// SaveCompletedAudioWithProbe avoids duplicate SHA-256 and ffprobe work when a trusted
+// internal caller (such as CLI TTS) has already probed the exact audio byte buffer.
+func (s *AudioStudioService) SaveCompletedAudioWithProbe(
+	ctx context.Context,
+	userID int64,
+	boardID *string,
+	kind, source, title string,
+	audioBytes []byte,
+	declaredMime string,
+	model, voiceID string,
+	billingRequestID *string,
+	meta *CanvasAudioMetadata,
+	precomputedSHA256 string,
+	precomputedProbe *MediaStreamProbe,
+	precomputedDurationMS int,
+) (*CanvasAudioAsset, error) {
+	return s.saveCompletedAudio(ctx, userID, boardID, kind, source, title, audioBytes, declaredMime, model, voiceID, billingRequestID, meta, precomputedSHA256, precomputedProbe, precomputedDurationMS)
+}
+
+func (s *AudioStudioService) saveCompletedAudio(
+	ctx context.Context,
+	userID int64,
+	boardID *string,
+	kind, source, title string,
+	audioBytes []byte,
+	declaredMime string,
+	model, voiceID string,
+	billingRequestID *string,
+	meta *CanvasAudioMetadata,
+	precomputedSHA256 string,
+	precomputedProbe *MediaStreamProbe,
+	precomputedDurationMS int,
 ) (*CanvasAudioAsset, error) {
 	if s == nil || s.store == nil || s.blobs == nil {
 		return nil, ErrAudioStorageUnavailable
@@ -409,15 +508,40 @@ func (s *AudioStudioService) SaveCompletedAudio(
 		return nil, fmt.Errorf("store audio blob: %w", err)
 	}
 
+	var metaCopy CanvasAudioMetadata
+	if meta != nil {
+		metaCopy = *meta
+		if meta.MediaProbe != nil {
+			metaCopy.MediaProbe = meta.MediaProbe.Clone()
+		}
+		if meta.TTSTiming != nil {
+			metaCopy.TTSTiming = meta.TTSTiming.Clone()
+		}
+	}
+	contentSHA := NormalizeSHA256Hex(precomputedSHA256)
+	probe := precomputedProbe.Clone()
+	fallbackDuration := precomputedDurationMS
+	if contentSHA == "" || probe == nil {
+		contentSHA, probe, fallbackDuration = ProbeAudioMedia(ctx, audioBytes, mimeType)
+	}
+	metaCopy.ContentSHA256 = contentSHA
+	metaCopy.MediaProbe = probe.Clone()
+	if kind == CanvasAudioKindTTS && source == CanvasAudioSourceTTSGenerated && metaCopy.TTSTiming == nil {
+		metaCopy.TTSTiming = BuildTTSTimingUnavailable(metaCopy.Text, probe)
+	}
+
 	var durationMS int
 	if kind == CanvasAudioKindBGM {
-		if meta == nil {
-			meta = &CanvasAudioMetadata{}
-		}
-		durationMS = s.analyzeBGM(ctx, meta, audioBytes, ext, 0)
+		durationMS = s.analyzeBGM(ctx, &metaCopy, audioBytes, ext, 0)
 	}
 	if durationMS == 0 {
-		durationMS = ProbeAudioDurationMS(ctx, audioBytes, mimeType)
+		if ms := probe.EffectiveDurationMS(); ms > 0 {
+			durationMS = int(ms)
+		} else if fallbackDuration > 0 {
+			durationMS = fallbackDuration
+		} else {
+			durationMS = ProbeAudioDurationMS(ctx, audioBytes, mimeType)
+		}
 	}
 	now := time.Now().UTC()
 	expiresAt := now.Add(AudioStudioDefaultRetention)
@@ -435,12 +559,13 @@ func (s *AudioStudioService) SaveCompletedAudio(
 		Status:           CanvasAudioStatusCompleted,
 		Model:            strings.TrimSpace(model),
 		VoiceID:          strings.TrimSpace(voiceID),
-		Metadata:         meta,
+		Metadata:         &metaCopy,
 		BillingRequestID: normalizeOptionalString(billingRequestID),
 		CreatedAt:        now,
 		UpdatedAt:        now,
 		ExpiresAt:        &expiresAt,
 	}
+	asset.HydrateMediaContract(now)
 	if err := s.store.Create(ctx, asset); err != nil {
 		// Check whether the DB insert actually committed (e.g. lost ACK) or collided
 		// with an existing record BEFORE deleting the newly written blob. If the lookup
@@ -457,6 +582,7 @@ func (s *AudioStudioService) SaveCompletedAudio(
 				if existing.StorageKey != storageKey {
 					_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
 				}
+				existing.HydrateMediaContract(now)
 				return existing, nil
 			}
 		}
@@ -468,6 +594,7 @@ func (s *AudioStudioService) SaveCompletedAudio(
 			if existingByID.StorageKey != storageKey {
 				_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
 			}
+			existingByID.HydrateMediaContract(now)
 			return existingByID, nil
 		}
 		_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
@@ -496,6 +623,7 @@ func (s *AudioStudioService) SubmitBGM(ctx context.Context, userID int64, boardI
 	req.UserID = userID
 	if req.RequestID != "" {
 		if existing, err := s.store.GetByBillingRequestID(ctx, userID, req.RequestID); err == nil && existing != nil {
+			existing.HydrateMediaContract(time.Now().UTC())
 			return existing, nil
 		}
 	}
@@ -537,6 +665,28 @@ func (s *AudioStudioService) SubmitBGM(ctx context.Context, userID int64, boardI
 	if err := s.store.Create(ctx, asset); err != nil {
 		return nil, err
 	}
+	asset.HydrateMediaContract(now)
+	return asset, nil
+}
+
+// PeekAssetForUser performs a pure read-only lookup of a user's persisted audio asset
+// and hydrates its current media contract without triggering upstream BGM polling or
+// any side effects. Used by idempotency replay projection to compute live fetchability.
+func (s *AudioStudioService) PeekAssetForUser(ctx context.Context, userID int64, assetID string) (*CanvasAudioAsset, error) {
+	if s == nil || s.store == nil {
+		return nil, ErrAudioStorageUnavailable
+	}
+	if userID <= 0 || !CanvasID(assetID) {
+		return nil, ErrAudioAssetNotFound
+	}
+	asset, err := s.store.GetByIDForUser(ctx, userID, assetID)
+	if err != nil {
+		return nil, err
+	}
+	if asset == nil {
+		return nil, ErrAudioAssetNotFound
+	}
+	asset.HydrateMediaContract(time.Now().UTC())
 	return asset, nil
 }
 
@@ -555,7 +705,11 @@ func (s *AudioStudioService) GetAssetForUser(ctx context.Context, userID int64, 
 		return nil, ErrAudioAssetNotFound
 	}
 	if s.bgmStore != nil && asset.Source == CanvasAudioSourceAIBGMGenerated && asset.Status == CanvasAudioStatusProcessing && asset.Metadata != nil && asset.Metadata.ProviderID == kieBGMProviderID {
-		return s.pollManagedBGM(ctx, asset)
+		out, pollErr := s.pollManagedBGM(ctx, asset)
+		if pollErr == nil && out != nil {
+			out.HydrateMediaContract(time.Now().UTC())
+		}
+		return out, pollErr
 	}
 	// If this is an in-flight async AI BGM task, poll its registered provider opportunistically.
 	if asset.Source == CanvasAudioSourceAIBGMGenerated &&
@@ -568,31 +722,88 @@ func (s *AudioStudioService) GetAssetForUser(ctx context.Context, userID int64, 
 				case CanvasAudioStatusCompleted:
 					if len(status.AudioBytes) > 0 && s.blobs != nil {
 						if mime, ext, valid := SniffAudioMIME(status.AudioBytes, status.MimeType); valid {
-							key := buildCanvasAudioStorageKey(userID, asset.ID, ext)
+							// Use a unique candidate key per poll attempt so concurrent pollers
+							// can never overwrite each other's blob contents under a shared key.
+							key := buildCanvasAudioStorageKey(userID, asset.ID+"-"+uuid.NewString()[:8], ext)
 							if putErr := s.blobs.Put(ctx, key, mime, status.AudioBytes); putErr == nil {
-								asset.StorageKey = key
-								asset.MimeType = mime
-								asset.ByteSize = int64(len(status.AudioBytes))
-								if status.DurationMS > 0 {
-									asset.DurationMS = status.DurationMS
+								sha, probe, fallbackDur := ProbeAudioMedia(ctx, status.AudioBytes, mime)
+								candidate := *asset
+								metaCopy := *asset.Metadata
+								metaCopy.ContentSHA256 = sha
+								metaCopy.MediaProbe = probe.Clone()
+								candidate.Metadata = &metaCopy
+								candidate.StorageKey = key
+								candidate.MimeType = mime
+								candidate.ByteSize = int64(len(status.AudioBytes))
+								if ms := probe.EffectiveDurationMS(); ms > 0 {
+									candidate.DurationMS = int(ms)
+								} else if status.DurationMS > 0 {
+									candidate.DurationMS = status.DurationMS
 								} else {
-									asset.DurationMS = ProbeAudioDurationMS(ctx, status.AudioBytes, mime)
+									candidate.DurationMS = fallbackDur
 								}
-								asset.Status = CanvasAudioStatusCompleted
-								asset.UpdatedAt = time.Now().UTC()
-								_ = s.store.UpdateStatusAndContent(ctx, asset)
+								candidate.Status = CanvasAudioStatusCompleted
+								candidate.UpdatedAt = time.Now().UTC()
+
+								updateErr := s.store.UpdateStatusAndContent(ctx, &candidate)
+								switch {
+								case updateErr == nil:
+									asset = &candidate
+								case errors.Is(updateErr, ErrAudioAssetStateConflict) || errors.Is(updateErr, ErrAudioAssetNotFound):
+									// Definite CAS loss (another poller won or row was deleted):
+									// clean up our loser candidate blob and re-read authoritative row.
+									_ = s.blobs.Delete(context.WithoutCancel(ctx), key)
+									latest, reloadErr := s.store.GetByIDForUser(ctx, userID, assetID)
+									if reloadErr != nil {
+										return nil, reloadErr
+									}
+									if latest == nil {
+										return nil, ErrAudioAssetNotFound
+									}
+									asset = latest
+								default:
+									// Uncertain DB failure (may be a lost ACK): do NOT delete the
+									// candidate blob and never return an unconfirmed completed asset.
+									latest, reloadErr := s.store.GetByIDForUser(ctx, userID, assetID)
+									if reloadErr != nil {
+										return nil, updateErr
+									}
+									if latest == nil {
+										return nil, ErrAudioAssetNotFound
+									}
+									asset = latest
+								}
 							}
 						}
 					}
 				case CanvasAudioStatusFailed:
-					asset.Status = CanvasAudioStatusFailed
-					asset.ErrorMessage = strings.TrimSpace(status.ErrorMessage)
-					asset.UpdatedAt = time.Now().UTC()
-					_ = s.store.UpdateStatusAndContent(ctx, asset)
+					candidate := *asset
+					if asset.Metadata != nil {
+						metaCopy := *asset.Metadata
+						candidate.Metadata = &metaCopy
+					}
+					candidate.Status = CanvasAudioStatusFailed
+					candidate.ErrorMessage = strings.TrimSpace(status.ErrorMessage)
+					candidate.UpdatedAt = time.Now().UTC()
+					updateErr := s.store.UpdateStatusAndContent(ctx, &candidate)
+					switch {
+					case updateErr == nil:
+						asset = &candidate
+					default:
+						latest, reloadErr := s.store.GetByIDForUser(ctx, userID, assetID)
+						if reloadErr != nil {
+							return nil, updateErr
+						}
+						if latest == nil {
+							return nil, ErrAudioAssetNotFound
+						}
+						asset = latest
+					}
 				}
 			}
 		}
 	}
+	asset.HydrateMediaContract(time.Now().UTC())
 	return asset, nil
 }
 
@@ -618,7 +829,15 @@ func (s *AudioStudioService) ListAssetsForUser(ctx context.Context, userID int64
 	if filter.Offset < 0 {
 		filter.Offset = 0
 	}
-	return s.store.ListForUser(ctx, userID, filter)
+	assets, err := s.store.ListForUser(ctx, userID, filter)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	for _, asset := range assets {
+		asset.HydrateMediaContract(now)
+	}
+	return assets, nil
 }
 
 func (s *AudioStudioService) OpenAssetContent(ctx context.Context, userID int64, assetID string) (*CanvasAudioAsset, io.ReadCloser, int64, string, error) {
