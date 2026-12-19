@@ -532,6 +532,8 @@ func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx
 		}
 	}
 
+	r.hydrateMissingMediaSpecs(ctx, tx, items)
+
 	if !adminView {
 		// Enforce strict end-user field allowlist AFTER hydrating TeamName & DeviceName
 		// so device lookup uses the full GrantID while internal ops identifiers never leak.
@@ -542,6 +544,177 @@ func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx
 			items[i].OperationID = ""
 			items[i].GrantID = ""
 			items[i].TeamID = nil
+		}
+	}
+}
+
+var mediaActivityUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, tx *sql.Tx, items []service.MediaActivityEntry) {
+	videoIDSet := make(map[string]struct{})
+	videoIDs := make([]string, 0)
+	imageIDSet := make(map[string]struct{})
+	imageIDs := make([]string, 0)
+
+	for _, it := range items {
+		rid := strings.TrimSpace(it.ResourceID)
+		if rid == "" {
+			continue
+		}
+		switch it.Operation {
+		case service.MediaActivityOpVideo:
+			needsModel := strings.TrimSpace(it.Model) == ""
+			needsMeta := it.Meta == nil || it.Meta.DurationSec <= 0 || strings.TrimSpace(it.Meta.Resolution) == ""
+			if (needsModel || needsMeta) && mediaActivityUUIDPattern.MatchString(rid) {
+				if _, ok := videoIDSet[rid]; !ok {
+					videoIDSet[rid] = struct{}{}
+					videoIDs = append(videoIDs, rid)
+				}
+			}
+		case service.MediaActivityOpImage:
+			needsModel := strings.TrimSpace(it.Model) == ""
+			needsMeta := it.Meta == nil || strings.TrimSpace(it.Meta.Resolution) == "" || it.Meta.ImageCount <= 0
+			if needsModel || needsMeta {
+				if _, ok := imageIDSet[rid]; !ok {
+					imageIDSet[rid] = struct{}{}
+					imageIDs = append(imageIDs, rid)
+				}
+			}
+		}
+	}
+
+	if len(videoIDs) > 0 {
+		type videoSpecKey struct {
+			userID int64
+			id     string
+		}
+		type videoSpec struct {
+			model        string
+			seconds      int
+			size         string
+			materialMode string
+			videoMode    string
+			refCount     int
+		}
+		specs := make(map[videoSpecKey]videoSpec, len(videoIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT
+			user_id, id::text, COALESCE(model,''), seconds, COALESCE(size,''),
+			COALESCE(parameters->>'material_mode',''),
+			COALESCE(parameters->>'video_mode',''),
+			COALESCE(NULLIF(parameters->>'reference_count','')::int, 0)
+			FROM video_studio_jobs
+			WHERE id = ANY($1::uuid[])`, pq.Array(videoIDs))
+		if err == nil {
+			for rows.Next() {
+				var uid int64
+				var id, model, size, matMode, vidMode string
+				var secs, refCnt int
+				if rows.Scan(&uid, &id, &model, &secs, &size, &matMode, &vidMode, &refCnt) == nil {
+					specs[videoSpecKey{userID: uid, id: id}] = videoSpec{
+						model:        strings.TrimSpace(model),
+						seconds:      secs,
+						size:         strings.TrimSpace(size),
+						materialMode: strings.TrimSpace(matMode),
+						videoMode:    strings.TrimSpace(vidMode),
+						refCount:     refCnt,
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if items[i].Operation != service.MediaActivityOpVideo {
+				continue
+			}
+			spec, ok := specs[videoSpecKey{userID: items[i].UserID, id: strings.TrimSpace(items[i].ResourceID)}]
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(items[i].Model) == "" && spec.model != "" {
+				items[i].Model = spec.model
+			}
+			if items[i].Meta == nil {
+				items[i].Meta = &service.MediaActivityMeta{}
+			}
+			if items[i].Meta.DurationSec <= 0 && spec.seconds > 0 {
+				items[i].Meta.DurationSec = spec.seconds
+			}
+			if strings.TrimSpace(items[i].Meta.Resolution) == "" && spec.size != "" {
+				items[i].Meta.Resolution = spec.size
+			}
+			if strings.TrimSpace(items[i].Meta.Mode) == "" {
+				switch {
+				case spec.videoMode == "extend" || spec.videoMode == "edit":
+					items[i].Meta.Mode = spec.videoMode
+				case spec.materialMode == "frames":
+					items[i].Meta.Mode = "first_last_frame"
+					items[i].Meta.HasReferenceImage = true
+				case spec.materialMode == "references" || spec.refCount > 0:
+					items[i].Meta.Mode = "image_to_video"
+					items[i].Meta.HasReferenceImage = true
+				case spec.materialMode == "text":
+					items[i].Meta.Mode = "text_to_video"
+				}
+			}
+			if items[i].Meta.IsEmpty() {
+				items[i].Meta = nil
+			}
+		}
+	}
+
+	if len(imageIDs) > 0 {
+		type imageSpecKey struct {
+			userID  int64
+			batchID string
+		}
+		type imageSpec struct {
+			model     string
+			imageSize string
+			itemCount int
+		}
+		specs := make(map[imageSpecKey]imageSpec, len(imageIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT
+			user_id, batch_id, COALESCE(model,''), COALESCE(image_size,''), item_count
+			FROM batch_image_jobs
+			WHERE batch_id = ANY($1)`, pq.Array(imageIDs))
+		if err == nil {
+			for rows.Next() {
+				var uid int64
+				var bid, model, size string
+				var cnt int
+				if rows.Scan(&uid, &bid, &model, &size, &cnt) == nil {
+					specs[imageSpecKey{userID: uid, batchID: bid}] = imageSpec{
+						model:     strings.TrimSpace(model),
+						imageSize: strings.TrimSpace(size),
+						itemCount: cnt,
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if items[i].Operation != service.MediaActivityOpImage {
+				continue
+			}
+			spec, ok := specs[imageSpecKey{userID: items[i].UserID, batchID: strings.TrimSpace(items[i].ResourceID)}]
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(items[i].Model) == "" && spec.model != "" {
+				items[i].Model = spec.model
+			}
+			if items[i].Meta == nil {
+				items[i].Meta = &service.MediaActivityMeta{}
+			}
+			if strings.TrimSpace(items[i].Meta.Resolution) == "" && spec.imageSize != "" {
+				items[i].Meta.Resolution = spec.imageSize
+			}
+			if items[i].Meta.ImageCount <= 0 && spec.itemCount > 0 {
+				items[i].Meta.ImageCount = spec.itemCount
+			}
+			if items[i].Meta.IsEmpty() {
+				items[i].Meta = nil
+			}
 		}
 	}
 }

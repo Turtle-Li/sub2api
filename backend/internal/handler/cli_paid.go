@@ -137,16 +137,47 @@ func CLIPaidGate(store service.CLIPaidStore, operation string, quoteRoute bool) 
 		case "video:create":
 			q, e := decodeStudioSubmissionMode(raw, quote)
 			if e != nil {
+				if model := peekModelFieldFromRaw(raw); model != "" {
+					SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+						m.Model = model
+					})
+				}
 				middleware.AbortWithError(c, 400, "INVALID_VIDEO_REQUEST", e.Error())
 				return
 			}
+			videoMeta := buildVideoStudioActivityMeta(q)
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if q.Model != "" {
+					m.Model = q.Model
+				}
+				if q.ID != "" {
+					m.ResourceID = q.ID
+				}
+				if videoMeta != nil && !videoMeta.IsEmpty() {
+					m.Meta = videoMeta
+				}
+			})
 			hash, resource = q.fingerprint(), q.ID
 		case "image:create":
 			var q service.BatchImageSubmitRequest
 			if json.Unmarshal(raw, &q) != nil {
+				if model := peekModelFieldFromRaw(raw); model != "" {
+					SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+						m.Model = model
+					})
+				}
 				middleware.AbortWithError(c, 400, "INVALID_IMAGE_REQUEST", "Invalid image request")
 				return
 			}
+			imgMeta := buildBatchImageActivityMeta(q)
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if model := strings.TrimSpace(q.Model); model != "" {
+					m.Model = model
+				}
+				if imgMeta != nil && !imgMeta.IsEmpty() {
+					m.Meta = imgMeta
+				}
+			})
 			c.Set("cli_image_request", q)
 			hash = service.HashBatchImageSubmitRequest(q)
 		default:
@@ -368,9 +399,138 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 	if !cliFunding(c, p.User.ID, cost, true, model) {
 		return
 	}
+	if !c.GetBool(cliQuoteOnly) {
+		hold := cost
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			if model != "" {
+				m.Model = model
+			}
+			if hold > 0 {
+				m.HoldAmount = &hold
+			}
+			if price.Currency != "" {
+				m.Currency = price.Currency
+			}
+		})
+	}
 	if c.GetBool(cliQuoteOnly) {
 		revision, _ := json.Marshal(price)
 		response.Success(c, gin.H{"model": model, "expected_output_count": n, "estimated_max_cost": cost, "currency": price.Currency, "pricing_revision": cliHash(revision), "funding_source": "balance_or_bonus", "bonus_balance_allowed": true, "dry_run": true})
 		c.Abort()
 	}
+}
+
+func peekModelFieldFromRaw(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var head struct {
+		Model       string `json:"model"`
+		TargetModel string `json:"target_model"`
+	}
+	if json.Unmarshal(raw, &head) != nil {
+		return ""
+	}
+	model := firstNonEmpty(strings.TrimSpace(head.Model), strings.TrimSpace(head.TargetModel))
+	if len(model) > 96 {
+		model = model[:96]
+	}
+	return model
+}
+
+func buildVideoStudioActivityMeta(q studioSubmission) *service.MediaActivityMeta {
+	m := &service.MediaActivityMeta{}
+	if q.Seconds > 0 && q.Seconds <= 300 {
+		m.DurationSec = q.Seconds
+	}
+	m.Resolution = firstNonEmpty(strings.TrimSpace(q.Resolution), strings.TrimSpace(q.Size))
+	if len(m.Resolution) > 32 {
+		m.Resolution = m.Resolution[:32]
+	}
+	hasFirst := strings.TrimSpace(q.First) != ""
+	hasLast := strings.TrimSpace(q.Last) != ""
+	hasRefImg := hasFirst
+	hasRefVideo := false
+	for _, ref := range q.References {
+		switch studioMediaKind(ref) {
+		case "video":
+			hasRefVideo = true
+		case "image":
+			hasRefImg = true
+		}
+	}
+	for _, item := range q.Media {
+		switch item.Type {
+		case "first_frame":
+			hasFirst = true
+			hasRefImg = true
+		case "last_frame":
+			hasLast = true
+		case "reference_image":
+			hasRefImg = true
+		case "reference_video":
+			hasRefVideo = true
+		}
+	}
+	m.HasReferenceImage = hasRefImg
+	switch strings.ToLower(strings.TrimSpace(q.VideoMode)) {
+	case "extend":
+		m.Mode = "extend"
+	case "edit":
+		m.Mode = "edit"
+	default:
+		switch {
+		case hasFirst && hasLast:
+			m.Mode = "first_last_frame"
+		case hasRefImg || hasRefVideo || len(q.References) > 0 || len(q.Media) > 0:
+			m.Mode = "image_to_video"
+		case strings.TrimSpace(q.Prompt) != "":
+			m.Mode = "text_to_video"
+		}
+	}
+	if m.IsEmpty() {
+		return nil
+	}
+	return m
+}
+
+func buildBatchImageActivityMeta(q service.BatchImageSubmitRequest) *service.MediaActivityMeta {
+	m := &service.MediaActivityMeta{}
+	totalImages := 0
+	hasRef := len(q.SharedReferenceImages) > 0
+	hasPrompt := false
+	for _, item := range q.Items {
+		cnt := item.OutputCount
+		if cnt <= 0 {
+			cnt = 1
+		}
+		totalImages += cnt
+		if len(item.ReferenceImages) > 0 {
+			hasRef = true
+		}
+		if strings.TrimSpace(item.Prompt) != "" {
+			hasPrompt = true
+		}
+	}
+	if totalImages > 0 && totalImages <= 1000 {
+		m.ImageCount = totalImages
+	}
+	m.Resolution = strings.TrimSpace(q.ImageSize)
+	if len(m.Resolution) > 32 {
+		m.Resolution = m.Resolution[:32]
+	}
+	m.AspectRatio = strings.TrimSpace(q.AspectRatio)
+	if len(m.AspectRatio) > 16 {
+		m.AspectRatio = m.AspectRatio[:16]
+	}
+	m.HasReferenceImage = hasRef
+	if hasRef {
+		m.Mode = "image_to_image"
+	} else if hasPrompt {
+		m.Mode = "text_to_image"
+	}
+	if m.IsEmpty() {
+		return nil
+	}
+	return m
 }

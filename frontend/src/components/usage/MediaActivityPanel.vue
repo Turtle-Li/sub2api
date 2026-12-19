@@ -307,22 +307,24 @@
         class="hidden border-b border-gray-100 bg-gray-50/70 px-4 py-2.5 text-[11px] font-medium text-gray-500 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-zinc-400 lg:grid lg:items-center lg:gap-3"
         :class="
           mode === 'admin'
-            ? 'lg:grid-cols-12'
+            ? 'lg:grid-cols-[minmax(0,2.3fr)_minmax(0,2.3fr)_minmax(0,1.5fr)_minmax(0,1.4fr)_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,1.3fr)_20px]'
             : 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,2fr)_20px]'
         "
       >
         <template v-if="mode === 'admin'">
-          <div class="col-span-2">{{ isEn ? 'Capability / Model' : '能力 / 模型' }}</div>
-          <div class="col-span-2">{{ isEn ? 'User' : '用户 / 主体' }}</div>
-          <div class="col-span-2">{{ isEn ? 'Source / Device' : '来源 / 设备' }}</div>
-          <div class="col-span-3">{{ isEn ? 'Status / Error' : '状态 / 异常摘要' }}</div>
-          <div class="col-span-2 text-right">{{ isEn ? 'Billing / Latency' : '扣费 / 耗时' }}</div>
-          <div class="col-span-1 text-right">{{ isEn ? 'Time' : '时间' }}</div>
+          <div>{{ isEn ? 'Capability / Model' : '能力 / 模型' }}</div>
+          <div>{{ isEn ? 'Specs / Output' : '规格 / 产出' }}</div>
+          <div>{{ isEn ? 'User / Wallet' : '用户 / 钱包' }}</div>
+          <div>{{ isEn ? 'Source / Device' : '来源 / 设备' }}</div>
+          <div>{{ isEn ? 'Status / Task Ref' : '状态 / 摘要与单号' }}</div>
+          <div class="text-right">{{ isEn ? 'Billing / Latency' : '扣费 / 耗时' }}</div>
+          <div class="text-right">{{ isEn ? 'Time' : '起止时间' }}</div>
+          <div aria-hidden="true"></div>
         </template>
         <template v-else>
           <div>{{ isEn ? 'Capability / Model' : '能力 / 模型' }}</div>
           <div>{{ isEn ? 'Source' : '来源' }}</div>
-          <div>{{ isEn ? 'Status' : '状态与结果' }}</div>
+          <div>{{ isEn ? 'Status / Summary' : '状态与摘要' }}</div>
           <div class="text-right">{{ isEn ? 'Billing / Latency' : '扣费 / 耗时' }}</div>
           <div class="text-right">{{ isEn ? 'Time / Actions' : '时间与操作' }}</div>
           <div aria-hidden="true"></div>
@@ -371,12 +373,12 @@
               class="hidden lg:grid lg:items-center lg:gap-3"
               :class="
                 mode === 'admin'
-                  ? 'lg:grid-cols-12'
+                  ? 'lg:grid-cols-[minmax(0,2.3fr)_minmax(0,2.3fr)_minmax(0,1.5fr)_minmax(0,1.4fr)_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,1.3fr)_20px]'
                   : 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,2fr)_20px]'
               "
             >
               <!-- Capability & Model -->
-              <div :class="mode === 'admin' ? 'col-span-2 min-w-0' : 'min-w-0'">
+              <div class="min-w-0">
                 <div class="flex items-start gap-2.5">
                   <span
                     class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset"
@@ -443,7 +445,7 @@
                       </span>
                     </div>
                     <div
-                      v-if="primaryMetaChips(item).length > 0"
+                      v-if="mode === 'user' && primaryMetaChips(item).length > 0"
                       class="mt-0.5 grid grid-cols-[124px_minmax(0,1fr)] items-center gap-2"
                     >
                       <span
@@ -466,7 +468,7 @@
                     </div>
                     <p
                       v-else
-                      class="mt-0.5 truncate font-mono text-[11px] text-gray-500 dark:text-zinc-400"
+                      class="mt-0.5 truncate font-mono text-[11px] text-gray-600 dark:text-zinc-300"
                       :title="item.model || undefined"
                     >
                       {{ item.model || '—' }}
@@ -475,8 +477,33 @@
                 </div>
               </div>
 
-              <!-- User (Admin only) -->
-              <div v-if="mode === 'admin'" class="col-span-2 min-w-0">
+              <!-- Specs & Output Summary (Admin dedicated exposed column) -->
+              <div v-if="mode === 'admin'" class="min-w-0" data-testid="media-admin-specs-col">
+                <div
+                  v-if="adminSpecChips(item).length > 0"
+                  class="flex flex-wrap items-center gap-1"
+                >
+                  <span
+                    v-for="chip in adminSpecChips(item)"
+                    :key="chip.key"
+                    :data-testid="`media-meta-chip-${item.id}-${chip.key}`"
+                    class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                    :class="chip.tone"
+                  >
+                    {{ chip.label }}
+                  </span>
+                </div>
+                <p
+                  class="truncate text-[11px] text-gray-500 dark:text-zinc-400"
+                  :class="adminSpecChips(item).length > 0 ? 'mt-0.5' : ''"
+                  :title="adminSpecSecondary(item)"
+                >
+                  {{ adminSpecSecondary(item) }}
+                </p>
+              </div>
+
+              <!-- User & Wallet (Admin only) -->
+              <div v-if="mode === 'admin'" class="min-w-0">
                 <button
                   type="button"
                   class="max-w-full truncate text-left font-medium text-gray-900 hover:text-violet-600 hover:underline dark:text-white dark:hover:text-violet-300"
@@ -492,11 +519,17 @@
                   >
                     {{ isEn ? `Team #${item.team_id}` : `团队扣费 #${item.team_id}` }}
                   </span>
+                  <span
+                    v-else
+                    class="rounded-md bg-gray-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-gray-500 dark:bg-white/[0.06] dark:text-zinc-400"
+                  >
+                    {{ isEn ? 'Personal' : '个人钱包' }}
+                  </span>
                 </div>
               </div>
 
               <!-- Source & Device -->
-              <div :class="mode === 'admin' ? 'col-span-2 min-w-0' : 'min-w-0'">
+              <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
                   <span
                     class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
@@ -521,16 +554,16 @@
                   </span>
                 </div>
                 <p
-                  v-if="mode === 'admin' && item.device_name"
+                  v-if="mode === 'admin'"
                   class="mt-0.5 truncate text-[11px] text-gray-400 dark:text-zinc-500"
-                  :title="item.device_name"
+                  :title="item.device_name || userOriginPrimary(item)"
                 >
-                  {{ item.device_name }}
+                  {{ item.device_name || userOriginPrimary(item) }}
                 </p>
               </div>
 
-              <!-- Status & Error Summary -->
-              <div :class="mode === 'admin' ? 'col-span-3 min-w-0' : 'min-w-0'">
+              <!-- Status & Summary / Task Ref -->
+              <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
@@ -562,6 +595,18 @@
                   >
                     ×{{ item.repeat_count }}
                   </span>
+                  <span
+                    v-if="mode === 'admin' && item.refund_label === 'full'"
+                    class="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                  >
+                    {{ isEn ? 'Refunded' : '已全退' }}
+                  </span>
+                  <span
+                    v-else-if="mode === 'admin' && item.refund_label === 'partial'"
+                    class="rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {{ isEn ? 'Partial refund' : '部分退' }}
+                  </span>
                 </div>
                 <p
                   v-if="mode === 'admin' ? (item.error_code || item.error_detail) : item.user_error_hint"
@@ -576,10 +621,40 @@
                     {{ item.user_error_hint }}
                   </template>
                 </p>
+                <!-- Admin Healthy Row: Exposed Quick-Copy Resource / Task ID (zero dead space) -->
+                <div
+                  v-else-if="mode === 'admin'"
+                  class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-gray-500 dark:text-zinc-400"
+                >
+                  <button
+                    v-if="item.resource_id"
+                    type="button"
+                    data-testid="media-admin-inline-ref"
+                    class="inline-flex min-w-0 max-w-full items-center gap-1 rounded px-1 py-0.5 -ml-1 font-mono text-[10.5px] text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
+                    :title="item.resource_id"
+                    @click.stop="copyText(item.resource_id, `row-ref-${rowKey(item)}`)"
+                  >
+                    <span class="truncate">{{ compactId(item.resource_id) }}</span>
+                    <span class="shrink-0 font-sans text-[10px] text-violet-600 dark:text-violet-300">
+                      {{ copiedKey === `row-ref-${rowKey(item)}` ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy' : '复制单号') }}
+                    </span>
+                  </button>
+                  <span v-else class="truncate text-[11px] text-gray-400 dark:text-zinc-500">
+                    {{ userOutputSummary(item) }}
+                  </span>
+                </div>
+                <!-- User Healthy Row: Compact Output Summary -->
+                <p
+                  v-else
+                  class="mt-0.5 truncate text-[11px] text-gray-500 dark:text-zinc-400"
+                  :title="userRowStatusSummary(item)"
+                >
+                  {{ userRowStatusSummary(item) }}
+                </p>
               </div>
 
               <!-- Billing & Latency -->
-              <div :class="mode === 'admin' ? 'col-span-2' : ''" class="text-right font-mono tabular-nums">
+              <div class="text-right font-mono tabular-nums">
                 <div v-if="item.charged_amount !== undefined && item.charged_amount !== null" class="font-semibold text-gray-900 dark:text-white">
                   {{ formatMoney(item.charged_amount, item.currency) }}
                 </div>
@@ -589,37 +664,50 @@
                 <div v-else class="text-gray-400 dark:text-zinc-500">—</div>
 
                 <div class="mt-0.5 flex items-center justify-end gap-1.5 text-[11px]">
-                  <span v-if="item.refund_label === 'full'" class="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                  <span v-if="mode === 'user' && item.refund_label === 'full'" class="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
                     <svg class="h-3 w-3 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5M4 9h9a4 4 0 0 1 0 8h-1" />
                     </svg>
                     {{ isEn ? 'Refunded' : '已全退' }}
                   </span>
-                  <span v-else-if="item.refund_label === 'partial'" class="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
+                  <span v-else-if="mode === 'user' && item.refund_label === 'partial'" class="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
                     <svg class="h-3 w-3 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5M4 9h9a4 4 0 0 1 0 8h-1" />
                     </svg>
                     {{ isEn ? 'Partial refund' : '部分退' }}
                   </span>
-                  <span :class="mediaDurationClass(item)">{{ formatDuration(item.duration_ms) }}</span>
+                  <span
+                    :class="mediaDurationClass(item)"
+                    :title="item.duration_ms > 0 ? `${(item.duration_ms / 1000).toFixed(1)}s` : undefined"
+                  >
+                    {{ formatDuration(item.duration_ms) }}
+                  </span>
                 </div>
               </div>
 
-              <!-- Time & Actions (Admin combines time + chevron in col-span-1; User separates chevron into col 6 for exact grid track alignment) -->
-              <div
-                v-if="mode === 'admin'"
-                class="col-span-1 flex items-center justify-end gap-2"
-              >
-                <div class="min-w-0 text-right font-mono text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
-                  {{ formatShortTime(item.created_at) }}
+              <!-- Time & Actions -->
+              <template v-if="mode === 'admin'">
+                <div class="min-w-0 text-right font-mono tabular-nums">
+                  <div class="text-[11px] text-gray-700 dark:text-zinc-300">
+                    {{ formatShortTime(item.created_at) }}
+                  </div>
+                  <div
+                    v-if="item.finished_at"
+                    class="mt-0.5 text-[10.5px] text-gray-400 dark:text-zinc-500"
+                    :title="formatFullTime(item.finished_at)"
+                  >
+                    → {{ formatClockTime(item.finished_at) }}
+                  </div>
                 </div>
-                <Icon
-                  name="chevronDown"
-                  size="sm"
-                  class="shrink-0 text-gray-400 transition-transform duration-150 dark:text-zinc-500"
-                  :class="isExpanded(item) ? 'rotate-180 text-violet-500 dark:text-violet-300' : ''"
-                />
-              </div>
+                <div class="flex items-center justify-end">
+                  <Icon
+                    name="chevronDown"
+                    size="sm"
+                    class="shrink-0 text-gray-400 transition-transform duration-150 dark:text-zinc-500"
+                    :class="isExpanded(item) ? 'rotate-180 text-violet-500 dark:text-violet-300' : ''"
+                  />
+                </div>
+              </template>
               <template v-else>
                 <div class="min-w-0 text-right">
                   <div class="font-mono text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
@@ -1602,6 +1690,111 @@ function primaryMetaChips(item: MediaActivityEntry): MetaChip[] {
   return chips.slice(0, 2)
 }
 
+function adminSpecChips(item: MediaActivityEntry): MetaChip[] {
+  const m = item.meta
+  if (!m) return []
+  const chips: MetaChip[] = []
+  const neutral = 'bg-gray-100 text-gray-600 dark:bg-white/[0.07] dark:text-zinc-300'
+  const pink = 'bg-pink-500/12 text-pink-700 dark:text-pink-300'
+  const indigo = 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+  const cyan = 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300'
+  const amber = 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+  const violet = 'bg-violet-500/12 text-violet-700 dark:text-violet-300'
+
+  switch (item.operation_label) {
+    case 'image':
+      if (m.resolution || m.aspect_ratio) {
+        const spec = [m.resolution, m.aspect_ratio && m.aspect_ratio !== m.resolution ? m.aspect_ratio : ''].filter(Boolean).join(' · ')
+        chips.push({ key: 'spec', label: spec, tone: pink })
+      }
+      if (m.image_count && m.image_count > 0) {
+        chips.push({ key: 'cnt', label: isEn.value ? `×${m.image_count}` : `×${m.image_count}张`, tone: pink })
+      }
+      if (m.has_reference_image) {
+        chips.push({ key: 'ref', label: isEn.value ? 'Ref img' : '参考图', tone: neutral })
+      }
+      break
+    case 'video':
+      if (m.duration_sec || m.resolution) {
+        const parts = [m.duration_sec ? `${m.duration_sec}s` : '', m.resolution || ''].filter(Boolean)
+        chips.push({ key: 'spec', label: parts.join(' · '), tone: indigo })
+      }
+      if (m.mode) {
+        chips.push({ key: 'mode', label: formatMetaModeLabel(m.mode), tone: neutral })
+      }
+      if (m.aspect_ratio && m.aspect_ratio !== m.resolution) {
+        chips.push({ key: 'ratio', label: m.aspect_ratio, tone: neutral })
+      }
+      break
+    case 'tts':
+      if (m.billed_chars && m.billed_chars > 0) {
+        chips.push({ key: 'chars', label: isEn.value ? `${m.billed_chars} chars` : `${m.billed_chars} 字`, tone: cyan })
+      }
+      if (m.custom_voice) {
+        chips.push({ key: 'voice', label: isEn.value ? 'Cloned voice' : '克隆音色', tone: violet })
+      } else if (m.voice_name) {
+        chips.push({ key: 'voice', label: m.voice_name, tone: neutral })
+      }
+      break
+    case 'bgm':
+      if (m.instrumental !== undefined && m.instrumental !== null) {
+        chips.push({
+          key: 'inst',
+          label: m.instrumental ? (isEn.value ? 'Instrumental' : '纯音乐') : (isEn.value ? 'Vocal' : '含人声'),
+          tone: amber,
+        })
+      }
+      if (m.duration_sec && m.duration_sec > 0) {
+        chips.push({ key: 'dur', label: `${m.duration_sec}s`, tone: neutral })
+      }
+      if (m.style) {
+        chips.push({ key: 'style', label: m.style, tone: neutral })
+      }
+      break
+    case 'voice_enroll':
+      if (m.voice_name) {
+        chips.push({ key: 'voice', label: m.voice_name, tone: violet })
+      }
+      break
+    case 'director':
+      if (m.mode) {
+        chips.push({ key: 'mode', label: m.mode, tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300' })
+      }
+      if (m.style) {
+        chips.push({ key: 'style', label: m.style, tone: neutral })
+      }
+      break
+  }
+  return chips.slice(0, 3)
+}
+
+function adminSpecSecondary(item: MediaActivityEntry): string {
+  const m = item.meta
+  const parts: string[] = []
+  if (m?.voice_name && item.operation_label === 'tts' && m.custom_voice) {
+    parts.push(`${isEn.value ? 'Voice' : '音色'} ${m.voice_name}`)
+  }
+  if (item.hold_amount !== undefined && item.hold_amount !== null && item.charged_amount !== undefined && item.charged_amount !== null && Math.abs(item.hold_amount - item.charged_amount) > 1e-6) {
+    parts.push(`${isEn.value ? 'Hold' : '预扣'} ${formatMoney(item.hold_amount, item.currency)}`)
+  }
+  if (parts.length > 0) {
+    return parts.join(' · ')
+  }
+  return userOutputSummary(item)
+}
+
+function userRowStatusSummary(item: MediaActivityEntry): string {
+  const extra = secondaryMetaSummary(item)
+  if (extra) return extra
+  return userOutputSummary(item)
+}
+
+function compactId(raw: string): string {
+  const s = raw.trim()
+  if (s.length <= 16) return s
+  return `${s.slice(0, 8)}…${s.slice(-6)}`
+}
+
 // Only return additional metadata not already shown in primaryMetaChips (zero repetition).
 function secondaryMetaSummary(item: MediaActivityEntry): string {
   const m = item.meta
@@ -1857,7 +2050,22 @@ function formatMoney(amount: number, currency?: string): string {
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return '—'
   if (ms < 1000) return `${ms}ms`
-  return `${(ms / 1000).toFixed(1)}s`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const totalSec = Math.round(ms / 1000)
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`
+}
+
+function formatClockTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleTimeString(isEn.value ? 'en-US' : 'zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
 }
 
 function formatFullTime(iso: string): string {

@@ -388,6 +388,18 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				c.Abort()
 				return
 			}
+			hold := price
+			SetCLIActivityMeta(c, func(am *CLIActivityMeta) {
+				if q.Model != "" {
+					am.Model = q.Model
+				}
+				if hold > 0 {
+					am.HoldAmount = &hold
+				}
+				if m.Currency != "" {
+					am.Currency = m.Currency
+				}
+			})
 		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		if service.IsCCVideoModel(q.Model) {

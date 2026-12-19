@@ -177,7 +177,7 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 			UserID:      principal.User.ID,
 			Source:      service.MediaActivitySourceCLI,
 			Operation:   op,
-			Model:       peekedModel,
+			Model:       firstNonEmpty(peekedModel, parsed.model),
 			OperationID: firstNonEmpty(parsed.operationID, c.Writer.Header().Get("X-TTAPI-Operation-Id"), c.Writer.Header().Get("X-TTAI-Operation-Id"), c.Writer.Header().Get("X-Sub2-Operation-Id")),
 			ResourceID:  parsed.resourceID,
 			HTTPStatus:  int16(httpStatus),
@@ -559,6 +559,7 @@ func jsonMapHasNonEmpty(m map[string]any, keys ...string) bool {
 type parsedCLIResp struct {
 	operationID string
 	resourceID  string
+	model       string
 	retryPolicy string
 	errCode     string
 	errDetail   string
@@ -579,6 +580,7 @@ func parseCLIActivityResponse(body []byte) parsedCLIResp {
 	}
 	out.operationID = asStr(m["operation_id"])
 	out.resourceID = firstNonEmpty(asStr(m["resource_id"]), asStr(m["id"]), asStr(m["batch_id"]), asStr(m["voice_public_id"]))
+	out.model = asStr(m["model"])
 	out.retryPolicy = asStr(m["retry_policy"])
 	out.errCode = firstNonEmpty(asStr(m["reason"]), asStr(m["code"]))
 	out.errDetail = firstNonEmpty(asStr(m["message"]), asStr(m["detail"]))
@@ -590,6 +592,12 @@ func parseCLIActivityResponse(body []byte) parsedCLIResp {
 		if out.operationID == "" {
 			out.operationID = asStr(data["operation_id"])
 		}
+		if out.model == "" {
+			out.model = asStr(data["model"])
+		}
+	}
+	if len(out.model) > 96 {
+		out.model = out.model[:96]
 	}
 	if errObj, ok := m["error"].(map[string]any); ok {
 		out.errCode = firstNonEmpty(asStr(errObj["code"]), asStr(errObj["type"]), out.errCode)
