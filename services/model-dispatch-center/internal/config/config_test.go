@@ -63,6 +63,19 @@ func TestConfig(t *testing.T) {
 			t.Fatalf("native app group chat_id failed: err=%v recv=%s", err, c.FeishuReceiveID)
 		}
 	})
+	t.Run("feishu long connection mode without http callback token", func(t *testing.T) {
+		t.Setenv("FEISHU_WEBHOOK_URL", "")
+		t.Setenv("FEISHU_APP_VERIFICATION_TOKEN", "")
+		t.Setenv("FEISHU_SIGNING_SECRET", "")
+		t.Setenv("FEISHU_APP_ID", "cli_test12345")
+		t.Setenv("FEISHU_APP_SECRET", strings.Repeat("a", 24))
+		t.Setenv("FEISHU_APPROVER_ALLOWLIST", "ou_owner1")
+		t.Setenv("FEISHU_LONG_CONN", "true")
+		c, err := Load(f)
+		if err != nil || !c.FeishuLongConn || c.FeishuReceiveID != "ou_owner1" {
+			t.Fatalf("long conn mode should load without http callback secrets: err=%v cfg=%+v", err, c)
+		}
+	})
 	t.Run("feishu notify-only webhook mode", func(t *testing.T) {
 		t.Setenv("FEISHU_APP_VERIFICATION_TOKEN", "")
 		t.Setenv("FEISHU_SIGNING_SECRET", "")

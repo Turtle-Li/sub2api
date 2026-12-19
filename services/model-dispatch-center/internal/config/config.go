@@ -23,6 +23,7 @@ type Config struct {
 	Token, Signing, Webhook      string
 	FeishuAppID, FeishuAppSecret string
 	FeishuReceiveID, FeishuBase  string
+	FeishuLongConn               bool
 	SQLite, Listen, Ref, Samples string
 	Allowed                      map[string]bool
 	TTL, Poll                    time.Duration
@@ -102,6 +103,13 @@ func Load(path string) (c Config, err error) {
 	c.FeishuAppSecret = get("FEISHU_APP_SECRET")
 	c.FeishuReceiveID = get("FEISHU_RECEIVE_ID")
 	c.FeishuBase = strings.TrimRight(get("FEISHU_API_BASE"), "/")
+	if v := get("FEISHU_LONG_CONN"); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return c, errors.New("invalid FEISHU_LONG_CONN")
+		}
+		c.FeishuLongConn = b
+	}
 	c.SQLite = get("SQLITE_PATH")
 	c.Listen = get("HTTP_LISTEN_ADDR")
 	c.Ref = get("LLM_ACCOUNT_REF")
@@ -109,8 +117,8 @@ func Load(path string) (c Config, err error) {
 	c.Allowed = map[string]bool{}
 	allowRaw := get("FEISHU_APPROVER_ALLOWLIST")
 	firstApprover := ""
-	callbackAny := c.Token != "" || c.Signing != "" || allowRaw != ""
-	if callbackAny {
+	httpCallbackAny := c.Token != "" || c.Signing != ""
+	if allowRaw != "" || httpCallbackAny || c.FeishuLongConn {
 		for _, s := range strings.Split(allowRaw, ",") {
 			s = strings.TrimSpace(s)
 			if !regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`).MatchString(s) {
@@ -130,7 +138,7 @@ func Load(path string) (c Config, err error) {
 	if !ok || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
 		return c, errors.New("analyzer requires a quota-limited user sk- key at an HTTPS /v1 endpoint")
 	}
-	nativeApp := c.FeishuAppID != "" || c.FeishuAppSecret != "" || c.FeishuReceiveID != ""
+	nativeApp := c.FeishuLongConn || c.FeishuAppID != "" || c.FeishuAppSecret != "" || c.FeishuReceiveID != ""
 	if nativeApp {
 		if c.FeishuReceiveID == "" {
 			c.FeishuReceiveID = firstApprover
@@ -146,7 +154,10 @@ func Load(path string) (c Config, err error) {
 	} else if _, ok = endpoint(c.Webhook); !ok {
 		return c, errors.New("invalid Feishu webhook")
 	}
-	if callbackAny && (len(c.Token) < 8 || len(c.Signing) < 16 || c.Signing == c.Secret || len(c.Allowed) == 0) {
+	if httpCallbackAny && (len(c.Token) < 8 || len(c.Signing) < 16 || c.Signing == c.Secret || len(c.Allowed) == 0) {
+		return c, errors.New("invalid Feishu callback settings")
+	}
+	if !httpCallbackAny && !c.FeishuLongConn && allowRaw != "" {
 		return c, errors.New("invalid Feishu callback settings")
 	}
 	if c.Proxy != "" {

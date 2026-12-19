@@ -26,6 +26,7 @@ type Service struct {
 	URL, Secret, Token string
 	AppID, AppSecret   string
 	ReceiveID, APIBase string
+	LongConn           bool
 	Allowed            map[string]bool
 	Decide             func(context.Context, Action, plugin.Approval) error
 
@@ -167,7 +168,7 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 	}
 	text += fmt.Sprintf("\nplan_id %s\nplan_hash %s\nrevisions %s\n过期 %s", v.ID, v.Hash, v.Revisions, v.Expires.Format(time.RFC3339))
 	elements := []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}
-	if s.Secret != "" && s.Token != "" && len(s.Allowed) > 0 {
+	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {
 		buttons := []any{}
 		for _, decision := range []string{"approve", "reject"} {
 			label, color := "批准", "primary"

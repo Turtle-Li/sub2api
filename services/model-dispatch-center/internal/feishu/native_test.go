@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
 
@@ -86,5 +89,47 @@ func TestNativeAppDirectCardAndAlert(t *testing.T) {
 	}
 	if seenRecvTypes[2] != "chat_id" {
 		t.Fatalf("expected chat_id for oc_, got %s", seenRecvTypes[2])
+	}
+}
+
+func TestLongConnCardActionSecurity(t *testing.T) {
+	decided := 0
+	svc := &Service{
+		LongConn: true,
+		Allowed:  map[string]bool{"ou_owner1": true},
+		Decide: func(_ context.Context, a Action, ref plugin.Approval) error {
+			decided++
+			if a.Decision != "approve" || ref.Channel != "feishu-ws" || ref.Who != "ou_owner1" || !strings.HasPrefix(ref.ID, "act_") {
+				t.Fatalf("unexpected decide args: %+v %+v", a, ref)
+			}
+			return nil
+		},
+	}
+	baseEvent := func(openID string, form map[string]any) *callback.CardActionTriggerEvent {
+		return &callback.CardActionTriggerEvent{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_12345"}},
+			Event: &callback.CardActionTriggerRequest{
+				Operator: &callback.Operator{OpenID: openID},
+				Action: &callback.CallBackAction{
+					Value:     map[string]any{"plan_id": "p1", "plan_hash": "h1", "revisions": "{}", "decision": "approve"},
+					FormValue: form,
+				},
+			},
+		}
+	}
+	// Unauthorized user rejected
+	resp, err := svc.handleLongConnCardAction(context.Background(), baseEvent("ou_stranger", nil))
+	if err != nil || resp.Toast.Type != "error" || decided != 0 {
+		t.Fatalf("stranger must be denied: %+v %v %d", resp, err, decided)
+	}
+	// Inline price form mutation rejected
+	resp, err = svc.handleLongConnCardAction(context.Background(), baseEvent("ou_owner1", map[string]any{"price": "0.1"}))
+	if err != nil || resp.Toast.Type != "error" || decided != 0 {
+		t.Fatalf("form mutation must be denied: %+v %v %d", resp, err, decided)
+	}
+	// Authorized click succeeds
+	resp, err = svc.handleLongConnCardAction(context.Background(), baseEvent("ou_owner1", nil))
+	if err != nil || resp.Toast.Type != "success" || decided != 1 {
+		t.Fatalf("valid approval should succeed: %+v %v %d", resp, err, decided)
 	}
 }
