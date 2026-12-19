@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -27,7 +28,11 @@ func resolveSupportGapIngestToken() string {
 	if tokenFile == "" {
 		tokenFile = defaultSupportGapIngestTokenFile
 	}
-	raw, err := os.ReadFile(tokenFile)
+	cleanPath := filepath.Clean(tokenFile)
+	if !filepath.IsAbs(cleanPath) {
+		return ""
+	}
+	raw, err := os.ReadFile(cleanPath) //nolint:gosec // G703,G304: path comes exclusively from operator deployment config or fixed default, never request input.
 	if err != nil {
 		return ""
 	}
