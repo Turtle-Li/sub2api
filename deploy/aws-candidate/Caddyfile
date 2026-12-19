@@ -165,6 +165,20 @@ ttapi.cloud {
 	}
 }
 
+# Independent official documentation hub & AI support gateway (docs.ttapi.cloud).
+# Proxied over Tailnet to co-host ttapi-docs-site (4C8G 100.70.222.94:18082),
+# which serves static VitePress assets and connects locally to WeKnora Lite + domestic DeepSeek.
+docs.ttapi.cloud {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy http://100.70.222.94:18082 {
+		flush_interval -1
+		header_up Host {host}
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
 # Docker-internal-only: never publish this port in compose.proxy.yml.
 http://:8079 {
 	@not_private not remote_ip private_ranges
