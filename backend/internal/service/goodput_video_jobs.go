@@ -243,7 +243,12 @@ func (s *OpenAIGatewayService) quoteDurableVideoJob(ctx context.Context, key *AP
 		job.StudioRequestID = q.requestID
 	}
 	if account.SupportsAccountQuota() && account.HasAnyQuotaLimit() {
-		job.AccountQuotaCost = QuantizeUsageBillingAmount(accountQuotaBasis(cost) * job.AccountRate)
+		usdQuota := accountQuotaBasis(cost) * job.AccountRate
+		fallbackRate := 0.0
+		if s.billingService != nil {
+			fallbackRate = s.billingService.USDToCNYRate()
+		}
+		job.AccountQuotaCost = QuantizeUsageBillingAmount(accountQuotaCostForAccount(usdQuota, account, costUSDToCNYRate(cost, fallbackRate)))
 		job.AccountQuotaDaily = account.GetQuotaDailyLimit() > 0
 		job.AccountQuotaWeekly = account.GetQuotaWeeklyLimit() > 0
 	}

@@ -210,6 +210,7 @@ type UsageTokens struct {
 // CostBreakdown 费用明细
 type CostBreakdown struct {
 	settlementRate            float64 // rate captured for this breakdown
+	usdToCNYRate              float64 // site USD->CNY FX rate captured when settling, preserved even if settlementRate resets to 1
 	settlementCurrency        string  // prevents repeated conversion through legacy/unified wrappers
 	authoredInCNY             bool    // per-request/image/video price card was authored directly in CNY
 	InputCost                 float64 // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）

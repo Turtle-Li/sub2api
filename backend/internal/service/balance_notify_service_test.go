@@ -120,29 +120,34 @@ func TestSanitizeEmailHeader_MultipleNewlines(t *testing.T) {
 // ---------- buildQuotaDims ----------
 
 func TestBuildQuotaDims_AllDimensionsReturned(t *testing.T) {
-	// Use an account with quota notify config across all 3 dimensions.
+	// Use an account with quota notify config across all 4 dimensions.
 	a := &Account{
 		Platform: PlatformAnthropic,
 		Type:     AccountTypeAPIKey,
 		Extra: map[string]any{
-			"quota_notify_daily_enabled":         true,
-			"quota_notify_daily_threshold":       100.0,
-			"quota_notify_daily_threshold_type":  thresholdTypeFixed,
-			"quota_notify_weekly_enabled":        true,
-			"quota_notify_weekly_threshold":      20.0,
-			"quota_notify_weekly_threshold_type": thresholdTypePercentage,
-			"quota_notify_total_enabled":         false,
-			"quota_daily_limit":                  500.0,
-			"quota_weekly_limit":                 2000.0,
-			"quota_limit":                        10000.0,
-			"quota_daily_used":                   50.0,
-			"quota_weekly_used":                  300.0,
-			"quota_used":                         1000.0,
+			"quota_notify_daily_enabled":          true,
+			"quota_notify_daily_threshold":        100.0,
+			"quota_notify_daily_threshold_type":   thresholdTypeFixed,
+			"quota_notify_weekly_enabled":         true,
+			"quota_notify_weekly_threshold":       20.0,
+			"quota_notify_weekly_threshold_type":  thresholdTypePercentage,
+			"quota_notify_monthly_enabled":        true,
+			"quota_notify_monthly_threshold":      50.0,
+			"quota_notify_monthly_threshold_type": thresholdTypeFixed,
+			"quota_notify_total_enabled":          false,
+			"quota_daily_limit":                   500.0,
+			"quota_weekly_limit":                  2000.0,
+			"quota_monthly_limit":                 5000.0,
+			"quota_limit":                         10000.0,
+			"quota_daily_used":                    50.0,
+			"quota_weekly_used":                   300.0,
+			"quota_monthly_used":                  450.0,
+			"quota_used":                          1000.0,
 		},
 	}
 
 	dims := buildQuotaDims(a)
-	require.Len(t, dims, 3)
+	require.Len(t, dims, 4)
 
 	// Daily
 	require.Equal(t, quotaDimDaily, dims[0].name)
@@ -159,11 +164,19 @@ func TestBuildQuotaDims_AllDimensionsReturned(t *testing.T) {
 	require.Equal(t, thresholdTypePercentage, dims[1].thresholdType)
 	require.Equal(t, 2000.0, dims[1].limit)
 
+	// Monthly
+	require.Equal(t, quotaDimMonthly, dims[2].name)
+	require.True(t, dims[2].enabled)
+	require.Equal(t, 50.0, dims[2].threshold)
+	require.Equal(t, thresholdTypeFixed, dims[2].thresholdType)
+	require.Equal(t, 5000.0, dims[2].limit)
+	require.Equal(t, 450.0, dims[2].currentUsed)
+
 	// Total
-	require.Equal(t, quotaDimTotal, dims[2].name)
-	require.False(t, dims[2].enabled)
-	require.Equal(t, 10000.0, dims[2].limit)
-	require.Equal(t, 1000.0, dims[2].currentUsed)
+	require.Equal(t, quotaDimTotal, dims[3].name)
+	require.False(t, dims[3].enabled)
+	require.Equal(t, 10000.0, dims[3].limit)
+	require.Equal(t, 1000.0, dims[3].currentUsed)
 }
 
 func TestBuildQuotaDims_EmptyExtra(t *testing.T) {
@@ -174,7 +187,7 @@ func TestBuildQuotaDims_EmptyExtra(t *testing.T) {
 		Extra:    map[string]any{},
 	}
 	dims := buildQuotaDims(a)
-	require.Len(t, dims, 3)
+	require.Len(t, dims, 4)
 	for _, d := range dims {
 		require.False(t, d.enabled)
 		require.Equal(t, 0.0, d.threshold)
@@ -197,15 +210,17 @@ func TestBuildQuotaDimsFromState_UsesStateValues(t *testing.T) {
 		},
 	}
 	state := &AccountQuotaState{
-		DailyUsed:   77.0,
-		DailyLimit:  500.0,
-		WeeklyUsed:  88.0,
-		WeeklyLimit: 2000.0,
-		TotalUsed:   99.0,
-		TotalLimit:  10000.0,
+		DailyUsed:    77.0,
+		DailyLimit:   500.0,
+		WeeklyUsed:   88.0,
+		WeeklyLimit:  2000.0,
+		MonthlyUsed:  95.0,
+		MonthlyLimit: 5000.0,
+		TotalUsed:    99.0,
+		TotalLimit:   10000.0,
 	}
 	dims := buildQuotaDimsFromState(a, state)
-	require.Len(t, dims, 3)
+	require.Len(t, dims, 4)
 	// Settings from account (enabled, threshold, thresholdType)
 	require.True(t, dims[0].enabled)
 	require.Equal(t, 100.0, dims[0].threshold)
@@ -214,8 +229,10 @@ func TestBuildQuotaDimsFromState_UsesStateValues(t *testing.T) {
 	require.Equal(t, 500.0, dims[0].limit)
 	require.Equal(t, 88.0, dims[1].currentUsed)
 	require.Equal(t, 2000.0, dims[1].limit)
-	require.Equal(t, 99.0, dims[2].currentUsed)
-	require.Equal(t, 10000.0, dims[2].limit)
+	require.Equal(t, 95.0, dims[2].currentUsed)
+	require.Equal(t, 5000.0, dims[2].limit)
+	require.Equal(t, 99.0, dims[3].currentUsed)
+	require.Equal(t, 10000.0, dims[3].limit)
 }
 
 // ---------- collectBalanceNotifyRecipients ----------

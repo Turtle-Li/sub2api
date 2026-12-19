@@ -673,6 +673,13 @@
             color="emerald"
           />
           <UsageProgressBar
+            v-if="quotaMonthlyBar"
+            label="30d"
+            :utilization="quotaMonthlyBar.utilization"
+            :resets-at="quotaMonthlyBar.resetsAt"
+            color="amber"
+          />
+          <UsageProgressBar
             v-if="quotaTotalBar"
             label="total"
             :utilization="quotaTotalBar.utilization"
@@ -719,8 +726,37 @@
 
     <!-- Non-OAuth/Setup-Token accounts -->
     <template v-else>
-    <!-- Gemini API Key accounts: show quota info -->
-    <AccountQuotaInfo v-if="account.platform === 'gemini' && !isGeminiThirdPartyApiKey" :account="account" />
+    <!-- Gemini API Key accounts: show quota info + optional configured quota progress bars -->
+    <div v-if="account.platform === 'gemini' && !isGeminiThirdPartyApiKey" class="space-y-1">
+      <AccountQuotaInfo :account="account" />
+      <UsageProgressBar
+        v-if="quotaDailyBar"
+        label="1d"
+        :utilization="quotaDailyBar.utilization"
+        :resets-at="quotaDailyBar.resetsAt"
+        color="indigo"
+      />
+      <UsageProgressBar
+        v-if="quotaWeeklyBar"
+        label="7d"
+        :utilization="quotaWeeklyBar.utilization"
+        :resets-at="quotaWeeklyBar.resetsAt"
+        color="emerald"
+      />
+      <UsageProgressBar
+        v-if="quotaMonthlyBar"
+        label="30d"
+        :utilization="quotaMonthlyBar.utilization"
+        :resets-at="quotaMonthlyBar.resetsAt"
+        color="amber"
+      />
+      <UsageProgressBar
+        v-if="quotaTotalBar"
+        label="total"
+        :utilization="quotaTotalBar.utilization"
+        color="purple"
+      />
+    </div>
     <!-- Key/Bedrock accounts: show today stats + optional quota bars -->
     <div v-else class="space-y-1">
       <!-- 按 state 存在与否挂载（不再要求 eligible）：ollama_cloud 本体平台
@@ -787,6 +823,13 @@
         :utilization="quotaWeeklyBar.utilization"
         :resets-at="quotaWeeklyBar.resetsAt"
         color="emerald"
+      />
+      <UsageProgressBar
+        v-if="quotaMonthlyBar"
+        label="30d"
+        :utilization="quotaMonthlyBar.utilization"
+        :resets-at="quotaMonthlyBar.resetsAt"
+        color="amber"
       />
       <UsageProgressBar
         v-if="quotaTotalBar"
@@ -1782,22 +1825,33 @@ const makeQuotaBar = (
   if (startKey) {
     const extra = props.account.extra as Record<string, unknown> | undefined
     const isDaily = startKey.includes('daily')
+    const isMonthly = startKey.includes('monthly')
     const mode = isDaily
       ? (extra?.quota_daily_reset_mode as string) || 'rolling'
-      : (extra?.quota_weekly_reset_mode as string) || 'rolling'
+      : isMonthly
+        ? (extra?.quota_monthly_reset_mode as string) || 'rolling'
+        : (extra?.quota_weekly_reset_mode as string) || 'rolling'
 
     if (mode === 'fixed') {
       // Use pre-computed next reset time for fixed mode
       const resetAtKey = startKey === 'quota_daily_request_start'
         ? 'quota_daily_request_reset_at'
-        : isDaily ? 'quota_daily_reset_at' : 'quota_weekly_reset_at'
+        : isDaily
+          ? 'quota_daily_reset_at'
+          : isMonthly
+            ? 'quota_monthly_reset_at'
+            : 'quota_weekly_reset_at'
       resetsAt = (extra?.[resetAtKey] as string) || null
     } else {
       // Rolling mode: compute from start + period
       const startStr = extra?.[startKey] as string | undefined
       if (startStr) {
         const startDate = new Date(startStr)
-        const periodMs = isDaily ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000
+        const periodMs = isDaily
+          ? 24 * 60 * 60 * 1000
+          : isMonthly
+            ? 30 * 24 * 60 * 60 * 1000
+            : 7 * 24 * 60 * 60 * 1000
         resetsAt = new Date(startDate.getTime() + periodMs).toISOString()
       }
     }
@@ -1811,6 +1865,7 @@ const hasApiKeyQuota = computed(() => {
     (props.account.quota_daily_limit ?? 0) > 0 ||
     (props.account.quota_daily_request_limit ?? 0) > 0 ||
     (props.account.quota_weekly_limit ?? 0) > 0 ||
+    (props.account.quota_monthly_limit ?? 0) > 0 ||
     (props.account.quota_limit ?? 0) > 0
   )
 })
@@ -1831,6 +1886,12 @@ const quotaWeeklyBar = computed((): QuotaBarInfo | null => {
   const limit = props.account.quota_weekly_limit ?? 0
   if (limit <= 0) return null
   return makeQuotaBar(props.account.quota_weekly_used ?? 0, limit, 'quota_weekly_start')
+})
+
+const quotaMonthlyBar = computed((): QuotaBarInfo | null => {
+  const limit = props.account.quota_monthly_limit ?? 0
+  if (limit <= 0) return null
+  return makeQuotaBar(props.account.quota_monthly_used ?? 0, limit, 'quota_monthly_start')
 })
 
 const quotaTotalBar = computed((): QuotaBarInfo | null => {

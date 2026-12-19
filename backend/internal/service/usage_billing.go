@@ -55,10 +55,11 @@ type UsageBillingCommand struct {
 	// fingerprint so quota configuration changes preserve request deduplication.
 	AccountRequestCount int
 
-	// AccountQuotaHasDailyLimit / AccountQuotaHasWeeklyLimit 记录构造命令时账号是否设置了日/周上限，
+	// AccountQuotaHasDailyLimit / AccountQuotaHasWeeklyLimit / AccountQuotaHasMonthlyLimit 记录构造命令时账号是否设置了日/周/月上限，
 	// 只用于选择账号配额累加语句，不参与幂等指纹；实际累加哪些维度以数据库中的账号配置为准。
-	AccountQuotaHasDailyLimit  bool
-	AccountQuotaHasWeeklyLimit bool
+	AccountQuotaHasDailyLimit   bool
+	AccountQuotaHasWeeklyLimit  bool
+	AccountQuotaHasMonthlyLimit bool
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -182,12 +183,14 @@ func valueOrZero(v *int64) int64 {
 // AccountQuotaState holds the post-increment quota state returned by the DB transaction.
 // All values are post-update (i.e., already include the increment).
 type AccountQuotaState struct {
-	TotalUsed   float64
-	TotalLimit  float64
-	DailyUsed   float64
-	DailyLimit  float64
-	WeeklyUsed  float64
-	WeeklyLimit float64
+	TotalUsed    float64
+	TotalLimit   float64
+	DailyUsed    float64
+	DailyLimit   float64
+	WeeklyUsed   float64
+	WeeklyLimit  float64
+	MonthlyUsed  float64
+	MonthlyLimit float64
 }
 
 type TeamUsageSettlement struct {
@@ -208,19 +211,24 @@ type UsageBillingApplyResult struct {
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
 type BatchImageBalanceHoldCommand struct {
-	RequestID           string
-	APIKeyID            int64
-	RequestFingerprint  string
-	RequestPayloadHash  string
-	UserID              int64
-	BillingUserID       int64
-	TeamID              *int64
-	BatchID             string
-	Model               string
-	HoldAmount          float64
-	ActualAmount        float64
-	AccountID           int64
-	AccountRequestCount int
+	RequestID                   string
+	APIKeyID                    int64
+	RequestFingerprint          string
+	RequestPayloadHash          string
+	UserID                      int64
+	BillingUserID               int64
+	TeamID                      *int64
+	BatchID                     string
+	Model                       string
+	HoldAmount                  float64
+	ActualAmount                float64
+	AccountID                   int64
+	AccountType                 string
+	AccountRequestCount         int
+	AccountQuotaCost            float64
+	AccountQuotaHasDailyLimit   bool
+	AccountQuotaHasWeeklyLimit  bool
+	AccountQuotaHasMonthlyLimit bool
 }
 
 func (c *BatchImageBalanceHoldCommand) EffectiveBillingUserID() int64 {
@@ -242,6 +250,7 @@ func (c *BatchImageBalanceHoldCommand) Normalize() {
 	if strings.TrimSpace(c.RequestFingerprint) == "" {
 		c.RequestFingerprint = buildBatchImageBalanceHoldFingerprint(c)
 	}
+	c.AccountQuotaCost = QuantizeUsageBillingAmount(c.AccountQuotaCost)
 }
 
 func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) string {
@@ -268,6 +277,7 @@ type BatchImageBalanceHoldResult struct {
 	NewBalance    *float64
 	FrozenBalance *float64
 	BonusDeducted float64
+	QuotaState    *AccountQuotaState
 }
 
 type UsageBillingRepository interface {

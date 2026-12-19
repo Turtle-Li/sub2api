@@ -382,6 +382,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 
 	// 提取账号配额限制（apikey / bedrock / service_account 类型有效）
 	if a.SupportsAccountQuota() {
+		rawCurrency, _ := a.Extra["quota_currency"].(string)
+		if a.HasAnyQuotaLimit() || strings.TrimSpace(rawCurrency) != "" {
+			currency := a.GetQuotaCurrency()
+			out.QuotaCurrency = &currency
+		}
 		if limit := a.GetQuotaDailyRequestLimit(); limit > 0 {
 			out.QuotaDailyRequestLimit = &limit
 			used := a.GetQuotaDailyRequestUsed()
@@ -411,6 +416,14 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			}
 			out.QuotaWeeklyUsed = &used
 		}
+		if limit := a.GetQuotaMonthlyLimit(); limit > 0 {
+			out.QuotaMonthlyLimit = &limit
+			used := a.GetQuotaMonthlyUsed()
+			if a.IsMonthlyQuotaPeriodExpired() {
+				used = 0
+			}
+			out.QuotaMonthlyUsed = &used
+		}
 		// 固定时间重置配置
 		if mode := a.GetQuotaDailyResetMode(); mode == "fixed" {
 			out.QuotaDailyResetMode = &mode
@@ -424,7 +437,14 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			hour := a.GetQuotaWeeklyResetHour()
 			out.QuotaWeeklyResetHour = &hour
 		}
-		if a.GetQuotaDailyResetMode() == "fixed" || a.GetQuotaWeeklyResetMode() == "fixed" {
+		if mode := a.GetQuotaMonthlyResetMode(); mode == "fixed" {
+			out.QuotaMonthlyResetMode = &mode
+			day := a.GetQuotaMonthlyResetDay()
+			out.QuotaMonthlyResetDay = &day
+			hour := a.GetQuotaMonthlyResetHour()
+			out.QuotaMonthlyResetHour = &hour
+		}
+		if a.GetQuotaDailyResetMode() == "fixed" || a.GetQuotaWeeklyResetMode() == "fixed" || a.GetQuotaMonthlyResetMode() == "fixed" {
 			tz := a.GetQuotaResetTimezone()
 			out.QuotaResetTimezone = &tz
 		}
@@ -434,6 +454,9 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			}
 			if v, ok := a.Extra["quota_weekly_reset_at"].(string); ok && v != "" {
 				out.QuotaWeeklyResetAt = &v
+			}
+			if v, ok := a.Extra["quota_monthly_reset_at"].(string); ok && v != "" {
+				out.QuotaMonthlyResetAt = &v
 			}
 		}
 
@@ -449,6 +472,12 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		}
 		if threshold := a.GetQuotaNotifyWeeklyThreshold(); threshold > 0 {
 			out.QuotaNotifyWeeklyThreshold = &threshold
+		}
+		if enabled := a.GetQuotaNotifyMonthlyEnabled(); enabled {
+			out.QuotaNotifyMonthlyEnabled = &enabled
+		}
+		if threshold := a.GetQuotaNotifyMonthlyThreshold(); threshold > 0 {
+			out.QuotaNotifyMonthlyThreshold = &threshold
 		}
 		if enabled := a.GetQuotaNotifyTotalEnabled(); enabled {
 			out.QuotaNotifyTotalEnabled = &enabled
@@ -530,17 +559,21 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		EnableTLSFingerprint: a.EnableTLSFingerprint, TLSFingerprintProfileID: a.TLSFingerprintProfileID,
 		EnableSessionIDMasking: a.EnableSessionIDMasking, CacheTTLOverrideEnabled: a.CacheTTLOverrideEnabled,
 		CacheTTLOverrideTarget: a.CacheTTLOverrideTarget, CustomBaseURLEnabled: a.CustomBaseURLEnabled,
-		CustomBaseURL: a.CustomBaseURL, QuotaLimit: a.QuotaLimit, QuotaUsed: a.QuotaUsed,
+		CustomBaseURL: a.CustomBaseURL, QuotaCurrency: a.QuotaCurrency, QuotaLimit: a.QuotaLimit, QuotaUsed: a.QuotaUsed,
 		QuotaDailyRequestLimit: a.QuotaDailyRequestLimit, QuotaDailyRequestUsed: a.QuotaDailyRequestUsed,
 		QuotaDailyLimit: a.QuotaDailyLimit, QuotaDailyUsed: a.QuotaDailyUsed, QuotaWeeklyLimit: a.QuotaWeeklyLimit,
-		QuotaWeeklyUsed: a.QuotaWeeklyUsed, QuotaDailyResetMode: a.QuotaDailyResetMode,
-		QuotaDailyResetHour: a.QuotaDailyResetHour, QuotaWeeklyResetMode: a.QuotaWeeklyResetMode,
-		QuotaWeeklyResetDay: a.QuotaWeeklyResetDay, QuotaWeeklyResetHour: a.QuotaWeeklyResetHour,
+		QuotaWeeklyUsed: a.QuotaWeeklyUsed, QuotaMonthlyLimit: a.QuotaMonthlyLimit, QuotaMonthlyUsed: a.QuotaMonthlyUsed,
+		QuotaDailyResetMode: a.QuotaDailyResetMode, QuotaDailyResetHour: a.QuotaDailyResetHour,
+		QuotaWeeklyResetMode: a.QuotaWeeklyResetMode, QuotaWeeklyResetDay: a.QuotaWeeklyResetDay,
+		QuotaWeeklyResetHour: a.QuotaWeeklyResetHour, QuotaMonthlyResetMode: a.QuotaMonthlyResetMode,
+		QuotaMonthlyResetDay: a.QuotaMonthlyResetDay, QuotaMonthlyResetHour: a.QuotaMonthlyResetHour,
 		QuotaResetTimezone: a.QuotaResetTimezone, QuotaDailyResetAt: a.QuotaDailyResetAt,
-		QuotaWeeklyResetAt: a.QuotaWeeklyResetAt, QuotaNotifyDailyEnabled: a.QuotaNotifyDailyEnabled,
-		QuotaNotifyDailyThreshold: a.QuotaNotifyDailyThreshold, QuotaNotifyWeeklyEnabled: a.QuotaNotifyWeeklyEnabled,
-		QuotaNotifyWeeklyThreshold: a.QuotaNotifyWeeklyThreshold, QuotaNotifyTotalEnabled: a.QuotaNotifyTotalEnabled,
-		QuotaNotifyTotalThreshold: a.QuotaNotifyTotalThreshold, ParentAccountID: a.ParentAccountID,
+		QuotaWeeklyResetAt: a.QuotaWeeklyResetAt, QuotaMonthlyResetAt: a.QuotaMonthlyResetAt,
+		QuotaNotifyDailyEnabled: a.QuotaNotifyDailyEnabled, QuotaNotifyDailyThreshold: a.QuotaNotifyDailyThreshold,
+		QuotaNotifyWeeklyEnabled: a.QuotaNotifyWeeklyEnabled, QuotaNotifyWeeklyThreshold: a.QuotaNotifyWeeklyThreshold,
+		QuotaNotifyMonthlyEnabled: a.QuotaNotifyMonthlyEnabled, QuotaNotifyMonthlyThreshold: a.QuotaNotifyMonthlyThreshold,
+		QuotaNotifyTotalEnabled: a.QuotaNotifyTotalEnabled, QuotaNotifyTotalThreshold: a.QuotaNotifyTotalThreshold,
+		ParentAccountID: a.ParentAccountID,
 		QuotaDimension: a.QuotaDimension, PoolID: a.PoolID, ParentEmail: a.ParentEmail, ParentPlanType: a.ParentPlanType,
 		ParentPrivacyMode: a.ParentPrivacyMode, ParentSubscriptionExpiresAt: a.ParentSubscriptionExpiresAt,
 		ParentChatGPTAccountID: a.ParentChatGPTAccountID, Proxy: a.Proxy, GroupIDs: a.GroupIDs,

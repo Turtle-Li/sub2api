@@ -83,9 +83,10 @@ type postUsageBillingParams struct {
 	Account               *Account
 	Subscription          *UserSubscription
 	RequestPayloadHash    string
-	IsSubscriptionBill    bool
-	AccountRateMultiplier float64
-	APIKeyService         APIKeyQuotaUpdater
+	IsSubscriptionBill       bool
+	AccountRateMultiplier    float64
+	AccountQuotaUSDToCNYRate float64
+	APIKeyService            APIKeyQuotaUpdater
 	Platform              string // 来自 APIKey 关联 Group 的平台标识
 	// SimpleModeKeyRateLimitOnly opts the request into the simple-mode billing
 	// path that records only API-key 5h/1d/7d window usage. It must not trigger
@@ -151,6 +152,21 @@ func (p *postUsageBillingParams) shouldUpdateAccountQuota() bool {
 	return p.Cost.TotalCost > 0 && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
 }
 
+func (p *postUsageBillingParams) accountQuotaCost() float64 {
+	if p == nil || p.Cost == nil {
+		return 0
+	}
+	usdCost := accountQuotaBasis(p.Cost) * p.AccountRateMultiplier
+	return accountQuotaCostForAccount(usdCost, p.Account, costUSDToCNYRate(p.Cost, p.AccountQuotaUSDToCNYRate))
+}
+
+func (p *postUsageBillingParams) fillAccountQuotaRate(deps *billingDeps) {
+	if p == nil || p.AccountQuotaUSDToCNYRate > 0 || deps == nil || deps.billingService == nil {
+		return
+	}
+	p.AccountQuotaUSDToCNYRate = deps.billingService.USDToCNYRate()
+}
+
 // postUsageBilling is the legacy fallback billing path used when the unified
 // billing repo is unavailable (nil). Production uses applyUsageBilling → repo.Apply
 // for atomic billing. This path only runs in tests or degraded mode.
@@ -204,7 +220,8 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 	}
 
 	if p.shouldUpdateAccountQuota() {
-		accountCost := accountQuotaBasis(cost) * p.AccountRateMultiplier
+		p.fillAccountQuotaRate(deps)
+		accountCost := p.accountQuotaCost()
 		if err := deps.accountRepo.IncrementQuotaUsed(billingCtx, p.Account.ID, accountCost); err != nil {
 			slog.Error("increment account quota used failed", "account_id", p.Account.ID, "cost", accountCost, "error", err)
 		}
@@ -387,23 +404,31 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.APIKeyRateLimitCost = keyQuotaCost(p.Cost, p.APIKey)
 	}
 	if p.shouldUpdateAccountQuota() {
-		cmd.AccountQuotaCost = accountQuotaBasis(p.Cost) * p.AccountRateMultiplier
+		cmd.AccountQuotaCost = p.accountQuotaCost()
 		cmd.AccountQuotaHasDailyLimit = p.Account.GetQuotaDailyLimit() > 0
 		cmd.AccountQuotaHasWeeklyLimit = p.Account.GetQuotaWeeklyLimit() > 0
+		cmd.AccountQuotaHasMonthlyLimit = p.Account.GetQuotaMonthlyLimit() > 0
 	}
 	if p.Account.SupportsAccountQuota() && p.Account.GetQuotaDailyRequestLimit() > 0 {
 		cmd.AccountRequestCount = 1
 	}
 
-	// Preserve the existing monetary fingerprint across a denomination change.
-	// Only customer-wallet/key amounts changed unit; subscription and upstream
-	// account quota remain USD. Do not remove money from conflict detection.
-	if p.Cost.settlementCurrency == "CNY" && p.Cost.settlementRate > 0 {
+	// Preserve the existing monetary fingerprint across a denomination change
+	// (either customer wallet settlement currency or account quota currency).
+	// Do not remove money from conflict detection.
+	walletInCNY := p.Cost.settlementCurrency == "CNY" && p.Cost.settlementRate > 0
+	accountQuotaInCNY := p.shouldUpdateAccountQuota() && p.Account.GetQuotaCurrency() == AccountQuotaCurrencyCNY
+	if walletInCNY || accountQuotaInCNY {
 		canonical := *cmd
-		canonical.BalanceCost /= p.Cost.settlementRate
-		if p.APIKey.Group == nil || !p.APIKey.Group.IsSubscriptionType() {
-			canonical.APIKeyQuotaCost /= p.Cost.settlementRate
-			canonical.APIKeyRateLimitCost /= p.Cost.settlementRate
+		if walletInCNY {
+			canonical.BalanceCost /= p.Cost.settlementRate
+			if p.APIKey.Group == nil || !p.APIKey.Group.IsSubscriptionType() {
+				canonical.APIKeyQuotaCost /= p.Cost.settlementRate
+				canonical.APIKeyRateLimitCost /= p.Cost.settlementRate
+			}
+		}
+		if accountQuotaInCNY {
+			canonical.AccountQuotaCost = accountQuotaBasis(p.Cost) * p.AccountRateMultiplier
 		}
 		cmd.RequestFingerprint = buildUsageBillingFingerprint(&canonical)
 	}
@@ -415,6 +440,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if p == nil || deps == nil {
 		return false, nil
 	}
+	p.fillAccountQuotaRate(deps)
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd != nil && RequiresPermanentMeteredBalance(ctx) {
@@ -691,7 +717,8 @@ func notifyAccountQuota(ctx context.Context, p *postUsageBillingParams, deps *bi
 		)
 		return
 	}
-	accountCost := accountQuotaBasis(p.Cost) * p.AccountRateMultiplier
+	p.fillAccountQuotaRate(deps)
+	accountCost := p.accountQuotaCost()
 	var quotaState *AccountQuotaState
 	if result != nil {
 		quotaState = result.QuotaState
@@ -779,6 +806,7 @@ type billingDeps struct {
 	accountRepo           AccountRepository
 	userRepo              UserRepository
 	userSubRepo           UserSubscriptionRepository
+	billingService        *BillingService
 	billingCacheService   *BillingCacheService
 	deferredService       *DeferredService
 	balanceNotifyService  *BalanceNotifyService
@@ -791,6 +819,7 @@ func (s *GatewayService) billingDeps() *billingDeps {
 		accountRepo:           s.accountRepo,
 		userRepo:              s.userRepo,
 		userSubRepo:           s.userSubRepo,
+		billingService:        s.billingService,
 		billingCacheService:   s.billingCacheService,
 		deferredService:       s.deferredService,
 		balanceNotifyService:  s.balanceNotifyService,

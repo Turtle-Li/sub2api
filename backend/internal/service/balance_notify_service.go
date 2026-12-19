@@ -20,18 +20,20 @@ const (
 	thresholdTypePercentage = "percentage"
 
 	// Quota dimension labels
-	quotaDimDaily  = "daily"
-	quotaDimWeekly = "weekly"
-	quotaDimTotal  = "total"
+	quotaDimDaily   = "daily"
+	quotaDimWeekly  = "weekly"
+	quotaDimMonthly = "monthly"
+	quotaDimTotal   = "total"
 
 	defaultSiteName = "Sub2API"
 )
 
 // quotaDimLabels maps dimension names to display labels.
 var quotaDimLabels = map[string]string{
-	quotaDimDaily:  "日限额 / Daily",
-	quotaDimWeekly: "周限额 / Weekly",
-	quotaDimTotal:  "总限额 / Total",
+	quotaDimDaily:   "日限额 / Daily",
+	quotaDimWeekly:  "周限额 / Weekly",
+	quotaDimMonthly: "月限额 / Monthly",
+	quotaDimTotal:   "总限额 / Total",
 }
 
 // AccountQuotaReader provides read access to account quota data.
@@ -191,11 +193,12 @@ func (d quotaDim) resolvedThreshold() float64 {
 	return d.limit - d.threshold
 }
 
-// buildQuotaDims returns the three quota dimensions for notification checking.
+// buildQuotaDims returns the four quota dimensions for notification checking.
 func buildQuotaDims(account *Account) []quotaDim {
 	return []quotaDim{
 		{quotaDimDaily, account.GetQuotaNotifyDailyEnabled(), account.GetQuotaNotifyDailyThreshold(), account.GetQuotaNotifyDailyThresholdType(), account.GetQuotaDailyUsed(), account.GetQuotaDailyLimit()},
 		{quotaDimWeekly, account.GetQuotaNotifyWeeklyEnabled(), account.GetQuotaNotifyWeeklyThreshold(), account.GetQuotaNotifyWeeklyThresholdType(), account.GetQuotaWeeklyUsed(), account.GetQuotaWeeklyLimit()},
+		{quotaDimMonthly, account.GetQuotaNotifyMonthlyEnabled(), account.GetQuotaNotifyMonthlyThreshold(), account.GetQuotaNotifyMonthlyThresholdType(), account.GetQuotaMonthlyUsed(), account.GetQuotaMonthlyLimit()},
 		{quotaDimTotal, account.GetQuotaNotifyTotalEnabled(), account.GetQuotaNotifyTotalThreshold(), account.GetQuotaNotifyTotalThresholdType(), account.GetQuotaUsed(), account.GetQuotaLimit()},
 	}
 }
@@ -206,6 +209,7 @@ func buildQuotaDimsFromState(account *Account, state *AccountQuotaState) []quota
 	return []quotaDim{
 		{quotaDimDaily, account.GetQuotaNotifyDailyEnabled(), account.GetQuotaNotifyDailyThreshold(), account.GetQuotaNotifyDailyThresholdType(), state.DailyUsed, state.DailyLimit},
 		{quotaDimWeekly, account.GetQuotaNotifyWeeklyEnabled(), account.GetQuotaNotifyWeeklyThreshold(), account.GetQuotaNotifyWeeklyThresholdType(), state.WeeklyUsed, state.WeeklyLimit},
+		{quotaDimMonthly, account.GetQuotaNotifyMonthlyEnabled(), account.GetQuotaNotifyMonthlyThreshold(), account.GetQuotaNotifyMonthlyThresholdType(), state.MonthlyUsed, state.MonthlyLimit},
 		{quotaDimTotal, account.GetQuotaNotifyTotalEnabled(), account.GetQuotaNotifyTotalThreshold(), account.GetQuotaNotifyTotalThresholdType(), state.TotalUsed, state.TotalLimit},
 	}
 }
@@ -265,7 +269,7 @@ func (s *BalanceNotifyService) checkQuotaDimCrossings(ctx context.Context, accou
 		newUsed := dim.currentUsed
 		oldUsed := dim.currentUsed - cost
 		if oldUsed < effectiveThreshold && newUsed >= effectiveThreshold {
-			s.sendQuotaAlertEmails(ctx, adminEmails, account.ID, account.Name, account.Platform, dim, newUsed, siteName)
+			s.sendQuotaAlertEmails(ctx, adminEmails, account.ID, account.Name, account.Platform, account.GetQuotaCurrency(), dim, newUsed, siteName)
 		}
 	}
 }
@@ -418,14 +422,21 @@ func (s *BalanceNotifyService) sendBalanceLowEmails(parent context.Context, reci
 }
 
 // sendQuotaAlertEmails sends quota alert notification to admin emails.
-func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, adminEmails []string, accountID int64, accountName, platform string, dim quotaDim, used float64, siteName string) {
+func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, adminEmails []string, accountID int64, accountName, platform, quotaCurrency string, dim quotaDim, used float64, siteName string) {
 	dimLabel := quotaDimLabels[dim.name]
 	if dimLabel == "" {
 		dimLabel = dim.name
 	}
+	currencySymbol := "$"
+	if strings.EqualFold(strings.TrimSpace(quotaCurrency), AccountQuotaCurrencyCNY) {
+		currencySymbol = "¥"
+		quotaCurrency = AccountQuotaCurrencyCNY
+	} else {
+		quotaCurrency = AccountQuotaCurrencyUSD
+	}
 
 	// Format the remaining-based threshold for display
-	thresholdDisplay := fmt.Sprintf("$%.2f", dim.threshold)
+	thresholdDisplay := fmt.Sprintf("%s%.2f", currencySymbol, dim.threshold)
 	if dim.thresholdType == thresholdTypePercentage {
 		thresholdDisplay = fmt.Sprintf("%.0f%%", dim.threshold)
 	}
@@ -449,14 +460,16 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, admi
 				SourceID:       fmt.Sprintf("%d-%s", accountID, dim.name),
 				ReminderKey:    time.Now().UTC().Format("2006-01-02"),
 				Variables: map[string]string{
-					"account_id":      strconv.FormatInt(accountID, 10),
-					"account_name":    accountName,
-					"platform":        platform,
-					"quota_dimension": dimLabel,
-					"quota_used":      fmt.Sprintf("%.2f", used),
-					"quota_limit":     fmt.Sprintf("%.2f", dim.limit),
-					"quota_remaining": fmt.Sprintf("%.2f", remaining),
-					"quota_threshold": thresholdDisplay,
+					"account_id":            strconv.FormatInt(accountID, 10),
+					"account_name":          accountName,
+					"platform":              platform,
+					"quota_dimension":       dimLabel,
+					"quota_currency":        quotaCurrency,
+					"quota_currency_symbol": currencySymbol,
+					"quota_used":            fmt.Sprintf("%.2f", used),
+					"quota_limit":           fmt.Sprintf("%.2f", dim.limit),
+					"quota_remaining":       fmt.Sprintf("%.2f", remaining),
+					"quota_threshold":       thresholdDisplay,
 				},
 			})
 			cancel()
@@ -476,7 +489,7 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, admi
 	}
 
 	subject := fmt.Sprintf("[%s] 账号限额告警 / Account Quota Alert - %s", sanitizeEmailHeader(siteName), sanitizeEmailHeader(accountName))
-	body := s.buildQuotaAlertEmailBody(accountID, html.EscapeString(accountName), html.EscapeString(platform), html.EscapeString(dimLabel), used, dim.limit, remaining, thresholdDisplay, html.EscapeString(siteName))
+	body := s.buildQuotaAlertEmailBody(accountID, html.EscapeString(accountName), html.EscapeString(platform), html.EscapeString(dimLabel), currencySymbol, used, dim.limit, remaining, thresholdDisplay, html.EscapeString(siteName))
 	s.sendEmails(parent, adminEmails, subject, body, "account", accountName, "dimension", dim.name)
 }
 
@@ -552,9 +565,9 @@ const quotaAlertEmailTemplate = `<!DOCTYPE html>
             <div class="metric"><span class="metric-label">账号 / Account</span><span class="metric-value">%s</span></div>
             <div class="metric"><span class="metric-label">平台 / Platform</span><span class="metric-value">%s</span></div>
             <div class="metric"><span class="metric-label">维度 / Dimension</span><span class="metric-value">%s</span></div>
-            <div class="metric"><span class="metric-label">已使用 / Used</span><span class="metric-value">$%.2f</span></div>
+            <div class="metric"><span class="metric-label">已使用 / Used</span><span class="metric-value">%s%.2f</span></div>
             <div class="metric"><span class="metric-label">限额 / Limit</span><span class="metric-value">%s</span></div>
-            <div class="metric"><span class="metric-label">剩余额度 / Remaining</span><span class="metric-value">$%.2f</span></div>
+            <div class="metric"><span class="metric-label">剩余额度 / Remaining</span><span class="metric-value">%s%.2f</span></div>
             <div class="metric"><span class="metric-label">提醒阈值 / Alert Threshold</span><span class="metric-value">%s</span></div>
             <div class="info">
                 <p>账号剩余额度已低于提醒阈值，请及时关注。</p>
@@ -576,10 +589,10 @@ func (s *BalanceNotifyService) buildBalanceLowEmailBody(userName string, balance
 }
 
 // buildQuotaAlertEmailBody builds HTML email for account quota alert.
-func (s *BalanceNotifyService) buildQuotaAlertEmailBody(accountID int64, accountName, platform, dimLabel string, used, limit, remaining float64, thresholdDisplay, siteName string) string {
-	limitStr := fmt.Sprintf("$%.2f", limit)
+func (s *BalanceNotifyService) buildQuotaAlertEmailBody(accountID int64, accountName, platform, dimLabel, currencySymbol string, used, limit, remaining float64, thresholdDisplay, siteName string) string {
+	limitStr := fmt.Sprintf("%s%.2f", currencySymbol, limit)
 	if limit <= 0 {
 		limitStr = "无限制 / Unlimited"
 	}
-	return fmt.Sprintf(quotaAlertEmailTemplate, siteName, accountID, accountName, platform, dimLabel, used, limitStr, remaining, thresholdDisplay)
+	return fmt.Sprintf(quotaAlertEmailTemplate, siteName, accountID, accountName, platform, dimLabel, currencySymbol, used, limitStr, currencySymbol, remaining, thresholdDisplay)
 }

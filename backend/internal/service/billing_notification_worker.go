@@ -94,6 +94,15 @@ func (s *BalanceNotifyService) submitUsageNotifications(p *postUsageBillingParam
 	})
 }
 
+func (s *BalanceNotifyService) submitAccountQuotaNotification(account *Account, cost float64, quotaState *AccountQuotaState) {
+	if s == nil || s.usageNotifications == nil || account == nil || cost <= 0 || !account.SupportsAccountQuota() || !account.HasAnyQuotaLimit() {
+		return
+	}
+	s.usageNotifications.submit(func(ctx context.Context) {
+		s.CheckAccountQuotaAfterIncrement(ctx, account, cost, quotaState)
+	})
+}
+
 // Stop cancels notification work and waits for the bounded workers to exit.
 // Billing persistence belongs to usage tasks and is never dropped here.
 func (s *BalanceNotifyService) Stop() {

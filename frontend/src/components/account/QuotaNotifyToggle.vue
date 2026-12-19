@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { QUOTA_THRESHOLD_TYPE_FIXED, QUOTA_THRESHOLD_TYPE_PERCENTAGE, type QuotaThresholdType } from '@/constants/account'
 
-defineProps<{
+withDefaults(defineProps<{
   enabled: boolean | null
   threshold: number | null
   thresholdType: QuotaThresholdType | null
-}>()
+  currencySymbol?: string
+}>(), {
+  currencySymbol: '$',
+})
 
 const emit = defineEmits<{
   'update:enabled': [value: boolean | null]
@@ -46,7 +49,7 @@ const emit = defineEmits<{
         @change="emit('update:thresholdType', ($event.target as HTMLSelectElement).value as QuotaThresholdType)"
         class="input py-1 text-xs w-[4.5rem] flex-shrink-0 text-center"
       >
-        <option :value="QUOTA_THRESHOLD_TYPE_FIXED">$</option>
+        <option :value="QUOTA_THRESHOLD_TYPE_FIXED">{{ currencySymbol }}</option>
         <option :value="QUOTA_THRESHOLD_TYPE_PERCENTAGE">%</option>
       </select>
     </template>

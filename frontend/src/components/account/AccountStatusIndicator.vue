@@ -293,7 +293,8 @@ const isQuotaExceeded = computed(() => {
     exceeded(props.account.quota_used, props.account.quota_limit) ||
     exceeded(props.account.quota_daily_request_used, props.account.quota_daily_request_limit) ||
     exceeded(props.account.quota_daily_used, props.account.quota_daily_limit) ||
-    exceeded(props.account.quota_weekly_used, props.account.quota_weekly_limit)
+    exceeded(props.account.quota_weekly_used, props.account.quota_weekly_limit) ||
+    exceeded(props.account.quota_monthly_used, props.account.quota_monthly_limit)
   )
 })
 

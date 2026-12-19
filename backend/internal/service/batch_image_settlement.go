@@ -66,15 +66,17 @@ func (r *BatchImageModelPricingResolver) BatchImageUnitPrice(ctx context.Context
 }
 
 type BatchImageSettlementService struct {
-	Alerts       *OperationalAlerts
-	Repo         BatchImageRepository
-	BillingRepo  UsageBillingRepository
-	UsageLogRepo UsageLogRepository
-	Pricing      BatchImagePricingResolver
-	AuthCache    APIKeyAuthCacheInvalidator
-	Config       *config.Config
-	MediaCloud   *MediaCloudService
-	cardDrops    cardSinkPointer
+	Alerts        *OperationalAlerts
+	Repo          BatchImageRepository
+	AccountRepo   AccountQuotaReader
+	BillingRepo   UsageBillingRepository
+	UsageLogRepo  UsageLogRepository
+	Pricing       BatchImagePricingResolver
+	AuthCache     APIKeyAuthCacheInvalidator
+	Config        *config.Config
+	MediaCloud    *MediaCloudService
+	BalanceNotify *BalanceNotifyService
+	cardDrops     cardSinkPointer
 }
 
 func (s *BatchImageSettlementService) SetCardDropSink(sink CardDropSink) { s.cardDrops.set(sink) }
@@ -159,9 +161,17 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_COST_EXCEEDS_HOLD", msg, ErrBatchImageSettlementCostExceedsHold)
 	}
 
-	bonusCost, err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash, s.cardDrops.get())
+	account, quotaCapture, err := s.prepareAccountQuotaCapture(ctx, job, unitPrice)
 	if err != nil {
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", err.Error(), err)
+	}
+	captureResult, err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash, s.cardDrops.get(), quotaCapture)
+	if err != nil {
+		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", err.Error(), err)
+	}
+	bonusCost := captureResult.BonusDeducted
+	if captureResult.Applied && captureResult.QuotaState != nil && account != nil && quotaCapture != nil && quotaCapture.Cost > 0 && s.BalanceNotify != nil {
+		s.BalanceNotify.submitAccountQuotaNotification(account, quotaCapture.Cost, captureResult.QuotaState)
 	}
 	s.invalidateAuthCache(ctx, job.EffectiveBillingUserID())
 
@@ -409,6 +419,106 @@ func (s *BatchImageSettlementService) invalidateAuthCache(ctx context.Context, u
 	if s != nil && s.AuthCache != nil && userID > 0 {
 		s.AuthCache.InvalidateAuthCacheByUserID(ctx, userID)
 	}
+}
+
+func (s *BatchImageSettlementService) prepareAccountQuotaCapture(
+	ctx context.Context,
+	job *BatchImageJob,
+	settlementUnitPrice float64,
+) (*Account, *batchImageAccountQuotaCapture, error) {
+	if s == nil || s.AccountRepo == nil || job == nil || job.SuccessCount <= 0 || job.AccountID == nil || *job.AccountID <= 0 {
+		return nil, nil, nil
+	}
+	account, err := s.AccountRepo.GetByID(ctx, *job.AccountID)
+	if err != nil {
+		if errors.Is(err, ErrAccountNotFound) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	if account == nil || !account.SupportsAccountQuota() || !account.HasAnyQuotaLimit() {
+		return account, nil, nil
+	}
+	quotaCost := s.accountQuotaCost(ctx, job, account, settlementUnitPrice)
+	if quotaCost <= 0 {
+		return account, nil, nil
+	}
+	return account, &batchImageAccountQuotaCapture{
+		AccountType:     account.Type,
+		Cost:            quotaCost,
+		HasDailyLimit:   account.GetQuotaDailyLimit() > 0,
+		HasWeeklyLimit:  account.GetQuotaWeeklyLimit() > 0,
+		HasMonthlyLimit: account.GetQuotaMonthlyLimit() > 0,
+	}, nil
+}
+
+func (s *BatchImageSettlementService) accountQuotaUSDToCNYRate() float64 {
+	if s != nil {
+		if resolver, ok := s.Pricing.(*BatchImageModelPricingResolver); ok && resolver.Resolver != nil && resolver.Resolver.billingService != nil {
+			return resolver.Resolver.billingService.USDToCNYRate()
+		}
+	}
+	return 6.75
+}
+
+func (s *BatchImageSettlementService) accountQuotaCost(
+	ctx context.Context,
+	job *BatchImageJob,
+	account *Account,
+	settlementUnitPrice float64,
+) float64 {
+	if job == nil || account == nil || job.SuccessCount <= 0 {
+		return 0
+	}
+	accountRate := job.AccountRateMultiplier
+	if job.PricingSnapshotVersion < 1 && accountRate <= 0 {
+		accountRate = account.BillingRateMultiplier()
+	}
+	if accountRate <= 0 {
+		return 0
+	}
+	usdToCNYRate := s.accountQuotaUSDToCNYRate()
+	provider := strings.TrimSpace(job.Provider)
+	hasUpstreamBatchDiscount := provider == BatchImageProviderGeminiAPI || provider == BatchImageProviderVertex
+
+	if s != nil && s.Pricing != nil {
+		if catalogUSDUnit, err := s.Pricing.BatchImageUnitPrice(ctx, job); err == nil && catalogUSDUnit > 0 {
+			upstreamDiscount := 1.0
+			if hasUpstreamBatchDiscount {
+				upstreamDiscount = defaultBatchImageDiscountMultiplier
+			}
+			usdTotal := catalogUSDUnit * upstreamDiscount * accountRate * float64(job.SuccessCount)
+			return QuantizeUsageBillingAmount(accountQuotaCostForAccount(usdTotal, account, usdToCNYRate))
+		}
+	}
+
+	baseUnit := job.BaseUnitPrice
+	if job.PricingSnapshotVersion < 1 || baseUnit <= 0 {
+		baseUnit = settlementUnitPrice
+	}
+	if baseUnit <= 0 {
+		return 0
+	}
+	discount := job.BatchDiscountMultiplier
+	if discount <= 0 {
+		if hasUpstreamBatchDiscount {
+			discount = defaultBatchImageDiscountMultiplier
+		} else {
+			discount = 1.0
+		}
+	}
+	unitCost := baseUnit * discount * accountRate
+	total := unitCost * float64(job.SuccessCount)
+	if strings.EqualFold(strings.TrimSpace(job.Currency), AccountQuotaCurrencyCNY) {
+		if account.GetQuotaCurrency() == AccountQuotaCurrencyCNY {
+			return QuantizeUsageBillingAmount(total)
+		}
+		if usdToCNYRate > 0 {
+			return QuantizeUsageBillingAmount(total / usdToCNYRate)
+		}
+		return QuantizeUsageBillingAmount(total)
+	}
+	return QuantizeUsageBillingAmount(accountQuotaCostForAccount(total, account, usdToCNYRate))
 }
 
 func (s *BatchImageSettlementService) settlementUnitPrice(ctx context.Context, job *BatchImageJob) (float64, error) {

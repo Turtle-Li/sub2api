@@ -538,42 +538,52 @@ func TestIncrementUsageBillingAccountQuota_StatementVariantsMatchFullStatement(t
 
 	// dailyUnset/weeklyUnset 为库中该维度视为未设置上限：省略该维度的语句在这些配置上命中，其余配置命中 0 行。
 	configs := []struct {
-		name        string
-		extra       map[string]any
-		rawExtra    string
-		dailyUnset  bool
-		weeklyUnset bool
-		wantErr     bool
+		name         string
+		extra        map[string]any
+		rawExtra     string
+		dailyUnset   bool
+		weeklyUnset  bool
+		monthlyUnset bool
+		wantErr      bool
 	}{
-		{name: "no_limits", extra: map[string]any{}, dailyUnset: true, weeklyUnset: true},
-		{name: "total_only", extra: map[string]any{"quota_limit": 100.0, "quota_used": 3.0}, dailyUnset: true, weeklyUnset: true},
-		{name: "zero_and_negative_period_limits", extra: map[string]any{"quota_limit": 5.0, "quota_daily_limit": 0.0, "quota_weekly_limit": -1.0}, dailyUnset: true, weeklyUnset: true},
-		{name: "null_period_limits", extra: map[string]any{"quota_daily_limit": nil, "quota_weekly_limit": nil}, dailyUnset: true, weeklyUnset: true},
-		{name: "string_period_limits", extra: map[string]any{"quota_daily_limit": "10", "quota_weekly_limit": "0"}},
-		{name: "daily_rolling_active", extra: map[string]any{"quota_daily_limit": 10.0, "quota_daily_used": 4.0, "quota_daily_start": at(-time.Hour)}, weeklyUnset: true},
-		{name: "daily_rolling_expired", extra: map[string]any{"quota_daily_limit": 10.0, "quota_daily_used": 9.0, "quota_daily_start": at(-30 * time.Hour)}, weeklyUnset: true},
+		{name: "no_limits", extra: map[string]any{}, dailyUnset: true, weeklyUnset: true, monthlyUnset: true},
+		{name: "total_only", extra: map[string]any{"quota_limit": 100.0, "quota_used": 3.0}, dailyUnset: true, weeklyUnset: true, monthlyUnset: true},
+		{name: "zero_and_negative_period_limits", extra: map[string]any{"quota_limit": 5.0, "quota_daily_limit": 0.0, "quota_weekly_limit": -1.0, "quota_monthly_limit": 0.0}, dailyUnset: true, weeklyUnset: true, monthlyUnset: true},
+		{name: "null_period_limits", extra: map[string]any{"quota_daily_limit": nil, "quota_weekly_limit": nil, "quota_monthly_limit": nil}, dailyUnset: true, weeklyUnset: true, monthlyUnset: true},
+		{name: "string_period_limits", extra: map[string]any{"quota_daily_limit": "10", "quota_weekly_limit": "0", "quota_monthly_limit": "700"}},
+		{name: "daily_rolling_active", extra: map[string]any{"quota_daily_limit": 10.0, "quota_daily_used": 4.0, "quota_daily_start": at(-time.Hour)}, weeklyUnset: true, monthlyUnset: true},
+		{name: "daily_rolling_expired", extra: map[string]any{"quota_daily_limit": 10.0, "quota_daily_used": 9.0, "quota_daily_start": at(-30 * time.Hour)}, weeklyUnset: true, monthlyUnset: true},
 		{name: "daily_fixed_expired", extra: map[string]any{
 			"quota_daily_limit": 10.0, "quota_daily_used": 7.0, "quota_daily_reset_mode": "fixed",
 			"quota_daily_reset_hour": 3, "quota_reset_timezone": "Asia/Shanghai", "quota_daily_reset_at": at(-2 * time.Hour),
-		}, weeklyUnset: true},
-		{name: "weekly_rolling_active", extra: map[string]any{"quota_weekly_limit": 50.0, "quota_weekly_used": 20.0, "quota_weekly_start": at(-48 * time.Hour)}, dailyUnset: true},
+		}, weeklyUnset: true, monthlyUnset: true},
+		{name: "weekly_rolling_active", extra: map[string]any{"quota_weekly_limit": 50.0, "quota_weekly_used": 20.0, "quota_weekly_start": at(-48 * time.Hour)}, dailyUnset: true, monthlyUnset: true},
 		{name: "weekly_fixed_expired", extra: map[string]any{
 			"quota_weekly_limit": 50.0, "quota_weekly_used": 49.0, "quota_weekly_reset_mode": "fixed",
 			"quota_weekly_reset_day": 1, "quota_weekly_reset_hour": 0, "quota_reset_timezone": "UTC", "quota_weekly_reset_at": at(-time.Hour),
-		}, dailyUnset: true},
-		{name: "daily_and_weekly", extra: map[string]any{
-			"quota_limit": 100.0, "quota_daily_limit": 10.0, "quota_weekly_limit": 50.0,
-			"quota_daily_used": 1.0, "quota_weekly_used": 2.0, "quota_daily_start": at(-time.Hour), "quota_weekly_start": at(-200 * time.Hour),
+		}, dailyUnset: true, monthlyUnset: true},
+		{name: "monthly_rolling_active", extra: map[string]any{"quota_monthly_limit": 700.0, "quota_monthly_used": 100.0, "quota_monthly_start": at(-48 * time.Hour)}, dailyUnset: true, weeklyUnset: true},
+		{name: "monthly_fixed_expired", extra: map[string]any{
+			"quota_monthly_limit": 700.0, "quota_monthly_used": 699.0, "quota_monthly_reset_mode": "fixed",
+			"quota_monthly_reset_day": 1, "quota_monthly_reset_hour": 0, "quota_reset_timezone": "Asia/Shanghai", "quota_monthly_reset_at": at(-time.Hour),
+		}, dailyUnset: true, weeklyUnset: true},
+		{name: "daily_weekly_and_monthly", extra: map[string]any{
+			"quota_limit": 100.0, "quota_daily_limit": 10.0, "quota_weekly_limit": 50.0, "quota_monthly_limit": 700.0,
+			"quota_daily_used": 1.0, "quota_weekly_used": 2.0, "quota_monthly_used": 3.0,
+			"quota_daily_start": at(-time.Hour), "quota_weekly_start": at(-200 * time.Hour), "quota_monthly_start": at(-800 * time.Hour),
 		}},
 		{name: "array_extra", rawExtra: `[]`},
 		{name: "scalar_extra", rawExtra: `"value"`},
-		{name: "non_numeric_daily_limit", extra: map[string]any{"quota_daily_limit": "abc"}, weeklyUnset: true, wantErr: true},
-		{name: "boolean_weekly_limit", extra: map[string]any{"quota_weekly_limit": true}, dailyUnset: true, wantErr: true},
+		{name: "non_numeric_daily_limit", extra: map[string]any{"quota_daily_limit": "abc"}, weeklyUnset: true, monthlyUnset: true, wantErr: true},
+		{name: "boolean_weekly_limit", extra: map[string]any{"quota_weekly_limit": true}, dailyUnset: true, monthlyUnset: true, wantErr: true},
 	}
 
 	for _, cfg := range configs {
-		for _, hints := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
-			t.Run(fmt.Sprintf("%s/daily=%v/weekly=%v", cfg.name, hints[0], hints[1]), func(t *testing.T) {
+		for _, hints := range [][3]bool{
+			{false, false, false}, {true, false, false}, {false, true, false}, {false, false, true},
+			{true, true, false}, {true, false, true}, {false, true, true}, {true, true, true},
+		} {
+			t.Run(fmt.Sprintf("%s/daily=%v/weekly=%v/monthly=%v", cfg.name, hints[0], hints[1], hints[2]), func(t *testing.T) {
 				variant := mustCreateAccount(t, client, &service.Account{
 					Name:  "usage-billing-quota-variant-" + uuid.NewString(),
 					Type:  service.AccountTypeAPIKey,
@@ -593,16 +603,16 @@ func TestIncrementUsageBillingAccountQuota_StatementVariantsMatchFullStatement(t
 				}
 
 				if cfg.wantErr {
-					sqlState := func(accountID int64, daily, weekly bool) pq.ErrorCode {
+					sqlState := func(accountID int64, daily, weekly, monthly bool) pq.ErrorCode {
 						tx, err := integrationDB.BeginTx(ctx, nil)
 						require.NoError(t, err)
 						defer func() { _ = tx.Rollback() }()
-						_, err = incrementUsageBillingAccountQuota(ctx, tx, accountID, 2.5, daily, weekly)
+						_, err = incrementUsageBillingAccountQuota(ctx, tx, accountID, 2.5, daily, weekly, monthly)
 						var pqErr *pq.Error
 						require.ErrorAs(t, err, &pqErr)
 						return pqErr.Code
 					}
-					require.Equal(t, sqlState(reference.ID, true, true), sqlState(variant.ID, hints[0], hints[1]))
+					require.Equal(t, sqlState(reference.ID, true, true, true), sqlState(variant.ID, hints[0], hints[1], hints[2]))
 					return
 				}
 
@@ -611,18 +621,18 @@ func TestIncrementUsageBillingAccountQuota_StatementVariantsMatchFullStatement(t
 				defer func() { _ = tx.Rollback() }()
 
 				isObject := cfg.rawExtra == ""
-				wantHit := (hints[0] && hints[1]) || (isObject && (hints[0] || cfg.dailyUnset) && (hints[1] || cfg.weeklyUnset))
+				wantHit := (hints[0] && hints[1] && hints[2]) || (isObject && (hints[0] || cfg.dailyUnset) && (hints[1] || cfg.weeklyUnset) && (hints[2] || cfg.monthlyUnset))
 				_, err = tx.ExecContext(ctx, "SAVEPOINT quota_variant_probe")
 				require.NoError(t, err)
-				probe, err := execAccountQuotaIncrement(ctx, tx, accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(hints[0], hints[1])], variant.ID, 2.5)
+				probe, err := execAccountQuotaIncrement(ctx, tx, accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(hints[0], hints[1], hints[2])], variant.ID, 2.5)
 				require.NoError(t, err)
 				require.Equal(t, wantHit, probe != nil, "variant statement hit")
 				_, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quota_variant_probe")
 				require.NoError(t, err)
 
-				got, err := incrementUsageBillingAccountQuota(ctx, tx, variant.ID, 2.5, hints[0], hints[1])
+				got, err := incrementUsageBillingAccountQuota(ctx, tx, variant.ID, 2.5, hints[0], hints[1], hints[2])
 				require.NoError(t, err)
-				want, err := incrementUsageBillingAccountQuota(ctx, tx, reference.ID, 2.5, true, true)
+				want, err := incrementUsageBillingAccountQuota(ctx, tx, reference.ID, 2.5, true, true, true)
 				require.NoError(t, err)
 				require.Equal(t, *want, *got)
 

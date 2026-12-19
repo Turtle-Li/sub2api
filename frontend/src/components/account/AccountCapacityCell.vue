@@ -29,9 +29,10 @@
     </CapacityBadge>
 
     <!-- API Key 账号配额限制 -->
-    <QuotaBadge v-if="showDailyQuota" :used="account.quota_daily_used ?? 0" :limit="account.quota_daily_limit!" label="D" />
-    <QuotaBadge v-if="showWeeklyQuota" :used="account.quota_weekly_used ?? 0" :limit="account.quota_weekly_limit!" label="W" />
-    <QuotaBadge v-if="showTotalQuota" :used="account.quota_used ?? 0" :limit="account.quota_limit!" />
+    <QuotaBadge v-if="showDailyQuota" :used="account.quota_daily_used ?? 0" :limit="account.quota_daily_limit!" :currency-symbol="quotaCurrencySymbol" label="D" />
+    <QuotaBadge v-if="showWeeklyQuota" :used="account.quota_weekly_used ?? 0" :limit="account.quota_weekly_limit!" :currency-symbol="quotaCurrencySymbol" label="W" />
+    <QuotaBadge v-if="showMonthlyQuota" :used="account.quota_monthly_used ?? 0" :limit="account.quota_monthly_limit!" :currency-symbol="quotaCurrencySymbol" label="M" />
+    <QuotaBadge v-if="showTotalQuota" :used="account.quota_used ?? 0" :limit="account.quota_limit!" :currency-symbol="quotaCurrencySymbol" />
   </div>
 </template>
 
@@ -39,6 +40,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
+import { getQuotaCurrencySymbol } from '@/constants/account'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import CapacityBadge from '@/components/account/CapacityBadge.vue'
 import QuotaBadge from '@/components/account/QuotaBadge.vue'
@@ -184,11 +186,20 @@ const formatCost = (value: number | null | undefined) => {
 // ====== 配额 ======
 const isQuotaEligible = computed(() => supportsAccountQuota(props.account.type))
 
+const quotaCurrencySymbol = computed(() => {
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  const currency = props.account.quota_currency ?? (typeof extra?.quota_currency === 'string' ? extra.quota_currency : null)
+  return getQuotaCurrencySymbol(currency)
+})
+
 const showDailyQuota = computed(() =>
   isQuotaEligible.value && props.account.quota_daily_limit != null && props.account.quota_daily_limit > 0
 )
 const showWeeklyQuota = computed(() =>
   isQuotaEligible.value && props.account.quota_weekly_limit != null && props.account.quota_weekly_limit > 0
+)
+const showMonthlyQuota = computed(() =>
+  isQuotaEligible.value && props.account.quota_monthly_limit != null && props.account.quota_monthly_limit > 0
 )
 const showTotalQuota = computed(() =>
   isQuotaEligible.value && props.account.quota_limit != null && props.account.quota_limit > 0

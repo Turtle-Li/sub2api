@@ -100,29 +100,52 @@ func reserveBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 	return nil
 }
 
-func captureBatchImageBalanceHold(ctx context.Context, repo UsageBillingRepository, job *BatchImageJob, actualAmount float64, payloadHash string, cards CardDropSink) (float64, error) {
+type batchImageAccountQuotaCapture struct {
+	AccountType     string
+	Cost            float64
+	HasDailyLimit   bool
+	HasWeeklyLimit  bool
+	HasMonthlyLimit bool
+}
+
+func captureBatchImageBalanceHold(
+	ctx context.Context,
+	repo UsageBillingRepository,
+	job *BatchImageJob,
+	actualAmount float64,
+	payloadHash string,
+	cards CardDropSink,
+	quota *batchImageAccountQuotaCapture,
+) (*BatchImageBalanceHoldResult, error) {
 	if repo == nil {
-		return 0, ErrBatchImageSettlementBillingFailed.WithCause(errors.New("batch image billing repository is not configured"))
+		return nil, ErrBatchImageSettlementBillingFailed.WithCause(errors.New("batch image billing repository is not configured"))
 	}
 	cmd, err := buildBatchImageHoldCommand(job, BatchImageCaptureRequestID(job.BatchID), actualAmount, payloadHash)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if job.AccountID != nil {
 		cmd.AccountID = *job.AccountID
 		cmd.AccountRequestCount = job.SuccessCount
 	}
+	if quota != nil && quota.Cost > 0 {
+		cmd.AccountType = quota.AccountType
+		cmd.AccountQuotaCost = quota.Cost
+		cmd.AccountQuotaHasDailyLimit = quota.HasDailyLimit
+		cmd.AccountQuotaHasWeeklyLimit = quota.HasWeeklyLimit
+		cmd.AccountQuotaHasMonthlyLimit = quota.HasMonthlyLimit
+	}
 	result, err := repo.CaptureBatchImageBalance(ctx, cmd)
 	if err != nil {
-		return 0, ErrBatchImageSettlementBillingFailed.WithCause(err)
+		return nil, ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}
 	if result == nil {
-		return 0, nil
+		return &BatchImageBalanceHoldResult{}, nil
 	}
 	if cards != nil && result.Applied && cmd.ActualAmount > 0 && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
 		cards.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.ActualAmount, Image: true, IdemKey: "img:" + job.BatchID, Detail: job.Model, At: time.Now()})
 	}
-	return result.BonusDeducted, nil
+	return result, nil
 }
 
 type batchImageFundingCache struct {

@@ -223,19 +223,23 @@ func TestDeductUsageBillingBalance_ReturnsUserNotFoundWhenNoUserUpdated(t *testi
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-var accountQuotaStateColumns = []string{"quota_used", "quota_limit", "quota_daily_used", "quota_daily_limit", "quota_weekly_used", "quota_weekly_limit"}
+var accountQuotaStateColumns = []string{"quota_used", "quota_limit", "quota_daily_used", "quota_daily_limit", "quota_weekly_used", "quota_weekly_limit", "quota_monthly_used", "quota_monthly_limit"}
 
 func TestAccountQuotaIncrementSQLs_GuardOmittedDimensions(t *testing.T) {
 	for _, daily := range []bool{false, true} {
 		for _, weekly := range []bool{false, true} {
-			query := accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(daily, weekly)]
-			set, where, ok := strings.Cut(query, "WHERE ")
-			require.True(t, ok)
-			require.Equal(t, !daily || !weekly, strings.Contains(where, accountQuotaExtraIsObjectCond), "daily=%v weekly=%v", daily, weekly)
-			require.Equal(t, daily, strings.Contains(set, "'quota_daily_used'"), "daily=%v weekly=%v", daily, weekly)
-			require.Equal(t, weekly, strings.Contains(set, "'quota_weekly_used'"), "daily=%v weekly=%v", daily, weekly)
-			require.Equal(t, !daily, strings.Contains(where, accountQuotaDailyLimitUnsetCond), "daily=%v weekly=%v", daily, weekly)
-			require.Equal(t, !weekly, strings.Contains(where, accountQuotaWeeklyLimitUnsetCond), "daily=%v weekly=%v", daily, weekly)
+			for _, monthly := range []bool{false, true} {
+				query := accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(daily, weekly, monthly)]
+				set, where, ok := strings.Cut(query, "WHERE ")
+				require.True(t, ok)
+				require.Equal(t, !daily || !weekly || !monthly, strings.Contains(where, accountQuotaExtraIsObjectCond), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, daily, strings.Contains(set, "'quota_daily_used'"), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, weekly, strings.Contains(set, "'quota_weekly_used'"), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, monthly, strings.Contains(set, "'quota_monthly_used'"), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, !daily, strings.Contains(where, accountQuotaDailyLimitUnsetCond), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, !weekly, strings.Contains(where, accountQuotaWeeklyLimitUnsetCond), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+				require.Equal(t, !monthly, strings.Contains(where, accountQuotaMonthlyLimitUnsetCond), "daily=%v weekly=%v monthly=%v", daily, weekly, monthly)
+			}
 		}
 	}
 }
@@ -249,16 +253,18 @@ func TestIncrementUsageBillingAccountQuota_UsesStatementMatchingHints(t *testing
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, false)]).
+	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, false, true)]).
 		WithArgs(2.5, int64(9)).
-		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns).AddRow(12.5, 100.0, 2.5, 50.0, 0.0, 0.0))
+		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns).AddRow(12.5, 100.0, 2.5, 50.0, 0.0, 0.0, 22.5, 700.0))
 	mock.ExpectCommit()
 
-	state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, true, false)
+	state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, true, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.InDelta(t, 12.5, state.TotalUsed, 0.000001)
 	require.InDelta(t, 2.5, state.DailyUsed, 0.000001)
+	require.InDelta(t, 22.5, state.MonthlyUsed, 0.000001)
+	require.InDelta(t, 700.0, state.MonthlyLimit, 0.000001)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -272,25 +278,30 @@ func TestIncrementUsageBillingAccountQuota_FallsBackToFullStatementWhenGuardMiss
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(false, false)]).
+	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(false, false, false)]).
 		WithArgs(2.5, int64(9)).
 		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns))
-	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true)]).
+	mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true, true)]).
 		WithArgs(2.5, int64(9)).
-		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns).AddRow(2.5, 0.0, 0.0, 0.0, 2.5, 20.0))
+		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns).AddRow(2.5, 0.0, 0.0, 0.0, 2.5, 20.0, 2.5, 700.0))
 	mock.ExpectCommit()
 
-	state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, false, false)
+	state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, false, false, false)
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.InDelta(t, 2.5, state.WeeklyUsed, 0.000001)
 	require.InDelta(t, 20.0, state.WeeklyLimit, 0.000001)
+	require.InDelta(t, 2.5, state.MonthlyUsed, 0.000001)
+	require.InDelta(t, 700.0, state.MonthlyLimit, 0.000001)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestIncrementUsageBillingAccountQuota_ReturnsNotFoundWhenFullStatementMisses(t *testing.T) {
-	for _, hints := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
+	for _, hints := range [][3]bool{
+		{false, false, false}, {true, false, false}, {false, true, false}, {false, false, true},
+		{true, true, false}, {true, false, true}, {false, true, true}, {true, true, true},
+	} {
 		ctx := context.Background()
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
@@ -298,17 +309,17 @@ func TestIncrementUsageBillingAccountQuota_ReturnsNotFoundWhenFullStatementMisse
 		mock.ExpectBegin()
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
-		mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(hints[0], hints[1])]).
+		mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(hints[0], hints[1], hints[2])]).
 			WithArgs(2.5, int64(9)).
 			WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns))
-		if !(hints[0] && hints[1]) {
-			mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true)]).
+		if !(hints[0] && hints[1] && hints[2]) {
+			mock.ExpectQuery(accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true, true)]).
 				WithArgs(2.5, int64(9)).
 				WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns))
 		}
 		mock.ExpectRollback()
 
-		state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, hints[0], hints[1])
+		state, err := incrementUsageBillingAccountQuota(ctx, tx, 9, 2.5, hints[0], hints[1], hints[2])
 		require.ErrorIs(t, err, service.ErrAccountNotFound, "hints=%v", hints)
 		require.Nil(t, state)
 		require.NoError(t, tx.Rollback())
@@ -391,6 +402,48 @@ func TestCaptureUsageBillingBatchImageBalance_ReleasesRemainder(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 9.75, *result.NewBalance, 0.000001)
 	require.InDelta(t, 0.0, *result.FrozenBalance, 0.000001)
+	require.NoError(t, tx.Commit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCaptureUsageBillingBatchImageBalance_IncrementsAccountQuota(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	mock.ExpectQuery(readBatchImageBonusSQL).WithArgs("", int64(42), int64(0)).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(captureBatchImageHoldSQL).
+		WithArgs(1.0, 0.25, int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0.0))
+	mock.ExpectExec(`UPDATE accounts SET last_used_at = GREATEST\(last_used_at, NOW\(\)\)`).
+		WithArgs(int64(259)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(accountQuotaIncrementSQL).
+		WithArgs(3.752, int64(259)).
+		WillReturnRows(sqlmock.NewRows(accountQuotaStateColumns).AddRow(3.752, 0.0, 0.0, 0.0, 0.0, 0.0, 3.752, 700.0))
+	mock.ExpectQuery(`UPDATE accounts SET extra =`).
+		WithArgs(8, int64(259)).
+		WillReturnRows(sqlmock.NewRows([]string{"used", "limit"}).AddRow(8, 100))
+	mock.ExpectCommit()
+
+	result, err := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
+		UserID:                      42,
+		HoldAmount:                  1,
+		ActualAmount:                0.25,
+		AccountID:                   259,
+		AccountType:                 service.AccountTypeAPIKey,
+		AccountRequestCount:         8,
+		AccountQuotaCost:            3.752,
+		AccountQuotaHasMonthlyLimit: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.QuotaState)
+	require.InDelta(t, 3.752, result.QuotaState.MonthlyUsed, 0.000001)
+	require.InDelta(t, 700.0, result.QuotaState.MonthlyLimit, 0.000001)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }

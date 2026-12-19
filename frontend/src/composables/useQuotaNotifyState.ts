@@ -2,7 +2,7 @@ import { reactive, ref } from 'vue'
 import { adminAPI } from '@/api/admin'
 import { QUOTA_THRESHOLD_TYPE_FIXED, type QuotaThresholdType } from '@/constants/account'
 
-export const QUOTA_NOTIFY_DIMS = ['daily', 'weekly', 'total'] as const
+export const QUOTA_NOTIFY_DIMS = ['daily', 'weekly', 'monthly', 'total'] as const
 export type QuotaNotifyDim = (typeof QUOTA_NOTIFY_DIMS)[number]
 
 interface DimState {
@@ -16,6 +16,7 @@ export function useQuotaNotifyState() {
   const state = reactive<Record<QuotaNotifyDim, DimState>>({
     daily: { enabled: null, threshold: null, thresholdType: null },
     weekly: { enabled: null, threshold: null, thresholdType: null },
+    monthly: { enabled: null, threshold: null, thresholdType: null },
     total: { enabled: null, threshold: null, thresholdType: null },
   })
 
