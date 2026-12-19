@@ -101,12 +101,16 @@ func Load(path string) (c Config, err error) {
 	c.Ref = get("LLM_ACCOUNT_REF")
 	c.Samples = get("SHADOW_SAMPLES_PATH")
 	c.Allowed = map[string]bool{}
-	for _, s := range strings.Split(get("FEISHU_APPROVER_ALLOWLIST"), ",") {
-		s = strings.TrimSpace(s)
-		if !regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`).MatchString(s) {
-			return c, errors.New("invalid approver")
+	allowRaw := get("FEISHU_APPROVER_ALLOWLIST")
+	callbackAny := c.Token != "" || c.Signing != "" || allowRaw != ""
+	if callbackAny {
+		for _, s := range strings.Split(allowRaw, ",") {
+			s = strings.TrimSpace(s)
+			if !regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`).MatchString(s) {
+				return c, errors.New("invalid approver")
+			}
+			c.Allowed[s] = true
 		}
-		c.Allowed[s] = true
 	}
 	u, ok := endpoint(c.Main)
 	if !ok || u.Path != "" || !strings.HasPrefix(c.Key, "adm_sc_") || len(c.Key) < 16 || len(c.Secret) < 32 || c.Mode != "l2" && c.Mode != "l1" {
@@ -116,8 +120,11 @@ func Load(path string) (c Config, err error) {
 	if !ok || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
 		return c, errors.New("analyzer requires a quota-limited user sk- key at an HTTPS /v1 endpoint")
 	}
-	if _, ok = endpoint(c.Webhook); !ok || len(c.Token) < 8 || len(c.Signing) < 32 || c.Signing == c.Secret {
-		return c, errors.New("invalid Feishu settings")
+	if _, ok = endpoint(c.Webhook); !ok {
+		return c, errors.New("invalid Feishu webhook")
+	}
+	if callbackAny && (len(c.Token) < 8 || len(c.Signing) < 32 || c.Signing == c.Secret || len(c.Allowed) == 0) {
+		return c, errors.New("invalid Feishu callback settings")
 	}
 	if c.Proxy != "" {
 		p, e := url.Parse(c.Proxy)

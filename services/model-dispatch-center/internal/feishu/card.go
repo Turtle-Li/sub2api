@@ -69,15 +69,21 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 		text += fmt.Sprintf("\n主 SKU 校验 / 兜底 SKU 可盈利时长（无视频档位时不适用）：%s\n最低倍率 %s", v.Margin, v.Factor)
 	}
 	text += fmt.Sprintf("\nplan_id %s\nplan_hash %s\nrevisions %s\n过期 %s", v.ID, v.Hash, v.Revisions, v.Expires.Format(time.RFC3339))
-	buttons := []any{}
-	for _, decision := range []string{"approve", "reject"} {
-		label, color := "批准", "primary"
-		if decision == "reject" {
-			label, color = "拒绝", "danger"
+	elements := []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}
+	if s.Secret != "" && s.Token != "" && len(s.Allowed) > 0 {
+		buttons := []any{}
+		for _, decision := range []string{"approve", "reject"} {
+			label, color := "批准", "primary"
+			if decision == "reject" {
+				label, color = "拒绝", "danger"
+			}
+			buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{v.ID, v.Hash, string(v.Revisions), decision}})
 		}
-		buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{v.ID, v.Hash, string(v.Revisions), decision}})
+		elements = append(elements, map[string]any{"tag": "action", "actions": buttons})
+	} else {
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "（当前为单向通知模式，暂未启用卡片按钮回调，审批操作请核对 plan_id 后确认）"}})
 	}
-	return s.post(ctx, map[string]any{"msg_type": "interactive", "card": map[string]any{"header": map[string]any{"template": "orange", "title": map[string]string{"tag": "plain_text", "content": title}}, "elements": []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}, map[string]any{"tag": "action", "actions": buttons}}}})
+	return s.post(ctx, map[string]any{"msg_type": "interactive", "card": map[string]any{"header": map[string]any{"template": "orange", "title": map[string]string{"tag": "plain_text", "content": title}}, "elements": elements}})
 }
 
 // Accept signed native encrypted callbacks or v2 events signed by the trusted app gateway.

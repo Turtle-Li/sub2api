@@ -48,6 +48,20 @@ func TestConfig(t *testing.T) {
 			t.Fatal("domestic https analyzer should be allowed", err)
 		}
 	})
+	t.Run("feishu notify-only webhook mode", func(t *testing.T) {
+		t.Setenv("FEISHU_APP_VERIFICATION_TOKEN", "")
+		t.Setenv("FEISHU_SIGNING_SECRET", "")
+		t.Setenv("FEISHU_APPROVER_ALLOWLIST", "")
+		c, err := Load(f)
+		if err != nil || c.Token != "" || c.Signing != "" || len(c.Allowed) != 0 {
+			t.Fatalf("notify-only mode should load cleanly: err=%v", err)
+		}
+		// Partial callback settings must still fail closed.
+		t.Setenv("FEISHU_APP_VERIFICATION_TOKEN", "faketoken")
+		if _, err := Load(f); err == nil {
+			t.Fatal("partial callback settings must fail closed")
+		}
+	})
 	if e = os.Chmod(f, 0644); e != nil {
 		t.Fatal(e)
 	}
