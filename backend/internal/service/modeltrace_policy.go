@@ -68,17 +68,17 @@ func modelTraceFormatAccountLabel(account *Account) string {
 	for _, r := range strings.TrimSpace(account.Name) {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			if b.Len() > 0 && !lastSpace {
-				b.WriteByte(' ')
+				_ = b.WriteByte(' ')
 				lastSpace = true
 				runes++
 			}
 			continue
 		}
 		if runes >= modelTraceMaxDisplayAccountNameRunes {
-			b.WriteString("...")
+			_, _ = b.WriteString("...")
 			break
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		lastSpace = false
 		runes++
 	}
