@@ -352,9 +352,21 @@ onBeforeUnmount(() => {
     <section class="tt-hero">
       <div class="tt-hero-ambient" aria-hidden="true"></div>
       <div class="tt-container tt-hero-inner">
-        <div class="tt-hero-badge">
-          <Sparkles :size="14" />
-          <span>TTAPI 官方文档中心</span>
+        <div class="tt-hero-top-pills">
+          <div class="tt-hero-badge">
+            <Sparkles :size="14" />
+            <span>TTAPI 官方文档中心</span>
+          </div>
+          <a
+            href="https://ttapi.cloud/status"
+            target="_blank"
+            rel="noopener"
+            class="tt-hero-status-pill"
+          >
+            <span class="tt-live-dot" aria-hidden="true"></span>
+            <span>模型服务状态</span>
+            <ExternalLink :size="12" class="tt-hero-status-ext" />
+          </a>
         </div>
 
         <h1 class="tt-hero-title">
@@ -448,18 +460,18 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="tt-hero-cta">
+          <a href="https://ttapi.cloud/model-plaza" target="_blank" rel="noopener" class="tt-btn-secondary">
+            <span>查看实时模型广场</span>
+            <ExternalLink :size="15" />
+          </a>
           <a href="/guide/quickstart" class="tt-btn-primary">
             <BookOpen :size="16" />
             <span>3 分钟快速接入</span>
             <ArrowRight :size="16" />
           </a>
-          <a href="https://ttapi.cloud/model-plaza" target="_blank" rel="noopener" class="tt-btn-secondary">
-            <span>查看实时模型广场</span>
+          <a href="https://ttapi.cloud/dashboard" target="_blank" rel="noopener" class="tt-btn-secondary">
+            <span>进入 TTAPI 控制台</span>
             <ExternalLink :size="15" />
-          </a>
-          <a href="https://ttapi.cloud/status" target="_blank" rel="noopener" class="tt-btn-ghost">
-            <span class="tt-live-dot" aria-hidden="true"></span>
-            <span>模型服务状态</span>
           </a>
         </div>
       </div>
@@ -660,6 +672,15 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 
+.tt-hero-top-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
 .tt-hero-badge {
   display: inline-flex;
   align-items: center;
@@ -671,7 +692,31 @@ onBeforeUnmount(() => {
   color: var(--vp-c-brand-1);
   font-size: 12.5px;
   font-weight: 600;
-  margin-bottom: 22px;
+}
+
+.tt-hero-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: var(--tt-text-primary) !important;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+}
+
+.tt-hero-status-pill:hover {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.15);
+  transform: translateY(-1px);
+}
+
+.tt-hero-status-ext {
+  color: var(--tt-text-muted);
 }
 
 .tt-hero-title {
@@ -968,7 +1013,14 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 14px;
+}
+
+.tt-hero-cta > a {
+  min-height: 44px;
+  min-width: 196px;
+  justify-content: center;
+  box-sizing: border-box;
 }
 
 .tt-btn-primary {
@@ -1003,29 +1055,13 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
   text-decoration: none !important;
-  transition: border-color 0.18s ease, background-color 0.18s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
 }
 
 .tt-btn-secondary:hover {
   border-color: var(--vp-c-brand-1);
   background: var(--vp-c-brand-soft);
-}
-
-.tt-btn-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-radius: 999px;
-  color: var(--tt-text-secondary) !important;
-  font-size: 13.5px;
-  font-weight: 550;
-  text-decoration: none !important;
-  transition: color 0.16s ease;
-}
-
-.tt-btn-ghost:hover {
-  color: var(--tt-text-primary) !important;
+  transform: translateY(-1px);
 }
 
 .tt-live-dot {
