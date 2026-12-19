@@ -376,8 +376,6 @@ func TestModelPlazaMedia_VideoExampleMatchesVideoStudioQuoteFor(t *testing.T) {
 				switch pm.ID {
 				case CCVideo20Model, CCVideoKling45RefModel:
 					require.Equal(t, MediaPlazaPricingModeBasePlusSecond, pm.Pricing.Mode)
-				case MuseVideoModel:
-					require.Equal(t, MediaPlazaPricingModePerVideo, pm.Pricing.Mode)
 				default:
 					require.Equal(t, MediaPlazaPricingModePerSecond, pm.Pricing.Mode)
 				}
@@ -432,6 +430,10 @@ func TestModelPlazaMedia_AllFiveModesBundlesVisibilityAndRevisionCache(t *testin
 					{TierLabel: "720p:base", PerRequestPrice: ptrF64(3.20)},
 					{TierLabel: "720p:step", PerRequestPrice: ptrF64(0.80)},
 				},
+			},
+			{
+				Platform: PlatformOpenAI, Models: []string{MuseVideoModel}, BillingMode: BillingModePerRequest, Currency: PricingCurrencyCNY,
+				PerRequestPrice: ptrF64(1.80),
 			},
 		},
 		UpdatedAt: now,
@@ -621,6 +623,22 @@ func TestModelPlazaMedia_AllFiveModesBundlesVisibilityAndRevisionCache(t *testin
 	require.True(t, modesSeen[MediaPlazaPricingModeBasePlusSecond])
 	require.True(t, modesSeen[MediaPlazaPricingModePerVideo])
 	require.True(t, modesSeen[MediaPlazaPricingModePerMillionChars])
+
+	// Group 50 Muse per_request card must emit per_video at exact 1.80 CNY (never multiplied by default seconds).
+	var musePerReq *MediaPlazaModel
+	for i := range byID[50].Models {
+		if byID[50].Models[i].ID == MuseVideoModel {
+			musePerReq = &byID[50].Models[i]
+			break
+		}
+	}
+	require.NotNil(t, musePerReq)
+	require.Equal(t, MediaPlazaPricingModePerVideo, musePerReq.Pricing.Mode)
+	require.Len(t, musePerReq.Pricing.Tiers, 1)
+	require.NotNil(t, musePerReq.Pricing.Tiers[0].PricePerVideo)
+	require.InDelta(t, 1.80, *musePerReq.Pricing.Tiers[0].PricePerVideo, 1e-9)
+	require.NotNil(t, musePerReq.Example)
+	require.InDelta(t, 1.80, musePerReq.Example.Amount, 1e-9)
 
 	// Group 45 surfaced via bundle only, using leaf's independent image rate (0.8), NOT bundle's 9.99!
 	g45 := byID[45]

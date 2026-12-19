@@ -1126,7 +1126,9 @@ func effectiveVideoTiers(g *Group, cm *cachedMediaPlazaModel, effectiveRate floa
 				continue
 			}
 			var pv float64
-			if cm.videoRawRate > 0 && cm.videoExampleSecs > 0 {
+			if cm.videoPerRequest {
+				pv = QuantizeUsageBillingAmount(cm.videoPerRequestPreRate * effectiveRate)
+			} else if cm.videoRawRate > 0 && cm.videoExampleSecs > 0 {
 				key := &APIKey{Group: g, GroupID: &g.ID}
 				pv, _ = quoteVideoTierAmount(cm.videoRawRate, cm.videoExampleSecs, effectiveRate, cm.videoConsumption, currencyPolicy, key)
 			} else {
