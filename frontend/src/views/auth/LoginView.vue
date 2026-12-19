@@ -70,7 +70,7 @@
             <span></span>
             <router-link
               v-if="passwordResetEnabled && !backendModeEnabled"
-              to="/forgot-password"
+              :to="forgotPasswordLink"
               class="text-sm font-medium text-violet-600 transition-colors hover:text-violet-500 dark:text-violet-300 dark:hover:text-violet-200"
             >
               {{ t('auth.forgotPassword') }}
@@ -345,6 +345,11 @@ const totpModalRef = ref<InstanceType<typeof TotpLoginModal> | null>(null)
 const formData = reactive({
   email: '',
   password: ''
+})
+
+const forgotPasswordLink = computed(() => {
+  const email = formData.email.trim()
+  return email ? { path: '/forgot-password', query: { email } } : '/forgot-password'
 })
 
 const errors = reactive({

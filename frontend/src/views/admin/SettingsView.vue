@@ -1572,11 +1572,20 @@
                 v-if="form.email_verify_enabled && form.password_reset_enabled"
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
-                <label
-                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
-                >
-                  {{ t("admin.settings.registration.frontendUrl") }}
-                </label>
+                <div class="mb-2 flex items-center justify-between gap-2">
+                  <label
+                    class="block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {{ t("admin.settings.registration.frontendUrl") }}
+                  </label>
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
+                    @click="fillCurrentFrontendOrigin"
+                  >
+                    {{ t("admin.settings.registration.useCurrentOrigin") }}
+                  </button>
+                </div>
                 <input
                   v-model="form.frontend_url"
                   type="url"
@@ -1586,7 +1595,13 @@
                   "
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.registration.frontendUrlHint") }}
+                  {{ t("admin.settings.registration.frontendUrlBuiltInNotice") }}
+                </p>
+                <p
+                  v-if="passwordResetLinkPreview"
+                  class="mt-1.5 truncate font-mono text-xs text-gray-500 dark:text-gray-400"
+                >
+                  {{ t("admin.settings.registration.frontendUrlPreviewLabel") }}{{ passwordResetLinkPreview }}
                 </p>
               </div>
 
@@ -10276,6 +10291,22 @@ const form = reactive<SettingsForm>({
   // Allow user view error requests
   allow_user_view_error_requests: false,
 });
+
+const passwordResetLinkPreview = computed(() => {
+  const configured = form.frontend_url.trim().replace(/\/+$/, "");
+  const fallbackOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin.replace(/\/+$/, "")
+      : "";
+  const base = configured || fallbackOrigin;
+  return base ? `${base}/reset-password?email=...&token=...` : "";
+});
+
+function fillCurrentFrontendOrigin(): void {
+  if (typeof window !== "undefined" && window.location?.origin) {
+    form.frontend_url = window.location.origin.replace(/\/+$/, "");
+  }
+}
 
 let loadedRechargeOptionsJSON = "[]";
 let loadedRecommendedRechargeAmount = 0;
