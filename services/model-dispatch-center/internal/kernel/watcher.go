@@ -46,7 +46,7 @@ func (k *Kernel) samples(ctx context.Context) error {
 func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 	c, e := k.Main.GetCatalog(ctx, "")
 	if e != nil {
-		if k.Main.Ready() {
+		if k.Main.Ready() || src.Domain() == "video.cc" {
 			_, _, reset := Observe(k.DB, src.Domain(), plugin.UpstreamSnapshot{}, nil, time.Now())
 			return errors.Join(e, reset)
 		}
@@ -64,15 +64,22 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 		obs, e = src.Normalize(s)
 	}
 	if !k.Main.Ready() {
-		return mainclient.ErrPaused
+		if src.Domain() != "video.cc" {
+			return mainclient.ErrPaused
+		}
+		e = errors.Join(e, mainclient.ErrPaused)
 	}
 	if e != nil {
 		_, _, reset := Observe(k.DB, src.Domain(), plugin.UpstreamSnapshot{}, nil, time.Now())
 		return errors.Join(e, reset)
 	}
-	ready, alerts, e := Observe(k.DB, src.Domain(), s, obs, time.Now())
+	ready, alerts, e := Observe(k.DB, src.Domain(), s, obs, time.Now(), ObserveOptions{DelistConfirmWindow: k.DelistConfirmWindow})
 	if e != nil {
-		return e
+		if src.Domain() != "video.cc" {
+			return e
+		}
+		_, _, reset := Observe(k.DB, src.Domain(), plugin.UpstreamSnapshot{}, nil, time.Now())
+		return errors.Join(e, reset)
 	}
 	for _, msg := range alerts {
 		k.alert(ctx, src.Domain()+" "+msg)

@@ -144,7 +144,7 @@ var registryCache struct {
 	entries []*registrySnapshot
 }
 var dispatchID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,126}$`)
-var registryResolutions = []string{"480p", "720p", "1080p"}
+var registryResolutions = []string{"480p", "720p", "1080p", "4k"}
 
 func currentRegistry() *registrySnapshot { return activeRegistry.Load() }
 func (s ccModelSpec) orderable() bool    { return s.Status == "active" || s.Status == "canary" }
@@ -278,8 +278,11 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 		if m.orderable() && len(r.skus[m.ID]) == 0 {
 			return nil, errors.New("missing sku: " + m.ID)
 		}
-		m.SpecSHA256 = ""
-		m.SpecSHA256 = ccHash([]any{m, r.skus[m.ID]})
+		// The activation clock is not a model capability. Plan and Apply
+		// compile independently; the revision digest still binds the full payload.
+		spec := m
+		spec.SpecSHA256, spec.DelistedAt, spec.PlazaNoticeUntil = "", nil, nil
+		m.SpecSHA256 = ccHash([]any{spec, r.skus[m.ID]})
 		r.models[m.ID] = m
 		r.payload.Models[i] = m
 	}

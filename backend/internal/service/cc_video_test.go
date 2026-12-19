@@ -17,7 +17,7 @@ func ccTestAccount() *Account {
 }
 func ccTestCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
 	spec, _ := ccModelSpecFor(model)
-	tierPrices := map[string]float64{"480p": 0.36, "720p": 0.55, "1080p": 0.85}
+	tierPrices := map[string]float64{"480p": 0.36, "720p": 0.55, "1080p": 0.85, "4k": 0.63}
 	switch model {
 	case CCVideoPortraitModel:
 		tierPrices = map[string]float64{"480p": 0.42, "720p": 0.65}
@@ -193,7 +193,7 @@ func TestCCVideoCatalogueAndIsolation(t *testing.T) {
 		require.NotContains(t, string(data), "sd-2-")
 		require.NotContains(t, string(data), "cc-kling-")
 		require.NotContains(t, string(data), "route_revision")
-		for _, size := range []string{"3840x2160", "480p", "4K"} {
+		for _, size := range []string{"7680x4320", "480p", "4K"} {
 			_, ok := ResolveCCVideoPlan(k.Group, model, size, spec.MinSeconds, false, 1, a)
 			require.False(t, ok)
 		}
@@ -291,7 +291,7 @@ func TestCCVideoQuoteBindsRouteAndPrice(t *testing.T) {
 }
 
 func TestCCVideoBasePlusStepPricing(t *testing.T) {
-	require.Equal(t, []string{"480p", "720p", "1080p"}, CCVideoAdminPriceTiers(CCVideoModel))
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, CCVideoAdminPriceTiers(CCVideoModel))
 	require.Equal(t, []string{"720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20Model))
 	require.Equal(t, []string{"720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20FastModel))
 	require.Equal(t, []string{"480p:base", "480p:step", "720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20MiniModel))
@@ -796,4 +796,21 @@ func TestCCVideoKling45PayloadValidationAndPricing(t *testing.T) {
 	require.InDelta(t, 6.90, cat.SizeQuotes["1920x1080"][4], 1e-8)
 	require.InDelta(t, 19.20, cat.SizeQuotes["1920x1080"][45], 1e-8)
 	require.InDelta(t, 4.40, cat.Quotes[4], 1e-8, "default quotes table should point to 832x480 when 720p does not exist")
+}
+
+func TestCCVideo4KResolutionPlanAndDispatch(t *testing.T) {
+	req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"seedance-2.5","prompt":"aerial coastline","seconds":5,"resolution":"4k","ratio":"16:9"}`))
+	require.NoError(t, err)
+	require.Equal(t, "3840x2160", req.Size)
+	res, ratio := ccCanvas(CCVideoModel, req.Size)
+	require.Equal(t, "4k", res)
+	require.Equal(t, "16:9", ratio)
+
+	k, accounts := ccTestCard(CCVideoModel)
+	d, quoteID := ccPriceTable(k.Group, CCVideoModel, 1, accounts).quote(k, "3840x2160", 5, false)
+	require.True(t, d.OK)
+	require.NotEmpty(t, quoteID)
+	require.Equal(t, "cc-sd2.5-4k", d.Plan.UpstreamModel)
+	require.Equal(t, "4k", d.Plan.Resolution)
+	require.InDelta(t, 3.15, d.Plan.FinalAmount, 1e-8)
 }

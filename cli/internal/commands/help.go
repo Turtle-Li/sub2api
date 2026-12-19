@@ -174,6 +174,7 @@ Flags highlight (run 'ttapi video quote --help' or 'ttapi video generate --help'
   References:  [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
   Frame/reference mixing, typed media, duration and prompt limits follow the server catalogue.
   Capabilities are cached for 5 minutes per server and profile. Legacy limits apply offline.
+  4K note:     4K resolution currently has a higher failure rate; failed jobs are automatically refunded in full (zero charge).
 
 Examples:
   ttapi video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json

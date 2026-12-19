@@ -92,10 +92,26 @@ func (s *Store) CheckContinuity(now time.Time, interval time.Duration) error {
 	}
 	n, e := strconv.ParseInt(last, 10, 64)
 	if e != nil || now.Unix() < n || now.Sub(time.Unix(n, 0)) > 2*interval+time.Minute {
-		_, e = s.Exec("DELETE FROM meta WHERE key='l2_since'")
-		return e
+		return s.Transaction(func(tx *sql.Tx) error {
+			if _, err := tx.Exec("DELETE FROM meta WHERE key='l2_since'"); err != nil {
+				return err
+			}
+			return ResetUnconfirmedDelistings(tx, 0)
+		})
 	}
 	return nil
+}
+
+// ResetUnconfirmedDelistings revokes notices after recovery, a failed poll,
+// a batch fuse, or a polling gap (poll=0). Registry CAS cannot see a recovery.
+func ResetUnconfirmedDelistings(tx *sql.Tx, poll int64) error {
+	if _, err := tx.Exec(`UPDATE proposals SET status='expired' WHERE source='video.cc' AND status IN ('draft','planned','pending_approval')
+ AND json_extract(CAST(body AS TEXT),'$.Action')='delist_model' AND NOT EXISTS
+ (SELECT 1 FROM sku_stability_state WHERE source=proposals.source AND sku='missing:'||proposals.model AND last_seen=?)`, poll); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE sku_stability_state SET streak=0,first_stable=0 WHERE source='video.cc' AND sku LIKE 'missing:%' AND last_seen<>? AND streak>0`, poll)
+	return err
 }
 
 func (s *Store) Automatic(domain string, now time.Time) bool {

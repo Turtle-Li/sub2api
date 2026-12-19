@@ -235,4 +235,40 @@ describe('image wallet model admin directory', () => {
     expect(updateGroup).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('displays delisted and hidden video plaza badges and passes active replacement candidates', async () => {
+    vi.mocked(getMediaStudioModelPolicy).mockResolvedValue({
+      policy: {
+        revision: 'e'.repeat(64),
+        models: {
+          image: {},
+          video: {
+            'seedance-2.0': { disabled: false, plaza_status: 'hidden' },
+          },
+        },
+      },
+      video: {
+        enabled: true,
+        models: [
+          video('seedance-2.6', 'Seedance 2.6'),
+          video('seedance-2.5', 'Seedance 2.5', {
+            registry_status: 'delisted',
+            replacement_model: 'seedance-2.6',
+          }),
+          video('seedance-2.0', 'Seedance 2.0'),
+        ],
+      },
+    })
+    const wrapper = mount(MediaModelDirectory)
+    await flushPromises()
+
+    const items = wrapper.findAll('li').map((row) => row.text())
+    expect(items.find((row) => row.includes('(seedance-2.5)'))).toContain('已下架（替代：seedance-2.6）')
+    expect(items.find((row) => row.includes('(seedance-2.0)'))).toContain('广场已隐藏')
+
+    await wrapper.get('[aria-label="编辑启停与原价：Seedance 2.5"]').trigger('click')
+    const options = wrapper.findAll('datalist option').map((el) => el.attributes('value'))
+    expect(options).toEqual(['seedance-2.6', 'seedance-2.0'])
+    wrapper.unmount()
+  })
 })

@@ -107,31 +107,83 @@
           <article
             v-for="model in group.models"
             :key="`${group.id}-${model.id}`"
-            class="flex flex-col justify-between rounded-xl border border-gray-200/75 bg-white p-4 dark:border-white/[0.08] dark:bg-dark-900/40"
+            class="flex flex-col justify-between rounded-xl border p-4 transition-colors"
+            :class="modelCardClass(model)"
+            :data-availability="modelAvailability(model)"
             data-testid="plaza-media-model-card"
           >
             <div class="space-y-3">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <h4 class="truncate text-sm font-semibold text-gray-900 dark:text-white" :title="model.label">
-                    {{ model.label }}
-                  </h4>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <h4 class="truncate text-sm font-semibold text-gray-900 dark:text-white" :title="model.label">
+                      {{ model.label }}
+                    </h4>
+                    <span
+                      v-if="modelAvailability(model) !== 'available'"
+                      class="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] font-medium"
+                      :class="statusBadgeClass(model)"
+                      data-testid="plaza-model-status-badge"
+                    >
+                      {{ statusLabel(model) }}
+                    </span>
+                  </div>
                   <p class="mt-0.5 truncate font-mono text-[11px] text-gray-400 dark:text-zinc-500" :title="model.id">
                     {{ model.id }}
                   </p>
                 </div>
                 <button
+                  v-if="modelAvailability(model) !== 'delisted'"
                   type="button"
-                  class="shrink-0 rounded-full border border-gray-200 px-2.5 py-0.5 text-[11px] font-medium text-gray-600 transition-colors hover:border-gray-300 hover:text-gray-900 dark:border-white/12 dark:text-zinc-300 dark:hover:border-white/25 dark:hover:text-white"
+                  class="shrink-0 rounded-full border border-gray-200 px-2.5 py-0.5 text-[11px] font-medium text-gray-600 transition-colors hover:border-gray-300 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/12 dark:text-zinc-300 dark:hover:border-white/25 dark:hover:text-white"
+                  :disabled="modelAvailability(model) === 'temporarily_unavailable'"
                   @click="copyModelId(model.id)"
                 >
                   {{ copiedId === model.id ? t('modelPlazaMedia.copied') : t('modelPlazaMedia.copyId') }}
                 </button>
               </div>
 
+              <p
+                v-if="modelAvailability(model) === 'temporarily_unavailable'"
+                class="rounded-lg border border-amber-200/70 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+                data-testid="plaza-model-maintenance-hint"
+              >
+                {{ t('modelPlazaMedia.status.temporarilyUnavailableHint') }}
+              </p>
+
+              <div
+                v-if="modelAvailability(model) === 'delisted'"
+                class="space-y-2 rounded-lg border border-gray-200/80 bg-gray-100/80 px-3 py-2.5 text-xs text-gray-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300"
+                data-testid="plaza-model-delisted-notice"
+              >
+                <p>{{ t('modelPlazaMedia.status.delistedHint') }}</p>
+                <div
+                  v-if="model.replacement_model"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary-200/80 bg-white/90 px-2.5 py-1.5 text-primary-700 dark:border-primary-500/30 dark:bg-dark-900/60 dark:text-primary-300"
+                  data-testid="plaza-model-replacement"
+                >
+                  <span class="font-medium">
+                    {{ t('modelPlazaMedia.status.recommendedReplacement', { model: model.replacement_model }) }}
+                  </span>
+                  <button
+                    type="button"
+                    class="shrink-0 rounded-full border border-primary-200 px-2 py-0.5 text-[11px] font-medium transition-colors hover:border-primary-400 hover:text-primary-900 dark:border-primary-500/40 dark:hover:text-white"
+                    data-testid="copy-replacement-model-btn"
+                    @click="copyModelId(model.replacement_model)"
+                  >
+                    {{
+                      copiedId === model.replacement_model
+                        ? t('modelPlazaMedia.copied')
+                        : t('modelPlazaMedia.status.copyReplacement')
+                    }}
+                  </button>
+                </div>
+              </div>
+
               <PlazaMediaPriceCell
-                :pricing="model.pricing"
-                :example="model.example"
+                v-else-if="hasDisplayPricing(model.pricing)"
+                :pricing="model.pricing!"
+                :example="modelAvailability(model) === 'available' ? model.example : undefined"
                 :official="model.official"
               />
             </div>
@@ -185,10 +237,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   getModelPlazaMedia,
+  type MediaPlazaAvailability,
   type MediaPlazaBundleSlot,
   type MediaPlazaCatalog,
   type MediaPlazaGroup,
   type MediaPlazaKind,
+  type MediaPlazaModel,
+  type MediaPlazaPricing,
 } from '@/api/modelPlazaMedia'
 import PlazaBundleCard from './PlazaBundleCard.vue'
 import PlazaMediaPriceCell from './PlazaMediaPriceCell.vue'
@@ -321,6 +376,46 @@ function handleJumpLeaf(slot: MediaPlazaBundleSlot) {
     const el = document.getElementById(`plaza-media-group-${slot.leaf_group_id}`)
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
+}
+
+function modelAvailability(model: MediaPlazaModel): MediaPlazaAvailability {
+  if (model.availability === 'delisted' || model.availability === 'temporarily_unavailable') {
+    return model.availability
+  }
+  return 'available'
+}
+
+function modelCardClass(model: MediaPlazaModel): string {
+  const status = modelAvailability(model)
+  if (status === 'delisted') {
+    return 'border-gray-200/60 bg-gray-50/90 opacity-75 grayscale-[0.45] dark:border-white/[0.06] dark:bg-dark-900/25'
+  }
+  if (status === 'temporarily_unavailable') {
+    return 'border-gray-200/70 bg-gray-50/75 opacity-80 grayscale-[0.3] dark:border-white/[0.07] dark:bg-dark-900/30'
+  }
+  return 'border-gray-200/75 bg-white dark:border-white/[0.08] dark:bg-dark-900/40'
+}
+
+function statusBadgeClass(model: MediaPlazaModel): string {
+  if (modelAvailability(model) === 'delisted') {
+    return 'bg-gray-200/90 text-gray-700 dark:bg-white/10 dark:text-zinc-300'
+  }
+  return 'bg-amber-100/90 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
+}
+
+function statusLabel(model: MediaPlazaModel): string {
+  if (modelAvailability(model) === 'delisted') {
+    return t('modelPlazaMedia.status.delisted')
+  }
+  return t('modelPlazaMedia.status.temporarilyUnavailable')
+}
+
+function hasDisplayPricing(pricing?: MediaPlazaPricing): boolean {
+  if (!pricing) return false
+  if (pricing.mode === 'per_million_chars') {
+    return Number.isFinite(pricing.display_per_10k_chars) && pricing.display_per_10k_chars > 0
+  }
+  return Array.isArray(pricing.tiers) && pricing.tiers.length > 0
 }
 
 function kindLabel(kind: MediaPlazaKind): string {

@@ -48,8 +48,34 @@ type MediaStudioOfficialPrice struct {
 }
 
 type MediaStudioModelPolicy struct {
-	Disabled       bool                                `json:"disabled"`
-	OfficialPrices map[string]MediaStudioOfficialPrice `json:"official_prices"`
+	PlazaStatus      string                              `json:"plaza_status,omitempty"`
+	ReplacementModel string                              `json:"replacement_model,omitempty"`
+	PlazaNoticeUntil string                              `json:"plaza_notice_until,omitempty"`
+	Disabled         bool                                `json:"disabled"`
+	OfficialPrices   map[string]MediaStudioOfficialPrice `json:"official_prices"`
+}
+
+func (p MediaStudioModelPolicy) IsPaused() bool {
+	return p.Disabled || p.PlazaStatus == MediaPlazaAvailabilityDelisted
+}
+
+func (p MediaStudioModelPolicy) validPlaza(kind MediaStudioKind, model string) bool {
+	if kind != MediaStudioVideo {
+		return p.PlazaStatus == "" && p.ReplacementModel == "" && p.PlazaNoticeUntil == ""
+	}
+	switch p.PlazaStatus {
+	case "", "auto", "hidden", MediaPlazaAvailabilityDelisted:
+	default:
+		return false
+	}
+	if p.ReplacementModel != "" && (!mediaStudioModelID.MatchString(p.ReplacementModel) || strings.EqualFold(p.ReplacementModel, model)) {
+		return false
+	}
+	if p.PlazaNoticeUntil != "" {
+		_, err := time.Parse(time.DateOnly, p.PlazaNoticeUntil)
+		return err == nil
+	}
+	return true
 }
 
 type MediaStudioPolicy struct {
@@ -159,7 +185,7 @@ func mediaStudioPriceUnit(kind MediaStudioKind, model, tier string) MediaStudioP
 }
 
 func mediaStudioVideoOfficialTiers(model string) []string {
-	if spec, ok := ccModelSpecFor(model); ok {
+	if spec, ok := currentRegistry().models[model]; ok && (spec.orderable() || spec.Status == "delisted") {
 		return slices.Clone(spec.Resolutions)
 	}
 	if spec, ok := goodPutWanSpec(model); ok {
@@ -187,7 +213,7 @@ func mediaStudioVideoOfficialTiers(model string) []string {
 }
 
 func (c MediaStudioPolicyChange) valid() bool {
-	if !mediaStudioModelID.MatchString(c.Model) || c.Model != normalizeChannelPricingModelName(c.Model) || c.Policy.OfficialPrices == nil {
+	if !mediaStudioModelID.MatchString(c.Model) || c.Model != normalizeChannelPricingModelName(c.Model) || c.Policy.OfficialPrices == nil || !c.Policy.validPlaza(c.Kind, c.Model) {
 		return false
 	}
 	if c.Kind == MediaStudioImage {
@@ -198,7 +224,7 @@ func (c MediaStudioPolicyChange) valid() bool {
 		if !IsAudioWalletTTSModel(c.Model) {
 			return false
 		}
-	} else if c.Kind != MediaStudioVideo || !isVideoStudioCatalogueModel(c.Model) {
+	} else if c.Kind != MediaStudioVideo || !isVideoStudioCatalogueModel(c.Model) && currentRegistry().models[c.Model].Status != "delisted" {
 		return false
 	}
 	for tier, price := range c.Policy.OfficialPrices {
@@ -244,6 +270,11 @@ func decodeMediaStudioPolicy(raw string) (MediaStudioPolicySnapshot, error) {
 	}
 	if snapshot.Models.Video == nil {
 		snapshot.Models.Video = make(map[string]MediaStudioModelPolicy)
+	}
+	for model, policy := range snapshot.Models.Video {
+		if !policy.validPlaza(MediaStudioVideo, model) {
+			return snapshot, ErrMediaStudioPolicyInvalid
+		}
 	}
 	snapshot.Revision = mediaStudioPolicyRevision(raw)
 	return snapshot, nil

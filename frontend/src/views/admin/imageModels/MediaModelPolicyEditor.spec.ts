@@ -126,4 +126,56 @@ describe('model policy editor', () => {
     })
     wrapper.unmount()
   })
+
+  it('saves video plaza delisted status, replacement model, and notice cutoff while rejecting self replacement', async () => {
+    const savedPolicy = {
+      disabled: false,
+      official_prices: {},
+      plaza_status: 'delisted' as const,
+      replacement_model: 'seedance-2.6',
+      plaza_notice_until: '2027-01-05',
+    }
+    vi.mocked(updateMediaStudioModelPolicy).mockResolvedValue({
+      revision: revision('d'),
+      models: { image: {}, video: { 'seedance-2.5': savedPolicy } },
+    })
+    const wrapper = mount(MediaModelPolicyEditor, {
+      props: {
+        kind: 'video',
+        model: 'seedance-2.5',
+        label: 'Seedance 2.5',
+        tiers: ['720p'],
+        policy: emptyPolicy,
+        replacementOptions: ['seedance-2.6', 'seedance-2.5'],
+      },
+    })
+
+    expect(wrapper.find('[data-testid="video-plaza-lifecycle-section"]').exists()).toBe(true)
+    await wrapper.get('[data-field="plaza_status"]').setValue('delisted')
+    await wrapper.get('[data-field="replacement_model"]').setValue('seedance-2.5')
+    expect(wrapper.get('[role="alert"]').text()).toContain('不能与当前模型相同')
+    expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+
+    await wrapper.get('[data-field="replacement_model"]').setValue('seedance-2.6')
+    await wrapper.get('[data-field="plaza_notice_until"]').setValue('2027-01-05')
+    expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(updateMediaStudioModelPolicy).toHaveBeenCalledWith({
+      kind: 'video',
+      model: 'seedance-2.5',
+      expected_revision: emptyPolicy.revision,
+      policy: savedPolicy,
+    })
+    wrapper.unmount()
+  })
+
+  it('does not show the video plaza lifecycle section for image models', () => {
+    const wrapper = mount(MediaModelPolicyEditor, {
+      props: { kind: 'image', model: 'wan2.7-image', label: 'Wan 2.7', tiers: ['1K'], policy: emptyPolicy },
+    })
+    expect(wrapper.find('[data-testid="video-plaza-lifecycle-section"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

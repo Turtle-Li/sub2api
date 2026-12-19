@@ -418,4 +418,58 @@ type DomainPlugin interface {
   - 稳定窗口：同一 SKU 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
   - 迟滞带：成本变动 `<5%` 不调价；变化需持续 `≥2` 次且 `≥1h`；涨价可申请 L1，降价强制 L2 且 7 天最多 1 次；同档位 24h 最多变更 1 次；暴涨 `≥50%` 不跟涨、隔离 SKU + P0 告警
   - 每日新增上限：`≤2` 个新逻辑模型/上游/天
+
+---
+
+## 5. 视频模型下架生命周期与模型广场动态打标契约（仅视频，不含 LLM）
+
+### 5.1 对用户零暴露“上游”原则（硬性产品红线）
+- 面向用户的公开接口（`/api/v1/model-plaza/media`）与所有用户侧前端文案（模型广场等）**严禁**出现「上游」「渠道」「冷却」「代理」「upstream」「relay」「cooling」等暴露中转身份的字眼。
+- 仅暴露源头视角的中性三态 `availability`：
+  - `available`（正常可调用；兼容旧客户端可省略或显式返回 `"available"`）
+  - `temporarily_unavailable`（短期波动/维护中：保留卡片但置灰，显示 **「暂不可用」** + **「当前维护中，稍后恢复」**，恢复后自动还原）
+  - `delisted`（经人工确认正式下架：公告过渡期内保留卡片但置灰，显示 **「已下架」** + 可选 **「推荐替代：`<replacement_model>`」**，隐藏价格与下单入口；超过公告截止时间或人工设为隐藏后从广场彻底隐藏）
+
+### 5.2 主站注册表与 `MediaStudioModelPolicy` 增量契约
+1. **增量 SQL 迁移**（`backend/migrations/fork_202612192359_video_model_plaza_lifecycle.sql`）：
+   ```sql
+   ALTER TABLE video_model_registry_models
+     ADD COLUMN IF NOT EXISTS replacement_model text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS delisted_at timestamptz,
+     ADD COLUMN IF NOT EXISTS plaza_notice_until timestamptz;
+   ```
+2. **`DynamicCCModelSpec` / `ccModelSpec` 新增可选字段**（`omitempty`，不影响未下架模型既有 `SpecSHA256`）：
+   - `replacement_model` (`string`)
+   - `delisted_at` (`*time.Time`, RFC3339)
+   - `plaza_notice_until` (`*time.Time`, RFC3339)
+3. **`dispatchVideo`（`POST /api/v1/admin/dispatch/plan` 与 `/apply` 的 `video_payload`）在 `action="delist_model"` 时新增可选字段**：
+   - `replacement_model` (`string`, 可选；非空时须匹配 `dispatchID` 且不等于自身)
+   - `plaza_notice_days` (`*int`, 可选；`nil` 默认 `14` 天，`0` 表示立刻不在广场公示，`1..90` 表示公示 N 天；`restore_model` 时自动清空 `replacement_model` / `delisted_at` / `plaza_notice_until`)
+   - **空分组更新放行**：当 `action == "delist_model"` 且全站所有托管组白名单均已不含该模型时，允许 `group_updates` 为空数组，仅将注册表状态置为 `delisted` 并写入广场公告元数据。
+4. **管理后台入口 B（`MediaStudioModelPolicy`，`PUT /api/v1/admin/media-studio/model-policy`）新增可选字段**（`omitempty`）：
+   - `plaza_status`: `"" | "auto" | "delisted" | "hidden"`
+   - `replacement_model`: `string`（非空时须匹配 `mediaStudioModelID` 且不等于自身）
+   - `plaza_notice_until`: `string`（可选 `YYYY-MM-DD`，按 UTC 当日结束 `23:59:59Z` 判定过期）
+   - 当 `plaza_status == "delisted"` 时，新单准入与 `disabled == true` 等效拒绝（不接收新单，不影响历史已下单任务）。
+5. **公开模型广场 `MediaPlazaModel` 新增可选字段**（`omitempty`）：
+   - `availability`: `"available" | "temporarily_unavailable" | "delisted"`
+   - `replacement_model`: `string`
+   - `delisted_at`: `string`（RFC3339）
+   - `plaza_notice_until`: `string`（RFC3339）
+6. **展示裁决优先级（管理后台手动覆盖 > 注册表下架状态 > 实时目录可用性）**：
+   1. `policy.PlazaStatus == "hidden"` → 广场直接隐藏；
+   2. `policy.PlazaStatus == "delisted"` → 若已过 `policy.PlazaNoticeUntil` 则隐藏，否则展示 `delisted`（替代模型优先取 `policy.ReplacementModel`，其次注册表 `spec.ReplacementModel`）；
+   3. 注册表 `spec.Status == "delisted"` → 若无有效 `spec.PlazaNoticeUntil` 或当前时间已超过则隐藏，否则在 CC/统一视频分组以 `delisted` 展示（含替代模型、隐藏报价、不影响下单鉴权）；
+   4. 白名单内且未禁用，但实时无合规可下单规格（如冷却、地板拦截或目录暂失）→ 以 `temporarily_unavailable` 置灰展示（绝不暴露原因细节）；
+   5. 正常 → `available`。
+7. **缓存一致性**：`ModelPlazaMediaService.loadBaseCatalog` 的 `revInputs` 纳入 `currentRegistry().id` 与 `currentRegistry().version`（以及当前已下架模型的可见性窗口状态），保证多进程下注册表状态变更及时生效。
+
+### 5.3 独立调度中心 `videocc` 自动下架判定时机与 L2 审批规则
+- **防抖动窗口**：仅当 `videocc.Fetch` 拉回**非空有效目录且存在其它有效 CC SKU**，而注册表中某 `active`/`canary` 视频模型的**全部有效 SKU 均缺失**时，才记一次模型缺失观测（`Missing: true`，`SKU: "missing:<model_id>"`）。任何一次拉取失败或该模型重新出现任意有效 SKU 均会重置连续计数。
+- **自动发起下架门槛**：连续缺失 **≥ 6 次**完整采样 **且** 持续时长 **≥ 6 小时**（环境变量 `DISPATCH_VIDEO_DELIST_CONFIRM_HOURS`，默认 `6`，最小 `1`），才会生成 `action="delist_model"`、强制 **L2 审批** 提案（永不走 L1 自动下架）。
+- **批量缺失熔断**：单次轮询若同时检测到 `> 1` 个活跃视频模型同时缺失，判定为异常波动，升级 `L3` 告警人工介入，禁止批量发起下架。
+- **自动推演替代模型**：优先选取同 `family` 中状态为 `active` 且版本号高于当前模型的最新模型（如 `seedance-2.5` → `seedance-2.6`），默认 `plaza_notice_days = 14`（环境变量 `DISPATCH_VIDEO_DELIST_NOTICE_DAYS`，默认 `14`，范围 `0..90`）。
+- **双人工操作入口**：
+  - 入口 1：飞书交互审批卡片（点「批准」调用 `dispatch/apply` 执行下架并在广场打标；点「拒绝」则继续维持广场「暂不可用」置灰观察）；
+  - 入口 2：管理后台「媒体模型目录 → 启停与原价」抽屉（随时手动改自动/已下架/立即隐藏、修改推荐替代模型与公示截止日期）。
 - **默认放权**：服务启动默认全量 **L2 模式**（所有提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，15 分钟过期，审批回调强验签名+审批人白名单+改价不得破 +20% 地板）。

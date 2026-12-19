@@ -68,7 +68,7 @@ func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, l
 		if slices.Contains(live.Denials, "MANUAL_OWNED_CARD") {
 			return reject(409, "MANUAL_OWNED_CARD")
 		}
-		if !p.Eligible || !live.Eligible || req.Requested != "l1" || b.Force {
+		if req.Action == "delist_model" || !p.Eligible || !live.Eligible || req.Requested != "l1" || b.Force {
 			return reject(403, "L1_NOT_ELIGIBLE")
 		}
 	case "l2_approved":
@@ -123,7 +123,9 @@ func activate(ctx context.Context, tx *sql.Tx, old, r *registrySnapshot, create 
 		return err
 	}
 	for _, m := range r.payload.Models {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO video_model_registry_models(model_id,family,protocol_adapter,origin,status,pricing_mode,spec_sha256) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(model_id) DO UPDATE SET family=excluded.family,protocol_adapter=excluded.protocol_adapter,origin=excluded.origin,status=excluded.status,pricing_mode=excluded.pricing_mode,spec_sha256=excluded.spec_sha256,updated_at=now()`, m.ID, m.Family, m.ProtocolAdapter, m.Origin, m.Status, m.PricingMode, m.SpecSHA256); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO video_model_registry_models(model_id,family,protocol_adapter,origin,status,pricing_mode,spec_sha256,replacement_model,delisted_at,plaza_notice_until)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(model_id) DO UPDATE SET family=excluded.family,protocol_adapter=excluded.protocol_adapter,origin=excluded.origin,status=excluded.status,pricing_mode=excluded.pricing_mode,spec_sha256=excluded.spec_sha256,
+ replacement_model=excluded.replacement_model,delisted_at=excluded.delisted_at,plaza_notice_until=excluded.plaza_notice_until,updated_at=now()`, m.ID, m.Family, m.ProtocolAdapter, m.Origin, m.Status, m.PricingMode, m.SpecSHA256, m.ReplacementModel, m.DelistedAt, m.PlazaNoticeUntil); err != nil {
 			return err
 		}
 	}
@@ -374,7 +376,7 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot
 		return err
 	}
 	var accounts map[int64][]VideoStudioCatalogueAccount
-	if v != nil {
+	if v != nil && r.models[v.Model.ID].orderable() {
 		accounts, err = d.publish.dispatchAccounts(ctx, d.db, v.Updates)
 		if err != nil {
 			return err

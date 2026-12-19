@@ -24,14 +24,22 @@ export interface MediaStudioOfficialPrice {
 
 export type MediaStudioOfficialPrices = Record<string, MediaStudioOfficialPrice>
 
+export type MediaStudioPlazaStatus = 'auto' | 'delisted' | 'hidden'
+
 export interface MediaStudioModelPolicyEntry {
   disabled: boolean
   official_prices?: MediaStudioOfficialPrices | null
+  plaza_status?: MediaStudioPlazaStatus | ''
+  replacement_model?: string
+  plaza_notice_until?: string
 }
 
 export interface MediaStudioModelPolicyUpdateEntry {
   disabled: boolean
   official_prices: MediaStudioOfficialPrices
+  plaza_status?: MediaStudioPlazaStatus
+  replacement_model?: string
+  plaza_notice_until?: string
 }
 
 export interface MediaStudioModelPolicyModels {
@@ -83,6 +91,10 @@ export interface MediaStudioVideoModel extends VideoPriceMetadata {
   price_tiers: string[]
   official_price_tiers: string[]
   upstream_routing?: MediaStudioCCRoutingStatus
+  registry_status?: string
+  replacement_model?: string
+  delisted_at?: string
+  plaza_notice_until?: string
 }
 
 export interface MediaStudioVideoCatalog {

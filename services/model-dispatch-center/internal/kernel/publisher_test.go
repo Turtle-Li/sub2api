@@ -20,7 +20,7 @@ import (
 )
 
 func TestPublish(t *testing.T) {
-	for _, scenario := range []string{"verified", "rolled_back", "expired", "denied_l1", "auto", "bad_factor"} {
+	for _, scenario := range []string{"verified", "rolled_back", "expired", "denied_l1", "auto", "bad_factor", "delist"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := database(t)
 			ctx := t.Context()
@@ -31,6 +31,18 @@ func TestPublish(t *testing.T) {
 			m := videocc.Spec{ID: model, Family: "seedance", Adapter: "cc_seedance_v1", Mode: "per_second", Status: "active", Res: []string{"720p"}, Min: 5, Max: 30}
 			x := videocc.SKU{ID: sku, Model: model, Unit: "second", Cost: "0.20", Material: "all", Res: "720p", Min: 5, Max: 30, Status: "active"}
 			catalog := func(after bool) plugin.MainCatalog {
+				if scenario == "delist" {
+					current := m
+					next := videocc.Spec{ID: "seedance-2.6", Family: m.Family, Status: "active"}
+					g := videocc.Group{ID: 50, Managed: true, Revision: 1, Allow: []string{model}}
+					if after {
+						at := time.Now().UTC()
+						until := at.AddDate(0, 0, 14)
+						current.Status, current.DelistedAt, current.PlazaNoticeUntil, current.ReplacementModel = "delisted", &at, &until, next.ID
+						g.Allow, g.Revision = nil, 2
+					}
+					return plugin.MainCatalog{Site: "site", Revision: fmt.Sprintf("r%d", g.Revision), Pointer: g.Revision, Registry: plugin.JSON(videocc.Registry{Models: []videocc.Spec{current, next}, SKUs: []videocc.SKU{x}}), Groups: plugin.JSON([]videocc.Group{g})}
+				}
 				rev := "r1"
 				ptr := int64(1)
 				price := json.Number("0.36")
@@ -69,6 +81,13 @@ func TestPublish(t *testing.T) {
 						t.Error("plan contract")
 					}
 					factor := json.Number("0.85")
+					if scenario == "delist" {
+						if req["action"] != "delist_model" || req["requested_mode"] != "l2" {
+							t.Error("invalid delist request")
+						}
+						data = map[string]any{"plan_id": "plan", "plan_hash": "hash", "site_instance_id": "site", "domain": "video.cc", "expires_at": time.Now().Add(time.Minute), "revisions": json.RawMessage(revision), "effective_risk_level": "L2", "l1_eligible": false, "capability_gate": map[string]bool{"ok": true}, "dry_run_ok": true}
+						break
+					}
 					if scenario == "bad_factor" {
 						factor = "0.5"
 					}
@@ -98,7 +117,14 @@ func TestPublish(t *testing.T) {
 					json.NewDecoder(r.Body).Decode(&msg)
 					if msg["msg_type"] == "interactive" {
 						cards.Add(1)
-						for _, field := range []string{"markup", "gross_margin", "上游成本", "5s", "15s", "主 SKU", "兜底", "plan_hash", "revisions", "过期"} {
+						fields := []string{"markup", "gross_margin", "上游成本", "5s", "15s", "主 SKU", "兜底", "plan_hash", "revisions", "过期"}
+						if scenario == "delist" {
+							fields = []string{"L2 审批 · video.cc · 模型下架", model, "seedance-2.6", "14 天", "白名单", "历史任务", "plan_hash", "revisions"}
+							if strings.Contains(string(plugin.JSON(msg)), "主 SKU") {
+								t.Error("irrelevant pricing checks")
+							}
+						}
+						for _, field := range fields {
 							if !strings.Contains(string(plugin.JSON(msg)), field) {
 								t.Error(field)
 							}
@@ -117,7 +143,17 @@ func TestPublish(t *testing.T) {
 			}
 			src := &videocc.Plugin{Main: mc}
 			c := catalog(false)
-			obs, e := src.Normalize(plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(`{"data":[{"model_name":"cc-sd2.5-720","model_price":0.22},{"model_name":"garbage","model_price":1}]}`)})
+			raw := []byte(`{"data":[{"model_name":"cc-sd2.5-720","model_price":0.22},{"model_name":"garbage","model_price":1}]}`)
+			if scenario == "delist" {
+				raw = []byte(`{"data":[{"model_name":"cc-sd2.6-720","model_price":0.29}]}`)
+			}
+			obs, e := src.Normalize(plugin.UpstreamSnapshot{Catalog: c, Raw: raw})
+			if scenario == "delist" {
+				if e != nil || len(obs) != 2 || !obs[1].Missing {
+					t.Fatal(e, obs)
+				}
+				obs = obs[1:]
+			}
 			if e != nil || len(obs) != 1 {
 				t.Fatal(e, obs)
 			}
@@ -128,7 +164,7 @@ func TestPublish(t *testing.T) {
 			fs := &feishu.Service{HTTP: server.Client(), URL: server.URL + "/hook", Secret: "sign", Token: "token", Allowed: map[string]bool{"ou_me": true}}
 			k := Kernel{DB: db, Main: mc, Sources: map[string]plugin.Source{"video.cc": src}, Notify: fs, Mode: "l2"}
 			fs.Decide = k.Decide
-			if scenario == "auto" || scenario == "denied_l1" {
+			if scenario == "auto" || scenario == "denied_l1" || scenario == "delist" {
 				k.Mode = "l1"
 				if _, e := Reconcile(db, Sample{"ok", "video.cc", "m", "1", "1"}); e != nil {
 					t.Fatal(e)
@@ -202,7 +238,11 @@ func TestPublish(t *testing.T) {
 				t.Fatal(applied.Load(), rolled.Load())
 			}
 			list, e := db.List()
-			if e != nil || len(list) != 1 || scenario != "denied_l1" && list[0]["status"] != scenario {
+			want := scenario
+			if scenario == "delist" {
+				want = "verified"
+			}
+			if e != nil || len(list) != 1 || scenario != "denied_l1" && list[0]["status"] != want {
 				t.Fatal(e, list)
 			}
 		})

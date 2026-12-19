@@ -166,6 +166,7 @@
             :label="activePolicyRow.label"
             :tiers="activePolicyRow.officialPriceTiers"
             :policy="policySnapshot"
+            :replacement-options="activePolicyRow.kind === 'video' ? videoReplacementOptions : undefined"
             @saved="onPolicySnapshot"
             @reloaded="onPolicySnapshot"
             @cancel="closePolicyEditor"
@@ -281,7 +282,7 @@ import {
 import type { MediaPriceTarget } from './mediaGroupPrice'
 
 type PolicyResponse = Awaited<ReturnType<typeof getMediaStudioModelPolicy>>
-type RowStatusTone = 'ready' | 'paused' | 'muted'
+type RowStatusTone = 'ready' | 'paused' | 'delisted' | 'muted'
 
 interface MediaModelDirectoryRow {
   readonly key: string
@@ -442,7 +443,18 @@ function buildImagePriceState(
 }
 
 function getVideoStatus(item: VideoModel): { text: string; tone: RowStatusTone } {
-  if (getPolicyEntry('video', item.id)?.disabled) return { text: '暂停', tone: 'paused' }
+  const policy = getPolicyEntry('video', item.id)
+  const repl = (policy?.replacement_model || item.replacement_model || '').trim()
+  if (policy?.plaza_status === 'hidden') {
+    if (item.registry_status === 'delisted') {
+      return { text: '已下架 · 广场已隐藏', tone: 'delisted' }
+    }
+    return { text: policy.disabled ? '暂停 · 广场已隐藏' : '广场已隐藏', tone: 'muted' }
+  }
+  if (policy?.plaza_status === 'delisted' || item.registry_status === 'delisted') {
+    return { text: repl ? `已下架（替代：${repl}）` : '已下架', tone: 'delisted' }
+  }
+  if (policy?.disabled) return { text: '暂停', tone: 'paused' }
   if (!data.value?.video?.enabled) return { text: '运行配置未启用', tone: 'muted' }
   if (!item.group_id) {
     return {
@@ -487,8 +499,20 @@ function statusBadgeClass(tone: RowStatusTone): string {
   if (tone === 'paused') {
     return 'bg-amber-50 text-amber-800 dark:bg-amber-900/25 dark:text-amber-200'
   }
+  if (tone === 'delisted') {
+    return 'bg-rose-50 text-rose-700 dark:bg-rose-900/25 dark:text-rose-200'
+  }
   return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
 }
+
+const videoReplacementOptions = computed(() =>
+  (data.value?.video?.models ?? [])
+    .filter((item) => {
+      const policy = getPolicyEntry('video', item.id)
+      return item.registry_status !== 'delisted' && policy?.plaza_status !== 'delisted'
+    })
+    .map((item) => item.id),
+)
 
 const rows = computed<MediaModelDirectoryRow[]>(() => {
   if (!isImage.value) {

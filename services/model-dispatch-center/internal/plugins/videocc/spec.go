@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -18,30 +19,33 @@ import (
 const origin = "https://api.meaicc.com"
 
 type Spec struct {
-	ID        string   `json:"id"`
-	Family    string   `json:"family"`
-	Adapter   string   `json:"protocol_adapter"`
-	Origin    string   `json:"origin"`
-	Status    string   `json:"status"`
-	Mode      string   `json:"pricing_mode"`
-	Label     string   `json:"label"`
-	Tags      []string `json:"tags"`
-	Best      string   `json:"best_for"`
-	Priority  int      `json:"display_priority"`
-	Min       int      `json:"min_seconds"`
-	Max       int      `json:"max_seconds"`
-	Default   int      `json:"default_seconds"`
-	Res       []string `json:"resolutions"`
-	Ratios    []string `json:"ratios"`
-	Frames    bool     `json:"supports_frames"`
-	Combined  bool     `json:"supports_combined_frames_and_references"`
-	Media     bool     `json:"supports_media"`
-	Images    int      `json:"max_reference_images"`
-	Audios    int      `json:"max_reference_audios"`
-	Videos    int      `json:"max_reference_videos"`
-	Prompt    int      `json:"max_prompt_chars"`
-	Exclusive bool     `json:"frame_ref_exclusive"`
-	Hash      string   `json:"spec_sha256"`
+	ReplacementModel string     `json:"replacement_model,omitempty"`
+	DelistedAt       *time.Time `json:"delisted_at,omitempty"`
+	PlazaNoticeUntil *time.Time `json:"plaza_notice_until,omitempty"`
+	ID               string     `json:"id"`
+	Family           string     `json:"family"`
+	Adapter          string     `json:"protocol_adapter"`
+	Origin           string     `json:"origin"`
+	Status           string     `json:"status"`
+	Mode             string     `json:"pricing_mode"`
+	Label            string     `json:"label"`
+	Tags             []string   `json:"tags"`
+	Best             string     `json:"best_for"`
+	Priority         int        `json:"display_priority"`
+	Min              int        `json:"min_seconds"`
+	Max              int        `json:"max_seconds"`
+	Default          int        `json:"default_seconds"`
+	Res              []string   `json:"resolutions"`
+	Ratios           []string   `json:"ratios"`
+	Frames           bool       `json:"supports_frames"`
+	Combined         bool       `json:"supports_combined_frames_and_references"`
+	Media            bool       `json:"supports_media"`
+	Images           int        `json:"max_reference_images"`
+	Audios           int        `json:"max_reference_audios"`
+	Videos           int        `json:"max_reference_videos"`
+	Prompt           int        `json:"max_prompt_chars"`
+	Exclusive        bool       `json:"frame_ref_exclusive"`
+	Hash             string     `json:"spec_sha256"`
 }
 
 type SKU struct {

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
 import {
   getMediaStudioModelPolicy,
   updateMediaStudioModelPolicy,
   type MediaStudioModelKind,
   type MediaStudioModelPolicySnapshot,
+  type MediaStudioModelPolicyUpdateEntry,
   type MediaStudioOfficialPrice,
+  type MediaStudioPlazaStatus,
 } from '@/api/admin/mediaStudio'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import MediaModelPolicyFields, { type MediaModelPolicyFieldValues } from './MediaModelPolicyFields.vue'
@@ -16,6 +18,7 @@ const props = defineProps<{
   label: string
   tiers: readonly string[]
   policy: MediaStudioModelPolicySnapshot
+  replacementOptions?: readonly string[]
 }>()
 
 const emit = defineEmits<{
@@ -30,8 +33,13 @@ type PriceEdit = { readonly included?: boolean; readonly fields: PriceInputs }
 
 const priceFieldNames = ['amount', 'currency', 'source_name', 'source_url', 'verified_on'] as const
 const emptyPriceFields: PriceFields = { amount: '', currency: 'CNY', source_name: '', source_url: '', verified_on: '' }
+const replacementIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,127}$/
+const replacementDatalistId = `${useId()}-replacement-options`
 const draftEdits = ref<Record<string, PriceEdit>>({})
 const disabledEdit = ref<boolean>()
+const plazaStatusEdit = ref<MediaStudioPlazaStatus>()
+const replacementModelEdit = ref<string>()
+const plazaNoticeUntilEdit = ref<string>()
 const base = shallowRef(props.policy)
 const saving = ref(false)
 const reading = ref(false)
@@ -39,12 +47,49 @@ const conflict = ref(false)
 const feedback = ref('')
 const error = ref('')
 
+const isVideo = computed(() => props.kind === 'video')
 const model = computed(() => props.model.trim().toLowerCase())
 const baseEntry = computed(() => base.value.models[props.kind][model.value])
 const basePrices = computed(() => baseEntry.value?.official_prices ?? {})
 const baseDisabled = computed(() => baseEntry.value?.disabled ?? false)
 const disabled = computed(() => disabledEdit.value ?? baseDisabled.value)
+const basePlazaStatus = computed<MediaStudioPlazaStatus>(() => {
+  const raw = baseEntry.value?.plaza_status
+  return raw === 'delisted' || raw === 'hidden' ? raw : 'auto'
+})
+const plazaStatus = computed<MediaStudioPlazaStatus>(() => plazaStatusEdit.value ?? basePlazaStatus.value)
+const baseReplacementModel = computed(() => (baseEntry.value?.replacement_model ?? '').trim())
+const replacementModel = computed(() => replacementModelEdit.value ?? baseReplacementModel.value)
+const basePlazaNoticeUntil = computed(() => (baseEntry.value?.plaza_notice_until ?? '').trim())
+const plazaNoticeUntil = computed(() => plazaNoticeUntilEdit.value ?? basePlazaNoticeUntil.value)
+const replacementCandidates = computed(() =>
+  (props.replacementOptions ?? []).filter((id) => id.trim().toLowerCase() !== model.value),
+)
 const busy = computed(() => saving.value || reading.value)
+
+function isValidCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+const plazaLifecycleError = computed(() => {
+  if (!isVideo.value || plazaStatus.value === 'hidden') return ''
+  const repl = replacementModel.value.trim()
+  if (repl) {
+    if (!replacementIdPattern.test(repl)) {
+      return '推荐替代模型 ID 格式无效（仅允许字母、数字与 . _ / : -）。'
+    }
+    if (repl.toLowerCase() === model.value) {
+      return '推荐替代模型不能与当前模型相同。'
+    }
+  }
+  const until = plazaNoticeUntil.value.trim()
+  if (until && !isValidCalendarDate(until)) {
+    return '广场公示截止日期格式无效，请使用 YYYY-MM-DD。'
+  }
+  return ''
+})
 
 function priceFields(tier: string): PriceFields {
   const price = basePrices.value[tier]
@@ -97,15 +142,25 @@ const rows = computed(() => [...new Set(props.tiers)].map(tier => {
   return { tier, unit, included, fields, changed, ...validation }
 }))
 
-const dirty = computed(() => disabled.value !== baseDisabled.value || rows.value.some(row => row.changed))
+const plazaDirty = computed(
+  () =>
+    isVideo.value &&
+    (plazaStatus.value !== basePlazaStatus.value ||
+      replacementModel.value.trim() !== baseReplacementModel.value ||
+      plazaNoticeUntil.value.trim() !== basePlazaNoticeUntil.value),
+)
+const dirty = computed(() => disabled.value !== baseDisabled.value || plazaDirty.value || rows.value.some(row => row.changed))
 const canSave = computed(() => !busy.value && !conflict.value && Boolean(base.value.revision) &&
-  dirty.value && rows.value.every(row => !row.error))
+  dirty.value && !plazaLifecycleError.value && rows.value.every(row => !row.error))
 
 watch(() => props.policy, snapshot => {
   if (!dirty.value && !busy.value && !conflict.value) {
     base.value = snapshot
     draftEdits.value = {}
     disabledEdit.value = undefined
+    plazaStatusEdit.value = undefined
+    replacementModelEdit.value = undefined
+    plazaNoticeUntilEdit.value = undefined
   }
 })
 
@@ -138,6 +193,28 @@ function setEnabled(event: Event) {
   markEdited()
 }
 
+function setPlazaStatus(event: Event) {
+  if (!(event.target instanceof HTMLSelectElement)) return
+  const raw = event.target.value
+  const next: MediaStudioPlazaStatus = raw === 'delisted' || raw === 'hidden' ? raw : 'auto'
+  plazaStatusEdit.value = next === basePlazaStatus.value ? undefined : next
+  markEdited()
+}
+
+function setReplacementModel(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return
+  const next = event.target.value
+  replacementModelEdit.value = next.trim() === baseReplacementModel.value ? undefined : next
+  markEdited()
+}
+
+function setPlazaNoticeUntil(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return
+  const next = event.target.value
+  plazaNoticeUntilEdit.value = next.trim() === basePlazaNoticeUntil.value ? undefined : next
+  markEdited()
+}
+
 async function save() {
   if (!canSave.value) return
   const officialPrices = { ...basePrices.value }
@@ -146,17 +223,37 @@ async function save() {
     if (row.price) officialPrices[row.tier] = row.price
     else if (!row.included) delete officialPrices[row.tier]
   }
+  const policyPayload: MediaStudioModelPolicyUpdateEntry = {
+    disabled: disabled.value,
+    official_prices: officialPrices,
+  }
+  if (isVideo.value) {
+    if (plazaStatus.value !== 'auto') {
+      policyPayload.plaza_status = plazaStatus.value
+    }
+    const repl = replacementModel.value.trim()
+    if (repl) {
+      policyPayload.replacement_model = repl
+    }
+    const until = plazaNoticeUntil.value.trim()
+    if (until) {
+      policyPayload.plaza_notice_until = until
+    }
+  }
   saving.value = true
   error.value = ''
   feedback.value = ''
   try {
     const snapshot = await updateMediaStudioModelPolicy({
       expected_revision: base.value.revision, kind: props.kind, model: model.value,
-      policy: { disabled: disabled.value, official_prices: officialPrices },
+      policy: policyPayload,
     })
     base.value = snapshot
     draftEdits.value = {}
     disabledEdit.value = undefined
+    plazaStatusEdit.value = undefined
+    replacementModelEdit.value = undefined
+    plazaNoticeUntilEdit.value = undefined
     feedback.value = '已保存启停与官方原价，未修改本站配置价。'
     emit('saved', snapshot)
   } catch (cause) {
@@ -209,6 +306,69 @@ defineExpose({ canClose, hasDraft: () => dirty.value || busy.value })
       <input type="checkbox" data-field="enabled" class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500 dark:bg-dark-900" :checked="!disabled" :disabled="busy" @change="setEnabled" />
       允许工作台新建任务
     </label>
+    <section
+      v-if="isVideo"
+      class="space-y-3 rounded-xl border border-gray-200 bg-gray-50/60 p-4 dark:border-dark-600 dark:bg-dark-900/35"
+      data-testid="video-plaza-lifecycle-section"
+    >
+      <div>
+        <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">模型广场展示与下架标</h4>
+        <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+          控制该视频模型在模型广场的展示形态；选择「已下架」时会自动暂停新单，历史任务不受影响。
+        </p>
+      </div>
+      <div class="space-y-2.5">
+        <label class="block space-y-1 text-xs font-medium text-gray-700 dark:text-gray-300">
+          <span>广场状态</span>
+          <select
+            data-field="plaza_status"
+            class="input w-full text-sm"
+            :value="plazaStatus"
+            :disabled="busy"
+            @change="setPlazaStatus"
+          >
+            <option value="auto">自动跟随（正常 / 暂不可用 / 审批下架）</option>
+            <option value="delisted">手动标记为「已下架」（置灰打标并暂停新单）</option>
+            <option value="hidden">立即从模型广场隐藏</option>
+          </select>
+        </label>
+        <div v-if="plazaStatus !== 'hidden'" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <label class="block space-y-1 text-xs font-medium text-gray-700 dark:text-gray-300">
+            <span>推荐替代模型（选填）</span>
+            <input
+              type="text"
+              data-field="replacement_model"
+              class="input w-full font-mono text-xs"
+              placeholder="如 seedance-2.6"
+              :list="replacementCandidates.length ? replacementDatalistId : undefined"
+              :value="replacementModel"
+              :disabled="busy"
+              @input="setReplacementModel"
+            />
+            <datalist v-if="replacementCandidates.length" :id="replacementDatalistId">
+              <option v-for="candidate in replacementCandidates" :key="candidate" :value="candidate" />
+            </datalist>
+          </label>
+          <label class="block space-y-1 text-xs font-medium text-gray-700 dark:text-gray-300">
+            <span>广场公示截止日期（选填）</span>
+            <input
+              type="date"
+              data-field="plaza_notice_until"
+              class="input w-full font-mono text-xs"
+              :value="plazaNoticeUntil"
+              :disabled="busy"
+              @input="setPlazaNoticeUntil"
+            />
+          </label>
+        </div>
+        <p v-if="plazaStatus === 'delisted'" class="text-[11px] text-amber-700 dark:text-amber-300">
+          标记为「已下架」后，模型广场将置灰展示停用提示与推荐替代模型，超过截止日期后自动隐藏。
+        </p>
+        <p v-if="plazaLifecycleError" role="alert" class="text-xs text-red-600 dark:text-red-400">
+          {{ plazaLifecycleError }}
+        </p>
+      </div>
+    </section>
     <MediaModelPolicyFields :rows="rows" :disabled="busy" @include="setIncluded" @edit="setField" />
     <div v-if="conflict" role="alert" class="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-900 dark:border-amber-700/60 dark:bg-amber-900/25 dark:text-amber-200">
       <p>策略已在别处更新（409），已保留草稿。请重新读取并确认后再保存。</p>

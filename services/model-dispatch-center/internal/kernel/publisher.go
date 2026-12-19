@@ -21,14 +21,15 @@ type Notify interface {
 }
 
 type Kernel struct {
-	Workers    *sync.WaitGroup
-	publishing sync.Mutex
-	DB         *store.Store
-	Main       *mainclient.Client
-	Sources    map[string]plugin.Source
-	Notify     Notify
-	Mode       string
-	Samples    string
+	DelistConfirmWindow time.Duration
+	Workers             *sync.WaitGroup
+	publishing          sync.Mutex
+	DB                  *store.Store
+	Main                *mainclient.Client
+	Sources             map[string]plugin.Source
+	Notify              Notify
+	Mode                string
+	Samples             string
 }
 
 func (k *Kernel) alert(ctx context.Context, text string) {

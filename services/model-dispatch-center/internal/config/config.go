@@ -24,6 +24,8 @@ type Config struct {
 	SQLite, Listen, Ref, Samples string
 	Allowed                      map[string]bool
 	TTL, Poll                    time.Duration
+	VideoDelistConfirmHours      int
+	VideoDelistNoticeDays        int
 	Analyzer                     videocc.Analyzer
 	Vendors                      map[string]string
 	Rules                        videocc.Rules
@@ -135,6 +137,19 @@ func Load(path string) (c Config, err error) {
 			return c, errors.New("bad lease TTL")
 		}
 		c.TTL = time.Duration(n) * time.Second
+	}
+	c.VideoDelistConfirmHours, c.VideoDelistNoticeDays = 6, 14
+	if v := get("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS"); v != "" {
+		c.VideoDelistConfirmHours, e = strconv.Atoi(v)
+		if e != nil || c.VideoDelistConfirmHours < 1 || c.VideoDelistConfirmHours > int((1<<63-1)/time.Hour) {
+			return c, errors.New("bad video delist confirmation hours")
+		}
+	}
+	if v := get("DISPATCH_VIDEO_DELIST_NOTICE_DAYS"); v != "" {
+		c.VideoDelistNoticeDays, e = strconv.Atoi(v)
+		if e != nil || c.VideoDelistNoticeDays < 0 || c.VideoDelistNoticeDays > 90 {
+			return c, errors.New("bad video delist notice days")
+		}
 	}
 	c.Poll = 10 * time.Minute
 	if v := get("POLL_INTERVAL"); v != "" {

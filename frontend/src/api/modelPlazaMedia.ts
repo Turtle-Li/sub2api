@@ -2,6 +2,8 @@ import { apiClient } from './client'
 
 export type MediaPlazaKind = 'image' | 'video' | 'tts'
 
+export type MediaPlazaAvailability = 'available' | 'temporarily_unavailable' | 'delisted'
+
 export type MediaPlazaPricingMode =
   | 'per_image'
   | 'per_second'
@@ -102,7 +104,11 @@ export interface MediaPlazaModel {
   id: string
   label: string
   provider: string
-  pricing: MediaPlazaPricing
+  availability?: MediaPlazaAvailability
+  replacement_model?: string
+  delisted_at?: string
+  plaza_notice_until?: string
+  pricing?: MediaPlazaPricing
   example?: MediaPlazaExample
   limits?: MediaPlazaLimits
   official?: MediaPlazaOfficialPrice[]

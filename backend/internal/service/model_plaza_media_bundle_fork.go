@@ -236,6 +236,9 @@ func leafModelsForBundleSlot(base *cachedMediaPlazaBase, leaf *Group, ep BundleE
 		}
 		ids := make([]string, 0, len(cg.models))
 		for _, m := range cg.models {
+			if m.model.Availability == MediaPlazaAvailabilityTemporarilyUnavailable || m.model.Availability == MediaPlazaAvailabilityDelisted {
+				continue // A notice is not an orderable bundle route.
+			}
 			ids = append(ids, m.model.ID)
 		}
 		return ids

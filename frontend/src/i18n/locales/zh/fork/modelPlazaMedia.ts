@@ -24,6 +24,14 @@ export default {
     userRate: '专属倍率',
     groupRate: '分组倍率',
   },
+  status: {
+    temporarilyUnavailable: '暂不可用',
+    temporarilyUnavailableHint: '当前维护中，稍后恢复',
+    delisted: '已下架',
+    delistedHint: '该模型已停止服务，不再接受新请求',
+    recommendedReplacement: '推荐替代：{model}',
+    copyReplacement: '复制替代 ID',
+  },
   pricing: {
     perImageUnit: '/张',
     perSecondUnit: '/秒',

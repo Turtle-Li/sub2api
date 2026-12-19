@@ -388,7 +388,7 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 	}
 	delegated = policy.VideoCatalogue(delegated)
 	for _, item := range unavailable {
-		if !policy.Model(MediaStudioVideo, item.ID).Disabled {
+		if !policy.Model(MediaStudioVideo, item.ID).IsPaused() {
 			item.SuggestedAlternatives = CCVideoSuggestedAlternatives(item.ID, delegated)
 			out.UnavailableModels = append(out.UnavailableModels, item)
 		}

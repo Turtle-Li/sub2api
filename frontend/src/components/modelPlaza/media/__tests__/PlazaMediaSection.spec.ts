@@ -4,6 +4,8 @@ import PlazaMediaSection from '../PlazaMediaSection.vue'
 import PlazaMediaPriceCell from '../PlazaMediaPriceCell.vue'
 import PlazaBundleCard from '../PlazaBundleCard.vue'
 import type { MediaPlazaCatalog } from '@/api/modelPlazaMedia'
+import zhLocale from '@/i18n/locales/zh/fork/modelPlazaMedia'
+import enLocale from '@/i18n/locales/en/fork/modelPlazaMedia'
 
 const getModelPlazaMediaMock = vi.fn()
 
@@ -241,7 +243,10 @@ describe('PlazaMediaSection', () => {
 
   it('resets active capability filter when jumping to a hidden media leaf and preserves 8-decimal prices (L5)', async () => {
     const cat = sampleCatalog()
-    cat.groups[1].models[0].pricing.tiers = [{ label: '480p', price_per_second: 0.00012345 }]
+    const firstPricing = cat.groups[1].models[0].pricing
+    if (firstPricing && firstPricing.mode === 'per_second') {
+      firstPricing.tiers = [{ label: '480p', price_per_second: 0.00012345 }]
+    }
     getModelPlazaMediaMock.mockResolvedValue(cat)
 
     const wrapper = mount(PlazaMediaSection, {
@@ -258,5 +263,83 @@ describe('PlazaMediaSection', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="plaza-media-group-50"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('¥0.00012345')
+  })
+
+  it('renders dimmed temporarily_unavailable and delisted cards with replacement copy and zero upstream wording', async () => {
+    const cat = sampleCatalog()
+    cat.groups[1].models = [
+      {
+        id: 'seedance-2.6',
+        label: 'Seedance 2.6',
+        provider: 'cc',
+        availability: 'available',
+        pricing: {
+          mode: 'per_second',
+          currency: 'CNY',
+          tiers: [{ label: '720p', price_per_second: 0.42 }],
+        },
+        example: { resolution: '720p', seconds: 5, amount: 2.1, currency: 'CNY' },
+      },
+      {
+        id: 'seedance-2.5-flash',
+        label: 'Seedance 2.5 Flash',
+        provider: 'cc',
+        availability: 'temporarily_unavailable',
+        pricing: {
+          mode: 'per_second',
+          currency: 'CNY',
+          tiers: [{ label: '720p', price_per_second: 0.35 }],
+        },
+        example: { resolution: '720p', seconds: 5, amount: 1.75, currency: 'CNY' },
+      },
+      {
+        id: 'seedance-2.5',
+        label: 'Seedance 2.5',
+        provider: 'cc',
+        availability: 'delisted',
+        replacement_model: 'seedance-2.6',
+        delisted_at: '2026-12-19T12:00:00Z',
+        plaza_notice_until: '2027-01-02T12:00:00Z',
+      },
+    ]
+    getModelPlazaMediaMock.mockResolvedValue(cat)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const wrapper = mount(PlazaMediaSection, { props: { search: '' } })
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="plaza-media-group-50"] [data-testid="plaza-media-model-card"]')
+    expect(cards).toHaveLength(3)
+
+    // 1) Available card stays normal and has no status badge.
+    expect(cards[0].attributes('data-availability')).toBe('available')
+    expect(cards[0].find('[data-testid="plaza-model-status-badge"]').exists()).toBe(false)
+
+    // 2) Temporarily unavailable card is dimmed, disables copy, hides example charge, and shows neutral hint.
+    expect(cards[1].attributes('data-availability')).toBe('temporarily_unavailable')
+    expect(cards[1].classes()).toContain('opacity-80')
+    expect(cards[1].find('[data-testid="plaza-model-status-badge"]').text()).toBe('modelPlazaMedia.status.temporarilyUnavailable')
+    expect(cards[1].find('[data-testid="plaza-model-maintenance-hint"]').text()).toBe('modelPlazaMedia.status.temporarilyUnavailableHint')
+    expect(cards[1].find('[data-testid="media-example-charge"]').exists()).toBe(false)
+    expect(cards[1].get('button').attributes('disabled')).toBeDefined()
+
+    // 3) Delisted card is dimmed, hides pricing, shows discontinued notice and replacement copy button.
+    expect(cards[2].attributes('data-availability')).toBe('delisted')
+    expect(cards[2].classes()).toContain('opacity-75')
+    expect(cards[2].find('[data-testid="plaza-model-status-badge"]').text()).toBe('modelPlazaMedia.status.delisted')
+    expect(cards[2].find('[data-testid="plaza-model-delisted-notice"]').exists()).toBe(true)
+    expect(cards[2].find('[data-testid="plaza-model-replacement"]').text()).toContain('seedance-2.6')
+    expect(cards[2].findComponent(PlazaMediaPriceCell).exists()).toBe(false)
+
+    await cards[2].get('[data-testid="copy-replacement-model-btn"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith('seedance-2.6')
+
+    // User-facing zh/en locale copy must never leak upstream/relay/cooling terminology.
+    const serializedLocales = JSON.stringify({ zh: zhLocale.status, en: enLocale.status })
+    expect(serializedLocales).not.toMatch(/上游|渠道|冷却|代理|upstream|relay|cooling/i)
   })
 })

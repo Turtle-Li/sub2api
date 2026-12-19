@@ -31,6 +31,10 @@ const (
 	MediaPlazaKindVideo = "video"
 	MediaPlazaKindTTS   = "tts"
 
+	MediaPlazaAvailabilityAvailable              = "available"
+	MediaPlazaAvailabilityTemporarilyUnavailable = "temporarily_unavailable"
+	MediaPlazaAvailabilityDelisted               = "delisted"
+
 	MediaPlazaPricingModePerImage        = "per_image"
 	MediaPlazaPricingModePerSecond       = "per_second"
 	MediaPlazaPricingModeBasePlusSecond  = "base_plus_second"
@@ -162,13 +166,17 @@ type MediaPlazaOfficialPrice struct {
 }
 
 type MediaPlazaModel struct {
-	ID       string                    `json:"id"`
-	Label    string                    `json:"label"`
-	Provider string                    `json:"provider"`
-	Pricing  MediaPlazaPricing         `json:"pricing"`
-	Example  *MediaPlazaExample        `json:"example,omitempty"`
-	Limits   *MediaPlazaLimits         `json:"limits,omitempty"`
-	Official []MediaPlazaOfficialPrice `json:"official,omitempty"`
+	Availability     string                    `json:"availability,omitempty"`
+	ReplacementModel string                    `json:"replacement_model,omitempty"`
+	DelistedAt       string                    `json:"delisted_at,omitempty"`
+	PlazaNoticeUntil string                    `json:"plaza_notice_until,omitempty"`
+	ID               string                    `json:"id"`
+	Label            string                    `json:"label"`
+	Provider         string                    `json:"provider"`
+	Pricing          MediaPlazaPricing         `json:"pricing"`
+	Example          *MediaPlazaExample        `json:"example,omitempty"`
+	Limits           *MediaPlazaLimits         `json:"limits,omitempty"`
+	Official         []MediaPlazaOfficialPrice `json:"official,omitempty"`
 }
 
 type MediaPlazaBundleSlot struct {
@@ -380,9 +388,16 @@ func plazaGroupVisible(groupID int64, isExclusive bool, allowedGroups map[int64]
 }
 
 func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg ModelPlazaMediaProjectionConfig) (*cachedMediaPlazaBase, error) {
-	// M7: Short-lived revision memo shields anonymous requests from repeated DB/CTE probes.
-	cfgKey := computeMediaPlazaRevision([]any{projCfg})
-	now := time.Now()
+	// Fence even the short revision memo: a remote pause, registry switch or
+	// notice/cooldown boundary must not wait for the group/graph memo TTL.
+	policy, err := s.settingService.CurrentMediaCatalogueDisplay(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read media studio policy: %w", err)
+	}
+	now := time.Now().UTC()
+	registry := currentRegistry()
+	videoRevision := plazaVideoRevision(registry, policy.Models, now)
+	cfgKey := computeMediaPlazaRevision([]any{projCfg, policy.Revision, videoRevision})
 	s.cacheMu.RLock()
 	if s.cached != nil && s.revMemoKey == cfgKey && now.Before(s.revMemoUntil) && now.Before(s.cached.expiresAt) {
 		hit := s.cached
@@ -391,10 +406,6 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	}
 	s.cacheMu.RUnlock()
 
-	policy, err := s.settingService.CurrentMediaCatalogueDisplay(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read media studio policy: %w", err)
-	}
 	imageWallet, err := s.settingService.ImageStudioWalletConfig(ctx)
 	if err != nil {
 		imageWallet = ImageStudioWalletConfig{}
@@ -468,12 +479,9 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	// Fetch target groups once to compute the revision key before checking cache.
 	loadedGroups := make(map[int64]*Group, len(targetOrder))
 	revInputs := make([]any, 0, 8)
-	revInputs = append(revInputs, policy.Revision, imageWallet, audioWallet, projCfg)
+	revInputs = append(revInputs, policy.Revision, imageWallet, audioWallet, projCfg, videoRevision)
 	if hasGraph {
 		revInputs = append(revInputs, graph.RevisionDigest())
-	}
-	if snap, _ := currentCCVideoCatalog(); snap != nil {
-		revInputs = append(revInputs, snap.SyncedAt.UTC().UnixNano())
 	}
 	if s.billingService != nil {
 		revInputs = append(revInputs, s.billingService.currentCurrencyPolicy())
@@ -555,7 +563,7 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 			var projErr error
 			switch kind {
 			case MediaPlazaKindVideo:
-				models, projErr = s.projectVideoGroup(sfCtx, g, policy.Models)
+				models, projErr = s.projectVideoGroupAt(sfCtx, g, policy.Models, registry, now)
 			case MediaPlazaKindImage:
 				models, projErr = s.projectImageGroup(sfCtx, g, imageWallet, policy.Models)
 			case MediaPlazaKindTTS:
@@ -622,7 +630,7 @@ func inferMediaPlazaGroupKind(cfg *config.Config, g *Group, imageWallet ImageStu
 	if imageWallet.GroupID > 0 && g.ID == imageWallet.GroupID {
 		return MediaPlazaKindImage
 	}
-	if cfg != nil && cfg.Gateway.VideoStudioUnifiedGroupID > 0 && g.ID == cfg.Gateway.VideoStudioUnifiedGroupID {
+	if cfg != nil && g.ID > 0 && (g.ID == cfg.Gateway.VideoStudioUnifiedGroupID || g.ID == cfg.Gateway.CCVideoGroupID) {
 		return MediaPlazaKindVideo
 	}
 	if audioWallet.GroupID > 0 && g.ID == audioWallet.GroupID {
@@ -658,19 +666,21 @@ func inferMediaPlazaGroupKind(cfg *config.Config, g *Group, imageWallet ImageStu
 // projectVideoGroup invokes OpenAIGatewayService.videoStudioModels at factor=1 so
 // admission, limits, and tariffs stay single-sourced with Video Studio.
 func (s *ModelPlazaMediaService) projectVideoGroup(ctx context.Context, g *Group, policy MediaStudioPolicy) ([]cachedMediaPlazaModel, error) {
-	if s.openAIGateway == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) {
+	return s.projectVideoGroupAt(ctx, g, policy, currentRegistry(), time.Now().UTC())
+}
+
+func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Group, policy MediaStudioPolicy, registry *registrySnapshot, now time.Time) ([]cachedMediaPlazaModel, error) {
+	if s.openAIGateway == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) || IsHiAPIVideoGroup(g) {
 		return nil, nil
 	}
 	key := &APIKey{Group: g, GroupID: &g.ID}
 	wallets := []videoCatalogueWallet{{key: key, factor: 1}}
-	studioModels, err := s.openAIGateway.videoStudioModels(ctx, wallets)
+	var unavailable []CreativeUnavailableModel
+	studioModels, err := s.openAIGateway.videoStudioModelsWithAvailability(ctx, wallets, &unavailable)
 	if err != nil {
 		return nil, err
 	}
 	visible := policy.VideoCatalogue(studioModels)
-	if len(visible) == 0 {
-		return nil, nil
-	}
 	accountsByGroup, err := s.openAIGateway.videoCatalogueAccounts(ctx, wallets)
 	if err != nil {
 		return nil, err
@@ -685,13 +695,132 @@ func (s *ModelPlazaMediaService) projectVideoGroup(ctx context.Context, g *Group
 	}
 
 	out := make([]cachedMediaPlazaModel, 0, len(visible))
+	seen := map[string]bool{}
 	for _, m := range visible {
+		if policy.Model(MediaStudioVideo, m.ID).PlazaStatus == "hidden" || registry.models[m.ID].Status == "delisted" {
+			continue
+		}
 		item, ok := s.buildCachedVideoModel(ctx, g, key, m, accountsByGroup[g.ID], policy, currencyPolicy)
 		if ok {
+			item.model.Availability = MediaPlazaAvailabilityAvailable
+			seen[m.ID] = true
 			out = append(out, item)
 		}
 	}
+	ccGroup := IsCCVideoGroup(g) || IsUnifiedVideoGroup(g) || s.cfg != nil && g.ID > 0 && (g.ID == s.cfg.Gateway.CCVideoGroupID || g.ID == s.cfg.Gateway.VideoStudioUnifiedGroupID)
+	// Only consume IDs from internal diagnostics, never their reason strings.
+	baseline := map[string]bool{}
+	for _, u := range unavailable {
+		baseline[u.ID] = true
+	}
+	for _, id := range g.ModelAllowlist.Models {
+		p := policy.Model(MediaStudioVideo, id)
+		spec, cc := registry.models[id]
+		if seen[id] || p.PlazaStatus == "hidden" || cc && !ccGroup || !cc && !slices.Contains(legacyVideoCatalogue[:], id) {
+			continue
+		}
+		seen[id] = true
+		if p.PlazaStatus == MediaPlazaAvailabilityDelisted || spec.Status == "delisted" {
+			if item, ok := plazaDelistedVideo(registry.studioModel(id), spec, p, now); ok {
+				out = append(out, item)
+			}
+			continue
+		}
+		if !cc || !spec.orderable() || p.IsPaused() || !g.ModelAllowlist.Enabled {
+			continue
+		}
+		accounts := accountsByGroup[g.ID]
+		m := registry.studioModel(id)
+		item, ok := s.buildCachedVideoModel(ctx, g, key, m, accounts, policy, currencyPolicy)
+		if !ok {
+			// A validated, exact tariff above is historical sale evidence. An
+			// unpriced model must instead have an eligible account mapping.
+			if !baseline[id] && !slices.ContainsFunc(accounts, func(a VideoStudioCatalogueAccount) bool {
+				return a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && a.supportsCCVideo() && slices.ContainsFunc(registry.skus[id], func(sku ccSKU) bool { return a.ccAllows(sku.ID) })
+			}) {
+				continue
+			}
+			item.model = MediaPlazaModel{ID: id, Label: m.Label, Provider: m.Provider, Limits: plazaVideoLimits(m, m.Resolutions)}
+		}
+		item.model.Availability = MediaPlazaAvailabilityTemporarilyUnavailable
+		out = append(out, item)
+	}
+	if ccGroup {
+		// Approved removals are no longer in the allowlist. Append notices in
+		// registry order, without granting the group any new admission rights.
+		for _, spec := range registry.payload.Models {
+			if seen[spec.ID] || spec.Status != "delisted" {
+				continue
+			}
+			if item, ok := plazaDelistedVideo(registry.studioModel(spec.ID), spec, policy.Model(MediaStudioVideo, spec.ID), now); ok {
+				out = append(out, item)
+			}
+		}
+	}
 	return out, nil
+}
+
+func plazaNotice(spec ccModelSpec, p MediaStudioModelPolicy, now time.Time) (bool, *time.Time) {
+	switch p.PlazaStatus {
+	case "hidden":
+		return false, nil
+	case MediaPlazaAvailabilityDelisted:
+		if p.PlazaNoticeUntil == "" {
+			return true, nil
+		}
+		day, err := time.Parse(time.DateOnly, p.PlazaNoticeUntil)
+		end := day.AddDate(0, 0, 1)
+		until := end.Add(-time.Second)
+		return err == nil && now.Before(end), &until
+	default:
+		return spec.Status == "delisted" && spec.PlazaNoticeUntil != nil && now.Before(*spec.PlazaNoticeUntil), spec.PlazaNoticeUntil
+	}
+}
+
+func plazaVideoRevision(r *registrySnapshot, policy MediaStudioPolicy, now time.Time) string {
+	notices := map[string]bool{}
+	for id, m := range r.models {
+		if m.Status == "delisted" {
+			notices[id], _ = plazaNotice(m, policy.Model(MediaStudioVideo, id), now)
+		}
+	}
+	for id, p := range policy.Video {
+		if p.PlazaStatus == MediaPlazaAvailabilityDelisted {
+			notices[id], _ = plazaNotice(r.models[id], p, now)
+		}
+	}
+	snap, cooldown := currentCCVideoCatalog()
+	for sku, until := range cooldown {
+		if !now.Before(until) {
+			delete(cooldown, sku)
+		}
+	}
+	var synced int64
+	if snap != nil {
+		synced = snap.SyncedAt.UnixNano()
+	}
+	return computeMediaPlazaRevision([]any{r.id, r.version, notices, synced, cooldown})
+}
+
+func plazaDelistedVideo(m VideoStudioModel, spec ccModelSpec, p MediaStudioModelPolicy, now time.Time) (cachedMediaPlazaModel, bool) {
+	show, until := plazaNotice(spec, p, now)
+	if !show {
+		return cachedMediaPlazaModel{}, false
+	}
+	model := MediaPlazaModel{ID: m.ID, Label: m.Label, Provider: m.Provider, Availability: MediaPlazaAvailabilityDelisted,
+		ReplacementModel: cmp.Or(p.ReplacementModel, spec.ReplacementModel), Limits: plazaVideoLimits(m, m.Resolutions)}
+	if spec.DelistedAt != nil {
+		model.DelistedAt = spec.DelistedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if until != nil {
+		model.PlazaNoticeUntil = until.UTC().Format(time.RFC3339Nano)
+	}
+	return cachedMediaPlazaModel{model: model}, true
+}
+
+func plazaVideoLimits(m VideoStudioModel, resolutions []string) *MediaPlazaLimits {
+	return &MediaPlazaLimits{MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, Resolutions: resolutions,
+		MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos}
 }
 
 func (s *ModelPlazaMediaService) buildCachedVideoModel(
@@ -709,15 +838,7 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	}
 	official := collectMediaOfficialPrices(policy.Model(MediaStudioVideo, m.ID).OfficialPrices, mediaStudioVideoOfficialTiers(m.ID))
 	resolutions := videoModelResolutions(m)
-	limits := &MediaPlazaLimits{
-		MinSeconds:         m.MinSeconds,
-		MaxSeconds:         m.MaxSeconds,
-		DefaultSeconds:     m.DefaultSeconds,
-		Resolutions:        resolutions,
-		MaxReferenceImages: m.MaxReferenceImages,
-		MaxReferenceAudios: m.MaxReferenceAudios,
-		MaxReferenceVideos: m.MaxReferenceVideos,
-	}
+	limits := plazaVideoLimits(m, resolutions)
 
 	if IsCCVideoModel(m.ID) {
 		tariff := ccPriceTable(g, m.ID, 1, accounts)
@@ -1332,6 +1453,10 @@ func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel
 
 	switch kind {
 	case MediaPlazaKindVideo:
+		if out.Availability == MediaPlazaAvailabilityDelisted || out.Availability == MediaPlazaAvailabilityTemporarilyUnavailable {
+			out.Example = nil
+			return out
+		}
 		var amount float64
 		if cm.videoIsCC {
 			if cm.videoBasePlusStep {

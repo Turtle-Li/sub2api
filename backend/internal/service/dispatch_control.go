@@ -228,7 +228,7 @@ func (d *DispatchRuntime) catalog(ctx context.Context, i dispatchIdentity, since
 				cards = append(cards, dispatchMap{"model_id": id, "currency": c.Currency, "pricing_mode": m.PricingMode, "managed_by": owner, "pricing_revision": g.Revision, "locked_until": c.LockedUntil, "tiers": tiersOf(&c)})
 			}
 		}
-		out = append(out, dispatchMap{"group_id": g.ID, "name": g.Name, "dispatch_managed": g.Managed, "dispatch_canary": g.Canary, "rate_multiplier": g.Rate, "video_rate_independent": g.Independent, "video_rate_multiplier": g.VideoRate, "min_effective_factor": g.Factor, "allowlist_enabled": g.Allow.Enabled, "allowlist_models": g.Allow.Models, "price_cards": cards})
+		out = append(out, dispatchMap{"group_id": g.ID, "pricing_revision": g.Revision, "name": g.Name, "dispatch_managed": g.Managed, "dispatch_canary": g.Canary, "rate_multiplier": g.Rate, "video_rate_independent": g.Independent, "video_rate_multiplier": g.VideoRate, "min_effective_factor": g.Factor, "allowlist_enabled": g.Allow.Enabled, "allowlist_models": g.Allow.Models, "price_cards": cards})
 	}
 	defaults, err := d.settings.GetCustomModelPricingDefaults(ctx)
 	if err != nil {

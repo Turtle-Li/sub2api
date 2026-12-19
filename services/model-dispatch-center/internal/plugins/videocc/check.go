@@ -94,7 +94,14 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 			OK bool `json:"ok"`
 		} `json:"primary_checks"`
 	}
-	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(plan.Revisions, &rev) != nil || json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0 {
+	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(plan.Revisions, &rev) != nil {
+		return false
+	}
+	if p.Action == "delist_model" {
+		if !validDelist(p, v) || plan.Risk != "L2" || plan.Eligible || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
+			return false
+		}
+	} else if json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0 {
 		return false
 	}
 	for _, c := range summary.Checks {
@@ -113,6 +120,12 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 
 func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 	var v Payload
+	if p.Action == "delist_model" {
+		if json.Unmarshal(p.Video, &v) != nil || !validDelist(p, v) {
+			return errors.New("invalid L2 delisting")
+		}
+		return nil
+	}
 	bad := errors.New("primary SKU floor failed")
 	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 {
 		return bad
@@ -129,7 +142,13 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 	var v Payload
 	var groups []Group
 	var reg Registry
-	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(c.Groups, &groups) != nil || json.Unmarshal(c.Registry, &reg) != nil || len(v.Updates) == 0 {
+	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(c.Groups, &groups) != nil || json.Unmarshal(c.Registry, &reg) != nil {
+		return false
+	}
+	if p.Action == "delist_model" {
+		return validDelist(p, v) && verifyDelist(v, reg.Models, groups, revs)
+	}
+	if len(v.Updates) == 0 {
 		return false
 	}
 	for _, sku := range v.SKUs {

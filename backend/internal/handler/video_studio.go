@@ -320,7 +320,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			middleware.AbortWithError(c, 503, "MEDIA_STUDIO_POLICY_UNAVAILABLE", "Cannot read video policy")
 			return
 		}
-		if policy.Model(service.MediaStudioVideo, q.Model).Disabled {
+		if policy.Model(service.MediaStudioVideo, q.Model).IsPaused() {
 			middleware.AbortWithError(c, 403, "MEDIA_STUDIO_MODEL_DISABLED", "Video model is paused")
 			return
 		}

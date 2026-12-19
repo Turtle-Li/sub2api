@@ -92,8 +92,11 @@ func decodeMediaStudioPolicyChange(c *gin.Context) (service.MediaStudioPolicyCha
 		Kind             service.MediaStudioKind `json:"kind"`
 		Model            string                  `json:"model"`
 		Policy           struct {
-			Disabled       *bool                                       `json:"disabled"`
-			OfficialPrices map[string]service.MediaStudioOfficialPrice `json:"official_prices"`
+			PlazaStatus      string                                      `json:"plaza_status"`
+			ReplacementModel string                                      `json:"replacement_model"`
+			PlazaNoticeUntil string                                      `json:"plaza_notice_until"`
+			Disabled         *bool                                       `json:"disabled"`
+			OfficialPrices   map[string]service.MediaStudioOfficialPrice `json:"official_prices"`
 		} `json:"policy"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
@@ -109,6 +112,7 @@ func decodeMediaStudioPolicyChange(c *gin.Context) (service.MediaStudioPolicyCha
 	}
 	return service.MediaStudioPolicyChange{
 		ExpectedRevision: request.ExpectedRevision, Kind: request.Kind, Model: request.Model,
-		Policy: service.MediaStudioModelPolicy{Disabled: *request.Policy.Disabled, OfficialPrices: request.Policy.OfficialPrices},
+		Policy: service.MediaStudioModelPolicy{Disabled: *request.Policy.Disabled, OfficialPrices: request.Policy.OfficialPrices,
+			PlazaStatus: request.Policy.PlazaStatus, ReplacementModel: request.Policy.ReplacementModel, PlazaNoticeUntil: request.Policy.PlazaNoticeUntil},
 	}, true
 }

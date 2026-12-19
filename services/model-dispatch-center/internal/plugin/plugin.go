@@ -65,6 +65,7 @@ type Evidence struct {
 type Observation struct {
 	SKU, Model, Tier string
 	NewModel         bool
+	Missing          bool `json:",omitempty"`
 	Costs, Previous  []json.Number
 	Detail           json.RawMessage
 	Risk             RiskLevel

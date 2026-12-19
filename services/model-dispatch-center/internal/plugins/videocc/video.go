@@ -17,11 +17,13 @@ import (
 )
 
 type Plugin struct {
-	HTTP  *http.Client
-	Main  *mainclient.Client
-	AI    Analyzer
-	Rules Rules
-	Names *regexp.Regexp
+	DelistNoticeDays    *int
+	DelistConfirmWindow time.Duration
+	HTTP                *http.Client
+	Main                *mainclient.Client
+	AI                  Analyzer
+	Rules               Rules
+	Names               *regexp.Regexp
 }
 
 func (*Plugin) Domain() string { return "video.cc" }
@@ -53,7 +55,8 @@ type detail struct {
 
 func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, error) {
 	var feed struct {
-		Data []struct {
+		Success *bool `json:"success"`
+		Data    []struct {
 			Name        string          `json:"model_name"`
 			Price       N               `json:"model_price"`
 			Description string          `json:"description"`
@@ -62,13 +65,20 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		}
 	}
 	var reg Registry
-	if json.Unmarshal(s.Raw, &feed) != nil || len(feed.Data) == 0 || json.Unmarshal(s.Catalog.Registry, &reg) != nil {
+	if json.Unmarshal(s.Raw, &feed) != nil || feed.Success != nil && !*feed.Success || len(feed.Data) == 0 || json.Unmarshal(s.Catalog.Registry, &reg) != nil {
 		return nil, errors.New("invalid CC catalog")
 	}
 	skus := map[string]SKU{}
+	// Several logical models share a physical SKU. Presence applies to all
+	// owners, including registered legacy aliases outside the discovery regex.
+	owners := map[string][]string{}
+	present := map[string]bool{}
 	models := map[string]Spec{}
 	for _, x := range reg.SKUs {
 		skus[x.ID] = x
+		if x.Status == "active" || x.Status == "canary" {
+			owners[x.ID] = append(owners[x.ID], x.Model)
+		}
 	}
 	for _, x := range reg.Models {
 		models[x.ID] = x
@@ -84,15 +94,19 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		if id == "" {
 			_ = json.Unmarshal(row.ID, &id)
 		}
-		if len(id) > 128 || !names.MatchString(id) {
-			ignored++
-			continue
-		}
+		id = strings.TrimSpace(id)
 		cost := row.Price
 		if cost == "" {
 			cost = row.Cost
 		}
 		if !plugin.Positive(cost) {
+			continue
+		}
+		for _, model := range owners[id] {
+			present[model] = true
+		}
+		if len(id) > 128 || !names.MatchString(id) {
+			ignored++
 			continue
 		}
 		x, known := skus[id]
@@ -137,9 +151,17 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			risk = plugin.L3
 		}
 		out = append(out, plugin.Observation{SKU: id, Model: x.Model, Tier: x.Model + ":" + x.Res, NewModel: !exists, Previous: prev, Costs: []N{cost}, Risk: risk, Detail: plugin.JSON(detail{x, row.Description, family})})
+		present[x.Model] = true
 	}
 	if ignored > 0 {
 		log.Printf("CC: ignored %d non-allowlisted names", ignored)
+	}
+	if len(out) > 0 {
+		for _, m := range reg.Models {
+			if (m.Status == "active" || m.Status == "canary") && !present[m.ID] {
+				out = append(out, plugin.Observation{SKU: "missing:" + m.ID, Model: m.ID, Tier: m.ID + ":delist", Missing: true, Risk: plugin.L2})
+			}
+		}
 	}
 	return out, nil
 }
@@ -155,12 +177,13 @@ type Card struct {
 }
 
 type Group struct {
-	ID      int64    `json:"group_id"`
-	Managed bool     `json:"dispatch_managed"`
-	Canary  bool     `json:"dispatch_canary"`
-	Factor  N        `json:"min_effective_factor"`
-	Cards   []Card   `json:"price_cards"`
-	Allow   []string `json:"allowlist_models"`
+	Revision int64    `json:"pricing_revision"`
+	ID       int64    `json:"group_id"`
+	Managed  bool     `json:"dispatch_managed"`
+	Canary   bool     `json:"dispatch_canary"`
+	Factor   N        `json:"min_effective_factor"`
+	Cards    []Card   `json:"price_cards"`
+	Allow    []string `json:"allowlist_models"`
 }
 
 type Update struct {
@@ -172,10 +195,12 @@ type Update struct {
 }
 
 type Payload struct {
-	Model   Spec     `json:"model_spec"`
-	SKUs    []SKU    `json:"skus"`
-	Updates []Update `json:"group_updates"`
-	Dry     bool     `json:"dry_run_probe"`
+	ReplacementModel string   `json:"replacement_model,omitempty"`
+	PlazaNoticeDays  *int     `json:"plaza_notice_days,omitempty"`
+	Model            Spec     `json:"model_spec"`
+	SKUs             []SKU    `json:"skus"`
+	Updates          []Update `json:"group_updates"`
+	Dry              bool     `json:"dry_run_probe"`
 }
 
 func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin.MainCatalog) ([]plugin.Proposal, error) {
@@ -184,15 +209,30 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 	if json.Unmarshal(c.Registry, &reg) != nil || json.Unmarshal(c.Groups, &groups) != nil {
 		return nil, errors.New("invalid video catalog")
 	}
+	var out []plugin.Proposal
+	by := map[string][]plugin.Observation{}
+	for _, o := range obs {
+		if o.Missing {
+			if o.Risk == plugin.L2 && len(out) == 0 {
+				p, err := v.delistProposal(o, reg.Models, groups)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, p)
+			} else {
+				return nil, errors.New("unconfirmed or multiple missing models")
+			}
+			continue
+		}
+		by[o.Model] = append(by[o.Model], o)
+	}
+	if len(by) == 0 {
+		return out, nil
+	}
 	caps, e := v.Main.GetCapabilities(ctx)
 	if e != nil {
 		return nil, e
 	}
-	by := map[string][]plugin.Observation{}
-	for _, o := range obs {
-		by[o.Model] = append(by[o.Model], o)
-	}
-	var out []plugin.Proposal
 	for id, list := range by {
 		p := plugin.Proposal{Domain: v.Domain(), Action: "update_price", Risk: plugin.L1, Observations: list}
 		payload := Payload{Dry: true}

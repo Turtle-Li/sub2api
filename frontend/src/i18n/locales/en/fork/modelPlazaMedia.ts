@@ -24,6 +24,14 @@ export default {
     userRate: 'Custom Rate',
     groupRate: 'Group Rate',
   },
+  status: {
+    temporarilyUnavailable: 'Temporarily Unavailable',
+    temporarilyUnavailableHint: 'Under maintenance, back soon',
+    delisted: 'Discontinued',
+    delistedHint: 'This model is no longer available for new requests',
+    recommendedReplacement: 'Recommended: {model}',
+    copyReplacement: 'Copy replacement ID',
+  },
   pricing: {
     perImageUnit: '/img',
     perSecondUnit: '/s',

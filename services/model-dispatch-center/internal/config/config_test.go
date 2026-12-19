@@ -9,6 +9,8 @@ import (
 )
 
 func TestConfig(t *testing.T) {
+	t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "")
+	t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "")
 	for k, v := range map[string]string{"MAIN_SITE_BASE_URL": "https://site.example", "DISPATCH_API_KEY": "adm_sc_" + strings.Repeat("x", 20), "DISPATCH_HMAC_SECRET": strings.Repeat("x", 32), "FEISHU_SIGNING_SECRET": strings.Repeat("y", 32), "FEISHU_APP_VERIFICATION_TOKEN": "faketoken", "FEISHU_WEBHOOK_URL": "https://notify.example/hook", "FEISHU_APPROVER_ALLOWLIST": "ou_test", "AI_ANALYZER_BASE_URL": "https://site.example/v1", "AI_ANALYZER_USER_API_KEY": "sk-" + strings.Repeat("x", 20), "AI_ANALYZER_MODEL": "m", "EXECUTION_MODE": "", "HTTP_LISTEN_ADDR": "127.0.0.1:9876", "SQLITE_PATH": filepath.Join(t.TempDir(), "db"), "LEASE_TTL_SECONDS": ""} {
 		t.Setenv(k, v)
 	}
@@ -17,9 +19,27 @@ func TestConfig(t *testing.T) {
 		t.Fatal(e)
 	}
 	c, e := Load(f)
-	if e != nil || c.Mode != "l2" || c.TTL != 30*time.Second || c.Rules.Lambda != "0.7" {
+	if e != nil || c.Mode != "l2" || c.TTL != 30*time.Second || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 {
 		t.Fatal(e)
 	}
+	t.Run("video lifecycle", func(t *testing.T) {
+		t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "1")
+		t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "0")
+		c, err := Load(f)
+		if err != nil || c.VideoDelistConfirmHours != 1 || c.VideoDelistNoticeDays != 0 {
+			t.Fatal("explicit zero", err)
+		}
+		for key, bad := range map[string][]string{"DISPATCH_VIDEO_DELIST_CONFIRM_HOURS": {"0", "-1", "1.5", "999999999"}, "DISPATCH_VIDEO_DELIST_NOTICE_DAYS": {"-1", "91", "bad"}} {
+			for _, v := range bad {
+				t.Run(key+v, func(t *testing.T) {
+					t.Setenv(key, v)
+					if _, err := Load(f); err == nil {
+						t.Fatal("accepted invalid value")
+					}
+				})
+			}
+		}
+	})
 	if e = os.Chmod(f, 0644); e != nil {
 		t.Fatal(e)
 	}

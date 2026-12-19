@@ -31,6 +31,7 @@ import (
 
 type studioJourneyRepo struct {
 	service.APIKeyRepository
+	policy       mediaStudioPolicyReader
 	key          *service.APIKey
 	rows         map[string]service.VideoStudioJob
 	failSave     bool
@@ -492,6 +493,9 @@ func studioJourney(t *testing.T, h *OpenAIGatewayHandler, model string) (*servic
 	router := gin.New()
 	user := k.UserID
 	root := router.Group("/api/v1/video-studio", func(c *gin.Context) {
+		if repo.policy != nil {
+			c.Set(mediaStudioPolicyContext, repo.policy)
+		}
 		if user == 0 {
 			c.AbortWithStatus(401)
 			return
@@ -622,6 +626,17 @@ func TestVideoStudioH3SessionJourney(t *testing.T) {
 	require.Equal(t, 409, submit().Code)
 	require.Equal(t, 1, posts)
 	q.Prompt = "orbit"
+	// A manual delist must stop a fresh request using a previously issued
+	// quote, but must not stop receipt replay, reconciliation or download.
+	repo.policy = service.NewSettingService(&mediaHandlerSettingRepoStub{values: map[string]string{
+		"media_studio_model_policy": `{"video":{"` + model + `":{"plaza_status":"delisted","official_prices":{}}}}`,
+	}}, h.cfg)
+	originalID := q.ID
+	q.ID = uuid.NewString()
+	require.Equal(t, 403, submit().Code)
+	q.ID = originalID
+	require.Equal(t, 200, submit().Code)
+	require.Equal(t, 1, posts)
 	require.Equal(t, 200, run("GET", "jobs", nil).Code)
 	require.Zero(t, polls)
 	require.Zero(t, reads)
@@ -636,6 +651,7 @@ func TestVideoStudioH3SessionJourney(t *testing.T) {
 	w = run("GET", "jobs/"+q.ID+"/content", nil)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, mp4, w.Body.String())
+	repo.policy = nil
 	require.Equal(t, 1, reads)
 	*user++
 	require.Equal(t, 404, run("GET", "jobs/"+q.ID+"/content", nil).Code)

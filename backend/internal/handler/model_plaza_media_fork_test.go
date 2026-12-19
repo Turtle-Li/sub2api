@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,21 @@ type mediaHandlerUserRepoFailStub struct {
 
 func (r *mediaHandlerUserRepoFailStub) GetByID(_ context.Context, _ int64) (*service.User, error) {
 	return nil, errors.New("db unavailable")
+}
+
+func TestModelPlazaMediaPublicMetadata(t *testing.T) {
+	catalog := &service.MediaPlazaCatalog{Groups: []service.MediaPlazaGroup{{Name: "渠道", Description: "relay", Models: []service.MediaPlazaModel{
+		{ID: "seedance-2.5", Label: "上游", Provider: "cooling", ReplacementModel: "UPSTREAM-2", Availability: "delisted", Official: []service.MediaPlazaOfficialPrice{{SourceName: "代理"}}},
+		{ID: "channel-test"},
+	}}}, Bundles: []service.MediaPlazaBundle{{Slots: []service.MediaPlazaBundleSlot{{LeafGroupName: "冷却", ModelPreview: []string{"relay"}}}}}}
+	sanitizePublicMediaCatalog(catalog)
+	raw, err := json.Marshal(catalog)
+	require.NoError(t, err)
+	for _, word := range []string{"渠道", "relay", "上游", "cooling", "upstream", "代理", "channel", "冷却"} {
+		require.NotContains(t, strings.ToLower(string(raw)), word)
+	}
+	require.Contains(t, string(raw), "seedance-2.5")
+	require.Contains(t, string(raw), "delisted")
 }
 
 func TestModelPlazaMediaHandler_FeatureFlagAndAuthGuards(t *testing.T) {

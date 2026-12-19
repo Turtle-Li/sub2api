@@ -22,10 +22,12 @@ type dispatchUpdate struct {
 	Owner    string             `json:"target_managed_by"`
 }
 type dispatchVideo struct {
-	Model   ccModelSpec      `json:"model_spec"`
-	SKUs    []ccSKU          `json:"skus"`
-	Updates []dispatchUpdate `json:"group_updates"`
-	Dry     bool             `json:"dry_run_probe"`
+	ReplacementModel string           `json:"replacement_model,omitempty"`
+	PlazaNoticeDays  *int             `json:"plaza_notice_days,omitempty"`
+	Model            ccModelSpec      `json:"model_spec"`
+	SKUs             []ccSKU          `json:"skus"`
+	Updates          []dispatchUpdate `json:"group_updates"`
+	Dry              bool             `json:"dry_run_probe"`
 }
 type dispatchProfit struct {
 	Group  int64   `json:"group_id"`
@@ -142,6 +144,9 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		return nil, invalidDispatch()
 	}
 	m := v.Model
+	if b.Action != "delist_model" && (v.ReplacementModel != "" || v.PlazaNoticeDays != nil) {
+		return nil, invalidDispatch()
+	}
 	old, exists := current.models[m.ID]
 	p := current.payload
 	p.RequiredCapability = max(b.Required, p.RequiredCapability)
@@ -153,9 +158,23 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			return nil, invalidDispatch()
 		}
 		m = old
-		m.Status = "delisted"
+		m.ReplacementModel, m.DelistedAt, m.PlazaNoticeUntil = "", nil, nil
 		if b.Action == "restore_model" {
 			m.Status = "active"
+			break
+		}
+		days := 14
+		if v.PlazaNoticeDays != nil {
+			days = *v.PlazaNoticeDays
+		}
+		if days < 0 || days > 90 || v.ReplacementModel != "" && (!dispatchID.MatchString(v.ReplacementModel) || v.ReplacementModel == m.ID) {
+			return nil, invalidDispatch()
+		}
+		now := time.Now().UTC()
+		m.Status, m.ReplacementModel, m.DelistedAt = "delisted", v.ReplacementModel, &now
+		if days > 0 {
+			until := now.AddDate(0, 0, days)
+			m.PlazaNoticeUntil = &until
 		}
 	case "update_price":
 		if !exists {
@@ -171,6 +190,9 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			return nil, invalidDispatch()
 		}
 	case "upsert_model":
+		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || m.Status == "delisted" || old.Status == "delisted" {
+			return nil, invalidDispatch()
+		}
 		if exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin) {
 			return nil, invalidDispatch()
 		}
@@ -257,7 +279,9 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	if !v.Dry {
 		p.deny("dry_run_not_requested")
 	}
-	if len(v.Updates) == 0 {
+	if b.Action == "delist_model" {
+		p.deny("delist_requires_l2")
+	} else if len(v.Updates) == 0 {
 		p.block("missing_group_updates")
 	}
 	if b.Action == "restore_model" && old.Status != "delisted" {
@@ -283,9 +307,12 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			p.deny("delisting_not_confirmed")
 		}
 	}
-	accounts, err := s.dispatchAccounts(ctx, q, v.Updates)
-	if err != nil {
-		return p, nil, err
+	var accounts map[int64][]VideoStudioCatalogueAccount
+	if m.orderable() {
+		accounts, err = s.dispatchAccounts(ctx, q, v.Updates)
+		if err != nil {
+			return p, nil, err
+		}
 	}
 	for _, u := range v.Updates {
 		if m.orderable() && s.cfg != nil && (!s.cfg.Gateway.CCVideoEnabled || (u.Group != s.cfg.Gateway.CCVideoGroupID && u.Group != s.cfg.Gateway.VideoStudioUnifiedGroupID)) {
@@ -296,13 +323,18 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		}
 	}
 	for _, g := range groups {
+		if b.Action == "delist_model" && !g.Managed {
+			continue
+		}
 		if !slices.Contains(g.Allow.Models, m.ID) {
 			continue
 		}
 		if m.Status == "canary" && !g.Canary {
 			p.block("canary_group_required")
 		}
-		if (!m.orderable() || b.Action == "upsert_model") && !slices.ContainsFunc(v.Updates, func(u dispatchUpdate) bool { return u.Group == g.ID }) {
+		if (!m.orderable() || b.Action == "upsert_model") && !slices.ContainsFunc(v.Updates, func(u dispatchUpdate) bool {
+			return u.Group == g.ID && (b.Action != "delist_model" || u.Action == "remove")
+		}) {
 			p.block("unreviewed_group_impact")
 		}
 	}
@@ -351,6 +383,9 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		}
 		if !g.Managed {
 			p.deny("group_not_dispatch_managed")
+		}
+		if b.Action == "delist_model" && (!g.Managed || !slices.Contains(g.Allow.Models, m.ID) || len(u.Tiers) != 0) {
+			p.block("invalid_delist_update")
 		}
 		if m.Status == "canary" && !g.Canary {
 			p.block("canary_group_required")

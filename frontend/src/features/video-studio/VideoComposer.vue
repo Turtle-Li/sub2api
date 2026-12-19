@@ -197,6 +197,9 @@
               />
             </div>
           </div>
+          <p v-if="activeSizeTier === '4k'" class="vs-hint" role="note" data-testid="video-4k-risk-hint">
+            4K 分辨率目前生成失败概率相对较高；若生成失败将自动全额退还预扣额度，不产生任何费用。
+          </p>
           <label class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">画面与运镜描述</span><small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small></span>
             <textarea ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
               placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
@@ -727,6 +730,7 @@ const tierHints: Readonly<Record<string, string>> = {
   '480p': '标清 · 快速',
   '720p': '高清',
   '1080p': '超清',
+  '4k': '4K 极清 · 失败不扣费',
 }
 
 function parseVideoSizeOption(raw: string): ParsedSizeOption {
@@ -738,7 +742,7 @@ function parseVideoSizeOption(raw: string): ParsedSizeOption {
   const w = Number(m[1])
   const h = Number(m[2])
   const shortSide = Math.min(w, h)
-  const tierKey = shortSide >= 1000 ? '1080p' : shortSide >= 670 ? '720p' : '480p'
+  const tierKey = shortSide >= 2000 ? '4k' : shortSide >= 1000 ? '1080p' : shortSide >= 670 ? '720p' : '480p'
   const tierLabel = tierKey.toUpperCase()
   const r = w / h
   let ratio = `${w}:${h}`
@@ -754,7 +758,7 @@ function parseVideoSizeOption(raw: string): ParsedSizeOption {
 const parsedSizes = computed(() => (model.value?.sizes || []).map(parseVideoSizeOption))
 const isAspectOnlyModel = computed(() => parsedSizes.value.length > 0 && parsedSizes.value.every(item => item.tierKey === 'aspect'))
 const sizeTiers = computed(() => {
-  const order = ['480p', '720p', '1080p', 'aspect', 'default']
+  const order = ['480p', '720p', '1080p', '4k', 'aspect', 'default']
   const seen = new Map<string, string>()
   for (const item of parsedSizes.value) {
     if (!seen.has(item.tierKey)) seen.set(item.tierKey, item.tierLabel)

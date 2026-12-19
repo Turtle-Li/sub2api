@@ -256,16 +256,17 @@ type MediaPublishChecks struct {
 }
 
 type MediaPublishReadinessItem struct {
-	Model     string                `json:"model"`
-	Label     string                `json:"label"`
-	Kind      string                `json:"kind"` // image | video | tts
-	Provider  string                `json:"provider"`
-	GroupID   int64                 `json:"group_id"`
-	GroupName string                `json:"group_name"`
-	Revisions MediaPublishRevisions `json:"revisions"`
-	Checks    MediaPublishChecks    `json:"checks"`
-	Blockers  []string              `json:"blockers"`
-	Warnings  []string              `json:"warnings"`
+	RegistryStatus string                `json:"registry_status,omitempty"`
+	Model          string                `json:"model"`
+	Label          string                `json:"label"`
+	Kind           string                `json:"kind"` // image | video | tts
+	Provider       string                `json:"provider"`
+	GroupID        int64                 `json:"group_id"`
+	GroupName      string                `json:"group_name"`
+	Revisions      MediaPublishRevisions `json:"revisions"`
+	Checks         MediaPublishChecks    `json:"checks"`
+	Blockers       []string              `json:"blockers"`
+	Warnings       []string              `json:"warnings"`
 }
 
 type MediaPublishReadinessResponse struct {
@@ -831,14 +832,19 @@ func (s *MediaPublishService) diagnoseTarget(
 		warnings = []string{}
 	}
 
+	var registryStatus string
+	if kind == MediaPlazaKindVideo {
+		registryStatus = currentRegistry().models[model].Status
+	}
 	return MediaPublishReadinessItem{
-		Model:     model,
-		Label:     label,
-		Kind:      kind,
-		Provider:  provider,
-		GroupID:   groupID,
-		GroupName: groupName,
-		Revisions: revs,
+		RegistryStatus: registryStatus,
+		Model:          model,
+		Label:          label,
+		Kind:           kind,
+		Provider:       provider,
+		GroupID:        groupID,
+		GroupName:      groupName,
+		Revisions:      revs,
 		Checks: MediaPublishChecks{
 			Code:      codeCheck,
 			Pricing:   pricingCheck,
@@ -1353,12 +1359,12 @@ func evaluatePolicyCheck(kind, model string, policy MediaStudioPolicy) MediaPubl
 	}
 	sort.Strings(tiers)
 	status := "ok"
-	if mp.Disabled {
+	if mp.IsPaused() {
 		status = "paused"
 	}
 	return MediaPublishPolicyCheck{
 		Status:         status,
-		Disabled:       mp.Disabled,
+		Disabled:       mp.IsPaused(),
 		OfficialTiers:  tiers,
 		OfficialPrices: mp.OfficialPrices,
 	}
@@ -2004,10 +2010,8 @@ func (s *MediaPublishService) computePlan(ctx context.Context, req MediaPublishP
 	policyAfter := cloneMediaStudioPolicy(policySnap.Models)
 	pKind := publishPolicyKind(kind)
 	currentModelPolicy := policyAfter.Model(pKind, model)
-	nextModelPolicy := MediaStudioModelPolicy{
-		Disabled:       currentModelPolicy.Disabled,
-		OfficialPrices: maps.Clone(currentModelPolicy.OfficialPrices),
-	}
+	nextModelPolicy := currentModelPolicy
+	nextModelPolicy.OfficialPrices = maps.Clone(currentModelPolicy.OfficialPrices)
 	if nextModelPolicy.OfficialPrices == nil {
 		nextModelPolicy.OfficialPrices = map[string]MediaStudioOfficialPrice{}
 	}
@@ -2387,7 +2391,7 @@ func hasExplicitEnabledPolicy(p MediaStudioPolicy, kind MediaStudioKind, model s
 		return false
 	}
 	entry, exists := m[model]
-	return exists && !entry.Disabled
+	return exists && !entry.IsPaused()
 }
 
 func policyExceedsDomainLimit(p MediaStudioPolicy, kind MediaStudioKind, model string, limit int) bool {
@@ -2686,7 +2690,8 @@ func cloneMediaStudioPolicy(p MediaStudioPolicy) MediaStudioPolicy {
 	}
 	copyMap := func(dst, src map[string]MediaStudioModelPolicy) {
 		for k, v := range src {
-			dst[k] = MediaStudioModelPolicy{Disabled: v.Disabled, OfficialPrices: maps.Clone(v.OfficialPrices)}
+			v.OfficialPrices = maps.Clone(v.OfficialPrices)
+			dst[k] = v
 		}
 	}
 	copyMap(out.Image, p.Image)

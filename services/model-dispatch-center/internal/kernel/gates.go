@@ -33,8 +33,28 @@ func change(o plugin.Observation) (changed, lower, spike bool) {
 	return
 }
 
+type ObserveOptions struct{ DelistConfirmWindow time.Duration }
+
 // Observe commits a full poll as a unit. An absent SKU or an interrupted poll breaks the streak.
-func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs []plugin.Observation, now time.Time) (ready []plugin.Observation, alerts []string, err error) {
+func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs []plugin.Observation, now time.Time, opts ...ObserveOptions) (ready []plugin.Observation, alerts []string, err error) {
+	window := 6 * time.Hour
+	if len(opts) != 0 && opts[0].DelistConfirmWindow > 0 {
+		window = opts[0].DelistConfirmWindow
+	}
+	missing := 0
+	for i := range obs {
+		if obs[i].Missing {
+			missing++
+		}
+	}
+	if missing > 1 {
+		alerts = append(alerts, "L3 多个视频模型同时缺失，暂停下架审批，请人工核查目录")
+		for i := range obs {
+			if obs[i].Missing {
+				obs[i].Risk = plugin.L3
+			}
+		}
+	}
 	err = db.Transaction(func(tx *sql.Tx) error {
 		var prev int64
 		if e := tx.QueryRow("SELECT coalesce(max(id),0) FROM upstream_snapshots WHERE source=?", source).Scan(&prev); e != nil {
@@ -57,10 +77,32 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 		models := map[string]bool{}
 		seen := map[string]bool{}
 		for _, o := range obs {
-			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[o.SKU] || len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs) {
+			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[o.SKU] || !o.Missing && (len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs)) {
 				return errors.New("invalid observation")
 			}
 			seen[o.SKU] = true
+			if o.Missing {
+				if source != "video.cc" || o.SKU != "missing:"+o.Model || o.Tier != o.Model+":delist" {
+					return errors.New("invalid missing observation")
+				}
+				if missing > 1 || o.Risk == plugin.L3 {
+					continue
+				}
+				var first, count int64
+				e = tx.QueryRow(`INSERT INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen)
+ VALUES(?,?,?,?,1,?,?) ON CONFLICT(source,sku) DO UPDATE SET
+ streak=CASE WHEN last_seen=? AND streak>0 THEN streak+1 ELSE 1 END,
+ first_stable=CASE WHEN last_seen=? AND streak>0 THEN first_stable ELSE excluded.first_stable END,
+ last_seen=excluded.last_seen, fingerprint=excluded.fingerprint RETURNING streak, first_stable`, source, o.SKU, o.Tier, o.SKU, now.Unix(), poll, prev, prev).Scan(&count, &first)
+				if e != nil {
+					return e
+				}
+				if count >= 6 && now.Unix()-first >= int64(window.Seconds()) {
+					o.Risk = plugin.L2
+					ready = append(ready, o)
+				}
+				continue
+			}
 
 			var last, first, drop, updated int64
 			var fingerprint string
@@ -128,6 +170,11 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 			o.Lower = lower
 			ready = append(ready, o)
+		}
+		if source == "video.cc" {
+			if e = store.ResetUnconfirmedDelistings(tx, poll); e != nil {
+				return e
+			}
 		}
 		if added > 3 || len(models) > 1 {
 			alerts = append(alerts, "批量新增，整上游冻结 L2")

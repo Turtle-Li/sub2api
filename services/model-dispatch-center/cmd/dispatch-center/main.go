@@ -55,11 +55,12 @@ func run(c config.Config) error {
 	public := mainclient.HTTP(c.Proxy)
 	c.Analyzer.HTTP = mainclient.HTTP("")
 	fs := &feishu.Service{HTTP: mainclient.HTTP(""), URL: c.Webhook, Secret: c.Signing, Token: c.Token, Allowed: c.Allowed}
-	sources := map[string]plugin.Source{"video.cc": &videocc.Plugin{HTTP: public, Main: mc, AI: c.Analyzer, Rules: c.Rules, Names: c.Names}}
+	window := time.Duration(c.VideoDelistConfirmHours) * time.Hour
+	sources := map[string]plugin.Source{"video.cc": &videocc.Plugin{HTTP: public, Main: mc, AI: c.Analyzer, Rules: c.Rules, Names: c.Names, DelistNoticeDays: &c.VideoDelistNoticeDays, DelistConfirmWindow: window}}
 	if c.Ref != "" {
 		sources["llm"] = &llm.Plugin{Main: mc, HTTP: public, Ref: c.Ref, Vendors: c.Vendors}
 	}
-	k := &kernel.Kernel{DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples}
+	k := &kernel.Kernel{DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
 	var workers sync.WaitGroup
 	k.Workers = &workers
 	fs.Decide = k.Decide

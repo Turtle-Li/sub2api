@@ -2,6 +2,8 @@ package handler
 
 import (
 	"log/slog"
+	"regexp"
+	"slices"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -64,13 +66,13 @@ func (h *ModelPlazaMediaHandler) Get(c *gin.Context) {
 	var userRates map[int64]float64
 	if authed {
 		if h.apiKeyService == nil {
-			response.ErrorFrom(c, service.ErrAudioWalletUnavailable)
+			response.Error(c, 503, "Model catalog temporarily unavailable")
 			return
 		}
 		var err error
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(ctx, subject.UserID)
 		if err != nil {
-			response.ErrorFrom(c, err)
+			response.InternalError(c, "Cannot load model catalog")
 			return
 		}
 		userRates, err = h.apiKeyService.GetUserGroupRates(ctx, subject.UserID)
@@ -82,7 +84,8 @@ func (h *ModelPlazaMediaHandler) Get(c *gin.Context) {
 
 	catalog, err := h.mediaService.Project(ctx, allowedGroups, restrictPublicGroups, userRates)
 	if err != nil {
-		response.ErrorFrom(c, err)
+		slog.Warn("model_plaza_media_projection_failed", "error", err)
+		response.InternalError(c, "Cannot load model catalog")
 		return
 	}
 
@@ -98,7 +101,45 @@ func (h *ModelPlazaMediaHandler) Get(c *gin.Context) {
 		)
 	}
 
+	sanitizePublicMediaCatalog(catalog)
 	c.Writer.Header().Add("Vary", "Accept-Language")
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, catalog)
+}
+
+// The projection never copies routing diagnostics. Operator-provided labels,
+// references and translations are a second input, independent of that decision.
+var privateMediaTerm = regexp.MustCompile(`(?i)upstream|cooling|channel|relay|上游|冷却|渠道|代理`)
+
+func sanitizePublicMediaCatalog(c *service.MediaPlazaCatalog) {
+	clean := func(s string) string {
+		if privateMediaTerm.MatchString(s) {
+			return ""
+		}
+		return s
+	}
+	for i := range c.Groups {
+		g := &c.Groups[i]
+		g.Name, g.Description = clean(g.Name), clean(g.Description)
+		g.Models = slices.DeleteFunc(g.Models, func(m service.MediaPlazaModel) bool { return privateMediaTerm.MatchString(m.ID) })
+		for j := range g.Models {
+			m := &g.Models[j]
+			m.Label, m.Provider, m.ReplacementModel = clean(m.Label), clean(m.Provider), clean(m.ReplacementModel)
+			if m.Label == "" {
+				m.Label = m.ID
+			}
+			m.Official = slices.DeleteFunc(m.Official, func(o service.MediaPlazaOfficialPrice) bool {
+				return privateMediaTerm.MatchString(o.SourceName) || privateMediaTerm.MatchString(o.SourceURL) || privateMediaTerm.MatchString(o.Tier)
+			})
+		}
+	}
+	for i := range c.Bundles {
+		b := &c.Bundles[i]
+		b.Name, b.Description = clean(b.Name), clean(b.Description)
+		for j := range b.Slots {
+			s := &b.Slots[j]
+			s.LeafGroupName, s.Pattern = clean(s.LeafGroupName), clean(s.Pattern)
+			s.ModelPreview = slices.DeleteFunc(s.ModelPreview, privateMediaTerm.MatchString)
+		}
+	}
 }

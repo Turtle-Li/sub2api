@@ -1,0 +1,139 @@
+package videocc
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+var versionDigits = regexp.MustCompile(`[0-9]+`)
+
+func validDelist(p plugin.Proposal, v Payload) bool {
+	if p.Mode != "l2" || p.Risk != plugin.L2 || v.Model.ID == "" || !v.Dry || len(v.SKUs) != 0 || v.ReplacementModel == v.Model.ID || v.PlazaNoticeDays != nil && (*v.PlazaNoticeDays < 0 || *v.PlazaNoticeDays > 90) {
+		return false
+	}
+	seen := map[int64]bool{}
+	for _, u := range v.Updates {
+		if u.ID <= 0 || seen[u.ID] || u.Allow != "remove" || u.Owner != "dispatch" || len(u.Tiers) != 0 {
+			return false
+		}
+		seen[u.ID] = true
+	}
+	return true
+}
+
+func (g Group) revisionFor(model string) int64 {
+	// Older catalogs expose the group CAS only on each price card.
+	if g.Revision == 0 {
+		for _, c := range g.Cards {
+			if c.Model == model {
+				return c.Revision
+			}
+		}
+	}
+	return g.Revision
+}
+
+func verifyDelist(v Payload, models []Spec, groups []Group, revs map[string]int64) bool {
+	days := 14
+	if v.PlazaNoticeDays != nil {
+		days = *v.PlazaNoticeDays
+	}
+	if !slices.ContainsFunc(models, func(m Spec) bool {
+		if m.ID != v.Model.ID || m.Status != "delisted" || m.ReplacementModel != v.ReplacementModel || m.DelistedAt == nil {
+			return false
+		}
+		if days == 0 {
+			return m.PlazaNoticeUntil == nil
+		}
+		return m.PlazaNoticeUntil != nil && m.PlazaNoticeUntil.Equal(m.DelistedAt.UTC().AddDate(0, 0, days))
+	}) {
+		return false
+	}
+	// Removal leaves existing manual price cards intact. The group revision,
+	// not the presence or ownership of a price card, fences this operation.
+	byID := map[int64]Group{}
+	for _, g := range groups {
+		if g.Managed && slices.Contains(g.Allow, v.Model.ID) {
+			return false
+		}
+		byID[g.ID] = g
+	}
+	for _, u := range v.Updates {
+		g := byID[u.ID]
+		want := revs[strconv.FormatInt(u.ID, 10)+":"+v.Model.ID]
+		if !g.Managed || want <= u.Revision || g.revisionFor(v.Model.ID) != want {
+			return false
+		}
+	}
+	return true
+}
+
+// Compare numeric components without converting an arbitrary model ID to int.
+func compareVersion(a, b string) int {
+	return slices.CompareFunc(versionDigits.FindAllString(a, -1), versionDigits.FindAllString(b, -1), func(x, y string) int {
+		x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+		if len(x) != len(y) {
+			return len(x) - len(y)
+		}
+		return strings.Compare(x, y)
+	})
+}
+
+func pickReplacement(m Spec, models []Spec) string {
+	best := ""
+	for _, candidate := range models {
+		if candidate.ID == m.ID || candidate.Family != m.Family || candidate.Status != "active" {
+			continue
+		}
+		cmp := compareVersion(candidate.ID, best)
+		if best == "" || cmp > 0 || cmp == 0 && candidate.ID < best {
+			best = candidate.ID
+		}
+	}
+	return best
+}
+
+func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Group) (plugin.Proposal, error) {
+	idx := slices.IndexFunc(models, func(m Spec) bool { return m.ID == o.Model && (m.Status == "active" || m.Status == "canary") })
+	if idx < 0 {
+		return plugin.Proposal{}, errors.New("missing model no longer active")
+	}
+	m := models[idx]
+	days := 14
+	if v.DelistNoticeDays != nil {
+		days = *v.DelistNoticeDays
+	}
+	if days < 0 || days > 90 {
+		return plugin.Proposal{}, errors.New("invalid notice days")
+	}
+	window := v.DelistConfirmWindow
+	if window <= 0 {
+		window = 6 * time.Hour
+	}
+	payload := Payload{Model: m, Updates: []Update{}, Dry: true, ReplacementModel: pickReplacement(m, models), PlazaNoticeDays: &days}
+	var affected []int64
+	for _, g := range groups {
+		if !g.Managed || !slices.Contains(g.Allow, m.ID) {
+			continue
+		}
+		payload.Updates = append(payload.Updates, Update{ID: g.ID, Revision: g.revisionFor(m.ID), Allow: "remove", Owner: "dispatch"})
+		affected = append(affected, g.ID)
+	}
+	repl := payload.ReplacementModel
+	if repl == "" {
+		repl = "暂无"
+	}
+	notice := fmt.Sprintf("模型广场置灰标注「已下架」，公示 %d 天后隐藏", days)
+	if days == 0 {
+		notice = "模型广场立即隐藏（公示 0 天）"
+	}
+	summary := fmt.Sprintf("%s 全部 SKU 连续缺失，已确认至少 6 次、持续至少 %g 小时。\n建议正式下架并移出托管分组白名单 %v，不改价。\n%s。推荐替代模型：%s。\n不影响在途及历史任务的查询、下载与结算。", m.ID, window.Hours(), affected, notice, repl)
+	return plugin.Proposal{Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: summary}, nil
+}

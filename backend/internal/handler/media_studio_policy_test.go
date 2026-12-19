@@ -19,6 +19,7 @@ func TestMediaStudioPolicyChangeRequiresExplicitBooleanAndNoExtraFields(t *testi
 		valid              bool
 	}{
 		{"allow a deliberate clear", `{"disabled":false,"official_prices":{}}`, "", true},
+		{"video notice", `{"disabled":false,"official_prices":{},"plaza_status":"delisted","replacement_model":"seedance-2.6","plaza_notice_until":"2027-03-01"}`, "", true},
 		{"require an explicit choice", `{"official_prices":{}}`, "", false},
 		{"do not implicitly clear references", `{"disabled":false}`, "", false},
 		{"reject null references", `{"disabled":false,"official_prices":null}`, "", false},
@@ -34,6 +35,11 @@ func TestMediaStudioPolicyChangeRequiresExplicitBooleanAndNoExtraFields(t *testi
 				require.Equal(t, service.GoodPutWanVideoModel, change.Model)
 				require.False(t, change.Policy.Disabled)
 				require.NotNil(t, change.Policy.OfficialPrices)
+				if tc.name == "video notice" {
+					require.True(t, change.Policy.IsPaused())
+					require.Equal(t, "seedance-2.6", change.Policy.ReplacementModel)
+					require.Equal(t, "2027-03-01", change.Policy.PlazaNoticeUntil)
+				}
 			}
 		})
 	}

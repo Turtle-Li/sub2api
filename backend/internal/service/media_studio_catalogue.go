@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
@@ -33,7 +34,7 @@ func (p MediaStudioPolicy) VideoCatalogue(models []VideoStudioModel) []VideoStud
 	visible := make([]VideoStudioModel, 0, len(models))
 	for _, model := range models {
 		policy := p.Model(MediaStudioVideo, model.ID)
-		if policy.Disabled {
+		if policy.IsPaused() {
 			continue
 		}
 		model.OfficialPrices = nil
@@ -96,6 +97,10 @@ type MediaStudioAdminVideo struct {
 }
 
 type MediaStudioAdminVideoModel struct {
+	RegistryStatus     string                      `json:"registry_status,omitempty"`
+	ReplacementModel   string                      `json:"replacement_model,omitempty"`
+	DelistedAt         string                      `json:"delisted_at,omitempty"`
+	PlazaNoticeUntil   string                      `json:"plaza_notice_until,omitempty"`
 	ID                 string                      `json:"id"`
 	Label              string                      `json:"label"`
 	GroupID            int64                       `json:"group_id"`
@@ -112,20 +117,35 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 		gateway = cfg.Gateway
 	}
 	result := MediaStudioAdminVideo{Enabled: gateway.VideoStudioEnabled}
-	for _, id := range studioCatalogue() {
+	registry := currentRegistry()
+	ids := append([]string(nil), registry.catalogue...)
+	for _, spec := range registry.payload.Models {
+		if spec.Status == "delisted" {
+			ids = append(ids, spec.ID)
+		}
+	}
+	for _, id := range ids {
 		model := MediaStudioAdminVideoModel{
-			ID: id, Label: studioModel(id).Label,
+			ID: id, Label: registry.studioModel(id).Label,
 			PriceStorage: "model_pricing", PriceTiers: []string{VideoBillingResolution720P},
 			OfficialPriceTiers: mediaStudioVideoOfficialTiers(id),
 		}
 		unified := gateway.VideoStudioUnifiedGroupID
-		if IsCCVideoModel(id) {
+		if spec, ok := registry.models[id]; ok {
+			model.RegistryStatus = spec.Status
+			model.ReplacementModel = spec.ReplacementModel
+			if spec.DelistedAt != nil && !spec.DelistedAt.IsZero() {
+				model.DelistedAt = spec.DelistedAt.UTC().Format(time.RFC3339)
+			}
+			if spec.PlazaNoticeUntil != nil && !spec.PlazaNoticeUntil.IsZero() {
+				model.PlazaNoticeUntil = spec.PlazaNoticeUntil.UTC().Format(time.RFC3339)
+			}
 			model.GroupID = gateway.CCVideoGroupID
 			if unified > 0 {
 				model.GroupID = unified
 			}
-			model.DispatchEnabled = gateway.CCVideoEnabled && model.GroupID > 0
-			model.PriceTiers = CCVideoAdminPriceTiers(id)
+			model.DispatchEnabled = spec.orderable() && gateway.CCVideoEnabled && model.GroupID > 0
+			model.PriceTiers = spec.priceTiers()
 			model.UpstreamRouting = CCVideoAdminRoutingStatus(id)
 		} else {
 			switch id {

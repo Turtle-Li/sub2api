@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
@@ -40,30 +41,33 @@ var ErrCCMarginFloorBlocked = errors.New("该视频档位或时长暂不可用�
 
 type DynamicCCModelSpec = ccModelSpec
 type ccModelSpec struct {
-	ID                                  string   `json:"id"`
-	Family                              string   `json:"family"`
-	ProtocolAdapter                     string   `json:"protocol_adapter"`
-	Origin                              string   `json:"origin"`
-	Status                              string   `json:"status"`
-	PricingMode                         string   `json:"pricing_mode"`
-	Label                               string   `json:"label"`
-	Tags                                []string `json:"tags"`
-	BestFor                             string   `json:"best_for"`
-	DisplayPriority                     int      `json:"display_priority"`
-	MinSeconds                          int      `json:"min_seconds"`
-	MaxSeconds                          int      `json:"max_seconds"`
-	DefaultSeconds                      int      `json:"default_seconds"`
-	Resolutions                         []string `json:"resolutions"`
-	Ratios                              []string `json:"ratios"`
-	SupportsFrames                      bool     `json:"supports_frames"`
-	SupportsCombinedFramesAndReferences bool     `json:"supports_combined_frames_and_references"`
-	SupportsMedia                       bool     `json:"supports_media"`
-	MaxReferenceImages                  int      `json:"max_reference_images"`
-	MaxReferenceAudios                  int      `json:"max_reference_audios"`
-	MaxReferenceVideos                  int      `json:"max_reference_videos"`
-	MaxPromptChars                      int      `json:"max_prompt_chars"`
-	FrameRefExclusive                   bool     `json:"frame_ref_exclusive"`
-	SpecSHA256                          string   `json:"spec_sha256"`
+	ID                                  string     `json:"id"`
+	Family                              string     `json:"family"`
+	ProtocolAdapter                     string     `json:"protocol_adapter"`
+	Origin                              string     `json:"origin"`
+	Status                              string     `json:"status"`
+	PricingMode                         string     `json:"pricing_mode"`
+	Label                               string     `json:"label"`
+	Tags                                []string   `json:"tags"`
+	BestFor                             string     `json:"best_for"`
+	DisplayPriority                     int        `json:"display_priority"`
+	MinSeconds                          int        `json:"min_seconds"`
+	MaxSeconds                          int        `json:"max_seconds"`
+	DefaultSeconds                      int        `json:"default_seconds"`
+	Resolutions                         []string   `json:"resolutions"`
+	Ratios                              []string   `json:"ratios"`
+	SupportsFrames                      bool       `json:"supports_frames"`
+	SupportsCombinedFramesAndReferences bool       `json:"supports_combined_frames_and_references"`
+	SupportsMedia                       bool       `json:"supports_media"`
+	MaxReferenceImages                  int        `json:"max_reference_images"`
+	MaxReferenceAudios                  int        `json:"max_reference_audios"`
+	MaxReferenceVideos                  int        `json:"max_reference_videos"`
+	MaxPromptChars                      int        `json:"max_prompt_chars"`
+	FrameRefExclusive                   bool       `json:"frame_ref_exclusive"`
+	SpecSHA256                          string     `json:"spec_sha256"`
+	ReplacementModel                    string     `json:"replacement_model,omitempty"`
+	DelistedAt                          *time.Time `json:"delisted_at,omitempty"`
+	PlazaNoticeUntil                    *time.Time `json:"plaza_notice_until,omitempty"`
 }
 
 var ccModelSpecs = map[string]ccModelSpec{
@@ -73,7 +77,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		MinSeconds:                          5,
 		MaxSeconds:                          30,
 		DefaultSeconds:                      5,
-		Resolutions:                         []string{"480p", "720p", "1080p"},
+		Resolutions:                         []string{"480p", "720p", "1080p", "4k"},
 		SupportsFrames:                      true,
 		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  CCMaxReferenceImages,
@@ -319,6 +323,8 @@ var ccSKUs = map[string][]ccSKU{
 		{Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.20, ID: "cc-sd2.5-t-720"},
 		{Resolution: "1080p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.28, ID: "cc-sd2.5-1080"},
 		{Resolution: "1080p", Material: "all", UpstreamUnit: "request", UpstreamCost: 7.40, ID: "cc-sd2.5-t-1080"},
+		{Resolution: "4k", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.35, ID: "cc-sd2.5-4k"},
+		{Resolution: "4k", Material: "all", UpstreamUnit: "request", UpstreamCost: 9.90, ID: "cc-sd2.5-t-4k"},
 	},
 	CCVideoPortraitModel: {
 		{Resolution: "480p", Material: "nv", UpstreamUnit: "second", UpstreamCost: 0.25, ID: "sd-2.5-d2"},
@@ -365,6 +371,7 @@ var ccSizes = map[string][]string{
 	"480p":  append(goodPutWan480Sizes[:], "1120x480"),
 	"720p":  append(goodPutWan720Sizes[:], "1680x720"),
 	"1080p": append(goodPutWan1080Sizes[:], "2520x1080"),
+	"4k":    {"3840x2160", "2160x3840", "2160x2160", "2880x2160", "2160x2880", "5040x2160"},
 }
 
 func ccCanvas(model, size string) (string, string) {
