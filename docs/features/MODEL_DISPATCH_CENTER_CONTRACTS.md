@@ -15,10 +15,11 @@
 
 | 权限 ID | 允许路由（方法 + 完整路径） | 说明 |
 |---|---|---|
-| `dispatch.catalog.read` | `GET /dispatch/identity`, `GET /dispatch/capabilities`, `GET /dispatch/catalog`, `GET /dispatch/upstream-models`, `POST /dispatch/lease` | 读取站点锚定身份、能力矩阵、注册表与定价目录、只读上游模型列表及租约续期 |
+| `dispatch:read` | `GET /dispatch/publications/:idempotency_key` | 只读查询发布事实，不授予租约或写操作 |
+| `dispatch.catalog.read` | `GET /dispatch/identity`, `GET /dispatch/capabilities`, `GET /dispatch/catalog`, `GET /dispatch/upstream-models`, `GET /dispatch/publications/:idempotency_key`, `POST /dispatch/lease` | 读取站点、目录、发布事实及续租 |
 | `dispatch.plan` | `POST /dispatch/plan` | 执行视频/LLM 领域发布前检查与方案生成（含 `l1_eligible` 裁决与 `min_effective_factor`） |
 | `dispatch.apply.video` | `POST /dispatch/apply`, `POST /dispatch/rollback`（仅当 `domain == "video.cc"`） | 执行视频动态注册表快照激活、受管分组价格/白名单发布与一键回滚 |
-| `dispatch.apply.llm_observe` | `POST /dispatch/apply`（仅当 `domain == "llm"` 且 `mode == "observe_or_l2_approved"`，一期禁止 L1） | 执行经 L2 审批确认的 LLM 定价提案应用或观测写入 |
+| `dispatch.apply.llm_observe` | `POST /dispatch/apply`（`domain="llm"`、`execution_mode="l2_approved"`；`mode` 可省略或为 `observe_or_l2_approved`） | 仅限有 `approval_ref` 的 L2 定价提案，传 `llm_payload`，不得混入 `video_payload`，永不允许 L1 |
 | `dispatch.probe.run` | `POST /dispatch/probes` | 通过主站 Probe Broker 执行受控探针 |
 
 **强制隔离规则**：
@@ -69,14 +70,14 @@
 ### 2.2 `GET /api/v1/admin/dispatch/capabilities`
 ```json
 {
-  "registry_capability_version": 1,
-  "min_online_capability_version": 1,
+  "registry_capability_version": 2,
+  "min_online_capability_version": 2,
   "online_processes": [
-    {"process_id": "green-1", "slot": "green", "binary_version": "v1.0.0", "registry_capability_version": 1, "last_seen": "2026-12-18T12:00:00Z"}
+    {"process_id": "green-1", "slot": "green", "binary_version": "v1.0.0", "registry_capability_version": 2, "last_seen": "2026-12-18T12:00:00Z"}
   ],
   "video_cc": {
     "protocol_adapters": ["cc_seedance_v1", "cc_kling_v1"],
-    "resolutions": ["480p", "720p", "1080p"],
+    "resolutions": ["480p", "720p", "1080p", "4k"],
     "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
     "materials": ["nv", "all"],
     "origins": ["https://api.meaicc.com"],
@@ -120,6 +121,8 @@
           "pricing_mode": "per_second",
           "managed_by": "manual",
           "pricing_revision": 3,
+          "card_revision": 0,
+          "card_hash": "sha256...",
           "locked_until": null,
           "tiers": {"480p": 0.33, "720p": 0.40, "1080p": 0.51}
         }
@@ -142,6 +145,7 @@
 - Request: `{"lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "ttl_seconds": 30}`
 - Response (`200`): `{"acquired": true, "lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "expires_at": "2026-12-18T12:00:30Z", "fencing_token": 42}`
 - 已被其他活跃实例持有时返回 `200` 且 `acquired: false`（并给出当前 `holder_id` 和 `expires_at`）。
+- **阶段 B 必接**：`apply`、`rollback` 顶层透传本实例成功取得的 `holder_id` 与 `fencing_token`（正整数）。同一写事务提交前锁定 `dispatch_leader`，校验持有人、令牌严格相等且未过期；旧令牌、伪造更高令牌、失效租约均返回 `409 STALE_FENCING_TOKEN`。仅从未建立租约记录时兼容两字段均省略。二者不参与业务幂等摘要，换主恢复时须用新租约重新签名。
 
 ### 2.5 `GET /api/v1/admin/dispatch/upstream-models?domain=<llm|video.cc>&account_ref=<opaque>`
 主站只读代理拉取需要鉴权的上游 `/v1/models`（绝不返回上游密钥、URL 或原始 Header，带缓存与限速）：
@@ -162,9 +166,9 @@
   "proposal_id": "prop_01K...",
   "site_instance_id": "01K...",
   "domain": "video.cc",
-  "action": "upsert_model | update_price | delist_model | restore_model | update_llm_default_price",
+  "action": "upsert_model | update_price | adopt_manual_card | delist_model | restore_model | update_llm_default_price",
   "requested_mode": "l1 | l2",
-  "required_capability": 1,
+  "required_capability": 2,
   "video_payload": {
     "model_spec": { /* DynamicCCModelSpec */ },
     "skus": [ /* []DynamicCCSKU */ ],
@@ -178,7 +182,18 @@
       }
     ],
     "dry_run_probe": true
-  },
+  }
+}
+```
+LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字，其余限字母、数字、`.`、`_`、`:`、`/`、`-`。Apply 须原样复用 `llm_payload`；`capabilities.llm.mode` 是策略描述，不是 Apply 必填字段。
+```json
+{
+  "proposal_id": "prop_llm_01K...",
+  "site_instance_id": "01K...",
+  "domain": "llm",
+  "action": "update_llm_default_price",
+  "requested_mode": "l2",
+  "required_capability": 1,
   "llm_payload": {
     "model": "gpt-6.3",
     "input_price_per_mtok": 2.5,
@@ -199,7 +214,7 @@
   "l1_eligible": false,
   "l1_denial_reasons": ["dispatch_l1_enabled_false", "new_logical_model_requires_l2"],
   "effective_risk_level": "L2",
-  "capability_gate": {"ok": true, "required": 1, "min_online": 1, "lagging_processes": []},
+  "capability_gate": {"ok": true, "required": 2, "min_online": 2, "lagging_processes": []},
   "revisions": {
     "registry_revision_id": "01K...",
     "pointer_version": 12,
@@ -224,7 +239,7 @@
 }
 ```
 **服务端硬校验规则**：
-1. `manual` 卡保护：若目标 `(group_id, model_id)` 当前 `managed_by == "manual"` 且 `requested_mode == "l1"`，强制 `l1_eligible = false`（只允许 L2 审批确认或 `force_override_manual=true` 的 L2 审批）；
+1. `manual`（含旧卡空归属）不可由普通动作改写或接管，`MANUAL_OWNED_CARD` 是 **blocker**，L2 也不能覆盖；`force_override_manual=true` 无效且拒绝。`upsert_model` 不传价格时保留原卡；下架只移除白名单。独立接管必须 `action="adopt_manual_card"`、`requested_mode="l2"`，仅传原 `model_spec.id`、空 `skus`，`group_updates` 示例：`{"group_id":50,"allowlist_action":"keep","expected_pricing_revision":8,"expected_card_revision":0,"expected_card_hash":"<catalog.card_hash>","target_managed_by":"dispatch","tiers":{}}`。从 `/catalog` 对应 `price_cards[]` 原样取 `card_revision`（0 也必传）和 `card_hash`，纳入 Plan Hash，版本或指纹不匹配阻断 `MANUAL_CARD_MISMATCH`。Apply 必须携带人工审批及相同 payload；只接管，不改价，后续调价重新 Plan；
 2. LLM 利润门换算：凡写入 `profit_min_margin` 时，请求侧只传 `suggested_markup_rate`，主站服务端自动换算 `g = m / (1 + m)` 并校验 `g + buffer < 1`，一期 LLM 永远返回 `l1_eligible = false`；
 3. 能力矩阵越界（未知 `protocol_adapter` / 分辨率 / 画幅 / 材质 / 源站）：`effective_risk_level = "L3"`、`l1_eligible = false` 并写入 `blockers`。
 
@@ -233,6 +248,8 @@
 ```json
 {
   "idempotency_key": "apply_01K...",
+  "holder_id": "mdc-cn4c4g-1",
+  "fencing_token": 42,
   "site_instance_id": "01K...",
   "proposal_id": "prop_01K...",
   "plan_id": "plan_01K...",
@@ -250,22 +267,23 @@
     "pointer_version": 12,
     "group_pricing_revisions": {"50:seedance-2.5": 3}
   },
-  "video_payload": { /* 同 plan */ },
-  "llm_payload": { /* 同 plan */ }
+  "video_payload": { /* 同 plan；LLM 时改为 llm_payload，二选一 */ }
 }
 ```
 - Apply 必须原子/有序执行：
   1. 验急停开关 `dispatch_writes_enabled`（及 L1 时的 `dispatch_l1_enabled`）、`site_instance_id`、幂等键；
   2. 验能力版本门（不满足返回 `409 CAPABILITY_GATE_BLOCKED`）；
   3. 校验 CAS（`pointer_version` 与 `group_pricing_revisions`，冲突返回 `409 REVISION_CONFLICT`）；
-  4. 校验 `manual` 卡防覆盖（L1 不得覆盖 `manual` 卡，返回 `409 MANUAL_OWNED_CARD`；L1 仅允许操作 `dispatch_managed == true` 分组）；
+  4. 在锁内重算方案，复核不可越过的 `manual`、下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；
   5. **顺序保证（防毒丸）**：先写入 `video_model_registry_revisions` + 更新 `video_model_registry_models` + 移动 `video_model_registry_pointer` + 广播 Redis `video_registry_changed` → 再更新目标分组价格卡（递增 `pricing_revision`）与白名单；
-  6. **回读自检**：事务提交后从 DB 回读新指针、新价格卡并预览路由/利润门阈值；若自检失败自动执行回滚并返回 `500 APPLY_VERIFY_ROLLBACK`。
+  6. **回读自检**：校验新指针、完整不可变 payload（模型规格、分辨率、SKU 集合、能力及摘要）、分组版本、白名单和全价卡，并复核路由/利润门；失败仅尝试有围栏的补偿，不能把验证失败视为已回滚。
 - Apply Response:
 ```json
 {
   "applied": true,
   "idempotent": false,
+  "publication_id": "01K...",
+  "status": "VERIFIED",
   "new_registry_revision_id": "01K...",
   "previous_registry_revision_id": "01K...",
   "new_pointer_version": 13,
@@ -279,10 +297,35 @@
   "idempotency_key": "rb_01K...",
   "site_instance_id": "01K...",
   "domain": "video.cc",
-  "target_registry_revision_id": "01K...",
+  "holder_id": "mdc-cn4c4g-1",
+  "fencing_token": 42,
+  "mode": "compensate_publication",
+  "source_publication_id": "<publication_id>",
+  "expected_current_revision_id": "<new_registry_revision_id>",
+  "expected_current_pointer_version": 13,
+  "target_registry_revision_id": "<previous_registry_revision_id>",
   "reason": "shadow_reconcile_drift"
 }
 ```
+
+- 自动补偿必须使用上述模式和完整围栏。视频发布 `publication_id` 即该次新 revision ID。只允许退至本次发布的直接父版本，事务内复核同站发布事实、当前指针及其代次、所有受影响组的发布结果（含 `pricing_revision`、白名单、价卡）。出现后继写、指针往返或组漂移均 `409 REVISION_CONFLICT`，不可降级重试。`mode="rollback_to_revision"` 或省略模式仅供管理员显式回退至祖先版本；提供任何补偿围栏也会启用严格校验。
+
+#### 2.7.1 `GET /api/v1/admin/dispatch/publications/:idempotency_key`
+
+凭仅限本端点的 `dispatch:read` 或既有 `dispatch.catalog.read` scoped key + HMAC 请求，普通 JWT 不放行。路径使用原始业务幂等键（不加 `write:`），按本机 `site_instance_id` 隔离，可传同名 query 核对站点。只读查询不要求写开关。成功响应示例：
+
+```json
+{"status":"VERIFIED","publication_id":"rev-b","new_registry_revision_id":"rev-b","previous_registry_revision_id":"rev-a","new_pointer_version":13,"new_group_pricing_revisions":{"50:seedance-2.5":4},"updated_at":"2026-12-18T12:05:02Z","readback_verified":true,"applied":true,"idempotent":false}
+```
+
+`NOT_FOUND`（200，无记录，无更新时间）、`COMMITTED_VERIFYING`（已提交，尚不能证明结果）、`VERIFIED`、`ROLLED_BACK`、`ROLLBACK_FAILED`。超时或 `VERIFY_PENDING` 后先查原键，不换键重发。GET 在同一个只读快照中比对发布证明，匹配可直接返回 `VERIFIED`；同一业务请求幂等重放可持久化验证状态，不重复应用。证据不足不得推断成功。`updated_at` 为记录最后落库时间；源发布被成功回滚后应按 `ROLLED_BACK` 处理。
+
+#### 2.7.2 CC 准入及成本快照
+
+- 仅已满足 CC 专用能力与源站限制的账号可配置 `credentials.cc_sku_policy`，例如 `{"mode":"registry_managed","allowed_families":["seedance"],"allowed_adapters":["cc_seedance_v1"],"denied_skus":["cc-example"],"policy_revision":1}`。默认 `exact` 保留原行为（映射非空须有完全相等的 SKU → SKU，无通配或改写；未配置或空映射仍限 CC 专用账号）。`registry_managed` 免枚举，不免当前/候选注册表、协议、家族、源站、状态与分组校验。两模式均先拒绝黑名单，非空家族和适配器列表均须命中；未知模式拒绝。`policy_revision` 可选非负 int64。
+- 只取成功目录中包含 `default` 的行，`model_price × group_ratio.default` 十进制乘法四舍五入至 6 位，倍率缺失按 1，非法倍率拒绝；描述含独立的 `0视频`（可有空格）标为 `nv`，否则 `all`。同 SKU 同成本同材质合并，不一致隔离该 SKU。`catalog_state` 的目录状态 `fresh / uninitialized / stale`，SKU 还可为 `conflicting`。默认 TTL 30 分钟，冷启动或过期时拒绝新付费提交及预约（503），冲突 SKU 不可用；健康备选可用。不以静态成本兜底，不影响旧任务轮询、归档、下载、结算。
+- 能力 v2：按完整候选 payload 推导最低 `required_capability`（4k 或生命周期字段至少 2），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，扩档不能丢失已有档位。
+- `(group_id, model_id, tier)` 滚动 24h 内再次改价 `price_change_cooldown`，7 天内再次降价 `price_decrease_cooldown`，两者均为 Plan/Apply 硬阻断，不因 L2 跳过。
 
 ### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）
 **防 SSRF 铁律**：严禁接收 `url`、`account_id`、`headers`、`raw_body` 等任意透传字段（出现未知字段直接 `DisallowUnknownFields` 返回 `400`）。
@@ -331,7 +374,7 @@
 ```json
 {
   "schema_version": 1,
-  "required_capability": 1,
+  "required_capability": 2,
   "models": [
     {
       "id": "seedance-2.5",
@@ -446,6 +489,7 @@ type DomainPlugin interface {
    - `replacement_model` (`string`, 可选；非空时须匹配 `dispatchID` 且不等于自身)
    - `plaza_notice_days` (`*int`, 可选；`nil` 默认 `14` 天，`0` 表示立刻不在广场公示，`1..90` 表示公示 N 天；`restore_model` 时自动清空 `replacement_model` / `delisted_at` / `plaza_notice_until`)
    - **空分组更新放行**：当 `action == "delist_model"` 且全站所有托管组白名单均已不含该模型时，允许 `group_updates` 为空数组，仅将注册表状态置为 `delisted` 并写入广场公告元数据。
+   - **主站证据门**：Plan 和 Apply 均要求新鲜非空有效目录、无待确认缺失且目标模型所有 SKU 均已消失；仍在线、目标冲突或证据不可信均以 `DELIST_EVIDENCE_STALE` 硬阻断，L2 也不可绕过。恢复使用 `restore_model` + L2，`model_spec.status` 对齐原 `active` / `canary`，仅可给下架前已授权且现仍托管的组 `add`，不得带价格，保留人工策略。无法证明原授权时 `RESTORE_SCOPE_MISMATCH`。
 4. **管理后台入口 B（`MediaStudioModelPolicy`，`PUT /api/v1/admin/media-studio/model-policy`）新增可选字段**（`omitempty`）：
    - `plaza_status`: `"" | "auto" | "delisted" | "hidden"`
    - `replacement_model`: `string`（非空时须匹配 `mediaStudioModelID` 且不等于自身）

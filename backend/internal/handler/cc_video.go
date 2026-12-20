@@ -38,6 +38,8 @@ func (h *OpenAIGatewayHandler) CCVideoGeneration(c *gin.Context) {
 func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKey, r *service.CCVideoRequest) {
 	job, err := h.gatewayService.SubmitCCVideoJob(c.Request.Context(), key, r)
 	switch {
+	case errors.Is(err, service.ErrCCCatalogUnavailable):
+		videoError(c, 503, "video_catalog_unavailable", err.Error())
 	case errors.Is(err, service.ErrCCFramesAndReferencesConflict):
 		videoError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	case errors.Is(err, service.ErrCCQuoteChanged):

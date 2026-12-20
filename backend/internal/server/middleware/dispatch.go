@@ -24,7 +24,7 @@ func DispatchAuth(d *service.DispatchRuntime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
 		p := adminaccess.FromContext(r.Context())
-		if p == nil && c.GetString("auth_method") == "jwt" && r.Method == http.MethodGet {
+		if p == nil && c.GetString("auth_method") == "jwt" && r.Method == http.MethodGet && !strings.Contains(c.FullPath(), "/dispatch/publications/") {
 			c.Next()
 			return
 		}

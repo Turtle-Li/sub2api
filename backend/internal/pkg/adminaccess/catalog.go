@@ -20,7 +20,8 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
-	{Permission{"dispatch.catalog.read", "读取调度目录及获取租约", "调度中心", "global"}, []string{"GET /dispatch/identity", "GET /dispatch/catalog", "GET /dispatch/capabilities", "GET /dispatch/upstream-models", "POST /dispatch/lease"}},
+	{Permission{"dispatch:read", "只读查询调度发布事实", "调度中心", "global"}, []string{"GET /dispatch/publications/:idempotency_key"}},
+	{Permission{"dispatch.catalog.read", "读取调度目录及获取租约", "调度中心", "global"}, []string{"GET /dispatch/identity", "GET /dispatch/catalog", "GET /dispatch/capabilities", "GET /dispatch/upstream-models", "GET /dispatch/publications/:idempotency_key", "POST /dispatch/lease"}},
 	{Permission{"dispatch.plan", "检查调度提案", "调度中心", "global"}, []string{"POST /dispatch/plan"}},
 	{Permission{"dispatch.apply.video", "发布或回滚视频规格", "调度中心", "global"}, []string{"POST /dispatch/apply", "POST /dispatch/rollback"}},
 	{Permission{"dispatch.apply.llm_observe", "应用经审批的语言模型提案", "调度中心", "global"}, []string{"POST /dispatch/apply"}},

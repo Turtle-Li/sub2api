@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
+	"strings"
 )
+
+var dispatchLLMID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,127}$`)
 
 // Preserve only the affected model entry. A compensation must never revert a
 // concurrent price change to another model, or overwrite a later administrator edit.
@@ -23,7 +27,7 @@ func readLLMPublication(ctx context.Context, q registryReader, l *dispatchLLM, l
 		suffix = " FOR UPDATE"
 	}
 	var raw []byte
-	err := q.QueryRowContext(ctx, `SELECT NULLIF(value,'')::jsonb -> $2::text FROM settings WHERE key=$1`+suffix, SettingKeyCustomModelPricingDefaults, l.Model).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT NULLIF(value,'')::jsonb -> $2::text FROM settings WHERE key=$1`+suffix, SettingKeyCustomModelPricingDefaults, strings.ToLower(l.Model)).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
@@ -56,7 +60,7 @@ func (v llmPublication) matches(l *dispatchLLM) bool {
 	}
 	return true
 }
-func (d *DispatchRuntime) compensateLLM(ctx context.Context, l *dispatchLLM, before, after llmPublication) error {
+func (d *DispatchRuntime) compensateLLM(ctx context.Context, l *dispatchLLM, before, after llmPublication, site, key string) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -69,7 +73,7 @@ func (d *DispatchRuntime) compensateLLM(ctx context.Context, l *dispatchLLM, bef
 	if ccHash(live) != ccHash(after) {
 		return revisionConflict()
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE settings SET value=CASE WHEN $3::jsonb IS NULL THEN (value::jsonb - $2::text)::text ELSE jsonb_set(value::jsonb,ARRAY[$2::text],$3::jsonb)::text END,updated_at=now() WHERE key=$1`, SettingKeyCustomModelPricingDefaults, l.Model, nullableEntry(before.Entry))
+	_, err = tx.ExecContext(ctx, `UPDATE settings SET value=CASE WHEN $3::jsonb IS NULL THEN (value::jsonb - $2::text)::text ELSE jsonb_set(value::jsonb,ARRAY[$2::text],$3::jsonb)::text END,updated_at=now() WHERE key=$1`, SettingKeyCustomModelPricingDefaults, strings.ToLower(l.Model), nullableEntry(before.Entry))
 	if err != nil {
 		return err
 	}
@@ -77,6 +81,9 @@ func (d *DispatchRuntime) compensateLLM(ctx context.Context, l *dispatchLLM, bef
 		if _, err = tx.ExecContext(ctx, `UPDATE groups SET profit_min_margin=$1,profit_safety_buffer=$2,updated_at=now() WHERE id=$3`, v[0], v[1], id); err != nil {
 			return err
 		}
+	}
+	if err = savePublicationStatus(ctx, tx, site, key, publicationRolledBack); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err

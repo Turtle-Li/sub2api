@@ -734,7 +734,7 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 			// A validated, exact tariff above is historical sale evidence. An
 			// unpriced model must instead have an eligible account mapping.
 			if !baseline[id] && !slices.ContainsFunc(accounts, func(a VideoStudioCatalogueAccount) bool {
-				return a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && a.supportsCCVideo() && slices.ContainsFunc(registry.skus[id], func(sku ccSKU) bool { return a.ccAllows(sku.ID) })
+				return a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && slices.ContainsFunc(registry.skus[id], func(sku ccSKU) bool { return registry.allowsSKU(&a.Account, id, sku.ID) })
 			}) {
 				continue
 			}

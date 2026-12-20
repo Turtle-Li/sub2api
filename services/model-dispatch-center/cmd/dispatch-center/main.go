@@ -60,15 +60,16 @@ func run(c config.Config) error {
 	if c.Ref != "" {
 		sources["llm"] = &llm.Plugin{Main: mc, HTTP: public, Ref: c.Ref, Vendors: c.Vendors}
 	}
-	k := &kernel.Kernel{DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
+	k := &kernel.Kernel{RequireRecovery: true, DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
 	var workers sync.WaitGroup
 	k.Workers = &workers
 	fs.Decide = k.Decide
+	fs.LoadSnapshot = db.Snapshot
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/feishu/card", fs)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !mc.Ready() || db.PingContext(r.Context()) != nil {
+		if !k.Ready() || db.PingContext(r.Context()) != nil {
 			w.WriteHeader(503)
 			return
 		}
@@ -76,7 +77,16 @@ func run(c config.Config) error {
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"site_instance_id": mc.Site(), "leader_writable": mc.Ready(), "execution_mode": c.Mode, "l1_available": mc.L1() && c.Mode == "l1" && db.Automatic("video.cc", time.Now()), "llm_enabled": c.Ref != ""})
+		json.NewEncoder(w).Encode(map[string]any{"storage": db.Metrics(r.Context()), "site_instance_id": mc.Site(), "leader_writable": k.Ready(), "execution_mode": c.Mode, "l1_available": k.Ready() && mc.L1() && c.Mode == "l1" && db.Automatic("video.cc", time.Now()), "llm_enabled": c.Ref != ""})
+	})
+	mux.HandleFunc("GET /api/video-availability", func(w http.ResponseWriter, r *http.Request) {
+		var snapshot string
+		if err := db.QueryRowContext(r.Context(), `SELECT value FROM meta WHERE key='availability:video.cc'`).Scan(&snapshot); err != nil || !json.Valid([]byte(snapshot)) {
+			w.WriteHeader(503)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(snapshot))
 	})
 	mux.HandleFunc("GET /api/proposals", func(w http.ResponseWriter, r *http.Request) {
 		list, e := db.List()

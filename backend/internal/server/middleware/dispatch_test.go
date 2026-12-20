@@ -50,3 +50,35 @@ func TestDispatchAuth(t *testing.T) {
 	request(false, now, "?x=a%20b", 204, "")
 	request(false, now, "?x=a%20b", 401, "DISPATCH_NONCE_REPLAY")
 }
+
+func TestDispatchPublicationReadRequiresSignedScopedKey(t *testing.T) {
+	const route = "/api/v1/admin/dispatch/publications/:idempotency_key"
+	const target = "/api/v1/admin/dispatch/publications/apply_example"
+	const secret = "unit-read-secret"
+	t.Setenv("DISPATCH_HMAC_SECRET", secret)
+	router := gin.New()
+	router.GET(route, func(c *gin.Context) { c.Set("auth_method", "jwt") }, DispatchAuth(service.NewWorkerDispatchRuntime(nil, nil)), func(c *gin.Context) { c.Status(204) })
+	for _, tc := range []struct {
+		permission string
+		signed     bool
+		status     int
+	}{{"", false, 403}, {"dispatch.plan", true, 403}, {"dispatch.catalog.read", false, 401}, {"dispatch.catalog.read", true, 204}, {"dispatch:read", true, 204}} {
+		ctx := t.Context()
+		if tc.permission != "" {
+			ctx = adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{tc.permission}}})
+		}
+		req := httptest.NewRequestWithContext(ctx, "GET", target, nil)
+		if tc.signed {
+			ts := time.Now().Unix()
+			nonce := "unique_publication_" + strings.NewReplacer(".", "_", ":", "_").Replace(tc.permission)
+			mac := hmac.New(sha256.New, []byte(secret))
+			_, _ = fmt.Fprintf(mac, "GET\n%s\n%d\n%s\n%x", target, ts, nonce, sha256.Sum256(nil))
+			req.Header.Set("X-Dispatch-Nonce", nonce)
+			req.Header.Set("X-Dispatch-Timestamp", fmt.Sprint(ts))
+			req.Header.Set("X-Dispatch-Signature", fmt.Sprintf("%x", mac.Sum(nil)))
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+	}
+}

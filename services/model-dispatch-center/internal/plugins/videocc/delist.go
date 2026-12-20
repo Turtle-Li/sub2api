@@ -77,7 +77,17 @@ func verifyDelist(v Payload, models []Spec, groups []Group, revs map[string]int6
 
 // Compare numeric components without converting an arbitrary model ID to int.
 func compareVersion(a, b string) int {
-	return slices.CompareFunc(versionDigits.FindAllString(a, -1), versionDigits.FindAllString(b, -1), func(x, y string) int {
+	parts := func(id string) []string {
+		if v := identity.FindStringSubmatch(id); v != nil {
+			id = v[2]
+		}
+		p := versionDigits.FindAllString(id, -1)
+		for len(p) > 1 && strings.Trim(p[len(p)-1], "0") == "" {
+			p = p[:len(p)-1]
+		}
+		return p
+	}
+	return slices.CompareFunc(parts(a), parts(b), func(x, y string) int {
 		x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
 		if len(x) != len(y) {
 			return len(x) - len(y)
@@ -89,7 +99,10 @@ func compareVersion(a, b string) int {
 func pickReplacement(m Spec, models []Spec) string {
 	best := ""
 	for _, candidate := range models {
-		if candidate.ID == m.ID || candidate.Family != m.Family || candidate.Status != "active" {
+		if variant(m.ID) == "?" || m.Combined && !candidate.Combined || !m.Exclusive && candidate.Exclusive && m.Frames && m.Media {
+			continue
+		}
+		if candidate.ID == m.ID || candidate.Family != m.Family || candidate.Status != "active" || candidate.Adapter != m.Adapter || compareVersion(candidate.ID, m.ID) <= 0 || variant(candidate.ID) != variant(m.ID) || candidate.Min > m.Min || candidate.Max < m.Max || candidate.Images < m.Images || candidate.Videos < m.Videos || candidate.Audios < m.Audios || candidate.Prompt < m.Prompt || m.Frames && !candidate.Frames || m.Media && !candidate.Media || !subset(m.Res, candidate.Res) || !subset(m.Ratios, candidate.Ratios) {
 			continue
 		}
 		cmp := compareVersion(candidate.ID, best)

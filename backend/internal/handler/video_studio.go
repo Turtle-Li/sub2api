@@ -326,6 +326,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		}
 	}
 	hasVideo := q.Media.HasVideo() || slices.ContainsFunc(q.References, func(value string) bool { return studioMediaKind(value) == "video" })
+	if service.CCVideoCatalogUnavailable(q.Model, q.Size, hasVideo) {
+		studioStop(c, http.StatusServiceUnavailable, service.ErrCCCatalogUnavailable.Error())
+		return
+	}
 	var marginBlocked func() bool
 	if !quoteOnly && service.IsCCVideoModel(q.Model) {
 		var watch context.Context

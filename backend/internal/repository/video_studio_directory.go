@@ -70,7 +70,8 @@ func (r *accountRepository) DispatchCatalogueAccounts(ctx context.Context, tx *s
 func videoCatalogueAccounts(ctx context.Context, db sqlQueryer, groups []int64, lock bool) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
 	query := `SELECT ag.group_id,a.id,a.parent_account_id,jsonb_build_object('base_url',
       CASE WHEN jsonb_typeof(a.credentials->'base_url') IN ('string','number') THEN a.credentials->'base_url' END,
-      'openai_capabilities',a.credentials->'openai_capabilities','model_mapping',a.credentials->'model_mapping'),
+      'openai_capabilities',a.credentials->'openai_capabilities','model_mapping',a.credentials->'model_mapping',
+      'cc_sku_policy',a.credentials->'cc_sku_policy'),
       COALESCE(jsonb_typeof(a.credentials->'api_key') IN ('string','number') AND
           btrim(a.credentials->>'api_key',$2) <> '',false),
       (SELECT jsonb_object_agg(q.key,q.value) FROM jsonb_each(a.extra) AS q WHERE starts_with(q.key,'quota_') OR q.key='openai_cc_video_supported'),

@@ -510,8 +510,8 @@ func TestMediaPublish_ReviewHardeningRegressions(t *testing.T) {
 		})
 		require.NoError(t, err)
 		acct := h.accountRepo.accounts[262]
-		require.True(t, acct.ccAllows("cc-sd2.5-480"), "existing seedance-2.5 SKU must remain allowed")
-		require.True(t, acct.ccAllows("cc-kling-4.5-480"), "kling-4.5 SKU must be allowed")
+		require.True(t, currentRegistry().allowsSKU(acct, CCVideoModel, "cc-sd2.5-480"), "existing seedance-2.5 SKU must remain allowed")
+		require.True(t, currentRegistry().allowsSKU(acct, CCVideoKling45Model, "cc-kling-4.5-480"), "kling-4.5 SKU must be allowed")
 	})
 
 	t.Run("B1_empty_tts_account_stays_noop_and_multigroup_account_is_blocked", func(t *testing.T) {

@@ -15,11 +15,13 @@ import (
 )
 
 type dispatchUpdate struct {
-	Group    int64              `json:"group_id"`
-	Action   string             `json:"allowlist_action"`
-	Expected int64              `json:"expected_pricing_revision"`
-	Tiers    map[string]float64 `json:"tiers"`
-	Owner    string             `json:"target_managed_by"`
+	CardRevision *int64             `json:"expected_card_revision,omitempty"`
+	CardHash     string             `json:"expected_card_hash,omitempty"`
+	Group        int64              `json:"group_id"`
+	Action       string             `json:"allowlist_action"`
+	Expected     int64              `json:"expected_pricing_revision"`
+	Tiers        map[string]float64 `json:"tiers"`
+	Owner        string             `json:"target_managed_by"`
 }
 type dispatchVideo struct {
 	ReplacementModel string           `json:"replacement_model,omitempty"`
@@ -122,7 +124,7 @@ func profitMargin(markup, buffer float64) (float64, bool) {
 func (p *dispatchPlan) checkLLM(b dispatchProposal) {
 	p.deny("llm_requires_l2")
 	l := b.LLM
-	if l == nil || b.Video != nil || b.Action != "update_llm_default_price" || !dispatchID.MatchString(l.Model) || !finitePositiveVideoCost(l.Input) || !finitePositiveVideoCost(l.Output) {
+	if l == nil || b.Video != nil || b.Action != "update_llm_default_price" || !dispatchLLMID.MatchString(l.Model) || !finitePositiveVideoCost(l.Input) || !finitePositiveVideoCost(l.Output) {
 		p.block("invalid_llm_payload")
 		return
 	}
@@ -154,13 +156,16 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	p.SKUs = slices.Clone(p.SKUs)
 	switch b.Action {
 	case "delist_model", "restore_model":
-		if !exists || len(v.SKUs) > 0 {
+		if !exists || len(v.SKUs) > 0 || b.Action == "delist_model" && !old.orderable() || b.Action == "restore_model" && old.Status != "delisted" {
 			return nil, invalidDispatch()
 		}
 		m = old
 		m.ReplacementModel, m.DelistedAt, m.PlazaNoticeUntil = "", nil, nil
 		if b.Action == "restore_model" {
 			m.Status = "active"
+			if v.Model.Status == "canary" {
+				m.Status = "canary"
+			}
 			break
 		}
 		days := 14
@@ -176,8 +181,8 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			until := now.AddDate(0, 0, days)
 			m.PlazaNoticeUntil = &until
 		}
-	case "update_price":
-		if !exists {
+	case "update_price", "adopt_manual_card":
+		if !exists || !old.orderable() || b.Action == "adopt_manual_card" && len(v.SKUs) > 0 {
 			return nil, invalidDispatch()
 		}
 		if m.Family == "" {
@@ -190,11 +195,18 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			return nil, invalidDispatch()
 		}
 	case "upsert_model":
-		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || m.Status == "delisted" || old.Status == "delisted" {
+		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || !m.orderable() || old.Status == "delisted" {
 			return nil, invalidDispatch()
 		}
-		if exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin) {
+		if exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin || !subset(old.Resolutions, m.Resolutions)) {
 			return nil, invalidDispatch()
+		}
+		if exists && len(m.Resolutions) > len(old.Resolutions) {
+			base := m
+			base.Resolutions, base.Label, base.Tags, base.BestFor, base.DisplayPriority, base.SpecSHA256 = old.Resolutions, old.Label, old.Tags, old.BestFor, old.DisplayPriority, old.SpecSHA256
+			if ccHash(base) != ccHash(old) {
+				return nil, invalidDispatch()
+			}
 		}
 	default:
 		return nil, invalidDispatch()
@@ -217,6 +229,7 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			p.SKUs = append(p.SKUs, s)
 		}
 	}
+	p.RequiredCapability = requiredRegistryCapability(p)
 	return compileRegistry(uuid.NewString(), current.version+1, p)
 }
 
@@ -255,6 +268,10 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	v := b.Video
 	m := r.models[v.Model.ID]
+	p.Gate = gateFor(all, r.payload.RequiredCapability)
+	if !p.Gate.OK && !slices.Contains(p.Blockers, "CAPABILITY_GATE_BLOCKED") {
+		p.block("CAPABILITY_GATE_BLOCKED")
+	}
 	p.SpecHash = m.SpecSHA256
 	old, exists := current.models[m.ID]
 	if !exists {
@@ -281,11 +298,20 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	if b.Action == "delist_model" {
 		p.deny("delist_requires_l2")
-	} else if len(v.Updates) == 0 {
+	} else if len(v.Updates) == 0 && b.Action != "restore_model" {
 		p.block("missing_group_updates")
 	}
-	if b.Action == "restore_model" && old.Status != "delisted" {
+	if b.Action == "restore_model" {
 		p.deny("restore_requires_l2")
+		if err := p.validateRestore(ctx, q, current, m, v.Updates, groups); err != nil {
+			return p, nil, err
+		}
+	}
+	if b.Action == "adopt_manual_card" {
+		p.deny("adoption_requires_l2")
+		if b.Requested != "l2" {
+			p.block("APPROVAL_REQUIRED")
+		}
 	}
 	if !m.orderable() && b.Action != "delist_model" {
 		p.deny("not_orderable")
@@ -300,15 +326,15 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		p.deny("l1_circuit_open")
 	}
 	skus := r.available(m.ID, false)
-	if !m.orderable() {
-		// A delisting must not hide a channel still present on the billing surface.
-		snap, _ := currentCCVideoCatalog()
-		if snap == nil || time.Since(snap.SyncedAt) > 30*time.Minute || len(snap.ActiveSKUs[m.ID]) != 0 {
-			p.deny("delisting_not_confirmed")
+	if b.Action == "delist_model" {
+		if !delistEvidence(current, m.ID) {
+			p.block("DELIST_EVIDENCE_STALE")
 		}
+	} else if !CCVideoCatalogReady("") {
+		p.block("CATALOG_UNAVAILABLE")
 	}
 	var accounts map[int64][]VideoStudioCatalogueAccount
-	if m.orderable() {
+	if m.orderable() && len(v.Updates) > 0 {
 		accounts, err = s.dispatchAccounts(ctx, q, v.Updates)
 		if err != nil {
 			return p, nil, err
@@ -391,15 +417,15 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			p.block("canary_group_required")
 		}
 		c := g.card(m.ID)
+		p.checkCard(b.Action, u, c)
 		if c != nil {
-			if c.ManagedBy != "dispatch" {
-				p.deny("MANUAL_OWNED_CARD")
-			}
-			if !slices.Equal(c.Models, []string{m.ID}) {
+			if b.Action != "delist_model" && !slices.Equal(c.Models, []string{m.ID}) {
 				p.block("shared_card")
 			}
-			if c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) {
-				p.block("card_locked")
+			if len(u.Tiers) > 0 || b.Action == "adopt_manual_card" {
+				if c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) {
+					p.block("card_locked")
+				}
 			}
 		} else {
 			p.deny("new_card_requires_l2")
@@ -422,25 +448,20 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if u.Action == "remove" || u.Action == "keep" && !slices.Contains(g.Allow.Models, m.ID) {
 			p.block("invalid_allowlist_action")
 		}
-		prices := tiersOf(c)
-		if len(u.Tiers) == 0 && b.Action == "restore_model" {
+		prices := dispatchTiers(c, old)
+		if len(u.Tiers) == 0 && (b.Action == "restore_model" || b.Action == "adopt_manual_card" || b.Action == "upsert_model") {
 			u.Tiers = prices
 		}
 		for k, v := range u.Tiers {
 			if !finitePositiveVideoCost(v) || v > 1e6 {
 				p.block("invalid_price")
 			}
-			if v != prices[k] && prices[k] > 0 {
+			if v != prices[k] {
 				var recentChange, recentCut bool
 				if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
 					return p, nil, err
 				}
-				if recentChange {
-					p.deny("price_change_cooldown")
-				}
-				if v < prices[k] && recentCut {
-					p.block("price_decrease_cooldown")
-				}
+				p.checkCooldown(recentChange, recentCut, v < prices[k])
 				if b.Action == "update_price" && v < prices[k]*1.05 {
 					p.deny("price_hysteresis")
 				}

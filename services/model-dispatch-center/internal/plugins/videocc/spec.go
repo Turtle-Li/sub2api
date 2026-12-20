@@ -19,6 +19,7 @@ import (
 const origin = "https://api.meaicc.com"
 
 type Spec struct {
+	PreDelist        string     `json:"pre_delist_status,omitempty"`
 	ReplacementModel string     `json:"replacement_model,omitempty"`
 	DelistedAt       *time.Time `json:"delisted_at,omitempty"`
 	PlazaNoticeUntil *time.Time `json:"plaza_notice_until,omitempty"`
@@ -174,8 +175,11 @@ func (a Analyzer) extract(ctx context.Context, text string, t Spec, c mainclient
 			return x, bad
 		}
 	}
-	if plugin.Strict(b, &x) != nil || validate(x, t, c, text) == plugin.L3 {
+	if plugin.Strict(b, &x) != nil {
 		return x, bad
+	}
+	if validate(x, t, c, text) == plugin.L3 {
+		return x, errPolicy
 	}
 	return x, nil
 }

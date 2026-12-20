@@ -12,7 +12,17 @@ import (
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	"github.com/larksuite/oapi-sdk-go/v3/ws"
 
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+var (
+	Invalid         = errors.New("INVALID")
+	AlreadyApproved = errors.New("ALREADY_APPROVED")
+	AlreadyRejected = errors.New("ALREADY_REJECTED")
+	Expired         = errors.New("EXPIRED")
+	Superseded      = errors.New("SUPERSEDED")
+	Temporary       = errors.New("TEMPORARILY_UNAVAILABLE")
 )
 
 func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
@@ -57,20 +67,39 @@ func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.
 		At:      time.Now().UTC(),
 		ID:      "act_" + plugin.Hash([]byte(eventKey)),
 	}
-	if err := s.Decide(ctx, a, ref); err != nil {
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "warning", Content: "该审批已处理或已失效，卡片按钮已锁定"},
-			Card:  &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, false, ref.At)},
-		}, nil
+	return s.response(a, s.Decide(ctx, a, ref), ref.At), nil
+}
+
+func (s *Service) response(a Action, err error, at time.Time) *callback.CardActionTriggerResponse {
+	toast := &callback.Toast{Type: "success", Content: "审批决定已记录"}
+	out := &callback.CardActionTriggerResponse{Toast: toast}
+	handled := true
+	switch {
+	case err == nil:
+	case errors.Is(err, Invalid):
+		toast.Type = "error"
+		toast.Content = "审批信息不匹配"
+		return out
+	case errors.Is(err, Temporary) || errors.Is(err, mainclient.ErrPaused) || errors.Is(err, context.DeadlineExceeded):
+		toast.Type = "warning"
+		toast.Content = "服务暂时不可用，请稍后重试"
+		return out
+	case errors.Is(err, AlreadyApproved):
+		a.Decision = "approve"
+		toast.Content = "已批准，无需重复操作"
+	case errors.Is(err, AlreadyRejected):
+		a.Decision = "reject"
+		toast.Content = "此前已拒绝"
+	default:
+		handled = false
+		toast.Type = "warning"
+		toast.Content = "审批已被新版本替代"
+		if errors.Is(err, Expired) {
+			toast.Content = "审批已过期"
+		}
 	}
-	msg := "已批准上线，正在执行并回读核验"
-	if a.Decision == "reject" {
-		msg = "已拒绝，未改动线上配置"
-	}
-	return &callback.CardActionTriggerResponse{
-		Toast: &callback.Toast{Type: "success", Content: msg},
-		Card:  &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, true, ref.At)},
-	}, nil
+	out.Card = &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, handled, at)}
+	return out
 }
 
 // RunLongConn maintains an outbound encrypted WebSocket connection to Feishu

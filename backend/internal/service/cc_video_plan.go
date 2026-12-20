@@ -267,8 +267,38 @@ func (a *Account) supportsCCVideo() bool {
 	return caps["cc_video"]
 }
 
+type ccSKUPolicy struct {
+	Mode     string   `json:"mode"`
+	Families []string `json:"allowed_families"`
+	Adapters []string `json:"allowed_adapters"`
+	Denied   []string `json:"denied_skus"`
+	Revision int64    `json:"policy_revision"`
+}
+
+// Only a compiled registry (including a dry-run candidate) can grant membership.
 // A configured mapping is an exact SKU allowlist, never a model rewrite.
-func (a *Account) ccAllows(sku string) bool {
+func (r *registrySnapshot) allowsSKU(a *Account, model, sku string) bool {
+	if !a.supportsCCVideo() {
+		return false
+	}
+	m := r.models[model]
+	if !m.orderable() || !slices.ContainsFunc(r.skus[model], func(s ccSKU) bool { return s.ID == sku && (s.Status == "active" || s.Status == "canary") }) {
+		return false
+	}
+	if value := a.Credentials["cc_sku_policy"]; value != nil {
+		raw, err := json.Marshal(value)
+		var policy ccSKUPolicy
+		if err != nil || decodeDispatch(raw, &policy) != nil || policy.Revision < 0 || slices.Contains(policy.Denied, sku) || len(policy.Families) > 0 && !slices.Contains(policy.Families, m.Family) || len(policy.Adapters) > 0 && !slices.Contains(policy.Adapters, m.ProtocolAdapter) {
+			return false
+		}
+		switch policy.Mode {
+		case "registry_managed":
+			return true
+		case "", "exact":
+		default:
+			return false
+		}
+	}
 	raw := a.Credentials["model_mapping"]
 	if raw == nil {
 		return true
@@ -474,7 +504,7 @@ func (r *registrySnapshot) priceTable(g *Group, model string, factor float64, ac
 		o := ccOffer{SKU: sku}
 		for i := range accounts {
 			a := &accounts[i]
-			if a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && a.supportsCCVideo() && a.ccAllows(sku.ID) {
+			if a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && r.allowsSKU(&a.Account, model, sku.ID) {
 				o.Accounts = append(o.Accounts, a.ID)
 			}
 		}

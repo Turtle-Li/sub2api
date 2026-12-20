@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -8,7 +9,9 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
@@ -19,7 +22,10 @@ import (
 //go:embed schema.sql
 var schema string
 
-type Store struct{ *sql.DB }
+type Store struct {
+	*sql.DB
+	lastTx atomic.Int64
+}
 
 var Conflict = errors.New("state conflict or expired")
 
@@ -39,11 +45,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("WAL unavailable: %v", e)
 	}
-	if _, e = db.Exec(schema); e != nil {
+	if e = migrate(db); e != nil {
 		db.Close()
 		return nil, e
 	}
-	return &Store{db}, nil
+	return &Store{DB: db}, nil
 }
 
 func (s *Store) Meta(key string) (string, error) {
@@ -96,7 +102,10 @@ func (s *Store) CheckContinuity(now time.Time, interval time.Duration) error {
 			if _, err := tx.Exec("DELETE FROM meta WHERE key='l2_since'"); err != nil {
 				return err
 			}
-			return ResetUnconfirmedDelistings(tx, 0)
+			_, err := tx.Exec(`UPDATE sku_stability_state SET streak=0,first_stable=0,last_seen=0;
+ UPDATE proposals SET status='stale' WHERE status IN ('draft','planned','pending_approval');
+ UPDATE change_intents SET state='inactive' WHERE state IN ('queued','stale','retry_wait','expired')`)
+			return err
 		})
 	}
 	return nil
@@ -132,6 +141,8 @@ func (s *Store) Transaction(fn func(*sql.Tx) error) error {
 		return e
 	}
 	defer tx.Rollback()
+	start := time.Now()
+	defer func() { s.lastTx.Store(time.Since(start).Microseconds()) }()
 	if e = fn(tx); e != nil {
 		return e
 	}
@@ -154,9 +165,9 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 			if o.Model != model {
 				return Conflict
 			}
-			if o.Lower {
+			if !o.Internal && (o.Lower || p.Action == "update_price" || slices.Contains(p.RetailTiers, o.Tier)) {
 				var cooling bool
-				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (sku=? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.SKU, now.Unix()-7*86400).Scan(&cooling); e != nil {
+				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.Lower, now.Unix()-7*86400).Scan(&cooling); e != nil {
 					return e
 				}
 				if cooling {
@@ -164,11 +175,11 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 				}
 			}
 			if o.NewModel {
-				if _, e := tx.Exec("INSERT OR IGNORE INTO daily_models VALUES(?,?,?)", p.Domain, day, model); e != nil {
+				if e := one(tx.Exec(`INSERT INTO daily_models(source,day,model,state,proposal_id) VALUES(?,?,?,'reserved',?) ON CONFLICT(source,day,model) DO UPDATE SET state='reserved',proposal_id=excluded.proposal_id WHERE state='released' OR proposal_id=excluded.proposal_id`, p.Domain, day, model, p.ID)); e != nil {
 					return e
 				}
 				var count int
-				if e := tx.QueryRow("SELECT count(*) FROM daily_models WHERE source=? AND day=?", p.Domain, day).Scan(&count); e != nil {
+				if e := tx.QueryRow("SELECT count(*) FROM daily_models WHERE source=? AND day=? AND state!='released'", p.Domain, day).Scan(&count); e != nil {
 					return e
 				}
 				if count > 2 {
@@ -176,7 +187,12 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 				}
 			}
 		}
-		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body) VALUES(?,?,?,'draft',?,?,?)", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p))
+		if p.IntentID != 0 {
+			if e := one(tx.Exec(`UPDATE change_intents SET state='draft' WHERE id=? AND state IN ('queued','retry_wait','stale','expired') AND NOT EXISTS(SELECT 1 FROM proposals WHERE source=? AND status IN ('draft','planned','pending_approval','approved','applying','apply_unknown','applied'))`, p.IntentID, p.Domain)); e != nil {
+				return e
+			}
+		}
+		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0))", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p), p.IntentID)
 		return one(r, e)
 	})
 }
@@ -199,6 +215,9 @@ func (s *Store) Planned(id string, p plugin.Plan) error {
 // Move handles transitions that do not require an additional ledger row. Draft,
 // Planned, Decide and Verified enforce their own state predicates transactionally.
 func (s *Store) Move(id, from, to string) error {
+	return s.Transition(id, from, to, "")
+}
+func (s *Store) Transition(id, from, to, reason string) error {
 	allowed := false
 	switch from {
 	case "draft":
@@ -209,11 +228,20 @@ func (s *Store) Move(id, from, to string) error {
 		allowed = to == "applied" || to == "expired" || to == "quarantined"
 	case "applied":
 		allowed = to == "rolled_back" || to == "quarantined"
+	case "applying", "apply_unknown":
+		allowed = to == "applied" || to == "apply_unknown"
+	}
+	if from == "planned" || from == "approved" {
+		allowed = allowed || to == "applying"
+	}
+	switch from {
+	case "draft", "planned", "approved", "applying", "apply_unknown", "applied":
+		allowed = allowed || to == "stale" || to == "blocked_policy" || to == "quarantined_financial" || to == "retry_wait" || to == "rolled_back" || to == "withdrawn"
 	}
 	if !allowed {
 		return Conflict
 	}
-	return one(s.Exec("UPDATE proposals SET status=? WHERE id=? AND status=?", to, id, from))
+	return one(s.Exec("UPDATE proposals SET status=?,failure=? WHERE id=? AND status=?", to, reason, id, from))
 }
 
 func (s *Store) Pending(id string) (p plugin.Proposal, v plugin.Plan, e error) {
@@ -229,26 +257,42 @@ func (s *Store) Pending(id string) (p plugin.Proposal, v plugin.Plan, e error) {
 }
 
 func (s *Store) Decide(id string, a plugin.Approval, reject bool) error {
-	return s.Transaction(func(tx *sql.Tx) error {
-		state := "approved"
-		if reject {
-			state = "rejected"
-		}
-		if e := one(tx.Exec("UPDATE proposals SET status=? WHERE id=? AND status='pending_approval' AND expires>unixepoch()", state, id)); e != nil {
-			return e
-		}
-		_, e := tx.Exec("INSERT INTO approval_actions VALUES(?,?,?,?,?)", a.ID, id, a.Who, state, a.At.Unix())
+	return s.DecideContext(context.Background(), id, a, reject)
+}
+func (s *Store) DecideContext(ctx context.Context, id string, a plugin.Approval, reject bool) error {
+	tx, e := s.BeginTx(ctx, nil)
+	if e != nil {
 		return e
-	})
+	}
+	defer tx.Rollback()
+	state := "approved"
+	if reject {
+		state = "rejected"
+	}
+	if e := one(tx.ExecContext(ctx, "UPDATE proposals SET status=? WHERE id=? AND status='pending_approval' AND expires>unixepoch()", state, id)); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, "INSERT INTO approval_actions VALUES(?,?,?,?,?)", a.ID, id, a.Who, state, a.At.Unix()); e != nil {
+		return e
+	}
+	return tx.Commit()
 }
 
-func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time) error {
+func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time, delistedAt ...string) error {
 	return s.Transaction(func(tx *sql.Tx) error {
 		if e := one(tx.Exec("UPDATE proposals SET status='verified' WHERE id=? AND status='applied'", p.ID)); e != nil {
 			return e
 		}
+		if p.Action == "delist_model" && len(delistedAt) > 0 {
+			if _, e := tx.Exec(`INSERT OR REPLACE INTO delist_proofs VALUES(?,?,?)`, p.Observations[0].Model, delistedAt[0], p.Video); e != nil {
+				return e
+			}
+		}
 		for _, o := range p.Observations {
-			if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? AND sku=? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), o.Lower, o.SKU, now.Unix(), p.Domain, o.Tier); e != nil {
+			if !slices.Contains(p.RetailTiers, o.Tier) && !(p.Kind == "" && p.Action == "update_price") {
+				continue
+			}
+			if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), o.Lower, now.Unix(), p.Domain, o.Tier); e != nil {
 				return e
 			}
 		}

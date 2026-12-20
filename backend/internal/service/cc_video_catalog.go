@@ -24,7 +24,7 @@ import (
 
 func (a *Account) supportsCCLogicalModel(model string) bool {
 	r := currentRegistry()
-	return a.supportsCCVideo() && r.models[model].orderable() && slices.ContainsFunc(r.skus[model], func(s ccSKU) bool { return (s.Status == "active" || s.Status == "canary") && a.ccAllows(s.ID) })
+	return slices.ContainsFunc(r.skus[model], func(s ccSKU) bool { return r.allowsSKU(a, model, s.ID) })
 }
 
 const ccPricingLimit = 4 << 20
@@ -41,7 +41,7 @@ type ccCatalogEntry struct {
 // (including default group_ratio), and enforces live "0 视频" capability restrictions for
 // internal least-cost routing without altering user-facing per-second tariffs.
 type ccCatalogSnapshot struct {
-	registryID        string
+	Conflicts         map[string]bool
 	SyncedAt          time.Time
 	DefaultGroupRatio float64
 	Models            map[string]ccCatalogEntry
@@ -53,6 +53,64 @@ type ccCatalogSnapshot struct {
 	// Preserve the last non-anomalous cost so an unchanged abnormal price
 	// does not appear recovered on the very next refresh.
 	priceAlerts map[string]float64
+}
+
+var ErrCCCatalogUnavailable = errors.New("视频报价暂不可用，本次未提交，请稍后重试")
+var ccCatalogTTL = 30 * time.Minute
+
+func (s *ccCatalogSnapshot) state(sku string) string {
+	if s == nil || s.SyncedAt.IsZero() {
+		return "uninitialized"
+	}
+	if age := time.Since(s.SyncedAt); age < 0 || age >= ccCatalogTTL {
+		return "stale"
+	}
+	if s.Conflicts[sku] {
+		return "conflicting"
+	}
+	return "fresh"
+}
+
+func CCVideoCatalogReady(sku string) bool {
+	ccVideoCatalog.RLock()
+	defer ccVideoCatalog.RUnlock()
+	return ccVideoCatalog.snapshot.state(sku) == "fresh"
+}
+
+// Only failing a particular tier's complete procurement set is a catalogue
+// outage. A healthy fallback remains usable even if one price conflicts.
+func CCVideoCatalogUnavailable(model, size string, video bool) bool {
+	r := currentRegistry()
+	m := r.models[model]
+	if !m.orderable() {
+		return false
+	}
+	snap, _ := currentCCVideoCatalog()
+	if snap.state("") != "fresh" {
+		return true
+	}
+	if len(snap.Conflicts) == 0 {
+		return false
+	}
+	res, ratio := m.canvas(size)
+	matches := func(s ccSKU) bool { return s.matchesCanvas(res, ratio, video) }
+	return !slices.ContainsFunc(r.available(model, true), matches) && slices.ContainsFunc(r.skus[model], func(s ccSKU) bool { return snap.Conflicts[s.ID] && matches(s) })
+}
+
+// NormalizeCCOffer is the procurement contract, independent of account and retail tariffs.
+func NormalizeCCOffer(price, ratio float64, groups []string, description string) (cost float64, material string, eligible bool) {
+	if !slices.Contains(groups, "default") {
+		return 0, "", false
+	}
+	cost = ccLiveUpstreamCost(price, ratio)
+	if cost <= 0 {
+		return 0, "", false
+	}
+	material = "all"
+	if ccNoReferenceVideo.MatchString(description) {
+		material = "nv"
+	}
+	return cost, material, true
 }
 
 func isSeedanceCatalogName(name string) bool {
@@ -117,7 +175,8 @@ func parseCCVideoPricingResponse(r io.Reader) (*ccCatalogSnapshot, error) {
 			known[sku.ID] = true
 		}
 	}
-	snapshot := &ccCatalogSnapshot{registryID: registry.id,
+	snapshot := &ccCatalogSnapshot{
+		Conflicts:         make(map[string]bool),
 		SyncedAt:          time.Now().UTC(),
 		DefaultGroupRatio: ratio,
 		Models:            make(map[string]ccCatalogEntry),
@@ -129,30 +188,28 @@ func parseCCVideoPricingResponse(r io.Reader) (*ccCatalogSnapshot, error) {
 	discovered := make(map[string]struct{})
 	for _, row := range payload.Data {
 		name := strings.TrimSpace(row.Name)
-		if name == "" || !finitePositiveVideoCost(row.Price) || !slices.Contains(row.Groups, "default") {
+		cost, material, eligible := NormalizeCCOffer(row.Price, ratio, row.Groups, row.Description)
+		if name == "" || !eligible || snapshot.Conflicts[name] {
 			continue
 		}
+		entries := snapshot.Models
 		if !known[name] {
-			if isSeedanceCatalogName(name) {
-				discovered[name] = struct{}{}
-				entry := ccCatalogEntry{ModelPrice: row.Price, SupportsReferenceVideo: !ccNoReferenceVideo.MatchString(row.Description)}
-				if prev, ok := snapshot.Discovered[name]; ok && prev != entry {
-					return nil, errors.New("conflicting CC pricing rows")
-				}
-				snapshot.Discovered[name] = entry
+			if !isSeedanceCatalogName(name) {
+				continue
 			}
+			entries = snapshot.Discovered
+			discovered[name] = struct{}{}
+		}
+		entry := ccCatalogEntry{ModelPrice: row.Price, SupportsReferenceVideo: material == "all"}
+		if prev, exists := entries[name]; exists && (ccLiveUpstreamCost(prev.ModelPrice, ratio) != cost || prev.SupportsReferenceVideo != entry.SupportsReferenceVideo) {
+			snapshot.Conflicts[name] = true
+			delete(entries, name)
+			delete(discovered, name)
 			continue
 		}
-		entry := ccCatalogEntry{
-			ModelPrice:             row.Price,
-			SupportsReferenceVideo: !ccNoReferenceVideo.MatchString(row.Description),
-		}
-		if prev, exists := snapshot.Models[name]; exists && prev != entry {
-			return nil, errors.New("conflicting CC pricing rows")
-		}
-		snapshot.Models[name] = entry
+		entries[name] = entry
 	}
-	if len(snapshot.Models) == 0 {
+	if len(snapshot.Models) == 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(snapshot.Conflicts)), func(id string) bool { return known[id] }) {
 		return nil, errors.New("no active CC video models")
 	}
 	for model, baseline := range registry.skus {
@@ -208,8 +265,7 @@ func markCCUpstreamModelCooldown(id string, duration time.Duration) {
 	ccVideoCatalog.cooldownUntil[id] = time.Now().Add(duration)
 }
 
-// ccCatalogSKUs returns the current live-catalog SKU set (or static baseline when
-// no live snapshot is loaded yet) without applying cooldown or account filters.
+// No static fallback for quotes, holds, probes or dispatch.
 func ccCatalogSKUs(model string) []ccSKU {
 	return currentRegistry().available(model, false)
 }
@@ -219,34 +275,39 @@ func (r *registrySnapshot) available(model string, schedule bool) []ccSKU {
 		return nil
 	}
 	snap, cooldown := currentCCVideoCatalog()
+	if snap.state("") != "fresh" {
+		return nil
+	}
 	var active []ccSKU
 	for _, s := range r.skus[model] {
 		if s.Status != "active" && s.Status != "canary" || schedule && time.Now().Before(cooldown[s.ID]) {
 			continue
 		}
-		if snap != nil {
-			if _, quarantine := snap.priceAlerts[s.ID]; quarantine {
-				continue
-			}
-			if entry, ok := snap.Discovered[s.ID]; ok && snap.registryID != r.id {
-				s.UpstreamCost = ccLiveUpstreamCost(entry.ModelPrice, snap.DefaultGroupRatio)
-				if !entry.SupportsReferenceVideo {
-					s.Material = "nv"
-				}
-			} else if live, known := snap.ActiveSKUs[model]; known {
-				i := slices.IndexFunc(live, func(x ccSKU) bool { return x.ID == s.ID })
-				if i < 0 {
-					continue
-				}
-				s.UpstreamCost = live[i].UpstreamCost
-				if live[i].Material == "nv" {
-					s.Material = "nv"
-				}
-			} else {
-				continue
-			}
+		if _, quarantine := snap.priceAlerts[s.ID]; quarantine || snap.Conflicts[s.ID] {
+			continue
 		}
-		if !ccPriceAnomaly(s, 0) {
+		entry, ok := snap.Models[s.ID]
+		if !ok {
+			entry, ok = snap.Discovered[s.ID]
+		}
+		if ok {
+			s.UpstreamCost = ccLiveUpstreamCost(entry.ModelPrice, snap.DefaultGroupRatio)
+			if !entry.SupportsReferenceVideo {
+				s.Material = "nv"
+			}
+		} else if live, known := snap.ActiveSKUs[model]; known {
+			i := slices.IndexFunc(live, func(x ccSKU) bool { return x.ID == s.ID })
+			if i < 0 {
+				continue
+			}
+			s.UpstreamCost = live[i].UpstreamCost
+			if live[i].Material == "nv" {
+				s.Material = "nv"
+			}
+		} else {
+			continue
+		}
+		if finitePositiveVideoCost(s.UpstreamCost) && !ccPriceAnomaly(s, 0) {
 			active = append(active, s)
 		}
 	}
@@ -298,7 +359,8 @@ func CCVideoSuggestedAlternatives(requestedModel string, available []VideoStudio
 		}
 		seen[m.ID] = true
 		if IsCCVideoModel(m.ID) {
-			if len(ccActiveSKUs(m.ID)) == 0 {
+			// Display-only suggestions use the caller's authorized list on cold start.
+			if CCVideoCatalogReady("") && len(ccActiveSKUs(m.ID)) == 0 {
 				continue
 			}
 			if strings.HasPrefix(m.ID, family+"-") {
@@ -320,12 +382,20 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 	if prev != nil {
 		lost := make(map[string]bool)
 		for id := range prev.Models {
-			if _, ok := next.Models[id]; !ok {
+			if _, ok := next.Models[id]; !ok && !next.Conflicts[id] {
 				lost[id] = true
 			}
 		}
 		if 2*len(lost) > len(prev.Models) && !maps.Equal(lost, ccVideoCatalog.pendingLoss) {
 			ccVideoCatalog.pendingLoss = lost
+			if len(next.Conflicts) > 0 {
+				// Retaining previous prices must never reopen a conflicting SKU.
+				retained := *prev
+				retained.Conflicts = make(map[string]bool)
+				maps.Copy(retained.Conflicts, prev.Conflicts)
+				maps.Copy(retained.Conflicts, next.Conflicts)
+				ccVideoCatalog.snapshot = &retained
+			}
 			ccVideoCatalog.Unlock()
 			slog.Warn("CC video pricing snapshot incomplete; waiting for confirmation", "lost", len(lost), "previous", len(prev.Models))
 			return
@@ -513,6 +583,7 @@ type MediaStudioCCRoutingTier struct {
 
 type MediaStudioCCRoutingStatus struct {
 	VideoStudioModel
+	CatalogState string                              `json:"catalog_state"`
 	SKUs         []DynamicCCSKU                      `json:"skus"`
 	Live         bool                                `json:"live"`
 	SyncedAt     string                              `json:"synced_at,omitempty"`
@@ -535,7 +606,8 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 	skus := registry.available(model, true)
 	pricingModel := spec.PricingMode
 	out := &MediaStudioCCRoutingStatus{VideoStudioModel: registry.studioModel(model), SKUs: slices.Clone(registry.skus[model]),
-		Live:         snap != nil,
+		CatalogState: snap.state(""),
+		Live:         snap.state("") == "fresh",
 		PricingModel: pricingModel,
 		MinSeconds:   spec.MinSeconds,
 		MaxSeconds:   spec.MaxSeconds,
@@ -544,13 +616,16 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 	out.Currency = PricingCurrencyCNY
 	for i, sku := range out.SKUs {
 		if snap != nil {
+			if snap.state(sku.ID) == "conflicting" {
+				out.CatalogState = "conflicting"
+			}
 			for _, live := range snap.ActiveSKUs[model] {
 				if live.ID == sku.ID {
 					sku.UpstreamCost = live.UpstreamCost
 					break
 				}
 			}
-			if _, bad := snap.priceAlerts[sku.ID]; bad {
+			if _, bad := snap.priceAlerts[sku.ID]; bad || snap.Conflicts[sku.ID] {
 				sku.Status = "quarantine"
 			} else if slices.Contains(snap.RemovedSKUs[model], sku.ID) {
 				sku.Status = "delisted"

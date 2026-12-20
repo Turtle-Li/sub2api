@@ -16,7 +16,12 @@ func (h *MediaPublishHandler) HandleDispatch(c *gin.Context) {
 		response.BadRequest(c, "Invalid request")
 		return
 	}
-	data, err := h.Dispatch.Execute(c.Request.Context(), path.Base(c.FullPath()), c.Request.URL.Query(), raw)
+	op, query := path.Base(c.FullPath()), c.Request.URL.Query()
+	if op == ":idempotency_key" {
+		op = "publications"
+		query.Set("idempotency_key", c.Param("idempotency_key"))
+	}
+	data, err := h.Dispatch.Execute(c.Request.Context(), op, query, raw)
 	if err != nil {
 		var e *service.DispatchError
 		if !errors.As(err, &e) {

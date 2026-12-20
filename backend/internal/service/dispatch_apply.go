@@ -21,30 +21,38 @@ type dispatchApproval struct {
 	Action   string    `json:"card_action_id"`
 }
 type dispatchApply struct {
-	Key       string            `json:"idempotency_key"`
-	Site      string            `json:"site_instance_id"`
-	Domain    string            `json:"domain"`
-	Proposal  string            `json:"proposal_id"`
-	PlanID    string            `json:"plan_id"`
-	PlanHash  string            `json:"plan_hash"`
-	Execution string            `json:"execution_mode"`
-	Mode      string            `json:"mode"`
-	Approval  dispatchApproval  `json:"approval_ref"`
-	Expected  dispatchRevisions `json:"expected_revisions"`
-	Video     *dispatchVideo    `json:"video_payload"`
-	LLM       *dispatchLLM      `json:"llm_payload"`
-	Target    string            `json:"target_registry_revision_id"`
-	Reason    string            `json:"reason"`
-	Force     bool              `json:"force_override_manual"`
+	ExpectedCurrent   string            `json:"expected_current_revision_id,omitempty"`
+	ExpectedPointer   int64             `json:"expected_current_pointer_version,omitempty"`
+	SourcePublication string            `json:"source_publication_id,omitempty"`
+	Holder            string            `json:"holder_id,omitempty"`
+	Fence             int64             `json:"fencing_token,omitempty"`
+	Key               string            `json:"idempotency_key"`
+	Site              string            `json:"site_instance_id"`
+	Domain            string            `json:"domain"`
+	Proposal          string            `json:"proposal_id"`
+	PlanID            string            `json:"plan_id"`
+	PlanHash          string            `json:"plan_hash"`
+	Execution         string            `json:"execution_mode"`
+	Mode              string            `json:"mode"`
+	Approval          dispatchApproval  `json:"approval_ref"`
+	Expected          dispatchRevisions `json:"expected_revisions"`
+	Video             *dispatchVideo    `json:"video_payload"`
+	LLM               *dispatchLLM      `json:"llm_payload"`
+	Target            string            `json:"target_registry_revision_id"`
+	Reason            string            `json:"reason"`
+	Force             bool              `json:"force_override_manual"`
 }
 type dispatchResult struct {
-	Applied    bool             `json:"applied"`
-	Idempotent bool             `json:"idempotent"`
-	New        string           `json:"new_registry_revision_id"`
-	Previous   string           `json:"previous_registry_revision_id"`
-	Version    int64            `json:"new_pointer_version"`
-	Groups     map[string]int64 `json:"new_group_pricing_revisions"`
-	Verified   bool             `json:"readback_verified"`
+	Status      string           `json:"status,omitempty"`
+	Publication string           `json:"publication_id,omitempty"`
+	Updated     *time.Time       `json:"updated_at,omitempty"`
+	Applied     bool             `json:"applied"`
+	Idempotent  bool             `json:"idempotent"`
+	New         string           `json:"new_registry_revision_id"`
+	Previous    string           `json:"previous_registry_revision_id"`
+	Version     int64            `json:"new_pointer_version"`
+	Groups      map[string]int64 `json:"new_group_pricing_revisions"`
+	Verified    bool             `json:"readback_verified"`
 }
 
 func approvalJSON(a dispatchApproval) string { raw, _ := json.Marshal(a); return string(raw) }
@@ -56,6 +64,20 @@ func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, l
 	}
 	if !live.Gate.OK {
 		return &DispatchError{409, "CAPABILITY_GATE_BLOCKED", live.Gate}
+	}
+	if b.Force {
+		return invalidDispatch()
+	}
+	for _, code := range []string{"DELIST_EVIDENCE_STALE", "MANUAL_OWNED_CARD", "MANUAL_CARD_MISMATCH", "price_change_cooldown", "price_decrease_cooldown"} {
+		if slices.Contains(live.Blockers, code) || slices.Contains(p.Blockers, code) {
+			return reject(409, code)
+		}
+	}
+	if req.Action == "adopt_manual_card" && (req.Requested != "l2" || b.Execution != "l2_approved") {
+		return reject(403, "APPROVAL_REQUIRED")
+	}
+	if live.SpecHash != p.SpecHash {
+		return reject(409, "PLAN_MISMATCH")
 	}
 	if b.Expected.ID != i.Revision || b.Expected.Version != i.Version || p.Revisions.ID != i.Revision || p.Revisions.Version != i.Version || !maps.Equal(b.Expected.Groups, p.Revisions.Groups) || !maps.Equal(p.Revisions.Groups, live.Revisions.Groups) || slices.Contains(live.Blockers, "REVISION_CONFLICT") {
 		return revisionConflict()
@@ -150,7 +172,12 @@ func patchDispatchGroup(g dispatchGroup, m ccModelSpec, u dispatchUpdate) dispat
 			g.Allow.Models = append(g.Allow.Models, m.ID)
 		}
 	}
-	if m.orderable() && len(u.Tiers) > 0 {
+	if m.orderable() && u.CardRevision != nil && g.card(m.ID) != nil {
+		c := *g.card(m.ID)
+		c.ManagedBy = "dispatch"
+		c.PricingRevision = g.Revision + 1
+		g.Cards = replaceOrAppendModelPricingCard(g.Cards, m.ID, c)
+	} else if m.orderable() && len(u.Tiers) > 0 {
 		c := cloneOrInitModelCard(g.card(m.ID), PlatformOpenAI, m.ID, BillingModeVideo, PricingCurrencyCNY)
 		c.ManagedBy = "dispatch"
 		c.PricingRevision = g.Revision + 1
@@ -201,22 +228,56 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	}
 	var raw []byte
 	var digest string
-	hash := ccHash([]any{op, b})
+	// A fresh lease may recover the exact same business write without changing its identity.
+	intent := b
+	intent.Holder, intent.Fence = "", 0
+	hash := ccHash([]any{op, intent})
 	key := "write:" + b.Key
-	err = tx.QueryRowContext(ctx, `SELECT request_hash,response_json FROM dispatch_idempotency WHERE idempotency_key=$1`, key).Scan(&digest, &raw)
+	err = tx.QueryRowContext(ctx, `SELECT request_hash,response_json FROM dispatch_idempotency WHERE idempotency_key=$1 AND site_instance_id=$2 FOR UPDATE`, key, b.Site).Scan(&digest, &raw)
 	if err == nil {
 		var res dispatchResult
 		if digest != hash || json.Unmarshal(raw, &res) != nil {
 			return nil, revisionConflict()
 		}
+		if res.Status == publicationRolledBack || res.Status == publicationRollbackFailed {
+			return nil, reject(409, res.Status)
+		}
 		if !res.Verified {
-			return nil, reject(409, "VERIFY_PENDING")
+			ok, e := provePublication(ctx, tx, b.Site, key, res)
+			if e != nil {
+				return nil, e
+			}
+			if !ok {
+				return nil, reject(409, "VERIFY_PENDING")
+			}
+			if err = b.checkLease(ctx, tx); err != nil {
+				return nil, err
+			}
+			if err = savePublicationStatus(ctx, tx, b.Site, key, publicationVerified); err != nil {
+				return nil, err
+			}
+			if err = tx.Commit(); err != nil {
+				return nil, err
+			}
+			res.Status, res.Verified = publicationVerified, true
 		}
 		res.Idempotent = true
 		return res, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if op == "rollback" {
+		if b.Mode != "" && b.Mode != "compensate_publication" && b.Mode != "rollback_to_revision" {
+			return nil, invalidDispatch()
+		}
+		if b.compensation() {
+			if err = b.checkCompensation(ctx, tx, i); err != nil {
+				return nil, err
+			}
+		}
+	} else if b.compensation() {
+		return nil, invalidDispatch()
 	}
 	old, err := readRegistry(ctx, tx, i.Revision, i.Version)
 	if err != nil {
@@ -227,6 +288,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	var saved savedDispatchPlan
 	var live dispatchPlan
 	var llmBefore, llmAfter llmPublication
+	var reverted []string
 	before, after := map[int64]dispatchGroup{}, map[int64]dispatchGroup{}
 	domain := b.Domain + ":" + b.Execution
 	if op == "rollback" {
@@ -247,7 +309,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if err != nil {
 			return nil, revisionConflict()
 		}
-		before, after, err = rollbackGroups(ctx, tx, old.id, target)
+		before, after, err = rollbackGroups(ctx, tx, old.id, target, b.compensation(), &reverted)
 		if err != nil {
 			return nil, err
 		}
@@ -255,7 +317,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if err != nil {
 			return nil, err
 		}
-		if gate := gateFor(online, next.payload.RequiredCapability); !gate.OK {
+		if gate := gateFor(online, requiredRegistryCapability(next.payload)); !gate.OK {
 			return nil, &DispatchError{409, "CAPABILITY_GATE_BLOCKED", gate}
 		}
 	} else {
@@ -288,7 +350,8 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			return nil, err
 		}
 		if op == "apply" {
-			if err = recordPublication(ctx, tx, next.id, b.Video, before, after); err != nil {
+			res.Publication = next.id
+			if err = recordPublication(ctx, tx, next.id, b.Video, old.models[b.Video.Model.ID], before, after); err != nil {
 				return nil, err
 			}
 		}
@@ -298,6 +361,9 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		// listener that read through MVCC before commit must not miss the new pointer.
 		d.broadcast(ctx, registryChanged)
 		for _, g := range after {
+			if op == "rollback" {
+				res.Groups[strconv.FormatInt(g.ID, 10)] = g.Revision
+			}
 			if err = writeDispatchGroup(ctx, tx, g, before[g.ID].Revision); err != nil {
 				return nil, err
 			}
@@ -318,9 +384,22 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			return nil, revisionConflict()
 		}
 	}
-	raw, _ = json.Marshal(res)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_idempotency(idempotency_key,domain,request_hash,response_json,approval_ref,reason) VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6)`, key, domain, hash, string(raw), approvalJSON(b.Approval), b.Reason); err != nil {
+	res.Status = publicationPending
+	proof := newPublicationProof(next, after, b.LLM, llmAfter)
+	proof.Reverted = reverted
+	evidence, err := json.Marshal(proof)
+	if err != nil {
 		return nil, err
+	}
+	raw, _ = json.Marshal(res)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_idempotency(idempotency_key,domain,request_hash,response_json,approval_ref,reason,site_instance_id,verification) VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8::jsonb)`, key, domain, hash, string(raw), approvalJSON(b.Approval), b.Reason, b.Site, string(evidence)); err != nil {
+		return nil, err
+	}
+	if err = b.checkLease(ctx, tx); err != nil {
+		return nil, err
+	}
+	if saved.Proposal.Action == "delist_model" && !delistEvidence(old, b.Video.Model.ID) {
+		return nil, reject(409, "DELIST_EVIDENCE_STALE")
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -335,7 +414,10 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if err = d.verifyPublish(verifyCtx, next, after, b.Video); err != nil {
 			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer stop()
-			if err = d.compensate(rollbackCtx, old, next, before); err != nil {
+			if err = d.compensate(rollbackCtx, old, next, before, after, b.Site, key); err != nil {
+				if e := savePublicationStatus(rollbackCtx, d.db, b.Site, key, publicationRollbackFailed); e != nil {
+					return nil, e
+				}
 				return nil, reject(500, "APPLY_ROLLBACK_FAILED")
 			}
 			return nil, reject(500, "APPLY_VERIFY_ROLLBACK")
@@ -345,7 +427,10 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if e != nil || ccHash(actual) != ccHash(llmAfter) {
 			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer stop()
-			if d.compensateLLM(rollbackCtx, b.LLM, llmBefore, llmAfter) != nil {
+			if d.compensateLLM(rollbackCtx, b.LLM, llmBefore, llmAfter, b.Site, key) != nil {
+				if e := savePublicationStatus(rollbackCtx, d.db, b.Site, key, publicationRollbackFailed); e != nil {
+					return nil, e
+				}
 				return nil, reject(500, "APPLY_ROLLBACK_FAILED")
 			}
 			return nil, reject(500, "APPLY_VERIFY_ROLLBACK")
@@ -357,15 +442,26 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		}
 	}
 	res.Verified = true
-	raw, _ = json.Marshal(res)
-	_, err = d.db.ExecContext(verifyCtx, `UPDATE dispatch_idempotency SET response_json=$2::jsonb WHERE idempotency_key=$1`, key, string(raw))
+	res.Status = publicationVerified
+	err = savePublicationStatus(verifyCtx, d.db, b.Site, key, publicationVerified)
 	return res, err
 }
 func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot, expected map[int64]dispatchGroup, v *dispatchVideo) error {
 	if err := d.refresh(ctx); err != nil {
 		return err
 	}
-	if cur := currentRegistry(); cur.id != r.id || cur.version != r.version {
+	if cur := currentRegistry(); cur.id != r.id || cur.version != r.version || ccHash(cur.payload) != ccHash(r.payload) {
+		return revisionConflict()
+	}
+	var matches bool
+	raw, err := json.Marshal(r.payload)
+	if err != nil {
+		return err
+	}
+	if err = d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM video_model_registry_pointer p JOIN video_model_registry_revisions r ON r.id=p.active_revision_id WHERE p.singleton AND r.id=$1 AND p.pointer_version=$2 AND r.payload=$3::jsonb AND r.sha256=$4 AND r.required_capability=$5)`, r.id, r.version, string(raw), ccHash(r.payload), r.payload.RequiredCapability).Scan(&matches); err != nil {
+		return err
+	}
+	if !matches {
 		return revisionConflict()
 	}
 	if len(expected) == 0 {
@@ -396,7 +492,7 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot
 				return revisionConflict()
 			}
 			p := dispatchPlan{Margin: dispatchMap{"primary_checks": []dispatchMap{}, "fallback_windows": []dispatchMap{}}}
-			p.auditDispatchTariff(m, r.available(m.ID, false), tiersOf(g.card(m.ID)), g.Factor)
+			p.auditDispatchTariff(m, r.available(m.ID, false), dispatchTiers(g.card(m.ID), m), g.Factor)
 			if len(p.Blockers) > 0 {
 				return revisionConflict()
 			}
@@ -404,18 +500,30 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot
 	}
 	return nil
 }
-func (d *DispatchRuntime) compensate(ctx context.Context, old, next *registrySnapshot, before map[int64]dispatchGroup) error {
+func (d *DispatchRuntime) compensate(ctx context.Context, old, next *registrySnapshot, before, after map[int64]dispatchGroup, site, key string) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id string
-	if err = tx.QueryRowContext(ctx, `SELECT active_revision_id FROM video_model_registry_pointer WHERE singleton FOR UPDATE`).Scan(&id); err != nil {
+	var version int64
+	if err = tx.QueryRowContext(ctx, `SELECT active_revision_id,pointer_version FROM video_model_registry_pointer WHERE singleton FOR UPDATE`).Scan(&id, &version); err != nil {
 		return err
 	}
-	if id != next.id {
+	if id != next.id || version != next.version {
 		return revisionConflict()
+	}
+	if len(after) > 0 {
+		groups, e := dispatchGroups(ctx, tx, true)
+		if e != nil {
+			return e
+		}
+		for gid, want := range after {
+			if groupProof(groups[gid]) != groupProof(want) {
+				return revisionConflict()
+			}
+		}
 	}
 	if err = activate(ctx, tx, next, old, false); err != nil {
 		return err
@@ -426,6 +534,9 @@ func (d *DispatchRuntime) compensate(ctx context.Context, old, next *registrySna
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_idempotency(idempotency_key,domain,request_hash,response_json) VALUES('compensate:'||$1::text,'rollback',$1,'{}')`, next.id+":"+strconv.FormatInt(next.version, 10)); err != nil {
+		return err
+	}
+	if err = savePublicationStatus(ctx, tx, site, key, publicationRolledBack); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

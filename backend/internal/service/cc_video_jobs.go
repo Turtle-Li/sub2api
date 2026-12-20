@@ -133,6 +133,9 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	if repo == nil || key == nil || key.GroupID == nil || r == nil || s.concurrencyService == nil || !runtimegate.SharedWorkAllowed() || !s.StudioModelGroup(key.Group, r.Model) {
 		return nil, errCCNotSent
 	}
+	if CCVideoCatalogUnavailable(r.Model, r.Size, r.hasVideo()) {
+		return nil, ErrCCCatalogUnavailable
+	}
 	k := *key
 	if s.channelService != nil && s.channelService.groupRepo != nil {
 		g, err := s.channelService.groupRepo.GetByIDLite(ctx, *key.GroupID)
@@ -173,7 +176,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 		return nil, ErrCCInputUnavailable
 	}
 	a, err := s.accountRepo.GetByID(ctx, p.AccountID)
-	if err != nil || !a.supportsCCVideo() || a.ID != p.AccountID || !a.IsSchedulable() || a.IsShadow() || !a.ccAllows(p.UpstreamModel) || !a.matchesSchedulingGroup(key.GroupID) {
+	if err != nil || !table.registry.allowsSKU(a, r.Model, p.UpstreamModel) || a.ID != p.AccountID || !a.IsSchedulable() || !a.matchesSchedulingGroup(key.GroupID) {
 		return nil, ErrCCQuoteChanged
 	}
 	slot, err := s.concurrencyService.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
@@ -213,6 +216,21 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	return dispatched, err
 }
 
+// Input preparation can span a catalogue refresh. A reservation does not
+// authorize a removed SKU, newly restricted material, or a loss-making POST.
+func (r *registrySnapshot) canSendCC(a *Account, model string, p CCVideoPlan) bool {
+	if !r.allowsSKU(a, model, p.UpstreamModel) || r.models[model].SpecSHA256 != p.SpecSHA256 {
+		return false
+	}
+	for _, sku := range r.available(model, true) {
+		if sku.ID == p.UpstreamModel && sku.matchesCanvas(p.Resolution, p.Ratio, p.HasReferenceVideo) {
+			units, _ := ccAmount(p.FinalAmount, 1, 1)
+			return meetsCCMarginFloor(sku.costUnits(p.Seconds), units, CCVideoMinMarkupFloor)
+		}
+	}
+	return false
+}
+
 // Only the caller that committed this reservation may enter dispatch. Neither
 // polling nor recovery contains a path back to the non-idempotent POST.
 func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRepository, a *Account, r *CCVideoRequest, j DurableVideoJob) (*DurableVideoJob, error) {
@@ -223,6 +241,9 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	body, err := r.body(submit, j, s.ccStore(), prefix)
 	var bodyErr error
 	var receipt ccReceipt
+	if err == nil && !currentRegistry().canSendCC(a, j.Model, j.CCPlan) {
+		err = ErrCCCatalogUnavailable
+	}
 	if err == nil {
 		stage = "send_upstream"
 		receipt, err = s.sendCC(submit, a, "", body)

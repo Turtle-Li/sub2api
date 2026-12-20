@@ -152,7 +152,7 @@ func (d *DispatchRuntime) upstreamModels(ctx context.Context, domain, ref string
 	}
 	out.Models = []dispatchModel{}
 	for _, m := range parsed.Data {
-		if safeDispatchModel.MatchString(m.ID) && !strings.HasPrefix(m.ID, "sk-") {
+		if (safeDispatchModel.MatchString(m.ID) || domain == "llm" && dispatchLLMID.MatchString(m.ID)) && !strings.HasPrefix(strings.ToLower(m.ID), "sk-") {
 			if !safeDispatchModel.MatchString(m.Owner) || strings.HasPrefix(m.Owner, "sk-") {
 				m.Owner = ""
 			}
@@ -228,11 +228,12 @@ func (d *DispatchRuntime) reserveProbe(ctx context.Context, b dispatchProbe, fam
 }
 func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 	var b dispatchProbe
-	if decodeDispatch(body, &b) != nil || b.Proposal == "" || b.Key == "" || b.Hash == "" || !dispatchID.MatchString(b.Model) || b.Cap < 0 || len(b.Key) > 160 || len(b.Hash) > 128 {
+	if decodeDispatch(body, &b) != nil || b.Proposal == "" || b.Key == "" || b.Hash == "" || b.Domain == "llm" && !dispatchLLMID.MatchString(b.Model) || b.Domain != "llm" && !dispatchID.MatchString(b.Model) || b.Cap < 0 || len(b.Key) > 160 || len(b.Hash) > 128 {
 		return nil, invalidDispatch()
 	}
 	var cost float64
 	var payload []byte
+	var videoRegistry *registrySnapshot
 	family := "llm"
 	var err error
 	if b.Domain == "video.cc" && (b.Kind == "video_smoke" || b.Kind == "zero_cost_quote") {
@@ -258,6 +259,16 @@ func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 				return nil, revisionConflict()
 			}
 		}
+		videoRegistry = r
+		if b.Kind == "zero_cost_quote" {
+			a, _, e := d.brokerAccount(ctx, b.Domain)
+			if e != nil || !r.allowsSKU(a, b.Model, b.SKU) {
+				return nil, reject(503, "PROBE_ACCOUNT_UNAVAILABLE")
+			}
+		}
+		if !CCVideoCatalogReady(b.SKU) {
+			return nil, reject(503, "PROBE_PRICE_UNAVAILABLE")
+		}
 		family = m.Family
 		lowest := ""
 		for _, res := range registryResolutions {
@@ -273,7 +284,7 @@ func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 			if b.Kind == "video_smoke" {
 				// A proposal alone cannot establish a procurement price for a paid job.
 				snap, _ := currentCCVideoCatalog()
-				if snap == nil || time.Since(snap.SyncedAt) > 30*time.Minute {
+				if snap.state(s.ID) != "fresh" {
 					return nil, reject(409, "PROBE_PRICE_UNAVAILABLE")
 				}
 				entry, ok := snap.Models[s.ID]
@@ -301,7 +312,7 @@ func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		entry, ok := prices[b.Model]
+		entry, ok := prices[strings.ToLower(b.Model)]
 		if !ok || ccHash(entry) != b.Hash || b.SKU != "" && b.SKU != b.Model {
 			return nil, revisionConflict()
 		}
@@ -348,7 +359,7 @@ func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 				res.Fields = []string{"choices"}
 			}
 		}
-		if e == nil && b.Kind == "video_smoke" && a.ccAllows(b.SKU) && d.publish.openAIGateway.runSmoke(c, a, payload) {
+		if e == nil && b.Kind == "video_smoke" && CCVideoCatalogReady(b.SKU) && videoRegistry.allowsSKU(a, b.Model, b.SKU) && d.publish.openAIGateway.runSmoke(c, a, payload) {
 			res.HTTP = 200
 			res.Status = "passed"
 			res.Readable = true

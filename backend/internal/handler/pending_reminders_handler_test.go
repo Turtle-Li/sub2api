@@ -31,7 +31,6 @@ func (s *pendingReminderStoreStub) PendingReminders(_ context.Context, actor int
 
 func TestTeamWorkspaceHandlerPendingRemindersSummary(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	teamID := int64(2)
 	stub := &pendingReminderStoreStub{

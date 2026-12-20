@@ -23,6 +23,15 @@ import (
 const root = "/api/v1/admin/dispatch/"
 
 var ErrRevision = errors.New("dispatch revision conflict")
+var ErrDelist = errors.New("DELIST_EVIDENCE_STALE")
+
+type Refusal struct {
+	Reason string
+	HTTP   int
+}
+
+func (e *Refusal) Error() string { return fmt.Sprintf("dispatch: HTTP %d (%s)", e.HTTP, e.Reason) }
+
 var ErrPaused = errors.New("dispatch paused: identity, lease or write gate")
 
 type Identity struct {
@@ -64,12 +73,14 @@ type Models struct {
 }
 
 type Result struct {
-	Applied   bool
-	New       string           `json:"new_registry_revision_id"`
-	Old       string           `json:"previous_registry_revision_id"`
-	Pointer   int64            `json:"new_pointer_version"`
-	Revisions map[string]int64 `json:"new_group_pricing_revisions"`
-	Verified  bool             `json:"readback_verified"`
+	Status      string `json:"status"`
+	Publication string `json:"publication_id"`
+	Applied     bool
+	New         string           `json:"new_registry_revision_id"`
+	Old         string           `json:"previous_registry_revision_id"`
+	Pointer     int64            `json:"new_pointer_version"`
+	Revisions   map[string]int64 `json:"new_group_pricing_revisions"`
+	Verified    bool             `json:"readback_verified"`
 }
 
 type Probe struct {
@@ -104,6 +115,8 @@ type Metadata interface {
 }
 
 type Client struct {
+	fence                               int64
+	reacquire                           chan struct{}
 	base, key, secret, expected, holder string
 	ttl                                 time.Duration
 	http                                *http.Client
@@ -126,7 +139,7 @@ func HTTP(proxy string) *http.Client {
 }
 
 func New(base, key, secret, expected string, ttl time.Duration, m Metadata) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), key: key, secret: secret, expected: expected, holder: plugin.ID(), ttl: ttl, http: HTTP(""), store: m}
+	return &Client{base: strings.TrimRight(base, "/"), key: key, secret: secret, expected: expected, holder: plugin.ID(), ttl: ttl, http: HTTP(""), store: m, reacquire: make(chan struct{}, 1)}
 }
 
 func (c *Client) call(ctx context.Context, path string, in, out any) error {
@@ -166,14 +179,30 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 	if e != nil || json.Unmarshal(body, &env) != nil {
 		return errors.New("bad dispatch response")
 	}
+	if resp.StatusCode == 409 && env.Reason == "STALE_FENCING_TOKEN" {
+		c.mu.Lock()
+		c.enabled = false
+		c.until = time.Time{}
+		c.fence = 0
+		c.mu.Unlock()
+		select {
+		case c.reacquire <- struct{}{}:
+		default:
+		}
+		return ErrPaused
+	}
+	if env.Reason == "DELIST_EVIDENCE_STALE" {
+		return ErrDelist
+	}
 	if env.Reason == "DISPATCH_WRITES_DISABLED" {
 		c.pause()
+		return ErrPaused
 	}
 	if resp.StatusCode == http.StatusConflict && env.Reason == "REVISION_CONFLICT" {
 		return ErrRevision
 	}
 	if resp.StatusCode != 200 || env.Code == nil || *env.Code != 0 || len(env.Data) == 0 || string(env.Data) == "null" {
-		return fmt.Errorf("dispatch %s: HTTP %d (%s)", req.URL.Path, resp.StatusCode, env.Reason)
+		return &Refusal{env.Reason, resp.StatusCode}
 	}
 	return json.Unmarshal(env.Data, out)
 }
@@ -281,11 +310,12 @@ func (c *Client) Sync(ctx context.Context) (err error) {
 	if l.Expires.Before(deadline) {
 		deadline = l.Expires
 	}
-	if !l.Acquired || l.Holder != c.holder || l.Key != "dispatch_leader" || !deadline.After(time.Now()) {
+	if !l.Acquired || l.Fence <= 0 || l.Holder != c.holder || l.Key != "dispatch_leader" || !deadline.After(time.Now()) {
 		return ErrPaused
 	}
 	c.mu.Lock()
 	c.until = deadline
+	c.fence = l.Fence
 	c.enabled = id.Writes
 	c.l1 = id.L1
 	c.mu.Unlock()
@@ -304,6 +334,8 @@ func (c *Client) Run(ctx context.Context) {
 			c.pause()
 			return
 		case <-tick.C:
+			_ = c.Sync(ctx)
+		case <-c.reacquire:
 			_ = c.Sync(ctx)
 		}
 	}
@@ -330,6 +362,10 @@ func (c *Client) write(ctx context.Context, path string, l1 bool, in, out any) e
 	}
 	c.mu.RLock()
 	until := c.until
+	if m, ok := in.(map[string]any); ok {
+		m["holder_id"] = c.holder
+		m["fencing_token"] = c.fence
+	}
 	c.mu.RUnlock()
 	if !c.Ready() {
 		return ErrPaused
@@ -365,8 +401,11 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	}
 	if p.Domain == "video.cc" {
 		m["video_payload"] = p.Video
-	} else {
+	} else if p.Domain == "llm" && a != nil && p.Mode == "l2" && p.Risk == plugin.L2 {
+		m["mode"] = "observe_or_l2_approved"
 		m["llm_payload"] = p.LLM
+	} else {
+		return v, ErrPaused
 	}
 	ctx, cancel := context.WithDeadline(ctx, plan.Expires)
 	defer cancel()
@@ -374,15 +413,21 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	return
 }
 
-func (c *Client) Rollback(ctx context.Context, id, target, reason string) error {
-	if target == "" {
+func (c *Client) GetPublicationStatus(ctx context.Context, key string) (v Result, e error) {
+	if key == "" || len(key) > 160 || strings.ContainsAny(key, "/\\?#") || key == "." || key == ".." || c.Site() == "" {
+		return v, ErrPaused
+	}
+	e = c.call(ctx, root+"publications/"+url.PathEscape(key)+"?site_instance_id="+url.QueryEscape(c.Site()), nil, &v)
+	return
+}
+
+func (c *Client) Rollback(ctx context.Context, id string, source Result, reason string) error {
+	if source.Old == "" || source.Publication == "" || source.New != source.Publication || source.Pointer <= 0 {
 		return ErrPaused
 	}
-	var result struct {
-		RolledBack *bool `json:"rolled_back"`
-	}
-	e := c.write(ctx, "rollback", false, map[string]string{"site_instance_id": c.Site(), "domain": "video.cc", "idempotency_key": "rb_" + id, "target_registry_revision_id": target, "reason": reason}, &result)
-	if e == nil && result.RolledBack != nil && !*result.RolledBack {
+	var result Result
+	e := c.write(ctx, "rollback", false, map[string]any{"site_instance_id": c.Site(), "domain": "video.cc", "idempotency_key": "rb_" + id, "mode": "compensate_publication", "source_publication_id": source.Publication, "expected_current_revision_id": source.New, "expected_current_pointer_version": source.Pointer, "target_registry_revision_id": source.Old, "reason": reason}, &result)
+	if e == nil && (!result.Applied || !result.Verified || result.New != source.Old || result.Pointer != source.Pointer+1) {
 		return errors.New("rollback refused")
 	}
 	return e

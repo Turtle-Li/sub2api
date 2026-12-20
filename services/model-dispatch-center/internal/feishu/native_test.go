@@ -54,7 +54,7 @@ func TestNativeAppDirectCardAndAlert(t *testing.T) {
 				return
 			}
 			seenMsgTypes = append(seenMsgTypes, req.MsgType)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]string{"message_id": "om_card"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -75,8 +75,8 @@ func TestNativeAppDirectCardAndAlert(t *testing.T) {
 		t.Fatalf("alert: %v", err)
 	}
 	plan := plugin.Plan{ID: "p1", Hash: "h1", Revisions: json.RawMessage(`{}`), Margin: json.RawMessage(`{}`), Factor: "1", Expires: time.Now().Add(time.Minute)}
-	if err := svc.Card(context.Background(), plugin.Proposal{Domain: "video.cc", Summary: "seedance-2.6"}, plan); err != nil {
-		t.Fatalf("card: %v", err)
+	if id, err := svc.Deliver(t.Context(), plan.ID, svc.Snapshot(plugin.Proposal{Domain: "video.cc", Summary: "seedance-2.6"}, plan)); err != nil || id != "om_card" {
+		t.Fatalf("card: %s %v", id, err)
 	}
 	if tokenCalls != 1 {
 		t.Fatalf("expected tenant token cached (1 call), got %d", tokenCalls)

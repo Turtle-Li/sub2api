@@ -42,13 +42,17 @@ const (
 )
 
 type MainCatalog struct {
-	Site     string          `json:"site_instance_id"`
-	Revision string          `json:"registry_revision_id"`
-	Pointer  int64           `json:"pointer_version"`
-	Changed  bool            `json:"changed"`
-	Registry json.RawMessage `json:"registry"`
-	Groups   json.RawMessage `json:"video_groups"`
-	Defaults json.RawMessage `json:"llm_pricing_defaults"`
+	CatalogState   string          `json:"catalog_state"`
+	PolicyRevision json.RawMessage `json:"policy_revision"`
+	// Local proof of the grants removed by a verified delisting. Never sent as wire fields.
+	PriorDelist json.RawMessage `json:"-"`
+	Site        string          `json:"site_instance_id"`
+	Revision    string          `json:"registry_revision_id"`
+	Pointer     int64           `json:"pointer_version"`
+	Changed     bool            `json:"changed"`
+	Registry    json.RawMessage `json:"registry"`
+	Groups      json.RawMessage `json:"video_groups"`
+	Defaults    json.RawMessage `json:"llm_pricing_defaults"`
 }
 
 type UpstreamSnapshot struct {
@@ -63,28 +67,37 @@ type Evidence struct {
 }
 
 type Observation struct {
-	SKU, Model, Tier string
-	NewModel         bool
-	Missing          bool `json:",omitempty"`
-	Costs, Previous  []json.Number
-	Detail           json.RawMessage
-	Risk             RiskLevel
-	Lower            bool
+	Internal                     bool   `json:",omitempty"`
+	Restore, Repair, Structural  bool   `json:",omitempty"`
+	Policy, Capability, Presence string `json:",omitempty"`
+	SKU, Model, Tier             string
+	NewModel                     bool
+	Missing                      bool `json:",omitempty"`
+	Costs, Previous              []json.Number
+	Detail                       json.RawMessage
+	Risk                         RiskLevel
+	Lower                        bool
 }
 
 type Proposal struct {
-	ID, Domain, Action, Mode string
-	Observations             []Observation
-	Risk                     RiskLevel
-	Summary                  string
-	Video                    json.RawMessage `json:"video_payload,omitempty"`
-	LLM                      json.RawMessage `json:"llm_payload,omitempty"`
+	RetailTiers                   []string        `json:",omitempty"`
+	Required                      int             `json:",omitempty"`
+	IntentID                      int64           `json:",omitempty"`
+	Kind, StructureHash, CostHash string          `json:",omitempty"`
+	Before                        json.RawMessage `json:",omitempty"`
+	ID, Domain, Action, Mode      string
+	Observations                  []Observation
+	Risk                          RiskLevel
+	Summary                       string
+	Video                         json.RawMessage `json:"video_payload,omitempty"`
+	LLM                           json.RawMessage `json:"llm_payload,omitempty"`
 }
 
 func (p Proposal) Request(site string) (string, []byte, error) {
 	m := map[string]any{"proposal_id": p.ID, "site_instance_id": site, "domain": p.Domain, "action": p.Action, "requested_mode": p.Mode, "required_capability": 1}
 	switch p.Domain {
 	case "video.cc":
+		m["required_capability"] = max(1, p.Required)
 		m["video_payload"] = p.Video
 	case "llm":
 		m["llm_payload"] = p.LLM
@@ -96,14 +109,16 @@ func (p Proposal) Request(site string) (string, []byte, error) {
 }
 
 type Plan struct {
-	ID       string    `json:"plan_id"`
-	Site     string    `json:"site_instance_id"`
-	Domain   string    `json:"domain"`
-	Hash     string    `json:"plan_hash"`
-	Expires  time.Time `json:"expires_at"`
-	Eligible bool      `json:"l1_eligible"`
-	Risk     string    `json:"effective_risk_level"`
-	Gate     struct {
+	SpecHash   string          `json:"spec_hash"`
+	Normalized json.RawMessage `json:"normalized_summary"`
+	ID         string          `json:"plan_id"`
+	Site       string          `json:"site_instance_id"`
+	Domain     string          `json:"domain"`
+	Hash       string          `json:"plan_hash"`
+	Expires    time.Time       `json:"expires_at"`
+	Eligible   bool            `json:"l1_eligible"`
+	Risk       string          `json:"effective_risk_level"`
+	Gate       struct {
 		OK bool `json:"ok"`
 	} `json:"capability_gate"`
 	Revisions json.RawMessage   `json:"revisions"`

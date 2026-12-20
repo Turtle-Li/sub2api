@@ -134,12 +134,13 @@ type lifecycleArg func(driver.Value) bool
 func (f lifecycleArg) Match(v driver.Value) bool { return f(v) }
 
 func expectLifecycleValidation(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("api", "blue", "v1", 1, time.Now()))
+	mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("api", "blue", "v2", RegistryCapability, time.Now()))
 	mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 }
 
 func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	s, g := lifecyclePlaza(t)
+	setCCVideoCatalogSnapshotForTest(t, `{"success":true,"data":[{"model_name":"cc-kling-4.5-480","model_price":0.16,"enable_groups":["default"]}]}`)
 	g.ModelAllowlist.Models = nil
 	ctx := t.Context()
 	db, mock, err := sqlmock.New()
@@ -154,6 +155,7 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	blocked, _, err := d.publish.dispatchPlan(ctx, db, i, compiledSeed, b, map[int64]dispatchGroup{50: {ID: 50, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{CCVideoModel}}}})
 	require.NoError(t, err)
 	require.Contains(t, blocked.Blockers, "unreviewed_group_impact")
+	expectSeedRead(mock)
 	groups := func() { mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"group"})) }
 	exec := func(q string) { mock.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 1)) }
 	groups()
@@ -176,6 +178,7 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	exec("SELECT key FROM settings")
 	mock.ExpectQuery("SELECT .*dispatch_site_instance_id").WillReturnRows(sqlmock.NewRows([]string{"site", "writes", "l1", "revision", "version"}).AddRow(i.Site, true, true, seedRevision, 1))
 	mock.ExpectQuery("SELECT request_hash,response_json").WillReturnRows(sqlmock.NewRows([]string{"hash", "response"}))
+	expectSeedRead(mock)
 	mock.ExpectQuery("SELECT response_json FROM dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"response"}).AddRow(saved))
 	groups()
 	expectLifecycleValidation(mock)
@@ -185,7 +188,7 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	mock.ExpectExec("INSERT INTO video_model_registry_revisions").WithArgs(
 		lifecycleArg(func(v driver.Value) bool { pointer.AddRow(v, 2); return true }), seedRevision,
 		lifecycleArg(func(v driver.Value) bool { payload = v.(string); return true }),
-		lifecycleArg(func(v driver.Value) bool { revision.AddRow(payload, v, 1); return true }), 1, "dispatch").WillReturnResult(sqlmock.NewResult(1, 1))
+		lifecycleArg(func(v driver.Value) bool { revision.AddRow(payload, v, RegistryCapability); return true }), RegistryCapability, "dispatch").WillReturnResult(sqlmock.NewResult(1, 1))
 	exec("UPDATE video_model_registry_models SET status")
 	for range compiledSeed.payload.Models {
 		exec("INSERT INTO video_model_registry_models.*replacement_model,delisted_at,plaza_notice_until")
@@ -194,10 +197,12 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	exec("INSERT INTO video_studio_price_directory")
 	exec("INSERT INTO dispatch_publications")
 	exec("INSERT INTO dispatch_idempotency")
+	expectLegacyLease(mock)
 	mock.ExpectCommit()
 	mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnRows(pointer)
 	mock.ExpectQuery("SELECT payload,sha256,required_capability").WillReturnRows(revision)
-	exec("UPDATE dispatch_idempotency")
+	mock.ExpectQuery("SELECT EXISTS.*video_model_registry_pointer").WillReturnRows(sqlmock.NewRows([]string{"matches"}).AddRow(true))
+	expectPublicationStatus(mock, publicationVerified)
 	time.Sleep(2 * time.Millisecond)
 	approved := time.Now().UTC()
 	_, err = d.apply(ctx, "apply", dispatchApply{Key: "apply", Site: i.Site, Domain: b.Domain, Proposal: b.Proposal, PlanID: plan.ID, PlanHash: plan.Hash, Execution: "l2_approved", Approval: dispatchApproval{Channel: "feishu", Approver: "admin", At: approved, Action: "approve"}, Expected: plan.Revisions, Video: v})

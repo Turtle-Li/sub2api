@@ -14,12 +14,12 @@ func TestDelistPresenceRequiresValidFeedAndCountsSharedAliases(t *testing.T) {
 		{ID: "cc-sd2.5-t-720", Model: m.ID, Status: "active", Cost: "1"}, {ID: "cc-sd2.5-t-720", Model: other.ID, Status: "active", Cost: "1"}, {ID: "sd-2.5-d2", Model: other.ID, Status: "active", Cost: "1"},
 	}}
 	src := &Plugin{}
-	if _, err := src.Normalize(plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(reg)}, Raw: []byte(`{"success":false,"data":[{"model_name":"cc-sd2.5-720","model_price":1}]}`)}); err == nil {
+	if _, err := src.Normalize(plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(reg)}, Raw: []byte(`{"success":false,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":1}]}`)}); err == nil {
 		t.Fatal("failed feed accepted")
 	}
-	for _, raw := range []string{`{"data":[]}`, `{"data":[{"model_name":"unknown","model_price":1}]}`, `{"data":[{"model_name":"cc-sd2.5-720","model_price":0}]}`, `{"data":[{"model_name":"cc-sd2.5-t-720","model_price":1}]}`, `{"data":[{"model_name":"cc-sd2.5-720","model_price":1},{"model_name":"sd-2.5-d2","model_price":1}]}`} {
+	for _, raw := range []string{`{"success":true,"data":[]}`, `{"success":true,"data":[{"enable_groups":["default"],"model_name":"unknown","model_price":1}]}`, `{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":0}]}`, `{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-t-720","model_price":1}]}`, `{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":1},{"enable_groups":["default"],"model_name":"sd-2.5-d2","model_price":1}]}`} {
 		obs, err := src.Normalize(plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(reg)}, Raw: []byte(raw)})
-		if err != nil && raw != `{"data":[]}` {
+		if err != nil && raw != `{"success":true,"data":[]}` {
 			t.Fatal(err)
 		}
 		for _, o := range obs {

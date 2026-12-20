@@ -124,6 +124,9 @@ func (s *ccJourneyCLI) CanFundCLI(_ context.Context, id int64, amount float64, b
 }
 
 func TestCCVideoCLIJourney(t *testing.T) {
+	cleanup, err := service.InstallCCCatalogFixture(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
 	for _, model := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
 		t.Run(model, func(t *testing.T) {
 			cfg := &config.Config{Gateway: config.GatewayConfig{CCVideoEnabled: true, CCVideoGroupID: 24}}

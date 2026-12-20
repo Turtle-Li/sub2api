@@ -67,6 +67,7 @@ func (l *ccMarginLedger) RecordCCHealthHit(ctx context.Context, hit CCHealthSign
 func TestCCVideoMarginCooldownSubmitAndFeishu(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	synctest.Test(t, func(t *testing.T) {
+		applyCCVideoCatalogSnapshot(freshCCFixture(currentRegistry()))
 		k, accounts := ccTestCard(CCVideoModel)
 		*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .4
 		ledger := &ccMarginLedger{&ccTestLedger{}, make(chan CCHealthSignal, 10)}
@@ -218,6 +219,7 @@ func TestCCVideoMarginLivePriceDriftAndDispatchFailureAndRetry(t *testing.T) {
 	// primary SKU itself must not trigger fallback_low_margin false alarms.
 	ccVideoCatalog.Lock()
 	ccVideoCatalog.snapshot = &ccCatalogSnapshot{
+		SyncedAt: time.Now().UTC(),
 		ActiveSKUs: map[string][]ccSKU{
 			CCVideoModel: {
 				{Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.23, ID: "cc-sd2.5-720"},
@@ -243,6 +245,10 @@ func TestCCVideoMarginLivePriceDriftAndDispatchFailureAndRetry(t *testing.T) {
 
 	// P2-1: Failed upstream dispatch (refunded immediately) must not record fallback_low_margin.
 	synctest.Test(t, func(t *testing.T) {
+		snap, _ := currentCCVideoCatalog()
+		fixture := *snap
+		fixture.SyncedAt = time.Now().UTC()
+		applyCCVideoCatalogSnapshot(&fixture)
 		ledger := &ccMarginLedger{&ccTestLedger{}, make(chan CCHealthSignal, 10)}
 		gw := ccTestGateway(ledger.ccTestLedger, goodPutReconcileTransport{call: func(_ *http.Request, _ int64) (*http.Response, error) {
 			return ccTestHTTP(`{"status":"FAILED","error":{"message":"upstream down"}}`), nil
