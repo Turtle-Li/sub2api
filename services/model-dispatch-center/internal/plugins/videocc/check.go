@@ -178,6 +178,35 @@ func originalCard(b baseline, group int64) (Card, bool) {
 	return Card{}, false
 }
 
+func isLadderDrop(old, next Spec, before, after map[string]N, key string) bool {
+	hasAdded := false
+	for _, r := range next.Res {
+		if !slices.Contains(old.Res, r) {
+			hasAdded = true
+			break
+		}
+	}
+	if !hasAdded || !plugin.Positive(before[key]) || !plugin.Positive(after[key]) || rat(after[key]).Cmp(rat(before[key])) >= 0 {
+		return false
+	}
+	res, suffix, hasSuffix := strings.Cut(key, ":")
+	if hasSuffix {
+		suffix = ":" + suffix
+	}
+	ordered := tierOrder(nil, next.Res)
+	lowIdx := slices.Index(ordered, res)
+	if lowIdx < 0 {
+		return false
+	}
+	for hiIdx := lowIdx + 1; hiIdx < len(ordered); hiIdx++ {
+		hiVal := after[ordered[hiIdx]+suffix]
+		if plugin.Positive(hiVal) && rat(before[key]).Cmp(rat(hiVal)) >= 0 && rat(after[key]).Cmp(rat(hiVal)) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Recheck the frozen proposal, including cards created before a policy upgrade.
 func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 	if p.Action != "upsert_model" && p.Action != "update_price" {
@@ -227,7 +256,13 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 				continue
 			}
 			cmp := rat(u.Tiers[k]).Cmp(rat(price))
-			if cmp < 0 || structural && cmp != 0 {
+			if cmp < 0 {
+				if card.Owner != "dispatch" || !structural || !isLadderDrop(b.Model, v.Model, old, u.Tiers, k) {
+					return false
+				}
+				continue
+			}
+			if structural && cmp != 0 {
 				return false
 			}
 		}

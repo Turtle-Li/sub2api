@@ -30,6 +30,22 @@ func priceAt(t map[string]N, m Spec, res string) Price {
 	return Price{Base: t[res], Min: m.Min}
 }
 
+func priceNotBelow(low, high Price, m Spec) bool {
+	if m.Mode == "base_plus_second" {
+		return rat(low.Base).Cmp(rat(high.Base)) >= 0 || rat(low.At(m.Max)).Cmp(rat(high.At(m.Max))) >= 0
+	}
+	return rat(low.Base).Cmp(rat(high.Base)) >= 0
+}
+
+func strictlyLower(next, prev Price, m Spec) bool {
+	if m.Mode == "base_plus_second" {
+		bCmp := rat(next.Base).Cmp(rat(prev.Base))
+		sCmp := rat(next.Step).Cmp(rat(prev.Step))
+		return bCmp <= 0 && sCmp <= 0 && (bCmp < 0 || sCmp < 0)
+	}
+	return rat(next.Base).Cmp(rat(prev.Base)) < 0
+}
+
 func materialCostChange(old, next N) bool {
 	return rat(next).Cmp(mul(rat(old), rat("1.05"))) >= 0 || rat(next).Cmp(mul(rat(old), rat("0.95"))) <= 0
 }
@@ -150,6 +166,47 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 	for i := range z.Updates {
 		u := &z.Updates[i]
 		card := cards[u.ID]
+		if !fresh && len(m.Res) > 1 && card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock)) {
+			ordered := tierOrder(nil, m.Res)
+			cur := u.Tiers
+			if len(cur) == 0 {
+				cur = tiers(card)
+			}
+			for idx := len(ordered) - 2; idx >= 0; idx-- {
+				lowRes, highRes := ordered[idx], ordered[idx+1]
+				if !slices.Contains(b.Model.Res, lowRes) {
+					continue
+				}
+				lowP, highP := priceAt(cur, m, lowRes), priceAt(cur, m, highRes)
+				if !plugin.Positive(lowP.Base) || !plugin.Positive(highP.Base) || !priceNotBelow(lowP, highP, m) {
+					continue
+				}
+				lowTier := tierPayload(*z, lowRes, b)
+				lowSKU, ok := primarySKU(lowTier, lowRes)
+				if !ok {
+					continue
+				}
+				targetLow, err := v.Rules.Price(lowSKU.Cost, m.Mode, lowRes, m.Min, m.Max)
+				if err != nil || !strictlyLower(targetLow, lowP, m) || priceNotBelow(targetLow, highP, m) || !coverage(lowTier, lowRes, targetLow, factors[u.ID]) {
+					continue
+				}
+				if len(u.Tiers) == 0 {
+					u.Tiers = tiers(card)
+				}
+				if targetLow.Step != "" {
+					u.Tiers[lowRes+":base"] = targetLow.Base
+					u.Tiers[lowRes+":step"] = targetLow.Step
+				} else {
+					u.Tiers[lowRes] = targetLow.Base
+				}
+				cur = u.Tiers
+				key := m.ID + ":" + lowRes
+				if !slices.Contains(p.RetailTiers, key) {
+					p.RetailTiers = append(p.RetailTiers, key)
+				}
+				p.Risk = max(p.Risk, plugin.L2)
+			}
+		}
 		if structural {
 			if len(u.Tiers) == 0 {
 				u.Tiers = tiers(card)

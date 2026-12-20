@@ -57,31 +57,48 @@ func TestTierPricingBoundaries(t *testing.T) {
 }
 
 func TestExpansionWithExistingCostChange(t *testing.T) {
-	for _, tc := range []struct{ cost, want float64 }{{.25, .25}, {.33, .30}} {
-		b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.54"}, "720p")
-		o := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.30")
-		o.Price = tc.cost
-		ps := replay(t, b, o, offer{Name: "cc-sd2.6-1080", Price: .30, Groups: []string{"default"}}, offer{Name: "cc-sd2.6-4k", Price: .40, Groups: []string{"default"}})
-		if len(ps) != 1 {
-			t.Fatal(ps)
-		}
-		p := ps[0]
-		var z Payload
-		if json.Unmarshal(p.Video, &z) != nil || p.Kind != "扩档" || p.Action != "upsert_model" || p.Risk != plugin.L2 || (&Plugin{}).CheckPlan(p, "1") != nil || len(z.SKUs) != 3 || !slices.Contains(z.Model.Tags, "最高4K") || !strings.Contains(z.Model.Best, fourK) {
-			t.Fatal(p.Summary)
-		}
-		prices := z.Updates[0].Tiers
-		if prices["720p"] != "0.54" || prices["1080p"] != "0.54" || prices["4k"] != "0.72" || slices.Contains(p.RetailTiers, b.Model.ID+":720p") || !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.Res == "720p" && float64Value(x.Cost) == tc.want }) {
-			t.Fatal(string(p.Video))
-		}
-		for _, s := range []string{"➕ 增加了什么", "➖ 去掉了什么", "💰 价格变化", "4K 提示", "最高720P", "720p 售价保持不变（¥0.54/秒"} {
-			if !strings.Contains(p.Diff, s) {
-				t.Fatal(s, p.Diff)
+	for _, tc := range []struct {
+		name      string
+		init720   N
+		cost      float64
+		wantCost  float64
+		want720   N
+		ladderCut bool
+	}{
+		{"drop_ties_1080p_triggers_ladder_cut", "0.54", .25, .25, "0.45", true},
+		{"drop_already_below_1080p_keeps_price", "0.48", .25, .25, "0.48", false},
+		{"rise_deferred_during_expansion", "0.54", .33, .30, "0.54", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": tc.init720}, "720p")
+			o := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.30")
+			o.Price = tc.cost
+			ps := replay(t, b, o, offer{Name: "cc-sd2.6-1080", Price: .30, Groups: []string{"default"}}, offer{Name: "cc-sd2.6-4k", Price: .40, Groups: []string{"default"}})
+			if len(ps) != 1 {
+				t.Fatal(ps)
 			}
-		}
-		if tc.cost == .25 && !strings.Contains(p.Diff, "¥0.30/秒 → ¥0.25/秒（↓16.7%）") {
-			t.Fatal(p.Diff)
-		}
+			p := ps[0]
+			var z Payload
+			if json.Unmarshal(p.Video, &z) != nil || p.Kind != "扩档" || p.Action != "upsert_model" || p.Risk != plugin.L2 || (&Plugin{}).CheckPlan(p, "1") != nil || len(z.SKUs) != 3 || !slices.Contains(z.Model.Tags, "最高4K") || !strings.Contains(z.Model.Best, fourK) {
+				t.Fatal(p.Summary)
+			}
+			prices := z.Updates[0].Tiers
+			if prices["720p"] != tc.want720 || prices["1080p"] != "0.54" || prices["4k"] != "0.72" || slices.Contains(p.RetailTiers, b.Model.ID+":720p") != tc.ladderCut || !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.Res == "720p" && float64Value(x.Cost) == tc.wantCost }) {
+				t.Fatal(string(p.Video))
+			}
+			for _, s := range []string{"➕ 增加了什么", "➖ 去掉了什么", "💰 价格变化", "4K 提示", "最高720P"} {
+				if !strings.Contains(p.Diff, s) {
+					t.Fatal(s, p.Diff)
+				}
+			}
+			if tc.ladderCut {
+				if !strings.Contains(p.Diff, "¥0.54/秒 → ¥0.45/秒（↓16.7%）") || p.View == nil || !strings.Contains(strings.Join(p.View.Notes, "\n"), "阶梯降价") {
+					t.Fatal(p.Diff, p.View)
+				}
+			} else if !strings.Contains(p.Diff, "720p 售价保持不变") {
+				t.Fatal(p.Diff)
+			}
+		})
 	}
 }
 

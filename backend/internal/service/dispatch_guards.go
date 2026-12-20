@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -70,6 +71,59 @@ func (p *dispatchPlan) checkCooldown(recentChange, recentCut, decrease bool) {
 	if recentCut && decrease {
 		p.block("price_decrease_cooldown")
 	}
+}
+
+func tierRank(res string) int {
+	switch res {
+	case "480p":
+		return 1
+	case "720p":
+		return 2
+	case "1080p":
+		return 3
+	case "4k":
+		return 4
+	default:
+		return 0
+	}
+}
+
+// Allow an L2-approved expansion to step down an existing lower-resolution tier
+// when keeping its old price would tie or invert a newly added higher tier.
+func isTierLadderCorrection(action string, old, next ccModelSpec, before, after map[string]float64, key string) bool {
+	if action != "upsert_model" || old.ID == "" || old.ID != next.ID || before[key] <= 0 || after[key] <= 0 || after[key] >= before[key] {
+		return false
+	}
+	hasNewTier := false
+	for _, r := range next.Resolutions {
+		if !slices.Contains(old.Resolutions, r) {
+			hasNewTier = true
+			break
+		}
+	}
+	if !hasNewTier {
+		return false
+	}
+	res, suffix := key, ""
+	if base, ok := strings.CutSuffix(key, ":base"); ok {
+		res, suffix = base, ":base"
+	} else if base, ok := strings.CutSuffix(key, ":step"); ok {
+		res, suffix = base, ":step"
+	}
+	lowRank := tierRank(res)
+	if lowRank == 0 || !slices.Contains(old.Resolutions, res) {
+		return false
+	}
+	for _, hi := range next.Resolutions {
+		if tierRank(hi) <= lowRank {
+			continue
+		}
+		hiVal := after[hi+suffix]
+		if hiVal > 0 && before[key] >= hiVal && after[key] < hiVal {
+			return true
+		}
+	}
+	return false
 }
 
 // Write transactions lock the pointer before the lease. A missing token is

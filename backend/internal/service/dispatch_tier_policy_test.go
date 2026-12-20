@@ -211,6 +211,7 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 		skus = append(skus, x)
 		nextPrices = map[string]float64{"480p:base": 2.30, "480p:step": .38, "720p:base": 4.20, "720p:step": .15}
 	case "seedance-2.6":
+		g.Cards[0].ManagedBy = "dispatch"
 		m.Resolutions = []string{"720p", "1080p", "4k"}
 		m.Tags = []string{"最高4K"}
 		skus[0].UpstreamCost = .25
@@ -225,7 +226,7 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 			x.Status = "canary"
 			skus = append(skus, x)
 		}
-		nextPrices = map[string]float64{"720p": .54, "1080p": .54, "4k": .72}
+		nextPrices = map[string]float64{"720p": .45, "1080p": .54, "4k": .72}
 	}
 	u := dispatchUpdate{Group: 50, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: nextPrices}
 	req := dispatchProposal{Domain: "video.cc", Site: "site", Proposal: "prop", Action: "upsert_model", Requested: "l2", Required: 2, Video: &dispatchVideo{Model: m, SKUs: skus, Dry: true, Updates: []dispatchUpdate{u}}}
@@ -275,8 +276,9 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 						mock.ExpectQuery("SELECT EXISTS.*dispatch_probe_ledger").WillReturnRows(sqlmock.NewRows([]string{"passed"}).AddRow(true))
 					}
 				}
+				prevPrices := dispatchTiers(g.card(id), old.models[id])
 				for k, v := range req.Video.Updates[0].Tiers {
-					if dispatchTiers(g.card(id), old.models[id])[k] != v {
+					if prevPrices[k] > 0 && prevPrices[k] != v && !isTierLadderCorrection(req.Action, old.models[id], req.Video.Model, prevPrices, req.Video.Updates[0].Tiers, k) {
 						mock.ExpectQuery("SELECT COALESCE.*dispatch_price_changes").WillReturnRows(sqlmock.NewRows([]string{"change", "cut"}).AddRow(false, false))
 					}
 				}
@@ -294,7 +296,10 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			if id == CCVideoKling45RefModel {
 				require.Contains(t, p.Denials, "tier_shrink_requires_l2")
 			}
-			if id != CCVideoFlashModel {
+			if id == "seedance-2.6" {
+				require.Contains(t, p.Denials, "tier_ladder_reprice_requires_l2")
+			}
+			if id != CCVideoFlashModel && id != "seedance-2.6" {
 				require.Contains(t, p.Denials, "manual_card_tier_change_requires_l2")
 			}
 			mock.ExpectBegin()
@@ -314,8 +319,9 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			exec("INSERT INTO dispatch_publications")
 			u := req.Video.Updates[0]
 			after := patchDispatchGroup(g, req.Video.Model, u)
+			prevPrices := dispatchTiers(g.card(id), old.models[id])
 			for k, v := range u.Tiers {
-				if dispatchTiers(g.card(id), old.models[id])[k] != v {
+				if prevPrices[k] > 0 && prevPrices[k] != v {
 					exec("INSERT INTO dispatch_price_changes")
 				}
 			}
@@ -352,7 +358,11 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 				res, ok := result.(dispatchResult)
 				require.True(t, ok)
 				require.True(t, res.Verified)
-				require.Empty(t, after.card(id).ManagedBy)
+				if id == "seedance-2.6" {
+					require.Equal(t, "dispatch", after.card(id).ManagedBy)
+				} else {
+					require.Empty(t, after.card(id).ManagedBy)
+				}
 				require.Equal(t, req.Video.SKUs, currentRegistry().skus[id])
 				if id == CCVideoFlashModel {
 					require.Equal(t, g.Cards, after.Cards)

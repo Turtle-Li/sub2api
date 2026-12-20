@@ -291,7 +291,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 		view.GroupNote = fmt.Sprintf("分组 #%d", z.Updates[0].ID)
 	}
 	allRes := tierOrder(b.Model.Res, m.Res)
-	var marginNotes []string
+	var marginNotes, ladderNotes, ladderWarnings []string
 	for _, u := range z.Updates {
 		card, exists := originalCard(b, u.ID)
 		oldTiers := tiers(card)
@@ -354,7 +354,16 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 					afterStr = "不变(人工)"
 				}
 				if plugin.Positive(y.Base) && sale(x) != sale(y) {
-					afterStr = fmt.Sprintf("<font color='orange'>**%s**</font>", saleCompact(y))
+					if strictlyLower(y, x, m) {
+						afterStr = fmt.Sprintf("<font color='green'>**%s**</font>", saleCompact(y))
+						prefix := r
+						if multiGroup {
+							prefix = fmt.Sprintf("#%d %s", u.ID, r)
+						}
+						ladderNotes = append(ladderNotes, fmt.Sprintf("%s %s → **%s**%s（避免与高分辨率档位同价）", prefix, saleCompact(x), saleCompact(y), delta(x.Base, y.Base)))
+					} else {
+						afterStr = fmt.Sprintf("<font color='orange'>**%s**</font>", saleCompact(y))
+					}
 				}
 				costStr := "—"
 				if hasCur {
@@ -386,6 +395,18 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 					After:  afterStr,
 					Cost:   costStr,
 				})
+			}
+		}
+		ordered := tierOrder(nil, m.Res)
+		for idx := 0; idx+1 < len(ordered); idx++ {
+			lo, hi := ordered[idx], ordered[idx+1]
+			lp, hp := priceAt(nextTiers, m, lo), priceAt(nextTiers, m, hi)
+			if plugin.Positive(lp.Base) && plugin.Positive(hp.Base) && priceNotBelow(lp, hp, m) {
+				prefix := lo
+				if multiGroup {
+					prefix = fmt.Sprintf("#%d %s", u.ID, lo)
+				}
+				ladderWarnings = append(ladderWarnings, fmt.Sprintf("%s（%s）不低于 %s（%s），建议按需核价", prefix, saleCompact(lp), hi, saleCompact(hp)))
 			}
 		}
 	}
@@ -503,6 +524,12 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 	}
 	if len(removed) > 0 {
 		view.Notes = append(view.Notes, "**移除**："+strings.Join(removed, " · "))
+	}
+	if len(ladderNotes) > 0 {
+		view.Notes = append(view.Notes, "**阶梯降价**："+strings.Join(ladderNotes, " · "))
+	}
+	if len(ladderWarnings) > 0 {
+		view.Notes = append(view.Notes, "**价差提醒**："+strings.Join(ladderWarnings, " · "))
 	}
 	if len(marginNotes) > 0 {
 		view.Notes = append(view.Notes, "**毛利**："+strings.Join(marginNotes, " · "))

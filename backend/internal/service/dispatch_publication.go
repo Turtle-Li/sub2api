@@ -22,7 +22,7 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 	for _, u := range v.Updates {
 		original := dispatchTiers(before[u.Group].card(v.Model.ID), old)
 		for tier, price := range u.Tiers {
-			if original[tier] == price {
+			if original[tier] <= 0 || original[tier] == price {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, v.Model.ID, tier, price < original[tier]); err != nil {

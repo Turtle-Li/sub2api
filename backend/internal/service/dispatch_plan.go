@@ -462,14 +462,18 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			if !finitePositiveVideoCost(v) || v > 1e6 {
 				p.block("invalid_price")
 			}
-			if v != prices[k] {
-				var recentChange, recentCut bool
-				if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
-					return p, nil, err
-				}
-				p.checkCooldown(recentChange, recentCut, v < prices[k])
-				if b.Action == "update_price" && v < prices[k]*1.05 {
-					p.deny("price_hysteresis")
+			if prices[k] > 0 && v != prices[k] {
+				if isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, k) {
+					p.deny("tier_ladder_reprice_requires_l2")
+				} else {
+					var recentChange, recentCut bool
+					if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
+						return p, nil, err
+					}
+					p.checkCooldown(recentChange, recentCut, v < prices[k])
+					if b.Action == "update_price" && v < prices[k]*1.05 {
+						p.deny("price_hysteresis")
+					}
 				}
 			}
 			if v < prices[k] {
