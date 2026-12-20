@@ -9,13 +9,16 @@ keywords:
   - Base URL
   - 404 Not Found
   - claude_code_only
+  - Claude 桌面端
+  - Claude Desktop
+  - 探测连不上
   - 环境变量覆盖
   - PowerShell 拦截
   - 网络代理
   - 流式中断
   - 拉不到模型
 audience: developer
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 ai_kb: true
 ---
 
@@ -42,7 +45,10 @@ env | grep -E "OPENAI|ANTHROPIC|GEMINI|TTAPI"
 
 ## 为什么提示 `claude_code_only` 或拒绝非 Claude Code 请求？
 
-部分专属或订阅类 Anthropic 分组开启了 **`claude_code_only`** 限制，仅接受标准 **Claude Code** 客户端请求。如果你需要在通用聊天软件（如 Cherry Studio）、网页 Playground 或自研后端脚本里调用 Claude，请改用不带该限制的标准按量 Anthropic 分组密钥。
+部分专属或订阅类 Anthropic 分组开启了 **`claude_code_only`** 限制，仅接受标准 **Claude Code** 客户端请求：
+
+- **使用 Claude 桌面端（Claude Desktop）+ CC Switch 时**：CC Switch 里的连接探测/测速、桌面端外壳启动探针或拉取 `/v1/models` 模型列表等非 Claude Code 请求会被该策略拦截（表现为探测连不上或 `403`），属于**正常现象**；只要在 CC Switch 的 **Claude Desktop** 面板启用配置并完全退出重启 Claude 桌面端，实际发起对话和写代码是正常可用的。详情见 [Claude 安装与桌面端配置](/integrations/claude-install-and-setup)。
+- **使用 Cherry Studio / 网页 Playground / 自研脚本时**：请改用不带 `claude_code_only` 限制的标准按量 Anthropic 分组密钥。
 
 ## 在 Cherry Studio / Cursor 里点击“获取模型列表”为空或失败？
 

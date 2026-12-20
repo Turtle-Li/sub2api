@@ -75,6 +75,8 @@ export default defineConfig({
           text: '下一步推荐',
           items: [
             { text: 'CC Switch 一键导入', link: '/integrations/cc-switch' },
+            { text: 'Codex 基础设置与思考等级', link: '/integrations/codex-basic-settings' },
+            { text: 'Claude 安装与桌面端配置', link: '/integrations/claude-install-and-setup' },
             { text: '全场景模型选型矩阵', link: '/models/selection-guide' },
             { text: '体验创意工作台与短片配方', link: '/studio/workflow-recipes' },
             { text: '安装 TTAPI CLI 与 Agent Skill', link: '/cli/' },
@@ -87,6 +89,8 @@ export default defineConfig({
           text: '客户端与生态接入',
           items: [
             { text: 'CC Switch 一键导入', link: '/integrations/cc-switch' },
+            { text: 'Codex 基础设置与思考等级', link: '/integrations/codex-basic-settings' },
+            { text: 'Claude 安装与桌面端配置', link: '/integrations/claude-install-and-setup' },
             { text: '主流编程客户端配置', link: '/integrations/coding-clients' },
             { text: 'Cursor / Cline / OpenCode / 工作流', link: '/integrations/third-party-tools' },
             { text: '在线 Playground 对话调试台', link: '/integrations/playground' },

@@ -11,12 +11,16 @@ keywords:
   - ccswitch://
   - Codex 导入
   - Claude Code 导入
+  - Claude 桌面端
+  - Claude Desktop
 audience: all
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 ai_kb: true
 faq_pairs:
   - q: 点击“导入到 CCS”没有反应怎么办？
     a: 先确认已安装并至少打开过一次 CC Switch 桌面版，浏览器弹窗询问打开外部应用时选择允许；若仍无反应，请重新安装官方最新版本以重新注册 ccswitch:// 协议，再重试导入。
+  - q: 为什么后台点击“导入到 CCS”只导入了 Claude Code，Claude 桌面端没有导入？
+    a: TTAPI 控制台一键导入目前仅写入 CC Switch 的 Claude（Claude Code）页签，不会自动写入 Claude Desktop（Claude 桌面端）页签。请更新到新版 CC Switch，切到左侧 Claude Desktop 面板，点击“将 Claude Code 中已有的供应商导入”或手动新增 Base URL 为 https://api.ttapi.cloud（不带 /v1）的 TTAPI 供应商，启用后彻底重启 Claude 桌面端即可。
 ---
 
 # CC Switch 一键导入
@@ -49,15 +53,31 @@ faq_pairs:
 
 | TTAPI 分组平台 | 导入目标客户端 | 说明 |
 | :--- | :--- | :--- |
-| **OpenAI 分组** | Codex | 自动写入 Base URL、模型默认值与 WebSocket/HTTP 兼容配置 |
-| **Anthropic 分组** | Claude Code | 自动写入 Anthropic 兼容端点与认证头 |
+| **OpenAI 分组** | Codex | 自动写入 Base URL、模型默认值与 WebSocket/HTTP 兼容配置；**拉取/添加模型时记得同时勾选「思考等级」**，否则 Codex 找不到对应思考档位（详见 [Codex 基础设置与思考等级](/integrations/codex-basic-settings)） |
+| **Anthropic 分组** | Claude Code | 自动写入 Anthropic 兼容端点与认证头（**不包含 Claude 桌面端，桌面端需按下方步骤补充**） |
 | **Gemini 分组** | Gemini CLI | 自动写入 Gemini 接入端点与认证配置 |
 | **Antigravity 分组** | Claude 或 Gemini | 导入前会弹出选择，按你需要选定目标客户端 |
 
+::: warning 使用 Claude 桌面端（Claude Desktop）必看
+控制台「导入到 CCS」目前**只导入 Claude Code**，不会自动导入 **Claude 桌面端**。
+
+如需在 Claude 桌面端使用 TTAPI：
+1. 先按上方步骤完成一次 Anthropic 分组的 **「导入到 CCS」**（写入 Claude Code 页签）。
+2. 在新版 CC Switch 左侧切换到 **Claude Desktop** 面板（看不到入口时先去 **设置 → 通用 → 应用可见性** 开启）。
+3. 点击 **「将 Claude Code 中已有的供应商导入」** 一键同步，或点右上角 **`+`** 手动新增（Base URL 填 `https://api.ttapi.cloud`，**不要加 `/v1`**，保持「需要模型映射」关闭）。
+4. 点击 **「启用」** 后，**完全退出并重新打开 Claude 桌面端**（macOS 按 `Cmd + Q`，Windows 退出系统托盘进程）。
+
+完整的安装方法（含地区受限绕过与让 Codex 自动安装提示词）、桌面端详细配置及探测连不上说明，请查看 [Claude 安装与桌面端配置](/integrations/claude-install-and-setup)。
+:::
+
 ## 第三步：启用并重启客户端
 
-1. 在 CC Switch 列表中切换到对应客户端页签（如 Codex 或 Claude Code），确认刚导入的 TTAPI 配置处于**已启用**状态。
-2. **完全退出并重新打开** Codex / Claude Code / 终端会话，确保环境变量和配置文件被重新加载。
+1. 在 CC Switch 列表中切换到对应客户端页签（如 Codex、Claude Code 或 Claude Desktop），确认刚导入的 TTAPI 配置处于**已启用**状态。
+2. **完全退出并重新打开** Codex / Claude Code / Claude 桌面端 / 终端会话，确保环境变量和配置文件被重新加载。
+
+::: info 在 CC Switch 中点测速 / 连接探测失败怎么办？
+由于 TTAPI 的 Claude 专属上游仅允许标准 Claude Code 客户端调用（`claude_code_only`），在 CC Switch 或 Claude 桌面端触发的连接探测、测速或模型列表拉取可能会被拦截并提示失败，但这**不影响实际对话使用**。配置启用并彻底重启后，请直接发起真实对话验证。详见 [Claude 安装与桌面端配置](/integrations/claude-install-and-setup)。
+:::
 
 ## 导入无反应怎么办
 

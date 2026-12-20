@@ -7,12 +7,14 @@ summary: 手动配置 Codex、Claude Code、Gemini CLI 与 Cherry Studio 接入 
 keywords:
   - Codex
   - Claude Code
+  - Claude 桌面端
+  - Claude Desktop
   - Gemini CLI
   - Cherry Studio
   - 编程客户端
   - 环境变量
 audience: developer
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 ai_kb: true
 ---
 
@@ -27,7 +29,7 @@ ai_kb: true
 
 ## Codex（OpenAI Responses 协议）
 
-Codex 默认走 OpenAI Responses（HTTP / WebSocket）协议，请使用绑定 **OpenAI 分组** 的 API 密钥。
+Codex 默认走 OpenAI Responses（HTTP / WebSocket）协议，请使用绑定 **OpenAI 分组** 的 API 密钥。安装完 Codex 后的 **切换简体中文（需代理）、完整访问权限、可用推理级别、以及 CC Switch 拉取模型时配置思考等级**，请详见图文指南：[Codex 基础设置与思考等级配置](/integrations/codex-basic-settings)。
 
 ::: code-group
 ```toml [~/.codex/config.toml]
@@ -51,9 +53,11 @@ export OPENAI_BASE_URL="https://api.ttapi.cloud/v1"
 TTAPI 已支持 Codex 远程 Compact 压缩路径（`/v1/responses/compact`），但具体可用性以所选分组支持范围为准。如遇 Compact 异常，请优先适当降低并发或查看 [Compact 报错排查](/faq/error-codes#long-context-compact-报错)。
 :::
 
-## Claude Code（Anthropic Messages 协议）
+## Claude Code 与 Claude 桌面端（Anthropic Messages 协议）
 
-请使用绑定 **Anthropic 分组** 的 API 密钥，并通过环境变量或 `~/.claude/settings.json` 指定接入地址：
+尚未安装客户端（含地区受限环境安装、让 Codex 协助安装提示词），或需要通过 **CC Switch 配置 Claude 桌面端（Claude Desktop）**，请直接查看专门指南：[Claude 安装与桌面端配置](/integrations/claude-install-and-setup)。
+
+命令行版 **Claude Code** 请使用绑定 **Anthropic 分组** 的 API 密钥，并通过环境变量或 `~/.claude/settings.json` 指定接入地址：
 
 ::: code-group
 ```bash [Shell 环境变量]
@@ -70,6 +74,10 @@ claude
   }
 }
 ```
+:::
+
+::: info Claude 桌面端探测报错提示
+TTAPI 的 Claude 专属分组启用了 `claude_code_only` 校验，因此 Claude 桌面端或 CC Switch 发起的非 Claude Code 探测、测速或拉取 `/v1/models` 可能显示连不上，但实际在 Claude Code / 桌面端 Code 会话中发消息是正常可用的。
 :::
 
 ## Gemini CLI

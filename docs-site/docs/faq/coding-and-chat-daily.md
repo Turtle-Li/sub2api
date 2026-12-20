@@ -9,6 +9,14 @@ keywords:
   - WebSocket 1013
   - Compact 报错
   - Claude Code 报错
+  - Claude 桌面端
+  - Claude Desktop
+  - Claude 安装
+  - 探测连不上
+  - Codex 中文
+  - 思考等级
+  - 可用推理级别
+  - 完整访问权限
   - Thinking 参数冲突
   - Prompt Caching 没命中
   - 回答截断
@@ -19,9 +27,13 @@ keywords:
   - 控费
   - Token 消耗高
 audience: developer
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 ai_kb: true
 faq_pairs:
+  - q: Claude 桌面端（Claude Desktop）探测或测速连不上、报 403，但实际发消息能用正常吗？
+    a: 正常。由于 TTAPI 的 Claude 专属上游开启了 claude_code_only 策略（不允许非 Claude Code 请求），CC Switch 测速、连接探测或桌面端拉取模型列表等探针请求会被拦截并提示连不上；但配置启用并完全重启 Claude 桌面端后，实际在内置 Code 会话里发起正常对话是完全可用的，请直接发真实消息验证。
+  - q: Codex 怎么设置简体中文？为什么找不到对应的思考等级（推理级别）？
+    a: 1) 在 Codex「设置 → 应用 → 常规 → 应用语言」选简体中文并重启，注意切换中文需要开启海外网络代理（翻墙）拉取语言包，国内直连通常会失败；2) 找不到思考等级需同时检查两端：Codex「设置 → 常规 → 可用推理级别」已勾选，且 CC Switch 的 Codex 供应商「编辑 → 高级选项 → 模型映射」里已给对应模型勾上完整「思考等级」并保存，最后彻底退出重启 Codex。
   - q: Codex 写代码写到一半突然断连、卡住不动或报 1013 怎么办？
     a: 1013 或连接重置通常由网络瞬断、电脑休眠、代理切换或服务例行重连引起。直接重发本轮指令或重启一次 Codex 会话即可自动恢复连接，中断前未完成的输出不会重复多扣费。如果同时伴随超长上下文报错，建议整理进度摘要后开新会话继续。
   - q: Codex 长对话自动压缩（Compact）报错怎么处理？
@@ -62,11 +74,13 @@ faq_pairs:
 2. **升级客户端并核对分组**：更新到新版 Codex，并确认当前密钥绑定的分组支持长上下文压缩。
 3. **最省钱稳妥的做法**：在对话明显变慢前，让模型先输出一份简短的「当前改动与待办摘要」，然后新开一个干净会话把摘要贴进去继续干活，通常比远程压缩更快也更省 Token。
 
-## 3. Claude Code 报 Thinking 参数冲突、工具报错或 `claude_code_only`？
+## 3. Claude Code / Claude 桌面端报 Thinking 参数冲突、探测连不上或 `claude_code_only`？
 
 - **Thinking 参数冲突**：开启 Extended Thinking（深度思考）后，协议不允许同时传部分自定义 `temperature` / `top_p` 值，保持客户端默认参数即可。
 - **确认 Base URL 格式**：Anthropic 协议地址填 `https://api.ttapi.cloud`（**不要在末尾加 `/v1`**）。
-- **遇到 `claude_code_only` 提示**：说明你用的密钥绑定了「仅限 Claude Code 客户端专用」分组；如果你是要在 Cherry Studio、Cursor、网页 Playground 或自定义脚本里调用 Claude，请改用标准按量 Anthropic 分组的密钥。
+- **Claude 桌面端 / CC Switch 探测、测速或拉模型列表连不上（正常现象）**：TTAPI 的 Claude 专属上游不允许非 Claude Code 客户端调用（`claude_code_only`），因此 CC Switch 的连通性探测/测速、桌面端外壳启动探针或 `GET /v1/models` 往往会显示连接失败或 `403`。只要已在 CC Switch 的 **Claude Desktop** 面板启用配置并**彻底退出重启 Claude 桌面端**，实际发起正常对话/写代码是完全可用的，不要被探测红叉误导。
+- **后台「导入到 CCS」没生效到 Claude 桌面端**：控制台一键导入目前仅写入 Claude Code 页签，Claude 桌面端需在 CC Switch 左侧切到 **Claude Desktop** 面板并点击「将 Claude Code 中已有的供应商导入」或手动新增。完整安装（含地区受限自装与让 Codex 协助安装提示词）与配置步骤见 [Claude 安装与桌面端配置](/integrations/claude-install-and-setup)。
+- **在非 Claude Code 聊天软件遇到 `claude_code_only` 提示**：说明密钥绑定了「仅限 Claude Code 客户端专用」分组；如果你是要在 Cherry Studio、Cursor、网页 Playground 或自定义脚本里调用 Claude，请改用标准按量 Anthropic 分组的密钥。
 
 ## 4. 在 Cursor / Cherry Studio / Cline 里拉不到模型，或提示「模型不存在」？
 

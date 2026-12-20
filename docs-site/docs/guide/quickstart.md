@@ -53,8 +53,8 @@ faq_pairs:
 
 回到「API 密钥」列表，找到刚刚创建的密钥，在操作栏中点击 **「导入到 CCS」**，浏览器会通过 `ccswitch://` 协议唤起本机 [CC Switch](https://ccswitch.io/zh/) 确认导入：
 
-- **OpenAI 分组** → 自动映射至 **Codex**
-- **Anthropic 分组** → 自动映射至 **Claude Code**
+- **OpenAI 分组** → 自动映射至 **Codex**（首次使用建议接着完成中文、权限与思考等级配置：[Codex 基础设置与思考等级](/integrations/codex-basic-settings)）
+- **Anthropic 分组** → 自动映射至 **Claude Code**（注：不包含 Claude 桌面端，桌面端安装与 CC Switch 配置请看 [Claude 安装与桌面端配置](/integrations/claude-install-and-setup)）
 - **Gemini 分组** → 自动映射至 **Gemini CLI**
 
 ![API 密钥页面：右上角创建密钥，在对应密钥行点击“导入到 CCS”一键写入配置](/media/tutorial-import-ccs.webp)
