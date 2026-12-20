@@ -102,12 +102,17 @@ func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDisp
 			return reject(403, "AUTO_UNAVAILABLE_NOT_ELIGIBLE")
 		}
 		a := b.Approval
-		if a.Channel != "auto_unavailable" || a.Approver != "system" || a.Action == "" || a.At.Before(p.Expires.Add(-15*time.Minute-time.Second)) || a.At.After(time.Now().Add(time.Minute)) {
+		now := time.Now()
+		if a.Channel != "auto_unavailable" || a.Approver != "system" || a.Action == "" || a.At.Before(now.Add(-16*time.Minute)) || a.At.After(now.Add(time.Minute)) {
 			return reject(403, "APPROVAL_REQUIRED")
 		}
 	case "l2_approved":
 		a := b.Approval
-		if a.Channel != "feishu" || a.Approver == "" || a.Action == "" || a.At.Before(p.Expires.Add(-15*time.Minute-time.Second)) || a.At.After(time.Now().Add(time.Minute)) {
+		// Batch approvals record the human click once, then serially rebase and replan
+		// each item over the network; a.At legitimately precedes each replanned plan's
+		// creation within the 15-minute batch approval window.
+		now := time.Now()
+		if a.Channel != "feishu" || a.Approver == "" || a.Action == "" || a.At.Before(now.Add(-16*time.Minute)) || a.At.After(now.Add(time.Minute)) {
 			return reject(403, "APPROVAL_REQUIRED")
 		}
 	default:

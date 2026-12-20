@@ -46,8 +46,12 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 		}
 		skus = append(skus, fmt.Sprintf("%s (%s)", o.SKU, o.Tier))
 	}
-	why := "主站预检未返回可执行的风险等级、能力门或试运行结果。"
+	why := ""
 	for _, entry := range [][2]string{
+		{"APPROVAL_REQUIRED", "审批凭证校验未通过（可能已超时或审批时间异常），请重新审批。"},
+		{"AUTO_UNAVAILABLE_NOT_ELIGIBLE", "该变更不符合免审批自动下架/缩档条件，已拦截。"},
+		{"DISPATCH_WRITES_DISABLED", "主站已暂停自动写入开关，请恢复后再试。"},
+		{"STALE_FENCING_TOKEN", "调度中心租约已切换，请稍后重试。"},
 		{"account_route_unavailable", "主站未找到可达的授权账号路由，请核对以下档位的账号分组与素材限制。"},
 		{"cooldown", "调价仍在冷却期，同档调价须间隔 24 小时、降价须间隔 7 天。"},
 		{"card_locked", "目标价卡已锁定，请核对人工定价保护期。"},
@@ -72,6 +76,18 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 		if strings.Contains(strings.ToLower(codes), strings.ToLower(entry[0])) {
 			why = entry[1]
 			break
+		}
+	}
+	if why == "" {
+		rawCode := strings.TrimSpace(codes)
+		if len(rawCode) > 120 {
+			rawCode = rawCode[:120] + "…"
+		}
+		log.Printf("dispatch unmapped refusal codes=%s", rawCode)
+		if rawCode != "" {
+			why = fmt.Sprintf("主站拒绝执行（错误码：%s）。", rawCode)
+		} else {
+			why = "主站预检未返回可执行的风险等级、能力门或试运行结果。"
 		}
 	}
 	return why + "涉及 " + strings.Join(skus, "、")
