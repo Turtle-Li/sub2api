@@ -35,16 +35,30 @@ func variant(id string) string {
 }
 func adapter(family string) string { return "cc_" + family + "_v1" }
 func templateFor(id, family string, models []Spec) (Spec, bool) {
-	var best Spec
-	for _, m := range models {
-		if m.Family != family || m.Adapter != adapter(family) || m.Status != "active" && m.Status != "canary" || variant(m.ID) != variant(id) || compareVersion(m.ID, id) >= 0 {
-			continue
+	pick := func(wantVariant string, allowSameVersion bool) (Spec, bool) {
+		var best Spec
+		for _, m := range models {
+			if m.Family != family || m.Adapter != adapter(family) || m.Status != "active" && m.Status != "canary" || variant(m.ID) != wantVariant {
+				continue
+			}
+			cmp := compareVersion(m.ID, id)
+			if allowSameVersion && cmp > 0 || !allowSameVersion && cmp >= 0 {
+				continue
+			}
+			if best.ID == "" || compareVersion(m.ID, best.ID) > 0 || compareVersion(m.ID, best.ID) == 0 && m.ID < best.ID {
+				best = m
+			}
 		}
-		if best.ID == "" || compareVersion(m.ID, best.ID) > 0 || compareVersion(m.ID, best.ID) == 0 && m.ID < best.ID {
-			best = m
-		}
+		return best, best.ID != ""
 	}
-	return best, best.ID != ""
+	if best, ok := pick(variant(id), false); ok {
+		return best, true
+	}
+	// First-time variants (e.g. seedance-2.6-jm) inherit protocol bounds from the same-family base model.
+	if v := variant(id); v != "" && v != "?" && v != "ref" {
+		return pick("", true)
+	}
+	return Spec{}, false
 }
 
 func enforceFamily(m *Spec) error {
@@ -108,7 +122,7 @@ func metadata(m *Spec) {
 	if m.Family == "kling" {
 		family = "可灵"
 	}
-	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast"}[parts[3]]
+	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast", "jm": "即梦版"}[parts[3]]
 	if name == "" {
 		name = parts[3]
 	}
@@ -142,7 +156,7 @@ func metadata(m *Spec) {
 		m.Best = strings.TrimSpace(strings.ReplaceAll(m.Best, fourK, ""))
 	}
 	if m.Best == "" {
-		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制"}[parts[3]]
+		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制", "jm": "即梦稳定渠道创作"}[parts[3]]
 		if use == "" {
 			use = "视频创作"
 		}

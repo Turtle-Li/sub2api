@@ -83,6 +83,9 @@ func discover(id string, row offer) SKU {
 			unit = "second"
 		case strings.HasPrefix(model, "seedance-") && (variant(model) == "" || variant(model) == "flash" || variant(model) == "portrait"):
 			unit = "second"
+		case (strings.HasPrefix(model, "seedance-") || strings.HasPrefix(model, "kling-")) && plugin.Positive(row.cost) && rat(row.cost).Cmp(rat("1")) < 0:
+			// Non-fixed (-t) Seedance/Kling SKUs priced under ¥1 (e.g. ¥0.30) are unmistakably per-second.
+			unit = "second"
 		}
 	}
 	if row.Billing != "" && row.Billing != "per_"+unit || fixed && unit != "request" {
@@ -189,7 +192,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit) {
 				o.Risk = plugin.L3
-				o.Issue = fmt.Sprintf("%s 档位 SKU %s 计费单位未知或冲突（上游 %q / %q，识别为 %q），请核实按秒或按次。", x.Res, id, short(row.Unit), short(row.Billing), short(x.Unit))
+				o.Issue = fmt.Sprintf("%s 档位 SKU %s 未标明按秒还是按次或字段冲突（单价 %s，上游 %q / %q），请核实。", x.Res, id, money(row.cost), short(row.Unit), short(row.Billing))
 				if unfamiliar(row.Description) {
 					o.Issue = fmt.Sprintf("%s 档位 SKU %s 出现未支持的参数或素材角色，请核对协议。", x.Res, id)
 				}

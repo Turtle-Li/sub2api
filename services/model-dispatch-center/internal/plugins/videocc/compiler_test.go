@@ -88,6 +88,27 @@ func TestT01T02T03FamilyPolicy(t *testing.T) {
 			}
 		})
 	}
+	// New variant (e.g. seedance-2.6-jm) infers per-second when under ¥1 and falls back to same-family base template.
+	base26 := Spec{ID: "seedance-2.6", Family: "seedance", Adapter: "cc_seedance_v1", Status: "active", Min: 4, Max: 30, Res: []string{"720p"}}
+	if got, ok := templateFor("seedance-2.6-jm", "seedance", []Spec{base26}); !ok || got.ID != "seedance-2.6" {
+		t.Fatalf("expected base fallback template for new variant, got %+v %v", got, ok)
+	}
+	rowJM, ok := normalizeOffer(offer{Name: "cc-sd2.6-jm-720", Price: 0.30, Groups: []string{"default"}, Description: "即梦稳定渠道，4-30s，720p，30图10音频0视频"}, 1)
+	if !ok {
+		t.Fatal("normalize jm offer")
+	}
+	if sku := discover("cc-sd2.6-jm-720", rowJM); sku.Model != "seedance-2.6-jm" || sku.Unit != "second" || sku.Res != "720p" {
+		t.Fatalf("expected ¥0.30 non-fixed jm offer to resolve as per-second: %+v", sku)
+	}
+	rowAmbiguous, _ := normalizeOffer(offer{Name: "cc-sd2.6-jm-720", Price: 3.50, Groups: []string{"default"}, Description: "即梦稳定渠道，4-30s，720p"}, 1)
+	if sku := discover("cc-sd2.6-jm-720", rowAmbiguous); sku.Unit != "" {
+		t.Fatalf("expected >= ¥1 ambiguous new variant without unit to stay unresolved: %+v", sku)
+	}
+	jm := Spec{ID: "seedance-2.6-jm", Family: "seedance", Adapter: "cc_seedance_v1", Min: 4, Max: 30, Res: []string{"720p"}}
+	metadata(&jm)
+	if jm.Label != "Seedance 2.6 即梦版" {
+		t.Fatalf("unexpected jm label: %s", jm.Label)
+	}
 }
 
 func TestT04T05ExpansionAndReadback(t *testing.T) {
