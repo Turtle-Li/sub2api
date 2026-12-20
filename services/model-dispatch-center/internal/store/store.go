@@ -193,7 +193,7 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 				return e
 			}
 		}
-		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id,batch_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0),nullif(?,''))", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p), p.IntentID, p.BatchID)
+		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id,batch_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0),nullif(?,''))", p.ID, p.Domain, model, now.Unix(), now.Add(plugin.ApprovalTTL).Unix(), plugin.JSON(p), p.IntentID, p.BatchID)
 		return one(r, e)
 	})
 }

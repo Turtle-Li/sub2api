@@ -55,6 +55,11 @@ type dispatchResult struct {
 	Verified    bool             `json:"readback_verified"`
 }
 
+const (
+	dispatchPlanTTL      = 4 * time.Hour
+	dispatchApprovalSpan = 30 * time.Minute
+)
+
 func approvalJSON(a dispatchApproval) string { raw, _ := json.Marshal(a); return string(raw) }
 
 func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, live dispatchPlan) error {
@@ -103,16 +108,16 @@ func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDisp
 		}
 		a := b.Approval
 		now := time.Now()
-		if a.Channel != "auto_unavailable" || a.Approver != "system" || a.Action == "" || a.At.Before(now.Add(-16*time.Minute)) || a.At.After(now.Add(time.Minute)) {
+		if a.Channel != "auto_unavailable" || a.Approver != "system" || a.Action == "" || a.At.Before(now.Add(-dispatchApprovalSpan)) || a.At.After(now.Add(time.Minute)) {
 			return reject(403, "APPROVAL_REQUIRED")
 		}
 	case "l2_approved":
 		a := b.Approval
-		// Batch approvals record the human click once, then serially rebase and replan
-		// each item over the network; a.At legitimately precedes each replanned plan's
-		// creation within the 15-minute batch approval window.
+		// Approval cards stay valid for dispatchPlanTTL (4h), while a.At records when
+		// the human actually clicked Approve (shortly before apply/replan). Keep a
+		// 30m replay window for serial batch execution without blocking delayed reads.
 		now := time.Now()
-		if a.Channel != "feishu" || a.Approver == "" || a.Action == "" || a.At.Before(now.Add(-16*time.Minute)) || a.At.After(now.Add(time.Minute)) {
+		if a.Channel != "feishu" || a.Approver == "" || a.Action == "" || a.At.Before(now.Add(-dispatchApprovalSpan)) || a.At.After(now.Add(time.Minute)) {
 			return reject(403, "APPROVAL_REQUIRED")
 		}
 	default:
@@ -342,7 +347,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			return nil, &DispatchError{409, "CAPABILITY_GATE_BLOCKED", gate}
 		}
 	} else {
-		if err = tx.QueryRowContext(ctx, `SELECT response_json FROM dispatch_idempotency WHERE idempotency_key=$1 AND domain='plan' AND created_at>now()-interval '15 minutes'`, b.PlanID).Scan(&raw); err != nil || json.Unmarshal(raw, &saved) != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT response_json FROM dispatch_idempotency WHERE idempotency_key=$1 AND domain='plan' AND created_at>now()-interval '4 hours'`, b.PlanID).Scan(&raw); err != nil || json.Unmarshal(raw, &saved) != nil {
 			return nil, reject(409, "PLAN_MISMATCH")
 		}
 		groups, err := dispatchGroups(ctx, tx, true)

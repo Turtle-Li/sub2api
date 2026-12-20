@@ -210,7 +210,7 @@ func TestBatchDriftAndExpiry(t *testing.T) {
 				l.feed = strings.ReplaceAll(l.feed, "0.16", "0.14")
 				k.Sources["video.cc"] = l
 			case "expiry":
-				if e := k.DB.Expire(time.Now().Add(time.Hour)); e != nil {
+				if e := k.DB.Expire(time.Now().Add(plugin.ApprovalTTL + time.Hour)); e != nil {
 					t.Fatal(e)
 				}
 				if e := k.Decide(ctx, a, ref("no")); !errors.Is(e, feishu.Superseded) && !errors.Is(e, feishu.Expired) {

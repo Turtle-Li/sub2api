@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const PlanPath = "/api/v1/admin/dispatch/plan"
+const (
+	PlanPath    = "/api/v1/admin/dispatch/plan"
+	ApprovalTTL = 4 * time.Hour
+)
 
 type DomainPlugin interface {
 	Domain() string

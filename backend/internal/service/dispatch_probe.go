@@ -243,7 +243,7 @@ func (d *DispatchRuntime) probe(ctx context.Context, body []byte) (any, error) {
 			// Before activation only accept the exact candidate from a still-current,
 			// successfully dry-run proposal. Never trust a caller-supplied cost or origin.
 			var raw []byte
-			if err = d.db.QueryRowContext(ctx, `SELECT response_json FROM dispatch_idempotency WHERE domain='plan' AND response_json->'Proposal'->>'proposal_id'=$1 AND created_at>now()-interval '15 minutes' ORDER BY created_at DESC LIMIT 1`, b.Proposal).Scan(&raw); err != nil {
+			if err = d.db.QueryRowContext(ctx, `SELECT response_json FROM dispatch_idempotency WHERE domain='plan' AND response_json->'Proposal'->>'proposal_id'=$1 AND created_at>now()-interval '4 hours' ORDER BY created_at DESC LIMIT 1`, b.Proposal).Scan(&raw); err != nil {
 				return nil, revisionConflict()
 			}
 			var plan savedDispatchPlan

@@ -480,20 +480,21 @@ func TestDispatchAutoUnavailableGate(t *testing.T) {
 		next, err := candidateRegistry(old, req)
 		require.NoError(t, err)
 		identity, saved, apply := newPlan(old, next, g, req)
-		saved.Plan.Expires = time.Now().Add(15 * time.Minute)
+		// Simulates a card issued 3.5h ago (30m left of 4h TTL) clicked 5s before replan.
+		saved.Plan.Expires = time.Now().Add(30 * time.Minute)
 		apply.Execution = "l2_approved"
 		apply.Approval = dispatchApproval{
 			Channel:  "feishu",
 			Approver: "owner",
-			At:       time.Now().UTC().Add(-5 * time.Second), // human clicked 5s before serial replan finished
+			At:       time.Now().UTC().Add(-5 * time.Second),
 			Action:   "act_batch_item",
 		}
 		groups := map[int64]dispatchGroup{g.ID: g}
 		require.NoError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, groups))
 
-		// Stale (>16m old) or future (>1m ahead) approvals must still be rejected.
+		// Stale (>30m old click) or future (>1m ahead) approvals must still be rejected.
 		stale := apply
-		stale.Approval.At = time.Now().UTC().Add(-20 * time.Minute)
+		stale.Approval.At = time.Now().UTC().Add(-40 * time.Minute)
 		require.EqualError(t, checkApplyWithContext(stale, identity, saved, saved.Plan, old, next, groups), "APPROVAL_REQUIRED")
 
 		future := apply

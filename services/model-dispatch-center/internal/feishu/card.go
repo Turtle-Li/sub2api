@@ -224,7 +224,6 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	if modelName != "" {
 		title += " · " + modelName
 	}
-	cst := time.FixedZone("CST", 8*3600)
 	text := strings.TrimSpace(p.Summary)
 	if text == "" {
 		text = p.Diff
@@ -241,7 +240,7 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	if p.Action != "delist_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
 		meta = append(meta, "路由与毛利底线(≥20%)通过")
 	}
-	meta = append(meta, "有效至 "+v.Expires.In(cst).Format("15:04"))
+	meta = append(meta, "有效至 "+formatExpiry(v.Expires))
 	elements := append([]any{}, display...)
 	elements = append(elements, hrElement(), mdElement("<font color='grey'>"+strings.Join(meta, " · ")+"</font>"))
 	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {

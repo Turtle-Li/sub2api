@@ -92,7 +92,7 @@ func TestPublish(t *testing.T) {
 					if scenario == "bad_factor" {
 						factor = "0.5"
 					}
-					data = map[string]any{"plan_id": "plan", "plan_hash": "hash", "site_instance_id": "site", "domain": "video.cc", "expires_at": time.Now().Add(time.Hour), "revisions": json.RawMessage(revision), "effective_risk_level": "L1", "l1_eligible": scenario != "denied_l1", "capability_gate": map[string]bool{"ok": true}, "dry_run_ok": true, "min_effective_factor": factor, "margin_summary": map[string]any{"primary_checks": []any{map[string]bool{"ok": true}}, "fallback_windows": []any{}}}
+					data = map[string]any{"plan_id": "plan", "plan_hash": "hash", "site_instance_id": "site", "domain": "video.cc", "expires_at": time.Now().Add(8 * time.Hour), "revisions": json.RawMessage(revision), "effective_risk_level": "L1", "l1_eligible": scenario != "denied_l1", "capability_gate": map[string]bool{"ok": true}, "dry_run_ok": true, "min_effective_factor": factor, "margin_summary": map[string]any{"primary_checks": []any{map[string]bool{"ok": true}}, "fallback_windows": []any{}}}
 				case "/api/v1/admin/dispatch/apply":
 					var req map[string]any
 					json.NewDecoder(r.Body).Decode(&req)
@@ -200,7 +200,7 @@ func TestPublish(t *testing.T) {
 				t.Fatal("bypassed L2")
 			}
 			_, v, e := db.Pending("plan")
-			if e != nil || time.Until(v.Expires) > 15*time.Minute {
+			if e != nil || time.Until(v.Expires) > plugin.ApprovalTTL {
 				t.Fatal(v, e)
 			}
 			send := func(who, secret, rev, hash string, edit bool, age time.Duration) int {

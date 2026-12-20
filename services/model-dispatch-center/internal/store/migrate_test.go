@@ -99,7 +99,7 @@ func TestT13T14QuotaAndOutbox(t *testing.T) {
 		t.Fatal(id, e)
 	}
 	must(db.Delivered(id, "om_real_fixture", true))
-	must(db.Expire(now.Add(time.Hour)))
+	must(db.Expire(now.Add(plugin.ApprovalTTL + time.Hour)))
 	var good bool
 	must(db.QueryRow(`SELECT (SELECT count(*) FROM daily_models WHERE state='released')=3 AND EXISTS(SELECT 1 FROM notification_outbox WHERE status='expired' AND message_id='om_real_fixture')`).Scan(&good))
 	if !good {
@@ -111,7 +111,7 @@ func TestT13T14QuotaAndOutbox(t *testing.T) {
 	must(db.Decide(p.ID, plugin.Approval{ID: "approved", At: now}, false))
 	must(db.BeginApply(p, "approved"))
 	must(db.Move(p.ID, "applying", "apply_unknown"))
-	must(db.Expire(now.Add(time.Hour)))
+	must(db.Expire(now.Add(plugin.ApprovalTTL + time.Hour)))
 	var state string
 	must(db.QueryRow("SELECT state FROM daily_models WHERE model='next'").Scan(&state))
 	if state != "uncertain" {

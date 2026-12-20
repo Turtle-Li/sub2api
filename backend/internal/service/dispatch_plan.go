@@ -108,7 +108,7 @@ func (d *DispatchRuntime) plan(ctx context.Context, i dispatchIdentity, body []b
 		return nil, err
 	}
 	p.ID = "plan_" + uuid.NewString()
-	p.Expires = time.Now().UTC().Add(15 * time.Minute)
+	p.Expires = time.Now().UTC().Add(dispatchPlanTTL)
 	p.Hash = ccHash([]any{p, b})
 	raw, err := json.Marshal(savedDispatchPlan{b, p})
 	if err != nil {

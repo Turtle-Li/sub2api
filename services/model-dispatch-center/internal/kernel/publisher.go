@@ -169,7 +169,7 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	if !k.Main.Ready() {
 		return k.failure(ctx, p, "draft", mainclient.ErrPaused)
 	}
-	if maxTime := now.Add(15 * time.Minute); v.Expires.After(maxTime) {
+	if maxTime := now.Add(plugin.ApprovalTTL); v.Expires.After(maxTime) {
 		v.Expires = maxTime
 	}
 	var rev struct {

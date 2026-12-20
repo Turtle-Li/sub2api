@@ -156,7 +156,7 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 		ctx = context.WithValue(ctx, roundKey{}, r)
 	}
 	r.ID = "batch_" + plugin.ID()
-	r.Expires = time.Now().Add(15 * time.Minute)
+	r.Expires = time.Now().Add(plugin.ApprovalTTL)
 	items, e := k.DB.ReadyIntents(ctx, src.Domain())
 	if e != nil {
 		return e

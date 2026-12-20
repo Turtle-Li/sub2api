@@ -3,11 +3,22 @@ package feishu
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
 
 const maxCardTables = 5
+
+func formatExpiry(t time.Time) string {
+	cst := time.FixedZone("CST", 8*3600)
+	exp := t.In(cst)
+	now := time.Now().In(cst)
+	if exp.Year() == now.Year() && exp.YearDay() == now.YearDay() {
+		return exp.Format("15:04")
+	}
+	return exp.Format("01-02 15:04")
+}
 
 func cardV2(color, title string, elements []any) map[string]any {
 	return map[string]any{
