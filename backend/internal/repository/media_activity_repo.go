@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -142,14 +143,14 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 			var errCode string
 			var charged float64
 			var durMs int32
-			var finAt sql.NullTime
-			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &finAt); err != nil {
+			var createdAt time.Time
+			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &createdAt); err != nil {
 				return matched, err
 			}
 			matched++
 			ts := fallbackTime
-			if finAt.Valid {
-				ts = finAt.Time.UTC()
+			if !createdAt.IsZero() {
+				ts = createdAt.UTC()
 			}
 			deltas = append(deltas, service.MediaActivityHourlyDelta{
 				BucketHour:    ts.Truncate(time.Hour),
@@ -180,6 +181,10 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 		if finished.IsZero() {
 			finished = time.Now().UTC()
 		}
+		fallbackBucketTime := finished
+		if !u.CreatedHint.IsZero() {
+			fallbackBucketTime = u.CreatedHint.UTC()
+		}
 		var charged sql.NullFloat64
 		if u.ChargedAmount != nil {
 			charged = sql.NullFloat64{Float64: *u.ChargedAmount, Valid: true}
@@ -202,7 +207,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				  AND ($12::bigint = 0 OR user_id=$12)
 				  AND created_at >= $11
 				  AND status IN (1, 4)
-				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, finished_at`,
+				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, created_at`,
 				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
 				charged, u.Currency, u.RefundState, finished, u.DurationMs,
 				u.OperationID, since, u.UserID)
@@ -211,7 +216,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				slog.Warn("media_activity_terminal_update_op_failed", "operation_id", u.OperationID, "error", err)
 				continue
 			}
-			n, scanErr := scanReturning(rows, finished)
+			n, scanErr := scanReturning(rows, fallbackBucketTime)
 			if scanErr != nil {
 				lastErr = scanErr
 				continue
@@ -235,7 +240,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				  AND ($13::bigint = 0 OR user_id=$13)
 				  AND created_at >= $12
 				  AND status IN (1, 4)
-				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, finished_at`,
+				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, created_at`,
 				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
 				charged, u.Currency, u.RefundState, finished, u.DurationMs,
 				u.ResourceID, u.Operation, since, u.UserID)
@@ -244,7 +249,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				slog.Warn("media_activity_terminal_update_res_failed", "resource_id", u.ResourceID, "error", err)
 				continue
 			}
-			if _, scanErr := scanReturning(rows, finished); scanErr != nil {
+			if _, scanErr := scanReturning(rows, fallbackBucketTime); scanErr != nil {
 				lastErr = scanErr
 				continue
 			}
@@ -309,9 +314,22 @@ func (r *mediaActivityRepository) beginReadOnlyTx(ctx context.Context) (*sql.Tx,
 }
 
 func buildMediaActivityWhere(filter service.MediaActivityListFilter, startIdx int) (string, []any) {
+	return buildMediaActivityWhereBounds(filter, startIdx, false, "")
+}
+
+func buildMediaActivityWhereBounds(
+	filter service.MediaActivityListFilter,
+	startIdx int,
+	endExclusive bool,
+	statusOverrideSQL string,
+) (string, []any) {
+	endOp := "<="
+	if endExclusive {
+		endOp = "<"
+	}
 	clauses := []string{
 		fmt.Sprintf("created_at >= $%d", startIdx),
-		fmt.Sprintf("created_at <= $%d", startIdx+1),
+		fmt.Sprintf("created_at %s $%d", endOp, startIdx+1),
 	}
 	args := []any{filter.StartTime.UTC(), filter.EndTime.UTC()}
 	next := startIdx + 2
@@ -342,7 +360,9 @@ func buildMediaActivityWhere(filter service.MediaActivityListFilter, startIdx in
 		args = append(args, *filter.Operation)
 		next++
 	}
-	if filter.FailuresOnly {
+	if statusOverrideSQL != "" {
+		clauses = append(clauses, statusOverrideSQL)
+	} else if filter.FailuresOnly {
 		clauses = append(clauses, "status IN (3, 4, 5)")
 	} else if filter.Status != nil && *filter.Status > 0 {
 		clauses = append(clauses, fmt.Sprintf("status = $%d", next))
@@ -792,6 +812,142 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 	}
 }
 
+const (
+	mediaActivityRollupMinSpan = 24*time.Hour + time.Minute
+	mediaActivityTopErrorLimit = 8
+	mediaActivitySubErrorLimit = 32
+)
+
+type mediaActivityStatsAcc struct {
+	byOp        map[int16]*service.MediaActivityOpBreakdown
+	errorCounts map[string]int64
+	totalReq    int64
+	succeeded   int64
+	failed      int64
+	inProgress  int64
+	review      int64
+	totalCharge float64
+	totalDurMs  int64
+}
+
+func newMediaActivityStatsAcc() *mediaActivityStatsAcc {
+	return &mediaActivityStatsAcc{
+		byOp:        make(map[int16]*service.MediaActivityOpBreakdown),
+		errorCounts: make(map[string]int64),
+	}
+}
+
+func (a *mediaActivityStatsAcc) addOp(op int16, tot, succ, fail, inProg, rev int64, charged float64, dur int64) {
+	a.totalReq += tot
+	a.succeeded += succ
+	a.failed += fail
+	a.inProgress += inProg
+	a.review += rev
+	a.totalCharge += charged
+	a.totalDurMs += dur
+	b, ok := a.byOp[op]
+	if !ok {
+		b = &service.MediaActivityOpBreakdown{
+			Operation: op,
+			Label:     service.MediaActivityOpName(op),
+		}
+		a.byOp[op] = b
+	}
+	b.Total += tot
+	b.Succeeded += succ
+	b.Failed += fail
+	b.ChargedSum += charged
+}
+
+func (a *mediaActivityStatsAcc) addError(code string, cnt int64) {
+	if code == "" || cnt <= 0 {
+		return
+	}
+	a.errorCounts[code] += cnt
+}
+
+func (a *mediaActivityStatsAcc) finalize(fromRollup bool) *service.MediaActivityStats {
+	stats := &service.MediaActivityStats{
+		TotalRequests:   a.totalReq,
+		SucceededCount:  a.succeeded,
+		FailedCount:     a.failed,
+		InProgressCount: a.inProgress,
+		ReviewCount:     a.review,
+		TotalCharged:    a.totalCharge,
+		ByOperation:     make([]service.MediaActivityOpBreakdown, 0, len(a.byOp)),
+		TopErrorCodes:   make([]service.MediaActivityErrorBucket, 0, min(len(a.errorCounts), mediaActivityTopErrorLimit)),
+		FromRollup:      fromRollup,
+	}
+	if denom := stats.SucceededCount + stats.FailedCount; denom > 0 {
+		stats.SuccessRate = float64(stats.SucceededCount) * 100.0 / float64(denom)
+	}
+	if stats.TotalRequests > 0 {
+		stats.AvgDurationMs = a.totalDurMs / stats.TotalRequests
+	}
+
+	ops := make([]int16, 0, len(a.byOp))
+	for op := range a.byOp {
+		ops = append(ops, op)
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i] < ops[j] })
+	for _, op := range ops {
+		stats.ByOperation = append(stats.ByOperation, *a.byOp[op])
+	}
+
+	if len(a.errorCounts) > 0 {
+		buckets := make([]service.MediaActivityErrorBucket, 0, len(a.errorCounts))
+		for code, cnt := range a.errorCounts {
+			buckets = append(buckets, service.MediaActivityErrorBucket{ErrorCode: code, Count: cnt})
+		}
+		sort.Slice(buckets, func(i, j int) bool {
+			if buckets[i].Count != buckets[j].Count {
+				return buckets[i].Count > buckets[j].Count
+			}
+			return buckets[i].ErrorCode < buckets[j].ErrorCode
+		})
+		if len(buckets) > mediaActivityTopErrorLimit {
+			buckets = buckets[:mediaActivityTopErrorLimit]
+		}
+		stats.TopErrorCodes = buckets
+	}
+	return stats
+}
+
+// splitRollupFullHours partitions [start, end] into an interior full-hour interval
+// [fullStart, fullEnd) backed by media_activity_hourly plus exact edge slices
+// [start, fullStart) and [fullEnd, end] queried from media_activity_logs.
+func splitRollupFullHours(start, end time.Time) (fullStart, fullEnd time.Time, ok bool) {
+	s := start.UTC()
+	e := end.UTC()
+	sFloor := s.Truncate(time.Hour)
+	fullStart = sFloor
+	if s.After(sFloor) {
+		fullStart = sFloor.Add(time.Hour)
+	}
+	fullEnd = e.Truncate(time.Hour)
+	return fullStart, fullEnd, fullStart.Before(fullEnd)
+}
+
+func shouldUseMediaActivityRollup(filter service.MediaActivityListFilter) bool {
+	if !filter.AdminView ||
+		filter.UserID != nil ||
+		filter.TeamID != nil ||
+		strings.TrimSpace(filter.WalletScope) != "" ||
+		filter.GrantID != "" ||
+		filter.ResourceID != "" {
+		return false
+	}
+	// Rollup stores only terminal rows; explicit open-status filters query raw directly
+	// using idx_media_activity_open.
+	if filter.Status != nil &&
+		(*filter.Status == service.MediaActivityStatusInProgress ||
+			*filter.Status == service.MediaActivityStatusPendingReconcile) {
+		return false
+	}
+	// Keep 24h troubleshooting windows on exact raw partitions; use hybrid rollup for 7d/30d.
+	return filter.EndTime.Sub(filter.StartTime) > mediaActivityRollupMinSpan
+}
+
 func (r *mediaActivityRepository) Stats(ctx context.Context, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
 	if r == nil || r.db == nil {
 		return &service.MediaActivityStats{ByOperation: []service.MediaActivityOpBreakdown{}, TopErrorCodes: []service.MediaActivityErrorBucket{}}, nil
@@ -803,19 +959,9 @@ func (r *mediaActivityRepository) Stats(ctx context.Context, filter service.Medi
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Use compact hourly rollup when querying global admin ranges >= 6h without per-user/grant/resource filters.
-	useRollup := filter.AdminView &&
-		filter.UserID == nil &&
-		filter.TeamID == nil &&
-		strings.TrimSpace(filter.WalletScope) == "" &&
-		filter.GrantID == "" &&
-		filter.ResourceID == "" &&
-		filter.EndTime.Sub(filter.StartTime) >= 6*time.Hour
-
-	if useRollup {
-		stats, err := r.statsFromRollup(ctx, tx, filter)
-		if err == nil && stats != nil {
-			return stats, nil
+	if shouldUseMediaActivityRollup(filter) {
+		if _, _, ok := splitRollupFullHours(filter.StartTime, filter.EndTime); ok {
+			return r.statsFromRollup(ctx, tx, filter)
 		}
 	}
 
@@ -823,8 +969,70 @@ func (r *mediaActivityRepository) Stats(ctx context.Context, filter service.Medi
 }
 
 func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.Tx, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
-	clauses := []string{"bucket_hour >= $1", "bucket_hour <= $2"}
-	args := []any{filter.StartTime.UTC().Truncate(time.Hour), filter.EndTime.UTC().Truncate(time.Hour)}
+	fullStart, fullEnd, ok := splitRollupFullHours(filter.StartTime, filter.EndTime)
+	if !ok {
+		return r.statsFromRaw(ctx, tx, filter)
+	}
+
+	acc := newMediaActivityStatsAcc()
+
+	// 1. Interior full hours [fullStart, fullEnd): terminal rows from compact hourly rollup.
+	if err := r.accumulateFromRollupRange(ctx, tx, filter, fullStart, fullEnd, mediaActivitySubErrorLimit, acc); err != nil {
+		return nil, err
+	}
+
+	// 2. Interior full hours [fullStart, fullEnd): open rows (status 1/4) from tiny partial index idx_media_activity_open.
+	var openStatusSQL string
+	switch {
+	case filter.FailuresOnly:
+		openStatusSQL = "status = 4"
+	case filter.Status == nil || *filter.Status <= 0:
+		openStatusSQL = "status IN (1, 4)"
+	}
+	if openStatusSQL != "" {
+		openFilter := filter
+		openFilter.StartTime = fullStart
+		openFilter.EndTime = fullEnd
+		openFilter.Cursor = nil
+		if err := r.accumulateFromRawRange(ctx, tx, openFilter, true, openStatusSQL, mediaActivitySubErrorLimit, acc); err != nil {
+			return nil, err
+		}
+	}
+
+	// 3. Partial leading edge [StartTime, fullStart) from raw partition for exact alignment with List.
+	startUTC := filter.StartTime.UTC()
+	if startUTC.Before(fullStart) {
+		headFilter := filter
+		headFilter.StartTime = startUTC
+		headFilter.EndTime = fullStart
+		headFilter.Cursor = nil
+		if err := r.accumulateFromRawRange(ctx, tx, headFilter, true, "", mediaActivitySubErrorLimit, acc); err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. Partial trailing edge [fullEnd, EndTime] from raw partition (also captures exact created_at == fullEnd).
+	tailFilter := filter
+	tailFilter.StartTime = fullEnd
+	tailFilter.EndTime = filter.EndTime.UTC()
+	tailFilter.Cursor = nil
+	if err := r.accumulateFromRawRange(ctx, tx, tailFilter, false, "", mediaActivitySubErrorLimit, acc); err != nil {
+		return nil, err
+	}
+
+	return acc.finalize(true), nil
+}
+
+func (r *mediaActivityRepository) accumulateFromRollupRange(
+	ctx context.Context,
+	tx *sql.Tx,
+	filter service.MediaActivityListFilter,
+	fullStart, fullEnd time.Time,
+	errorLimit int,
+	acc *mediaActivityStatsAcc,
+) error {
+	clauses := []string{"bucket_hour >= $1", "bucket_hour < $2"}
+	args := []any{fullStart, fullEnd}
 	next := 3
 	if filter.Source != nil && *filter.Source > 0 {
 		clauses = append(clauses, fmt.Sprintf("source = $%d", next))
@@ -837,11 +1045,14 @@ func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.T
 		next++
 	}
 	if filter.FailuresOnly {
-		clauses = append(clauses, "status IN (3, 4, 5)")
+		// Terminal failure/review statuses come from rollup; open status=4 is merged via raw partial index.
+		clauses = append(clauses, "status IN (3, 5)")
 	} else if filter.Status != nil && *filter.Status > 0 {
 		clauses = append(clauses, fmt.Sprintf("status = $%d", next))
 		args = append(args, *filter.Status)
 		next++
+	} else {
+		clauses = append(clauses, "status NOT IN (1, 4)")
 	}
 	if code := strings.TrimSpace(filter.ErrorCode); code != "" {
 		clauses = append(clauses, fmt.Sprintf("error_code = $%d", next))
@@ -849,13 +1060,6 @@ func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.T
 	}
 	where := strings.Join(clauses, " AND ")
 
-	stats := &service.MediaActivityStats{
-		ByOperation:   []service.MediaActivityOpBreakdown{},
-		TopErrorCodes: []service.MediaActivityErrorBucket{},
-		FromRollup:    true,
-	}
-
-	var totalDurMs int64
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT
 		operation,
 		COALESCE(SUM(request_count), 0),
@@ -870,41 +1074,26 @@ func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.T
 	GROUP BY operation
 	ORDER BY operation`, where), args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = rows.Close() }()
 
+	var matched int64
 	for rows.Next() {
 		var op int16
 		var tot, succ, fail, inProg, rev, dur int64
 		var charged float64
 		if err := rows.Scan(&op, &tot, &succ, &fail, &inProg, &rev, &charged, &dur); err != nil {
-			return nil, err
+			return err
 		}
-		stats.TotalRequests += tot
-		stats.SucceededCount += succ
-		stats.FailedCount += fail
-		stats.InProgressCount += inProg
-		stats.ReviewCount += rev
-		stats.TotalCharged += charged
-		totalDurMs += dur
-		stats.ByOperation = append(stats.ByOperation, service.MediaActivityOpBreakdown{
-			Operation:  op,
-			Label:      service.MediaActivityOpName(op),
-			Total:      tot,
-			Succeeded:  succ,
-			Failed:     fail,
-			ChargedSum: charged,
-		})
+		matched += tot
+		acc.addOp(op, tot, succ, fail, inProg, rev, charged, dur)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if denom := stats.SucceededCount + stats.FailedCount; denom > 0 {
-		stats.SuccessRate = float64(stats.SucceededCount) * 100.0 / float64(denom)
-	}
-	if stats.TotalRequests > 0 {
-		stats.AvgDurationMs = totalDurMs / stats.TotalRequests
+	if matched == 0 {
+		return nil
 	}
 
 	errRows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT error_code, COALESCE(SUM(repeat_sum), 0) AS cnt
@@ -912,30 +1101,44 @@ func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.T
 	WHERE %s AND error_code <> ''
 	GROUP BY error_code
 	ORDER BY cnt DESC
-	LIMIT 8`, where), args...)
-	if err == nil {
-		for errRows.Next() {
-			var b service.MediaActivityErrorBucket
-			if errRows.Scan(&b.ErrorCode, &b.Count) == nil {
-				stats.TopErrorCodes = append(stats.TopErrorCodes, b)
-			}
-		}
-		_ = errRows.Close()
+	LIMIT %d`, where, errorLimit), args...)
+	if err != nil {
+		return err
 	}
-	return stats, nil
+	defer func() { _ = errRows.Close() }()
+	for errRows.Next() {
+		var b service.MediaActivityErrorBucket
+		if scanErr := errRows.Scan(&b.ErrorCode, &b.Count); scanErr != nil {
+			return scanErr
+		}
+		acc.addError(b.ErrorCode, b.Count)
+	}
+	return errRows.Err()
 }
 
 func (r *mediaActivityRepository) statsFromRaw(ctx context.Context, tx *sql.Tx, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
 	f := filter
 	f.Cursor = nil
-	where, args := buildMediaActivityWhere(f, 1)
-
-	stats := &service.MediaActivityStats{
-		ByOperation:   []service.MediaActivityOpBreakdown{},
-		TopErrorCodes: []service.MediaActivityErrorBucket{},
+	acc := newMediaActivityStatsAcc()
+	if err := r.accumulateFromRawRange(ctx, tx, f, false, "", mediaActivityTopErrorLimit, acc); err != nil {
+		return nil, err
 	}
+	return acc.finalize(false), nil
+}
 
-	var totalDurMs int64
+func (r *mediaActivityRepository) accumulateFromRawRange(
+	ctx context.Context,
+	tx *sql.Tx,
+	filter service.MediaActivityListFilter,
+	endExclusive bool,
+	statusOverrideSQL string,
+	errorLimit int,
+	acc *mediaActivityStatsAcc,
+) error {
+	f := filter
+	f.Cursor = nil
+	where, args := buildMediaActivityWhereBounds(f, 1, endExclusive, statusOverrideSQL)
+
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT
 		operation,
 		COUNT(*),
@@ -950,41 +1153,26 @@ func (r *mediaActivityRepository) statsFromRaw(ctx context.Context, tx *sql.Tx, 
 	GROUP BY operation
 	ORDER BY operation`, where), args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = rows.Close() }()
 
+	var matched int64
 	for rows.Next() {
 		var op int16
 		var tot, succ, fail, inProg, rev, dur int64
 		var charged float64
 		if err := rows.Scan(&op, &tot, &succ, &fail, &inProg, &rev, &charged, &dur); err != nil {
-			return nil, err
+			return err
 		}
-		stats.TotalRequests += tot
-		stats.SucceededCount += succ
-		stats.FailedCount += fail
-		stats.InProgressCount += inProg
-		stats.ReviewCount += rev
-		stats.TotalCharged += charged
-		totalDurMs += dur
-		stats.ByOperation = append(stats.ByOperation, service.MediaActivityOpBreakdown{
-			Operation:  op,
-			Label:      service.MediaActivityOpName(op),
-			Total:      tot,
-			Succeeded:  succ,
-			Failed:     fail,
-			ChargedSum: charged,
-		})
+		matched += tot
+		acc.addOp(op, tot, succ, fail, inProg, rev, charged, dur)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if denom := stats.SucceededCount + stats.FailedCount; denom > 0 {
-		stats.SuccessRate = float64(stats.SucceededCount) * 100.0 / float64(denom)
-	}
-	if stats.TotalRequests > 0 {
-		stats.AvgDurationMs = totalDurMs / stats.TotalRequests
+	if matched == 0 {
+		return nil
 	}
 
 	errRows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT error_code, COALESCE(SUM(repeat_count), 0) AS cnt
@@ -992,17 +1180,19 @@ func (r *mediaActivityRepository) statsFromRaw(ctx context.Context, tx *sql.Tx, 
 	WHERE %s AND error_code <> ''
 	GROUP BY error_code
 	ORDER BY cnt DESC
-	LIMIT 8`, where), args...)
-	if err == nil {
-		for errRows.Next() {
-			var b service.MediaActivityErrorBucket
-			if errRows.Scan(&b.ErrorCode, &b.Count) == nil {
-				stats.TopErrorCodes = append(stats.TopErrorCodes, b)
-			}
-		}
-		_ = errRows.Close()
+	LIMIT %d`, where, errorLimit), args...)
+	if err != nil {
+		return err
 	}
-	return stats, nil
+	defer func() { _ = errRows.Close() }()
+	for errRows.Next() {
+		var b service.MediaActivityErrorBucket
+		if scanErr := errRows.Scan(&b.ErrorCode, &b.Count); scanErr != nil {
+			return scanErr
+		}
+		acc.addError(b.ErrorCode, b.Count)
+	}
+	return errRows.Err()
 }
 
 func (r *mediaActivityRepository) GetDetail(ctx context.Context, createdAt time.Time, id int64, userID *int64, adminView bool) (*service.MediaActivityEntry, error) {
@@ -1254,7 +1444,7 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 					ch = charged.Float64
 				}
 				if hErr := r.UpsertHourlyBatch(ctx, []service.MediaActivityHourlyDelta{{
-					BucketHour:    now.Truncate(time.Hour),
+					BucketHour:    o.createdAt.UTC().Truncate(time.Hour),
 					Source:        o.source,
 					Operation:     o.operation,
 					Status:        status,

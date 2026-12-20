@@ -25,3 +25,20 @@ func TestMediaActivityLogsMigration(t *testing.T) {
 		require.Contains(t, sql, part)
 	}
 }
+
+func TestRebuildMediaActivityHourlyMigration(t *testing.T) {
+	sqlBytes, err := os.ReadFile("fork_202612201245_rebuild_media_activity_hourly.sql")
+	require.NoError(t, err)
+	sql := string(sqlBytes)
+
+	for _, part := range []string{
+		"DELETE FROM media_activity_hourly",
+		"INSERT INTO media_activity_hourly",
+		"date_trunc('hour', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+		"WHERE status NOT IN (1, 4)",
+		"ON CONFLICT (bucket_hour, source, operation, status, error_code) DO UPDATE SET",
+		"request_count   = EXCLUDED.request_count",
+	} {
+		require.Contains(t, sql, part)
+	}
+}
