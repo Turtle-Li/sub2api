@@ -151,5 +151,12 @@ func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Gr
 	d.retail(modelBase(Registry{Models: models}, groups, m.ID), payload)
 	d.prices = append(d.prices, "仅停止新订单，保留原价卡和采购成本。")
 	summary = d.String()
-	return plugin.Proposal{Kind: "下架", Diff: summary, Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: heading + summary}, nil
+	view := &plugin.CardView{
+		Notes: []string{
+			fmt.Sprintf("**原因**：全部通道连续缺失 ≥6 次且满 %g 小时", window.Hours()),
+			fmt.Sprintf("**操作**：移出托管分组白名单 `%v`（%s；替代：%s）", affected, notice, repl),
+			"**价格**：不改价，不影响在途与历史任务",
+		},
+	}
+	return plugin.Proposal{Kind: "下架", Diff: summary, View: view, Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: heading + summary}, nil
 }

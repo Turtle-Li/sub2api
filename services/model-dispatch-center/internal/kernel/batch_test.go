@@ -95,7 +95,14 @@ func fourModels(t *testing.T) (*Kernel, *siteFixture, store.Batch) {
 		t.Fatal(e)
 	}
 	b := loadBatch(t, k)
-	if len(b.Items) != 3 || len(b.Attention) != 1 || site.cards != 1 || len(site.alerts) != 0 || strings.Count(site.cardJSON, "售价保持不变（¥0.36/秒") != 3 || !strings.Contains(site.cardJSON, "人工价卡") || strings.Count(site.cardJSON, "approve_item") != 3 || !strings.Contains(site.cardJSON, "共 3 项待审") {
+	if len(b.Items) != 3 || len(b.Attention) != 1 || site.cards != 1 || len(site.alerts) != 0 ||
+		!strings.Contains(site.cardJSON, `"schema":"2.0"`) ||
+		strings.Count(site.cardJSON, `"tag":"table"`) != 3 ||
+		strings.Count(site.cardJSON, "¥0.36/秒") != 3 ||
+		strings.Count(site.cardJSON, "不变(人工)") != 3 ||
+		!strings.Contains(site.cardJSON, "人工价卡") ||
+		strings.Count(site.cardJSON, "approve_item") != 3 ||
+		!strings.Contains(site.cardJSON, "共 3 项待审") {
 		t.Fatal(site.cardJSON, site.alerts)
 	}
 	for i, kind := range []string{"缩档", "成本更新", "扩档"} {

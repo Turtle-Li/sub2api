@@ -82,6 +82,20 @@ type Observation struct {
 	Lower                        bool
 }
 
+type CardRow struct {
+	Tier   string `json:"tier"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Cost   string `json:"cost"`
+}
+
+type CardView struct {
+	GroupNote string    `json:"group_note,omitempty"`
+	Rows      []CardRow `json:"rows,omitempty"`
+	Notes     []string  `json:"notes,omitempty"`
+	Attention []string  `json:"attention,omitempty"`
+}
+
 type Proposal struct {
 	BatchID, Diff, Reason         string          `json:",omitempty"`
 	RetailTiers                   []string        `json:",omitempty"`
@@ -89,6 +103,7 @@ type Proposal struct {
 	IntentID                      int64           `json:",omitempty"`
 	Kind, StructureHash, CostHash string          `json:",omitempty"`
 	Before                        json.RawMessage `json:",omitempty"`
+	View                          *CardView       `json:",omitempty"`
 	ID, Domain, Action, Mode      string
 	Observations                  []Observation
 	Risk                          RiskLevel

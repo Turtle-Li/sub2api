@@ -244,6 +244,10 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
 	p.Video = plugin.JSON(payload)
 	p.Diff = diff(b, payload)
+	p.View = cardView(b, payload)
+	if note := strings.TrimSpace(summary.String()); note != "" {
+		p.View.Notes = append(p.View.Notes, "**提示**："+strings.ReplaceAll(note, "\n", " "))
+	}
 	p.Summary = strings.TrimSpace(heading + p.Diff + "\n" + summary.String())
 	return p, nil
 }
@@ -295,6 +299,12 @@ func restore(obs []plugin.Observation, b baseline, proof json.RawMessage) (plugi
 	d.retail(b, v)
 	d.prices = append(d.prices, "保留原价和人工设置，不修改采购成本。")
 	p.Diff = d.String()
+	p.View = &plugin.CardView{
+		Notes: []string{
+			fmt.Sprintf("**恢复**：恢复%s，重新加入原分组白名单 `%v`", status, ids),
+			"**价格**：原价卡与采购成本保持不变",
+		},
+	}
 	p.Summary = heading + p.Diff
 	return p, nil
 }

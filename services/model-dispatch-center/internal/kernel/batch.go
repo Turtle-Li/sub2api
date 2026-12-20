@@ -92,6 +92,11 @@ func (k *Kernel) sendRound(ctx context.Context, src plugin.Source, b *store.Batc
 		x.P.BatchID = ""
 		if attention != "" {
 			x.P.Summary += "\n\n" + attention
+			if x.P.View != nil {
+				copied := *x.P.View
+				copied.Attention = slices.Clone(b.Attention)
+				x.P.View = &copied
+			}
 		}
 		return k.single(ctx, x.P, x.V)
 	}

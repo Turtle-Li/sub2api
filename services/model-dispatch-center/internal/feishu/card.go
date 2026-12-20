@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,10 +24,12 @@ import (
 const defaultFeishuAPIBase = "https://open.feishu.cn"
 
 type cardSnapshot struct {
-	Card   json.RawMessage
-	Title  string
-	Body   string
-	Action string
+	Card     json.RawMessage
+	Title    string
+	Body     string
+	Action   string
+	Schema2  bool  `json:",omitempty"`
+	Elements []any `json:",omitempty"`
 }
 
 type Service struct {
@@ -141,12 +144,18 @@ func (s *Service) postNative(ctx context.Context, msgType string, contentObj any
 	}
 	defer resp.Body.Close()
 	var out struct {
-		Code *int `json:"code"`
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
 		Data struct {
 			ID string `json:"message_id"`
 		} `json:"data"`
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
+		code := -1
+		if out.Code != nil {
+			code = *out.Code
+		}
+		log.Printf("feishu: postNative %s failed http=%d code=%d msg=%s", msgType, resp.StatusCode, code, out.Msg)
 		return bad
 	}
 	if receipt != nil {
@@ -204,13 +213,13 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	title := "💰 视频模型调价审批"
 	switch p.Action {
 	case "upsert_model":
-		title = "视频模型" + p.Kind + "审批"
+		title = "📦 模型" + p.Kind + "审批"
 	case "restore_model":
-		title = "视频模型恢复审批"
+		title = "🔄 模型恢复审批"
 	case "update_llm_default_price":
-		title = "语言模型目录调价审批"
+		title = "💰 语言模型调价审批"
 	case "delist_model":
-		title = "⚠️ 视频模型下架审批"
+		title = "⚠️ 模型下架审批"
 	}
 	if modelName != "" {
 		title += " · " + modelName
@@ -220,33 +229,35 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	if text == "" {
 		text = p.Diff
 	}
+	tables := 0
+	display := proposalBodyElements(p, &tables)
+	if p.View != nil && len(p.View.Attention) > 0 {
+		display = append(display, attentionElements(p.View.Attention)...)
+	}
+	var meta []string
+	if p.View != nil && p.View.GroupNote != "" {
+		meta = append(meta, p.View.GroupNote)
+	}
 	if p.Action != "delist_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
-		text += fmt.Sprintf("\n\n✅ 主站预检：本次分组的账号路由与毛利地板（加价率至少 20%%）通过，最低有效倍率 %s。实际可售档位以提交时的有效报价和账号权限为准。", v.Factor)
+		meta = append(meta, "路由与毛利底线(≥20%)通过")
 	}
-	text += fmt.Sprintf("\n⏰ 审批有效期至：%s（点击下方按钮立即执行并自动回读校验）", v.Expires.In(cst).Format("15:04:05"))
-	elements := []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}
+	meta = append(meta, "有效至 "+v.Expires.In(cst).Format("15:04"))
+	elements := append([]any{}, display...)
+	elements = append(elements, hrElement(), mdElement("<font color='grey'>"+strings.Join(meta, " · ")+"</font>"))
 	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {
-		buttons := []any{}
-		for _, decision := range []string{"approve", "reject"} {
-			label, color := "批准执行", "primary"
-			if p.Action == "delist_model" {
-				label = "确认下架"
-			}
-			if decision == "reject" {
-				label, color = "暂不处理（拒绝）", "danger"
-			}
-			buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: decision}})
+		approveLabel := "✅ 批准执行"
+		if p.Action == "delist_model" {
+			approveLabel = "确认下架"
 		}
-		elements = append(elements, map[string]any{"tag": "action", "actions": buttons})
+		elements = append(elements, actionRow(
+			approveLabel, "primary", Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: "approve"},
+			"暂不处理", "danger", Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: "reject"},
+		))
 	} else {
-		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "（当前为仅通知模式，暂未开启卡片按钮审批）"}})
+		elements = append(elements, mdElement("<font color='grey'>（当前为仅通知模式，暂未开启卡片按钮审批）</font>"))
 	}
-	card := map[string]any{
-		"config":   map[string]any{"wide_screen_mode": true, "update_multi": true},
-		"header":   map[string]any{"template": "blue", "title": map[string]string{"tag": "plain_text", "content": title}},
-		"elements": elements,
-	}
-	return plugin.JSON(cardSnapshot{Title: title, Body: text, Action: p.Action, Card: plugin.JSON(card)})
+	card := cardV2("blue", title, elements)
+	return plugin.JSON(cardSnapshot{Title: title, Body: text, Action: p.Action, Schema2: true, Elements: display, Card: plugin.JSON(card)})
 }
 func (s *Service) Deliver(ctx context.Context, plan string, raw []byte) (string, error) {
 	var snap cardSnapshot
@@ -327,6 +338,15 @@ func (s *Service) buildResolvedCard(planID, decision string, handled bool, at ti
 		if _, suffix, found := strings.Cut(snap.Title, " · "); found {
 			title += " · " + suffix
 		}
+	}
+
+	if ok && snap.Schema2 {
+		elements := append([]any{}, snap.Elements...)
+		if len(elements) > 0 {
+			elements = append(elements, hrElement())
+		}
+		elements = append(elements, mdElement("**"+statusLine+"**"))
+		return cardV2(template, title, elements)
 	}
 
 	elements := []any{}

@@ -248,6 +248,274 @@ func (d *details) retail(b baseline, z Payload) {
 	}
 }
 
+func saleCompact(p Price) string {
+	if p.Step != "" {
+		return fmt.Sprintf("%s+%s/s", money(p.Base), strings.TrimPrefix(money(p.Step), "¥"))
+	}
+	return money(p.Base) + "/秒"
+}
+
+func tierOrder(a, b []string) []string {
+	standard := []string{"480p", "720p", "1080p", "4k"}
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range standard {
+		if slices.Contains(a, r) || slices.Contains(b, r) {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	for _, src := range [][]string{a, b} {
+		for _, r := range src {
+			if !seen[r] {
+				seen[r] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+func unitLabel(u string) string {
+	if u == "request" {
+		return "/次"
+	}
+	return "/秒"
+}
+
+func cardView(b baseline, z Payload) *plugin.CardView {
+	m := z.Model
+	view := &plugin.CardView{}
+	multiGroup := len(z.Updates) > 1
+	if len(z.Updates) == 1 {
+		view.GroupNote = fmt.Sprintf("分组 #%d", z.Updates[0].ID)
+	}
+	allRes := tierOrder(b.Model.Res, m.Res)
+	var marginNotes []string
+	for _, u := range z.Updates {
+		card, exists := originalCard(b, u.ID)
+		oldTiers := tiers(card)
+		nextTiers := u.Tiers
+		if len(nextTiers) == 0 {
+			nextTiers = oldTiers
+		}
+		var f N
+		for _, g := range b.Groups {
+			if g.ID == u.ID {
+				f = g.Factor
+			}
+		}
+		for _, r := range allRes {
+			inOld := slices.Contains(b.Model.Res, r)
+			inNew := slices.Contains(m.Res, r)
+			label := "**" + r + "**"
+			if multiGroup {
+				label = fmt.Sprintf("#%d **%s**", u.ID, r)
+			}
+			x := priceAt(oldTiers, b.Model, r)
+			y := priceAt(nextTiers, m, r)
+			prevPrimary, hadPrev := primarySKU(tierPayload(Payload{Model: b.Model, SKUs: b.SKUs}, r, b), r)
+			curPrimary, hasCur := primarySKU(tierPayload(z, r, b), r)
+
+			switch {
+			case !inOld && inNew:
+				costStr := "—"
+				if hasCur {
+					costStr = money(curPrimary.Cost) + unitLabel(curPrimary.Unit)
+				}
+				afterStr := "—"
+				if plugin.Positive(y.Base) {
+					afterStr = "**" + saleCompact(y) + "**"
+				}
+				view.Rows = append(view.Rows, plugin.CardRow{
+					Tier:   label + " 🆕",
+					Before: "—",
+					After:  afterStr,
+					Cost:   costStr,
+				})
+			case inOld && !inNew:
+				beforeStr := "—"
+				if plugin.Positive(x.Base) {
+					beforeStr = saleCompact(x)
+				}
+				view.Rows = append(view.Rows, plugin.CardRow{
+					Tier:   label + " ❌",
+					Before: beforeStr,
+					After:  "<font color='red'>已下架</font>",
+					Cost:   "已下线",
+				})
+			default:
+				beforeStr := "—"
+				if plugin.Positive(x.Base) {
+					beforeStr = saleCompact(x)
+				}
+				afterStr := "不变"
+				if exists && card.Owner != "dispatch" {
+					afterStr = "不变(人工)"
+				}
+				if plugin.Positive(y.Base) && sale(x) != sale(y) {
+					afterStr = fmt.Sprintf("<font color='orange'>**%s**</font>", saleCompact(y))
+				}
+				costStr := "—"
+				if hasCur {
+					uLbl := unitLabel(curPrimary.Unit)
+					if hadPrev && rat(prevPrimary.Cost).Cmp(rat(curPrimary.Cost)) != 0 {
+						if rat(curPrimary.Cost).Cmp(rat(prevPrimary.Cost)) < 0 {
+							costStr = fmt.Sprintf("%s → **%s%s**", money(prevPrimary.Cost), money(curPrimary.Cost), uLbl)
+						} else {
+							costStr = fmt.Sprintf("%s → <font color='orange'>**%s%s**</font>", money(prevPrimary.Cost), money(curPrimary.Cost), uLbl)
+						}
+						if plugin.Positive(f) && plugin.Positive(x.Base) && sale(x) == sale(y) {
+							mBefore := marginAtMin(x, prevPrimary, f)
+							mAfter := marginAtMin(y, curPrimary, f)
+							if mBefore != mAfter {
+								prefix := r
+								if multiGroup {
+									prefix = fmt.Sprintf("#%d %s", u.ID, r)
+								}
+								marginNotes = append(marginNotes, fmt.Sprintf("%s 毛利率 %s → **%s**", prefix, mBefore, mAfter))
+							}
+						}
+					} else {
+						costStr = money(curPrimary.Cost) + uLbl
+					}
+				}
+				view.Rows = append(view.Rows, plugin.CardRow{
+					Tier:   label,
+					Before: beforeStr,
+					After:  afterStr,
+					Cost:   costStr,
+				})
+			}
+		}
+	}
+
+	var added, removed, altNotes, other []string
+	for _, r := range m.Res {
+		if !slices.Contains(b.Model.Res, r) {
+			if names := skuNames(z.SKUs, r); names != "" {
+				added = append(added, fmt.Sprintf("%s（`%s`）", r, names))
+			} else {
+				added = append(added, r)
+			}
+		}
+	}
+	for _, r := range b.Model.Res {
+		if !slices.Contains(m.Res, r) {
+			if names := skuNames(b.SKUs, r); names != "" {
+				removed = append(removed, fmt.Sprintf("%s（`%s`）", r, names))
+			} else {
+				removed = append(removed, r)
+			}
+		}
+	}
+	for _, prev := range b.SKUs {
+		if slices.Contains(m.Res, prev.Res) && !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.ID == prev.ID }) {
+			removed = append(removed, fmt.Sprintf("失效通道 `%s`", prev.ID))
+		}
+	}
+	var altCostDrops []string
+	for _, x := range z.SKUs {
+		i := slices.IndexFunc(b.SKUs, func(y SKU) bool { return y.ID == x.ID })
+		if i < 0 {
+			if slices.Contains(b.Model.Res, x.Res) {
+				uLbl := unitLabel(x.Unit)
+				extra := ""
+				if x.Unit == "request" && m.Mode == "per_second" {
+					if primary, ok := primarySKU(tierPayload(z, x.Res, b), x.Res); ok && len(z.Updates) > 0 {
+						for _, g := range b.Groups {
+							if g.ID == z.Updates[0].ID {
+								t := z.Updates[0].Tiers
+								if len(t) == 0 && len(g.Cards) == 1 {
+									t = tiers(g.Cards[0])
+								}
+								if span := savings(x, primary, priceAt(t, m, x.Res), g.Factor); span != "无" {
+									extra = "，" + span + "更省钱"
+								}
+							}
+						}
+					}
+				}
+				added = append(added, fmt.Sprintf("%s 备选 `%s`（%s%s%s）", x.Res, x.ID, money(x.Cost), uLbl, extra))
+			}
+			continue
+		}
+		prev := b.SKUs[i]
+		primary, hasPrimary := primarySKU(tierPayload(z, x.Res, b), x.Res)
+		if rat(prev.Cost).Cmp(rat(x.Cost)) != 0 && (!hasPrimary || primary.ID != x.ID) {
+			altCostDrops = append(altCostDrops, fmt.Sprintf("`%s` %s→%s%s", x.ID, money(prev.Cost), money(x.Cost), unitLabel(x.Unit)))
+		}
+		if prev.Material != x.Material {
+			if x.Material == "all" {
+				added = append(added, fmt.Sprintf("`%s` 支持参考视频", x.ID))
+			} else {
+				removed = append(removed, fmt.Sprintf("`%s` 仅 0 视频", x.ID))
+			}
+		}
+	}
+	if len(altCostDrops) > 0 {
+		if len(altCostDrops) <= 2 {
+			altNotes = append(altNotes, strings.Join(altCostDrops, "、"))
+		} else {
+			altNotes = append(altNotes, fmt.Sprintf("%s 等 %d 条通道成本更新", altCostDrops[0], len(altCostDrops)))
+		}
+	}
+	for _, tag := range m.Tags {
+		if !slices.Contains(b.Model.Tags, tag) {
+			added = append(added, "标签「"+tag+"」")
+		}
+	}
+	for _, tag := range b.Model.Tags {
+		if !slices.Contains(m.Tags, tag) {
+			removed = append(removed, "标签「"+tag+"」")
+		}
+	}
+	if strings.Contains(b.Model.Best, fourK) != strings.Contains(m.Best, fourK) {
+		if strings.Contains(m.Best, fourK) {
+			added = append(added, "4K 失败全额退费提示")
+		} else {
+			removed = append(removed, "4K 失败全额退费提示")
+		}
+	}
+	if b.Model.ID == "" {
+		added = append(added, fmt.Sprintf("新模型 %s（%d–%d秒）", m.Label, m.Min, m.Max))
+	} else {
+		if b.Model.Label != m.Label {
+			other = append(other, fmt.Sprintf("名称 %s → %s", b.Model.Label, m.Label))
+		}
+		if b.Model.Min != m.Min || b.Model.Max != m.Max {
+			other = append(other, fmt.Sprintf("时长 %d–%d → %d–%d秒", b.Model.Min, b.Model.Max, m.Min, m.Max))
+		}
+		if b.Model.Frames != m.Frames {
+			if m.Frames {
+				added = append(added, "首尾帧")
+			} else {
+				removed = append(removed, "首尾帧")
+			}
+		}
+		if b.Model.Videos != m.Videos {
+			other = append(other, fmt.Sprintf("参考视频上限 %d → %d", b.Model.Videos, m.Videos))
+		}
+	}
+
+	if len(added) > 0 {
+		view.Notes = append(view.Notes, "**新增**："+strings.Join(added, " · "))
+	}
+	if len(removed) > 0 {
+		view.Notes = append(view.Notes, "**移除**："+strings.Join(removed, " · "))
+	}
+	if len(marginNotes) > 0 {
+		view.Notes = append(view.Notes, "**毛利**："+strings.Join(marginNotes, " · "))
+	}
+	if len(altNotes) > 0 {
+		view.Notes = append(view.Notes, "**按次备选**："+strings.Join(altNotes, " · "))
+	}
+	if len(other) > 0 {
+		view.Notes = append(view.Notes, "**调整**："+strings.Join(other, " · "))
+	}
+	return view
+}
+
 func diff(b baseline, z Payload) string {
 	var d details
 	d.changes(b.Model, z.Model)

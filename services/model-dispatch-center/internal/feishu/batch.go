@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -37,28 +37,36 @@ func (a Action) Valid() bool {
 
 func (s *Service) BatchCard(b store.Batch) map[string]any {
 	var parts []any
-	line := func(text string) {
-		parts = append(parts, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}})
-	}
+	canAct := (s.LongConn || s.Secret != "" && s.Token != "") && len(s.Allowed) > 0
 	buttons := func(id, approve, reject, suffix string) {
-		if !(s.LongConn || s.Secret != "" && s.Token != "") || len(s.Allowed) == 0 {
+		if !canAct {
 			return
 		}
-		var actions []any
-		for _, x := range [][3]string{{approve, "primary", "approve_"}, {reject, "default", "reject_"}} {
-			actions = append(actions, map[string]any{"tag": "button", "type": x[1], "text": map[string]string{"tag": "plain_text", "content": x[0]}, "value": Action{Batch: b.ID, Item: id, Hash: b.Hash, Decision: x[2] + suffix}})
-		}
-		parts = append(parts, map[string]any{"tag": "action", "actions": actions})
+		parts = append(parts, actionRow(
+			approve, "primary", Action{Batch: b.ID, Item: id, Hash: b.Hash, Decision: "approve_" + suffix},
+			reject, "default", Action{Batch: b.ID, Item: id, Hash: b.Hash, Decision: "reject_" + suffix},
+		))
 	}
 	count := 0
+	tables := 0
 	expired := !time.Now().Before(b.Expires)
 	color := "blue"
 	for i, x := range b.Items {
-		p := x.P
-		text := p.Diff
-		if text == "" {
-			text = p.Summary
+		if i > 0 {
+			parts = append(parts, hrElement())
 		}
+		p := x.P
+		modelName := ""
+		if len(p.Observations) > 0 {
+			modelName = p.Observations[0].Model
+		}
+		headerLine := fmt.Sprintf("**%d. %s** · %s", i+1, modelName, p.Kind)
+		if p.View != nil && p.View.GroupNote != "" {
+			headerLine += " <font color='grey'>(" + p.View.GroupNote + ")</font>"
+		}
+		parts = append(parts, mdElement(headerLine))
+		parts = append(parts, proposalBodyElements(p, &tables)...)
+
 		state := ""
 		switch x.State {
 		case "pending":
@@ -78,27 +86,22 @@ func (s *Service) BatchCard(b store.Batch) map[string]any {
 		case "failed":
 			state = "🔴 已拦截：" + x.Failure
 		}
-		check := "主站预检通过"
-		if p.Domain == "video.cc" && p.Action != "delist_model" {
-			check = "主站预检通过：账号路由可用，最低加价率达到 20%。"
-		}
-		line(fmt.Sprintf("【%d】%s · %s\n%s\n%s", i+1, p.Observations[0].Model, p.Kind, text, check))
 		if state == "" {
-			buttons(p.ID, "✅ 批准此项", "🚫 跳过此项", "item")
+			buttons(p.ID, "✅ 批准此项", "跳过此项", "item")
 		} else {
-			line(state)
+			parts = append(parts, mdElement("**"+state+"**"))
 		}
 	}
 	if len(b.Attention) > 0 {
-		line("⚠️ 本轮需关注项（已自动拦截）\n" + strings.Join(b.Attention, "\n"))
+		parts = append(parts, attentionElements(b.Attention)...)
 	}
 	if count > 0 {
-		line("⏰ 审批有效期至：" + b.Expires.In(time.FixedZone("CST", 8*3600)).Format("15:04:05") + "（北京时间）")
-		buttons("", "✅ 全部通过剩余项（自动串行上线）", "🚫 全部跳过剩余项", "all")
+		parts = append(parts, hrElement(), mdElement("<font color='grey'>路由与毛利底线(≥20%)已预检 · 有效至 "+b.Expires.In(time.FixedZone("CST", 8*3600)).Format("15:04")+"（北京时间）</font>"))
+		buttons("", "✅ 全部通过剩余项", "全部跳过", "all")
 	} else {
 		color = "grey"
 	}
-	return map[string]any{"config": map[string]bool{"wide_screen_mode": true, "update_multi": true}, "header": map[string]any{"template": color, "title": map[string]string{"tag": "plain_text", "content": fmt.Sprintf("📦 模型变更批量审批（共 %d 项待审）", count)}}, "elements": parts}
+	return cardV2(color, fmt.Sprintf("📦 模型变更批量审批（共 %d 项待审）", count), parts)
 }
 
 func (s *Service) BatchSnapshot(b store.Batch) []byte {
@@ -127,9 +130,15 @@ func (s *Service) Refresh(ctx context.Context, b store.Batch) error {
 	}
 	defer res.Body.Close()
 	var out struct {
-		Code *int `json:"code"`
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
 	}
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
+		code := -1
+		if out.Code != nil {
+			code = *out.Code
+		}
+		log.Printf("feishu: refresh batch card failed http=%d code=%d msg=%s", res.StatusCode, code, out.Msg)
 		return errors.New("批量审批卡刷新失败")
 	}
 	return nil

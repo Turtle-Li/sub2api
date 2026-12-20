@@ -231,3 +231,61 @@ func TestBatchReceiptRetryIdentity(t *testing.T) {
 		t.Fatal(a, retry, b)
 	}
 }
+
+func TestCardV2TableAndLimitFallback(t *testing.T) {
+	svc := &Service{
+		LongConn: true,
+		Allowed:  map[string]bool{"ou_owner": true},
+		Decide:   func(context.Context, Action, plugin.Approval) error { return nil },
+	}
+	plan := plugin.Plan{ID: "p_v2", Hash: "h_v2", Revisions: json.RawMessage(`{}`), Margin: json.RawMessage(`{}`), Factor: "1", Expires: time.Now().Add(time.Minute)}
+	prop := plugin.Proposal{
+		Domain:       "video.cc",
+		Action:       "upsert_model",
+		Kind:         "扩档",
+		Observations: []plugin.Observation{{Model: "seedance-2.6"}},
+		View: &plugin.CardView{
+			GroupNote: "分组 #50",
+			Rows: []plugin.CardRow{
+				{Tier: "**720p**", Before: "¥0.54/秒", After: "不变", Cost: "¥0.30 → **¥0.25/秒**"},
+				{Tier: "**1080p** 🆕", Before: "—", After: "**¥0.54/秒**", Cost: "¥0.30/秒"},
+			},
+			Notes: []string{"**新增**：1080p（`cc-sd2.6-1080`）"},
+		},
+	}
+	rawSnap := svc.Snapshot(prop, plan)
+	var snap cardSnapshot
+	if err := json.Unmarshal(rawSnap, &snap); err != nil || !snap.Schema2 {
+		t.Fatalf("expected schema 2.0 snapshot: %v %+v", err, snap)
+	}
+	cardStr := string(snap.Card)
+	for _, want := range []string{`"schema":"2.0"`, `"tag":"table"`, `"display_name":"档位"`, `"before":"—"`, `"tag":"column_set"`, `"type":"callback"`, "分组 #50"} {
+		if !strings.Contains(cardStr, want) {
+			t.Fatalf("missing %s in v2 card: %s", want, cardStr)
+		}
+	}
+	// Approving a v2 card keeps the table in v2 format and removes buttons
+	svc.rememberCard("p_v2", snap)
+	resolved := string(plugin.JSON(svc.buildResolvedCard("p_v2", "approve", true, time.Now())))
+	if !strings.Contains(resolved, `"schema":"2.0"`) || !strings.Contains(resolved, `"tag":"table"`) || !strings.Contains(resolved, `"template":"green"`) || strings.Contains(resolved, `"tag":"button"`) {
+		t.Fatalf("resolved v2 card should retain table and remove buttons: %s", resolved)
+	}
+	// Legacy v1 snapshot stays v1 on resolve (avoiding Feishu 230099 mismatch)
+	svc.rememberCard("p_v1", cardSnapshot{Title: "旧卡 · seedance-2.5", Body: "旧文本", Action: "update_price"})
+	resolvedV1 := string(plugin.JSON(svc.buildResolvedCard("p_v1", "approve", true, time.Now())))
+	if strings.Contains(resolvedV1, `"schema":"2.0"`) || !strings.Contains(resolvedV1, `"elements":[`) {
+		t.Fatalf("legacy v1 card must resolve as v1: %s", resolvedV1)
+	}
+	// Batch with 6 models caps native tables at 5 and gracefully degrades item 6 to markdown
+	var items []store.BatchItem
+	for i := range 6 {
+		p := prop
+		p.ID = fmt.Sprintf("item_%d", i)
+		p.Observations = []plugin.Observation{{Model: fmt.Sprintf("seedance-2.%d", i)}}
+		items = append(items, store.BatchItem{P: p, State: "pending"})
+	}
+	batchJSON := string(plugin.JSON(svc.BatchCard(store.Batch{ID: "b6", Hash: "hb", Expires: time.Now().Add(time.Minute), Items: items})))
+	if strings.Count(batchJSON, `"tag":"table"`) != 5 || !strings.Contains(batchJSON, "• **1080p** 🆕：— → **¥0.54/秒**") {
+		t.Fatalf("expected 5 native tables + 1 markdown fallback: %s", batchJSON)
+	}
+}

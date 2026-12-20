@@ -118,9 +118,9 @@ func TestPublish(t *testing.T) {
 					json.NewDecoder(r.Body).Decode(&msg)
 					if msg["msg_type"] == "interactive" {
 						cards.Add(1)
-						fields := []string{"本次变更明细", "改前 → 改后", "720p 售价：¥0.36/秒 → ¥0.40/秒", "cc-sd2.5-720 成本：¥0.20/秒 → ¥0.22/秒", "毛利地板", "plan_hash", "revisions", "有效期"}
+						fields := []string{`"schema":"2.0"`, `"tag":"table"`, "720p", "¥0.36/秒", "¥0.40/秒", "¥0.20", "¥0.22/秒", "毛利底线", "plan_hash", "revisions", "有效至"}
 						if scenario == "delist" {
-							fields = []string{"视频模型下架审批", model, "seedance-2.6", "14 天", "白名单", "历史任务", "plan_hash", "revisions"}
+							fields = []string{`"schema":"2.0"`, "模型下架审批", model, "seedance-2.6", "14 天", "白名单", "历史任务", "plan_hash", "revisions"}
 							if strings.Contains(string(plugin.JSON(msg)), "主渠道") {
 								t.Error("irrelevant pricing checks")
 							}
