@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
@@ -149,7 +150,7 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 		if !validDelist(p, v) || plan.Risk != "L2" || plan.Eligible || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
 			return false
 		}
-	} else if p.Action == "restore_model" && (plan.Risk != "L2" || plan.Eligible) {
+	} else if (p.Action == "restore_model" || p.Action == "upsert_model") && (plan.Risk != "L2" || plan.Eligible) {
 		return false
 	} else if len(v.Updates) > 0 && (json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0) {
 		return false
@@ -168,20 +169,88 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 	return true
 }
 
+func originalCard(b baseline, group int64) (Card, bool) {
+	for _, g := range b.Groups {
+		if g.ID == group && len(g.Cards) == 1 {
+			return g.Cards[0], true
+		}
+	}
+	return Card{}, false
+}
+
+// Recheck the frozen proposal, including cards created before a policy upgrade.
+func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
+	if p.Action != "upsert_model" && p.Action != "update_price" {
+		return true
+	}
+	if len(v.Model.Res) == 0 || slices.ContainsFunc(v.SKUs, func(x SKU) bool { return !slices.Contains(v.Model.Res, x.Res) }) {
+		return false
+	}
+	structural := b.Model.ID != "" && !slices.Equal(b.Model.Res, v.Model.Res)
+	if structural && (p.Action != "upsert_model" || p.Risk != plugin.L2 || p.Mode != "" && p.Mode != "l2") {
+		return false
+	}
+	for _, r := range b.Model.Res {
+		if !slices.Contains(v.Model.Res, r) && !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool {
+			return o.ShrinkRes == r && o.Model == v.Model.ID && o.Risk == plugin.L2
+		}) {
+			return false
+		}
+	}
+	for _, u := range v.Updates {
+		card, exists := originalCard(b, u.ID)
+		if !exists {
+			if b.Model.ID != "" {
+				return false
+			}
+			continue
+		}
+		if p.Action == "update_price" && card.Owner != "dispatch" {
+			return false
+		}
+		if len(u.Tiers) == 0 {
+			if structural || p.Action == "update_price" {
+				return false
+			}
+			continue
+		}
+		if card.Lock != nil && time.Now().Before(*card.Lock) || !structural && card.Owner != "dispatch" || p.Kind == "成本更新" {
+			return false
+		}
+		old := tiers(card)
+		for k, price := range old {
+			r, _, _ := strings.Cut(k, ":")
+			if !slices.Contains(v.Model.Res, r) {
+				if _, ok := u.Tiers[k]; ok {
+					return false
+				}
+				continue
+			}
+			cmp := rat(u.Tiers[k]).Cmp(rat(price))
+			if cmp < 0 || structural && cmp != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 	var v Payload
 	if p.Action == "delist_model" {
 		if json.Unmarshal(p.Video, &v) != nil || !validDelist(p, v) {
-			return errors.New("invalid L2 delisting")
+			return errors.New("下架申请不符合二级审批要求")
 		}
 		return nil
 	}
-	bad := errors.New("primary SKU floor failed")
+	bad := errors.New("主渠道加价地板或价卡保护校验失败")
 	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && p.Action != "restore_model" {
 		return bad
 	}
 	var before baseline
-	_ = json.Unmarshal(p.Before, &before)
+	if json.Unmarshal(p.Before, &before) != nil || !validTierPatch(p, v, before) {
+		return bad
+	}
 	if p.Action == "restore_model" {
 		if p.Mode != "l2" || p.Risk != plugin.L2 || len(v.SKUs) != 0 || !v.Dry {
 			return bad
@@ -193,13 +262,14 @@ func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 			return bad
 		}
 		if len(u.Tiers) == 0 {
-			for _, g := range before.Groups {
-				if g.ID == u.ID && len(g.Cards) == 1 {
-					u.Tiers = tiers(g.Cards[0])
-				}
-			}
+			card, _ := originalCard(before, u.ID)
+			u.Tiers = tiers(card)
 		}
-		if !check(v, u, f, before) {
+		expected := len(v.Model.Res)
+		if v.Model.Mode == "base_plus_second" {
+			expected *= 2
+		}
+		if len(u.Tiers) != expected || !check(v, u, f, before) {
 			return bad
 		}
 	}
@@ -333,7 +403,14 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 			return false
 		}
 		card := cards[0]
-		if card.Revision != rev || card.CardRevision != 0 && card.CardRevision != rev || card.Owner != "dispatch" || card.Mode != want.Mode || card.Currency != "CNY" || len(card.Tiers) != len(u.Tiers) {
+		owner := "dispatch"
+		if orig, ok := originalCard(b, u.ID); ok {
+			owner = orig.Owner
+			if !reflect.DeepEqual(card.Lock, orig.Lock) {
+				return false
+			}
+		}
+		if card.Revision != rev || card.CardRevision != 0 && card.CardRevision != rev || card.Owner != owner || card.Mode != want.Mode || card.Currency != "CNY" || len(card.Tiers) != len(u.Tiers) {
 			return false
 		}
 		for k, x := range u.Tiers {

@@ -128,6 +128,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	physical := map[string]offer{}
 	conflicts := map[string]bool{}
 	present := map[string]bool{}
+	presentTier := map[string]bool{}
 	for _, raw := range feed.Data {
 		id := strings.TrimSpace(raw.Name)
 		if id == "" || len(owners[id]) == 0 && (len(id) > 128 || !names.MatchString(id)) {
@@ -166,13 +167,14 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				continue
 			}
 			present[x.Model] = true // Conflict is not evidence of absence.
+			presentTier[x.Model+":"+x.Res] = true
 			if conflicts[id] {
 				continue
 			}
 			o := plugin.Observation{Model: x.Model, SKU: id, Tier: x.Model + ":" + x.Res, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
 			o.Internal = exists && slices.Contains(m.Res, x.Res) && m.Mode == "per_second" && x.Unit == "request"
 			material := row.material
-			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && rat(x.Cost).Cmp(rat(row.cost)) == 0 && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
+			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
 				material = x.Material
 			}
 			if known {
@@ -201,8 +203,21 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	if len(out) > 0 {
 		for _, id := range slices.Sorted(maps.Keys(models)) {
 			m := models[id]
-			if !present[id] && (m.Status == "active" || m.Status == "canary") {
+			if m.Status != "active" && m.Status != "canary" {
+				continue
+			}
+			if !present[id] {
 				out = append(out, plugin.Observation{SKU: "missing:" + id, Model: id, Tier: id + ":delist", Missing: true, Risk: plugin.L2, Capability: m.Hash})
+				continue
+			}
+			for _, res := range m.Res {
+				tier := id + ":" + res
+				if presentTier[tier] || slices.ContainsFunc(reg.SKUs, func(x SKU) bool {
+					return x.Model == id && x.Res == res && conflicts[x.ID]
+				}) {
+					continue
+				}
+				out = append(out, plugin.Observation{SKU: "missing_tier:" + tier, Model: id, Tier: tier, ShrinkRes: res, Risk: plugin.L2, Capability: m.Hash})
 			}
 		}
 	}

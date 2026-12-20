@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,7 @@ func TestNoVideoMaterialNoise(t *testing.T) {
 
 func TestFlash25GrandfatheredTier(t *testing.T) {
 	b := legacy("seedance-2.5-flash", "per_second", 5, map[string]N{"720p": "0.360000", "480p": "0.30"}, "480p", "720p")
+	b.Groups[0].Cards[0].Owner = ""
 	rows := []offer{channel(&b, "cc-sd2.5-flash-480", "480p", "all", "second", "0.15"), channel(&b, "cc-sd2.5-flash-720", "720p", "nv", "second", "0.20")}
 	rows[1].Price = 0.16
 	for i := range 4 {
@@ -99,7 +101,7 @@ func TestFlash25GrandfatheredTier(t *testing.T) {
 	p := replay(t, b, rows...)[0]
 	p.Mode = "l2"
 	var z Payload
-	if p.Kind != "调价" || p.Risk != plugin.L2 || json.Unmarshal(p.Video, &z) != nil || (&Plugin{}).CheckPlan(p, "1") != nil || z.Model.Videos != 5 || z.Updates[0].Tiers["720p"] != "0.29" || z.Updates[0].Tiers["480p"] != "0.30" || !strings.HasPrefix(p.Summary, heading) || !strings.Contains(p.Summary, "¥0.36/秒 → ¥0.29/秒（↓19.4%）") || !strings.Contains(p.Summary, "¥0.20/秒 → ¥0.16/秒（↓20.0%）") || strings.Count(p.Summary, "¥4.40/次 → ¥3.30/次（↓25.0%）") != 4 {
+	if p.Kind != "成本更新" || p.Action != "upsert_model" || len(p.RetailTiers) != 0 || p.Risk != plugin.L2 || json.Unmarshal(p.Video, &z) != nil || (&Plugin{}).CheckPlan(p, "1") != nil || z.Model.Videos != 5 || z.Updates[0].Tiers == nil || len(z.Updates[0].Tiers) != 0 || !strings.HasPrefix(p.Summary, heading) || !strings.Contains(p.Summary, "售价保持不变（¥0.36/秒") || !strings.Contains(p.Diff, "44.4% → 55.6%") || !strings.Contains(p.Summary, "¥0.20/秒 → ¥0.16/秒（↓20.0%）") || strings.Count(p.Summary, "¥4.40/次 → ¥3.30/次（↓25.0%）") != 4 {
 		t.Fatal(p.Summary)
 	}
 	for i := range rows {
@@ -113,18 +115,21 @@ func TestFlash25GrandfatheredTier(t *testing.T) {
 }
 
 func TestKlingMissing1080(t *testing.T) {
-	b := legacy("kling-4.5-ref", "base_plus_second", 0, map[string]N{"480p:base": "3", "480p:step": "0.5", "1080p:base": "4", "1080p:step": "0.65"}, "480p", "1080p")
+	b := legacy("kling-4.5-ref", "base_plus_second", 0, map[string]N{"480p:base": "4.40", "480p:step": "0.18", "1080p:base": "4", "1080p:step": "0.65"}, "480p", "1080p")
+	b.Groups[0].Cards[0].Owner = ""
 	o := channel(&b, "cc-kling-4.5-t-480", "480p", "all", "request", "2")
 	channel(&b, "cc-kling-4.5-t-1080", "1080p", "all", "request", "2")
 	o.Price = 1.5
 	p := replay(t, b, o)[0]
-	if p.Risk != plugin.L3 || !strings.Contains(p.Summary, "1080p 档位在上游目录中已缺失") || !strings.Contains(p.Summary, "cc-kling-4.5-t-1080") {
+	var z Payload
+	if p.Risk != plugin.L2 || p.Kind != "缩档" || json.Unmarshal(p.Video, &z) != nil || (&Plugin{}).CheckPlan(p, "1") != nil || len(z.SKUs) != 1 || !slices.Equal(z.Model.Res, []string{"480p"}) || !slices.Contains(z.Model.Tags, "最高480P") || len(z.Updates[0].Tiers) != 2 || z.Updates[0].Tiers["480p:base"] != "4.40" || z.Updates[0].Tiers["480p:step"] != "0.18" || !strings.Contains(p.Summary, "➖ 去掉了什么") || !strings.Contains(p.Summary, "移除档位价卡") || !strings.Contains(p.Summary, "cc-kling-4.5-t-1080") {
 		t.Fatal(p.Summary)
 	}
 }
 
 func TestSeedance20LostAllAndExpansion(t *testing.T) {
-	b := legacy("seedance-2.0", "base_plus_second", 3, map[string]N{"720p:base": "4.200000", "720p:step": "0.60"}, "720p")
+	b := legacy("seedance-2.0", "base_plus_second", 3, map[string]N{"720p:base": "4.200000", "720p:step": "0.15"}, "720p")
+	b.Groups[0].Cards[0].Owner = ""
 	nv := channel(&b, "cc-sd2-720", "720p", "nv", "request", "2")
 	all := channel(&b, "sd-2-c8", "720p", "all", "request", "2")
 	add := offer{Name: "cc-sd2-480", Price: 1.5, Groups: []string{"default"}}
@@ -140,7 +145,7 @@ func TestSeedance20LostAllAndExpansion(t *testing.T) {
 		t.Fatal(p.Summary)
 	}
 	tiers := z.Updates[0].Tiers
-	if tiers["480p:base"] != "2.30" || tiers["480p:step"] != "0.38" || tiers["720p:base"] != "4.200000" || tiers["720p:step"] != "0.60" || !strings.Contains(p.Summary, "720p → 480p / 720p") || !strings.Contains(p.Summary, "保持不变") {
+	if tiers["480p:base"] != "2.30" || tiers["480p:step"] != "0.38" || tiers["720p:base"] != "4.200000" || tiers["720p:step"] != "0.15" || !strings.Contains(p.Summary, "新增分辨率：480p") || !strings.Contains(p.Summary, "人工价卡保留原价") {
 		t.Fatal(tiers, p.Summary)
 	}
 	add.Unit = "minute"
@@ -158,7 +163,7 @@ func TestRepairAndManualReasons(t *testing.T) {
 	b := legacy("seedance-2.6-flash", "per_second", 0, map[string]N{"720p": "0.36"}, "720p")
 	o := channel(&b, "cc-sd2.6-flash-720", "720p", "all", "second", "0.20")
 	b.Groups[0].Cards[0].Owner = "manual"
-	o.Price = 0.16
+	o.Price = 0.24
 	p := replay(t, b, o)[0]
 	if p.Risk != plugin.L3 || !strings.Contains(p.Summary, "人工价卡") || !strings.Contains(p.Summary, "#50") {
 		t.Fatal(p.Summary)
@@ -167,7 +172,7 @@ func TestRepairAndManualReasons(t *testing.T) {
 	b.Model.Label = b.Model.ID
 	b.Model.Frames = false
 	p = replay(t, b, o)[0]
-	if p.Kind != "规格修复" || !strings.Contains(p.Summary, "名称：seedance-2.6-flash → Seedance 2.6 Flash") || !strings.Contains(p.Summary, "首尾帧：不支持 → 支持") || !strings.Contains(p.Summary, "用户售价不变") {
+	if p.Kind != "规格修复" || !strings.Contains(p.Summary, "名称：seedance-2.6-flash → Seedance 2.6 Flash") || !strings.Contains(p.Summary, "首尾帧：不支持 → 支持") || !strings.Contains(p.Summary, "售价保持不变") {
 		t.Fatal(p.Summary)
 	}
 }

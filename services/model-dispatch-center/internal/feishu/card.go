@@ -217,6 +217,9 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	}
 	cst := time.FixedZone("CST", 8*3600)
 	text := strings.TrimSpace(p.Summary)
+	if text == "" {
+		text = p.Diff
+	}
 	if p.Action != "delist_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
 		text += fmt.Sprintf("\n\n✅ 主站预检：本次分组的账号路由与毛利地板（加价率至少 20%%）通过，最低有效倍率 %s。实际可售档位以提交时的有效报价和账号权限为准。", v.Factor)
 	}

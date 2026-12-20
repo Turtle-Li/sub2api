@@ -84,7 +84,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.holder = req["holder_id"].(string)
 		data = mainclient.Lease{Holder: s.holder, Fence: 17, Key: "dispatch_leader", Acquired: true, Expires: time.Now().Add(time.Minute)}
 	case "capabilities":
-		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"720p"}, "ratios": []string{"16:9"}}}
+		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"480p", "720p", "1080p", "4k"}, "ratios": []string{"16:9"}}}
 	case "/v1/chat/completions":
 		s.ai++
 		if s.mode == "ai429" {
@@ -162,6 +162,18 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.reg.Models = slices.DeleteFunc(s.reg.Models, func(m videocc.Spec) bool { return m.ID == z.Model.ID })
 			s.reg.SKUs = slices.DeleteFunc(s.reg.SKUs, func(x videocc.SKU) bool { return x.Model == z.Model.ID })
 			s.group.Allow = slices.DeleteFunc(s.group.Allow, func(id string) bool { return id == z.Model.ID })
+			card := videocc.Card{Model: z.Model.ID, Owner: "dispatch", Mode: z.Model.Mode, Currency: "CNY"}
+			for _, c := range s.group.Cards {
+				if c.Model == z.Model.ID {
+					card = c
+				}
+			}
+			card.Revision = s.pointer
+			if len(z.Updates[0].Tiers) > 0 {
+				card.CardRevision = s.pointer
+				card.Hash = "card"
+				card.Tiers = z.Updates[0].Tiers
+			}
 			s.group.Cards = slices.DeleteFunc(s.group.Cards, func(c videocc.Card) bool { return c.Model == z.Model.ID })
 			for i := range s.group.Cards {
 				s.group.Cards[i].Revision = s.pointer
@@ -169,7 +181,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.reg.Models = append(s.reg.Models, z.Model)
 			s.reg.SKUs = append(s.reg.SKUs, z.SKUs...)
 			s.group.Allow = append(s.group.Allow, z.Model.ID)
-			s.group.Cards = append(s.group.Cards, videocc.Card{Model: z.Model.ID, Owner: "dispatch", Mode: z.Model.Mode, Currency: "CNY", Revision: s.pointer, CardRevision: s.pointer, Hash: "card", Tiers: z.Updates[0].Tiers})
+			s.group.Cards = append(s.group.Cards, card)
 			result.Pointer = s.pointer
 			result.New = fmt.Sprintf("r%d", s.pointer)
 			result.Publication = result.New

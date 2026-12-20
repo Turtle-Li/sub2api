@@ -147,6 +147,9 @@ func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Gr
 		notice = "模型广场立即隐藏（公示 0 天）"
 	}
 	summary := fmt.Sprintf("%s 全部 SKU 连续缺失，已确认至少 6 次、持续至少 %g 小时。\n建议正式下架并移出托管分组白名单 %v，不改价。\n%s。推荐替代模型：%s。\n不影响在途及历史任务的查询、下载与结算。", m.ID, window.Hours(), affected, notice, repl)
-	summary = fmt.Sprintf("状态：%s → 已下架；白名单：%v → 移除。\n", m.Status, affected) + summary
+	d := details{removed: []string{summary}}
+	d.retail(modelBase(Registry{Models: models}, groups, m.ID), payload)
+	d.prices = append(d.prices, "仅停止新订单，保留原价卡和采购成本。")
+	summary = d.String()
 	return plugin.Proposal{Kind: "下架", Diff: summary, Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: heading + summary}, nil
 }

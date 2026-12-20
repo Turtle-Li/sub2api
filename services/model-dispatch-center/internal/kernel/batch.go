@@ -23,6 +23,9 @@ type rebaser interface {
 }
 
 func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
+	if strings.Contains(codes, "TIER_SHRINK_EVIDENCE_STALE") {
+		return "主站目录尚未确认档位下线：目录可能已过期、仍在确认缺失，或通道已恢复或存在冲突。已暂停缩档，等待下一次核实。"
+	}
 	if strings.Contains(codes, "account_route_unavailable") || strings.Contains(codes, "no_route:") {
 		if src, ok := k.Sources[p.Domain].(interface {
 			RouteReason(plugin.Proposal, string, string) string
@@ -36,6 +39,10 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 
 	var skus []string
 	for _, o := range p.Observations {
+		if o.ShrinkRes != "" {
+			skus = append(skus, o.Model+" 的 "+o.ShrinkRes+" 档位")
+			continue
+		}
 		skus = append(skus, fmt.Sprintf("%s (%s)", o.SKU, o.Tier))
 	}
 	why := "主站预检未返回可执行的风险等级、能力门或试运行结果。"

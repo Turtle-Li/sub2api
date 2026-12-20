@@ -53,11 +53,22 @@ func fourModels(t *testing.T) (*Kernel, *siteFixture, store.Batch) {
 		m.Tags = []string{"原标签"}
 		sku := fmt.Sprintf("cc-sd2.%d-720", n)
 		site.reg.SKUs = append(site.reg.SKUs, videocc.SKU{ID: sku, Model: m.ID, Unit: "second", Cost: "0.20", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: m.Min, Max: m.Max})
-		data = append(data, map[string]any{"model_name": sku, "model_price": 0.16, "enable_groups": []string{"default"}})
-		card := videocc.Card{Model: m.ID, Revision: 1, CardRevision: 1, Owner: "dispatch", Currency: "CNY", Mode: m.Mode, Tiers: map[string]videocc.N{"720p": "0.36"}}
-		if n == 4 {
-			card.Owner = "manual"
+		price := 0.16
+		card := videocc.Card{Model: m.ID, Revision: 1, CardRevision: 1, Owner: "", Currency: "CNY", Mode: m.Mode, Tiers: map[string]videocc.N{"720p": "0.36"}}
+		switch n {
+		case 1:
+			m.Res = []string{"720p", "1080p"}
+			x := site.reg.SKUs[0]
+			x.ID = "cc-sd2.1-1080"
+			x.Res = "1080p"
+			site.reg.SKUs = append(site.reg.SKUs, x)
+			card.Tiers["1080p"] = "0.54"
+		case 3:
+			data = append(data, map[string]any{"model_name": "cc-sd2.3-1080", "model_price": .3, "enable_groups": []string{"default"}})
+		case 4:
+			price = .25 // requires a retail increase on a protected card
 		}
+		data = append(data, map[string]any{"model_name": sku, "model_price": price, "enable_groups": []string{"default"}})
 		site.reg.Models = append(site.reg.Models, m)
 		site.group.Allow = append(site.group.Allow, m.ID)
 		site.group.Cards = append(site.group.Cards, card)
@@ -84,10 +95,39 @@ func fourModels(t *testing.T) (*Kernel, *siteFixture, store.Batch) {
 		t.Fatal(e)
 	}
 	b := loadBatch(t, k)
-	if len(b.Items) != 3 || len(b.Attention) != 1 || site.cards != 1 || len(site.alerts) != 0 || strings.Count(site.cardJSON, "¥0.36/秒 → ¥0.29/秒") != 3 || !strings.Contains(site.cardJSON, "人工价卡") || strings.Count(site.cardJSON, "approve_item") != 3 || !strings.Contains(site.cardJSON, "共 3 项待审") {
+	if len(b.Items) != 3 || len(b.Attention) != 1 || site.cards != 1 || len(site.alerts) != 0 || strings.Count(site.cardJSON, "售价保持不变（¥0.36/秒") != 3 || !strings.Contains(site.cardJSON, "人工价卡") || strings.Count(site.cardJSON, "approve_item") != 3 || !strings.Contains(site.cardJSON, "共 3 项待审") {
 		t.Fatal(site.cardJSON, site.alerts)
 	}
+	for i, kind := range []string{"缩档", "成本更新", "扩档"} {
+		if b.Items[i].P.Kind != kind || !strings.Contains(b.Items[i].P.Diff, "💰 价格变化") {
+			t.Fatal(i, b.Items[i].P.Kind)
+		}
+	}
 	return k, site, b
+}
+
+func TestTierBatchRebaseAll(t *testing.T) {
+	k, site, b := fourModels(t)
+	if e := k.Decide(t.Context(), batchAction(b, "approve_item", 0), ref("one")); e != nil {
+		t.Fatal(e)
+	}
+	if e := k.Decide(t.Context(), batchAction(b, "approve_all", -1), ref("rest")); e != nil {
+		t.Fatal(e)
+	}
+	after := loadBatch(t, k)
+	for _, item := range after.Items {
+		if item.State != "verified" {
+			t.Fatal(item.State, item.Failure)
+		}
+	}
+	if site.applies != 3 || strings.Join(site.plans[3:], ",") != "seedance-2.1:r1,seedance-2.2:r2,seedance-2.3:r3" {
+		t.Fatal(site.plans)
+	}
+	for _, c := range site.group.Cards {
+		if c.Owner != "" || c.Tiers["720p"] != "0.36" || c.Model == "seedance-2.1" && len(c.Tiers) != 1 || c.Model == "seedance-2.2" && c.CardRevision != 1 || c.Model == "seedance-2.3" && c.Tiers["1080p"] != "0.54" {
+			t.Fatal(c)
+		}
+	}
 }
 
 func callbackBody(t *testing.T, k *Kernel, a feishu.Action, nonce string) string {

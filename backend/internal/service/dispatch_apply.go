@@ -68,7 +68,7 @@ func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, l
 	if b.Force {
 		return invalidDispatch()
 	}
-	for _, code := range []string{"DELIST_EVIDENCE_STALE", "MANUAL_OWNED_CARD", "MANUAL_CARD_MISMATCH", "price_change_cooldown", "price_decrease_cooldown"} {
+	for _, code := range []string{"DELIST_EVIDENCE_STALE", "TIER_SHRINK_EVIDENCE_STALE", "MANUAL_OWNED_CARD", "MANUAL_CARD_MISMATCH", "price_change_cooldown", "price_decrease_cooldown"} {
 		if slices.Contains(live.Blockers, code) || slices.Contains(p.Blockers, code) {
 			return reject(409, code)
 		}
@@ -178,8 +178,12 @@ func patchDispatchGroup(g dispatchGroup, m ccModelSpec, u dispatchUpdate) dispat
 		c.PricingRevision = g.Revision + 1
 		g.Cards = replaceOrAppendModelPricingCard(g.Cards, m.ID, c)
 	} else if m.orderable() && len(u.Tiers) > 0 {
-		c := cloneOrInitModelCard(g.card(m.ID), PlatformOpenAI, m.ID, BillingModeVideo, PricingCurrencyCNY)
+		orig := g.card(m.ID)
+		c := cloneOrInitModelCard(orig, PlatformOpenAI, m.ID, BillingModeVideo, PricingCurrencyCNY)
 		c.ManagedBy = "dispatch"
+		if orig != nil {
+			c.ManagedBy = orig.ManagedBy
+		}
 		c.PricingRevision = g.Revision + 1
 		c.BillingMode = BillingModeVideo
 		c.Currency = PricingCurrencyCNY
@@ -401,6 +405,12 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	if saved.Proposal.Action == "delist_model" && !delistEvidence(old, b.Video.Model.ID) {
 		return nil, reject(409, "DELIST_EVIDENCE_STALE")
 	}
+	if saved.Proposal.Action == "upsert_model" && b.Video != nil {
+		id := b.Video.Model.ID
+		if removed := removedTiers(old.models[id], next.models[id]); len(removed) > 0 && !tierShrinkEvidence(old, id, removed) {
+			return nil, reject(409, "TIER_SHRINK_EVIDENCE_STALE")
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -411,7 +421,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		for gid := range after {
 			d.publish.invalidatePostCommitCaches(verifyCtx, gid, nil, "")
 		}
-		if err = d.verifyPublish(verifyCtx, next, after, b.Video); err != nil {
+		if err = d.verifyPublish(verifyCtx, old, next, after, b.Video); err != nil {
 			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer stop()
 			if err = d.compensate(rollbackCtx, old, next, before, after, b.Site, key); err != nil {
@@ -446,7 +456,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	err = savePublicationStatus(verifyCtx, d.db, b.Site, key, publicationVerified)
 	return res, err
 }
-func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot, expected map[int64]dispatchGroup, v *dispatchVideo) error {
+func (d *DispatchRuntime) verifyPublish(ctx context.Context, old, r *registrySnapshot, expected map[int64]dispatchGroup, v *dispatchVideo) error {
 	if err := d.refresh(ctx); err != nil {
 		return err
 	}
@@ -488,11 +498,11 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, r *registrySnapshot
 		}
 		m := r.models[v.Model.ID]
 		if m.orderable() {
-			if !dispatchRouteOK(ctx, r, m, g, dispatchUpdate{Group: id, Action: "keep"}, accounts[id]) {
+			if !dispatchRouteOK(ctx, old, r, m, g, dispatchUpdate{Group: id, Action: "keep"}, accounts[id]) {
 				return revisionConflict()
 			}
 			p := dispatchPlan{Margin: dispatchMap{"primary_checks": []dispatchMap{}, "fallback_windows": []dispatchMap{}}}
-			p.auditDispatchTariff(m, r.available(m.ID, false), dispatchTiers(g.card(m.ID), m), g.Factor)
+			p.auditDispatchTariff(old, m, r.available(m.ID, false), dispatchTiers(g.card(m.ID), m), g.Factor)
 			if len(p.Blockers) > 0 {
 				return revisionConflict()
 			}

@@ -55,14 +55,15 @@ func (*Plugin) RouteReason(p plugin.Proposal, raw string, revision string) strin
 	m := z.Model
 	if json.Unmarshal([]byte(raw), &a) == nil && revision != "" && a.Revision == revision && a.Available != nil {
 		for _, res := range a.Declared[m.ID] {
-			if !slices.Contains(a.Available[m.ID], res) {
+			// A partial diagnostic payload may contain only the model ID.
+			if (len(m.Res) == 0 || slices.Contains(m.Res, res)) && !slices.Contains(a.Available[m.ID], res) {
 				return fmt.Sprintf("声明的 %s 档位在上游目录中已缺失可用通道（如 %s），导致主站路由预检未通过；请确认是否下架该档位或核查账号策略。", res, skuNames(b.SKUs, res))
 			}
 		}
 	}
 	for _, res := range m.Res {
 		if m.Videos > 0 && tierPayload(z, res, b).Model.Videos == 0 && !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.Res == res && live(x) && x.Material == "all" }) {
-			return fmt.Sprintf("%s 档位历史基线仅支持无视频(nv)通道 %s；模型声明最多 %d 段参考视频。调度中心已兼容，主站仍未通过路由预检，请核对主站分档参考视频规则与账号授权。", res, skuNames(b.SKUs, res), m.Videos)
+			return fmt.Sprintf("%s 档位沿用仅支持无参考视频的历史通道（nv）：%s。主站路由预检未通过，请核查这些通道的可用性、画幅、时长和账号授权。", res, skuNames(b.SKUs, res))
 		}
 	}
 	return ""

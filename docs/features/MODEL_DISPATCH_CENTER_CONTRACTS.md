@@ -239,7 +239,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 }
 ```
 **服务端硬校验规则**：
-1. `manual`（含旧卡空归属）不可由普通动作改写或接管，`MANUAL_OWNED_CARD` 是 **blocker**，L2 也不能覆盖；`force_override_manual=true` 无效且拒绝。`upsert_model` 不传价格时保留原卡；下架只移除白名单。独立接管必须 `action="adopt_manual_card"`、`requested_mode="l2"`，仅传原 `model_spec.id`、空 `skus`，`group_updates` 示例：`{"group_id":50,"allowlist_action":"keep","expected_pricing_revision":8,"expected_card_revision":0,"expected_card_hash":"<catalog.card_hash>","target_managed_by":"dispatch","tiers":{}}`。从 `/catalog` 对应 `price_cards[]` 原样取 `card_revision`（0 也必传）和 `card_hash`，纳入 Plan Hash，版本或指纹不匹配阻断 `MANUAL_CARD_MISMATCH`。Apply 必须携带人工审批及相同 payload；只接管，不改价，后续调价重新 Plan；
+1. `manual`（含旧卡空归属）不可由普通动作修改保留档位售价或接管（仅结构增删档例外，见 §4.3），`MANUAL_OWNED_CARD` 是 **blocker**，L2 也不能覆盖；`force_override_manual=true` 无效且拒绝。`upsert_model` 不传价格时保留原卡；下架只移除白名单。独立接管必须 `action="adopt_manual_card"`、`requested_mode="l2"`，仅传原 `model_spec.id`、空 `skus`，`group_updates` 示例：`{"group_id":50,"allowlist_action":"keep","expected_pricing_revision":8,"expected_card_revision":0,"expected_card_hash":"<catalog.card_hash>","target_managed_by":"dispatch","tiers":{}}`。从 `/catalog` 对应 `price_cards[]` 原样取 `card_revision`（0 也必传）和 `card_hash`，纳入 Plan Hash，版本或指纹不匹配阻断 `MANUAL_CARD_MISMATCH`。Apply 必须携带人工审批及相同 payload；只接管，不改价，后续调价重新 Plan；
 2. LLM 利润门换算：凡写入 `profit_min_margin` 时，请求侧只传 `suggested_markup_rate`，主站服务端自动换算 `g = m / (1 + m)` 并校验 `g + buffer < 1`，一期 LLM 永远返回 `l1_eligible = false`；
 3. 能力矩阵越界（未知 `protocol_adapter` / 分辨率 / 画幅 / 材质 / 源站）：`effective_risk_level = "L3"`、`l1_eligible = false` 并写入 `blockers`。
 
@@ -274,7 +274,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
   1. 验急停开关 `dispatch_writes_enabled`（及 L1 时的 `dispatch_l1_enabled`）、`site_instance_id`、幂等键；
   2. 验能力版本门（不满足返回 `409 CAPABILITY_GATE_BLOCKED`）；
   3. 校验 CAS（`pointer_version` 与 `group_pricing_revisions`，冲突返回 `409 REVISION_CONFLICT`）；
-  4. 在锁内重算方案，复核不可越过的 `manual`、下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；
+  4. 在锁内重算方案，复核不可越过的 `manual`、缩档及下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；
   5. **顺序保证（防毒丸）**：先写入 `video_model_registry_revisions` + 更新 `video_model_registry_models` + 移动 `video_model_registry_pointer` + 广播 Redis `video_registry_changed` → 再更新目标分组价格卡（递增 `pricing_revision`）与白名单；
   6. **回读自检**：校验新指针、完整不可变 payload（模型规格、分辨率、SKU 集合、能力及摘要）、分组版本、白名单和全价卡，并复核路由/利润门；失败仅尝试有围栏的补偿，不能把验证失败视为已回滚。
 - Apply Response:
@@ -324,7 +324,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 
 - 仅已满足 CC 专用能力与源站限制的账号可配置 `credentials.cc_sku_policy`，例如 `{"mode":"registry_managed","allowed_families":["seedance"],"allowed_adapters":["cc_seedance_v1"],"denied_skus":["cc-example"],"policy_revision":1}`。默认 `exact` 保留原行为（映射非空须有完全相等的 SKU → SKU，无通配或改写；未配置或空映射仍限 CC 专用账号）。`registry_managed` 免枚举，不免当前/候选注册表、协议、家族、源站、状态与分组校验。两模式均先拒绝黑名单，非空家族和适配器列表均须命中；未知模式拒绝。`policy_revision` 可选非负 int64。
 - 只取成功目录中包含 `default` 的行，`model_price × group_ratio.default` 十进制乘法四舍五入至 6 位，倍率缺失按 1，非法倍率拒绝；描述含独立的 `0视频`（可有空格）标为 `nv`，否则 `all`。同 SKU 同成本同材质合并，不一致隔离该 SKU。`catalog_state` 的目录状态 `fresh / uninitialized / stale`，SKU 还可为 `conflicting`。默认 TTL 30 分钟，冷启动或过期时拒绝新付费提交及预约（503），冲突 SKU 不可用；健康备选可用。不以静态成本兜底，不影响旧任务轮询、归档、下载、结算。
-- 能力 v2：按完整候选 payload 推导最低 `required_capability`（4k 或生命周期字段至少 2），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，扩档不能丢失已有档位。
+- 能力 v2：按完整候选 payload 推导最低 `required_capability`（4k 或生命周期字段至少 2），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
 - `(group_id, model_id, tier)` 滚动 24h 内再次改价 `price_change_cooldown`，7 天内再次降价 `price_decrease_cooldown`，两者均为 Plan/Apply 硬阻断，不因 L2 跳过。
 
 ### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）
@@ -458,9 +458,24 @@ type DomainPlugin interface {
 - **底线校验**：在 `min_effective_factor` 下，主 SKU 必须满足运行时地板 `+20% markup`（`gross_margin >= 16.67%`），否则不允许提交发布。
 - **防震荡与防污染**：
   - 批量熔断：单次 Diff 新增 `>3 SKU` 或 `>1 逻辑模型` → 整上游冻结 L2
-  - 稳定窗口：同一 SKU 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
-  - 迟滞带：成本变动 `<5%` 不调价；变化需持续 `≥2` 次且 `≥1h`；涨价可申请 L1，降价强制 L2 且 7 天最多 1 次；同档位 24h 最多变更 1 次；暴涨 `≥50%` 不跟涨、隔离 SKU + P0 告警
+  - 稳定窗口：新增 SKU、通道能力变更及规格修复须 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
+  - 迟滞带：既有 SKU 成本变动 `<5%` 不单独调价；达到阈值须连续 `≥2` 次且 `≥1h`；仅实际零售提价可申请 L1，同档售价 24h 最多改 1 次，实际零售降价强制 L2 且 7 天最多 1 次；暴涨 `≥50%` 不跟涨、隔离 SKU + P0 告警
   - 每日新增上限：`≤2` 个新逻辑模型/上游/天
+
+### 4.3 既有档位的采购成本、结构和审批（双端一致）
+
+**成本与售价分开决策。** `video.cc` 的成本降幅不等于零售降幅。每个分组按最低有效倍率、可售时长和画幅检查原价。成本下降且原价满足 §4.2 地板时维持原价；原价失守才按规则修正。成本上升时，原价达到规则目标且通过地板也不改价；否则上调至目标，起步和续秒两项均不因重算而下调。若修正后仍不满足地板，禁止发布。按秒模型的按次备选只参与择优，不单独定零售价。
+
+- 纯成本更新：`action=upsert_model`、`kind=成本更新`、L2，提交包含新采购价的完整 `skus`，各组 `tiers={}`，不标记 `Lower` 或 `RetailTiers`。分组 CAS 递增，价卡内容、卡版本和归属不动，不写 `dispatch_price_changes`，不计入零售冷却。实际售价变动仍由调度中心建单和主站 Plan/Apply 共同检查冷却。
+- 扩档、缩档或同时增减（“档位调整”）均为 L2 `upsert_model`。写入完整目标档位价卡，新增档按规则定价，删档同时去掉对应 SKU 及 `res` 或 `res:base`、`res:step` 键，保留档一律原价。老档降本或无需调价的涨本随单写入；需要提价的老档涨本留待独立调价单。主站始终按实时成本复核路由和地板，不能靠延后更新绕过。最高分辨率标签重算，移除 4K 时清除自动附加的退费提示，保留人工说明。
+- 人工卡（含空归属）永远禁止 `update_price`。仅当原卡未锁、确有档位结构变化、保留档所有价格键及数值严格一致时，主站允许结构更新并记录 `manual_card_tier_change_requires_l2`，否则 `MANUAL_OWNED_CARD`。协议中的 `target_managed_by=dispatch` 不是接管授权。已有卡按原始归属写回，只有新建卡和独立 `adopt_manual_card` 才能取得调度归属。锁定卡可以不动价卡只同步成本。
+
+**缩档证据。** 非空有效目录内，活跃或灰度模型仍有通道、但某已声明档位无可用通道且无冲突，才发 `missing_tier:<model>:<res>`（`ShrinkRes` 可选，旧 JSON 兼容）。复用 SQLite `user_version=3` 的 `sku_stability_state`；连续至少 6 次且持续至少 1 小时才就绪。恢复、冲突、采样中断会打断计数。整模型缺失仅走 §5.3；禁止缩到零档。
+
+- 主站仅允许 `resolutions / label / tags / best_for / display_priority / spec_sha256` 随档位变化，不得夹带协议、源站、家族、能力、计费模式或状态变化。主站记录 `tier_shrink_requires_l2`；Plan、Apply 锁内重算及提交前均要求实时目录 `fresh`、已知模型非空、无待确认丢失、被删档没有活跃通道、对应旧 SKU 在已知、发现、冲突集合中均不存在。证据不符阻断，Apply 返回 `409 TIER_SHRINK_EVIDENCE_STALE` 并回滚事务。
+- **历史仅无视频通道例外**：Plan、Apply 和发布后回读均以发布前注册表为准。仅旧模型允许参考视频、旧档已声明且至少一个 `active/canary` SKU、该档全部此类 SKU 均为 `nv` 时，免检该档携带参考视频的路径；无参考视频路由、全部时长、画幅、账号、成本地板仍必检。新模型、新档、原有 `all` 的档位均不继承，此例外不授予参考视频能力。
+
+**飞书明细及部分审批。** 单卡和批量逐项共用「➕ 增加了什么」「➖ 去掉了什么」「💰 价格变化」，无增减时省略对应段，价格段始终显示。逐组逐档说明售价、保留人工价或删除价卡，逐 SKU 说明新增成本、成本变化及按次备选节省区间；毛利率算例采用最低倍率和最短时长，不等同于加价率。下架与恢复展示白名单及公示变化。部分审批按模型串行重读目录、复核上游快照并重做 Plan，只允许随前一项刷新分组 CAS；模型、SKU、授权、价卡归属、锁、售价或审批依据漂移均不得沿用旧批准。
 
 ---
 

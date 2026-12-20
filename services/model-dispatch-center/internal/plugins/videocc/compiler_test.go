@@ -27,10 +27,20 @@ func approved() (baseline, mainclient.Capabilities) {
 func candidate(t *testing.T, b baseline, c mainclient.Capabilities, id string, cost N) (plugin.Proposal, Payload) {
 	t.Helper()
 	v := &Plugin{}
-	s := plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(Registry{[]Spec{b.Model}, b.SKUs})}, Raw: plugin.JSON(map[string]any{"success": true, "data": []offer{{Name: id, Price: float64Value(cost), Groups: []string{"default"}, Description: "0 视频"}}})}
+	rows := []offer{{Name: id, Price: float64Value(cost), Groups: []string{"default"}, Description: "0 视频"}}
+	for _, x := range b.SKUs {
+		if x.ID != id {
+			rows = append(rows, offer{Name: x.ID, Price: float64Value(x.Cost), Unit: x.Unit, Groups: []string{"default"}})
+		}
+	}
+	s := plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(Registry{[]Spec{b.Model}, b.SKUs})}, Raw: plugin.JSON(map[string]any{"success": true, "data": rows})}
 	obs, e := v.Normalize(s)
-	if e != nil || len(obs) != 1 {
+	if e != nil || len(obs) != len(rows) || slices.ContainsFunc(obs, func(o plugin.Observation) bool { return o.ShrinkRes != "" }) {
 		t.Fatal(e, obs)
+	}
+	obs = slices.DeleteFunc(obs, func(o plugin.Observation) bool { return o.SKU != id })
+	if len(obs) != 1 {
+		t.Fatal(id, obs)
 	}
 	p, e := v.compile(t.Context(), obs, nil, b, c)
 	if e != nil {

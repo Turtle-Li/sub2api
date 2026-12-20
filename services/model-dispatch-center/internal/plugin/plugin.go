@@ -67,6 +67,7 @@ type Evidence struct {
 }
 
 type Observation struct {
+	ShrinkRes                    string   `json:",omitempty"`
 	SnapshotHash, Issue          string   `json:",omitempty"`
 	Unavailable, NoVideo         []string `json:",omitempty"`
 	Internal                     bool     `json:",omitempty"`

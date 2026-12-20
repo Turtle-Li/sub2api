@@ -198,10 +198,10 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || !m.orderable() || old.Status == "delisted" {
 			return nil, invalidDispatch()
 		}
-		if exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin || !subset(old.Resolutions, m.Resolutions)) {
+		if len(m.Resolutions) == 0 || exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin) {
 			return nil, invalidDispatch()
 		}
-		if exists && len(m.Resolutions) > len(old.Resolutions) {
+		if exists && !slices.Equal(old.Resolutions, m.Resolutions) {
 			base := m
 			base.Resolutions, base.Label, base.Tags, base.BestFor, base.DisplayPriority, base.SpecSHA256 = old.Resolutions, old.Label, old.Tags, old.BestFor, old.DisplayPriority, old.SpecSHA256
 			if ccHash(base) != ccHash(old) {
@@ -289,6 +289,12 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	if b.Action == "upsert_model" {
 		p.deny("spec_change_requires_l2")
+		if removed := removedTiers(old, m); len(removed) > 0 {
+			p.deny("tier_shrink_requires_l2")
+			if !tierShrinkEvidence(current, m.ID, removed) {
+				p.block("TIER_SHRINK_EVIDENCE_STALE")
+			}
+		}
 	}
 	if len(v.Updates) > 64 || len(v.SKUs) > 128 {
 		return p, nil, invalidDispatch()
@@ -344,7 +350,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if m.orderable() && s.cfg != nil && (!s.cfg.Gateway.CCVideoEnabled || (u.Group != s.cfg.Gateway.CCVideoGroupID && u.Group != s.cfg.Gateway.VideoStudioUnifiedGroupID)) {
 			p.failDry("group_not_configured_for_cc")
 		}
-		if m.orderable() && !dispatchRouteOK(ctx, r, m, groups[u.Group], u, accounts[u.Group]) {
+		if m.orderable() && !dispatchRouteOK(ctx, current, r, m, groups[u.Group], u, accounts[u.Group]) {
 			p.failDry("account_route_unavailable")
 		}
 	}
@@ -417,7 +423,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			p.block("canary_group_required")
 		}
 		c := g.card(m.ID)
-		p.checkCard(b.Action, u, c)
+		p.checkCard(b.Action, u, c, old, m)
 		if c != nil {
 			if b.Action != "delist_model" && !slices.Equal(c.Models, []string{m.ID}) {
 				p.block("shared_card")
@@ -476,7 +482,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 				}
 			}
 		}
-		p.auditDispatchTariff(m, skus, u.Tiers, g.Factor)
+		p.auditDispatchTariff(current, m, skus, u.Tiers, g.Factor)
 	}
 	if b.Action == "update_price" && !raised {
 		p.deny("not_price_increase")
@@ -489,7 +495,28 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	return p, r, nil
 }
 
-func (p *dispatchPlan) auditDispatchTariff(m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
+func legacyNVOnlyTier(current *registrySnapshot, modelID, res string) bool {
+	if current == nil {
+		return false
+	}
+	old, ok := current.models[modelID]
+	if !ok || old.MaxReferenceVideos <= 0 || !slices.Contains(old.Resolutions, res) {
+		return false
+	}
+	found := false
+	for _, x := range current.skus[modelID] {
+		if x.Resolution != res || x.Status != "active" && x.Status != "canary" {
+			continue
+		}
+		if x.Material != "nv" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
 	expected := len(m.Resolutions)
 	if m.PricingMode == "base_plus_second" {
 		expected *= 2
@@ -507,7 +534,7 @@ func (p *dispatchPlan) auditDispatchTariff(m ccModelSpec, skus []ccSKU, prices m
 			continue
 		}
 		for _, video := range []bool{false, true} {
-			if video && m.MaxReferenceVideos == 0 {
+			if video && (m.MaxReferenceVideos == 0 || legacyNVOnlyTier(current, m.ID, res)) {
 				continue
 			}
 			candidates := slices.DeleteFunc(slices.Clone(skus), func(s ccSKU) bool { return !s.matchesMaterial(res, video) })
@@ -597,7 +624,7 @@ func (s *MediaPublishService) dispatchAccounts(ctx context.Context, q dispatchDB
 
 // Exercise the actual pricing, account-mapping and request encoder without a hold,
 // upload or network request. Inspect all advertised canvases and durations.
-func dispatchRouteOK(ctx context.Context, r *registrySnapshot, m ccModelSpec, g dispatchGroup, u dispatchUpdate, accounts []VideoStudioCatalogueAccount) bool {
+func dispatchRouteOK(ctx context.Context, current, r *registrySnapshot, m ccModelSpec, g dispatchGroup, u dispatchUpdate, accounts []VideoStudioCatalogueAccount) bool {
 	g = patchDispatchGroup(g, m, u)
 	group := &Group{ID: g.ID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, ModelAllowlist: g.Allow, ModelPricing: g.Cards}
 	if !slices.Contains(g.Allow.Models, m.ID) || IsHiAPIVideoGroup(group) {
@@ -610,8 +637,9 @@ func dispatchRouteOK(ctx context.Context, r *registrySnapshot, m ccModelSpec, g 
 	}
 	table := r.priceTable(group, m.ID, g.Factor, accounts, r.available(m.ID, true))
 	for _, size := range r.studioModel(m.ID).Sizes {
+		res, _ := m.canvas(size)
 		for _, ref := range []bool{false, true} {
-			if ref && m.MaxReferenceVideos == 0 {
+			if ref && (m.MaxReferenceVideos == 0 || legacyNVOnlyTier(current, m.ID, res)) {
 				continue
 			}
 			for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {

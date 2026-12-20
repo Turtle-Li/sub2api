@@ -108,7 +108,7 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 		if refusal.Reason == "PLAN_MISMATCH" {
 			return k.stop(ctx, p, from, "stale", "审批依据已更新。")
 		}
-		if strings.Contains(refusal.Reason, "cooldown") || refusal.Reason == "CATALOG_UNAVAILABLE" {
+		if strings.Contains(refusal.Reason, "cooldown") || refusal.Reason == "CATALOG_UNAVAILABLE" || refusal.Reason == "TIER_SHRINK_EVIDENCE_STALE" {
 			return k.stop(ctx, p, from, "retry_wait", k.planReason(p, refusal.Reason, ""))
 		}
 		return k.stop(ctx, p, from, "blocked_policy", k.planReason(p, refusal.Reason, ""))
@@ -184,6 +184,8 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	}
 	if !v.Dry || !v.Gate.OK || len(v.Blockers) > 0 || len(v.Errors) > 0 || v.Risk != "L1" && v.Risk != "L2" {
 		switch {
+		case strings.Contains(reasons, "TIER_SHRINK_EVIDENCE_STALE"):
+			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		case strings.Contains(reasons, "floor") || strings.Contains(reasons, "negative_margin"):
 			return k.stop(ctx, p, "draft", "quarantined_financial", k.planReason(p, reasons, c.Revision))
 		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "daily_limit") || strings.Contains(reasons, "route_temporarily"):

@@ -224,7 +224,11 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 				continue
 			}
 			if errors.Is(e, store.Conflict) {
-				if e = retry(fmt.Sprintf("%s（SKU %s）版本或配额冲突，调价须间隔 24 小时、降价须间隔 7 天。", i.Obs[0].Tier, i.Obs[0].SKU)); e != nil {
+				why := "版本或配额冲突，稍后重新规划。"
+				if len(p.RetailTiers) > 0 {
+					why = "版本、配额或售价冷却期冲突，同档调价须间隔 24 小时，零售降价须间隔 7 天。"
+				}
+				if e = retry(why); e != nil {
 					return e
 				}
 				continue

@@ -88,7 +88,7 @@ func TestDispatchManualAdoptionAndCooldown(t *testing.T) {
 	u := dispatchUpdate{Group: g.ID, Action: "keep", Expected: 12, Owner: "dispatch", Tiers: tiersOf(c)}
 	for _, action := range []string{"upsert_model", "update_price"} {
 		var p dispatchPlan
-		p.checkCard(action, u, c)
+		p.checkCard(action, u, c, m, m)
 		require.Contains(t, p.Blockers, "MANUAL_OWNED_CARD")
 		p.Site = "site"
 		p.Expires = time.Now().Add(time.Minute)
@@ -98,11 +98,11 @@ func TestDispatchManualAdoptionAndCooldown(t *testing.T) {
 	}
 	u.Tiers = nil
 	var invalid dispatchPlan
-	invalid.checkCard("adopt_manual_card", u, c)
+	invalid.checkCard("adopt_manual_card", u, c, m, m)
 	require.Contains(t, invalid.Blockers, "MANUAL_CARD_MISMATCH")
 	u.CardHash, u.CardRevision = ccHash(c), &c.PricingRevision
 	var p dispatchPlan
-	p.checkCard("adopt_manual_card", u, c)
+	p.checkCard("adopt_manual_card", u, c, m, m)
 	require.Empty(t, p.Blockers)
 	adopted := patchDispatchGroup(g, m, u)
 	require.Equal(t, "dispatch", adopted.card(m.ID).ManagedBy)

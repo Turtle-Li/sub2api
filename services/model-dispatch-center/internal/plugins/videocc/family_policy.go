@@ -138,6 +138,9 @@ func metadata(m *Spec) {
 		tags = append(tags, fmt.Sprintf("视频%d段", m.Videos))
 	}
 	m.Tags = tags
+	if top != "4K" && strings.Contains(m.Best, fourK) {
+		m.Best = strings.TrimSpace(strings.ReplaceAll(m.Best, fourK, ""))
+	}
 	if m.Best == "" {
 		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制"}[parts[3]]
 		if use == "" {

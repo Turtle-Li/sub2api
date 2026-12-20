@@ -33,121 +33,153 @@ func priceAt(t map[string]N, m Spec, res string) Price {
 func materialCostChange(old, next N) bool {
 	return rat(next).Cmp(mul(rat(old), rat("1.05"))) >= 0 || rat(next).Cmp(mul(rat(old), rat("0.95"))) <= 0
 }
-func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline, text *strings.Builder) error {
+func appliesTo(g Group, m Spec, fresh bool) bool {
+	return g.Managed && (m.Status != "canary" || g.Canary) && (fresh && g.Canary || !fresh && slices.Contains(g.Allow, m.ID))
+}
+
+// Evaluate all groups before changing the shared cost. Only a rise requiring
+// a separate retail adjustment is deferred during a structural publication.
+func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 	m := z.Model
 	fresh := b.Model.ID == ""
+	structural := !fresh && !slices.Equal(b.Model.Res, m.Res)
 	old := Payload{Model: b.Model, SKUs: b.SKUs}
-	var protectedWhy error
-	changed := map[string]bool{}
-	for _, res := range m.Res {
-		x, ok := primarySKU(tierPayload(*z, res, b), res)
-		if !ok {
-			if e := upstreamCoverage(*z, b, p.Observations); e != nil {
-				return e
-			}
-			return policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的 %s 主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, m.Mode, skuNames(z.SKUs, res))
-		}
-		prev, had := primarySKU(tierPayload(old, res, b), res)
-		// New backups (including cheaper ones) never set the retail price.
-		changed[res] = fresh || !slices.Contains(b.Model.Res, res) || had && prev.ID == x.ID && rat(prev.Cost).Cmp(rat(x.Cost)) != 0 && p.Kind != "扩档"
-	}
-	if p.Action == "update_price" && !slices.Contains(slices.Collect(maps.Values(changed)), true) {
-		p.Action = "upsert_model"
-		p.Kind = "路由更新"
-		p.Risk = plugin.L2
+	for i := range p.Observations {
+		p.Observations[i].Lower = false
 	}
 	for _, g := range b.Groups {
-		if !g.Managed || m.Status == "canary" && !g.Canary || !fresh && !slices.Contains(g.Allow, m.ID) {
+		if !appliesTo(g, m, fresh) {
+			continue
+		}
+		if len(g.Cards) > 1 || !fresh && len(g.Cards) != 1 {
+			return policyReason("分组 #%d 需要唯一价卡，当前有 %d 张。", g.ID, len(g.Cards))
+		}
+		if fresh && len(g.Cards) > 0 {
 			continue
 		}
 		u := Update{ID: g.ID, Owner: "dispatch", Allow: "keep", Revision: g.revisionFor(m.ID), Tiers: map[string]N{}}
-		var card Card
-		if len(g.Cards) == 1 {
-			card = g.Cards[0]
-		} else if !fresh || len(g.Cards) > 1 {
-			return policyReason("分组 #%d 需要唯一价卡，当前有 %d 张。", g.ID, len(g.Cards))
-		}
 		if fresh {
-			if !g.Canary || card.Model != "" {
-				continue
-			}
 			u.Allow = "add"
-		}
-		protected := !fresh && (card.Owner != "dispatch" || card.Lock != nil && card.Lock.After(time.Now()))
-		if protected {
-			lock := ""
-			if card.Lock != nil && card.Lock.After(time.Now()) {
-				lock = "，锁至 " + card.Lock.Format(time.RFC3339)
-			}
-			protectedWhy = policyReason("分组 #%d 的 %s（SKU %s）为人工价卡或锁定中（归属 %s%s），禁止自动改价。", g.ID, p.Observations[0].Tier, p.Observations[0].SKU, card.Owner, lock)
-		}
-		if protected && p.Action == "update_price" {
-			continue
-		}
-		t := tiers(card)
-		written := false
-		for _, res := range m.Res {
-			x, _ := primarySKU(tierPayload(*z, res, b), res)
-			price := priceAt(t, m, res)
-			if changed[res] && !protected {
-				next, err := v.Rules.Price(x.Cost, m.Mode, res, m.Min, m.Max)
-				if err != nil {
-					return policyReason("%s 档位 SKU %s 成本 %s、时长 %d–%d 秒或加价规则无效。", res, x.ID, x.Cost, m.Min, m.Max)
-				}
-				if !fresh && slices.Contains(b.Model.Res, res) && !plugin.Positive(price.Base) {
-					return policyReason("分组 #%d 的 %s 档位原售价无效，无法安全改价。", g.ID, res)
-				}
-				tier := m.ID + ":" + res
-				if (rat(next.Base).Cmp(rat(price.Base)) != 0 || rat(next.Step).Cmp(rat(price.Step)) != 0) && !slices.Contains(p.RetailTiers, tier) {
-					p.RetailTiers = append(p.RetailTiers, tier)
-				}
-				if rat(next.Base).Cmp(rat(price.Base)) < 0 || rat(next.Step).Cmp(rat(price.Step)) < 0 {
-					p.Risk = plugin.L2
-					for i, o := range p.Observations {
-						if o.Tier == m.ID+":"+res {
-							p.Observations[i].Lower = true
-						}
-					}
-				}
-				if next.Step != "" {
-					t[res+":base"] = next.Base
-					t[res+":step"] = next.Step
-				} else {
-					t[res] = next.Base
-				}
-				price = next
-				written = true
-			}
-			for _, alt := range z.SKUs {
-				if slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return o.SKU == alt.ID }) && alt.Res == res && alt.Unit == "request" && x.Unit == "second" && (alt.Status == "active" || alt.Status == "canary") {
-					safe := window(alt, price, g.Factor)
-					if safe == "无" {
-						safe = "没有满足毛利地板的时长"
-					} else {
-						safe += " 内均满足毛利地板"
-					}
-					fmt.Fprintf(text, "  • 内部按次调控/备选 %s（%s/次）：%s（分组 #%d，仅限适用素材和画幅）。\n", alt.ID, money(alt.Cost), safe, g.ID)
-				}
-			}
-		}
-		if !check(*z, Update{Tiers: t}, g.Factor, b) {
-			if protected {
-				return protectedWhy
-			}
-			p.Reason = fmt.Sprintf("分组 #%d 最低倍率 %s 下，档位 %v 的 %d–%d 秒报价未覆盖成本 × 1.20。", g.ID, g.Factor, m.Res, m.Min, m.Max)
-			p.Kind = "财务隔离"
-			p.Risk = plugin.L3
-		}
-		if written {
-			u.Tiers = t
 		}
 		z.Updates = append(z.Updates, u)
 	}
 	if len(z.Updates) == 0 {
-		if protectedWhy != nil {
-			return protectedWhy
+		return policyReason("无可写受管分组，请检查 %d 个分组的白名单和灰度权限。", len(b.Groups))
+	}
+	cards := map[int64]Card{}
+	factors := map[int64]N{}
+	for _, g := range b.Groups {
+		if len(g.Cards) == 1 {
+			cards[g.ID] = g.Cards[0]
 		}
-		return policyReason("无可写受管分组（状态 %s，检查 %d 个分组的白名单和灰度权限）。", m.Status, len(b.Groups))
+		factors[g.ID] = g.Factor
+	}
+	for _, res := range m.Res {
+		tier := tierPayload(*z, res, b)
+		x, ok := primarySKU(tier, res)
+		if !ok {
+			if e := upstreamCoverage(*z, b, p.Observations); e != nil {
+				return e
+			}
+			return policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, skuNames(z.SKUs, res))
+		}
+		added := !slices.Contains(b.Model.Res, res)
+		prev, had := primarySKU(tierPayload(old, res, b), res)
+		// A new backup alone is never a signal to rewrite the retail card.
+		if !added && (!had || rat(prev.Cost).Cmp(rat(x.Cost)) == 0) {
+			continue
+		}
+		rising := had && rat(x.Cost).Cmp(rat(prev.Cost)) > 0
+		target, err := v.Rules.Price(x.Cost, m.Mode, res, m.Min, m.Max)
+		if err != nil {
+			return policyReason("%s 档位 SKU %s 的成本、时长或加价规则无效。", res, x.ID)
+		}
+		for i := range z.Updates {
+			u := &z.Updates[i]
+			card := cards[u.ID]
+			price := priceAt(tiers(card), m, res)
+			if !added {
+				if !plugin.Positive(price.Base) || m.Mode == "base_plus_second" && !plugin.Positive(price.Step) {
+					return policyReason("分组 #%d 的 %s 档位原售价无效，无法安全改价。", u.ID, res)
+				}
+				atTarget := rat(price.Base).Cmp(rat(target.Base)) >= 0 && (target.Step == "" || rat(price.Step).Cmp(rat(target.Step)) >= 0)
+				if coverage(tier, res, price, factors[u.ID]) && (!rising || atTarget) {
+					continue
+				}
+				if structural && rising {
+					for j, s := range z.SKUs {
+						if s.Res != res || s.Unit != x.Unit {
+							continue
+						}
+						for _, prior := range b.SKUs {
+							if prior.ID == s.ID && rat(prior.Cost).Cmp(rat(s.Cost)) < 0 {
+								z.SKUs[j].Cost = prior.Cost
+							}
+						}
+					}
+					break
+				}
+				if card.Owner != "dispatch" || structural {
+					return policyReason("分组 #%d 的 %s 档位需上调售价；人工价卡或档位调整单不能修改原价，请单独核价。", u.ID, res)
+				}
+			}
+			if len(u.Tiers) == 0 {
+				u.Tiers = tiers(card)
+			}
+			// Never reduce one component of a base/step pair to raise the other.
+			if target.Step != "" {
+				if !added && rat(price.Base).Cmp(rat(target.Base)) > 0 {
+					u.Tiers[res+":base"] = price.Base
+				} else {
+					u.Tiers[res+":base"] = target.Base
+				}
+				if !added && rat(price.Step).Cmp(rat(target.Step)) > 0 {
+					u.Tiers[res+":step"] = price.Step
+				} else {
+					u.Tiers[res+":step"] = target.Step
+				}
+			} else {
+				u.Tiers[res] = target.Base
+			}
+			key := m.ID + ":" + res
+			if !slices.Contains(p.RetailTiers, key) {
+				p.RetailTiers = append(p.RetailTiers, key)
+			}
+		}
+	}
+	for i := range z.Updates {
+		u := &z.Updates[i]
+		card := cards[u.ID]
+		if structural {
+			if len(u.Tiers) == 0 {
+				u.Tiers = tiers(card)
+			}
+			for _, r := range b.Model.Res {
+				if !slices.Contains(m.Res, r) {
+					delete(u.Tiers, r)
+					delete(u.Tiers, r+":base")
+					delete(u.Tiers, r+":step")
+				}
+			}
+		}
+		t := u.Tiers
+		if len(t) == 0 {
+			t = tiers(card)
+		} else if card.Lock != nil && time.Now().Before(*card.Lock) {
+			return policyReason("分组 #%d 的价卡锁定至 %s，禁止修改价格或档位。", u.ID, card.Lock.Format(time.RFC3339))
+		}
+		if !check(*z, Update{Tiers: t}, factors[u.ID], b) {
+			p.Reason = fmt.Sprintf("分组 #%d 最低倍率 %s 下，档位 %v 的 %d–%d 秒报价未覆盖成本 × 1.20。", u.ID, factors[u.ID], m.Res, m.Min, m.Max)
+			p.Kind = "财务隔离"
+			p.Risk = plugin.L3
+		}
+	}
+	if p.Action == "update_price" && slices.ContainsFunc(z.Updates, func(u Update) bool { return len(u.Tiers) == 0 }) {
+		p.Action = "upsert_model"
+		p.Risk = max(p.Risk, plugin.L2)
+		if len(p.RetailTiers) == 0 && p.Kind == "调价" {
+			p.Kind = "成本更新"
+		}
 	}
 	return nil
 }

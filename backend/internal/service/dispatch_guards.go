@@ -18,7 +18,7 @@ func dispatchTiers(c *ChannelModelPricing, m ccModelSpec) map[string]float64 {
 	return t
 }
 
-func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelModelPricing) {
+func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelModelPricing, old, next ccModelSpec) {
 	if action == "adopt_manual_card" {
 		// Ownership alone changes. A price edit requires its own subsequent plan.
 		if c == nil || c.ManagedBy != "manual" && c.ManagedBy != "" || u.Action != "keep" || len(u.Tiers) != 0 || u.CardRevision == nil || *u.CardRevision != c.PricingRevision || u.CardHash != ccHash(c) {
@@ -29,9 +29,38 @@ func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelMode
 	if u.CardRevision != nil || u.CardHash != "" {
 		p.block("invalid_group_update")
 	}
-	if c != nil && c.ManagedBy != "dispatch" && (len(u.Tiers) > 0 || action == "update_price") {
-		p.block("MANUAL_OWNED_CARD")
+	if c == nil || c.ManagedBy == "dispatch" {
+		return
 	}
+	structural := action == "upsert_model" && old.ID == next.ID && len(old.Resolutions) > 0 && !slices.Equal(old.Resolutions, next.Resolutions)
+	if len(u.Tiers) == 0 && action != "update_price" && !structural {
+		return
+	}
+	if structural && (c.LockedUntil == nil || !time.Now().Before(*c.LockedUntil)) && retainedPricesMatch(dispatchTiers(c, old), u.Tiers, old, next) {
+		p.deny("manual_card_tier_change_requires_l2")
+		return
+	}
+	p.block("MANUAL_OWNED_CARD")
+}
+
+func retainedPricesMatch(before, after map[string]float64, old, next ccModelSpec) bool {
+	suffixes := []string{""}
+	if old.PricingMode == "base_plus_second" {
+		suffixes = []string{":base", ":step"}
+	}
+	if len(after) != len(next.Resolutions)*len(suffixes) || len(before) != len(old.Resolutions)*len(suffixes) {
+		return false
+	}
+	for _, res := range old.Resolutions {
+		for _, suffix := range suffixes {
+			key := res + suffix
+			v, ok := after[key]
+			if !finitePositiveVideoCost(before[key]) || ok != slices.Contains(next.Resolutions, res) || ok && v != before[key] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (p *dispatchPlan) checkCooldown(recentChange, recentCut, decrease bool) {
@@ -87,16 +116,31 @@ func (b dispatchApply) checkCompensation(ctx context.Context, tx *sql.Tx, i disp
 }
 
 func delistEvidence(r *registrySnapshot, model string) bool {
+	return tierShrinkEvidence(r, model, nil)
+}
+
+func removedTiers(old, next ccModelSpec) []string {
+	return slices.DeleteFunc(slices.Clone(old.Resolutions), func(res string) bool { return slices.Contains(next.Resolutions, res) })
+}
+
+// A nil scope checks the entire model for delisting. Check both catalog
+// projections: a known SKU can reappear as a discovery before activation.
+func tierShrinkEvidence(current *registrySnapshot, model string, removed []string) bool {
 	ccVideoCatalog.RLock()
 	defer ccVideoCatalog.RUnlock()
 	snap := ccVideoCatalog.snapshot
-	if snap.state("") != "fresh" || len(ccVideoCatalog.pendingLoss) > 0 || len(snap.Models) == 0 || len(snap.ActiveSKUs[model]) > 0 {
+	inScope := func(s ccSKU) bool { return removed == nil || slices.Contains(removed, s.Resolution) }
+	if current == nil || snap.state("") != "fresh" || len(ccVideoCatalog.pendingLoss) > 0 || len(snap.Models) == 0 || slices.ContainsFunc(snap.ActiveSKUs[model], inScope) {
 		return false
 	}
-	for _, sku := range r.skus[model] {
+	for _, sku := range current.skus[model] {
+		if !inScope(sku) {
+			continue
+		}
 		_, known := snap.Models[sku.ID]
 		_, newSKU := snap.Discovered[sku.ID]
-		if known || newSKU || snap.Conflicts[sku.ID] {
+		_, conflict := snap.Conflicts[sku.ID]
+		if known || newSKU || conflict {
 			return false
 		}
 	}

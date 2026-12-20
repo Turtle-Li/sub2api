@@ -247,13 +247,6 @@ func expectSeedRead(mock sqlmock.Sqlmock) {
 	raw, _ := json.Marshal(compiledSeed.payload)
 	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), RegistryCapability))
 }
-func expectLegacyLease(mock sqlmock.Sqlmock) {
-	mock.ExpectExec("LOCK TABLE dispatch_leases").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("SELECT holder_id,fencing_token").WillReturnRows(sqlmock.NewRows([]string{"holder", "token", "valid"}))
-}
-func expectPublicationStatus(mock sqlmock.Sqlmock, status string) {
-	mock.ExpectQuery("WITH done AS").WithArgs("site", sqlmock.AnyArg(), status).WillReturnRows(sqlmock.NewRows([]string{"done"}).AddRow(true))
-}
 func TestDispatchRollbackReadbackCompensation(t *testing.T) {
 	start := currentRegistry()
 	defer installRegistry(start)
@@ -309,12 +302,12 @@ func TestDispatchPlanChecksActualRoutes(t *testing.T) {
 	k, accounts := ccTestCard(m.ID)
 	g := dispatchGroup{ID: k.Group.ID, Allow: k.Group.ModelAllowlist, Cards: k.Group.ModelPricing, Factor: 1, Revision: 3}
 	u := dispatchUpdate{Group: g.ID, Owner: "dispatch", Action: "keep", Tiers: tiersOf(g.card(m.ID))}
-	require.True(t, dispatchRouteOK(t.Context(), r, m, g, u, accounts))
-	require.False(t, dispatchRouteOK(t.Context(), r, m, g, u, nil))
+	require.True(t, dispatchRouteOK(t.Context(), r, r, m, g, u, accounts))
+	require.False(t, dispatchRouteOK(t.Context(), r, r, m, g, u, nil))
 	g.Factor = .01
-	require.False(t, dispatchRouteOK(t.Context(), r, m, g, u, accounts))
+	require.False(t, dispatchRouteOK(t.Context(), r, r, m, g, u, accounts))
 	after := patchDispatchGroup(g, m, u)
-	require.Equal(t, "dispatch", after.card(m.ID).ManagedBy)
+	require.Empty(t, after.card(m.ID).ManagedBy)
 	require.EqualValues(t, 4, after.card(m.ID).PricingRevision)
 	require.Empty(t, g.card(m.ID).ManagedBy)
 	m.MaxSeconds = 121

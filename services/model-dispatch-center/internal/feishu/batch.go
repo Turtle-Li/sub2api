@@ -80,7 +80,7 @@ func (s *Service) BatchCard(b store.Batch) map[string]any {
 		}
 		check := "主站预检通过"
 		if p.Domain == "video.cc" && p.Action != "delist_model" {
-			check = "路由及毛利地板通过（加价 ≥20%）"
+			check = "主站预检通过：账号路由可用，最低加价率达到 20%。"
 		}
 		line(fmt.Sprintf("【%d】%s · %s\n%s\n%s", i+1, p.Observations[0].Model, p.Kind, text, check))
 		if state == "" {

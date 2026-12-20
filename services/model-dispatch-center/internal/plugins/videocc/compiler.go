@@ -97,7 +97,15 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	payload := Payload{Dry: true, SKUs: slices.Clone(b.SKUs)}
 	var text, summary strings.Builder
 	var additions []SKU
+	var removed []string
 	for _, o := range list {
+		if res := o.ShrinkRes; res != "" {
+			if fresh || o.Model != id || o.Risk != plugin.L2 || o.Tier != id+":"+res || o.SKU != "missing_tier:"+o.Tier || !slices.Contains(m.Res, res) || slices.Contains(removed, res) {
+				return p, policyReason("%s 档位缺失证据与当前模型不一致，已暂停缩档。", res)
+			}
+			removed = append(removed, res)
+			continue
+		}
 		var d detail
 		if json.Unmarshal(o.Detail, &d) != nil || o.Risk >= plugin.L3 || d.SKU.Model != id || d.SKU.ID != o.SKU || unfamiliar(d.Description) {
 			if o.Issue != "" {
@@ -168,9 +176,20 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	}
 	// The site forbids coupling a capability repair to a resolution expansion.
 	// Re-observe the outstanding additions against the repaired revision.
-	if !fresh && needsRepair(m) && familyDrift(m) {
+	if !fresh && len(removed) == 0 && needsRepair(m) && familyDrift(m) {
 		additions = nil
 		payload.SKUs = slices.Clone(b.SKUs)
+	}
+	if len(removed) > 0 {
+		m.Res = slices.DeleteFunc(slices.Clone(m.Res), func(res string) bool { return slices.Contains(removed, res) })
+		if len(m.Res) == 0 {
+			return p, policyReason("所有原档位均已缺失，请走整模型下架流程。")
+		}
+		if slices.ContainsFunc(additions, func(x SKU) bool { return slices.Contains(removed, x.Res) }) {
+			return p, policyReason("待移除档位仍有新增通道，已暂停缩档。")
+		}
+		payload.SKUs = slices.DeleteFunc(payload.SKUs, func(x SKU) bool { return slices.Contains(removed, x.Res) })
+		metadata(&m)
 	}
 	if len(additions) > 0 {
 		var e error
@@ -190,7 +209,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			payload.SKUs = append(payload.SKUs, x)
 		}
 	}
-	if !fresh && needsRepair(b.Model) && len(m.Res) == len(b.Model.Res) {
+	if !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res) {
 		if e := enforceFamily(&m); e != nil {
 			return p, e
 		}
@@ -199,36 +218,33 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	}
 	slices.SortFunc(payload.SKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
 	payload.Model = m
-	p.StructureHash, p.CostHash = digests(payload.SKUs)
+	p.StructureHash, _ = digests(payload.SKUs)
 	before, _ := digests(b.SKUs)
-	if fresh || p.StructureHash != before || p.Kind == "规格修复" {
+	if fresh || p.StructureHash != before || p.Kind == "规格修复" || len(removed) > 0 {
 		p.Action = "upsert_model"
 		p.Risk = plugin.L2
-		if !fresh && len(m.Res) > len(b.Model.Res) {
+		added := !fresh && slices.ContainsFunc(m.Res, func(r string) bool { return !slices.Contains(b.Model.Res, r) })
+		switch {
+		case added && len(removed) > 0:
+			p.Kind = "档位调整"
+		case len(removed) > 0:
+			p.Kind = "缩档"
+		case added:
 			p.Kind = "扩档"
-			// A separate observation will reprice the old tiers. Publishing
-			// their new costs here would consume that change without repricing.
-			for i, x := range payload.SKUs {
-				for _, old := range b.SKUs {
-					if x.ID == old.ID {
-						payload.SKUs[i].Cost = old.Cost
-					}
-				}
-			}
-			p.StructureHash, p.CostHash = digests(payload.SKUs)
-		} else if p.Kind == "调价" {
+		case p.Kind == "调价":
 			p.Kind = "路由更新"
 		}
 	}
 	if slices.Contains(m.Res, "4k") {
 		p.Required = 2
 	}
-	if e := v.tariffs(&p, &payload, b, &summary); e != nil {
+	if e := v.tariffs(&p, &payload, b); e != nil {
 		return p, e
 	}
+	p.StructureHash, p.CostHash = digests(payload.SKUs)
 	p.Video = plugin.JSON(payload)
-	p.Diff = diff(b, payload, p.Kind)
-	p.Summary = heading + p.Diff + "\n" + strings.TrimSpace(summary.String())
+	p.Diff = diff(b, payload)
+	p.Summary = strings.TrimSpace(heading + p.Diff + "\n" + summary.String())
 	return p, nil
 }
 
@@ -271,7 +287,14 @@ func restore(obs []plugin.Observation, b baseline, proof json.RawMessage) (plugi
 		v.Updates = append(v.Updates, Update{ID: u.ID, Revision: b.Groups[i].revisionFor(m.ID), Allow: "add", Owner: "dispatch", Tiers: map[string]N{}})
 	}
 	p.Video = plugin.JSON(v)
-	p.Diff = fmt.Sprintf("状态：已下架 → %s；分组白名单：未授权 → 恢复 %v；替代模型：%s → 无；公示 → 0 天。保留原价和人工设置。", m.Status, ids, b.Model.ReplacementModel)
+	status := "正常供应"
+	if m.Status == "canary" {
+		status = "灰度供应"
+	}
+	d := details{added: []string{fmt.Sprintf("恢复%s，重新加入原分组白名单 %v", status, ids)}, removed: []string{"撤下下架公示及替代模型提示"}}
+	d.retail(b, v)
+	d.prices = append(d.prices, "保留原价和人工设置，不修改采购成本。")
+	p.Diff = d.String()
 	p.Summary = heading + p.Diff
 	return p, nil
 }

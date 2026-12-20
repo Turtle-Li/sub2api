@@ -77,6 +77,9 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 		}
 	}
 	policy := "compiler-v3"
+	if source == "video.cc" {
+		policy += ":tier-policy"
+	}
 	if len(opts) > 0 {
 		policy += opts[0].Policy
 	}
@@ -127,17 +130,24 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			if source == "video.cc" && !o.Missing {
 				key = o.Model + "|" + o.SKU
 			}
-			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[key] || !o.Missing && (len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs)) {
+			shrink := o.ShrinkRes != ""
+			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[key] || !o.Missing && !shrink && (len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs)) {
 				return errors.New("invalid observation")
 			}
 			seen[key] = true
 			f := proofs[i]
 			pr, ec, cap, pol, hash := f.pr, f.ec, f.cap, f.pol, f.hash
-			if o.Missing {
-				if source != "video.cc" || o.SKU != "missing:"+o.Model || o.Tier != o.Model+":delist" {
+			if o.Missing || shrink {
+				confirm := window
+				if shrink {
+					if source != "video.cc" || o.Missing || o.SKU != "missing_tier:"+o.Tier || o.Tier != o.Model+":"+o.ShrinkRes || o.Risk != plugin.L2 || len(o.Costs)+len(o.Previous) != 0 {
+						return errors.New("档位缺失观测不完整或与整模型下架冲突")
+					}
+					confirm = time.Hour
+				} else if source != "video.cc" || o.SKU != "missing:"+o.Model || o.Tier != o.Model+":delist" {
 					return errors.New("invalid missing observation")
 				}
-				if missing > 1 || o.Risk == plugin.L3 {
+				if o.Missing && (missing > 1 || o.Risk == plugin.L3) {
 					continue
 				}
 				var first, count int64
@@ -149,7 +159,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 				if e != nil {
 					return e
 				}
-				if count >= 6 && now.Unix()-first >= int64(window.Seconds()) {
+				if count >= 6 && now.Unix()-first >= int64(confirm.Seconds()) {
 					o.Risk = plugin.L2
 					ready = append(ready, o)
 				}
@@ -213,7 +223,14 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			if !(changed || o.Restore || o.Structural || o.Repair || o.Issue != "") || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
 				continue
 			}
-			if o.Internal {
+			// Retail direction is only known after compiling against each card.
+			// Draft and the site enforce cooldowns on the actual retail edits.
+			if source == "video.cc" {
+				if o.Internal || fresh || lower {
+					o.Risk = max(plugin.L2, o.Risk)
+				}
+				lower = false
+			} else if o.Internal {
 				o.Risk = max(plugin.L2, o.Risk)
 				lower = false // upstream flat-fee savings are not retail discounts
 			} else if lower || fresh || changed {

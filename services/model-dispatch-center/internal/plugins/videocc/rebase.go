@@ -83,6 +83,9 @@ func (*Plugin) Rebase(p plugin.Proposal, c plugin.MainCatalog) (plugin.Proposal,
 	if fingerprint(old) != fingerprint(current) {
 		return p, errors.New("主站模型规格、SKU、分组授权或价卡已变化，需重新审批")
 	}
+	if !validTierPatch(p, z, current) {
+		return p, errors.New("档位、保留售价或人工价卡保护条件不符，需重新审批")
+	}
 	for i, u := range z.Updates {
 		idx := slices.IndexFunc(groups, func(g Group) bool { return g.ID == u.ID })
 		if idx < 0 {
