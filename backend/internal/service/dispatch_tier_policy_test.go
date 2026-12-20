@@ -258,7 +258,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			ccVideoCatalog.Unlock()
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
 			raw := func(v any) string { b, e := json.Marshal(v); require.NoError(t, e); return string(b) }
 			exec := func(q string) { mock.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 1)) }
@@ -286,7 +286,8 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			identity := dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}
 			result, err := d.plan(t.Context(), identity, []byte(raw(req)))
 			require.NoError(t, err)
-			p := result.(dispatchPlan)
+			p, ok := result.(dispatchPlan)
+			require.True(t, ok)
 			require.True(t, p.Dry, "%v", p.Blockers)
 			require.Equal(t, "L2", p.Risk)
 			require.False(t, p.Eligible)
@@ -348,7 +349,9 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 				require.Equal(t, old.id, currentRegistry().id)
 			} else {
 				require.NoError(t, err)
-				require.True(t, result.(dispatchResult).Verified)
+				res, ok := result.(dispatchResult)
+				require.True(t, ok)
+				require.True(t, res.Verified)
 				require.Empty(t, after.card(id).ManagedBy)
 				require.Equal(t, req.Video.SKUs, currentRegistry().skus[id])
 				if id == CCVideoFlashModel {
