@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, before, after map[int64]dispatchGroup) error {
+func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old ccModelSpec, before, after map[int64]dispatchGroup) error {
 	prev, err := json.Marshal(before)
 	if err != nil {
 		return err
@@ -20,7 +20,7 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 		return err
 	}
 	for _, u := range v.Updates {
-		original := tiersOf(before[u.Group].card(v.Model.ID))
+		original := dispatchTiers(before[u.Group].card(v.Model.ID), old)
 		for tier, price := range u.Tiers {
 			if original[tier] == price {
 				continue
@@ -35,7 +35,7 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 
 // Replay the inverse of the publication chain only when the live cards still
 // match its result. Never replace an intervening manual edit during rollback.
-func rollbackGroups(ctx context.Context, tx *sql.Tx, from, target string) (map[int64]dispatchGroup, map[int64]dispatchGroup, error) {
+func rollbackGroups(ctx context.Context, tx *sql.Tx, from, target string, strict bool, reverted *[]string) (map[int64]dispatchGroup, map[int64]dispatchGroup, error) {
 	before, after := map[int64]dispatchGroup{}, map[int64]dispatchGroup{}
 	groups, err := dispatchGroups(ctx, tx, true)
 	if err != nil {
@@ -47,6 +47,7 @@ func rollbackGroups(ctx context.Context, tx *sql.Tx, from, target string) (map[i
 			return nil, nil, revisionConflict()
 		}
 		seen[from] = true
+		*reverted = append(*reverted, from)
 		var parent string
 		var prev, next []byte
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE(r.parent_id,''),p.prior_groups,p.result_groups FROM video_model_registry_revisions r LEFT JOIN dispatch_publications p ON p.revision_id=r.id WHERE r.id=$1`, from).Scan(&parent, &prev, &next)
@@ -56,17 +57,20 @@ func rollbackGroups(ctx context.Context, tx *sql.Tx, from, target string) (map[i
 		if err != nil {
 			return nil, nil, err
 		}
+		if strict && (parent != target || len(prev) == 0) {
+			return nil, nil, revisionConflict()
+		}
 		from = parent
 		if len(prev) == 0 {
 			continue
 		}
 		var prior, result map[int64]dispatchGroup
-		if json.Unmarshal(prev, &prior) != nil || json.Unmarshal(next, &result) != nil {
+		if json.Unmarshal(prev, &prior) != nil || json.Unmarshal(next, &result) != nil || prior == nil || result == nil || len(prior) != len(result) {
 			return nil, nil, revisionConflict()
 		}
 		for id, want := range result {
 			live, ok := groups[id]
-			if !ok || ccHash(live.Allow) != ccHash(want.Allow) || ccHash(live.Cards) != ccHash(want.Cards) {
+			if !ok || prior[id].ID != id || strict && live.Revision != want.Revision || ccHash(live.Allow) != ccHash(want.Allow) || ccHash(live.Cards) != ccHash(want.Cards) {
 				return nil, nil, revisionConflict()
 			}
 			if _, ok = before[id]; !ok {

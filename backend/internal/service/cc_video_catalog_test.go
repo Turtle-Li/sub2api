@@ -47,11 +47,16 @@ const ccPricingFixture = `{"success":true,"pricing_version":"v1","group_ratio":{
 {"model_name":"cc-kling-4.5-t-1080","model_price":4.6,"enable_groups":["default"],"description":"kling-4.5-preview ，最多6图，1080p，4-45s"},
 {"model_name":"cc-sd2.5-ultra-future","model_price":0.99,"enable_groups":["default"]}]}`
 
+// Only test binaries start with a fresh deterministic procurement fixture.
+func init() { ccVideoCatalog.snapshot = freshCCFixture(compiledSeed) }
+func freshCCFixture(r *registrySnapshot) *ccCatalogSnapshot {
+	return &ccCatalogSnapshot{SyncedAt: time.Now().UTC(), DefaultGroupRatio: 1, ActiveSKUs: r.skus}
+}
 func resetCCVideoCatalogForTest(t *testing.T) {
 	t.Helper()
 	reset := func() {
 		ccVideoCatalog.Lock()
-		ccVideoCatalog.snapshot = nil
+		ccVideoCatalog.snapshot = freshCCFixture(currentRegistry())
 		ccVideoCatalog.pendingLoss = nil
 		ccVideoCatalog.cooldownUntil = make(map[string]time.Time)
 		ccVideoCatalog.Unlock()
@@ -256,6 +261,9 @@ func TestCCVideoCatalogPartialSnapshotAndAvailability(t *testing.T) {
 
 func TestCCVideoCatalogTimers(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
+	ccVideoCatalog.Lock()
+	ccVideoCatalog.snapshot = nil
+	ccVideoCatalog.Unlock()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -323,6 +331,7 @@ func TestCCVideoConcurrentCatalogReads(t *testing.T) {
 func TestCCVideoCooldownExpires(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	synctest.Test(t, func(t *testing.T) {
+		applyCCVideoCatalogSnapshot(freshCCFixture(currentRegistry()))
 		k, a := ccTestCard(CCVideoModel)
 		winner := func() string {
 			p, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 13, false, 1, a)

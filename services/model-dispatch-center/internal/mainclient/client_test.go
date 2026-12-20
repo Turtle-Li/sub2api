@@ -143,7 +143,7 @@ func TestSignedLeaseMigrationAndWriteFence(t *testing.T) {
 	mu.Lock()
 	site = "old"
 	mu.Unlock()
-	if c.Rollback(ctx, "p", "v", "test") == nil {
+	if c.Rollback(ctx, "p", mainclient.Result{Old: "v", New: "r", Publication: "r", Pointer: 2}, "test") == nil {
 		t.Fatal("rollback drift")
 	}
 	mu.Lock()

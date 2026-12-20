@@ -245,6 +245,7 @@ func registerMediaPublishAdminRoutes(s RootScope) {
 		dispatch.Use(s.PanelRateLimiter.Global())
 	}
 	dispatch.Use(middleware.AdminComplianceGuard(s.SettingService), middleware.DispatchAuth(s.InternalDeps.MediaPublish.Dispatch))
+	dispatch.GET("/publications/:idempotency_key", s.InternalDeps.MediaPublish.HandleDispatch)
 	for _, path := range []string{"identity", "capabilities", "catalog", "upstream-models"} {
 		dispatch.GET("/"+path, s.InternalDeps.MediaPublish.HandleDispatch)
 	}

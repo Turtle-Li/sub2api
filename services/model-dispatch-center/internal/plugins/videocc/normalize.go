@@ -1,0 +1,221 @@
+package videocc
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"math/big"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+var noVideo = regexp.MustCompile(`(?:^|[^\d])0\s*视频`)
+
+type offer struct {
+	Name        string   `json:"model_name"`
+	Price       float64  `json:"model_price"`
+	Groups      []string `json:"enable_groups"`
+	Description string   `json:"description"`
+	Unit        string   `json:"upstream_unit"`
+	Billing     string   `json:"billing_granularity"`
+	cost        N
+	material    string
+}
+
+// Match NormalizeCCOffer: decimalize the shortest round-trip representation
+// of each JSON float before multiplication, not the float product.
+func normalizeOffer(row offer, ratio float64) (offer, bool) {
+	if row.Price <= 0 || ratio <= 0 || !slices.Contains(row.Groups, "default") {
+		return row, false
+	}
+	decimal := func(f float64) *big.Rat {
+		r, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+		return r
+	}
+	amount := mul(decimal(row.Price), decimal(ratio)).FloatString(6)
+	n, e := strconv.ParseFloat(amount, 64)
+	if e != nil || n <= 0 {
+		return row, false
+	}
+	row.cost = N(strconv.FormatFloat(n, 'f', -1, 64))
+	row.material = "all"
+	if noVideo.MatchString(row.Description) {
+		row.material = "nv"
+	}
+	return row, true
+}
+
+func discover(id string, row offer) SKU {
+	parts := suffix.FindStringSubmatch(id)
+	if len(parts) == 0 {
+		return SKU{}
+	}
+	res := parts[1] + "p"
+	if res == "2160p" || res == "4kp" {
+		res = "4k"
+	}
+	stem := suffix.ReplaceAllString(id, "")
+	fixed := strings.HasSuffix(stem, "-t")
+	stem = strings.TrimSuffix(stem, "-t")
+	model := strings.Replace(stem, "cc-sd", "seedance-", 1)
+	if model == "seedance-2" || strings.HasPrefix(model, "seedance-2-") {
+		model = "seedance-2.0" + strings.TrimPrefix(model, "seedance-2")
+	}
+	if strings.HasPrefix(stem, "cc-kling") {
+		model = "kling-" + strings.TrimPrefix(strings.TrimPrefix(stem, "cc-kling"), "-")
+	}
+	unit := row.Unit
+	if unit == "" {
+		unit = strings.TrimPrefix(row.Billing, "per_")
+	}
+	if unit == "" {
+		switch {
+		case fixed || model == "seedance-2.0" || strings.HasPrefix(model, "seedance-2.0-") || strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次"):
+			unit = "request"
+		case strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒"):
+			unit = "second"
+		case strings.HasPrefix(model, "kling-") && variant(model) == "":
+			unit = "second"
+		case strings.HasPrefix(model, "seedance-") && (variant(model) == "" || variant(model) == "flash" || variant(model) == "portrait"):
+			unit = "second"
+		}
+	}
+	if row.Billing != "" && row.Billing != "per_"+unit || fixed && unit != "request" {
+		unit = ""
+	}
+	return SKU{ID: id, Model: model, Res: res, Unit: unit, Status: "canary", Ratios: []string{}}
+}
+
+func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, error) {
+	var feed struct {
+		Success    bool
+		GroupRatio map[string]float64 `json:"group_ratio"`
+		Data       []offer
+	}
+	var reg Registry
+	var groups []Group
+	if len(s.Catalog.Groups) > 0 && json.Unmarshal(s.Catalog.Groups, &groups) != nil {
+		return nil, errors.New("视频分组数据无效")
+	}
+	slices.SortFunc(groups, func(a, b Group) int { return int(a.ID - b.ID) })
+	if s.Catalog.CatalogState != "" && s.Catalog.CatalogState != "fresh" || json.Unmarshal(s.Raw, &feed) != nil || !feed.Success || len(feed.Data) == 0 || json.Unmarshal(s.Catalog.Registry, &reg) != nil {
+		return nil, errors.New("无有效视频目录")
+	}
+	ratio, ok := feed.GroupRatio["default"]
+	if !ok {
+		ratio = 1
+	}
+	if ratio <= 0 {
+		return nil, errors.New("默认采购倍率无效")
+	}
+	owners := map[string][]SKU{}
+	models := map[string]Spec{}
+	for _, m := range reg.Models {
+		models[m.ID] = m
+	}
+	for _, x := range reg.SKUs {
+		owners[x.ID] = append(owners[x.ID], x)
+	}
+	names := v.Names
+	if names == nil {
+		names = Names
+	}
+	physical := map[string]offer{}
+	conflicts := map[string]bool{}
+	present := map[string]bool{}
+	for _, raw := range feed.Data {
+		id := strings.TrimSpace(raw.Name)
+		if id == "" || len(owners[id]) == 0 && (len(id) > 128 || !names.MatchString(id)) {
+			continue
+		}
+		r, ok := normalizeOffer(raw, ratio)
+		if !ok {
+			continue
+		}
+		if prev, exists := physical[id]; exists {
+			if prev.cost != r.cost || prev.material != r.material || prev.Unit != r.Unit || prev.Billing != r.Billing {
+				conflicts[id] = true
+			}
+			if string(plugin.JSON(prev)) < string(plugin.JSON(r)) {
+				continue
+			}
+		}
+		physical[id] = r
+	}
+	var out []plugin.Observation
+	for _, id := range slices.Sorted(maps.Keys(physical)) {
+		row := physical[id]
+		list, known := owners[id]
+		if !known {
+			list = []SKU{discover(id, row)}
+		}
+		for _, x := range list {
+			if x.ID == "" || x.Status != "active" && x.Status != "canary" {
+				continue
+			}
+			m, exists := models[x.Model]
+			if exists && m.Status != "active" && m.Status != "canary" && m.Status != "delisted" {
+				continue
+			}
+			if m.Status == "delisted" && !known {
+				continue
+			}
+			present[x.Model] = true // Conflict is not evidence of absence.
+			if conflicts[id] {
+				continue
+			}
+			o := plugin.Observation{Model: x.Model, SKU: id, Tier: x.Model + ":" + x.Res, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
+			o.Internal = exists && slices.Contains(m.Res, x.Res) && m.Mode == "per_second" && x.Unit == "request"
+			if known {
+				o.Previous = []N{x.Cost}
+				o.Structural = x.Material != "" && x.Material != row.material
+				o.Repair = m.Status != "delisted" && needsRepair(m)
+			}
+			x.Cost, x.Material = row.cost, row.material
+			family, _, _ := strings.Cut(x.Model, "-")
+			if exists {
+				family = m.Family
+			}
+			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit) {
+				o.Risk = plugin.L3
+			}
+			o.Detail = plugin.JSON(detail{x, row.Description, family})
+			x.Cost = ""
+			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, m}))
+			out = append(out, o)
+		}
+	}
+	if len(out) > 0 {
+		for _, id := range slices.Sorted(maps.Keys(models)) {
+			m := models[id]
+			if !present[id] && (m.Status == "active" || m.Status == "canary") {
+				out = append(out, plugin.Observation{SKU: "missing:" + id, Model: id, Tier: id + ":delist", Missing: true, Risk: plugin.L2, Capability: m.Hash})
+			}
+		}
+	}
+	// Only policy affecting this model contributes. A sibling publication
+	// advances the group CAS too, but must not reset the next model's clock.
+	policies := map[string]string{}
+	for i, o := range out {
+		if _, ok := policies[o.Model]; !ok {
+			var projection []any
+			for _, g := range groups {
+				cards := []Card{}
+				for _, card := range g.Cards {
+					if card.Model == o.Model {
+						card.Revision = 0
+						cards = append(cards, card)
+					}
+				}
+				projection = append(projection, []any{g.ID, g.Enabled, g.Canary, g.Managed, g.Factor, slices.Contains(g.Allow, o.Model), cards})
+			}
+			policies[o.Model] = plugin.Hash(plugin.JSON(projection))
+		}
+		out[i].Policy = policies[o.Model]
+	}
+	return out, nil
+}

@@ -225,7 +225,7 @@ func (d *DispatchRuntime) catalog(ctx context.Context, i dispatchIdentity, since
 				if owner == "" {
 					owner = "manual"
 				}
-				cards = append(cards, dispatchMap{"model_id": id, "currency": c.Currency, "pricing_mode": m.PricingMode, "managed_by": owner, "pricing_revision": g.Revision, "locked_until": c.LockedUntil, "tiers": tiersOf(&c)})
+				cards = append(cards, dispatchMap{"model_id": id, "currency": c.Currency, "pricing_mode": m.PricingMode, "managed_by": owner, "pricing_revision": g.Revision, "card_revision": c.PricingRevision, "card_hash": ccHash(c), "locked_until": c.LockedUntil, "tiers": dispatchTiers(&c, m)})
 			}
 		}
 		out = append(out, dispatchMap{"group_id": g.ID, "pricing_revision": g.Revision, "name": g.Name, "dispatch_managed": g.Managed, "dispatch_canary": g.Canary, "rate_multiplier": g.Rate, "video_rate_independent": g.Independent, "video_rate_multiplier": g.VideoRate, "min_effective_factor": g.Factor, "allowlist_enabled": g.Allow.Enabled, "allowlist_models": g.Allow.Models, "price_cards": cards})
@@ -263,6 +263,11 @@ func (d *DispatchRuntime) Execute(ctx context.Context, op string, query url.Valu
 		return i, nil
 	case "catalog":
 		return d.catalog(ctx, i, query.Get("since"))
+	case "publications":
+		if site := query.Get("site_instance_id"); site != "" && site != i.Site {
+			return nil, revisionConflict()
+		}
+		return d.publication(ctx, i.Site, query.Get("idempotency_key"))
 	case "upstream-models":
 		return d.upstreamModels(ctx, query.Get("domain"), query.Get("account_ref"))
 	case "probes":
@@ -274,11 +279,25 @@ func (d *DispatchRuntime) Execute(ctx context.Context, op string, query url.Valu
 		if decodeDispatch(body, &req) != nil {
 			return nil, invalidDispatch()
 		}
+		// Explicit zero/empty/null guards must not select the legacy unguarded
+		// rollback path. Decode presence separately to preserve old request hashes.
+		if op == "rollback" && !req.compensation() {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				return nil, invalidDispatch()
+			}
+			for name := range fields {
+				switch strings.ToLower(name) {
+				case "expected_current_revision_id", "expected_current_pointer_version", "source_publication_id":
+					return nil, revisionConflict()
+				}
+			}
+		}
 		p := adminaccess.FromContext(ctx)
 		permission := "dispatch.apply.video"
 		if req.Domain == "llm" && op == "apply" {
 			permission = "dispatch.apply.llm_observe"
-			if req.Mode != "observe_or_l2_approved" {
+			if req.Execution != "l2_approved" || req.Mode != "" && req.Mode != "observe_or_l2_approved" || req.LLM == nil || req.Video != nil {
 				return nil, reject(403, "FORBIDDEN")
 			}
 		} else if req.Domain != "video.cc" {

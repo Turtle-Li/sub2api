@@ -41,11 +41,24 @@ func TestConfig(t *testing.T) {
 		}
 	})
 	t.Run("domestic new-api analyzer endpoint", func(t *testing.T) {
+		// Unrelated external host must still be rejected without allowlist.
 		t.Setenv("AI_ANALYZER_BASE_URL", "https://ds.turtleligpt.com/v1")
+		if _, err := Load(f); err == nil {
+			t.Fatal("cross-origin analyzer")
+		}
+		// Same root domain sibling (api.turtleligpt.com <-> ds.turtleligpt.com) is allowed.
+		t.Setenv("MAIN_SITE_BASE_URL", "https://api.turtleligpt.com")
 		t.Setenv("AI_ANALYZER_MODEL", "deepseek-v4.1-flash")
 		c, err := Load(f)
 		if err != nil || c.Analyzer.Base != "https://ds.turtleligpt.com/v1" || c.Analyzer.Model != "deepseek-v4.1-flash" {
-			t.Fatal("domestic https analyzer should be allowed", err)
+			t.Fatal("same-root domestic https analyzer should be allowed", err)
+		}
+		// Explicit host allowlist permits a dedicated HTTPS /v1 analyzer host.
+		t.Setenv("MAIN_SITE_BASE_URL", "https://site.example")
+		t.Setenv("AI_ANALYZER_ALLOWED_HOSTS", "ds.turtleligpt.com")
+		c, err = Load(f)
+		if err != nil || c.Analyzer.Base != "https://ds.turtleligpt.com/v1" {
+			t.Fatal("explicitly allowlisted analyzer host should be allowed", err)
 		}
 	})
 	t.Run("feishu native app direct mode", func(t *testing.T) {

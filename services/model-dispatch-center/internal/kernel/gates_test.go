@@ -66,7 +66,7 @@ func TestHysteresis(t *testing.T) {
 	for _, tc := range []struct {
 		cost                string
 		ready, lower, spike bool
-	}{{"1.0499", false, false, false}, {"1.05", true, false, false}, {"0.95", true, true, false}, {"0.96", false, false, false}, {"1.50", false, false, true}} {
+	}{{"1.0499", false, false, false}, {"1.05", true, false, false}, {"0.95", true, true, false}, {"0.96", false, false, false}, {"1.4999", true, false, false}, {"1.50", false, false, true}} {
 		t.Run(tc.cost, func(t *testing.T) {
 			db := database(t)
 			now := time.Now()

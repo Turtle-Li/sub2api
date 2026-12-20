@@ -19,8 +19,8 @@ func TestVideoDelistContinuityAndBatchFuse(t *testing.T) {
 		{ID: "cc-sd2.5-720", Model: id, Res: "720p", Cost: "1", Status: "active"}, {ID: "cc-sd2.6-720", Model: next, Res: "720p", Cost: "1", Status: "active"},
 	}}
 	c := plugin.MainCatalog{Registry: plugin.JSON(reg), Groups: plugin.JSON([]videocc.Group{{ID: 50, Managed: true, Revision: 3, Allow: []string{id}}, {ID: 51, Allow: []string{id}}, {ID: 52, Managed: true, Allow: []string{next}}})}
-	const partial = `{"data":[{"model_name":"cc-sd2.6-720","model_price":1}]}`
-	const recovered = `{"data":[{"model_name":"cc-sd2.5-720","model_price":1},{"model_name":"cc-sd2.6-720","model_price":1}]}`
+	const partial = `{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.6-720","model_price":1}]}`
+	const recovered = `{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":1},{"enable_groups":["default"],"model_name":"cc-sd2.6-720","model_price":1}]}`
 	start := time.Now().UTC().Truncate(time.Second)
 	poll := func(hour int, raw string, wantReady bool) []plugin.Observation {
 		t.Helper()
@@ -73,7 +73,7 @@ func TestVideoDelistContinuityAndBatchFuse(t *testing.T) {
 	for i := range 5 {
 		poll(20+i, partial, false)
 	}
-	snap := plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(`{"data":[{"model_name":"cc-kling-4.5-480","model_price":1}]}`)}
+	snap := plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(`{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-kling-4.5-480","model_price":1}]}`)}
 	obs, err := src.Normalize(snap)
 	if err != nil || len(obs) != 3 {
 		t.Fatal(obs, err)

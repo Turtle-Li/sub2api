@@ -1213,7 +1213,7 @@ func (s *MediaPublishService) evaluateUpstreamCheck(kind, model string, g *Group
 			}
 			var missing, delisted, current []string
 			for _, id := range activeIDs {
-				if a.ccAllows(id) {
+				if currentRegistry().allowsSKU(a, model, id) {
 					current = append(current, id)
 				} else {
 					missing = append(missing, id)
@@ -1424,7 +1424,7 @@ func (s *MediaPublishService) evaluateMarginCheck(
 		if !autoAllMode && len(accounts) > 0 {
 			skus = slices.DeleteFunc(slices.Clone(skus), func(sku ccSKU) bool {
 				return !slices.ContainsFunc(accounts, func(a *Account) bool {
-					return a.supportsCCVideo() && a.IsSchedulable() && a.ccAllows(sku.ID)
+					return a.IsSchedulable() && currentRegistry().allowsSKU(a, target, sku.ID)
 				})
 			})
 		}

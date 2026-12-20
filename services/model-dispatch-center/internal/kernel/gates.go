@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -33,7 +35,25 @@ func change(o plugin.Observation) (changed, lower, spike bool) {
 	return
 }
 
-type ObserveOptions struct{ DelistConfirmWindow time.Duration }
+type ObserveOptions struct {
+	DelistConfirmWindow time.Duration
+	Policy              string
+}
+
+func fingerprints(o plugin.Observation) (string, string, string, string) {
+	economic := []string{}
+	for _, costs := range [][]json.Number{o.Costs, o.Previous} {
+		for _, n := range costs {
+			economic = append(economic, plugin.Rat(n).RatString())
+		}
+		economic = append(economic, "|")
+	}
+	cap := o.Capability
+	if cap == "" {
+		cap = plugin.Hash(o.Detail)
+	}
+	return o.Presence, plugin.Hash(plugin.JSON(economic)), cap, o.Policy
+}
 
 // Observe commits a full poll as a unit. An absent SKU or an interrupted poll breaks the streak.
 func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs []plugin.Observation, now time.Time, opts ...ObserveOptions) (ready []plugin.Observation, alerts []string, err error) {
@@ -55,12 +75,37 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 	}
+	policy := "compiler-v2"
+	if len(opts) > 0 {
+		policy += opts[0].Policy
+	}
+	policy = plugin.Hash(plugin.JSON([]any{policy, snap.Catalog.PolicyRevision, window}))
+	presence := map[string][]string{}
+	for _, o := range obs {
+		presence[o.Model] = append(presence[o.Model], o.SKU)
+	}
+	for id, ids := range presence {
+		slices.Sort(ids)
+		presence[id] = []string{plugin.Hash(plugin.JSON(ids))}
+	}
+	obs = slices.Clone(obs)
+	slices.SortFunc(obs, func(a, b plugin.Observation) int { return strings.Compare(a.Model+"|"+a.SKU, b.Model+"|"+b.SKU) })
+	type proof struct{ pr, ec, cap, pol, hash string }
+	proofs := make([]proof, len(obs))
+	for i := range obs {
+		obs[i].Policy = plugin.Hash([]byte(policy + obs[i].Policy))
+		obs[i].Presence = presence[obs[i].Model][0]
+		o := obs[i]
+		pr, ec, cap, pol := fingerprints(o)
+		proofs[i] = proof{pr, ec, cap, pol, plugin.Hash(plugin.JSON([]any{o.Model, o.Tier, pr, ec, cap, pol, o.Risk}))}
+	}
+	raw, digest := plugin.JSON(obs), plugin.Hash(snap.Raw)
 	err = db.Transaction(func(tx *sql.Tx) error {
 		var prev int64
 		if e := tx.QueryRow("SELECT coalesce(max(id),0) FROM upstream_snapshots WHERE source=?", source).Scan(&prev); e != nil {
 			return e
 		}
-		r, e := tx.Exec("INSERT INTO upstream_snapshots(source,fetched_at,sha256,observations) VALUES(?,?,?,?)", source, now.Unix(), plugin.Hash(snap.Raw), plugin.JSON(obs))
+		r, e := tx.Exec("INSERT INTO upstream_snapshots(source,fetched_at,sha256,observations) VALUES(?,?,?,?)", source, now.Unix(), digest, raw)
 		if e != nil {
 			return e
 		}
@@ -76,11 +121,17 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 		added := 0
 		models := map[string]bool{}
 		seen := map[string]bool{}
-		for _, o := range obs {
-			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[o.SKU] || !o.Missing && (len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs)) {
+		for i, o := range obs {
+			key := o.SKU
+			if source == "video.cc" && !o.Missing {
+				key = o.Model + "|" + o.SKU
+			}
+			if o.SKU == "" || o.Model == "" || o.Tier == "" || seen[key] || !o.Missing && (len(o.Costs) == 0 || len(o.Previous) != 0 && len(o.Previous) != len(o.Costs)) {
 				return errors.New("invalid observation")
 			}
-			seen[o.SKU] = true
+			seen[key] = true
+			f := proofs[i]
+			pr, ec, cap, pol, hash := f.pr, f.ec, f.cap, f.pol, f.hash
 			if o.Missing {
 				if source != "video.cc" || o.SKU != "missing:"+o.Model || o.Tier != o.Model+":delist" {
 					return errors.New("invalid missing observation")
@@ -89,11 +140,11 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 					continue
 				}
 				var first, count int64
-				e = tx.QueryRow(`INSERT INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen)
- VALUES(?,?,?,?,1,?,?) ON CONFLICT(source,sku) DO UPDATE SET
- streak=CASE WHEN last_seen=? AND streak>0 THEN streak+1 ELSE 1 END,
- first_stable=CASE WHEN last_seen=? AND streak>0 THEN first_stable ELSE excluded.first_stable END,
- last_seen=excluded.last_seen, fingerprint=excluded.fingerprint RETURNING streak, first_stable`, source, o.SKU, o.Tier, o.SKU, now.Unix(), poll, prev, prev).Scan(&count, &first)
+				e = tx.QueryRow(`INSERT INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,model,presence_fingerprint,economic_fingerprint,capability_fingerprint,policy_fingerprint)
+ VALUES(?,?,?,?,1,?,?,?,?,?,?,?) ON CONFLICT(source,sku) DO UPDATE SET
+ streak=CASE WHEN last_seen=? AND streak>0 AND fingerprint=excluded.fingerprint THEN streak+1 ELSE 1 END,
+ first_stable=CASE WHEN last_seen=? AND streak>0 AND fingerprint=excluded.fingerprint THEN first_stable ELSE excluded.first_stable END,
+ last_seen=excluded.last_seen, fingerprint=excluded.fingerprint,model=excluded.model,presence_fingerprint=excluded.presence_fingerprint,economic_fingerprint=excluded.economic_fingerprint,capability_fingerprint=excluded.capability_fingerprint,policy_fingerprint=excluded.policy_fingerprint RETURNING streak, first_stable`, source, key, o.Tier, hash, now.Unix(), poll, o.Model, pr, ec, cap, pol, prev, prev).Scan(&count, &first)
 				if e != nil {
 					return e
 				}
@@ -108,9 +159,15 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			var fingerprint string
 			var count int
 			var blocked bool
-			e = tx.QueryRow("SELECT fingerprint,streak,first_stable,last_seen,last_change,last_drop,quarantined FROM sku_stability_state WHERE source=? AND sku=?", source, o.SKU).Scan(&fingerprint, &count, &first, &last, &updated, &drop, &blocked)
+			e = tx.QueryRow("SELECT fingerprint,streak,first_stable,last_seen,last_change,last_drop,quarantined FROM sku_stability_state WHERE source=? AND sku=?", source, key).Scan(&fingerprint, &count, &first, &last, &updated, &drop, &blocked)
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				return e
+			}
+			if errors.Is(e, sql.ErrNoRows) && key != o.SKU {
+				// A legacy quarantine belongs to the physical SKU, including all its aliases.
+				if e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND sku=? AND quarantined=1)`, source, o.SKU).Scan(&blocked); e != nil {
+					return e
+				}
 			}
 			fresh := len(o.Previous) == 0
 			if fresh && (last != prev || last == 0) {
@@ -119,18 +176,14 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 					models[o.Model] = true
 				}
 			}
-			numbers := []string{}
 			for _, costs := range [][]json.Number{o.Costs, o.Previous} {
 				for _, value := range costs {
 					v := plugin.Rat(value)
 					if v.Sign() <= 0 {
 						return errors.New("invalid cost")
 					}
-					numbers = append(numbers, v.RatString())
 				}
-				numbers = append(numbers, "|")
 			}
-			hash := plugin.Hash(plugin.JSON([]any{o.Model, o.Tier, numbers}))
 			if last != 0 && hash != fingerprint {
 				// A card can outlive the input it was priced from, even if the site CAS has not moved.
 				if _, e = tx.Exec("UPDATE proposals SET status='expired' WHERE source=? AND model=? AND status IN ('planned','pending_approval')", source, o.Model); e != nil {
@@ -148,25 +201,30 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 				alerts = append(alerts, "P0 暴涨隔离 "+o.SKU)
 			}
 			_, e = tx.Exec(`INSERT INTO sku_stability_state
- (source,sku,tier,fingerprint,streak,first_stable,last_seen,quarantined)
- VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,sku) DO UPDATE SET
+ (source,sku,tier,fingerprint,streak,first_stable,last_seen,quarantined,model,presence_fingerprint,economic_fingerprint,capability_fingerprint,policy_fingerprint)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,sku) DO UPDATE SET
  tier=excluded.tier,fingerprint=excluded.fingerprint,streak=excluded.streak,
  first_stable=excluded.first_stable,last_seen=excluded.last_seen,
- quarantined=excluded.quarantined`, source, o.SKU, o.Tier, hash, count, first, poll, blocked)
+ quarantined=excluded.quarantined,model=excluded.model,presence_fingerprint=excluded.presence_fingerprint,economic_fingerprint=excluded.economic_fingerprint,capability_fingerprint=excluded.capability_fingerprint,policy_fingerprint=excluded.policy_fingerprint`, source, key, o.Tier, hash, count, first, poll, blocked, o.Model, pr, ec, cap, pol)
 			if e != nil {
 				return e
 			}
-			if !changed || blocked || count < 2 || fresh && count < 6 || now.Unix()-first < 3600 {
+			if !(changed || o.Restore || o.Structural || o.Repair) || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
 				continue
 			}
-			if lower || fresh {
-				if e = tx.QueryRow("SELECT max(last_change) FROM sku_stability_state WHERE source=? AND tier=?", source, o.Tier).Scan(&updated); e != nil {
+			if o.Internal {
+				o.Risk = max(plugin.L2, o.Risk)
+				lower = false // upstream flat-fee savings are not retail discounts
+			} else if lower || fresh || changed {
+				if e = tx.QueryRow("SELECT max(last_change),max(last_drop) FROM sku_stability_state WHERE source=? AND tier=?", source, o.Tier).Scan(&updated, &drop); e != nil {
 					return e
 				}
 				if updated != 0 && now.Unix()-updated < 86400 || lower && drop != 0 && now.Unix()-drop < 7*86400 {
 					continue
 				}
-				o.Risk = max(o.Risk, plugin.L2)
+				if lower || fresh {
+					o.Risk = max(o.Risk, plugin.L2)
+				}
 			}
 			o.Lower = lower
 			ready = append(ready, o)
@@ -181,6 +239,10 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			if _, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+source); e != nil {
 				return e
 			}
+		}
+		slices.SortFunc(ready, func(a, b plugin.Observation) int { return strings.Compare(a.Model+"|"+a.SKU, b.Model+"|"+b.SKU) })
+		if e = store.SyncIntents(tx, source, ready, now); e != nil {
+			return e
 		}
 		_, e = tx.Exec("DELETE FROM upstream_snapshots WHERE source=? AND id<? AND fetched_at<?", source, poll, now.Add(-30*24*time.Hour).Unix())
 		return e

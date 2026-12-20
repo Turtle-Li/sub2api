@@ -47,6 +47,9 @@ func (s *ccCLITransport) Do(r *http.Request, _ string, _ int64, _ int) (*http.Re
 }
 
 func TestCCVideoCLIPaidHTTP(t *testing.T) {
+	cleanupCatalog, fixtureErr := service.InstallCCCatalogFixture(t.Context(), integrationDB)
+	require.NoError(t, fixtureErr)
+	t.Cleanup(cleanupCatalog)
 	ctx, db, c := t.Context(), integrationDB, testEntClient(t)
 	u := mustCreateUser(t, c, &service.User{Balance: 20})
 	g := mustCreateGroup(t, c, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.CCVideoModel, service.CCVideoPortraitModel}}})
@@ -134,6 +137,9 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 }
 
 func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
+	cleanupCatalog, fixtureErr := service.InstallCCCatalogFixture(t.Context(), integrationDB)
+	require.NoError(t, fixtureErr)
+	t.Cleanup(cleanupCatalog)
 	ctx := t.Context()
 	client := testEntClient(t)
 	repo := (&usageBillingRepository{db: integrationDB}).CCVideoJobs()

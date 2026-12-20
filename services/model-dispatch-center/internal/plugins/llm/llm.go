@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -41,12 +42,17 @@ type Plugin struct {
 func (*Plugin) Domain() string                              { return "llm" }
 func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel { return max(plugin.L2, p.Risk) }
 func (*Plugin) PlanRequest(p plugin.Proposal, site string) (string, []byte, error) {
+	var q Price
+	if json.Unmarshal(p.LLM, &q) != nil || !validID(q.Model) {
+		return "", nil, errors.New("语言模型标识无效")
+	}
 	p.Mode = "l2"
 	return p.Request(site)
 }
 
 func (*Plugin) CheckPlan(p plugin.Proposal, _ N) error {
-	if p.Mode != "l2" || p.Risk != plugin.L2 {
+	var q Price
+	if p.Mode != "l2" || p.Risk != plugin.L2 || json.Unmarshal(p.LLM, &q) != nil || !validID(q.Model) || !plugin.Positive(q.Input) || !plugin.Positive(q.Output) {
 		return errors.New("LLM requires approval")
 	}
 	return nil
@@ -102,6 +108,10 @@ func mtok(v N) N { return N(new(big.Rat).Mul(plugin.Rat(v), big.NewRat(1000000, 
 
 var allowed = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,127}$`)
 
+func validID(s string) bool {
+	return allowed.MatchString(s) && !strings.HasPrefix(strings.ToLower(s), "sk-")
+}
+
 type record struct {
 	Price
 	Evidence []plugin.Evidence
@@ -116,7 +126,7 @@ func (l *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 	}
 	ids := map[string]string{}
 	for _, m := range models.Models {
-		if allowed.MatchString(m.ID) {
+		if validID(m.ID) {
 			ids[m.ID] = m.Owner
 		}
 	}
@@ -157,8 +167,10 @@ func (l *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 		return s, e
 	}
 	hash := plugin.Hash(b)
-	for provider, v := range d {
-		for _, m := range v.Models {
+	for _, provider := range slices.Sorted(maps.Keys(d)) {
+		v := d[provider]
+		for _, key := range slices.Sorted(maps.Keys(v.Models)) {
+			m := v.Models[key]
 			if provider != ids[m.ID] {
 				continue
 			}
@@ -191,7 +203,7 @@ func (l *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 		}
 		add(Quote{Price{m.ID, mtok(m.Pricing.Prompt), mtok(m.Pricing.Completion)}, src, false}, hash)
 	}
-	for _, vendor := range l.Vendors {
+	for _, vendor := range slices.Sorted(maps.Values(l.Vendors)) {
 		b, e = plugin.Fetch(ctx, l.HTTP, vendor)
 		if e != nil {
 			return s, e
@@ -206,7 +218,8 @@ func (l *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 		}
 	}
 	var records []record
-	for id, list := range quotes {
+	for _, id := range slices.Sorted(maps.Keys(quotes)) {
+		list := quotes[id]
 		rec := record{Price: list[0].Price}
 		for _, q := range list {
 			if !same(q.Price, rec.Price) {
@@ -234,7 +247,7 @@ func (l *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	}
 	var out []plugin.Observation
 	for _, r := range records {
-		if !allowed.MatchString(r.Model) {
+		if !validID(r.Model) {
 			continue
 		}
 		o := plugin.Observation{SKU: r.Model, Model: r.Model, Tier: r.Model, Costs: []N{r.Input, r.Output}, NewModel: true, Risk: plugin.L2, Detail: plugin.JSON(r)}

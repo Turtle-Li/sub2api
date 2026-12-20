@@ -69,7 +69,7 @@ func (d *DispatchRuntime) refresh(ctx context.Context) error {
 		}
 		seed := compiledSeed
 		raw, _ := json.Marshal(seed.payload)
-		if _, err = d.db.ExecContext(ctx, `INSERT INTO video_model_registry_revisions(id,payload,sha256,created_by) VALUES($1,$2::jsonb,$3,'bootstrap') ON CONFLICT DO NOTHING`, seed.id, string(raw), ccHash(seed.payload)); err != nil {
+		if _, err = d.db.ExecContext(ctx, `INSERT INTO video_model_registry_revisions(id,payload,sha256,required_capability,created_by) VALUES($1,$2::jsonb,$3,$4,'bootstrap') ON CONFLICT DO NOTHING`, seed.id, string(raw), ccHash(seed.payload), seed.payload.RequiredCapability); err != nil {
 			return err
 		}
 		if _, err = d.db.ExecContext(ctx, `INSERT INTO video_model_registry_pointer(active_revision_id) VALUES($1) ON CONFLICT DO NOTHING`, seed.id); err != nil {
@@ -81,7 +81,7 @@ func (d *DispatchRuntime) refresh(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	if r := currentRegistry(); r.id == id && r.version == v {
+	if r := currentRegistry(); r != compiledSeed && r.id == id && r.version == v {
 		return nil
 	}
 	r, err := readRegistry(ctx, d.db, id, v)
@@ -204,7 +204,7 @@ func (s *SettingService) SetDispatchSwitches(ctx context.Context, values map[str
 // neither a registry seed nor a repeated sample can establish L1 eligibility.
 func (d *DispatchRuntime) observePrices(ctx context.Context) {
 	snap, _ := currentCCVideoCatalog()
-	if snap == nil || !snap.SyncedAt.After(d.lastCatalog) {
+	if snap.state("") != "fresh" || !snap.SyncedAt.After(d.lastCatalog) {
 		return
 	}
 	for _, list := range snap.ActiveSKUs {

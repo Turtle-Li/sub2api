@@ -33,7 +33,8 @@ func TestPublish(t *testing.T) {
 			catalog := func(after bool) plugin.MainCatalog {
 				if scenario == "delist" {
 					current := m
-					next := videocc.Spec{ID: "seedance-2.6", Family: m.Family, Status: "active"}
+					next := m
+					next.ID = "seedance-2.6"
 					g := videocc.Group{ID: 50, Managed: true, Revision: 1, Allow: []string{model}}
 					if after {
 						at := time.Now().UTC()
@@ -55,7 +56,7 @@ func TestPublish(t *testing.T) {
 						price = "0.40"
 					}
 				}
-				return plugin.MainCatalog{Site: "site", Revision: rev, Pointer: ptr, Registry: plugin.JSON(videocc.Registry{Models: []videocc.Spec{m}, SKUs: []videocc.SKU{item}}), Groups: plugin.JSON([]videocc.Group{{ID: 50, Managed: true, Factor: "1", Cards: []videocc.Card{{Model: model, Owner: "dispatch", Currency: "CNY", Mode: "per_second", Revision: ptr, Tiers: map[string]json.Number{"720p": price}}}}})}
+				return plugin.MainCatalog{Site: "site", Revision: rev, Pointer: ptr, Registry: plugin.JSON(videocc.Registry{Models: []videocc.Spec{m}, SKUs: []videocc.SKU{item}}), Groups: plugin.JSON([]videocc.Group{{ID: 50, Managed: true, Allow: []string{model}, Factor: "1", Cards: []videocc.Card{{Model: model, Owner: "dispatch", Currency: "CNY", Mode: "per_second", Revision: ptr, Tiers: map[string]json.Number{"720p": price}}}}})}
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var data any
@@ -65,7 +66,7 @@ func TestPublish(t *testing.T) {
 				case "/api/v1/admin/dispatch/lease":
 					var req map[string]any
 					json.NewDecoder(r.Body).Decode(&req)
-					data = map[string]any{"acquired": true, "holder_id": req["holder_id"], "lease_key": "dispatch_leader", "expires_at": time.Now().Add(time.Minute)}
+					data = map[string]any{"acquired": true, "holder_id": req["holder_id"], "lease_key": "dispatch_leader", "fencing_token": 7, "expires_at": time.Now().Add(time.Minute)}
 				case "/api/v1/admin/dispatch/catalog":
 					data = catalog(applied.Load() > 0)
 				case "/api/v1/admin/dispatch/capabilities":
@@ -103,15 +104,15 @@ func TestPublish(t *testing.T) {
 						t.Error("apply contract")
 					}
 					applied.Add(1)
-					data = mainclient.Result{Applied: true, New: "r2", Old: "r1", Pointer: 2, Verified: true, Revisions: map[string]int64{"50:" + model: 2}}
+					data = mainclient.Result{Applied: true, Publication: "r2", New: "r2", Old: "r1", Pointer: 2, Verified: true, Revisions: map[string]int64{"50:" + model: 2}}
 				case "/api/v1/admin/dispatch/rollback":
 					var req map[string]any
 					json.NewDecoder(r.Body).Decode(&req)
-					if req["target_registry_revision_id"] != "r1" {
+					if req["target_registry_revision_id"] != "r1" || req["source_publication_id"] != "r2" || req["expected_current_revision_id"] != "r2" || req["mode"] != "compensate_publication" || req["expected_current_pointer_version"] != float64(2) || req["fencing_token"] != float64(7) || req["holder_id"] == nil {
 						t.Error("wrong rollback")
 					}
 					rolled.Add(1)
-					data = map[string]bool{"rolled_back": true}
+					data = mainclient.Result{Applied: true, Verified: true, New: "r1", Pointer: 3}
 				case "/hook":
 					var msg map[string]any
 					json.NewDecoder(r.Body).Decode(&msg)
@@ -143,9 +144,9 @@ func TestPublish(t *testing.T) {
 			}
 			src := &videocc.Plugin{Main: mc}
 			c := catalog(false)
-			raw := []byte(`{"data":[{"model_name":"cc-sd2.5-720","model_price":0.22},{"model_name":"garbage","model_price":1}]}`)
+			raw := []byte(`{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":0.22},{"enable_groups":["default"],"model_name":"garbage","model_price":1}]}`)
 			if scenario == "delist" {
-				raw = []byte(`{"data":[{"model_name":"cc-sd2.6-720","model_price":0.29}]}`)
+				raw = []byte(`{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2.6-720","model_price":0.29}]}`)
 			}
 			obs, e := src.Normalize(plugin.UpstreamSnapshot{Catalog: c, Raw: raw})
 			if scenario == "delist" {
@@ -212,6 +213,17 @@ func TestPublish(t *testing.T) {
 				req.Header.Set("X-Lark-Signature", fmt.Sprintf("%x", mac.Sum(nil)))
 				w := httptest.NewRecorder()
 				fs.ServeHTTP(w, req)
+				if w.Code == 200 {
+					if strings.Contains(w.Body.String(), `"tag":"button"`) {
+						t.Fatal("resolved card still actionable")
+					}
+					if scenario == "expired" && !strings.Contains(w.Body.String(), "已过期") {
+						t.Fatal(w.Body.String())
+					}
+					if scenario != "expired" && scenario != "rolled_back" && !strings.Contains(w.Body.String(), `"template":"green"`) {
+						t.Fatal(w.Body.String())
+					}
+				}
 				return w.Code
 			}
 			if send("ou_me", "wrong", revision, "hash", false, 0) != 403 ||
@@ -226,12 +238,12 @@ func TestPublish(t *testing.T) {
 				if _, e = db.Exec("UPDATE proposals SET expires=unixepoch()-1"); e != nil {
 					t.Fatal(e)
 				}
-				if send("ou_me", "sign", revision, "hash", false, 0) != 403 || applied.Load() > 0 {
+				if send("ou_me", "sign", revision, "hash", false, 0) != 200 || applied.Load() > 0 {
 					t.Fatal("expired")
 				}
 				return
 			}
-			if send("ou_me", "sign", revision, "hash", false, 0) != 200 || send("ou_me", "sign", revision, "hash", false, 0) != 403 {
+			if send("ou_me", "sign", revision, "hash", false, 0) != 200 || send("ou_me", "sign", revision, "hash", false, 0) != 200 {
 				t.Fatal("approval or replay")
 			}
 			if applied.Load() != 1 || (rolled.Load() == 1) != (scenario == "rolled_back") {

@@ -158,12 +158,18 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 	groups := []Group{{ID: 50, Managed: true, Canary: true, Factor: "1", Revision: 1}}
 	cat := plugin.MainCatalog{Registry: plugin.JSON(reg), Groups: plugin.JSON(groups)}
 	raw := []byte(`{"success":true,"data":[
-		{"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s，720p，30图10音频10视频"},
-		{"model_name":"cc-sd2.5-4k","model_price":0.35,"description":"5-30s，4k，30图10音频10视频"},
-		{"model_name":"cc-sd2.6-720","model_price":0.3,"description":"4-30s，720p，30图10音频0视频"},
-		{"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s，720p，10图5音频0视频"},
-		{"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s，720p，10图5音频"}
+		{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s，720p，30图10音频10视频"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.5-4k","model_price":0.35,"description":"5-30s，4k，30图10音频10视频"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.6-720","model_price":0.3,"description":"4-30s，720p，30图10音频0视频"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s，720p，10图5音频0视频"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s，720p，10图5音频"}
 	]}`)
+	var seeded Registry
+	_ = json.Unmarshal(cat.Registry, &seeded)
+	flash := seeded.Models[0]
+	flash.ID = "seedance-2.5-flash"
+	seeded.Models = append(seeded.Models, flash)
+	cat.Registry = plugin.JSON(seeded)
 	obs, err := p.Normalize(plugin.UpstreamSnapshot{Raw: raw, Catalog: cat})
 	if err != nil {
 		t.Fatalf("normalize: %v", err)
@@ -219,7 +225,7 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 		SKUs:   []SKU{{ID: "cc-sd2-720", Model: "seedance-2.0", Res: "720p", Material: "nv", Unit: "request", Cost: "2.80", Min: 4, Max: 15, Granularity: "per_request", Low: "1.40", High: "5.60", Status: "active"}},
 	}
 	obs20, err := p.Normalize(plugin.UpstreamSnapshot{
-		Raw:     []byte(`{"success":true,"data":[{"model_name":"cc-sd2-480","model_price":1.5,"description":"9 图 / 3 音频 / 4-15s / 480p"},{"model_name":"cc-sd2-720","model_price":2.8,"description":"9 图 / 3 音频 / 4-15s / 720p"}]}`),
+		Raw:     []byte(`{"success":true,"data":[{"enable_groups":["default"],"model_name":"cc-sd2-480","model_price":1.5,"description":"9 图 / 3 音频 / 4-15s / 480p"},{"enable_groups":["default"],"model_name":"cc-sd2-720","model_price":2.8,"description":"9 图 / 3 音频 / 4-15s / 720p"}]}`),
 		Catalog: plugin.MainCatalog{Registry: plugin.JSON(reg20)},
 	})
 	if err != nil {
@@ -342,10 +348,16 @@ func TestSeedance26FlashHybridPerRequestAIOutputStaysL2(t *testing.T) {
 	}
 	cat := plugin.MainCatalog{Registry: plugin.JSON(reg), Groups: plugin.JSON([]Group{{ID: 50, Managed: true, Canary: true, Factor: "1", Revision: 2}})}
 	raw := []byte(`{"success":true,"data":[
-		{"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s 720p"},
-		{"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s 720p"},
-		{"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s 720p"}
+		{"enable_groups":["default"],"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s 720p"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s 720p"},
+		{"enable_groups":["default"],"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s 720p"}
 	]}`)
+	var seeded Registry
+	_ = json.Unmarshal(cat.Registry, &seeded)
+	flash := seeded.Models[0]
+	flash.ID = "seedance-2.5-flash"
+	seeded.Models = append(seeded.Models, flash)
+	cat.Registry = plugin.JSON(seeded)
 	obs, err := p.Normalize(plugin.UpstreamSnapshot{Raw: raw, Catalog: cat})
 	if err != nil {
 		t.Fatalf("normalize: %v", err)

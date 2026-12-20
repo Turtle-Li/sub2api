@@ -16,7 +16,6 @@ import (
 
 func TestPeekRequestConfigBestEffortPreservesBodyAndNeverLeaksPrompt(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
 		name      string

@@ -22,12 +22,14 @@ import (
 const defaultFeishuAPIBase = "https://open.feishu.cn"
 
 type cardSnapshot struct {
+	Card   json.RawMessage
 	Title  string
 	Body   string
 	Action string
 }
 
 type Service struct {
+	LoadSnapshot       func(context.Context, string) ([]byte, error)
 	HTTP               *http.Client
 	URL, Secret, Token string
 	AppID, AppSecret   string
@@ -101,7 +103,7 @@ func (s *Service) getTenantToken(ctx context.Context) (string, error) {
 	return out.TenantAccessToken, nil
 }
 
-func (s *Service) postNative(ctx context.Context, msgType string, contentObj any) error {
+func (s *Service) postNative(ctx context.Context, msgType string, contentObj any, receipt ...*string) error {
 	bad := errors.New("notification failed")
 	recvType := "open_id"
 	if strings.HasPrefix(s.ReceiveID, "oc_") {
@@ -113,11 +115,15 @@ func (s *Service) postNative(ctx context.Context, msgType string, contentObj any
 	if err != nil {
 		return err
 	}
-	payload := plugin.JSON(map[string]string{
+	message := map[string]string{
 		"receive_id": s.ReceiveID,
 		"msg_type":   msgType,
 		"content":    string(plugin.JSON(contentObj)),
-	})
+	}
+	if len(receipt) > 0 {
+		message["uuid"] = plugin.Hash(plugin.JSON(contentObj))[:32]
+	}
+	payload := plugin.JSON(message)
 	req, e := http.NewRequestWithContext(ctx, "POST", s.apiBase()+"/open-apis/im/v1/messages?receive_id_type="+recvType, bytes.NewReader(payload))
 	if e != nil {
 		return bad
@@ -131,14 +137,20 @@ func (s *Service) postNative(ctx context.Context, msgType string, contentObj any
 	defer resp.Body.Close()
 	var out struct {
 		Code *int `json:"code"`
+		Data struct {
+			ID string `json:"message_id"`
+		} `json:"data"`
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
 		return bad
 	}
+	if len(receipt) > 0 {
+		*receipt[0] = out.Data.ID
+	}
 	return nil
 }
 
-func (s *Service) post(ctx context.Context, v any) error {
+func (s *Service) post(ctx context.Context, v any, receipt ...*string) error {
 	bad := errors.New("notification failed")
 	req, e := http.NewRequestWithContext(ctx, "POST", s.URL, bytes.NewReader(plugin.JSON(v)))
 	if e != nil {
@@ -151,10 +163,19 @@ func (s *Service) post(ctx context.Context, v any) error {
 	}
 	defer resp.Body.Close()
 	var out struct {
-		Code *int `json:"code"`
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
 		return bad
+	}
+	if len(receipt) > 0 {
+		var data struct {
+			ID string `json:"message_id"`
+		}
+		if json.Unmarshal(out.Data, &data) == nil {
+			*receipt[0] = data.ID
+		}
 	}
 	return nil
 }
@@ -167,6 +188,10 @@ func (s *Service) Alert(ctx context.Context, text string) error {
 }
 
 func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) error {
+	_, e := s.Deliver(ctx, v.ID, s.Snapshot(p, v))
+	return e
+}
+func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	modelName := ""
 	if len(p.Observations) > 0 {
 		modelName = p.Observations[0].Model
@@ -174,7 +199,11 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 	title := "💰 视频模型调价审批"
 	switch p.Action {
 	case "upsert_model":
-		title = "🆕 新视频模型上线审批"
+		title = "视频模型" + p.Kind + "审批"
+	case "restore_model":
+		title = "视频模型恢复审批"
+	case "update_llm_default_price":
+		title = "语言模型目录调价审批"
 	case "delist_model":
 		title = "⚠️ 视频模型下架审批"
 	}
@@ -183,15 +212,15 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 	}
 	cst := time.FixedZone("CST", 8*3600)
 	text := strings.TrimSpace(p.Summary)
-	if p.Action != "delist_model" {
-		text += fmt.Sprintf("\n\n✅ 安全核验：路由账号与毛利地板（≥+20%% 加价率）均已通过（按最低有效倍率 %s 核算）", v.Factor)
+	if p.Action != "delist_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
+		text += fmt.Sprintf("\n\n✅ 主站预检：本次分组的账号路由与毛利地板（加价率至少 20%%）通过，最低有效倍率 %s。实际可售档位以提交时的有效报价和账号权限为准。", v.Factor)
 	}
 	text += fmt.Sprintf("\n⏰ 审批有效期至：%s（点击下方按钮立即执行并自动回读校验）", v.Expires.In(cst).Format("15:04:05"))
 	elements := []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}
 	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {
 		buttons := []any{}
 		for _, decision := range []string{"approve", "reject"} {
-			label, color := "批准上线", "primary"
+			label, color := "批准执行", "primary"
 			if p.Action == "delist_model" {
 				label = "确认下架"
 			}
@@ -209,11 +238,22 @@ func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) er
 		"header":   map[string]any{"template": "blue", "title": map[string]string{"tag": "plain_text", "content": title}},
 		"elements": elements,
 	}
-	s.rememberCard(v.ID, cardSnapshot{Title: title, Body: text, Action: p.Action})
-	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
-		return s.postNative(ctx, "interactive", card)
+	return plugin.JSON(cardSnapshot{Title: title, Body: text, Action: p.Action, Card: plugin.JSON(card)})
+}
+func (s *Service) Deliver(ctx context.Context, plan string, raw []byte) (string, error) {
+	var snap cardSnapshot
+	if json.Unmarshal(raw, &snap) != nil || len(snap.Card) == 0 {
+		return "", errors.New("审批卡快照损坏")
 	}
-	return s.post(ctx, map[string]any{"msg_type": "interactive", "card": card})
+	s.rememberCard(plan, snap)
+	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
+		var id string
+		e := s.postNative(ctx, "interactive", snap.Card, &id)
+		return id, e
+	}
+	var id string
+	e := s.post(ctx, map[string]any{"msg_type": "interactive", "card": snap.Card}, &id)
+	return id, e
 }
 
 func (s *Service) rememberCard(planID string, snap cardSnapshot) {
@@ -237,6 +277,15 @@ func (s *Service) rememberCard(planID string, snap cardSnapshot) {
 }
 
 func (s *Service) lookupCard(planID string) (cardSnapshot, bool) {
+	if s.LoadSnapshot != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		raw, e := s.LoadSnapshot(ctx, planID)
+		var snap cardSnapshot
+		if e == nil && json.Unmarshal(raw, &snap) == nil {
+			return snap, true
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap, ok := s.cards[planID]
@@ -259,7 +308,7 @@ func (s *Service) buildResolvedCard(planID, decision string, handled bool, at ti
 		} else {
 			template = "green"
 			title = "✅ 已批准执行"
-			statusLine = fmt.Sprintf("✅ 处理结果（%s）：您已批准上线，系统正在执行并做主站回读核验，完成后将另发结果通知（按钮已锁定，无需重复点击）。", ts)
+			statusLine = fmt.Sprintf("✅ 处理结果（%s）：已批准执行，实际发布结果请以核验通知为准（按钮已锁定）。", ts)
 			if snap.Action == "delist_model" {
 				title = "✅ 已确认下架"
 				statusLine = fmt.Sprintf("✅ 处理结果（%s）：您已确认下架，系统正在执行并同步模型广场状态（按钮已锁定，无需重复点击）。", ts)
@@ -360,13 +409,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nonce uniqueness and pending -> approved are committed together. No inline price mutation.
 	ref := plugin.Approval{Who: event.Event.Operator.ID, Channel: "feishu", At: now.UTC(), ID: "act_" + plugin.Hash([]byte(nonce))}
-	if s.Decide(r.Context(), a, ref) != nil {
+	result := s.Decide(r.Context(), a, ref)
+	if errors.Is(result, Invalid) {
 		deny()
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"toast": map[string]string{"type": "success", "content": "已记录"},
-		"card":  map[string]any{"type": "raw", "data": s.buildResolvedCard(a.Plan, a.Decision, true, ref.At)},
-	})
+	_ = json.NewEncoder(w).Encode(s.response(a, result, ref.At))
 }

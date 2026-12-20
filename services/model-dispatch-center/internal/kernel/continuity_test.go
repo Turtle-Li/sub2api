@@ -48,6 +48,42 @@ func TestGapContinuityAndTierCooldown(t *testing.T) {
 	}
 }
 
+func TestT19SecondIncreaseWaitsForRetailCooldown(t *testing.T) {
+	db := database(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	o := plugin.Observation{Model: "m", SKU: "sku", Tier: "m:720p", Costs: []json.Number{"1.1"}, Previous: []json.Number{"1"}}
+	step := func(at time.Time) int {
+		r, _, err := Observe(db, "video.cc", plugin.UpstreamSnapshot{}, []plugin.Observation{o}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(r)
+	}
+	if step(now.Add(-time.Hour)) != 0 || step(now) != 1 {
+		t.Fatal("first increase")
+	}
+	p := plugin.Proposal{ID: "increase", Domain: "video.cc", Kind: "调价", Action: "update_price", RetailTiers: []string{o.Tier}, Observations: []plugin.Observation{o}}
+	if err := db.Draft(p, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Planned(p.ID, plugin.Plan{ID: "plan", Expires: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginApply(p, "planned"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Move(p.ID, "applying", "applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Verified(p, "r2", now); err != nil {
+		t.Fatal(err)
+	}
+	o.Previous, o.Costs = o.Costs, []json.Number{"1.21"}
+	if step(now.Add(time.Hour)) != 0 || step(now.Add(24*time.Hour-time.Second)) != 0 || step(now.Add(24*time.Hour)) != 1 {
+		t.Fatal("second increase crossed 24h boundary incorrectly")
+	}
+}
+
 func TestApprovalNonceCAS(t *testing.T) {
 	db := database(t)
 	now := time.Now()

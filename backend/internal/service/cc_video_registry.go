@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 )
 
-const RegistryCapability = 1
+const RegistryCapability = 2
 const seedRevision = "11754b45-3773-4b3d-a816-bd7fe0391dbf"
 
 type ccQuoteBinding struct {
@@ -56,16 +56,16 @@ func readRegistry(ctx context.Context, q registryReader, id string, version int6
 	if id == "" {
 		id = seedRevision
 	}
-	if id == seedRevision {
-		copy := *compiledSeed
-		copy.version = version
-		return &copy, nil
-	}
-	if r := cachedRegistry(id); r != nil {
+	if r := cachedRegistry(id); id != seedRevision && r != nil {
 		copy := *r
 		copy.version = version
 		return &copy, nil
 	}
+	return loadRegistry(ctx, q, id, version)
+}
+
+// Always bypass the local cache for a persisted seed or a post-commit proof.
+func loadRegistry(ctx context.Context, q registryReader, id string, version int64) (*registrySnapshot, error) {
 	var raw []byte
 	var hash string
 	var required int
@@ -76,7 +76,17 @@ func readRegistry(ctx context.Context, q registryReader, id string, version int6
 	if json.Unmarshal(raw, &p) != nil || ccHash(p) != hash || p.RequiredCapability != required || required > RegistryCapability {
 		return nil, errors.New("invalid registry revision")
 	}
-	return compileRegistry(id, version, p)
+	r, err := compileRegistry(id, version, p)
+	if err != nil {
+		return nil, err
+	}
+	// Rebuilding indexes must not silently replace historical spec digests
+	// with the result of a newer binary's hashing algorithm.
+	r.payload = p
+	for _, m := range p.Models {
+		r.models[m.ID] = m
+	}
+	return r, nil
 }
 
 // The transaction has locked the pointer, group, rate and account projections.
@@ -87,6 +97,9 @@ func VerifyRegistryReservation(ctx context.Context, tx *sql.Tx, id string, j *Du
 		return err
 	}
 	p := j.CCPlan
+	if !CCVideoCatalogReady(p.UpstreamModel) {
+		return ErrCCCatalogUnavailable
+	}
 	spec := r.models[j.Model]
 	idx := slices.Index(ccRatios, p.Ratio)
 	if idx < 0 || idx >= len(ccSizes[j.Resolution]) || !spec.orderable() || p.SpecSHA256 != spec.SpecSHA256 || j.GroupID != g.ID || !slices.Contains(g.ModelAllowlist.Models, j.Model) || !isVideoStudioModelOnly(g) || j.Multiplier != factor || j.RelayOrigin != spec.Origin {
@@ -165,7 +178,7 @@ func videoPriority() []string {
 }
 
 func seedRegistry() VideoModelRegistryPayload {
-	p := VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1}
+	p := VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: RegistryCapability}
 	for i, id := range videoDefaultPriority {
 		m, ok := ccModelSpecs[id]
 		if !ok {
@@ -229,6 +242,9 @@ func subset(xs, allowed []string) bool {
 }
 
 func validateCCSpec(m ccModelSpec) error {
+	if !validCCFamilyV1(m) {
+		return errors.New("invalid family capabilities: " + m.ID)
+	}
 	if !toleratedUnknownVideoModel.MatchString(m.ID) || m.Label == "" || (m.Family == "seedance" && m.ProtocolAdapter != "cc_seedance_v1") || (m.Family == "kling" && m.ProtocolAdapter != "cc_kling_v1") ||
 		(m.ProtocolAdapter == "cc_kling_v1" && (m.MaxReferenceAudios > 0 || m.MaxReferenceVideos > 0 || m.MaxReferenceImages > 6 || m.SupportsFrames && m.MaxReferenceImages > 2)) ||
 		!m.SupportsMedia && (m.SupportsFrames || m.MaxReferenceImages+m.MaxReferenceAudios+m.MaxReferenceVideos > 0) || m.SupportsCombinedFramesAndReferences && !m.SupportsFrames ||
@@ -241,6 +257,35 @@ func validateCCSpec(m ccModelSpec) error {
 		return errors.New("unsupported model capability: " + m.ID)
 	}
 	return nil
+}
+
+func validCCFamilyV1(m ccModelSpec) bool {
+	if !m.SupportsMedia || m.SupportsCombinedFramesAndReferences {
+		return false
+	}
+	switch m.Family {
+	case "seedance":
+		return m.ProtocolAdapter == "cc_seedance_v1" && m.SupportsFrames && m.FrameRefExclusive
+	case "kling":
+		if m.ProtocolAdapter != "cc_kling_v1" {
+			return false
+		}
+		if strings.HasSuffix(m.ID, "-ref") {
+			return !m.SupportsFrames && !m.FrameRefExclusive && m.MaxReferenceImages > 0
+		}
+		return m.SupportsFrames && m.FrameRefExclusive
+	}
+	return false
+}
+
+// Derive compatibility without mutating historical payloads (including v1 seeds).
+func requiredRegistryCapability(p VideoModelRegistryPayload) int {
+	for _, m := range p.Models {
+		if slices.Contains(m.Resolutions, "4k") || m.Status == "delisted" || m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" {
+			return max(2, p.RequiredCapability)
+		}
+	}
+	return p.RequiredCapability
 }
 
 func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*registrySnapshot, error) {

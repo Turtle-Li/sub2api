@@ -119,7 +119,8 @@ func TestCCVideoDispatchFailurePolicy(t *testing.T) {
 		{"not_sent", "", "submission_not_sent", VideoPreparationMessage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &ccTestLedger{job: DurableVideoJob{ID: "test", HoldAmount: 1, State: "submitting", CCPlan: CCVideoPlan{UpstreamModel: "cc-sd2.5-t-480"}}}
+			plan := CCVideoPlan{UpstreamModel: "cc-sd2.5-480", Resolution: "480p", Ratio: "16:9", Seconds: 5, FinalAmount: 1.2, SpecSHA256: currentRegistry().models[CCVideoModel].SpecSHA256}
+			repo := &ccTestLedger{job: DurableVideoJob{ID: "test", Model: CCVideoModel, HoldAmount: plan.FinalAmount, State: "submitting", CCPlan: plan}}
 			account := ccTestAccount()
 			if tc.name == "not_sent" {
 				delete(account.Credentials, "api_key")
@@ -143,7 +144,7 @@ func TestCCVideoDispatchFailurePolicy(t *testing.T) {
 				require.Equal(t, "poll_only", out["retry_policy"])
 				require.Equal(t, false, out["resubmit_allowed"])
 			} else {
-				require.Equal(t, 1.0, repo.refunded)
+				require.Equal(t, plan.FinalAmount, repo.refunded)
 				require.Equal(t, "retry_after_delay", out["retry_policy"])
 			}
 		})

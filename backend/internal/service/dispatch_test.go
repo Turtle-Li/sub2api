@@ -40,8 +40,9 @@ func TestDispatchDynamicSeedanceLifecycle(t *testing.T) {
 	raw, err := json.Marshal(proposed.payload)
 	require.NoError(t, err)
 	mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnRows(sqlmock.NewRows([]string{"id", "version"}).AddRow(proposed.id, proposed.version))
-	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(proposed.id).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(proposed.payload), 1))
+	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(proposed.id).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(proposed.payload), proposed.payload.RequiredCapability))
 	require.NoError(t, NewWorkerDispatchRuntime(db, nil).refresh(ctx))
+	applyCCVideoCatalogSnapshot(freshCCFixture(proposed))
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.False(t, ValidVideoStudioPrompt(model, strings.Repeat("镜", 17)))
 	k, accounts := ccTestCard(model)
@@ -242,6 +243,17 @@ func TestDispatchBroadcastPricingAndQuarantine(t *testing.T) {
 	require.False(t, slices.ContainsFunc(ccActiveSKUs(CCVideoModel), func(s ccSKU) bool { return s.ID == sku.ID }))
 }
 
+func expectSeedRead(mock sqlmock.Sqlmock) {
+	raw, _ := json.Marshal(compiledSeed.payload)
+	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), RegistryCapability))
+}
+func expectLegacyLease(mock sqlmock.Sqlmock) {
+	mock.ExpectExec("LOCK TABLE dispatch_leases").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT holder_id,fencing_token").WillReturnRows(sqlmock.NewRows([]string{"holder", "token", "valid"}))
+}
+func expectPublicationStatus(mock sqlmock.Sqlmock, status string) {
+	mock.ExpectQuery("WITH done AS").WithArgs("site", sqlmock.AnyArg(), status).WillReturnRows(sqlmock.NewRows([]string{"done"}).AddRow(true))
+}
 func TestDispatchRollbackReadbackCompensation(t *testing.T) {
 	start := currentRegistry()
 	defer installRegistry(start)
@@ -268,17 +280,20 @@ func TestDispatchRollbackReadbackCompensation(t *testing.T) {
 	mock.ExpectQuery("SELECT .*dispatch_site_instance_id").WillReturnRows(sqlmock.NewRows([]string{"site", "writes", "l1", "revision", "version"}).AddRow("site", true, false, latest.id, 2))
 	mock.ExpectQuery("SELECT request_hash,response_json").WillReturnRows(sqlmock.NewRows([]string{"hash", "response"}))
 	mock.ExpectQuery("SELECT COALESCE.*parent_id.*WHERE id").WillReturnRows(sqlmock.NewRows([]string{"parent"}).AddRow(parent.id))
+	expectSeedRead(mock)
 	mock.ExpectQuery("SELECT g.id,g.name.*FOR UPDATE OF g").WillReturnRows(sqlmock.NewRows([]string{"group"}))
 	mock.ExpectQuery("SELECT COALESCE.*dispatch_publications").WillReturnRows(sqlmock.NewRows([]string{"parent", "before", "after"}).AddRow(parent.id, `{}`, `{}`))
-	mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("worker", "worker", "v1", 1, time.Now()))
+	mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("worker", "worker", "v2", RegistryCapability, time.Now()))
 	activateRevision(parent, latest.id, 2)
 	exec("INSERT INTO dispatch_idempotency")
+	expectLegacyLease(mock)
 	mock.ExpectCommit()
 	mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnError(io.ErrUnexpectedEOF)
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT active_revision_id FROM .*FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(parent.id))
+	mock.ExpectQuery("SELECT active_revision_id,pointer_version FROM .*FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"revision", "version"}).AddRow(parent.id, 3))
 	activateRevision(latest, parent.id, 3)
 	exec("INSERT INTO dispatch_idempotency")
+	expectPublicationStatus(mock, publicationRolledBack)
 	mock.ExpectCommit()
 	mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnRows(sqlmock.NewRows([]string{"id", "version"}).AddRow(latest.id, 4))
 	_, e = d.apply(t.Context(), "rollback", dispatchApply{Site: "site", Domain: "video.cc", Key: "retry", Reason: "audit"})

@@ -134,8 +134,38 @@ func Load(path string) (c Config, err error) {
 	if !ok || u.Path != "" || !strings.HasPrefix(c.Key, "adm_sc_") || len(c.Key) < 16 || len(c.Secret) < 32 || c.Mode != "l2" && c.Mode != "l1" {
 		return c, errors.New("invalid dispatch settings")
 	}
+	aiAllowedHosts := map[string]bool{}
+	if v := get("AI_ANALYZER_ALLOWED_HOSTS"); v != "" {
+		for _, h := range strings.Split(v, ",") {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h == "" || strings.ContainsAny(h, "/:@? ") {
+				return c, errors.New("invalid AI_ANALYZER_ALLOWED_HOSTS")
+			}
+			aiAllowedHosts[h] = true
+		}
+	}
 	ai, ok := endpoint(c.Analyzer.Base)
-	if !ok || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
+	originPort := func(u *url.URL) string {
+		if u.Port() == "" {
+			return "443"
+		}
+		return u.Port()
+	}
+	sameRootDomain := func(a, b string) bool {
+		a, b = strings.ToLower(a), strings.ToLower(b)
+		if net.ParseIP(a) != nil || net.ParseIP(b) != nil {
+			return false
+		}
+		pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+		if len(pa) < 2 || len(pb) < 2 {
+			return false
+		}
+		return pa[len(pa)-1] == pb[len(pb)-1] && pa[len(pa)-2] == pb[len(pb)-2]
+	}
+	aiHostAllowed := ok && ((strings.EqualFold(ai.Hostname(), u.Hostname()) && originPort(ai) == originPort(u)) ||
+		(sameRootDomain(ai.Hostname(), u.Hostname()) && originPort(ai) == "443" && originPort(u) == "443") ||
+		(aiAllowedHosts[strings.ToLower(ai.Hostname())] && originPort(ai) == "443"))
+	if !ok || !aiHostAllowed || ai.EscapedPath() != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
 		return c, errors.New("analyzer requires a quota-limited user sk- key at an HTTPS /v1 endpoint")
 	}
 	nativeApp := c.FeishuLongConn || c.FeishuAppID != "" || c.FeishuAppSecret != "" || c.FeishuReceiveID != ""

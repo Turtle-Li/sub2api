@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
@@ -18,22 +20,47 @@ func (x SKU) at(s int) N {
 }
 
 func primarySKU(p Payload, res string) (SKU, bool) {
-	var best SKU
+	var candidates []SKU
 	for _, x := range p.SKUs {
-		if x.Res != res ||
+		if x.Model != p.Model.ID || x.Res != res ||
 			x.Status != "active" && x.Status != "canary" ||
-			x.Min > p.Model.Min ||
-			x.Max < p.Model.Max ||
 			!plugin.Positive(x.Cost) ||
 			!ledgerPrecision(x.Cost) ||
-			x.Material != "all" {
+			x.Material != "all" && !(x.Material == "nv" && p.Model.Videos == 0) {
 			continue
 		}
-		if p.Model.Mode == "per_second" && x.Unit != "second" || p.Model.Mode == "base_plus_second" && x.Unit != "request" && x.Unit != "call" {
+		if p.Model.Mode == "per_second" && x.Unit != "second" || p.Model.Mode == "base_plus_second" && x.Unit != "request" {
 			continue
 		}
-		if best.ID == "" || rat(x.Cost).Cmp(rat(best.Cost)) < 0 {
-			best = x
+		candidates = append(candidates, x)
+	}
+	// A tier can be served by disjoint duration or ratio ranges. Use the
+	// most expensive of each cell's cheapest primary, never a flat-fee fallback.
+	if p.Model.Min < 1 || p.Model.Max > 120 || p.Model.Min > p.Model.Max {
+		return SKU{}, false
+	}
+	slices.SortFunc(candidates, func(a, b SKU) int {
+		if n := rat(a.Cost).Cmp(rat(b.Cost)); n != 0 {
+			return n
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	ratios := p.Model.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
+	}
+	var best SKU
+	for _, r := range ratios {
+		for s := p.Model.Min; s <= p.Model.Max; s++ {
+			i := slices.IndexFunc(candidates, func(x SKU) bool {
+				return x.Min <= s && s <= x.Max && (len(x.Ratios) == 0 || slices.Contains(x.Ratios, r))
+			})
+			if i < 0 {
+				return SKU{}, false
+			}
+			if best.ID == "" || rat(candidates[i].Cost).Cmp(rat(best.Cost)) > 0 {
+				best = candidates[i]
+			}
 		}
 	}
 	return best, best.ID != ""
@@ -61,10 +88,6 @@ func check(p Payload, u Update, f N) bool {
 		return false
 	}
 	for _, res := range m.Res {
-		x, ok := primarySKU(p, res)
-		if !ok {
-			return false
-		}
 		price := Price{Base: u.Tiers[res], Min: m.Min}
 		if m.Mode == "base_plus_second" {
 			price.Base = u.Tiers[res+":base"]
@@ -75,10 +98,8 @@ func check(p Payload, u Update, f N) bool {
 		} else if m.Mode != "per_second" {
 			return false
 		}
-		for s := m.Min; s <= m.Max; s++ {
-			if !Floor(price.At(s), x.at(s), f) {
-				return false
-			}
+		if _, ok := primarySKU(p, res); !ok || !coverage(p, res, price, f) {
+			return false
 		}
 	}
 	return true
@@ -101,7 +122,9 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 		if !validDelist(p, v) || plan.Risk != "L2" || plan.Eligible || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
 			return false
 		}
-	} else if json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0 {
+	} else if p.Action == "restore_model" && (plan.Risk != "L2" || plan.Eligible) {
+		return false
+	} else if len(v.Updates) > 0 && (json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0) {
 		return false
 	}
 	for _, c := range summary.Checks {
@@ -127,10 +150,28 @@ func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		return nil
 	}
 	bad := errors.New("primary SKU floor failed")
-	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 {
+	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && p.Action != "restore_model" {
 		return bad
 	}
+	var before baseline
+	_ = json.Unmarshal(p.Before, &before)
+	if p.Action == "restore_model" {
+		if p.Mode != "l2" || p.Risk != plugin.L2 || len(v.SKUs) != 0 || !v.Dry {
+			return bad
+		}
+		v.SKUs = before.SKUs
+	}
 	for _, u := range v.Updates {
+		if p.Action == "restore_model" && (u.Allow != "add" || len(u.Tiers) > 0) {
+			return bad
+		}
+		if len(u.Tiers) == 0 {
+			for _, g := range before.Groups {
+				if g.ID == u.ID && len(g.Cards) == 1 {
+					u.Tiers = tiers(g.Cards[0])
+				}
+			}
+		}
 		if !check(v, u, f) {
 			return bad
 		}
@@ -145,47 +186,157 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(c.Groups, &groups) != nil || json.Unmarshal(c.Registry, &reg) != nil {
 		return false
 	}
+	var b baseline
+	_ = json.Unmarshal(p.Before, &b)
+	want := v.Model
+	skus := v.SKUs
 	if p.Action == "delist_model" {
-		return validDelist(p, v) && verifyDelist(v, reg.Models, groups, revs)
-	}
-	if len(v.Updates) == 0 {
+		if !validDelist(p, v) || !verifyDelist(v, reg.Models, groups, revs) {
+			return false
+		}
+		want.Status = "delisted"
+		want.ReplacementModel = v.ReplacementModel
+		skus = b.SKUs
+	} else if p.Action == "restore_model" {
+		skus = b.SKUs
+	} else if len(v.Updates) == 0 {
 		return false
 	}
-	for _, sku := range v.SKUs {
-		if !slices.ContainsFunc(reg.SKUs, func(x SKU) bool {
-			return x.ID == sku.ID && x.Model == sku.Model && x.Unit == sku.Unit && rat(x.Cost).Cmp(rat(sku.Cost)) == 0
+	found := false
+	for _, got := range reg.Models {
+		if got.ID != want.ID {
+			continue
+		}
+		if found {
+			return false
+		}
+		found = true
+		if p.Action == "delist_model" {
+			got.DelistedAt = nil
+			got.PlazaNoticeUntil = nil
+		}
+		got.PreDelist = ""
+		want.PreDelist = ""
+		got.Hash = ""
+		want.Hash = ""
+		if !reflect.DeepEqual(got, want) {
+			return false
+		}
+	}
+	if !found {
+		return false
+	}
+	actual := slices.DeleteFunc(slices.Clone(reg.SKUs), func(x SKU) bool { return x.Model != want.ID })
+	if len(actual) != len(skus) {
+		return false
+	}
+	for _, x := range skus {
+		if !slices.ContainsFunc(actual, func(y SKU) bool {
+			if rat(x.Cost).Cmp(rat(y.Cost)) != 0 || rat(x.Low).Cmp(rat(y.Low)) != 0 || rat(x.High).Cmp(rat(y.High)) != 0 {
+				return false
+			}
+			y.Cost = x.Cost
+			y.Low = x.Low
+			y.High = x.High
+			return reflect.DeepEqual(x, y)
 		}) {
 			return false
 		}
 	}
-	for _, u := range v.Updates {
-		ok := false
+	if len(revs) != len(v.Updates) {
+		return false
+	}
+	// A correct revision on the requested groups does not prove that the
+	// publisher didn't accidentally grant the model to another group.
+	if len(p.Before) > 0 {
+		seen := map[int64]bool{}
 		for _, g := range groups {
-			if g.ID != u.ID || !g.Managed || u.Allow == "add" && !slices.Contains(g.Allow, v.Model.ID) {
+			if seen[g.ID] {
+				return false
+			}
+			seen[g.ID] = true
+			if slices.ContainsFunc(v.Updates, func(u Update) bool { return u.ID == g.ID }) {
 				continue
 			}
-			for _, card := range g.Cards {
-				if card.Model != v.Model.ID {
-					continue
-				}
-				if card.Revision != revs[fmt.Sprintf("%d:%s", g.ID, card.Model)] ||
-					card.Revision <= u.Revision ||
-					card.Owner != "dispatch" ||
-					card.Mode != v.Model.Mode ||
-					card.Currency != "CNY" ||
-					len(card.Tiers) != len(u.Tiers) {
-					return false
-				}
-				for k, val := range u.Tiers {
-					if rat(val).Cmp(rat(card.Tiers[k])) != 0 {
-						return false
-					}
-				}
-				ok = true
+			idx := slices.IndexFunc(b.Groups, func(old Group) bool { return old.ID == g.ID })
+			var prev Group
+			if idx >= 0 {
+				prev = b.Groups[idx]
+			}
+			if slices.Contains(g.Allow, want.ID) != slices.Contains(prev.Allow, want.ID) {
+				return false
+			}
+			cards := slices.DeleteFunc(slices.Clone(g.Cards), func(card Card) bool { return card.Model != want.ID })
+			if len(cards) != len(prev.Cards) || len(cards) > 0 && !reflect.DeepEqual(cards, prev.Cards) {
+				return false
 			}
 		}
-		if !ok {
+		for _, g := range b.Groups {
+			if !seen[g.ID] && (len(g.Cards) > 0 || slices.Contains(g.Allow, want.ID)) {
+				return false
+			}
+		}
+	}
+	for _, u := range v.Updates {
+		idx := slices.IndexFunc(groups, func(g Group) bool { return g.ID == u.ID })
+		if idx < 0 {
 			return false
+		}
+		g := groups[idx]
+		rev := revs[fmt.Sprintf("%d:%s", u.ID, want.ID)]
+		if !g.Managed || g.Enabled != nil && !*g.Enabled || rev != u.Revision+1 || g.revisionFor(want.ID) != rev || slices.Contains(g.Allow, want.ID) != (u.Allow != "remove") {
+			return false
+		}
+		cards := slices.DeleteFunc(slices.Clone(g.Cards), func(c Card) bool { return c.Model != want.ID })
+		if len(u.Tiers) == 0 {
+			j := slices.IndexFunc(b.Groups, func(x Group) bool { return x.ID == g.ID })
+			if j < 0 || len(cards) != len(b.Groups[j].Cards) {
+				return false
+			}
+			for n, c := range cards {
+				old := b.Groups[j].Cards[n]
+				c.Revision = old.Revision
+				if !reflect.DeepEqual(c, old) {
+					return false
+				}
+			}
+			continue
+		}
+		if len(cards) != 1 {
+			return false
+		}
+		card := cards[0]
+		if card.Revision != rev || card.CardRevision != 0 && card.CardRevision != rev || card.Owner != "dispatch" || card.Mode != want.Mode || card.Currency != "CNY" || len(card.Tiers) != len(u.Tiers) {
+			return false
+		}
+		for k, x := range u.Tiers {
+			if rat(x).Cmp(rat(card.Tiers[k])) != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Require an affordable offer for every advertised combination, not merely a SKU per tier.
+func coverage(p Payload, res string, price Price, f N) bool {
+	m := p.Model
+	ratios := m.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
+	}
+	for _, r := range ratios {
+		for _, video := range []bool{false, true} {
+			if video && m.Videos == 0 {
+				continue
+			}
+			for s := m.Min; s <= m.Max; s++ {
+				if !slices.ContainsFunc(p.SKUs, func(x SKU) bool {
+					return x.Model == m.ID && x.Res == res && (x.Material == "all" || !video && x.Material == "nv") && (x.Status == "active" || x.Status == "canary") && (len(x.Ratios) == 0 || slices.Contains(x.Ratios, r)) && s >= x.Min && s <= x.Max && (x.Unit == "request" && m.Mode == "base_plus_second" || x.Unit == "second" && m.Mode == "per_second") && Floor(price.At(s), x.at(s), f)
+				}) {
+					return false
+				}
+			}
 		}
 	}
 	return true
