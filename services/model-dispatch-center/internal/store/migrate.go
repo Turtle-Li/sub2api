@@ -9,6 +9,9 @@ import (
 //go:embed v2.sql
 var v2 string
 
+//go:embed v3.sql
+var v3 string
+
 // The original status CHECK is closed. Keep the old column for audit rather
 // than copying/dropping the table referenced by approval_actions.
 func migrate(db *sql.DB) error {
@@ -21,12 +24,24 @@ func migrate(db *sql.DB) error {
 	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return e
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("unsupported dispatch schema %d", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
+	if version < 2 {
+		if e = migrateV2(tx); e != nil {
+			return e
+		}
+	}
+	if _, e = tx.Exec(v3); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func migrateV2(tx *sql.Tx) error {
+	var e error
 	if _, e = tx.Exec(schema); e != nil {
 		return e
 	}
@@ -61,5 +76,5 @@ func migrate(db *sql.DB) error {
 	if _, e = tx.Exec(v2); e != nil {
 		return e
 	}
-	return tx.Commit()
+	return nil
 }

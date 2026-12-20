@@ -35,37 +35,24 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 	for _, id := range slices.Sorted(maps.Keys(by)) {
 		list := by[id]
 		slices.SortFunc(list, func(a, b plugin.Observation) int { return strings.Compare(a.SKU, b.SKU) })
-		base := baseline{}
-		for _, m := range reg.Models {
-			if m.ID == id {
-				base.Model = m
-			}
-		}
-		for _, x := range reg.SKUs {
-			if x.Model == id {
-				base.SKUs = append(base.SKUs, x)
-			}
-		}
-		for _, g := range groups {
-			g.Cards = slices.DeleteFunc(slices.Clone(g.Cards), func(c Card) bool { return c.Model != id })
-			if slices.Contains(g.Allow, id) {
-				g.Allow = []string{id}
-			} else {
-				g.Allow = nil
-			}
-			base.Groups = append(base.Groups, g)
-		}
+		base := modelBase(reg, groups, id)
 		var p plugin.Proposal
 		var err error
 		switch {
 		case list[0].Missing:
 			if list[0].Risk != plugin.L2 || len(list) != 1 {
-				return nil, errPolicy
+				err = policyReason("缺失证据冲突：%d 条观测，不允许自动下架。", len(list))
+				break
 			}
 			p, err = v.delistProposal(list[0], reg.Models, groups)
 		case list[0].Restore:
 			p, err = restore(list, base, c.PriorDelist)
 		default:
+			if !slices.ContainsFunc(list, func(o plugin.Observation) bool {
+				return o.Repair || o.Structural || o.Risk >= plugin.L3 || len(o.Previous) != 1 || len(o.Costs) != 1 || materialCostChange(o.Previous[0], o.Costs[0])
+			}) {
+				continue
+			}
 			if caps == nil {
 				a, e := v.Main.GetCapabilities(ctx)
 				if e != nil {
@@ -75,8 +62,17 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			p, err = v.compile(ctx, list, reg.Models, base, *caps)
 		}
+		if err == nil && !list[0].Missing {
+			var z Payload
+			if json.Unmarshal(p.Video, &z) == nil {
+				if list[0].Restore {
+					z.SKUs = base.SKUs
+				}
+				err = upstreamCoverage(z, base, list)
+			}
+		}
 		if errors.Is(err, errPolicy) {
-			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Summary: err.Error()}
+			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err)}
 		} else if err != nil {
 			return nil, err
 		}
@@ -96,7 +92,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	fresh := m.ID == ""
 	p := plugin.Proposal{Domain: v.Domain(), Action: "update_price", Kind: "调价", Risk: plugin.L1, Observations: list}
 	if fresh != list[0].NewModel || !fresh && m.Status != "active" && m.Status != "canary" {
-		return p, errPolicy
+		return p, policyReason("注册状态 %q 与新模型标记 %t 冲突。", m.Status, list[0].NewModel)
 	}
 	payload := Payload{Dry: true, SKUs: slices.Clone(b.SKUs)}
 	var text, summary strings.Builder
@@ -104,21 +100,24 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	for _, o := range list {
 		var d detail
 		if json.Unmarshal(o.Detail, &d) != nil || o.Risk >= plugin.L3 || d.SKU.Model != id || d.SKU.ID != o.SKU || unfamiliar(d.Description) {
-			return p, errPolicy
+			if o.Issue != "" {
+				return p, reason(o.Issue)
+			}
+			return p, policyReason("%s 的 SKU %s 元数据、协议或模型归属无效。", o.Tier, o.SKU)
 		}
 		p.Risk = max(p.Risk, o.Risk)
 		fmt.Fprintf(&text, "%s: %s\n", o.SKU, d.Description)
 		idx := slices.IndexFunc(payload.SKUs, func(x SKU) bool { return x.ID == o.SKU })
 		if idx < 0 {
 			if len(o.Previous) != 0 {
-				return p, errPolicy
+				return p, policyReason("%s 已登记的 SKU %s 不再存在于主站注册表。", o.Tier, o.SKU)
 			}
 			additions = append(additions, d.SKU)
 			continue
 		}
 		old := &payload.SKUs[idx]
 		if len(o.Previous) != 1 || rat(old.Cost).Cmp(rat(o.Previous[0])) != 0 || old.Unit != d.SKU.Unit {
-			return p, errPolicy
+			return p, policyReason("%s 的 SKU %s 基线不一致：登记成本 %s（观测基线 %v），单位 %s → %s。", o.Tier, o.SKU, old.Cost, o.Previous, old.Unit, d.SKU.Unit)
 		}
 		// A metadata repair cannot bypass the five-percent pricing gate.
 		if !o.Repair || materialCostChange(old.Cost, d.SKU.Cost) {
@@ -130,10 +129,13 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		family, _, _ := strings.Cut(id, "-")
 		t, ok := templateFor(id, family, models)
 		if !ok {
-			return p, errPolicy
+			return p, policyReason("%s 找不到协议和变体一致的旧模板，无法安全推断规格。", list[0].SKU)
 		}
 		x, err := v.AI.extract(ctx, text.String(), t, c)
 		if err != nil {
+			if errors.Is(err, errPolicy) {
+				return p, policyReason("%s（SKU %s）：%s", list[0].Tier, list[0].SKU, err)
+			}
 			return p, err
 		}
 		m = x.Spec
@@ -155,14 +157,14 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		m.Mode = "base_plus_second"
 		if slices.ContainsFunc(additions, func(x SKU) bool { return x.Unit == "second" }) {
 			if x.Granularity == "per_request" && !slices.ContainsFunc(additions, func(s SKU) bool { return s.Unit == "request" }) {
-				return p, errPolicy // unresolved evidence, never price a possible flat fee by the second
+				return p, policyReason("AI 判断按次，但 SKU %s 仅有按秒证据。", list[0].SKU) // unresolved evidence, never price a possible flat fee by the second
 			}
 			m.Mode = "per_second"
 		}
 		p.Kind = "上线"
 	}
 	if !slices.Contains(c.Video.Adapters, m.Adapter) {
-		return p, errPolicy
+		return p, policyReason("主站未开放适配器 %s。", m.Adapter)
 	}
 	// The site forbids coupling a capability repair to a resolution expansion.
 	// Re-observe the outstanding additions against the repaired revision.
@@ -178,7 +180,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		}
 		for _, x := range additions {
 			if !slices.Contains(c.Video.Materials, x.Material) || x.Unit != "request" && x.Unit != "second" {
-				return p, errPolicy
+				return p, policyReason("%s 档位 SKU %s 的素材 %q 或计费单位 %q 不受支持。", x.Res, x.ID, x.Material, short(x.Unit))
 			}
 			x.Min = m.Min
 			x.Max = m.Max
@@ -189,8 +191,8 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		}
 	}
 	if !fresh && needsRepair(b.Model) && len(m.Res) == len(b.Model.Res) {
-		if enforceFamily(&m) != nil {
-			return p, errPolicy
+		if e := enforceFamily(&m); e != nil {
+			return p, e
 		}
 		metadata(&m)
 		p.Kind = "规格修复"
@@ -221,11 +223,12 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	if slices.Contains(m.Res, "4k") {
 		p.Required = 2
 	}
-	if v.tariffs(&p, &payload, b, &summary) != nil {
-		return p, errPolicy
+	if e := v.tariffs(&p, &payload, b, &summary); e != nil {
+		return p, e
 	}
 	p.Video = plugin.JSON(payload)
-	p.Summary = fmt.Sprintf("模型：%s（%s）\n声明规格：%d–%d 秒 · %s · 参考图 %d / 音频 %d / 视频 %d\n", id, p.Kind, m.Min, m.Max, strings.Join(m.Res, "/"), m.Images, m.Audios, m.Videos) + summary.String()
+	p.Diff = diff(b, payload, p.Kind)
+	p.Summary = heading + p.Diff + "\n" + strings.TrimSpace(summary.String())
 	return p, nil
 }
 
@@ -246,11 +249,11 @@ func restore(obs []plugin.Observation, b baseline, proof json.RawMessage) (plugi
 	p := plugin.Proposal{Domain: "video.cc", Action: "restore_model", Kind: "恢复", Risk: plugin.L2, Mode: "l2", Observations: obs}
 	for _, o := range obs {
 		if o.Risk >= plugin.L3 || !o.Restore || o.Model != m.ID || o.Structural {
-			return p, errPolicy
+			return p, policyReason("恢复时 SKU %s 的规格、计费或归属发生变化，需重新审核。", o.SKU)
 		}
 	}
 	if json.Unmarshal(proof, &prev) != nil || prev.Model.ID != m.ID || m.Status != "delisted" || m.PreDelist != "" && m.PreDelist != prev.Model.Status || prev.Model.Status != "active" && prev.Model.Status != "canary" {
-		return p, errPolicy
+		return p, policyReason("缺少与当前下架时间、模型及原状态匹配的已核验授权记录。")
 	}
 	m.Status = prev.Model.Status
 	m.PreDelist = ""
@@ -262,12 +265,13 @@ func restore(obs []plugin.Observation, b baseline, proof json.RawMessage) (plugi
 	for _, u := range prev.Updates {
 		i := slices.IndexFunc(b.Groups, func(g Group) bool { return g.ID == u.ID })
 		if i < 0 || !b.Groups[i].Managed || u.Allow != "remove" || len(b.Groups[i].Cards) != 1 || m.Status == "canary" && !b.Groups[i].Canary {
-			return p, errPolicy
+			return p, policyReason("原分组 #%d 不再托管、缺少唯一价卡或不符合灰度授权。", u.ID)
 		}
 		ids = append(ids, u.ID)
 		v.Updates = append(v.Updates, Update{ID: u.ID, Revision: b.Groups[i].revisionFor(m.ID), Allow: "add", Owner: "dispatch", Tiers: map[string]N{}})
 	}
 	p.Video = plugin.JSON(v)
-	p.Summary = fmt.Sprintf("%s 的供应已稳定恢复。仅恢复下架前分组 %v 的授权，保留原价和人工设置，清除下架公告及替代推荐。", m.ID, ids)
+	p.Diff = fmt.Sprintf("状态：已下架 → %s；分组白名单：未授权 → 恢复 %v；替代模型：%s → 无；公示 → 0 天。保留原价和人工设置。", m.Status, ids, b.Model.ReplacementModel)
+	p.Summary = heading + p.Diff
 	return p, nil
 }

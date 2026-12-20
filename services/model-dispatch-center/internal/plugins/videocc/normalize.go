@@ -3,6 +3,7 @@ package videocc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"regexp"
@@ -170,18 +171,26 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			o := plugin.Observation{Model: x.Model, SKU: id, Tier: x.Model + ":" + x.Res, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
 			o.Internal = exists && slices.Contains(m.Res, x.Res) && m.Mode == "per_second" && x.Unit == "request"
+			material := row.material
+			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && rat(x.Cost).Cmp(rat(row.cost)) == 0 && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
+				material = x.Material
+			}
 			if known {
 				o.Previous = []N{x.Cost}
-				o.Structural = x.Material != "" && x.Material != row.material
+				o.Structural = x.Material != "" && x.Material != material
 				o.Repair = m.Status != "delisted" && needsRepair(m)
 			}
-			x.Cost, x.Material = row.cost, row.material
+			x.Cost, x.Material = row.cost, material
 			family, _, _ := strings.Cut(x.Model, "-")
 			if exists {
 				family = m.Family
 			}
 			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit) {
 				o.Risk = plugin.L3
+				o.Issue = fmt.Sprintf("%s 档位 SKU %s 计费单位未知或冲突（上游 %q / %q，识别为 %q），请核实按秒或按次。", x.Res, id, short(row.Unit), short(row.Billing), short(x.Unit))
+				if unfamiliar(row.Description) {
+					o.Issue = fmt.Sprintf("%s 档位 SKU %s 出现未支持的参数或素材角色，请核对协议。", x.Res, id)
+				}
 			}
 			o.Detail = plugin.JSON(detail{x, row.Description, family})
 			x.Cost = ""
@@ -216,6 +225,33 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			policies[o.Model] = plugin.Hash(plugin.JSON(projection))
 		}
 		out[i].Policy = policies[o.Model]
+	}
+	// Stability gates may select just one changed SKU. Preserve the full model's
+	// evidence so an absent registered channel cannot silently cover a hole.
+	facts := map[string][]any{}
+	unavailable := map[string][]string{}
+	noVideos := map[string][]string{}
+	for _, o := range out {
+		facts[o.Model] = append(facts[o.Model], []any{o.SKU, o.Costs, o.Capability, o.Policy, o.Risk, o.Missing})
+	}
+	for _, x := range reg.SKUs {
+		row, ok := physical[x.ID]
+		if !ok || conflicts[x.ID] {
+			unavailable[x.Model] = append(unavailable[x.Model], x.ID)
+		} else if x.Material == "all" && models[x.Model].Videos > 0 && row.material == "nv" {
+			noVideos[x.Model] = append(noVideos[x.Model], x.ID)
+		}
+	}
+	hashes := map[string]string{}
+	for id, rows := range facts {
+		hashes[id] = plugin.Hash(plugin.JSON(rows))
+		slices.Sort(unavailable[id])
+		slices.Sort(noVideos[id])
+	}
+	for i, o := range out {
+		out[i].SnapshotHash = hashes[o.Model]
+		out[i].Unavailable = unavailable[o.Model]
+		out[i].NoVideo = noVideos[o.Model]
 	}
 	return out, nil
 }

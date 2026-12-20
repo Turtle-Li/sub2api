@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,8 @@ import (
 // A real HTTP boundary: the mock owns the registry pointer, lease, receipts
 // and group CAS. Disconnects occur after the fact has been recorded.
 type siteFixture struct {
+	cardJSON                             string
+	refs                                 []string
 	cardSent                             chan int
 	mu                                   sync.Mutex
 	t                                    *testing.T
@@ -109,6 +112,15 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.plans = append(s.plans, name+":"+rev)
 		plan := plugin.Plan{ID: fmt.Sprintf("plan%d", len(s.plans)), Hash: "digest", SpecHash: "approved", Site: "site", Domain: req["domain"].(string), Risk: "L2", Dry: true, Expires: time.Now().Add(14 * time.Minute), Factor: "1", Revisions: plugin.JSON(map[string]any{"pointer_version": s.pointer, "registry_revision_id": rev, "group_pricing_revisions": groups}), Margin: []byte(`{"primary_checks":[{"ok":true}]}`)}
 		plan.Gate.OK = true
+		if s.mode == "spec-drift" {
+			plan.SpecHash = "unexpected"
+		}
+		if s.mode == "margin-drift" {
+			plan.Margin = []byte(`{"primary_checks":[{"ok":true,"user_price":9.99}]}`)
+		}
+		if s.mode == "price-drift" {
+			plan.Normalized = plugin.JSON(map[string]string{"720p": "0.99"})
+		}
 		if s.mode == "account_route_unavailable" || s.mode == "CAPABILITY_GATE_BLOCKED" || s.mode == "price_change_cooldown" || s.mode == "CATALOG_UNAVAILABLE" {
 			plan.Dry = false
 			plan.Blockers = []json.RawMessage{plugin.JSON(s.mode)}
@@ -117,6 +129,9 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data = plan
 	case "apply":
 		s.applies++
+		if a, ok := req["approval_ref"].(map[string]any); ok {
+			s.refs = append(s.refs, fmt.Sprint(a["card_action_id"]))
+		}
 		key := req["idempotency_key"].(string)
 		if req["holder_id"] != s.holder || req["fencing_token"] != float64(17) || req["execution_mode"] != "l2_approved" || req["approval_ref"] == nil || req["expected_revisions"].(map[string]any)["pointer_version"] != float64(s.pointer) {
 			t.Error("wrong apply fence")
@@ -143,6 +158,13 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			z.Model.Hash = "approved"
 			if s.mode == "successor" {
 				z.Model.Frames = false
+			}
+			s.reg.Models = slices.DeleteFunc(s.reg.Models, func(m videocc.Spec) bool { return m.ID == z.Model.ID })
+			s.reg.SKUs = slices.DeleteFunc(s.reg.SKUs, func(x videocc.SKU) bool { return x.Model == z.Model.ID })
+			s.group.Allow = slices.DeleteFunc(s.group.Allow, func(id string) bool { return id == z.Model.ID })
+			s.group.Cards = slices.DeleteFunc(s.group.Cards, func(c videocc.Card) bool { return c.Model == z.Model.ID })
+			for i := range s.group.Cards {
+				s.group.Cards[i].Revision = s.pointer
 			}
 			s.reg.Models = append(s.reg.Models, z.Model)
 			s.reg.SKUs = append(s.reg.SKUs, z.SKUs...)
@@ -172,6 +194,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if req["msg_type"] == "interactive" {
 			s.cards++
+			s.cardJSON = string(plugin.JSON(req["card"]))
 			if s.cardSent != nil {
 				select {
 				case s.cardSent <- s.cards:
@@ -216,17 +239,29 @@ func (s *siteFixture) kernel(path string) *Kernel {
 	fs := &feishu.Service{HTTP: server.Client(), URL: server.URL + "/hook", LongConn: true, Allowed: map[string]bool{"owner": true}, LoadSnapshot: db.Snapshot}
 	k := &Kernel{DB: db, Main: mc, Sources: map[string]plugin.Source{"video.cc": v, "llm": &llm.Plugin{Main: mc}}, Notify: fs, Mode: "l2"}
 	fs.Decide = k.Decide
+	fs.LoadBatch = db.Batch
 	return k
 }
 
 const pairFeed = `{"success":true,"data":[{"model_name":"cc-sd2.7-flash-720","model_price":0.2,"enable_groups":["default"]},{"model_name":"cc-sd2.7-720","model_price":0.3,"enable_groups":["default"]}]}`
 
-type localSource struct{ plugin.Source }
-
-func (localSource) Fetch(_ context.Context, c plugin.MainCatalog) (plugin.UpstreamSnapshot, error) {
-	return plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(pairFeed)}, nil
+type localSource struct {
+	*videocc.Plugin
+	feed string
 }
 
+func (localSource) PolicyHash() string { return "" }
+func (l localSource) Fetch(_ context.Context, c plugin.MainCatalog) (plugin.UpstreamSnapshot, error) {
+	return plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(l.feed)}, nil
+}
+
+func queueOne(t *testing.T, k *Kernel) {
+	t.Helper()
+	queuePair(t, k)
+	if _, err := k.DB.Exec("UPDATE change_intents SET state='inactive' WHERE model='seedance-2.7-flash'"); err != nil {
+		t.Fatal(err)
+	}
+}
 func queuePair(t *testing.T, k *Kernel) {
 	t.Helper()
 	ctx := t.Context()
@@ -271,7 +306,7 @@ func TestT11RunDrainsWithoutNewPoll(t *testing.T) {
 	k := s.kernel(filepath.Join(t.TempDir(), "db"))
 	queuePair(t, k)
 	delete(k.Sources, "llm")
-	k.Sources["video.cc"] = localSource{k.Sources["video.cc"]}
+	k.Sources["video.cc"] = localSource{k.Sources["video.cc"].(*videocc.Plugin), pairFeed}
 	if err := k.DB.Set("last_video_poll", strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 		t.Fatal(err)
 	}
@@ -280,26 +315,26 @@ func TestT11RunDrainsWithoutNewPoll(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); k.Run(ctx, 10*time.Minute) }()
 	defer func() { cancel(); <-done }()
-	for _, want := range []int{1, 2} {
-		select {
-		case n := <-s.cardSent:
-			if n != want {
-				t.Fatal(n)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for next plan", want)
+	select {
+	case n := <-s.cardSent:
+		if n != 1 {
+			t.Fatal(n)
 		}
-		if want == 1 {
-			if err := k.Decide(ctx, click(t, k, "plan1"), ref("operator")); err != nil {
-				t.Fatal(err)
-			}
-		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no batch")
+	}
+	b := loadBatch(t, k)
+	if err := k.Decide(ctx, batchAction(b, "approve_all", -1), ref("operator")); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadBatch(t, k); got.Items[0].State != "verified" || got.Items[1].State != "verified" {
+		t.Fatal(got.Items[0].Failure, got.Items[1].Failure)
 	}
 	var polls int
 	if err := k.DB.QueryRow(`SELECT count(*) FROM upstream_snapshots`).Scan(&polls); err != nil || polls != 8 {
 		t.Fatal("callback counted as poll", polls, err)
 	}
-	if !strings.Contains(click(t, k, "plan2").Revisions, `"pointer_version":2`) {
+	if a, e := k.DB.Lookup(ctx, "plan4"); e != nil || !strings.Contains(string(a.V.Revisions), `"pointer_version":2`) {
 		t.Fatal("stale pointer")
 	}
 }
@@ -313,7 +348,9 @@ func TestT11T12T16T30SerialQueue(t *testing.T) {
 	if e := k.drain(ctx, v); e != nil {
 		t.Fatal(e)
 	}
-	a := click(t, k, "plan1")
+	k.Sources["video.cc"] = localSource{v.(*videocc.Plugin), pairFeed}
+	b := loadBatch(t, k)
+	a := batchAction(b, "approve_item", 0)
 	if _, e := k.DB.Next(ctx, "video.cc"); !errors.Is(e, sql.ErrNoRows) {
 		t.Fatal("second executable plan")
 	}
@@ -335,13 +372,15 @@ func TestT11T12T16T30SerialQueue(t *testing.T) {
 	if e := k.drain(ctx, v); e != nil {
 		t.Fatal(e)
 	}
-	b := click(t, k, "plan2")
-	if !strings.Contains(b.Revisions, `"pointer_version":2`) {
-		t.Fatal(b)
+	if e := k.Decide(ctx, batchAction(b, "approve_all", -1), ref("rest")); e != nil {
+		t.Fatal(e)
+	}
+	if x, e := k.DB.Lookup(ctx, "plan4"); e != nil || x.State != "verified" || !strings.Contains(string(x.V.Revisions), `"pointer_version":2`) {
+		t.Fatal(e, x.State)
 	}
 	site.mu.Lock()
 	defer site.mu.Unlock()
-	if strings.Join(site.plans, ",") != "seedance-2.7:r1,seedance-2.7-flash:r2" || site.applies != 1 || site.reads != 1 || site.cards != 2 {
+	if strings.Join(site.plans, ",") != "seedance-2.7:r1,seedance-2.7-flash:r1,seedance-2.7:r1,seedance-2.7-flash:r2" || site.applies != 2 || site.reads != 2 || site.cards != 1 {
 		t.Fatalf("plans=%v applies=%d reads=%d cards=%d", site.plans, site.applies, site.reads, site.cards)
 	}
 }
@@ -352,7 +391,11 @@ func TestT09T13T17T19T20T29BlockedAndCompensation(t *testing.T) {
 			site := newSite(t, mode)
 			k := site.kernel(filepath.Join(t.TempDir(), "db"))
 			ctx := t.Context()
-			queuePair(t, k)
+			if mode == "successor" || mode == "fence" {
+				queueOne(t, k)
+			} else {
+				queuePair(t, k)
+			}
 			_ = k.drain(ctx, k.Sources["video.cc"])
 			if mode == "successor" || mode == "fence" {
 				if e := k.Decide(ctx, click(t, k, "plan1"), ref("ok")); e != nil {
@@ -360,14 +403,14 @@ func TestT09T13T17T19T20T29BlockedAndCompensation(t *testing.T) {
 				}
 			}
 			if mode == "outbox" {
-				if _, e := k.DB.Exec("UPDATE notification_outbox SET due=0"); e != nil {
+				if _, e := k.DB.Exec("UPDATE approval_batches SET due=0"); e != nil {
 					t.Fatal(e)
 				}
 				if e := k.flush(ctx); e != nil {
 					t.Fatal(e)
 				}
 				var msg string
-				if err := k.DB.QueryRow(`SELECT message_id FROM notification_outbox WHERE plan_id='plan1' AND sent=1 AND attempts=2`).Scan(&msg); err != nil || msg != "om_saved" {
+				if err := k.DB.QueryRow(`SELECT message_id FROM approval_batches WHERE sent=1 AND attempts=2`).Scan(&msg); err != nil || msg != "om_saved" {
 					t.Fatal(msg, err)
 				}
 			}
@@ -401,7 +444,7 @@ func TestT15RestartQueryOnly(t *testing.T) {
 			site := newSite(t, "")
 			path := filepath.Join(t.TempDir(), "db")
 			k := site.kernel(path)
-			queuePair(t, k)
+			queueOne(t, k)
 			ctx := t.Context()
 			if e := k.drain(ctx, k.Sources["video.cc"]); e != nil {
 				t.Fatal(e)
@@ -453,7 +496,7 @@ func TestPublicationTerminalFacts(t *testing.T) {
 			ctx := t.Context()
 			s := newSite(t, "")
 			k := s.kernel(filepath.Join(t.TempDir(), "db"))
-			queuePair(t, k)
+			queueOne(t, k)
 			if err := k.drain(ctx, k.Sources["video.cc"]); err != nil {
 				t.Fatal(err)
 			}
@@ -518,7 +561,7 @@ func TestT21EvidenceAndReadiness(t *testing.T) {
 	ctx := t.Context()
 	s := newSite(t, "")
 	k := s.kernel(filepath.Join(t.TempDir(), "db"))
-	queuePair(t, k)
+	queueOne(t, k)
 	if err := k.drain(ctx, k.Sources["video.cc"]); err != nil {
 		t.Fatal(err)
 	}

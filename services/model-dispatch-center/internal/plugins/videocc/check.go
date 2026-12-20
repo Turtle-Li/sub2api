@@ -82,7 +82,33 @@ func window(x SKU, p Price, f N) string {
 	return fmt.Sprintf("%d–%ds", first, last)
 }
 
-func check(p Payload, u Update, f N) bool {
+// Only a previously approved, live nv-only tier can inherit this exception.
+func tierPayload(p Payload, res string, old baseline) Payload {
+	if p.Model.Videos > 0 && old.Model.ID == p.Model.ID && old.Model.Videos > 0 && slices.Contains(old.Model.Res, res) {
+		nv := false
+		for _, x := range old.SKUs {
+			if x.Model != p.Model.ID || x.Res != res || !live(x) {
+				continue
+			}
+			if x.Material != "nv" {
+				return p
+			}
+			nv = true
+		}
+		if nv {
+			p.Model.Videos = 0
+		}
+	}
+	return p
+}
+func live(x SKU) bool {
+	return (x.Status == "active" || x.Status == "canary") && plugin.Positive(x.Cost) && ledgerPrecision(x.Cost)
+}
+func check(p Payload, u Update, f N, previous ...baseline) bool {
+	var old baseline
+	if len(previous) > 0 {
+		old = previous[0]
+	}
 	m := p.Model
 	if m.Min < 1 || m.Max < m.Min || m.Max > 120 || len(m.Res) == 0 || !plugin.Positive(f) {
 		return false
@@ -98,7 +124,8 @@ func check(p Payload, u Update, f N) bool {
 		} else if m.Mode != "per_second" {
 			return false
 		}
-		if _, ok := primarySKU(p, res); !ok || !coverage(p, res, price, f) {
+		tier := tierPayload(p, res, old)
+		if _, ok := primarySKU(tier, res); !ok || !coverage(tier, res, price, f) {
 			return false
 		}
 	}
@@ -172,7 +199,7 @@ func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 				}
 			}
 		}
-		if !check(v, u, f) {
+		if !check(v, u, f, before) {
 			return bad
 		}
 	}

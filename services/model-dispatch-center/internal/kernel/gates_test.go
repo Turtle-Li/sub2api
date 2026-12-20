@@ -128,3 +128,15 @@ func TestShadow(t *testing.T) {
 		t.Fatal("not frozen")
 	}
 }
+
+func TestUnitOnlyConflictReachesPolicyDiagnosis(t *testing.T) {
+	db := database(t)
+	o := plugin.Observation{Model: "legacy", SKU: "stable-cost", Tier: "legacy:720p", Costs: []json.Number{"0.2"}, Previous: []json.Number{"0.20"}, Risk: plugin.L3, Issue: "计费单位冲突"}
+	now := time.Now()
+	for i := range 7 {
+		ready, _, err := Observe(db, "video.cc", plugin.UpstreamSnapshot{}, []plugin.Observation{o}, now.Add(time.Duration(i)*10*time.Minute))
+		if err != nil || i == 6 && (len(ready) != 1 || ready[0].Issue != o.Issue || ready[0].Risk != plugin.L3) {
+			t.Fatal(err, ready)
+		}
+	}
+}

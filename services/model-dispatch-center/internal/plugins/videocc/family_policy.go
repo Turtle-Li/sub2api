@@ -9,6 +9,21 @@ import (
 )
 
 var errPolicy = errors.New("模型规格或授权范围需要人工核对")
+
+type reason string
+
+func (r reason) Error() string { return string(r) }
+func (r reason) Unwrap() error {
+	return errPolicy
+}
+func policyReason(format string, args ...any) error { return reason(fmt.Sprintf(format, args...)) }
+func short(x string) string {
+	if len(x) > 32 || strings.ContainsAny(x, "\n\r") {
+		return "未知"
+	}
+	return x
+}
+
 var identity = regexp.MustCompile(`^(seedance|kling)-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
 
 func variant(id string) string {
@@ -34,7 +49,7 @@ func templateFor(id, family string, models []Spec) (Spec, bool) {
 
 func enforceFamily(m *Spec) error {
 	if variant(m.ID) == "?" || m.Adapter != adapter(m.Family) || !strings.HasPrefix(m.ID, m.Family+"-") {
-		return errPolicy
+		return policyReason("模型 %s 与系列 %s 的协议适配器 %s 不匹配。", m.ID, m.Family, m.Adapter)
 	}
 	m.Combined = false
 	m.Media = true
@@ -50,13 +65,13 @@ func enforceFamily(m *Spec) error {
 			m.Exclusive = false
 			m.Images = min(m.Images, 6)
 			if m.Images < 1 {
-				return errPolicy
+				return policyReason("多图参考至少需要 1 张参考图，当前上限 %d。", m.Images)
 			}
 		} else {
 			m.Images = min(m.Images, 2)
 		}
 	default:
-		return errPolicy
+		return policyReason("未支持的模型系列 %s。", m.Family)
 	}
 	return nil
 }
@@ -66,14 +81,14 @@ func MergeModelSpec(old Spec, additions []SKU, order []string) (Spec, error) {
 	m.Res = slices.Clone(old.Res)
 	for _, x := range additions {
 		if x.Model != m.ID || !slices.Contains(order, x.Res) {
-			return old, errPolicy
+			return old, policyReason("新增 SKU %s 的 %s 档位或模型归属不符合主站能力 %v。", x.ID, x.Res, order)
 		}
 		if !slices.Contains(m.Res, x.Res) {
 			m.Res = append(m.Res, x.Res)
 		}
 	}
 	if !subset(m.Res, order) {
-		return old, errPolicy
+		return old, policyReason("声明档位 %v 超出主站能力 %v。", m.Res, order)
 	}
 	slices.SortFunc(m.Res, func(a, b string) int { return slices.Index(order, a) - slices.Index(order, b) })
 	metadata(&m)

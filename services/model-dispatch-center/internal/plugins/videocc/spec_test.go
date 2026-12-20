@@ -48,6 +48,9 @@ func TestStrictExtraction(t *testing.T) {
 	if !exceedsTemplate(x, m) || validate(x, m, caps, "normal") != plugin.L2 || validate(x, m, caps, "new unknown_role") != plugin.L3 {
 		t.Fatal("risk")
 	}
+	if _, err := (Analyzer{}).extract(t.Context(), strings.Repeat("a", 16001), m, caps); err == nil || !strings.Contains(err.Error(), "16001") || !strings.Contains(err.Error(), "16000") {
+		t.Fatal(err)
+	}
 	x.Adapter = "arbitrary"
 	if validate(x, m, caps, "") != plugin.L3 {
 		t.Fatal("adapter")
@@ -215,7 +218,7 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 	if p26f.Updates[0].Tiers["720p"] != "0.29" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
 		t.Fatalf("seedance-2.6-flash want 0.29 with 2 SKUs rev=1, got tier=%s skus=%d rev=%d", p26f.Updates[0].Tiers["720p"], len(p26f.SKUs), p26f.Updates[0].Revision)
 	}
-	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "内部按次调控/备选 cc-sd2.6-flash-t-720（¥2.9/次）：12–30s 内均满足毛利地板") {
+	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "内部按次调控/备选 cc-sd2.6-flash-t-720（¥2.90/次）：12–30s 内均满足毛利地板") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "19–30s 更省钱") {
 		t.Fatalf("unexpected flash summary: %s", byModel["seedance-2.6-flash"].Summary)
 	}
 

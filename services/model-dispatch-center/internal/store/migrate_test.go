@@ -41,7 +41,7 @@ func TestLegacyDatabaseUpgradeAndReopen(t *testing.T) {
 			t.Fatal(e)
 		}
 		var good bool
-		if e = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=2 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
+		if e = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=3 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
  AND (SELECT integrity_check FROM pragma_integrity_check)='ok' AND (SELECT value FROM meta WHERE key='site_instance_id')='site'
  AND EXISTS(SELECT 1 FROM sku_stability_state WHERE fingerprint='digest' AND streak=6 AND last_drop=123)
  AND EXISTS(SELECT 1 FROM approval_actions a JOIN proposals p ON p.id=a.proposal_id WHERE a.id='nonce' AND p.status='approved')
@@ -180,5 +180,63 @@ func TestMidnightReservation(t *testing.T) {
 	var ok bool
 	if err = db.QueryRow(`SELECT count(*)=2 AND sum(state='released' AND day=date('now','-1 day'))=1 AND sum(state='uncertain' AND day=date('now'))=1 FROM daily_models`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
+	}
+}
+
+func TestV2InPlacePreservesLiveCardAndHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, e := sql.Open("sqlite", path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	tx, e := db.Begin()
+	must(e)
+	must(migrateV2(tx))
+	must(tx.Commit())
+	var version int
+	must(db.QueryRow("PRAGMA user_version").Scan(&version))
+	if version != 2 {
+		t.Fatal(version)
+	}
+	_, e = db.Exec(`INSERT INTO meta VALUES('site_instance_id','stable');
+ INSERT INTO change_intents(id,source,model,fingerprint,observations,state,queued_at) VALUES(1,'video.cc','a','same','[]','pending_approval',1);
+ INSERT INTO proposals(id,source,model,status,created,expires,body,plan,plan_id,intent_id) VALUES
+ ('previous','video.cc','b','verified',1,2,'{"ID":"previous"}','{"plan_id":"old"}','old',NULL),
+ ('live','video.cc','a','pending_approval',1,unixepoch()+900,'{"ID":"live"}','{"plan_id":"current"}','current',1);
+ INSERT INTO approval_actions VALUES('historic','previous','owner','approved',42);
+ INSERT INTO daily_models VALUES('video.cc',date('now'),'a','reserved','live');
+ INSERT INTO notification_outbox(plan_id,card_snapshot,message_id,sent) VALUES('current','original','om_keep',1);
+ INSERT INTO incidents VALUES('incident','digest',1,2,NULL);
+ INSERT INTO delist_proofs VALUES('c','time','{}');
+ INSERT INTO sku_stability_state(source,sku,streak,last_drop) VALUES('video.cc','sku',7,1234);`)
+	must(e)
+	must(db.Close())
+	for n := range 3 {
+		d, e := Open(path)
+		must(e)
+		var ok bool
+		must(d.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=3 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check) AND (SELECT integrity_check FROM pragma_integrity_check)='ok'
+ AND EXISTS(SELECT 1 FROM approval_actions a JOIN proposals p ON p.id=a.proposal_id WHERE p.status='verified' AND a.id='historic' AND a.at=42)
+ AND EXISTS(SELECT 1 FROM notification_outbox WHERE message_id='om_keep' AND card_snapshot='original' AND sent=1)
+ AND EXISTS(SELECT 1 FROM meta WHERE value='stable') AND EXISTS(SELECT 1 FROM incidents WHERE evidence_hash='digest') AND EXISTS(SELECT 1 FROM delist_proofs WHERE model='c')
+ AND EXISTS(SELECT 1 FROM sku_stability_state WHERE streak=7 AND last_drop=1234) AND EXISTS(SELECT 1 FROM daily_models WHERE state='reserved') AND EXISTS(SELECT 1 FROM change_intents WHERE fingerprint='same' AND state='pending_approval')`).Scan(&ok))
+		if !ok {
+			t.Fatal("v2 facts changed")
+		}
+		p, v, e := d.Pending("current")
+		must(e)
+		if p.ID != "live" || v.ID != "current" {
+			t.Fatal("old card lost")
+		}
+		if n == 2 {
+			must(d.Decide(p.ID, plugin.Approval{ID: "new", Who: "owner", At: time.Now()}, true))
+		}
+		must(d.Close())
 	}
 }

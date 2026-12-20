@@ -65,6 +65,7 @@ func run(c config.Config) error {
 	k.Workers = &workers
 	fs.Decide = k.Decide
 	fs.LoadSnapshot = db.Snapshot
+	fs.LoadBatch = db.Batch
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/feishu/card", fs)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })

@@ -47,8 +47,7 @@ func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.
 	}
 	var a Action
 	if plugin.Strict(rawVal, &a) != nil ||
-		(a.Decision != "approve" && a.Decision != "reject") ||
-		a.Plan == "" || a.Hash == "" || a.Revisions == "" {
+		!a.Valid() {
 		return deny("审批动作不合法")
 	}
 	eventKey := ""
@@ -61,6 +60,7 @@ func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.
 	if eventKey == "" {
 		return deny("缺少事件防重放标识")
 	}
+	a.EventKey = eventKey
 	ref := plugin.Approval{
 		Who:     opID,
 		Channel: "feishu",
@@ -97,6 +97,19 @@ func (s *Service) response(a Action, err error, at time.Time) *callback.CardActi
 		if errors.Is(err, Expired) {
 			toast.Content = "审批已过期"
 		}
+	}
+	if a.Batch != "" {
+		if s.LoadBatch == nil {
+			return out
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		b, e := s.LoadBatch(ctx, a.Batch)
+		if e != nil || b.Hash != a.Hash {
+			return out
+		}
+		out.Card = &callback.Card{Type: "raw", Data: s.BatchCard(b)}
+		return out
 	}
 	out.Card = &callback.Card{Type: "raw", Data: s.buildResolvedCard(a.Plan, a.Decision, handled, at)}
 	return out

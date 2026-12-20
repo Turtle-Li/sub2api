@@ -3,8 +3,8 @@ package kernel
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"os"
@@ -142,16 +142,38 @@ func (k *Kernel) incident(ctx context.Context, key, proof, msg string) error {
 	return nil
 }
 
-// Polling and draining are deliberately separate: a callback is not a new
-// stability sample. Fetch the current pointer and group CAS for each head.
+// Collect all policy and planning incidents from the same sample before delivery.
+type roundKey struct{}
+
+func collection(ctx context.Context) *store.Batch {
+	b, _ := ctx.Value(roundKey{}).(*store.Batch)
+	return b
+}
 func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
-	for n := 0; n < 32 && k.Main.Ready(); n++ {
-		i, e := k.DB.Next(ctx, src.Domain())
-		if errors.Is(e, sql.ErrNoRows) {
-			return nil
+	r := collection(ctx)
+	if r == nil {
+		r = &store.Batch{}
+		ctx = context.WithValue(ctx, roundKey{}, r)
+	}
+	r.ID = "batch_" + plugin.ID()
+	r.Expires = time.Now().Add(15 * time.Minute)
+	items, e := k.DB.ReadyIntents(ctx, src.Domain())
+	if e != nil {
+		return e
+	}
+	if len(items) == 0 {
+		return k.sendRound(ctx, src, r)
+	}
+	// Failed collection must not strand reservations or leave invisible plans.
+	defer func() {
+		_, err := k.DB.Exec("UPDATE proposals SET status='stale' WHERE batch_id=? AND status IN ('draft','planned')", r.ID)
+		if err != nil {
+			log.Print("批次清理失败")
 		}
-		if e != nil {
-			return e
+	}()
+	for _, i := range items {
+		if !k.Main.Ready() {
+			return mainclient.ErrPaused
 		}
 		c, e := k.Main.GetCatalog(ctx, "")
 		if e != nil {
@@ -162,35 +184,55 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 				return e
 			}
 		}
+		retry := func(why string) error {
+			if err := k.DB.Retry(i.ID, why); err != nil {
+				return err
+			}
+			return k.incident(ctx, src.Domain()+":"+i.Model+":retry", why, "模型 "+i.Model+"："+why)
+		}
 		if i.Obs[0].NewModel {
 			var full bool
-			if e = k.DB.QueryRowContext(ctx, `SELECT count(*)>=2 FROM daily_models WHERE source=? AND day=date('now') AND state!='released'`, src.Domain()).Scan(&full); e != nil {
+			if e = k.DB.QueryRowContext(ctx, "SELECT count(*)>=2 FROM daily_models WHERE source=? AND day=date('now') AND state!='released'", src.Domain()).Scan(&full); e != nil {
 				return e
 			}
 			if full {
-				if e = k.DB.Retry(i.ID, "今日新模型额度已用完"); e != nil {
+				if e = retry("今日新增模型已达 2 项上限，下一 UTC 日再试。"); e != nil {
 					return e
 				}
 				continue
 			}
 		}
 		ps, e := src.Propose(ctx, i.Obs, c)
+		if e == nil && len(ps) == 0 {
+			if _, e = k.DB.Exec("UPDATE change_intents SET state='inactive' WHERE id=?", i.ID); e != nil {
+				return e
+			}
+			continue
+		}
 		if e != nil || len(ps) != 1 {
-			if e = k.DB.Retry(i.ID, "规格分析或主站暂不可用"); e != nil {
+			if e = retry(fmt.Sprintf("%s（SKU %s）规格提取或主站能力读取失败，未生成可审批方案。", i.Obs[0].Tier, i.Obs[0].SKU)); e != nil {
 				return e
 			}
 			continue
 		}
 		p := ps[0]
 		p.IntentID = i.ID
+		p.BatchID = r.ID
 		if e = k.Publish(ctx, p, c); e != nil {
+			var stop stopped
+			if errors.As(e, &stop) {
+				continue
+			}
 			if errors.Is(e, store.Conflict) {
-				return k.DB.Retry(i.ID, "等待版本或配额更新")
+				if e = retry(fmt.Sprintf("%s（SKU %s）版本或配额冲突，调价须间隔 24 小时、降价须间隔 7 天。", i.Obs[0].Tier, i.Obs[0].SKU)); e != nil {
+					return e
+				}
+				continue
 			}
 			return e
 		}
 	}
-	return nil
+	return k.sendRound(ctx, src, r)
 }
 
 func (k *Kernel) Run(ctx context.Context, interval time.Duration) {
@@ -218,8 +260,9 @@ func (k *Kernel) Run(ctx context.Context, interval time.Duration) {
 				}
 				for _, domain := range slices.Sorted(maps.Keys(k.Sources)) {
 					src := k.Sources[domain]
+					roundCtx := context.WithValue(ctx, roundKey{}, &store.Batch{})
 					if poll {
-						if e := k.poll(ctx, src); e != nil {
+						if e := k.poll(roundCtx, src); e != nil {
 							log.Printf("%s 目录检查失败", domain)
 							continue
 						}
@@ -229,7 +272,7 @@ func (k *Kernel) Run(ctx context.Context, interval time.Duration) {
 							}
 						}
 					}
-					if err := k.drain(ctx, src); err != nil {
+					if err := k.drain(roundCtx, src); err != nil {
 						log.Printf("%s 发布队列等待处理", domain)
 					}
 				}

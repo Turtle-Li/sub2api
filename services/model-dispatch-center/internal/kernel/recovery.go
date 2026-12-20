@@ -15,6 +15,9 @@ import (
 func (k *Kernel) apply(ctx context.Context, p plugin.Proposal, v plugin.Plan, a *plugin.Approval, state string) error {
 	k.publishing.Lock()
 	defer k.publishing.Unlock()
+	return k.applyLocked(ctx, p, v, a, state)
+}
+func (k *Kernel) applyLocked(ctx context.Context, p plugin.Proposal, v plugin.Plan, a *plugin.Approval, state string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
 	if a == nil && !k.automatic(p) {
@@ -55,7 +58,7 @@ func (k *Kernel) recover(ctx context.Context, startup bool) error {
 		return e
 	}
 	for _, a := range all {
-		if a.State == "approved" && k.activeApprovals.Load() != 0 {
+		if a.State == "approved" && (a.P.BatchID != "" || k.activeApprovals.Load() != 0) {
 			continue
 		}
 		if e = k.reconcile(ctx, a); e != nil {
@@ -69,7 +72,10 @@ func (k *Kernel) recover(ctx context.Context, startup bool) error {
 		// In schema v2 writes always pass through BeginApply first.
 		_, e = k.DB.ExecContext(ctx, `UPDATE proposals SET status='stale' WHERE status IN ('draft','planned')`)
 	}
-	return e
+	if e != nil {
+		return e
+	}
+	return k.processBatches(ctx)
 }
 func (k *Kernel) reconcile(ctx context.Context, a store.Attempt) error {
 	if a.V.Site != k.Main.Site() || a.P.ID == "" || len(a.P.Observations) == 0 || !k.Main.Ready() {
@@ -177,6 +183,9 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 			return e
 		}
 		k.signal()
+		if p.BatchID != "" {
+			return nil
+		}
 		kind := p.Kind
 		if kind == "上线" {
 			kind = "灰度上线"
@@ -212,6 +221,8 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 		return e
 	}
 	k.signal()
-	k.alert(ctx, "回读不一致，已安全回滚本次发布："+model)
+	if p.BatchID == "" {
+		k.alert(ctx, "回读不一致，已安全回滚本次发布："+model)
+	}
 	return nil
 }

@@ -135,7 +135,10 @@ func validate(x extraction, t Spec, c mainclient.Capabilities, text string) plug
 func (a Analyzer) extract(ctx context.Context, text string, t Spec, c mainclient.Capabilities) (extraction, error) {
 	var x extraction
 	bad := errors.New("spec extraction failed")
-	if a.Base == "" || len(text) > 16000 || unfamiliar(text) {
+	if len(text) > 16000 {
+		return x, policyReason("AI 提取输入 %d 字节，超过 16000 字节上限。", len(text))
+	}
+	if a.Base == "" || unfamiliar(text) {
 		return x, bad
 	}
 	props := map[string]any{}
@@ -179,7 +182,7 @@ func (a Analyzer) extract(ctx context.Context, text string, t Spec, c mainclient
 		return x, bad
 	}
 	if validate(x, t, c, text) == plugin.L3 {
-		return x, errPolicy
+		return x, policyReason("AI 提取结果超出主站能力：时长 %d–%d 秒（默认 %d，允许 %d–%d），档位 %v（允许 %v），画幅 %v（允许 %v），参考图/音/视频 %d/%d/%d，提示词 %d，计费 %s，协议 %s。", x.Min, x.Max, x.Default, max(1, c.Video.Min), min(120, c.Video.Max), x.Res, c.Video.Resolutions, x.Ratios, c.Video.Ratios, x.Images, x.Audios, x.Videos, x.Prompt, short(x.Granularity), short(x.Adapter))
 	}
 	return x, nil
 }

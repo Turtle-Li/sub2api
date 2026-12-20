@@ -1,7 +1,6 @@
 package videocc
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -116,7 +115,7 @@ func pickReplacement(m Spec, models []Spec) string {
 func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Group) (plugin.Proposal, error) {
 	idx := slices.IndexFunc(models, func(m Spec) bool { return m.ID == o.Model && (m.Status == "active" || m.Status == "canary") })
 	if idx < 0 {
-		return plugin.Proposal{}, errors.New("missing model no longer active")
+		return plugin.Proposal{}, policyReason("登记状态已变化，不能下架非活跃模型 %s。", o.Model)
 	}
 	m := models[idx]
 	days := 14
@@ -124,7 +123,7 @@ func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Gr
 		days = *v.DelistNoticeDays
 	}
 	if days < 0 || days > 90 {
-		return plugin.Proposal{}, errors.New("invalid notice days")
+		return plugin.Proposal{}, policyReason("下架公示天数 %d 超出 0–90 天范围。", days)
 	}
 	window := v.DelistConfirmWindow
 	if window <= 0 {
@@ -148,5 +147,6 @@ func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Gr
 		notice = "模型广场立即隐藏（公示 0 天）"
 	}
 	summary := fmt.Sprintf("%s 全部 SKU 连续缺失，已确认至少 6 次、持续至少 %g 小时。\n建议正式下架并移出托管分组白名单 %v，不改价。\n%s。推荐替代模型：%s。\n不影响在途及历史任务的查询、下载与结算。", m.ID, window.Hours(), affected, notice, repl)
-	return plugin.Proposal{Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: summary}, nil
+	summary = fmt.Sprintf("状态：%s → 已下架；白名单：%v → 移除。\n", m.Status, affected) + summary
+	return plugin.Proposal{Kind: "下架", Diff: summary, Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: heading + summary}, nil
 }

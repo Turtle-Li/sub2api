@@ -164,7 +164,7 @@ func (s *Store) Outstanding(ctx context.Context) ([]Attempt, error) {
 
 func (s *Store) QueueCard(id, plan string, snapshot []byte) error {
 	return s.Transaction(func(tx *sql.Tx) error {
-		if e := one(tx.Exec(`UPDATE proposals SET status='pending_approval' WHERE id=? AND plan_id=? AND status='planned' AND expires>unixepoch()`, id, plan)); e != nil {
+		if e := one(tx.Exec(`UPDATE proposals SET status='pending_approval',batch_id=NULL,body=json_remove(body,'$.BatchID') WHERE id=? AND plan_id=? AND status='planned' AND expires>unixepoch()`, id, plan)); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO notification_outbox(plan_id,card_snapshot) VALUES(?,?)`, plan, snapshot)
@@ -180,15 +180,21 @@ func (s *Store) Outbox(ctx context.Context) (string, []byte, error) {
 	var id string
 	var raw []byte
 	e := s.QueryRowContext(ctx, `SELECT o.plan_id,o.card_snapshot FROM notification_outbox o JOIN proposals p ON p.plan_id=o.plan_id WHERE o.sent=0 AND o.status='pending_approval' AND p.expires>unixepoch() AND o.due<=unixepoch() ORDER BY o.rowid LIMIT 1`).Scan(&id, &raw)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = s.QueryRowContext(ctx, `SELECT id,snapshot FROM approval_batches WHERE sent=0 AND expires>unixepoch() AND due<=unixepoch() AND EXISTS(SELECT 1 FROM batch_items WHERE batch_id=approval_batches.id AND state='pending') ORDER BY rowid LIMIT 1`).Scan(&id, &raw)
+	}
 	return id, raw, e
 }
 func (s *Store) Delivered(plan, msg string, ok bool) error {
+	if strings.HasPrefix(plan, "batch_") {
+		return one(s.Exec(`UPDATE approval_batches SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE id=? AND sent=0`, ok, msg, plan))
+	}
 	return one(s.Exec(`UPDATE notification_outbox SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE plan_id=? AND sent=0`, ok, msg, plan))
 }
 func (s *Store) Metrics(ctx context.Context) map[string]any {
 	var queue, outbox int
 	stats := s.Stats()
-	if s.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM change_intents WHERE state IN ('queued','retry_wait','apply_unknown','pending_approval','stale','expired')),(SELECT count(*) FROM notification_outbox WHERE sent=0 AND status='pending_approval')`).Scan(&queue, &outbox) != nil {
+	if s.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM change_intents WHERE state IN ('queued','retry_wait','apply_unknown','pending_approval','stale','expired')),(SELECT count(*) FROM notification_outbox WHERE sent=0 AND status='pending_approval')+(SELECT count(*) FROM approval_batches WHERE sent=0 AND expires>unixepoch())`).Scan(&queue, &outbox) != nil {
 		return nil
 	}
 	return map[string]any{"queue": queue, "outbox": outbox, "wait_ms": stats.WaitDuration.Milliseconds(), "wait_count": stats.WaitCount, "last_transaction_us": s.lastTx.Load()}

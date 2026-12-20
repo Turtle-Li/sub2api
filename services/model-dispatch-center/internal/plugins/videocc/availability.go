@@ -2,6 +2,7 @@ package videocc
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -37,4 +38,32 @@ func (*Plugin) Availability(s plugin.UpstreamSnapshot, obs []plugin.Observation)
 		state = "unknown"
 	}
 	return plugin.JSON(map[string]any{"registry_revision_id": s.Catalog.Revision, "pointer_version": s.Catalog.Pointer, "snapshot_sha256": plugin.Hash(s.Raw), "observed_at": time.Now().UTC(), "catalog_state": state, "declared_capabilities": declared, "available_capabilities": available, "routable_offers": nil, "routing_state": "requires_main_site_preflight"})
+}
+
+// Do not diagnose a route refusal using another registry revision.
+func (*Plugin) RouteReason(p plugin.Proposal, raw string, revision string) string {
+	var z Payload
+	var b baseline
+	var a struct {
+		Revision  string              `json:"registry_revision_id"`
+		Declared  map[string][]string `json:"declared_capabilities"`
+		Available map[string][]string `json:"available_capabilities"`
+	}
+	if json.Unmarshal(p.Video, &z) != nil || json.Unmarshal(p.Before, &b) != nil {
+		return ""
+	}
+	m := z.Model
+	if json.Unmarshal([]byte(raw), &a) == nil && revision != "" && a.Revision == revision && a.Available != nil {
+		for _, res := range a.Declared[m.ID] {
+			if !slices.Contains(a.Available[m.ID], res) {
+				return fmt.Sprintf("声明的 %s 档位在上游目录中已缺失可用通道（如 %s），导致主站路由预检未通过；请确认是否下架该档位或核查账号策略。", res, skuNames(b.SKUs, res))
+			}
+		}
+	}
+	for _, res := range m.Res {
+		if m.Videos > 0 && tierPayload(z, res, b).Model.Videos == 0 && !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.Res == res && live(x) && x.Material == "all" }) {
+			return fmt.Sprintf("%s 档位历史基线仅支持无视频(nv)通道 %s；模型声明最多 %d 段参考视频。调度中心已兼容，主站仍未通过路由预检，请核对主站分档参考视频规则与账号授权。", res, skuNames(b.SKUs, res), m.Videos)
+		}
+	}
+	return ""
 }

@@ -188,11 +188,11 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 			}
 		}
 		if p.IntentID != 0 {
-			if e := one(tx.Exec(`UPDATE change_intents SET state='draft' WHERE id=? AND state IN ('queued','retry_wait','stale','expired') AND NOT EXISTS(SELECT 1 FROM proposals WHERE source=? AND status IN ('draft','planned','pending_approval','approved','applying','apply_unknown','applied'))`, p.IntentID, p.Domain)); e != nil {
+			if e := one(tx.Exec(`UPDATE change_intents SET state='draft' WHERE id=? AND state IN ('queued','retry_wait','stale','expired') AND NOT EXISTS(SELECT 1 FROM proposals WHERE source=? AND status IN ('draft','planned','pending_approval','approved','applying','apply_unknown','applied') AND NOT (status='planned' AND batch_id IS NOT NULL AND batch_id=?))`, p.IntentID, p.Domain, p.BatchID)); e != nil {
 				return e
 			}
 		}
-		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0))", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p), p.IntentID)
+		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id,batch_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0),nullif(?,''))", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p), p.IntentID, p.BatchID)
 		return one(r, e)
 	})
 }
@@ -246,7 +246,7 @@ func (s *Store) Transition(id, from, to, reason string) error {
 
 func (s *Store) Pending(id string) (p plugin.Proposal, v plugin.Plan, e error) {
 	var b, q []byte
-	e = s.QueryRow("SELECT body,plan FROM proposals WHERE plan_id=? AND status='pending_approval' AND expires>unixepoch()", id).Scan(&b, &q)
+	e = s.QueryRow("SELECT body,plan FROM proposals WHERE plan_id=? AND batch_id IS NULL AND status='pending_approval' AND expires>unixepoch()", id).Scan(&b, &q)
 	if e == nil {
 		e = json.Unmarshal(b, &p)
 	}
@@ -269,10 +269,10 @@ func (s *Store) DecideContext(ctx context.Context, id string, a plugin.Approval,
 	if reject {
 		state = "rejected"
 	}
-	if e := one(tx.ExecContext(ctx, "UPDATE proposals SET status=? WHERE id=? AND status='pending_approval' AND expires>unixepoch()", state, id)); e != nil {
+	if e := one(tx.ExecContext(ctx, "UPDATE proposals SET status=? WHERE id=? AND batch_id IS NULL AND status='pending_approval' AND expires>unixepoch()", state, id)); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO approval_actions VALUES(?,?,?,?,?)", a.ID, id, a.Who, state, a.At.Unix()); e != nil {
+	if e = one(tx.ExecContext(ctx, "INSERT INTO approval_actions SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM batch_events WHERE event_id=?)", a.ID, id, a.Who, state, a.At.Unix(), a.ID)); e != nil {
 		return e
 	}
 	return tx.Commit()

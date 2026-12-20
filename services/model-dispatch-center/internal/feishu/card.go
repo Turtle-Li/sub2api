@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
 )
 
 const defaultFeishuAPIBase = "https://open.feishu.cn"
@@ -29,6 +30,7 @@ type cardSnapshot struct {
 }
 
 type Service struct {
+	LoadBatch          func(context.Context, string) (store.Batch, error)
 	LoadSnapshot       func(context.Context, string) ([]byte, error)
 	HTTP               *http.Client
 	URL, Secret, Token string
@@ -46,9 +48,12 @@ type Service struct {
 }
 
 type Action struct {
-	Plan      string `json:"plan_id"`
+	Batch     string `json:"batch_id,omitempty"`
+	Item      string `json:"item_id,omitempty"`
+	EventKey  string `json:"-"`
+	Plan      string `json:"plan_id,omitempty"`
 	Hash      string `json:"plan_hash"`
-	Revisions string `json:"revisions"`
+	Revisions string `json:"revisions,omitempty"`
 	Decision  string `json:"decision"`
 }
 
@@ -103,7 +108,7 @@ func (s *Service) getTenantToken(ctx context.Context) (string, error) {
 	return out.TenantAccessToken, nil
 }
 
-func (s *Service) postNative(ctx context.Context, msgType string, contentObj any, receipt ...*string) error {
+func (s *Service) postNative(ctx context.Context, msgType string, contentObj any, uuid string, receipt *string) error {
 	bad := errors.New("notification failed")
 	recvType := "open_id"
 	if strings.HasPrefix(s.ReceiveID, "oc_") {
@@ -120,8 +125,8 @@ func (s *Service) postNative(ctx context.Context, msgType string, contentObj any
 		"msg_type":   msgType,
 		"content":    string(plugin.JSON(contentObj)),
 	}
-	if len(receipt) > 0 {
-		message["uuid"] = plugin.Hash(plugin.JSON(contentObj))[:32]
+	if uuid != "" {
+		message["uuid"] = uuid
 	}
 	payload := plugin.JSON(message)
 	req, e := http.NewRequestWithContext(ctx, "POST", s.apiBase()+"/open-apis/im/v1/messages?receive_id_type="+recvType, bytes.NewReader(payload))
@@ -144,8 +149,8 @@ func (s *Service) postNative(ctx context.Context, msgType string, contentObj any
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
 		return bad
 	}
-	if len(receipt) > 0 {
-		*receipt[0] = out.Data.ID
+	if receipt != nil {
+		*receipt = out.Data.ID
 	}
 	return nil
 }
@@ -182,7 +187,7 @@ func (s *Service) post(ctx context.Context, v any, receipt ...*string) error {
 
 func (s *Service) Alert(ctx context.Context, text string) error {
 	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
-		return s.postNative(ctx, "text", map[string]string{"text": text})
+		return s.postNative(ctx, "text", map[string]string{"text": text}, "", nil)
 	}
 	return s.post(ctx, map[string]any{"msg_type": "text", "content": map[string]string{"text": text}})
 }
@@ -227,7 +232,7 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 			if decision == "reject" {
 				label, color = "暂不处理（拒绝）", "danger"
 			}
-			buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{v.ID, v.Hash, string(v.Revisions), decision}})
+			buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: decision}})
 		}
 		elements = append(elements, map[string]any{"tag": "action", "actions": buttons})
 	} else {
@@ -248,7 +253,7 @@ func (s *Service) Deliver(ctx context.Context, plan string, raw []byte) (string,
 	s.rememberCard(plan, snap)
 	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
 		var id string
-		e := s.postNative(ctx, "interactive", snap.Card, &id)
+		e := s.postNative(ctx, "interactive", snap.Card, plugin.Hash(plugin.JSON(snap.Card))[:32], &id)
 		return id, e
 	}
 	var id string
@@ -400,15 +405,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		!s.Allowed[event.Event.Operator.ID] ||
 		len(event.Event.Action.Form) > 0 ||
 		plugin.Strict(event.Event.Action.Value, &a) != nil ||
-		a.Decision != "approve" && a.Decision != "reject" ||
-		a.Hash == "" ||
-		a.Plan == "" ||
-		a.Revisions == "" {
+		!a.Valid() {
 		deny()
 		return
 	}
 	// Nonce uniqueness and pending -> approved are committed together. No inline price mutation.
 	ref := plugin.Approval{Who: event.Event.Operator.ID, Channel: "feishu", At: now.UTC(), ID: "act_" + plugin.Hash([]byte(nonce))}
+	a.EventKey = nonce
 	result := s.Decide(r.Context(), a, ref)
 	if errors.Is(result, Invalid) {
 		deny()

@@ -67,9 +67,11 @@ type Evidence struct {
 }
 
 type Observation struct {
-	Internal                     bool   `json:",omitempty"`
-	Restore, Repair, Structural  bool   `json:",omitempty"`
-	Policy, Capability, Presence string `json:",omitempty"`
+	SnapshotHash, Issue          string   `json:",omitempty"`
+	Unavailable, NoVideo         []string `json:",omitempty"`
+	Internal                     bool     `json:",omitempty"`
+	Restore, Repair, Structural  bool     `json:",omitempty"`
+	Policy, Capability, Presence string   `json:",omitempty"`
 	SKU, Model, Tier             string
 	NewModel                     bool
 	Missing                      bool `json:",omitempty"`
@@ -80,6 +82,7 @@ type Observation struct {
 }
 
 type Proposal struct {
+	BatchID, Diff, Reason         string          `json:",omitempty"`
 	RetailTiers                   []string        `json:",omitempty"`
 	Required                      int             `json:",omitempty"`
 	IntentID                      int64           `json:",omitempty"`

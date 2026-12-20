@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"strings"
@@ -75,7 +76,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 	}
-	policy := "compiler-v2"
+	policy := "compiler-v3"
 	if len(opts) > 0 {
 		policy += opts[0].Policy
 	}
@@ -209,7 +210,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			if e != nil {
 				return e
 			}
-			if !(changed || o.Restore || o.Structural || o.Repair) || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
+			if !(changed || o.Restore || o.Structural || o.Repair || o.Issue != "") || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
 				continue
 			}
 			if o.Internal {
@@ -220,6 +221,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 					return e
 				}
 				if updated != 0 && now.Unix()-updated < 86400 || lower && drop != 0 && now.Unix()-drop < 7*86400 {
+					alerts = append(alerts, fmt.Sprintf("%s（SKU %s）仍在调价冷却期：同档调价间隔 24 小时、降价间隔 7 天。", o.Tier, o.SKU))
 					continue
 				}
 				if lower || fresh {
@@ -235,7 +237,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 		if added > 3 || len(models) > 1 {
-			alerts = append(alerts, "检测到上游一次新增了多个视频模型，系统已自动保持人工审批（L2）模式，不会擅自上架，稍后将逐个发送审批卡片供您确认。")
+			alerts = append(alerts, "检测到上游一次新增了多个视频模型，系统已自动保持人工审批（L2）模式，不会擅自上架，就绪后将汇总审批。")
 			if _, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+source); e != nil {
 				return e
 			}

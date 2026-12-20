@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
 )
 
 func TestEncryptedV2(t *testing.T) {
@@ -153,5 +156,78 @@ func TestLongConnCardActionSecurity(t *testing.T) {
 	staleJSON := string(plugin.JSON(resp.Card.Data))
 	if !strings.Contains(staleJSON, `"template":"grey"`) || !strings.Contains(staleJSON, "已处理或已失效") || strings.Contains(staleJSON, `"tag":"button"`) {
 		t.Fatalf("stale card must be grey and buttonless: %s", staleJSON)
+	}
+}
+
+func TestBatchLongConnGuards(t *testing.T) {
+	count := 0
+	svc := Service{LongConn: true, Allowed: map[string]bool{"owner": true}, Decide: func(_ context.Context, a Action, ref plugin.Approval) error {
+		count++
+		if a.EventKey != "evt" || ref.ID != "act_"+plugin.Hash([]byte("evt")) {
+			t.Error("missing event")
+		}
+		return Temporary
+	}}
+	for _, tc := range []struct {
+		who, decision, item string
+		form                map[string]any
+		pass                bool
+	}{{"other", "approve_all", "", nil, false}, {"owner", "approve_item", "i", map[string]any{"price": 1}, false}, {"owner", "approve_item", "", nil, false}, {"owner", "approve_all", "i", nil, false}, {"owner", "approve_item", "i", nil, true}, {"owner", "reject_all", "", nil, true}} {
+		e := &callback.CardActionTriggerEvent{EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt"}}, Event: &callback.CardActionTriggerRequest{Operator: &callback.Operator{OpenID: tc.who}, Action: &callback.CallBackAction{Value: map[string]any{"batch_id": "b", "plan_hash": "h", "decision": tc.decision, "item_id": tc.item}, FormValue: tc.form}}}
+		r, err := svc.handleLongConnCardAction(t.Context(), e)
+		if err != nil || r.Card != nil || tc.pass != (r.Toast.Type == "warning") {
+			t.Fatal(tc, r, err)
+		}
+	}
+	if count != 2 {
+		t.Fatal(count)
+	}
+}
+func TestNativeBatchRefresh(t *testing.T) {
+	var updated atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"test","expire":7200}`)
+			return
+		}
+		var msg map[string]string
+		if r.Method != "PATCH" || r.URL.Path != "/open-apis/im/v1/messages/om_batch" || json.NewDecoder(r.Body).Decode(&msg) != nil || !strings.Contains(msg["content"], "已跳过") || !strings.Contains(msg["content"], "approve_item") {
+			t.Error("invalid patch")
+		}
+		updated.Store(true)
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer srv.Close()
+	svc := Service{APIBase: srv.URL, HTTP: srv.Client(), AppID: "test", AppSecret: "test", ReceiveID: "oc_test", Allowed: map[string]bool{"owner": true}, LongConn: true}
+	p := plugin.Proposal{Observations: []plugin.Observation{{Model: "model"}}}
+	if err := svc.Refresh(t.Context(), store.Batch{Message: "om_batch", Expires: time.Now().Add(time.Minute), Items: []store.BatchItem{{P: p, State: "rejected"}, {P: p, State: "pending"}}}); err != nil || !updated.Load() {
+		t.Fatal(err)
+	}
+}
+
+func TestBatchReceiptRetryIdentity(t *testing.T) {
+	ids := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "tenant_access_token") {
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"test","expire":7200}`)
+			return
+		}
+		var msg map[string]string
+		if json.NewDecoder(r.Body).Decode(&msg) != nil || msg["msg_type"] != "text" || msg["uuid"] == "" {
+			t.Error("missing receipt identity")
+		}
+		ids <- msg["uuid"]
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer srv.Close()
+	svc := Service{APIBase: srv.URL, HTTP: srv.Client(), AppID: "test", AppSecret: "test", ReceiveID: "oc_test"}
+	for _, id := range []string{"a", "a", "b"} {
+		if err := svc.BatchReceipt(t.Context(), id, "同一文案"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, retry, b := <-ids, <-ids, <-ids
+	if a != retry || a == b {
+		t.Fatal(a, retry, b)
 	}
 }

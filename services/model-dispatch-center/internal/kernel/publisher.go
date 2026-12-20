@@ -46,6 +46,10 @@ func (k *Kernel) Ready() bool {
 
 func (k *Kernel) alert(ctx context.Context, text string) {
 	log.Print(text)
+	if r := collection(ctx); r != nil {
+		r.Attention = append(r.Attention, text)
+		return
+	}
 	if k.Notify.Alert(ctx, text) != nil {
 		log.Print("alert delivery failed")
 	}
@@ -75,7 +79,10 @@ func (k *Kernel) stop(ctx context.Context, p plugin.Proposal, from, to, why stri
 		return err
 	}
 	k.signal()
-	if to == "blocked_policy" {
+	if from != "draft" && p.BatchID != "" {
+		return stopped(why)
+	}
+	if to == "blocked_policy" || to == "quarantined_financial" || to == "retry_wait" && from == "draft" {
 		if e := k.incident(ctx, p.Domain+":"+p.Observations[0].Model+":policy", plugin.Hash(plugin.JSON(p.Observations))+why, fmt.Sprintf("模型 %s：%s", p.Observations[0].Model, why)); e != nil {
 			return e
 		}
@@ -102,9 +109,9 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 			return k.stop(ctx, p, from, "stale", "审批依据已更新。")
 		}
 		if strings.Contains(refusal.Reason, "cooldown") || refusal.Reason == "CATALOG_UNAVAILABLE" {
-			return k.stop(ctx, p, from, "retry_wait", "调价冷却期未结束或目录暂不可用。")
+			return k.stop(ctx, p, from, "retry_wait", k.planReason(p, refusal.Reason, ""))
 		}
-		return k.stop(ctx, p, from, "blocked_policy", "主站拒绝了操作，请核对权限、策略及版本。")
+		return k.stop(ctx, p, from, "blocked_policy", k.planReason(p, refusal.Reason, ""))
 	}
 	if from == "applying" {
 		if e := k.DB.Move(p.ID, from, "apply_unknown"); e != nil {
@@ -127,6 +134,7 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	p.Risk = max(src.Classify(p), p.Risk)
 	p.Mode = "l2"
 	if k.automatic(p) {
+		p.BatchID = ""
 		p.Mode = "l1"
 	}
 	now := time.Now().UTC()
@@ -134,10 +142,17 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		return e
 	}
 	if p.Risk >= plugin.L3 {
-		if p.Kind == "财务隔离" {
-			return k.stop(ctx, p, "draft", "quarantined_financial", "利润不足，需人工核查。")
+		why := p.Reason
+		if why == "" {
+			why = p.Summary
 		}
-		return k.stop(ctx, p, "draft", "blocked_policy", "规格、计费单位或授权范围不明确，请人工核对。")
+		if why == "" {
+			why = "高风险观测，SKU " + p.Observations[0].SKU + " 无法自动确认。"
+		}
+		if p.Kind == "财务隔离" {
+			return k.stop(ctx, p, "draft", "quarantined_financial", why)
+		}
+		return k.stop(ctx, p, "draft", "blocked_policy", why)
 	}
 	path, body, e := src.PlanRequest(p, c.Site)
 	if e != nil {
@@ -170,17 +185,15 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	if !v.Dry || !v.Gate.OK || len(v.Blockers) > 0 || len(v.Errors) > 0 || v.Risk != "L1" && v.Risk != "L2" {
 		switch {
 		case strings.Contains(reasons, "floor") || strings.Contains(reasons, "negative_margin"):
-			return k.stop(ctx, p, "draft", "quarantined_financial", "主站利润校验不通过，需人工复核。")
+			return k.stop(ctx, p, "draft", "quarantined_financial", k.planReason(p, reasons, c.Revision))
 		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "daily_limit") || strings.Contains(reasons, "route_temporarily"):
-			return k.stop(ctx, p, "draft", "retry_wait", "目录或调价窗口暂不可用。")
-		case strings.Contains(reasons, "account_route_unavailable"):
-			return k.stop(ctx, p, "draft", "blocked_policy", "没有符合要求的授权账号，请核对分组和账号策略。")
+			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		default:
-			return k.stop(ctx, p, "draft", "blocked_policy", "主站能力或授权策略校验未通过，请核对配置。")
+			return k.stop(ctx, p, "draft", "blocked_policy", k.planReason(p, reasons, c.Revision))
 		}
 	}
-	if src.CheckPlan(p, v.Factor) != nil {
-		return k.stop(ctx, p, "draft", "quarantined_financial", "价卡、审批级别或毛利地板未通过。")
+	if err := src.CheckPlan(p, v.Factor); err != nil {
+		return k.stop(ctx, p, "draft", "quarantined_financial", fmt.Sprintf("%s 价卡未通过 %s 倍率下的 20%% 加价地板或授权校验。", p.Observations[0].Tier, v.Factor))
 	}
 	if validator, ok := src.(interface {
 		ValidateRevisions(plugin.Proposal, plugin.Plan) bool
@@ -193,13 +206,26 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	if p.Mode == "l1" && k.automatic(p) && v.Eligible && v.Risk == "L1" {
 		return k.apply(ctx, p, v, nil, "planned")
 	}
+	if r := collection(ctx); r != nil {
+		if p.BatchID == "" {
+			p.BatchID = r.ID
+			if _, err := k.DB.Exec("UPDATE proposals SET batch_id=? WHERE id=?", p.BatchID, p.ID); err != nil {
+				return err
+			}
+		}
+		r.Items = append(r.Items, store.BatchItem{P: p, V: v, State: "pending"})
+		return nil
+	}
+	return k.single(ctx, p, v)
+}
+func (k *Kernel) single(ctx context.Context, p plugin.Proposal, v plugin.Plan) error {
 	var snapshot []byte
 	if fs, ok := k.Notify.(*feishu.Service); ok {
 		snapshot = fs.Snapshot(p, v)
 	} else {
 		snapshot = plugin.JSON(store.Attempt{P: p, V: v})
 	}
-	if e = k.DB.QueueCard(p.ID, v.ID, snapshot); e != nil {
+	if e := k.DB.QueueCard(p.ID, v.ID, snapshot); e != nil {
 		return e
 	}
 	return k.flush(ctx)
@@ -255,6 +281,9 @@ func (k *Kernel) Decide(ctx context.Context, a feishu.Action, ref plugin.Approva
 	}
 	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
+	if a.Batch != "" {
+		return k.decideBatch(short, a, ref)
+	}
 	attempt, e := k.DB.Lookup(short, a.Plan)
 	if errors.Is(e, sql.ErrNoRows) {
 		return feishu.Invalid
@@ -263,7 +292,7 @@ func (k *Kernel) Decide(ctx context.Context, a feishu.Action, ref plugin.Approva
 		return feishu.Temporary
 	}
 	p, v := attempt.P, attempt.V
-	if a.Hash != v.Hash || a.Revisions != string(v.Revisions) || v.Site != k.Main.Site() || p.Domain != v.Domain || a.Decision != "approve" && a.Decision != "reject" {
+	if p.BatchID != "" || a.Hash != v.Hash || a.Revisions != string(v.Revisions) || v.Site != k.Main.Site() || p.Domain != v.Domain || a.Decision != "approve" && a.Decision != "reject" {
 		return feishu.Invalid
 	}
 	if err := decision(attempt); err != nil {

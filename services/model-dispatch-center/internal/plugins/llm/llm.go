@@ -260,6 +260,7 @@ func (l *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		if r.Conflict || !Independent(r.Evidence) {
 			o.Risk = plugin.L3
 		}
+		o.SnapshotHash = plugin.Hash(plugin.JSON(o))
 		out = append(out, o)
 	}
 	return out, nil
@@ -305,7 +306,13 @@ func (l *Plugin) Propose(_ context.Context, obs []plugin.Observation, c plugin.M
 		for _, ev := range r.Evidence {
 			summary += "\n来源：" + Domain(ev.URL)
 		}
-		out = append(out, plugin.Proposal{Domain: l.Domain(), Action: "update_llm_default_price", Observations: []plugin.Observation{o}, Risk: risk, Summary: summary, LLM: plugin.JSON(struct {
+		why := ""
+		if risk == plugin.L3 {
+			why = fmt.Sprintf("报价来源冲突或证据不足（%d 条，至少需 2 个独立域且包含官方来源）。", len(r.Evidence))
+		}
+		diff := fmt.Sprintf("目录输入/输出成本（USD/MTok）：%v → %s / %s", o.Previous, r.Input, r.Output)
+		summary = "📋 本次变更明细（改前 → 改后）\n" + diff + "\n" + summary
+		out = append(out, plugin.Proposal{Kind: "调价", Reason: why, Diff: diff, Domain: l.Domain(), Action: "update_llm_default_price", Observations: []plugin.Observation{o}, Risk: risk, Summary: summary, LLM: plugin.JSON(struct {
 			Price
 			Markup  N        `json:"suggested_markup_rate"`
 			Updates []string `json:"group_profit_updates"`
@@ -318,4 +325,11 @@ func (l *Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, _ map[string]in
 	var want Price
 	var cur []Price
 	return json.Unmarshal(p.LLM, &want) == nil && json.Unmarshal(c.Defaults, &cur) == nil && slices.ContainsFunc(cur, func(x Price) bool { return same(x, want) })
+}
+
+func (*Plugin) TariffHash(p plugin.Proposal) string { return plugin.Hash(p.LLM) }
+
+// Normalize binds both the current directory price and upstream quotes. There is no group CAS in the LLM payload.
+func (*Plugin) Rebase(p plugin.Proposal, _ plugin.MainCatalog) (plugin.Proposal, error) {
+	return p, nil
 }
