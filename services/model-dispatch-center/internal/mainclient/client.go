@@ -380,11 +380,18 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 		return v, ErrPaused
 	}
 	mode := "l2_approved"
+	isL1 := false
 	if a == nil {
 		if !plan.Eligible || p.Mode != "l1" || p.Risk != plugin.L1 || p.Domain != "video.cc" || !c.L1() {
 			return v, ErrPaused
 		}
 		mode = "l1"
+		isL1 = true
+	} else if a.Channel == "auto_unavailable" {
+		if p.Domain != "video.cc" || !(p.Action == "delist_model" || p.Action == "upsert_model" && p.PureShrink) || a.Who != "system" || a.ID == "" {
+			return v, ErrPaused
+		}
+		mode = "auto_unavailable"
 	}
 	// Bind the complete Plan revisions on the card; only the frozen CAS fields go on the wire.
 	var expected struct {
@@ -409,7 +416,7 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	}
 	ctx, cancel := context.WithDeadline(ctx, plan.Expires)
 	defer cancel()
-	e = c.write(ctx, "apply", a == nil, m, &v)
+	e = c.write(ctx, "apply", isL1, m, &v)
 	return
 }
 

@@ -173,6 +173,68 @@ func delistEvidence(r *registrySnapshot, model string) bool {
 	return tierShrinkEvidence(r, model, nil)
 }
 
+func sameSKUSet(a, b []ccSKU) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	left := slices.Clone(a)
+	right := slices.Clone(b)
+	cmpID := func(x, y ccSKU) int { return strings.Compare(x.ID, y.ID) }
+	slices.SortFunc(left, cmpID)
+	slices.SortFunc(right, cmpID)
+	return ccHash(left) == ccHash(right)
+}
+
+// Allow unattended stop-loss only when upstream channels are confirmed unavailable:
+//  1. delist_model (live delistEvidence is already enforced in dispatchPlan)
+//  2. pure tier shrink upsert_model removing unavailable resolutions only, with zero
+//     added tiers, zero retained SKU changes, and zero retained retail price edits.
+func isAutoUnavailableAction(old, next *registrySnapshot, req dispatchProposal, groups map[int64]dispatchGroup) bool {
+	if req.Domain != "video.cc" || req.Video == nil || old == nil || next == nil {
+		return false
+	}
+	if req.Action == "delist_model" {
+		return true
+	}
+	if req.Action != "upsert_model" || len(req.Video.Updates) == 0 {
+		return false
+	}
+	oldModel, exists := old.models[req.Video.Model.ID]
+	nextModel, ok := next.models[req.Video.Model.ID]
+	if !exists || !ok || !oldModel.orderable() || !nextModel.orderable() {
+		return false
+	}
+	removed := removedTiers(oldModel, nextModel)
+	if len(removed) == 0 || len(nextModel.Resolutions) == 0 {
+		return false
+	}
+	for _, r := range nextModel.Resolutions {
+		if !slices.Contains(oldModel.Resolutions, r) {
+			return false
+		}
+	}
+	expectedSKUs := slices.DeleteFunc(slices.Clone(old.skus[oldModel.ID]), func(s ccSKU) bool {
+		return slices.Contains(removed, s.Resolution)
+	})
+	if len(expectedSKUs) == 0 || !sameSKUSet(expectedSKUs, next.skus[oldModel.ID]) {
+		return false
+	}
+	for _, u := range req.Video.Updates {
+		if u.Action != "keep" || len(u.Tiers) == 0 {
+			return false
+		}
+		g, ok := groups[u.Group]
+		if !ok || !g.Managed {
+			return false
+		}
+		c := g.card(oldModel.ID)
+		if c == nil || !retainedPricesMatch(dispatchTiers(c, oldModel), u.Tiers, oldModel, nextModel) {
+			return false
+		}
+	}
+	return true
+}
+
 func removedTiers(old, next ccModelSpec) []string {
 	return slices.DeleteFunc(slices.Clone(old.Resolutions), func(res string) bool { return slices.Contains(next.Resolutions, res) })
 }

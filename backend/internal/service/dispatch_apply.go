@@ -58,6 +58,10 @@ type dispatchResult struct {
 func approvalJSON(a dispatchApproval) string { raw, _ := json.Marshal(a); return string(raw) }
 
 func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, live dispatchPlan) error {
+	return checkApplyWithContext(b, i, stored, live, nil, nil, nil)
+}
+
+func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, live dispatchPlan, old, next *registrySnapshot, groups map[int64]dispatchGroup) error {
 	p, req := stored.Plan, stored.Proposal
 	if p.ID != b.PlanID || p.Hash != b.PlanHash || p.Site != i.Site || req.Proposal != b.Proposal || req.Domain != b.Domain || ccHash(b.Video) != ccHash(req.Video) || ccHash(b.LLM) != ccHash(req.LLM) || !time.Now().Before(p.Expires) {
 		return reject(409, "PLAN_MISMATCH")
@@ -92,6 +96,14 @@ func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, l
 		}
 		if req.Action == "delist_model" || !p.Eligible || !live.Eligible || req.Requested != "l1" || b.Force {
 			return reject(403, "L1_NOT_ELIGIBLE")
+		}
+	case "auto_unavailable":
+		if b.Domain != "video.cc" || !isAutoUnavailableAction(old, next, req, groups) {
+			return reject(403, "AUTO_UNAVAILABLE_NOT_ELIGIBLE")
+		}
+		a := b.Approval
+		if a.Channel != "auto_unavailable" || a.Approver != "system" || a.Action == "" || a.At.Before(p.Expires.Add(-15*time.Minute-time.Second)) || a.At.After(time.Now().Add(time.Minute)) {
+			return reject(403, "APPROVAL_REQUIRED")
 		}
 	case "l2_approved":
 		a := b.Approval
@@ -336,7 +348,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if err != nil {
 			return nil, err
 		}
-		if err = checkApply(b, i, saved, live); err != nil {
+		if err = checkApplyWithContext(b, i, saved, live, old, next, groups); err != nil {
 			return nil, err
 		}
 		if b.Video != nil {

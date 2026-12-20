@@ -152,3 +152,44 @@ func (s *Service) BatchReceipt(ctx context.Context, batchID, text string) error 
 	}
 	return s.Alert(ctx, text)
 }
+
+func (s *Service) AutoUnavailableCard(items []plugin.Proposal) map[string]any {
+	var parts []any
+	tables := 0
+	for i, p := range items {
+		if i > 0 {
+			parts = append(parts, hrElement())
+		}
+		modelName := ""
+		if len(p.Observations) > 0 {
+			modelName = p.Observations[0].Model
+		}
+		kind := p.Kind
+		if p.Action == "delist_model" {
+			kind = "已自动下架"
+		} else if kind == "缩档" {
+			kind = "已自动移除失效档位"
+		}
+		headerLine := fmt.Sprintf("**%d. %s** · %s", i+1, modelName, kind)
+		if p.View != nil && p.View.GroupNote != "" {
+			headerLine += " <font color='grey'>(" + p.View.GroupNote + ")</font>"
+		}
+		parts = append(parts, mdElement(headerLine))
+		parts = append(parts, proposalBodyElements(p, &tables)...)
+	}
+	cst := time.FixedZone("CST", 8*3600)
+	parts = append(parts, hrElement(), mdElement("<font color='grey'>上游通道已确认不可用，已自动同步上线并完成主站回读核验，无需人工审批 · "+time.Now().In(cst).Format("15:04")+"（北京时间）</font>"))
+	return cardV2("orange", fmt.Sprintf("🔔 已自动下架失效模型/档位（共 %d 项）", len(items)), parts)
+}
+
+func (s *Service) AutoUnavailableNotice(ctx context.Context, batchID string, items []plugin.Proposal) error {
+	if len(items) == 0 {
+		return nil
+	}
+	card := s.AutoUnavailableCard(items)
+	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
+		key := plugin.Hash([]byte("auto_unavail:" + batchID))[:32]
+		return s.postNative(ctx, "interactive", card, key, nil)
+	}
+	return s.post(ctx, map[string]any{"msg_type": "interactive", "card": card})
+}

@@ -99,6 +99,8 @@ type CardView struct {
 type Proposal struct {
 	BatchID, Diff, Reason         string          `json:",omitempty"`
 	RetailTiers                   []string        `json:",omitempty"`
+	LadderTiers                   []string        `json:",omitempty"`
+	PureShrink                    bool            `json:",omitempty"`
 	Required                      int             `json:",omitempty"`
 	IntentID                      int64           `json:",omitempty"`
 	Kind, StructureHash, CostHash string          `json:",omitempty"`
@@ -129,7 +131,7 @@ func (p Proposal) Request(site string) (string, []byte, error) {
 
 type Plan struct {
 	SpecHash   string          `json:"spec_hash"`
-	Normalized json.RawMessage `json:"normalized_summary"`
+	Normalized json.RawMessage `json:"normalized_summary,omitempty"`
 	ID         string          `json:"plan_id"`
 	Site       string          `json:"site_instance_id"`
 	Domain     string          `json:"domain"`

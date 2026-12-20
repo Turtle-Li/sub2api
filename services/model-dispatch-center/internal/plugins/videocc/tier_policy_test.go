@@ -166,3 +166,16 @@ func TestConflictIsNotTierLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestPortraitNVPrimaryDiagnostic(t *testing.T) {
+	b := legacy("seedance-2.5-portrait", "per_second", 10, map[string]N{"480p": "0.34", "720p": "0.56"}, "480p", "720p")
+	o480 := channel(&b, "sd-2.5-d2", "480p", "nv", "second", "0.25")
+	o480Req := channel(&b, "cc-sd2.5-t-480", "480p", "nv", "request", "4.40")
+	o720 := channel(&b, "sd-2.5-d3", "720p", "nv", "second", "0.31")
+	o720Req := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+	o480Req.Description = "原生真人，5-30s，480p，30图10音频10视频"
+	p := replay(t, b, o480, o480Req, o720, o720Req)[0]
+	if p.Risk != plugin.L3 || !strings.Contains(p.Reason, "缺少支持参考视频的主渠道") || !strings.Contains(p.Reason, "sd-2.5-d3") {
+		t.Fatalf("expected clear NV primary diagnostic, got risk=%v reason=%q", p.Risk, p.Reason)
+	}
+}

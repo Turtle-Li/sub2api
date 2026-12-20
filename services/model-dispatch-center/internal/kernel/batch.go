@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -77,6 +78,17 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 }
 
 func (k *Kernel) sendRound(ctx context.Context, src plugin.Source, b *store.Batch) error {
+	if len(b.AutoExecuted) > 0 {
+		var err error
+		if fs, ok := k.Notify.(*feishu.Service); ok {
+			err = fs.AutoUnavailableNotice(ctx, b.ID, b.AutoExecuted)
+		} else {
+			err = k.Notify.Alert(ctx, autoUnavailableSummary(b.AutoExecuted))
+		}
+		if err != nil {
+			log.Print("自动下架汇总通知发送失败")
+		}
+	}
 	attention := ""
 	if len(b.Attention) > 0 {
 		attention = "⚠️ 本轮需关注项（已自动拦截）\n" + strings.Join(b.Attention, "\n")
@@ -340,7 +352,7 @@ func (k *Kernel) executeItem(parent context.Context, x store.BatchItem, expires 
 	if !plan.Dry || !plan.Gate.OK || len(plan.Errors)+len(plan.Blockers) != 0 {
 		return fail(k.planReason(cur, string(plugin.JSON([]any{plan.Errors, plan.Blockers})), c.Revision))
 	}
-	if plan.SpecHash != x.V.SpecHash || p.Domain == "video.cc" && plan.SpecHash == "" || plan.Risk != x.V.Risk || plugin.Rat(plan.Factor).Cmp(plugin.Rat(x.V.Factor)) != 0 || string(plan.Normalized) != string(x.V.Normalized) || !sameChecks(plan.Margin, x.V.Margin) {
+	if plan.SpecHash != x.V.SpecHash || p.Domain == "video.cc" && plan.SpecHash == "" || plan.Risk != x.V.Risk || plugin.Rat(plan.Factor).Cmp(plugin.Rat(x.V.Factor)) != 0 || !sameRaw(plan.Normalized, x.V.Normalized) || !sameChecks(plan.Margin, x.V.Margin) {
 		return fail("重规划规格、价卡、倍率或风险等级与审批快照不一致。")
 	}
 	if src.CheckPlan(cur, plan.Factor) != nil {
@@ -378,6 +390,44 @@ func receipt(b store.Batch) string {
 		prefix = "⚠️"
 	}
 	return fmt.Sprintf("%s 批量审批执行完成：成功 %d 项（%s），跳过 %d 项（%s），失败 %d 项（%s）", prefix, len(success), strings.Join(success, "、"), len(skipped), strings.Join(skipped, "、"), len(failed), strings.Join(failed, "；"))
+}
+
+func autoUnavailableSummary(items []plugin.Proposal) string {
+	var lines []string
+	lines = append(lines, fmt.Sprintf("🔔 已自动同步下架失效模型/档位（共 %d 项，主站核验通过，无需人工审批）：", len(items)))
+	for _, p := range items {
+		modelName := ""
+		if len(p.Observations) > 0 {
+			modelName = p.Observations[0].Model
+		}
+		kind := p.Kind
+		if p.Action == "delist_model" {
+			kind = "已自动下架"
+		} else if kind == "缩档" {
+			kind = "已自动移除失效档位"
+		}
+		line := fmt.Sprintf("• %s（%s）", modelName, kind)
+		if p.Diff != "" {
+			first, _, _ := strings.Cut(strings.TrimSpace(p.Diff), "\n")
+			if first != "" {
+				line += "：" + first
+			}
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Treat omitted JSON fields and explicit JSON null as equivalent across SQLite round-trips.
+func sameRaw(a, b json.RawMessage) bool {
+	trim := func(raw json.RawMessage) []byte {
+		t := bytes.TrimSpace(raw)
+		if len(t) == 0 || bytes.Equal(t, []byte("null")) {
+			return nil
+		}
+		return t
+	}
+	return bytes.Equal(trim(a), trim(b))
 }
 
 // The site echoes effective prices and primary costs here, not in spec_hash.

@@ -164,6 +164,27 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 	if len(items) == 0 {
 		return k.sendRound(ctx, src, r)
 	}
+	// Execute auto-unavailable stop-loss items (delist / pure tier shrink) before
+	// L2 approval items so the subsequent L2 plans bind to the post-stop-loss catalog.
+	isStopLoss := func(i store.Intent) bool {
+		if len(i.Obs) == 0 {
+			return false
+		}
+		if i.Obs[0].Missing {
+			return true
+		}
+		return !slices.ContainsFunc(i.Obs, func(o plugin.Observation) bool { return o.ShrinkRes == "" })
+	}
+	slices.SortStableFunc(items, func(a, b store.Intent) int {
+		sa, sb := isStopLoss(a), isStopLoss(b)
+		if sa == sb {
+			return 0
+		}
+		if sa {
+			return -1
+		}
+		return 1
+	})
 	// Failed collection must not strand reservations or leave invisible plans.
 	defer func() {
 		_, err := k.DB.Exec("UPDATE proposals SET status='stale' WHERE batch_id=? AND status IN ('draft','planned')", r.ID)

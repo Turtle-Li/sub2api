@@ -304,3 +304,183 @@ func TestRouteBlockerUsesLatestAvailability(t *testing.T) {
 		t.Fatal("stale evidence", why)
 	}
 }
+
+func TestBatchReplanNilNormalizedSummary(t *testing.T) {
+	k, site, b := fourModels(t)
+	// Simulate a frozen_plan written by an older build where omitted normalized_summary
+	// was serialized as explicit JSON null while the live site omits the field.
+	for i := range b.Items {
+		b.Items[i].V.Normalized = []byte("null")
+	}
+	b.Hash = b.Digest()
+	if _, e := k.DB.Exec(`UPDATE batch_items SET frozen_plan=replace(CAST(frozen_plan AS TEXT), '"spec_hash":', '"normalized_summary":null,"spec_hash":') WHERE batch_id=?`, b.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := k.DB.Exec(`UPDATE approval_batches SET digest=? WHERE id=?`, b.Hash, b.ID); e != nil {
+		t.Fatal(e)
+	}
+	if !sameRaw(nil, []byte("null")) || !sameRaw([]byte(""), []byte(" null ")) || sameRaw([]byte(`{"720p":"0.99"}`), []byte("null")) {
+		t.Fatal("sameRaw contract broken")
+	}
+	if e := k.Decide(t.Context(), batchAction(b, "approve_all", -1), ref("compat")); e != nil {
+		t.Fatal(e)
+	}
+	after := loadBatch(t, k)
+	for _, item := range after.Items {
+		if item.State != "verified" {
+			t.Fatal(item.State, item.Failure)
+		}
+	}
+	if site.applies != 3 {
+		t.Fatal(site.applies)
+	}
+}
+
+func TestLadderCutBypassesLocalCooldown(t *testing.T) {
+	site := newSite(t, "")
+	m := site.reg.Models[0] // seedance-2.6
+	m.Res = []string{"720p"}
+	site.reg.Models = []videocc.Spec{m}
+	site.reg.SKUs = []videocc.SKU{
+		{ID: "cc-sd2.6-720", Model: m.ID, Unit: "second", Cost: "0.30", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: m.Min, Max: m.Max},
+	}
+	site.group.Allow = []string{m.ID}
+	site.group.Cards = []videocc.Card{{Model: m.ID, Revision: 1, CardRevision: 1, Owner: "dispatch", Currency: "CNY", Mode: m.Mode, Tiers: map[string]videocc.N{"720p": "0.54"}}}
+	k := site.kernel(filepath.Join(t.TempDir(), "db"))
+	ctx := t.Context()
+	// Seed a recent 1h-old local cooldown record on seedance-2.6:720p (simulating initial creation).
+	if _, e := k.DB.Exec(`INSERT INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,last_change,last_drop) VALUES('video.cc','seedance-2.6|cc-sd2.6-720','seedance-2.6:720p','',0,0,0,unixepoch()-3600,unixepoch()-3600)`); e != nil {
+		t.Fatal(e)
+	}
+	// Normal non-ladder price cut must still be blocked by local 7d cooldown.
+	normalCut := plugin.Proposal{
+		ID: "prop_cut", Domain: "video.cc", Action: "update_price", Mode: "l2", Risk: plugin.L2,
+		RetailTiers: []string{"seedance-2.6:720p"},
+		Observations: []plugin.Observation{{
+			Model: "seedance-2.6", SKU: "cc-sd2.6-720", Tier: "seedance-2.6:720p",
+			Costs: []videocc.N{"0.25"}, Previous: []videocc.N{"0.30"}, Lower: true,
+		}},
+	}
+	if e := k.DB.Draft(normalCut, time.Now().UTC()); !errors.Is(e, store.Conflict) {
+		t.Fatalf("expected cooldown conflict for non-ladder cut, got %v", e)
+	}
+	// Expansion with 720p ladder step-down (0.54 -> 0.45) must bypass local cooldown.
+	feed := string(plugin.JSON(map[string]any{"success": true, "data": []any{
+		map[string]any{"model_name": "cc-sd2.6-720", "model_price": 0.25, "enable_groups": []string{"default"}},
+		map[string]any{"model_name": "cc-sd2.6-1080", "model_price": 0.30, "enable_groups": []string{"default"}},
+		map[string]any{"model_name": "cc-sd2.6-4k", "model_price": 0.40, "enable_groups": []string{"default"}},
+	}}))
+	src := localSource{k.Sources["video.cc"].(*videocc.Plugin), feed}
+	k.Sources["video.cc"] = src
+	c, e := k.Main.GetCatalog(ctx, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	snap, _ := src.Fetch(ctx, c)
+	obs, e := src.Normalize(snap)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for n := range 7 {
+		if _, _, e = Observe(k.DB, src.Domain(), snap, obs, time.Now().Add(time.Duration(n-6)*10*time.Minute)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = k.drain(ctx, src); e != nil {
+		t.Fatal(e)
+	}
+	if site.cards != 1 || !strings.Contains(site.cardJSON, "¥0.45/秒") {
+		t.Fatalf("expected ladder step-down card bypassing local cooldown, cards=%d alerts=%v json=%s", site.cards, site.alerts, site.cardJSON)
+	}
+}
+
+func TestAutoUnavailableMixedRound(t *testing.T) {
+	site := newSite(t, "")
+	base := site.reg.Models[0]
+	site.reg.Models = nil
+	// 1) seedance-2.0: will be completely missing (delist_model -> auto_unavailable)
+	mDelist := base
+	mDelist.ID = "seedance-2.0"
+	mDelist.Res = []string{"720p"}
+	// 2) seedance-2.1: pure tier shrink 1080p removed, 720p cost unchanged (auto_unavailable)
+	mShrink := base
+	mShrink.ID = "seedance-2.1"
+	mShrink.Res = []string{"720p", "1080p"}
+	// 3) seedance-2.2 & 2.3: normal L2 updates (batch approval card)
+	mCost := base
+	mCost.ID = "seedance-2.2"
+	mCost.Res = []string{"720p"}
+	mExpand := base
+	mExpand.ID = "seedance-2.3"
+	mExpand.Res = []string{"720p"}
+	site.reg.Models = []videocc.Spec{mDelist, mShrink, mCost, mExpand}
+	site.reg.SKUs = []videocc.SKU{
+		{ID: "cc-sd2.0-720", Model: "seedance-2.0", Unit: "second", Cost: "0.20", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: base.Min, Max: base.Max},
+		{ID: "cc-sd2.1-720", Model: "seedance-2.1", Unit: "second", Cost: "0.20", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: base.Min, Max: base.Max},
+		{ID: "cc-sd2.1-1080", Model: "seedance-2.1", Unit: "second", Cost: "0.30", Granularity: "per_second", Status: "active", Material: "all", Res: "1080p", Min: base.Min, Max: base.Max},
+		{ID: "cc-sd2.2-720", Model: "seedance-2.2", Unit: "second", Cost: "0.20", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: base.Min, Max: base.Max},
+		{ID: "cc-sd2.3-720", Model: "seedance-2.3", Unit: "second", Cost: "0.20", Granularity: "per_second", Status: "active", Material: "all", Res: "720p", Min: base.Min, Max: base.Max},
+	}
+	site.group.Allow = []string{"seedance-2.0", "seedance-2.1", "seedance-2.2", "seedance-2.3"}
+	site.group.Cards = []videocc.Card{
+		{Model: "seedance-2.0", Revision: 1, CardRevision: 1, Owner: "", Currency: "CNY", Mode: base.Mode, Tiers: map[string]videocc.N{"720p": "0.36"}},
+		{Model: "seedance-2.1", Revision: 1, CardRevision: 1, Owner: "", Currency: "CNY", Mode: base.Mode, Tiers: map[string]videocc.N{"720p": "0.36", "1080p": "0.54"}},
+		{Model: "seedance-2.2", Revision: 1, CardRevision: 1, Owner: "", Currency: "CNY", Mode: base.Mode, Tiers: map[string]videocc.N{"720p": "0.36"}},
+		{Model: "seedance-2.3", Revision: 1, CardRevision: 1, Owner: "", Currency: "CNY", Mode: base.Mode, Tiers: map[string]videocc.N{"720p": "0.36"}},
+	}
+	k := site.kernel(filepath.Join(t.TempDir(), "db"))
+	ctx := t.Context()
+	// Upstream omits seedance-2.0 completely, omits seedance-2.1 1080p (720p unchanged at 0.20),
+	// drops seedance-2.2 720p to 0.16, and adds seedance-2.3 1080p.
+	feed := string(plugin.JSON(map[string]any{"success": true, "data": []any{
+		map[string]any{"model_name": "cc-sd2.1-720", "model_price": 0.20, "enable_groups": []string{"default"}},
+		map[string]any{"model_name": "cc-sd2.2-720", "model_price": 0.16, "enable_groups": []string{"default"}},
+		map[string]any{"model_name": "cc-sd2.3-720", "model_price": 0.16, "enable_groups": []string{"default"}},
+		map[string]any{"model_name": "cc-sd2.3-1080", "model_price": 0.30, "enable_groups": []string{"default"}},
+	}}))
+	src := localSource{k.Sources["video.cc"].(*videocc.Plugin), feed}
+	k.Sources["video.cc"] = src
+	c, e := k.Main.GetCatalog(ctx, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	snap, _ := src.Fetch(ctx, c)
+	obs, e := src.Normalize(snap)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for n := range 7 {
+		if _, _, e = Observe(k.DB, src.Domain(), snap, obs, time.Now().Add(time.Duration(n-6)*time.Hour)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = k.drain(ctx, src); e != nil {
+		t.Fatal(e)
+	}
+	// Two stop-loss actions executed automatically before L2 batch card;
+	// 1 consolidated auto-unavailable notice card + 1 batch approval card = 2 cards total.
+	if site.applies != 2 || len(site.execModes) != 2 || site.execModes[0] != "auto_unavailable" || site.execModes[1] != "auto_unavailable" {
+		t.Fatalf("expected 2 auto_unavailable applies, got applies=%d modes=%v", site.applies, site.execModes)
+	}
+	if len(site.cardBodies) != 2 {
+		t.Fatalf("expected 2 cards (1 auto notice + 1 batch approval), got %d alerts=%v", len(site.cardBodies), site.alerts)
+	}
+	noticeCard := site.cardBodies[0]
+	if !strings.Contains(noticeCard, "已自动下架失效模型/档位（共 2 项）") || !strings.Contains(noticeCard, "seedance-2.0") || !strings.Contains(noticeCard, "seedance-2.1") || strings.Contains(noticeCard, `"tag":"button"`) {
+		t.Fatalf("unexpected auto notice card: %s", noticeCard)
+	}
+	approvalCard := site.cardBodies[1]
+	if !strings.Contains(approvalCard, "共 2 项待审") || !strings.Contains(approvalCard, "seedance-2.2") || !strings.Contains(approvalCard, "seedance-2.3") {
+		t.Fatalf("unexpected batch approval card: %s", approvalCard)
+	}
+	b := loadBatch(t, k)
+	if len(b.Items) != 2 {
+		t.Fatalf("expected 2 L2 batch items, got %d", len(b.Items))
+	}
+	if e := k.Decide(ctx, batchAction(b, "approve_all", -1), ref("batch-ok")); e != nil {
+		t.Fatal(e)
+	}
+	if site.applies != 4 || site.execModes[2] != "l2_approved" || site.execModes[3] != "l2_approved" {
+		t.Fatalf("expected 2 l2_approved applies after batch approval, got applies=%d modes=%v", site.applies, site.execModes)
+	}
+}

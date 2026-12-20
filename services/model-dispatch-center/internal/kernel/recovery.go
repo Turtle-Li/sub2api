@@ -186,6 +186,10 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 		if p.BatchID != "" {
 			return nil
 		}
+		if col := collection(ctx); col != nil && k.autoUnavailable(p) {
+			col.AutoExecuted = append(col.AutoExecuted, p)
+			return nil
+		}
 		kind := p.Kind
 		if kind == "上线" {
 			kind = "灰度上线"

@@ -66,6 +66,13 @@ func upstreamCoverage(z Payload, b baseline, obs []plugin.Observation) error {
 			return policyReason("%s 档位缺少支持参考视频(all)的通道（当前声明最多 %d 段参考视频，但上游候选均为 0 视频）；原通道 %s 缺失或已不支持参考视频，需确认是否调整模型视频参考上限或补充支持视频的通道。%s", r, m.Videos, skuNames(slices.DeleteFunc(slices.Clone(b.SKUs), func(x SKU) bool { return x.Material != "all" }), r), suffix)
 		}
 		if _, ok := primarySKU(tierPayload(available, r, b), r); !ok {
+			if m.Videos > 0 {
+				nvTier := tierPayload(available, r, b)
+				nvTier.Model.Videos = 0
+				if nvSKU, hasNV := primarySKU(nvTier, r); hasNV {
+					return policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频，按次备渠道在短时长下无法覆盖毛利底线），已暂停自动更新。%s", r, nvSKU.ID, suffix)
+				}
+			}
 			return policyReason("%s 档位上游主渠道 %s 未覆盖 %d–%d 秒及画幅 %v（计费模式 %s，缺失或不支持视频：%v）。%s", r, skuNames(available.SKUs, r), m.Min, m.Max, m.Ratios, m.Mode, append(slices.Clone(obs[0].Unavailable), obs[0].NoVideo...), suffix)
 		}
 	}

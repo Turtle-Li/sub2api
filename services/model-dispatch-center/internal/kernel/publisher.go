@@ -59,6 +59,10 @@ func (k *Kernel) automatic(p plugin.Proposal) bool {
 	return k.Mode == "l1" && p.Domain == "video.cc" && p.Action == "update_price" && p.Risk == plugin.L1 && k.Main.L1() && k.DB.Automatic(p.Domain, time.Now())
 }
 
+func (k *Kernel) autoUnavailable(p plugin.Proposal) bool {
+	return p.Domain == "video.cc" && (p.Action == "delist_model" || p.Action == "upsert_model" && p.PureShrink && len(p.RetailTiers) == 0)
+}
+
 func (k *Kernel) events() chan struct{} {
 	k.once.Do(func() { k.wake = make(chan struct{}, 1) })
 	return k.wake
@@ -207,6 +211,16 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	}
 	if p.Mode == "l1" && k.automatic(p) && v.Eligible && v.Risk == "L1" {
 		return k.apply(ctx, p, v, nil, "planned")
+	}
+	if k.autoUnavailable(p) {
+		if p.BatchID != "" {
+			p.BatchID = ""
+			if _, err := k.DB.Exec("UPDATE proposals SET batch_id=NULL WHERE id=?", p.ID); err != nil {
+				return err
+			}
+		}
+		ref := &plugin.Approval{Channel: "auto_unavailable", Who: "system", At: time.Now().UTC(), ID: "auto_" + p.ID}
+		return k.apply(ctx, p, v, ref, "planned")
 	}
 	if r := collection(ctx); r != nil {
 		if p.BatchID == "" {

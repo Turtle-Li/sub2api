@@ -255,12 +255,12 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
   "plan_id": "plan_01K...",
   "plan_hash": "sha256...",
   "domain": "video.cc",
-  "execution_mode": "l1 | l2_approved",
+  "execution_mode": "l1 | l2_approved | auto_unavailable",
   "approval_ref": {
-    "channel": "feishu",
-    "approver_id": "ou_xxx",
+    "channel": "feishu | auto_unavailable",
+    "approver_id": "ou_xxx | system",
     "approved_at": "2026-12-18T12:05:00Z",
-    "card_action_id": "act_xxx"
+    "card_action_id": "act_xxx | auto_prop_xxx"
   },
   "expected_revisions": {
     "registry_revision_id": "01K...",
@@ -274,7 +274,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
   1. 验急停开关 `dispatch_writes_enabled`（及 L1 时的 `dispatch_l1_enabled`）、`site_instance_id`、幂等键；
   2. 验能力版本门（不满足返回 `409 CAPABILITY_GATE_BLOCKED`）；
   3. 校验 CAS（`pointer_version` 与 `group_pricing_revisions`，冲突返回 `409 REVISION_CONFLICT`）；
-  4. 在锁内重算方案，复核不可越过的 `manual`、缩档及下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；
+  4. 在锁内重算方案，复核不可越过的 `manual`、缩档及下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；`auto_unavailable` 仅允许 `video.cc` 下的整模型下架（`delist_model`，需实时 `delistEvidence` 通过）与纯分辨率缩档（`upsert_model`，仅移除已确认不可用分辨率及其对应 SKU，零新增档位、零保留 SKU 变更、零保留档位售价改动，需实时 `tierShrinkEvidence` 通过），且不要求开启 `dispatch_l1_enabled`，执行完成后向飞书发送一张合并通知卡片；
   5. **顺序保证（防毒丸）**：先写入 `video_model_registry_revisions` + 更新 `video_model_registry_models` + 移动 `video_model_registry_pointer` + 广播 Redis `video_registry_changed` → 再更新目标分组价格卡（递增 `pricing_revision`）与白名单；
   6. **回读自检**：校验新指针、完整不可变 payload（模型规格、分辨率、SKU 集合、能力及摘要）、分组版本、白名单和全价卡，并复核路由/利润门；失败仅尝试有围栏的补偿，不能把验证失败视为已回滚。
 - Apply Response:

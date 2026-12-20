@@ -242,6 +242,14 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		return p, e
 	}
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
+	if !fresh && len(removed) > 0 && len(additions) == 0 && len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "缩档" {
+		expectedSKUs := slices.DeleteFunc(slices.Clone(b.SKUs), func(x SKU) bool { return slices.Contains(removed, x.Res) })
+		slices.SortFunc(expectedSKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
+		expStruct, expCost := digests(expectedSKUs)
+		if len(expectedSKUs) > 0 && expStruct == p.StructureHash && expCost == p.CostHash {
+			p.PureShrink = true
+		}
+	}
 	p.Video = plugin.JSON(payload)
 	p.Diff = diff(b, payload)
 	p.View = cardView(b, payload)

@@ -62,7 +62,7 @@ func TestPublish(t *testing.T) {
 				var data any
 				switch r.URL.Path {
 				case "/api/v1/admin/dispatch/identity":
-					data = mainclient.Identity{Site: "site", Writes: true, L1: true, Revision: "r1", Pointer: 1}
+					data = mainclient.Identity{Site: "site", Writes: true, L1: scenario != "delist", Revision: "r1", Pointer: 1}
 				case "/api/v1/admin/dispatch/lease":
 					var req map[string]any
 					json.NewDecoder(r.Body).Decode(&req)
@@ -96,7 +96,13 @@ func TestPublish(t *testing.T) {
 				case "/api/v1/admin/dispatch/apply":
 					var req map[string]any
 					json.NewDecoder(r.Body).Decode(&req)
-					if (req["execution_mode"] == "l1") != (scenario == "auto") ||
+					wantMode := "l2_approved"
+					if scenario == "auto" {
+						wantMode = "l1"
+					} else if scenario == "delist" {
+						wantMode = "auto_unavailable"
+					}
+					if req["execution_mode"] != wantMode ||
 						req["expected_revisions"] == nil ||
 						req["plan_hash"] != "hash" ||
 						req["video_payload"] == nil ||
@@ -165,7 +171,7 @@ func TestPublish(t *testing.T) {
 			fs := &feishu.Service{HTTP: server.Client(), URL: server.URL + "/hook", Secret: "sign", Token: "token", Allowed: map[string]bool{"ou_me": true}}
 			k := Kernel{DB: db, Main: mc, Sources: map[string]plugin.Source{"video.cc": src}, Notify: fs, Mode: "l2"}
 			fs.Decide = k.Decide
-			if scenario == "auto" || scenario == "denied_l1" || scenario == "delist" {
+			if scenario == "auto" || scenario == "denied_l1" {
 				k.Mode = "l1"
 				if _, e := Reconcile(db, Sample{"ok", "video.cc", "m", "1", "1"}); e != nil {
 					t.Fatal(e)
@@ -184,7 +190,7 @@ func TestPublish(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if scenario == "auto" {
+			if scenario == "auto" || scenario == "delist" {
 				if applied.Load() != 1 || cards.Load() != 0 {
 					t.Fatal("automatic run")
 				}

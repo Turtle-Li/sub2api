@@ -97,6 +97,13 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 			if e := upstreamCoverage(*z, b, p.Observations); e != nil {
 				return e
 			}
+			if m.Videos > 0 {
+				nvTier := tier
+				nvTier.Model.Videos = 0
+				if nvSKU, hasNV := primarySKU(nvTier, res); hasNV {
+					return policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频，按次备渠道在短时长下无法覆盖毛利底线），已暂停自动更新。", res, nvSKU.ID)
+				}
+			}
 			return policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, skuNames(z.SKUs, res))
 		}
 		added := !slices.Contains(b.Model.Res, res)
@@ -203,6 +210,9 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 				key := m.ID + ":" + lowRes
 				if !slices.Contains(p.RetailTiers, key) {
 					p.RetailTiers = append(p.RetailTiers, key)
+				}
+				if !slices.Contains(p.LadderTiers, key) {
+					p.LadderTiers = append(p.LadderTiers, key)
 				}
 				p.Risk = max(p.Risk, plugin.L2)
 			}

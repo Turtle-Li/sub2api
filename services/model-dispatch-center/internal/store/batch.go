@@ -38,6 +38,7 @@ type Batch struct {
 	Expires           time.Time
 	Attention         []string
 	Items             []BatchItem
+	AutoExecuted      []plugin.Proposal
 }
 type BatchItem struct {
 	P                      plugin.Proposal

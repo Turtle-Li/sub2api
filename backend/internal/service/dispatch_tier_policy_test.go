@@ -374,3 +374,104 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchAutoUnavailableGate(t *testing.T) {
+	newPlan := func(old *registrySnapshot, next *registrySnapshot, g dispatchGroup, req dispatchProposal) (dispatchIdentity, savedDispatchPlan, dispatchApply) {
+		id := req.Video.Model.ID
+		revs := dispatchRevisions{ID: old.id, Version: old.version, Groups: map[string]int64{g.key(id): g.Revision}}
+		plan := dispatchPlan{
+			ID:        "plan_auto",
+			Hash:      "hash_auto",
+			Site:      "site",
+			Domain:    "video.cc",
+			SpecHash:  next.models[id].SpecSHA256,
+			Expires:   time.Now().Add(10 * time.Minute),
+			Dry:       true,
+			Risk:      "L2",
+			Revisions: revs,
+			Gate:      dispatchGate{OK: true},
+		}
+		identity := dispatchIdentity{Site: "site", Writes: true, L1: false, Revision: old.id, Version: old.version}
+		apply := dispatchApply{
+			Site:      "site",
+			Key:       "apply_auto",
+			Domain:    "video.cc",
+			Proposal:  req.Proposal,
+			PlanID:    plan.ID,
+			PlanHash:  plan.Hash,
+			Execution: "auto_unavailable",
+			Expected:  revs,
+			Video:     req.Video,
+			Approval:  dispatchApproval{Channel: "auto_unavailable", Approver: "system", At: time.Now().UTC(), Action: "auto_prop"},
+		}
+		return identity, savedDispatchPlan{Proposal: req, Plan: plan}, apply
+	}
+
+	t.Run("pure_tier_shrink_allowed_with_l1_disabled", func(t *testing.T) {
+		old, g, req := tierPolicyFixture(t, CCVideoKling45RefModel)
+		next, err := candidateRegistry(old, req)
+		require.NoError(t, err)
+		identity, saved, apply := newPlan(old, next, g, req)
+		groups := map[int64]dispatchGroup{g.ID: g}
+		require.NoError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, groups))
+
+		// Wrong approval actor must still be rejected.
+		badRef := apply
+		badRef.Approval.Approver = "feishu-user"
+		require.EqualError(t, checkApplyWithContext(badRef, identity, saved, saved.Plan, old, next, groups), "APPROVAL_REQUIRED")
+
+		// Stale shrink evidence must still block with 409.
+		stale := saved.Plan
+		stale.Blockers = []string{"TIER_SHRINK_EVIDENCE_STALE"}
+		require.EqualError(t, checkApplyWithContext(apply, identity, saved, stale, old, next, groups), "TIER_SHRINK_EVIDENCE_STALE")
+	})
+
+	t.Run("delist_model_allowed_with_l1_disabled", func(t *testing.T) {
+		old, g, _ := tierPolicyFixture(t, CCVideoKling45RefModel)
+		m := old.models[CCVideoKling45RefModel]
+		req := dispatchProposal{
+			Domain:    "video.cc",
+			Site:      "site",
+			Proposal:  "prop_delist",
+			Action:    "delist_model",
+			Requested: "l2",
+			Required:  2,
+			Video:     &dispatchVideo{Model: m, Dry: true, Updates: []dispatchUpdate{{Group: g.ID, Expected: g.Revision, Owner: "dispatch", Action: "remove"}}},
+		}
+		next, err := candidateRegistry(old, req)
+		require.NoError(t, err)
+		identity, saved, apply := newPlan(old, next, g, req)
+		groups := map[int64]dispatchGroup{g.ID: g}
+		require.NoError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, groups))
+
+		stale := saved.Plan
+		stale.Blockers = []string{"DELIST_EVIDENCE_STALE"}
+		require.EqualError(t, checkApplyWithContext(apply, identity, saved, stale, old, next, groups), "DELIST_EVIDENCE_STALE")
+	})
+
+	t.Run("rejects_expansion_cost_or_price_edits", func(t *testing.T) {
+		for _, id := range []string{CCVideo20Model, "seedance-2.6", CCVideoFlashModel} {
+			old, g, req := tierPolicyFixture(t, id)
+			next, err := candidateRegistry(old, req)
+			require.NoError(t, err)
+			identity, saved, apply := newPlan(old, next, g, req)
+			require.EqualError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, map[int64]dispatchGroup{g.ID: g}), "AUTO_UNAVAILABLE_NOT_ELIGIBLE", id)
+		}
+
+		// Pure shrink mixed with a retained SKU cost edit must be rejected.
+		old, g, req := tierPolicyFixture(t, CCVideoKling45RefModel)
+		req.Video.SKUs[0].UpstreamCost += 0.10
+		next, err := candidateRegistry(old, req)
+		require.NoError(t, err)
+		identity, saved, apply := newPlan(old, next, g, req)
+		require.EqualError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, map[int64]dispatchGroup{g.ID: g}), "AUTO_UNAVAILABLE_NOT_ELIGIBLE")
+
+		// Pure shrink mixed with a retained tier price edit must be rejected.
+		old, g, req = tierPolicyFixture(t, CCVideoKling45RefModel)
+		req.Video.Updates[0].Tiers["480p:base"] = 4.6
+		next, err = candidateRegistry(old, req)
+		require.NoError(t, err)
+		identity, saved, apply = newPlan(old, next, g, req)
+		require.EqualError(t, checkApplyWithContext(apply, identity, saved, saved.Plan, old, next, map[int64]dispatchGroup{g.ID: g}), "AUTO_UNAVAILABLE_NOT_ELIGIBLE")
+	})
+}

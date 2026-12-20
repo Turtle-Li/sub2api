@@ -31,6 +31,8 @@ import (
 // and group CAS. Disconnects occur after the fact has been recorded.
 type siteFixture struct {
 	cardJSON                             string
+	cardBodies                           []string
+	execModes                            []string
 	refs                                 []string
 	cardSent                             chan int
 	mu                                   sync.Mutex
@@ -129,11 +131,16 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data = plan
 	case "apply":
 		s.applies++
+		modeStr, _ := req["execution_mode"].(string)
+		s.execModes = append(s.execModes, modeStr)
+		var refMap map[string]any
 		if a, ok := req["approval_ref"].(map[string]any); ok {
+			refMap = a
 			s.refs = append(s.refs, fmt.Sprint(a["card_action_id"]))
 		}
 		key := req["idempotency_key"].(string)
-		if req["holder_id"] != s.holder || req["fencing_token"] != float64(17) || req["execution_mode"] != "l2_approved" || req["approval_ref"] == nil || req["expected_revisions"].(map[string]any)["pointer_version"] != float64(s.pointer) {
+		validMode := modeStr == "l2_approved" || modeStr == "auto_unavailable" && refMap != nil && refMap["channel"] == "auto_unavailable" && refMap["approver_id"] == "system"
+		if req["holder_id"] != s.holder || req["fencing_token"] != float64(17) || !validMode || refMap == nil || req["expected_revisions"].(map[string]any)["pointer_version"] != float64(s.pointer) {
 			t.Error("wrong apply fence")
 		}
 		if s.mode == "fence" {
@@ -159,8 +166,11 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.mode == "successor" {
 				z.Model.Frames = false
 			}
+			isDelist := len(z.Updates) > 0 && z.Updates[0].Allow == "remove" && len(z.SKUs) == 0
 			s.reg.Models = slices.DeleteFunc(s.reg.Models, func(m videocc.Spec) bool { return m.ID == z.Model.ID })
-			s.reg.SKUs = slices.DeleteFunc(s.reg.SKUs, func(x videocc.SKU) bool { return x.Model == z.Model.ID })
+			if !isDelist {
+				s.reg.SKUs = slices.DeleteFunc(s.reg.SKUs, func(x videocc.SKU) bool { return x.Model == z.Model.ID })
+			}
 			s.group.Allow = slices.DeleteFunc(s.group.Allow, func(id string) bool { return id == z.Model.ID })
 			card := videocc.Card{Model: z.Model.ID, Owner: "dispatch", Mode: z.Model.Mode, Currency: "CNY"}
 			for _, c := range s.group.Cards {
@@ -169,7 +179,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			card.Revision = s.pointer
-			if len(z.Updates[0].Tiers) > 0 {
+			if len(z.Updates) > 0 && len(z.Updates[0].Tiers) > 0 {
 				card.CardRevision = s.pointer
 				card.Hash = "card"
 				card.Tiers = z.Updates[0].Tiers
@@ -178,10 +188,27 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for i := range s.group.Cards {
 				s.group.Cards[i].Revision = s.pointer
 			}
-			s.reg.Models = append(s.reg.Models, z.Model)
-			s.reg.SKUs = append(s.reg.SKUs, z.SKUs...)
-			s.group.Allow = append(s.group.Allow, z.Model.ID)
-			s.group.Cards = append(s.group.Cards, card)
+			if isDelist {
+				now := time.Now().UTC().Truncate(time.Second)
+				z.Model.Status = "delisted"
+				z.Model.DelistedAt = &now
+				days := 14
+				if z.PlazaNoticeDays != nil {
+					days = *z.PlazaNoticeDays
+				}
+				if days > 0 {
+					until := now.AddDate(0, 0, days)
+					z.Model.PlazaNoticeUntil = &until
+				}
+				z.Model.ReplacementModel = z.ReplacementModel
+				s.reg.Models = append(s.reg.Models, z.Model)
+				s.group.Cards = append(s.group.Cards, card)
+			} else {
+				s.reg.Models = append(s.reg.Models, z.Model)
+				s.reg.SKUs = append(s.reg.SKUs, z.SKUs...)
+				s.group.Allow = append(s.group.Allow, z.Model.ID)
+				s.group.Cards = append(s.group.Cards, card)
+			}
 			result.Pointer = s.pointer
 			result.New = fmt.Sprintf("r%d", s.pointer)
 			result.Publication = result.New
@@ -207,6 +234,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req["msg_type"] == "interactive" {
 			s.cards++
 			s.cardJSON = string(plugin.JSON(req["card"]))
+			s.cardBodies = append(s.cardBodies, s.cardJSON)
 			if s.cardSent != nil {
 				select {
 				case s.cardSent <- s.cards:
@@ -623,9 +651,6 @@ func TestT23DelistWithdrawnT24AlertDedup(t *testing.T) {
 		}
 	}
 	if err := k.drain(ctx, k.Sources["video.cc"]); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.Decide(ctx, click(t, k, "plan1"), ref("ok")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := k.DB.Lookup(ctx, "plan1")
