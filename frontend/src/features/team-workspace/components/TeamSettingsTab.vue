@@ -93,7 +93,25 @@
             <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
               <div class="text-[11px] text-gray-500 dark:text-gray-400">团队声纹配额</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
-                {{ team.membership_max_custom_voices ?? 0 }} 个
+                {{ team.effective_max_custom_voices ?? team.max_custom_voices ?? team.membership_max_custom_voices ?? 0 }} 个
+              </div>
+              <div class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">
+                <template v-if="(team.max_custom_voices ?? 3) === 0">管理员已禁用团队声纹</template>
+                <template v-else>
+                  基础 {{ team.max_custom_voices ?? 3 }} · 等级保底 {{ team.membership_max_custom_voices ?? 0 }}
+                </template>
+              </div>
+            </div>
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队云空间上限</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ formatQuotaMB(team.effective_storage_quota_mb ?? team.storage_quota_mb ?? 1024) }}
+              </div>
+              <div class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">
+                <template v-if="(team.storage_quota_mb ?? 1024) === 0">管理员已禁用团队云存储</template>
+                <template v-else>
+                  基础 {{ formatQuotaMB(team.storage_quota_mb ?? 1024) }} · 充值等级保底 {{ formatQuotaMB(team.membership_storage_quota_mb ?? 512) }}
+                </template>
               </div>
             </div>
           </div>
@@ -288,6 +306,7 @@ import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import type { Team, TeamAuditEntry, TeamMember } from '@/types/team'
 import { extractTeamErrorMessage, formatDateTime, isTeamOwnerRole, parseCsvTokens } from '../utils'
+import { formatStorageMB as formatQuotaMB } from '@/api/digitalAsset'
 
 const props = defineProps<{
   team: Team

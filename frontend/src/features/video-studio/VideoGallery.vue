@@ -51,6 +51,7 @@
             <time :datetime="String(job.created_at)">{{ shortDate(job.created_at) }}</time>
             <div class="vs-card-actions">
               <button v-if="canvasEnabled && job.status === 'completed'" type="button" class="vs-icon vs-canvas-button" aria-label="加入画布" title="加入画布" @click.stop="emit('canvas', job)"><Icon name="grid" size="xs" aria-hidden="true" /></button>
+              <button v-if="saveAssetEnabled && job.status === 'completed'" type="button" class="vs-icon vs-save-asset-button" aria-label="存为长期资产" title="存为长期资产" @click.stop="emit('saveAsset', job)"><Icon name="inbox" size="xs" aria-hidden="true" /></button>
               <button v-if="job.status === 'completed'" type="button" class="vs-icon" aria-label="下载" title="下载" @click.stop="delivery?.open(job, 'download', $event.currentTarget as HTMLElement)"><Icon name="download" size="xs" aria-hidden="true" /></button>
               <button type="button" class="vs-icon vs-details-button" aria-label="详情" title="详情" @click.stop="delivery?.open(job, 'details', $event.currentTarget as HTMLElement)"><Icon name="infoCircle" size="xs" aria-hidden="true" /></button>
               <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' || isDeliveryDelayedJob(job) ? '核对原任务' : '查询状态' }}</button>
@@ -88,6 +89,7 @@ const props = withDefaults(defineProps<{
   example: string
   mobile: boolean
   canvasEnabled?: boolean
+  saveAssetEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
   showAiGuide?: boolean
 }>(), {
@@ -95,6 +97,7 @@ const props = withDefaults(defineProps<{
   inFlightIds: () => [],
   heldIds: () => [],
   canvasEnabled: false,
+  saveAssetEnabled: false,
   modelLabels: () => ({}),
   showAiGuide: false,
 })
@@ -103,7 +106,7 @@ function refreshAll() {
   cloudRefreshKey.value += 1
   void load()
 }
-const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; openAiGuide: [] }>()
+const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const isDeliveryDelayedJob = (job: VideoJob) => job.status !== 'completed' && job.status !== 'failed' && job.phase === 'delivery_delayed'
 function jobStatusState(job: VideoJob): VideoJob['status'] {

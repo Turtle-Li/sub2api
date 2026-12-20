@@ -909,6 +909,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/image-studio', label: '生图工作台', icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
+    { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
@@ -950,7 +951,8 @@ function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
     itemPath === '/playground' ||
     itemPath === '/image-studio' ||
     itemPath === '/video-studio' ||
-    itemPath === '/creative-canvas'
+    itemPath === '/creative-canvas' ||
+    itemPath === '/assets'
   ) {
     return 'studio'
   }
@@ -988,6 +990,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/image-studio': ['生图', 'Image'],
     '/video-studio': ['视频', 'Video'],
     '/creative-canvas': ['画布', 'Canvas'],
+    '/assets': ['资产', 'Assets'],
     '/batch-image': ['批量', 'Batch'],
     '/usage': ['用量', 'Usage'],
     '/available-channels': ['渠道', 'Routes'],
@@ -1050,6 +1053,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/dispatch-monitor', label: t('nav.dispatchMonitor'), icon: ServerIcon },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/teams', label: t('team.nav.adminTeams'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/assets', label: '云资产空间治理', icon: FolderIcon, hideInSimpleMode: true },
     { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
     { path: '/admin/rewards', label: t('rewards.nav.adminRewards'), icon: RewardsCheckinIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },

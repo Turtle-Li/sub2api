@@ -453,14 +453,15 @@ func RegisterGatewayRoutes(
 		gateway.POST("/chat/completions", chatCompletionsHandler)
 		gateway.POST("/completions", completionsHandler)
 		gateway.POST("/embeddings", embeddingsHandler)
-		gateway.POST("/images/generations", museImagesGeneration)
-		gateway.POST("/images/edits", museImagesEdit)
-		gateway.POST("/images/generations/async", museImagesAsync)
-		gateway.POST("/images/edits/async", museImagesAsync)
-		gateway.POST("/images/tasks", h.OpenAIGateway.MuseImages)
+		assetResolver := handler.ResolveAssetReferenceMiddleware(h.TeamWorkspace)
+		gateway.POST("/images/generations", assetResolver, museImagesGeneration)
+		gateway.POST("/images/edits", assetResolver, museImagesEdit)
+		gateway.POST("/images/generations/async", assetResolver, museImagesAsync)
+		gateway.POST("/images/edits/async", assetResolver, museImagesAsync)
+		gateway.POST("/images/tasks", assetResolver, h.OpenAIGateway.MuseImages)
 		gateway.GET("/images/tasks/:task_id", imageTaskStatus)
 		gateway.GET("/images/tasks/:task_id/content", imageTaskContent)
-		gateway.POST("/images/batches", h.BatchImage.Submit)
+		gateway.POST("/images/batches", assetResolver, h.BatchImage.Submit)
 		gateway.GET("/images/batches", h.BatchImage.List)
 		gateway.GET("/images/batches/models", h.BatchImage.Models)
 		gateway.GET("/images/batches/:id", h.BatchImage.Get)
@@ -475,10 +476,10 @@ func RegisterGatewayRoutes(
 		gateway.DELETE("/images/batches/:id/outputs", h.BatchImage.DeleteOutputs)
 		// OpenAI-compatible clients may create through /videos; xAI receives the
 		// canonical /videos/generations route inside the Grok media forwarder.
-		gateway.POST("/videos", videoGenerationHandler)
-		gateway.POST("/videos/generations", videoGenerationHandler)
-		gateway.POST("/videos/edits", videoEditHandler)
-		gateway.POST("/videos/extensions", videoExtensionHandler)
+		gateway.POST("/videos", assetResolver, videoGenerationHandler)
+		gateway.POST("/videos/generations", assetResolver, videoGenerationHandler)
+		gateway.POST("/videos/edits", assetResolver, videoEditHandler)
+		gateway.POST("/videos/extensions", assetResolver, videoExtensionHandler)
 		gateway.GET("/videos/generations/:request_id/content", videoContentHandler)
 		gateway.GET("/videos/edits/:request_id/content", videoContentHandler)
 		gateway.GET("/videos/extensions/:request_id/content", videoContentHandler)
@@ -511,6 +512,11 @@ func RegisterGatewayRoutes(
 		gateway.GET("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "get"))
 		gateway.PATCH("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "update"))
 		gateway.DELETE("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "delete"))
+		if h.TeamWorkspace != nil {
+			gateway.GET("/digital-assets", h.TeamWorkspace.GatewayListDigitalAssets)
+			gateway.GET("/digital-assets/:public_id", h.TeamWorkspace.GatewayGetDigitalAsset)
+			gateway.POST("/digital-assets/:public_id/resolve", h.TeamWorkspace.GatewayResolveDigitalAsset)
+		}
 		gateway.GET("/realtime", func(c *gin.Context) {
 			if getGroupPlatform(c) != service.PlatformGrok {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)

@@ -101,6 +101,23 @@ export function buildActionableMessages(
         })
         break
 
+      case 'admin_team_voice_capacity_requests':
+        entries.push({
+          id,
+          key: item.key,
+          scope: item.scope,
+          category: 'team',
+          count,
+          title: isEnglish
+            ? 'Team voice quota expansion requests'
+            : '团队声纹上限扩容申请待审批',
+          subtitle: isEnglish
+            ? `${count} pending · Open Team Management`
+            : `${count} 条待审批 · 点击前往团队管理处理`,
+          to,
+        })
+        break
+
       default:
         entries.push({
           id,

@@ -92,7 +92,16 @@ func (r *mediaCloudRepository) UserMediaCloudUsage(ctx context.Context, userID i
 	if err != nil {
 		return nil, err
 	}
-	usage.UsedBytes = usage.VideoBytes + usage.ImageBytes
+	var personalDigitalAssetBytes int64
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(dai.byte_size), 0)
+		FROM digital_asset_items dai
+		JOIN digital_assets da ON da.id = dai.asset_id
+		WHERE da.owner_space = 'personal'
+		  AND da.owner_user_id = $1
+		  AND da.deleted_at IS NULL
+	`, userID).Scan(&personalDigitalAssetBytes)
+	usage.UsedBytes = usage.VideoBytes + usage.ImageBytes + personalDigitalAssetBytes
 	return usage, nil
 }
 

@@ -144,6 +144,7 @@ export interface AudioStudioVoiceOption {
   readonly gender?: string
   readonly language?: string
   readonly source: 'system' | 'custom'
+  readonly owner_scope?: 'personal' | 'team' | 'team_shared'
   readonly provider?: string
   readonly target_model?: string
   readonly tags?: readonly string[]

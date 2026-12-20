@@ -149,7 +149,7 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
 	{Name: "team_user", Register: func(s UserScope) {
-		registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace, s.Handlers.OpenAIGateway, s.StepUp)
+		registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace, s.Handlers.OpenAIGateway, s.Handlers.AudioStudio, s.Handlers.BatchImage, s.StepUp)
 	}},
 	{Name: "rewards_user", Register: func(s UserScope) { registerRewardsUserRoutes(s.Authenticated, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "image_studio", Register: func(s UserScope) {

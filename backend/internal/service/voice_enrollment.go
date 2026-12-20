@@ -47,7 +47,9 @@ func (s *CreativeCapabilityService) MaxCustomVoices(ctx context.Context, userID 
 type MemberTeamVoiceStatus struct {
 	InActiveTeam      bool
 	TeamID            int64
+	TeamName          string
 	TeamRole          string
+	TeamBaseMaxVoices int
 	TeamMaxVoices     int
 	TeamUsedVoices    int
 	TeamReservedCount int
@@ -119,6 +121,32 @@ func (s *OpenAIGatewayService) EnrollmentSettlement(w AudioStudioWalletConfig) (
 		}
 	}
 	return amount, p.SettlementCurrency, nil
+}
+
+// ResolveVoiceEnrollmentCharge returns the current settlement charge and configured
+// voice enrollment price for API-key enrollment endpoints. When settingService or
+// billingService is unavailable (e.g. minimal unit tests), it returns zero charge.
+func (s *OpenAIGatewayService) ResolveVoiceEnrollmentCharge(ctx context.Context) (settlementCost float64, settlementCurrency string, configuredPrice float64, configuredCurrency string, err error) {
+	if s == nil || s.settingService == nil {
+		return 0, "", 0, "", nil
+	}
+	w, err := s.settingService.AudioStudioWalletConfig(ctx)
+	if err != nil {
+		return 0, "", 0, "", err
+	}
+	configuredPrice = w.VoiceEnrollmentPrice
+	configuredCurrency = w.VoiceEnrollmentCurrency
+	if configuredPrice <= 0 {
+		return 0, configuredCurrency, 0, configuredCurrency, nil
+	}
+	if s.billingService == nil {
+		return configuredPrice, configuredCurrency, configuredPrice, configuredCurrency, nil
+	}
+	amt, cur, err := s.EnrollmentSettlement(w)
+	if err != nil {
+		return 0, "", 0, "", err
+	}
+	return amt, cur, configuredPrice, configuredCurrency, nil
 }
 func (s *OpenAIGatewayService) BillVoiceEnrollment(ctx context.Context, key *APIKey, a *Account, op string, amount float64, currency string) error {
 	if key == nil || key.ID <= 0 || key.User == nil || key.GroupID == nil || a == nil || a.ID <= 0 || op == "" || s.usageBillingRepo == nil || s.usageLogRepo == nil {

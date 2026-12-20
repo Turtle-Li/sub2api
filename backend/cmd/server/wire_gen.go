@@ -407,7 +407,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	rewardsHandler := handler.NewRewardsHandler(rewardsService)
 	teamWorkspaceRepository := repository.ProvideTeamWorkspaceRepository(db, concurrencyService, billingCacheService, userGroupRateRepository)
 	rateLimiter := middleware.NewRateLimiter(redisClient)
-	teamWorkspaceHandler := handler.NewTeamWorkspaceHandler(teamWorkspaceRepository, settingService, rateLimiter, paymentService)
+	teamWorkspaceHandler := handler.ProvideTeamWorkspaceHandler(teamWorkspaceRepository, settingService, rateLimiter, paymentService, mediaCloudService)
 	mediaActivityRepository := repository.NewMediaActivityRepository(db)
 	mediaActivityHandler := handler.NewMediaActivityHandler(mediaActivityRepository)
 	idempotencyCleanupService := service.ProvidePhase4IdempotencyCleanupService(idempotencyRepository, cfg, leaderLockCache, db)

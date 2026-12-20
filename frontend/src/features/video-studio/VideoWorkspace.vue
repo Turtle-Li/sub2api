@@ -49,8 +49,8 @@
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
-      @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" @open-ai-guide="emit('openAiGuide')" />
+    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
+      @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
@@ -62,6 +62,10 @@
       :payload="canvasPayload"
       @close="closeCanvasDialog"
     />
+    <SaveAsPersistentAssetModal
+      :source="saveAssetSource"
+      @close="saveAssetSource = null"
+    />
   </div>
 </template>
 
@@ -70,6 +74,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
+import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
 import { isCanvasUuid } from '@/features/creative-canvas/document'
 import {
   acknowledgeCanvasBatchQueueEntry,
@@ -93,6 +98,15 @@ const route = useRoute()
 const router = useRouter()
 const desktop = useMediaQuery('(min-width: 821px)')
 const mobile = computed(() => !desktop.value)
+const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
+function openSaveVideoAsset(job: VideoJob) {
+  if (job.status !== 'completed') return
+  saveAssetSource.value = {
+    source_kind: 'video_studio',
+    source_id: job.id,
+    title: `${videoModelDisplayName(job.model, modelLabels.value)} 视频作品`,
+  }
+}
 const railStorageKey = 'sub2:video-studio:rail-collapsed'
 const railCollapsed = ref(false)
 const railTransition = ref<'idle' | 'collapsing' | 'expanding'>('idle')

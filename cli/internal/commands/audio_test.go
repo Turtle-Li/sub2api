@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,5 +120,58 @@ func TestTTSAndVoiceCommands(t *testing.T) {
 
 	if code, out := run("voice", "delete", "cv_new_1", "--json"); code != 0 || !strings.Contains(out, `"disabled_locally"`) {
 		t.Fatalf("voice delete failed: code=%d out=%s", code, out)
+	}
+}
+
+func TestVoiceScopeFlag(t *testing.T) {
+	var (
+		gotQuoteScope string
+		gotCloneScope string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/voices/enroll/quote":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotQuoteScope, _ = body["scope"].(string)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"target_model":"qwen-audio-3.1-tts-plus","enrollment_price":0.5,"currency":"CNY","scope":"team","funding_source":"team_wallet","dry_run":true}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/voices":
+			_ = r.ParseMultipartForm(16 << 20)
+			gotCloneScope = r.FormValue("scope")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"voice_id":"cv_team_2","public_id":"cv_team_2","name":"BrandVoice","target_model":"qwen-audio-3.1-tts-plus","status":"ready","operation_id":"op_v_2","enrollment_cost":0.5,"enrollment_currency":"CNY"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := auth.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	_ = store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL:         srv.URL,
+		ClientID:        auth.DefaultClient,
+		AccessToken:     "s2cli_at_ok",
+		RefreshToken:    "s2cli_rt_ok",
+		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		app := &App{Auth: auth.NewAuthenticator(store), Stdout: &out, Stderr: &errBuf}
+		return app.Execute(context.Background(), args), out.String(), errBuf.String()
+	}
+
+	if code, out, errOut := run("voice", "quote", "--model", "qwen-audio-3.1-tts-plus", "--scope", "team", "--json"); code != 0 || gotQuoteScope != "team" {
+		t.Fatalf("voice quote --scope team failed: code=%d gotScope=%q out=%s err=%s", code, gotQuoteScope, out, errOut)
+	}
+
+	sampleWAV := filepath.Join(t.TempDir(), "brand.wav")
+	_ = os.WriteFile(sampleWAV, []byte("RIFF0000WAVEfmt "), 0o600)
+	if code, out, errOut := run("voice", "clone", "--model", "qwen-audio-3.1-tts-plus", "--file", sampleWAV, "--name", "BrandVoice", "--scope", "personal", "--json"); code != 0 || gotCloneScope != "personal" {
+		t.Fatalf("voice clone --scope personal failed: code=%d gotScope=%q out=%s err=%s", code, gotCloneScope, out, errOut)
+	}
+
+	if code, _, _ := run("voice", "quote", "--model", "qwen-audio-3.1-tts-plus", "--scope", "invalid", "--json"); code == 0 {
+		t.Fatalf("expected non-zero exit code for invalid --scope")
 	}
 }

@@ -29,8 +29,12 @@ func NewCustomVoiceRepository(db *sql.DB) service.UserCustomVoiceRepository {
 const userCustomVoiceColumns = `id, public_id, user_id, team_id, created_by_user_id, team_voice_grant_id, api_key_id, group_id, account_id, provider, platform,
  target_model, preferred_name, description, language, upstream_voice_id, status, metadata, created_at, updated_at, enrollment_operation_id IS NOT NULL`
 
-// userVisibleVoicePredicate grants access to a user's own personal voices AND shared voices
-// belonging to their active team (revoked immediately if the member is suspended/removed or team inactive).
+// userVisibleVoicePredicate grants access to:
+//  1. the caller's own personal voices (user_id = $1),
+//  2. team-owned voices of active teams the caller belongs to,
+//  3. personal voices explicitly shared to an active team via digital_asset_shares
+//     while BOTH the caller and the voice owner remain active members of that team.
+// Any user outside those boundaries is strictly denied.
 const userVisibleVoicePredicate = `(user_id = $1 OR (team_id IS NOT NULL AND EXISTS (
 	SELECT 1 FROM team_members tm
 	JOIN teams t ON t.id = tm.team_id
@@ -39,6 +43,24 @@ const userVisibleVoicePredicate = `(user_id = $1 OR (team_id IS NOT NULL AND EXI
 	  AND tm.status = 'active'
 	  AND t.status = 'active'
 	  AND t.deleted_at IS NULL
+)) OR (team_id IS NULL AND EXISTS (
+	SELECT 1
+	FROM digital_assets da
+	JOIN digital_asset_shares das ON das.asset_id = da.id
+	JOIN teams t ON t.id = das.team_id
+	JOIN team_members tm_viewer ON tm_viewer.team_id = das.team_id
+	JOIN team_members tm_owner ON tm_owner.team_id = das.team_id
+	WHERE da.source_kind = 'custom_voice'
+	  AND da.source_ref_id = user_custom_voices.public_id
+	  AND da.owner_space = 'personal'
+	  AND da.deleted_at IS NULL
+	  AND das.revoked_at IS NULL
+	  AND t.status = 'active'
+	  AND t.deleted_at IS NULL
+	  AND tm_viewer.user_id = $1
+	  AND tm_viewer.status = 'active'
+	  AND tm_owner.user_id = da.owner_user_id
+	  AND tm_owner.status = 'active'
 )))`
 
 func (r *customVoiceRepository) Create(ctx context.Context, voice *service.UserCustomVoice) error {
@@ -53,12 +75,14 @@ func (r *customVoiceRepository) Create(ctx context.Context, voice *service.UserC
 	row := r.sql.QueryRowContext(ctx, `
 INSERT INTO user_custom_voices (
 	public_id, user_id, team_id, created_by_user_id, team_voice_grant_id, api_key_id, group_id, account_id, provider, platform,
-	target_model, preferred_name, description, language, upstream_voice_id, status, metadata, deleted_at
+	target_model, preferred_name, description, language, upstream_voice_id, status, metadata, deleted_at,
+	enrollment_cost, enrollment_currency
 ) VALUES (
 	$1, $2,
 	COALESCE($3::bigint, (SELECT tp.team_id FROM team_principals tp WHERE tp.user_id = $2)),
 	$4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-	CASE WHEN $16 = 'disabled_locally' THEN NOW() ELSE NULL END
+	CASE WHEN $16 = 'disabled_locally' THEN NOW() ELSE NULL END,
+	$18, NULLIF($19, '')
 )
 RETURNING id, team_id, created_at, updated_at`,
 		voice.PublicID,
@@ -78,6 +102,8 @@ RETURNING id, team_id, created_at, updated_at`,
 		voice.UpstreamVoiceID,
 		voice.Status,
 		metaBytes,
+		voice.EnrollmentCost,
+		strings.TrimSpace(voice.EnrollmentCurrency),
 	)
 	var teamID sql.NullInt64
 	if err := row.Scan(&voice.ID, &teamID, &voice.CreatedAt, &voice.UpdatedAt); err != nil {
@@ -94,7 +120,55 @@ RETURNING id, team_id, created_at, updated_at`,
 		voice.OwnerScope = "personal"
 	}
 	voice.VoiceID = voice.PublicID
+	r.syncDigitalAssetMirrorCreate(ctx, voice)
 	return nil
+}
+
+func (r *customVoiceRepository) syncDigitalAssetMirrorCreate(ctx context.Context, voice *service.UserCustomVoice) {
+	if voice == nil || strings.TrimSpace(voice.PublicID) == "" {
+		return
+	}
+	space := "personal"
+	var ownerUID, ownerTID any
+	if voice.TeamID != nil && *voice.TeamID > 0 {
+		space = "team"
+		ownerTID = *voice.TeamID
+	} else {
+		ownerUID = voice.UserID
+	}
+	var createdBy any
+	if voice.CreatedByUserID != nil && *voice.CreatedByUserID > 0 {
+		createdBy = *voice.CreatedByUserID
+	} else if space == "personal" {
+		createdBy = voice.UserID
+	}
+	name := strings.TrimSpace(voice.PreferredName)
+	if name == "" {
+		name = voice.PublicID
+	}
+	status := strings.TrimSpace(voice.Status)
+	switch status {
+	case "draft", "processing", "ready", "disabled_locally", "failed", "deleted":
+	case "pending", "pending_reconcile":
+		status = "processing"
+	default:
+		status = "ready"
+	}
+	specBytes, _ := json.Marshal(map[string]any{
+		"voice_id":     voice.PublicID,
+		"provider":     voice.Provider,
+		"platform":     voice.Platform,
+		"target_model": voice.TargetModel,
+		"language":     voice.Language,
+	})
+	publicID := "da_v_" + strings.TrimPrefix(voice.PublicID, "cv_")
+	_, _ = r.sql.ExecContext(ctx, `
+		INSERT INTO digital_assets (
+			public_id, asset_type, owner_space, owner_user_id, owner_team_id, created_by_user_id,
+			name, description, tags, status, source_kind, source_ref_id, spec
+		) VALUES ($1, 'voice', $2, $3, $4, $5, $6, $7, '[]'::jsonb, $8, 'custom_voice', $9, $10)
+		ON CONFLICT (public_id) DO NOTHING
+	`, publicID, space, ownerUID, ownerTID, createdBy, name, voice.Description, status, voice.PublicID, specBytes)
 }
 
 func (r *customVoiceRepository) GetForUser(ctx context.Context, userID int64, voiceID string) (*service.UserCustomVoice, error) {
@@ -109,6 +183,9 @@ LIMIT 1`, userID, voiceID)
 			return nil, service.ErrCustomVoiceNotFound
 		}
 		return nil, err
+	}
+	if rec.TeamID == nil && rec.UserID != userID {
+		rec.OwnerScope = "team_shared"
 	}
 	return rec, nil
 }
@@ -167,6 +244,9 @@ func (r *customVoiceRepository) ListForUser(ctx context.Context, userID int64, f
 		if err != nil {
 			return nil, err
 		}
+		if rec.TeamID == nil && rec.UserID != userID {
+			rec.OwnerScope = "team_shared"
+		}
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -188,25 +268,47 @@ RETURNING `+userCustomVoiceColumns,
 		}
 		return nil, err
 	}
+	if rec.TeamID == nil && rec.UserID != userID {
+		rec.OwnerScope = "team_shared"
+	}
+	_, _ = r.sql.ExecContext(ctx, `
+		UPDATE digital_assets
+		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
+		    description = CASE WHEN $3 <> '' THEN $3 ELSE description END,
+		    updated_at = NOW()
+		WHERE source_kind = 'custom_voice' AND source_ref_id = $1 AND deleted_at IS NULL
+	`, rec.PublicID, preferredName, description)
 	return rec, nil
 }
 
 func (r *customVoiceRepository) SoftDeleteForUser(ctx context.Context, userID int64, voiceID string) error {
-	res, err := r.sql.ExecContext(ctx, `
+	var deletedPublicID string
+	err := r.sql.QueryRowContext(ctx, `
 UPDATE user_custom_voices
 SET deleted_at = NOW(), status = 'deleted', updated_at = NOW()
-WHERE user_id = $1 AND deleted_at IS NULL AND (public_id = $2 OR upstream_voice_id = $2)`,
-		userID, voiceID)
+WHERE user_id = $1 AND deleted_at IS NULL AND (public_id = $2 OR upstream_voice_id = $2)
+RETURNING public_id`,
+		userID, voiceID).Scan(&deletedPublicID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrCustomVoiceNotFound
+		}
 		return err
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return service.ErrCustomVoiceNotFound
-	}
+	_, _ = r.sql.ExecContext(ctx, `
+		UPDATE digital_assets
+		SET status = 'deleted', deleted_at = NOW(), updated_at = NOW()
+		WHERE source_kind = 'custom_voice' AND source_ref_id = $1 AND deleted_at IS NULL
+	`, deletedPublicID)
+	_, _ = r.sql.ExecContext(ctx, `
+		UPDATE digital_asset_shares das
+		SET revoked_at = NOW()
+		FROM digital_assets da
+		WHERE das.asset_id = da.id
+		  AND da.source_kind = 'custom_voice'
+		  AND da.source_ref_id = $1
+		  AND das.revoked_at IS NULL
+	`, deletedPublicID)
 	return nil
 }
 

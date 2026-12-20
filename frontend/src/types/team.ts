@@ -52,11 +52,19 @@ export interface Team {
   my_wallet_enabled?: boolean
   max_members?: number
   max_api_keys?: number
+  max_custom_voices?: number
+  storage_quota_mb?: number
   concurrency?: number
   effective_concurrency?: number
   membership_level?: number
   membership_concurrency?: number | null
   membership_max_custom_voices?: number
+  effective_max_custom_voices?: number
+  membership_storage_quota_mb?: number
+  effective_storage_quota_mb?: number
+  used_storage_bytes?: number
+  used_custom_voices?: number
+  pending_voice_capacity_requests?: number
   rpm_limit?: number
   balance?: number
   frozen_balance?: number
@@ -649,6 +657,8 @@ export interface TeamAdminBillingModeRequest {
 export interface TeamVoiceQuotaSummary {
   team_id: number
   membership_level: number
+  base_max_voices?: number
+  membership_max_voices?: number
   max_voices: number
   used_voices: number
   reserved_grants: number
@@ -657,6 +667,71 @@ export interface TeamVoiceQuotaSummary {
   pending_upstream_deletes: number
   my_available_grants: number
   can_manage: boolean
+  pending_capacity_request?: TeamVoiceCapacityRequest | null
+}
+
+export type TeamVoiceCapacityRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
+
+export interface TeamVoiceCapacityRequest {
+  id: number
+  team_id: number
+  team_name?: string
+  requester_user_id: number
+  requester_name?: string
+  requester_email?: string
+  current_limit: number
+  requested_limit: number
+  approved_limit?: number | null
+  reason: string
+  status: TeamVoiceCapacityRequestStatus
+  review_note?: string
+  reviewed_by?: number | null
+  reviewer_name?: string
+  reviewed_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface UserVoicePoolSummary {
+  enrollment_price: number
+  enrollment_currency: 'CNY' | 'USD' | string
+  default_enroll_scope: 'team' | 'personal'
+  personal_quota: {
+    max: number
+    used: number
+    remaining: number
+  }
+  team_quota?: {
+    team_id: number
+    team_name: string
+    role: string
+    team_base_max: number
+    team_max: number
+    team_used: number
+    team_reserved: number
+    team_available: number
+    my_approved_grants: number
+    can_enroll: boolean
+  }
+}
+
+export interface UserCustomVoiceRecord {
+  id: string
+  voice_id: string
+  user_id: number
+  team_id?: number | null
+  owner_scope?: 'personal' | 'team'
+  provider: string
+  platform: string
+  target_model?: string
+  name: string
+  description?: string
+  language?: string
+  status: string
+  enrollment_cost?: number
+  enrollment_currency?: string
+  created_at: string
+  updated_at: string
 }
 
 export interface TeamVoiceAsset {
@@ -705,4 +780,5 @@ export interface TeamVoiceWorkspaceView {
   summary: TeamVoiceQuotaSummary
   voices: TeamVoiceAsset[]
   requests: TeamVoiceQuotaRequest[]
+  capacity_requests?: TeamVoiceCapacityRequest[]
 }

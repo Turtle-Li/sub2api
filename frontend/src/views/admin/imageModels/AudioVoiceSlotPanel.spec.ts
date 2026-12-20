@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AudioVoiceSlotPanel from './AudioVoiceSlotPanel.vue'
 import type { AudioStudioWalletSnapshot } from '@/api/admin/audioStudio'
 
-const { getWallet } = vi.hoisted(() => ({ getWallet: vi.fn() }))
+const { getWallet, updateWallet } = vi.hoisted(() => ({ getWallet: vi.fn(), updateWallet: vi.fn() }))
 
 vi.mock('@/api/admin/audioStudio', () => ({
-  audioStudioAdminAPI: { getWallet }
+  audioStudioAdminAPI: { getWallet, updateWallet }
 }))
 
 const sampleSnapshot: AudioStudioWalletSnapshot = {
@@ -78,5 +78,43 @@ describe('AudioVoiceSlotPanel', () => {
     await wrapper.get('[data-testid="refresh-audio-slots"]').trigger('click')
     await flushPromises()
     expect(getWallet).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens pricing modal and updates voice enrollment price via audioStudioAdminAPI.updateWallet', async () => {
+    const updatedSnapshot: AudioStudioWalletSnapshot = {
+      ...sampleSnapshot,
+      config: {
+        ...sampleSnapshot.config,
+        voice_enrollment_price: 0.8,
+        account_voice_soft_limit: 850
+      },
+      summary: {
+        ...sampleSnapshot.summary,
+        soft_limit: 850
+      }
+    }
+    updateWallet.mockResolvedValue(updatedSnapshot)
+
+    const wrapper = mount(AudioVoiceSlotPanel, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } }
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="edit-voice-pricing-btn"]').trigger('click')
+    await wrapper.get('[data-testid="input-voice-enrollment-price"]').setValue('0.8')
+    await wrapper.get('[data-testid="input-voice-soft-limit"]').setValue('850')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(updateWallet).toHaveBeenCalledTimes(1)
+    expect(updateWallet).toHaveBeenCalledWith(
+      sampleSnapshot.config,
+      expect.objectContaining({
+        voice_enrollment_price: 0.8,
+        voice_enrollment_currency: 'CNY',
+        account_voice_soft_limit: 850
+      })
+    )
+    expect(wrapper.get('[data-testid="summary-price"]').text()).toContain('¥0.80')
   })
 })

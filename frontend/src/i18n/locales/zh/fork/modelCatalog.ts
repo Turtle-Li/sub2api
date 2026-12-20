@@ -94,6 +94,7 @@ export default {
     voiceCloneTitle: '自定义声纹克隆',
     voiceCloneDesc: '上传短音频复刻专属人声，用于旁白配音与多镜头角色配音',
     voiceCloneUnit: '/ 个音色',
+    voiceCloneBillingHint: '创建一次性扣永久余额 · 删除释放槽位不退费',
     voiceCloneQuota: '每账号默认可创建 {n} 个自定义音色',
     voiceCloneSupported: '支持模型：{models}',
   },

@@ -410,6 +410,9 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 			if err := storeUsageBonusReceipt(ctx, tx, cmd.RequestID, cmd.APIKeyID, decimal.Zero); err != nil {
 				return err
 			}
+			if err := recordCLIGatewayTeamAttributionTx(ctx, tx, *cmd.CLITeamID, cmd); err != nil {
+				return err
+			}
 		}
 	}
 

@@ -66,9 +66,11 @@ type UserCustomVoice struct {
 	PreferredName    string         `json:"name"`
 	Description      string         `json:"description,omitempty"`
 	Language         string         `json:"language,omitempty"`
-	UpstreamVoiceID  string         `json:"-"`
-	Status           string         `json:"status"`
-	Metadata         map[string]any `json:"metadata,omitempty"`
+	UpstreamVoiceID    string         `json:"-"`
+	Status             string         `json:"status"`
+	EnrollmentCost     float64        `json:"enrollment_cost,omitempty"`
+	EnrollmentCurrency string         `json:"enrollment_currency,omitempty"`
+	Metadata           map[string]any `json:"metadata,omitempty"`
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
 }

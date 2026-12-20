@@ -72,7 +72,17 @@
         </div>
 
         <div class="rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
-          <p class="text-xs text-gray-500 dark:text-gray-400">当前声纹录入单价</p>
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-xs text-gray-500 dark:text-gray-400">当前声纹录入单价</p>
+            <button
+              data-testid="edit-voice-pricing-btn"
+              type="button"
+              class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-400"
+              @click="openConfigModal"
+            >
+              调整配置
+            </button>
+          </div>
           <p data-testid="summary-price" class="mt-1.5 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
             {{ formatPrice(snapshot.config.voice_enrollment_price, snapshot.config.voice_enrollment_currency) }}
           </p>
@@ -80,6 +90,113 @@
             强制永久余额扣费（禁用赠金）
           </p>
         </div>
+      </div>
+    </div>
+
+    <div
+      v-if="showConfigModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="audio-wallet-config-title"
+      @click.self="showConfigModal = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-xl dark:border-dark-700 dark:bg-dark-800">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h3 id="audio-wallet-config-title" class="text-base font-semibold text-gray-900 dark:text-white">
+              调整声纹录入收费与水位配置
+            </h3>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              修改后实时生效于 CLI、API Key 声纹创建与公开模型广场展示（仅支持永久余额扣费）。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700"
+            @click="showConfigModal = false"
+          >
+            ✕
+          </button>
+        </div>
+
+        <form class="mt-4 space-y-4" @submit.prevent="saveConfig">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                声纹录入单价（/ 次）
+              </label>
+              <input
+                v-model.number="configForm.voice_enrollment_price"
+                data-testid="input-voice-enrollment-price"
+                type="number"
+                min="0"
+                step="0.01"
+                required
+                class="input w-full font-mono tabular-nums"
+                placeholder="0.50"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                计价币种
+              </label>
+              <select
+                v-model="configForm.voice_enrollment_currency"
+                data-testid="select-voice-enrollment-currency"
+                class="input w-full"
+              >
+                <option value="CNY">CNY (¥)</option>
+                <option value="USD">USD ($)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-gray-700 dark:text-gray-300">
+              单账号软水位预警线（1–1000）
+            </label>
+            <input
+              v-model.number="configForm.account_voice_soft_limit"
+              data-testid="input-voice-soft-limit"
+              type="number"
+              min="1"
+              max="1000"
+              required
+              class="input w-full font-mono tabular-nums"
+            />
+            <p class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">
+              达到软水位线后不再往该账号调度新声纹，上限为阿里云百炼单账号 1000 槽位。
+            </p>
+          </div>
+
+          <p
+            v-if="saveError"
+            role="alert"
+            class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-900/25 dark:text-red-300"
+          >
+            {{ saveError }}
+          </p>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="savingConfig"
+              @click="showConfigModal = false"
+            >
+              取消
+            </button>
+            <button
+              data-testid="save-voice-pricing-btn"
+              type="submit"
+              class="btn btn-primary btn-sm"
+              :disabled="savingConfig"
+            >
+              {{ savingConfig ? '保存中...' : '保存配置' }}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -164,11 +281,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
   audioStudioAdminAPI,
   type AudioAccountVoiceSlot,
   type AudioSlotStatusLevel,
+  type AudioStudioWalletConfig,
   type AudioStudioWalletSnapshot,
   type AudioVoiceSlotsSummary
 } from '@/api/admin/audioStudio'
@@ -176,6 +294,18 @@ import {
 const loading = ref(false)
 const error = ref('')
 const snapshot = ref<AudioStudioWalletSnapshot | null>(null)
+const showConfigModal = ref(false)
+const savingConfig = ref(false)
+const saveError = ref('')
+const configForm = reactive<{
+  voice_enrollment_price: number
+  voice_enrollment_currency: 'USD' | 'CNY'
+  account_voice_soft_limit: number
+}>({
+  voice_enrollment_price: 0.5,
+  voice_enrollment_currency: 'CNY',
+  account_voice_soft_limit: 800
+})
 
 const slots = computed<AudioAccountVoiceSlot[]>(() => {
   if (!snapshot.value) return []
@@ -264,6 +394,50 @@ function barClass(level: AudioSlotStatusLevel): string {
       return 'bg-amber-500'
     default:
       return 'bg-emerald-500'
+  }
+}
+
+function openConfigModal(): void {
+  if (!snapshot.value) return
+  saveError.value = ''
+  configForm.voice_enrollment_price = Number(snapshot.value.config.voice_enrollment_price ?? 0)
+  configForm.voice_enrollment_currency = snapshot.value.config.voice_enrollment_currency === 'USD' ? 'USD' : 'CNY'
+  configForm.account_voice_soft_limit = Number(snapshot.value.config.account_voice_soft_limit || 800)
+  showConfigModal.value = true
+}
+
+async function saveConfig(): Promise<void> {
+  if (!snapshot.value || savingConfig.value) return
+  saveError.value = ''
+  const price = Number(configForm.voice_enrollment_price)
+  const softLimit = Math.round(Number(configForm.account_voice_soft_limit))
+  if (!Number.isFinite(price) || price < 0) {
+    saveError.value = '声纹录入单价须为大于等于 0 的有效数字'
+    return
+  }
+  if (!Number.isFinite(softLimit) || softLimit < 1 || softLimit > 1000) {
+    saveError.value = '单账号软水位线须为 1 至 1000 的整数'
+    return
+  }
+  savingConfig.value = true
+  try {
+    const expected: AudioStudioWalletConfig = {
+      ...snapshot.value.config,
+      account_ids: [...(snapshot.value.config.account_ids ?? [])]
+    }
+    const next: AudioStudioWalletConfig = {
+      ...expected,
+      voice_enrollment_price: Math.round(price * 1e6) / 1e6,
+      voice_enrollment_currency: configForm.voice_enrollment_currency,
+      account_voice_soft_limit: softLimit
+    }
+    snapshot.value = await audioStudioAdminAPI.updateWallet(expected, next)
+    showConfigModal.value = false
+  } catch (err) {
+    const msg = (err as { message?: unknown } | null)?.message
+    saveError.value = typeof msg === 'string' && msg ? msg : '保存声纹配置失败，请刷新后重试'
+  } finally {
+    savingConfig.value = false
   }
 }
 

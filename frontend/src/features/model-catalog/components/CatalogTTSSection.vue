@@ -37,6 +37,12 @@
         <p class="mt-1 text-[11px] text-gray-500 dark:text-zinc-400">
           {{ t('modelCatalog.tts.voiceCloneUnit') }}
         </p>
+        <p
+          v-if="(voiceClone.price_per_voice ?? 0) > 0"
+          class="mt-1 text-[10.5px] text-amber-700/90 dark:text-amber-300/90"
+        >
+          {{ t('modelCatalog.tts.voiceCloneBillingHint') }}
+        </p>
       </div>
     </div>
 

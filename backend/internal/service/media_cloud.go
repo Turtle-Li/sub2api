@@ -142,6 +142,144 @@ func (s *MediaCloudService) cosPrefix() string {
 	return path.Join(base, "video-studio")
 }
 
+func (s *MediaCloudService) digitalAssetPrefix() string {
+	if s == nil || s.cfg == nil {
+		return "digital-assets"
+	}
+	base := strings.Trim(strings.TrimSpace(s.cfg.BatchImage.DeliveryCOSPrefix), "/")
+	if base == "" {
+		return "digital-assets"
+	}
+	return path.Join(base, "digital-assets")
+}
+
+// DigitalAssetObjectStoreEnabled reports whether private object storage is wired
+// for uploading and reading digital asset media files.
+func (s *MediaCloudService) DigitalAssetObjectStoreEnabled() bool {
+	return s != nil && s.objectStore != nil
+}
+
+// BuildDigitalAssetObjectKey constructs an isolated private object key scoped strictly to
+// either a personal owner (u<user_id>) or a team owner (t<team_id>), preventing path traversal
+// or cross-tenant key overlap.
+func (s *MediaCloudService) BuildDigitalAssetObjectKey(space DigitalAssetSpace, ownerID int64, assetPublicID, slot, ext string) (string, error) {
+	if ownerID <= 0 {
+		return "", ErrDigitalAssetInvalid
+	}
+	assetPublicID = strings.TrimSpace(assetPublicID)
+	slot = strings.ToLower(strings.TrimSpace(slot))
+	if assetPublicID == "" || strings.Contains(assetPublicID, "/") || strings.Contains(assetPublicID, "..") {
+		return "", ErrDigitalAssetInvalid
+	}
+	if slot == "" || strings.Contains(slot, "/") || strings.Contains(slot, "..") {
+		return "", ErrDigitalAssetInvalid
+	}
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext != "" && !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	if strings.Contains(ext, "/") || strings.Contains(ext, "..") || len(ext) > 12 {
+		return "", ErrDigitalAssetInvalid
+	}
+	var scopeDir string
+	switch space {
+	case DigitalAssetSpacePersonal:
+		scopeDir = fmt.Sprintf("personal/u%d", ownerID)
+	case DigitalAssetSpaceTeam:
+		scopeDir = fmt.Sprintf("team/t%d", ownerID)
+	default:
+		return "", ErrDigitalAssetInvalid
+	}
+	return path.Join(s.digitalAssetPrefix(), scopeDir, assetPublicID, fmt.Sprintf("%s_%s%s", slot, uuid.NewString(), ext)), nil
+}
+
+// ValidateDigitalAssetObjectKey verifies that an object key belongs strictly to the expected
+// personal or team space prefix (defense-in-depth against cross-space/cross-user key tampering).
+func (s *MediaCloudService) ValidateDigitalAssetObjectKey(key string, space DigitalAssetSpace, ownerID int64, assetPublicID string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" || ownerID <= 0 || strings.Contains(key, "..") || strings.HasPrefix(key, "/") {
+		return false
+	}
+	var expectedPrefix string
+	switch space {
+	case DigitalAssetSpacePersonal:
+		expectedPrefix = path.Join(s.digitalAssetPrefix(), fmt.Sprintf("personal/u%d", ownerID), assetPublicID) + "/"
+	case DigitalAssetSpaceTeam:
+		expectedPrefix = path.Join(s.digitalAssetPrefix(), fmt.Sprintf("team/t%d", ownerID), assetPublicID) + "/"
+	default:
+		return false
+	}
+	return strings.HasPrefix(key, expectedPrefix)
+}
+
+func (s *MediaCloudService) PutDigitalAssetObject(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return ErrMediaCloudUnavailable
+	}
+	prefix := s.digitalAssetPrefix() + "/"
+	if !strings.HasPrefix(key, prefix) || strings.Contains(key, "..") {
+		return ErrDigitalAssetInvalid
+	}
+	return s.objectStore.Put(ctx, key, contentType, body, size)
+}
+
+func (s *MediaCloudService) OpenDigitalAssetObject(ctx context.Context, key string) (io.ReadCloser, int64, string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return nil, 0, "", ErrMediaCloudUnavailable
+	}
+	prefix := s.digitalAssetPrefix() + "/"
+	if !strings.HasPrefix(key, prefix) || strings.Contains(key, "..") {
+		return nil, 0, "", ErrDigitalAssetNotFound
+	}
+	return s.objectStore.Open(ctx, key)
+}
+
+// PresignDigitalAssetObject mints a short-lived signed GET URL (capped at 15 minutes)
+// so downstream inference providers or authorized clients can read reference media directly
+// from private object storage without re-uploading.
+func (s *MediaCloudService) PresignDigitalAssetObject(ctx context.Context, key, filename string, ttl time.Duration) (string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return "", ErrMediaCloudUnavailable
+	}
+	prefix := s.digitalAssetPrefix() + "/"
+	if !strings.HasPrefix(key, prefix) || strings.Contains(key, "..") {
+		return "", ErrDigitalAssetNotFound
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	if ttl > 15*time.Minute {
+		ttl = 15 * time.Minute
+	}
+	presigner, ok := s.objectStore.(mediaCloudPresigner)
+	if !ok || presigner == nil {
+		return "", ErrMediaCloudUnavailable
+	}
+	signed, err := presigner.PresignGet(ctx, key, filename, ttl)
+	if err != nil || strings.TrimSpace(signed) == "" {
+		return "", ErrMediaCloudUnavailable
+	}
+	return signed, nil
+}
+
+func (s *MediaCloudService) DeleteDigitalAssetObjects(ctx context.Context, keys []string) error {
+	if !s.DigitalAssetObjectStoreEnabled() || len(keys) == 0 {
+		return nil
+	}
+	prefix := s.digitalAssetPrefix() + "/"
+	safeKeys := make([]string, 0, len(keys))
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if strings.HasPrefix(k, prefix) && !strings.Contains(k, "..") {
+			safeKeys = append(safeKeys, k)
+		}
+	}
+	if len(safeKeys) == 0 {
+		return nil
+	}
+	return s.objectStore.Delete(ctx, safeKeys)
+}
+
 func videoExtensionForContentType(contentType string) string {
 	switch strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])) {
 	case "video/webm":

@@ -62,10 +62,18 @@ func publicVideoURL(value string) bool {
 	return !numericVideoHost.MatchString(host)
 }
 
+func isDigitalAssetURI(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return strings.HasPrefix(trimmed, "asset://") && len(trimmed) > len("asset://") && !strings.ContainsAny(trimmed, " \t\r\n")
+}
+
 func (r videoReference) input(supportsMedia bool) (string, error) {
+	if isDigitalAssetURI(r.path) {
+		return strings.TrimSpace(r.path), nil
+	}
 	if strings.Contains(r.path, "://") {
 		if !supportsMedia || !publicVideoURL(r.path) {
-			return "", errors.New("expected a public HTTP(S) URL for a model supporting typed media or a local media file")
+			return "", errors.New("expected a public HTTP(S) URL for a model supporting typed media, an asset://<id>[#<slot>] URI, or a local media file")
 		}
 		return r.path, nil
 	}
@@ -339,7 +347,16 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 				return errors.New("--video-mode must be edit or extend")
 			}
 			hasVideoRef := false
+			for _, ref := range refs {
+				if ref.kind == "video" {
+					hasVideoRef = true
+					break
+				}
+			}
 			for _, item := range materials {
+				if hasVideoRef {
+					break
+				}
 				if s, ok := item.(string); ok && (strings.HasPrefix(s, "data:video/mp4;base64,") || strings.HasPrefix(s, "data:video/webm;base64,")) {
 					hasVideoRef = true
 					break
@@ -373,8 +390,8 @@ func validateCCMedia(media []any, lim videoLimits) error {
 			role = "reference_voice"
 			m["type"] = role
 		}
-		if len(m) != 2 || limits[role] == 0 || (!strings.HasPrefix(value, "data:") && !publicVideoURL(value)) {
-			return fmt.Errorf("invalid CC video media: use public URLs or data URLs, at most %d images, %d audios and %d videos", imageCap, lim.audios, lim.videos)
+		if len(m) != 2 || limits[role] == 0 || (!strings.HasPrefix(value, "data:") && !publicVideoURL(value) && !isDigitalAssetURI(value)) {
+			return fmt.Errorf("invalid CC video media: use public URLs, asset://<id>[#<slot>] URIs, or data URLs, at most %d images, %d audios and %d videos", imageCap, lim.audios, lim.videos)
 		}
 		limits[role]--
 		if role == "first_frame" || role == "last_frame" {
@@ -585,7 +602,7 @@ func lightweightImageQuoteBody(body []byte) ([]byte, error) {
 				continue
 			}
 			data, _ := ref["data"].(string)
-			if strings.TrimSpace(data) == "" {
+			if strings.TrimSpace(data) == "" || isDigitalAssetURI(data) {
 				continue
 			}
 			declared, ok := ref["mime_type"].(string)

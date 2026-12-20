@@ -22,7 +22,7 @@ func registerVideoStudioRoutes(auth *gin.RouterGroup, h *handler.Handlers, keys 
 	if cfg != nil && cfg.Gateway.RequestBodyMemoryBudgetBytes > 0 {
 		limit = min(limit, cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	}
-	v.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(limit)), policy, g.PrepareVideoStudioSubmit, bind, group, g.VideoStudioSubmit)
+	v.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(limit)), handler.ResolveAssetReferenceMiddleware(h.TeamWorkspace), policy, g.PrepareVideoStudioSubmit, bind, group, g.VideoStudioSubmit)
 	v.GET("/jobs/:id", g.PrepareVideoStudioRead, bind, group, g.VideoStudioGet)
 	v.GET("/jobs/:id/poster", g.PrepareVideoStudioRead, bind, group, g.VideoStudioPoster)
 	v.GET("/jobs/:id/direct", g.PrepareVideoStudioRead, bind, group, g.VideoStudioContentURL)

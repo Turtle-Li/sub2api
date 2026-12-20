@@ -37,10 +37,10 @@ func TestTeamWorkspaceRepository_ReviewTeamVoiceQuotaRequestEnforcesTeamCapacity
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WithArgs(int64(7), int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	// Team principal has membership tier max_voices = 3
-	mock.ExpectQuery(`SELECT COALESCE\(ums\.level, 0\)`).
-		WithArgs(int64(900)).
-		WillReturnRows(sqlmock.NewRows([]string{"level", "max_voices"}).AddRow(3, 3))
+	// Team has default base cap = 3 even when principal is Lv.0 (effective = max(3, 0) = 3).
+	mock.ExpectQuery(`SELECT\s+COALESCE\(ums\.level, 0\),\s+COALESCE\(t\.max_custom_voices, \$3\),\s+COALESCE\(mt\.max_custom_voices, COALESCE\(ums\.level, 0\)\)\s+FROM teams t`).
+		WithArgs(int64(7), int64(900), service.DefaultTeamMaxCustomVoices).
+		WillReturnRows(sqlmock.NewRows([]string{"level", "base_max", "tier_max"}).AddRow(0, 3, 0))
 	// Already 2 used + 0 reserved -> approving 2 would exceed cap 3!
 	mock.ExpectQuery(`FROM user_custom_voices\s+WHERE team_id = \$1`).
 		WithArgs(int64(7)).
@@ -54,6 +54,67 @@ func TestTeamWorkspaceRepository_ReviewTeamVoiceQuotaRequestEnforcesTeamCapacity
 		Action: "approve",
 	})
 	require.ErrorIs(t, err, service.ErrTeamVoiceQuotaExhausted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTeamWorkspaceRepository_ReviewAdminTeamVoiceCapacityRequestApprovesAndRaisesCap(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewTeamWorkspaceRepository(db, nil, nil)
+	now := time.Now().UTC()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT team_id FROM team_voice_capacity_requests WHERE id = \$1`).
+		WithArgs(int64(91)).
+		WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(int64(7)))
+	// Canonical lock order: readTeamAccess locks teams row first
+	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
+		WithArgs(int64(7), int64(1), true).
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "site_admin", true))
+	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
+		WithArgs(int64(7), int64(1), true).
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(10), "active", "site_admin", true))
+	// Then lock capacity request row
+	mock.ExpectQuery(`SELECT requested_limit, status\s+FROM team_voice_capacity_requests\s+WHERE id = \$1 AND team_id = \$2\s+FOR UPDATE`).
+		WithArgs(int64(91), int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"requested_limit", "status"}).AddRow(12, "pending"))
+	// Raise team base cap
+	mock.ExpectExec(`UPDATE teams\s+SET max_custom_voices = GREATEST\(max_custom_voices, \$2\), updated_at = NOW\(\)\s+WHERE id = \$1`).
+		WithArgs(int64(7), 10).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE team_voice_capacity_requests\s+SET status = 'approved', approved_limit = \$2, review_note = \$3,\s+reviewed_by = \$4`).
+		WithArgs(int64(91), 10, "已核实业务规模，先批复 10 个", int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO team_audit_logs`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(`SELECT\s+r\.id, r\.team_id, COALESCE\(t\.name, ''\), r\.requester_user_id`).
+		WithArgs(int64(91)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "team_id", "team_name", "requester_user_id", "requester_name", "requester_email",
+			"current_limit", "requested_limit", "approved_limit", "reason", "status",
+			"review_note", "reviewed_by", "reviewer_name", "reviewed_at", "created_at", "updated_at",
+		}).AddRow(
+			int64(91), int64(7), "Demo Team", int64(10), "owner", "owner@example.com",
+			3, 12, 10, "品牌批量配音需要更多音色", "approved",
+			"已核实业务规模，先批复 10 个", int64(1), "admin", now, now, now,
+		))
+	mock.ExpectCommit()
+
+	approved := 10
+	out, err := repo.ReviewAdminTeamVoiceCapacityRequest(context.Background(), 1, 91, service.TeamVoiceCapacityRequestReview{
+		Action:        "approve",
+		ApprovedLimit: &approved,
+		ReviewNote:    "已核实业务规模，先批复 10 个",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	require.Equal(t, "approved", out.Status)
+	require.NotNil(t, out.ApprovedLimit)
+	require.Equal(t, 10, *out.ApprovedLimit)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

@@ -7,13 +7,32 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler, gw *handler.OpenAIGatewayHandler, stepUp middleware.StepUpAuthMiddleware) {
+func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler, gw *handler.OpenAIGatewayHandler, audioStudio *handler.AudioStudioHandler, batchImage *handler.BatchImageHandler, stepUp middleware.StepUpAuthMiddleware) {
 	if h == nil {
 		return
 	}
 	// Unified pending-approval reminders feed (team voice approvals, admin invoice requests, etc.).
 	// Registered outside h.Guard so non-team reminders remain available even if team workspace is disabled.
 	v1.GET("/reminders/summary", h.PendingRemindersSummary)
+
+	// Unified Personal & Team Digital Assets API (personal space always available even without team workspace).
+	assets := v1.Group("/assets")
+	assets.GET("/types", h.ListDigitalAssetTypes)
+	assets.GET("/storage-quota", h.GetPersonalStorageQuota)
+	assets.GET("/ephemeral", h.ListEphemeralCloudMedia)
+	assets.POST("/ephemeral/promote", h.PromoteEphemeralToDigitalAsset(audioStudio, batchImage))
+	assets.GET("/personal", h.ListPersonalDigitalAssets)
+	assets.POST("/personal", h.CreatePersonalDigitalAsset)
+	assets.GET("/usable", h.ListUsableDigitalAssets)
+	assets.GET("/:public_id", h.GetDigitalAsset)
+	assets.PATCH("/:public_id", h.UpdateDigitalAsset)
+	assets.DELETE("/:public_id", h.DeleteDigitalAsset)
+	assets.POST("/:public_id/items", h.UploadDigitalAssetItem)
+	assets.DELETE("/:public_id/items/:item_id", h.DeleteDigitalAssetItem)
+	assets.GET("/:public_id/items/:item_id/content", h.GetDigitalAssetItemContent)
+	assets.POST("/:public_id/resolve", h.ResolveDigitalAsset)
+	assets.POST("/:public_id/shares", h.SharePersonalAssetToTeam)
+	assets.DELETE("/:public_id/shares/:team_id", h.UnsharePersonalAssetFromTeam)
 
 	teams := v1.Group("/teams", h.Guard)
 	teams.GET("", h.List(false))
@@ -37,10 +56,15 @@ func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler
 	t.GET("/members", h.ListMembers)
 	t.GET("/my-preferences", h.GetMyPreferences)
 	t.PATCH("/my-preferences", h.UpdateMyPreferences)
+	t.GET("/assets", h.ListTeamDigitalAssets)
+	t.POST("/assets", h.CreateTeamDigitalAsset)
+	t.GET("/storage-quota", h.GetTeamStorageQuota)
 	t.GET("/voices", h.GetTeamVoices)
 	t.POST("/voice-quota-requests", h.CreateTeamVoiceQuotaRequest)
 	t.POST("/voice-quota-requests/:request_id/review", h.ReviewTeamVoiceQuotaRequest)
 	t.POST("/voice-quota-requests/:request_id/revoke", h.RevokeTeamVoiceQuotaRequest)
+	t.POST("/voice-capacity-requests", h.CreateTeamVoiceCapacityRequest)
+	t.POST("/voice-capacity-requests/:request_id/cancel", h.CancelTeamVoiceCapacityRequest)
 	t.DELETE("/voices/:voice_id", h.DeleteTeamVoice(gw))
 	t.POST("/voices/:voice_id/retry-upstream-delete", h.RetryTeamVoiceUpstreamDelete(gw))
 	t.PATCH("/members/:user_id", h.UpdateMember)
@@ -81,7 +105,16 @@ func registerTeamAdminRoutes(admin *gin.RouterGroup, h *handler.TeamWorkspaceHan
 	codes.POST("", handler.TeamRedeemNoStore, gin.HandlerFunc(stepUp), h.TeamRedeemCodeCreate)
 	codes.PATCH(":id", gin.HandlerFunc(stepUp), h.TeamRedeemCodePatch)
 	codes.DELETE(":id", gin.HandlerFunc(stepUp), h.TeamRedeemCodeDelete)
+	adminAssets := admin.Group("/assets", handler.TeamSiteAdminSession)
+	adminAssets.GET("/overview", h.AdminDigitalAssetsOverview)
+	adminAssets.GET("/users", h.AdminListUserDigitalAssetUsage)
+	adminAssets.PATCH("/users/:user_id/policy", gin.HandlerFunc(stepUp), h.AdminUpdateUserDigitalAssetPolicy)
+	adminAssets.GET("/teams", h.AdminListTeamDigitalAssetUsage)
+	adminAssets.PATCH("/teams/:team_id/policy", gin.HandlerFunc(stepUp), h.AdminUpdateTeamDigitalAssetPolicy)
+
 	t := admin.Group("/teams", handler.TeamSiteAdminSession)
+	t.GET("/voice-capacity-requests", h.AdminListTeamVoiceCapacityRequests)
+	t.POST("/voice-capacity-requests/:request_id/review", gin.HandlerFunc(stepUp), h.AdminReviewTeamVoiceCapacityRequest)
 	t.GET("/:team_id/subscription", h.TeamSubscriptionView(true))
 	t.POST("/:team_id/subscription/grant", gin.HandlerFunc(stepUp), h.TeamSubscriptionAdminGrant)
 	t.POST("/:team_id/subscription/cycles/:cycle_id/revoke", gin.HandlerFunc(stepUp), h.TeamSubscriptionAdminRevoke)

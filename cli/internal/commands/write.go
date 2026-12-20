@@ -361,6 +361,14 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		if len(refs) > 0 {
 			encodedRefs := make([]map[string]any, 0, len(refs))
 			for idx, refPath := range refs {
+				if isDigitalAssetURI(refPath) {
+					encodedRefs = append(encodedRefs, map[string]any{
+						"id":   fmt.Sprintf("ref_%d", idx+1),
+						"type": "reference",
+						"data": strings.TrimSpace(refPath),
+					})
+					continue
+				}
 				mimeType, b64, refErr := encodeLocalImageReference(refPath)
 				if refErr != nil {
 					return nil, refErr

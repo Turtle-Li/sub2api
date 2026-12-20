@@ -83,13 +83,31 @@
         <label class="cc-vo-field">
           <span>配音音色</span>
           <select v-model="selectedVoiceId" class="cc-vo-select" :disabled="generating">
-            <optgroup v-if="catalog.custom_voices.length" label="我的克隆音色">
+            <optgroup v-if="teamCustomVoices.length" label="团队自有声纹">
               <option
-                v-for="v in catalog.custom_voices"
-                :key="`c:${v.id}`"
+                v-for="v in teamCustomVoices"
+                :key="`ct:${v.id}`"
                 :value="v.id"
               >
-                {{ v.name }}（自定义）
+                {{ v.name }}（团队）
+              </option>
+            </optgroup>
+            <optgroup v-if="teamSharedCustomVoices.length" label="团队成员共享声纹">
+              <option
+                v-for="v in teamSharedCustomVoices"
+                :key="`cs:${v.id}`"
+                :value="v.id"
+              >
+                {{ v.name }}（成员共享）
+              </option>
+            </optgroup>
+            <optgroup v-if="personalCustomVoices.length" label="我的个人声纹">
+              <option
+                v-for="v in personalCustomVoices"
+                :key="`cp:${v.id}`"
+                :value="v.id"
+              >
+                {{ v.name }}（个人）
               </option>
             </optgroup>
             <optgroup label="系统预设音色">
@@ -194,6 +212,16 @@ const activeModel = computed<AudioStudioModel | null>(() => {
   const list = catalog.value?.models ?? []
   return list.find(m => modelKey(m) === selectedModelKey.value) ?? list[0] ?? null
 })
+
+const teamCustomVoices = computed(() =>
+  (catalog.value?.custom_voices ?? []).filter(v => v.owner_scope === 'team'),
+)
+const teamSharedCustomVoices = computed(() =>
+  (catalog.value?.custom_voices ?? []).filter(v => v.owner_scope === 'team_shared'),
+)
+const personalCustomVoices = computed(() =>
+  (catalog.value?.custom_voices ?? []).filter(v => v.owner_scope !== 'team' && v.owner_scope !== 'team_shared'),
+)
 
 const estimate = computed(() => estimateTTSCost(activeModel.value, props.narration || ''))
 const formattedEstimate = computed(() => formatAudioCost(estimate.value.cost, estimate.value.currency))

@@ -10,9 +10,10 @@ const (
 	ReminderScopeAdmin = "admin"
 	ReminderScopeUser  = "user"
 
-	ReminderKeyTeamVoiceQuotaRequests = "team_voice_quota_requests"
-	ReminderKeyAdminInvoiceRequests   = "admin_invoice_requests"
-	ReminderKeyAdminSupportKBGaps     = "admin_support_kb_gaps"
+	ReminderKeyTeamVoiceQuotaRequests        = "team_voice_quota_requests"
+	ReminderKeyAdminInvoiceRequests          = "admin_invoice_requests"
+	ReminderKeyAdminSupportKBGaps            = "admin_support_kb_gaps"
+	ReminderKeyAdminTeamVoiceCapacityRequest = "admin_team_voice_capacity_requests"
 )
 
 // PendingReminderItem represents a single actionable reminder bucket.
@@ -40,9 +41,10 @@ type PendingRemindersTeamSection struct {
 }
 
 type PendingRemindersAdminSection struct {
-	Total                  int64 `json:"total"`
-	PendingInvoiceRequests int64 `json:"pending_invoice_requests"`
-	PendingSupportKBGaps   int64 `json:"pending_support_kb_gaps"`
+	Total                           int64 `json:"total"`
+	PendingInvoiceRequests          int64 `json:"pending_invoice_requests"`
+	PendingSupportKBGaps            int64 `json:"pending_support_kb_gaps"`
+	PendingTeamVoiceCapacityRequest int64 `json:"pending_team_voice_capacity_requests"`
 }
 
 type PendingRemindersSummary struct {
@@ -108,6 +110,8 @@ func BuildPendingRemindersSummary(items []PendingReminderItem) *PendingReminders
 				summary.Admin.PendingInvoiceRequests += item.Count
 			case ReminderKeyAdminSupportKBGaps:
 				summary.Admin.PendingSupportKBGaps += item.Count
+			case ReminderKeyAdminTeamVoiceCapacityRequest:
+				summary.Admin.PendingTeamVoiceCapacityRequest += item.Count
 			}
 		}
 	}

@@ -33,13 +33,13 @@ func (r *cliOAuthRepository) TeamVoiceGrantStatus(ctx context.Context, userID in
 	}
 	var st service.MemberTeamVoiceStatus
 	var principalUID int64
-	err := r.db.QueryRowContext(ctx, `SELECT t.id, t.principal_user_id, m.role
+	err := r.db.QueryRowContext(ctx, `SELECT t.id, COALESCE(t.name, ''), t.principal_user_id, m.role
 		FROM team_members m
 		JOIN teams t ON t.id = m.team_id
 		WHERE m.user_id = $1 AND m.status = 'active'
 		  AND t.status = 'active' AND t.deleted_at IS NULL
 		ORDER BY m.id ASC
-		LIMIT 1`, userID).Scan(&st.TeamID, &principalUID, &st.TeamRole)
+		LIMIT 1`, userID).Scan(&st.TeamID, &st.TeamName, &principalUID, &st.TeamRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &service.MemberTeamVoiceStatus{}, nil
 	}
@@ -47,7 +47,7 @@ func (r *cliOAuthRepository) TeamVoiceGrantStatus(ctx context.Context, userID in
 		return nil, err
 	}
 	st.InActiveTeam = true
-	_, maxVoices, err := teamPrincipalVoiceCapacityTx(ctx, r.db, principalUID)
+	_, baseMaxVoices, _, maxVoices, err := teamEffectiveVoiceCapacityTx(ctx, r.db, st.TeamID, principalUID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,7 @@ func (r *cliOAuthRepository) TeamVoiceGrantStatus(ctx context.Context, userID in
 		  AND status = 'approved' AND revoked_at IS NULL AND consumed_count < approved_count`, st.TeamID, userID).Scan(&approvedRemaining); err != nil {
 		return nil, err
 	}
+	st.TeamBaseMaxVoices = baseMaxVoices
 	st.TeamMaxVoices = maxVoices
 	st.TeamUsedVoices = used
 	st.TeamReservedCount = reserved
@@ -151,7 +152,7 @@ func (r *cliOAuthRepository) ReserveVoice(ctx context.Context, v service.VoiceSl
 			if memberRole != "owner" && memberRole != "admin" {
 				return 0, service.ErrTeamVoiceApprovalRequired
 			}
-			_, maxVoices, err := teamPrincipalVoiceCapacityTx(ctx, tx, billingUID)
+			_, _, _, maxVoices, err := teamEffectiveVoiceCapacityTx(ctx, tx, *v.TeamID, billingUID)
 			if err != nil {
 				return 0, err
 			}

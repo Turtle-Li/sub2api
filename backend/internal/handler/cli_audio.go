@@ -262,20 +262,60 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 				return
 			}
 		}
-		useTeamQuota := teamVoiceStatus != nil && teamVoiceStatus.CanEnrollForTeam()
-		showQuote := func(used, maxCap int, scope string, billing gin.H) {
+		requestedScope := v.Scope
+		if requestedScope == "" {
+			requestedScope = "auto"
+		}
+		buildTeamQuotaPayload := func() gin.H {
+			if teamVoiceStatus == nil || !teamVoiceStatus.InActiveTeam {
+				return nil
+			}
+			teamAvail := teamVoiceStatus.TeamMaxVoices - teamVoiceStatus.TeamUsedVoices - teamVoiceStatus.TeamReservedCount
+			if teamAvail < 0 {
+				teamAvail = 0
+			}
+			return gin.H{
+				"team_id":            teamVoiceStatus.TeamID,
+				"team_name":          teamVoiceStatus.TeamName,
+				"role":               teamVoiceStatus.TeamRole,
+				"team_base_max":      teamVoiceStatus.TeamBaseMaxVoices,
+				"team_max":           teamVoiceStatus.TeamMaxVoices,
+				"team_used":          teamVoiceStatus.TeamUsedVoices,
+				"team_reserved":      teamVoiceStatus.TeamReservedCount,
+				"team_available":     teamAvail,
+				"my_approved_grants": teamVoiceStatus.ApprovedRemaining,
+				"can_enroll":         teamVoiceStatus.CanEnrollForTeam(),
+			}
+		}
+		useTeamQuota := false
+		switch requestedScope {
+		case "personal":
+			useTeamQuota = false
+		case "team":
+			useTeamQuota = true
+		default:
+			useTeamQuota = teamVoiceStatus != nil && teamVoiceStatus.CanEnrollForTeam()
+		}
+		showQuote := func(used, maxCap int, personalUsed int, scope string, billing gin.H) {
+			personalRem := limit - personalUsed
+			if personalRem < 0 {
+				personalRem = 0
+			}
 			resp := gin.H{
 				"target_model":          v.Model,
 				"enrollment_price":      w.VoiceEnrollmentPrice,
 				"currency":              w.VoiceEnrollmentCurrency,
 				"used_voices":           used,
 				"max_voices":            maxCap,
+				"requested_scope":       requestedScope,
 				"owner_scope":           scope,
+				"personal_quota":        gin.H{"max": limit, "used": personalUsed, "remaining": personalRem},
 				"funding_source":        "permanent_balance_only",
 				"bonus_balance_allowed": false,
 				"dry_run":               true,
 			}
-			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+			if tq := buildTeamQuotaPayload(); tq != nil {
+				resp["team_quota"] = tq
 				resp["team_approved_grants"] = teamVoiceStatus.ApprovedRemaining
 			}
 			if billing != nil {
@@ -283,9 +323,59 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			}
 			response.Success(c, resp)
 		}
+		if requestedScope == "team" && (teamVoiceStatus == nil || !teamVoiceStatus.InActiveTeam) {
+			if !o.quote {
+				o.reject(c, infra.Forbidden("TEAM_NOT_IN_ACTIVE_TEAM", "当前未加入活跃团队，无法创建团队共享声纹。"))
+				return
+			}
+			personalUsed, _, err := o.voices.VoiceCounts(ctx, o.user.ID, nil)
+			if err != nil {
+				o.reject(c, err)
+				return
+			}
+			showQuote(0, 0, personalUsed, "team", gin.H{
+				"payer":                 "team",
+				"sufficient":            false,
+				"funding_source":        "permanent_balance_only",
+				"fell_back_to_personal": false,
+				"insufficient_code":     "TEAM_NOT_IN_ACTIVE_TEAM",
+				"message":               "当前未加入活跃团队，无法创建团队共享声纹。",
+			})
+			return
+		}
+		if requestedScope == "team" && !teamVoiceStatus.CanEnrollForTeam() {
+			if !o.quote {
+				if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
+					o.reject(c, service.ErrTeamVoiceQuotaExhausted)
+				} else {
+					o.reject(c, service.ErrTeamVoiceApprovalRequired)
+				}
+				return
+			}
+			personalUsed, _, err := o.voices.VoiceCounts(ctx, o.user.ID, nil)
+			if err != nil {
+				o.reject(c, err)
+				return
+			}
+			quotaBilling := gin.H{
+				"payer":                 "team",
+				"sufficient":            false,
+				"funding_source":        "permanent_balance_only",
+				"fell_back_to_personal": false,
+			}
+			if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
+				quotaBilling["insufficient_code"] = "TEAM_VOICE_QUOTA_EXHAUSTED"
+				quotaBilling["message"] = "当前团队共享声纹槽位已满，请在团队工作区删除闲置声纹或向平台申请扩容。"
+			} else {
+				quotaBilling["insufficient_code"] = "TEAM_VOICE_APPROVAL_REQUIRED"
+				quotaBilling["message"] = "当前团队声纹克隆需先由团队管理员审批配额后才能使用团队公账创建。"
+			}
+			showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, personalUsed, "team", quotaBilling)
+			return
+		}
 		if !useTeamQuota && limit == 0 {
 			if !o.quote {
-				if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+				if requestedScope == "auto" && teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
 					if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
 						o.reject(c, service.ErrTeamVoiceQuotaExhausted)
 					} else {
@@ -307,20 +397,20 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 				"funding_source":        "permanent_balance_only",
 				"fell_back_to_personal": false,
 				"insufficient_code":     "VOICE_QUOTA_EXCEEDED",
-				"message":               "当前个人自定义声纹配额已用尽，暂无法新增声纹。",
+				"message":               "当前个人自定义声纹配额为 0（Lv.0 无个人声纹槽位，请升级个人会员等级或使用团队声纹配额）。",
 			}
-			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+			if requestedScope == "auto" && teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
 				if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
 					quotaBilling["payer"] = "team"
 					quotaBilling["insufficient_code"] = "TEAM_VOICE_QUOTA_EXHAUSTED"
-					quotaBilling["message"] = "当前团队共享声纹槽位已满，请在团队工作区管理或清理闲置声纹后再试。"
+					quotaBilling["message"] = "当前团队共享声纹槽位已满，请在团队工作区删除闲置声纹或向平台申请扩容。"
 				} else {
 					quotaBilling["payer"] = "team"
 					quotaBilling["insufficient_code"] = "TEAM_VOICE_APPROVAL_REQUIRED"
-					quotaBilling["message"] = "当前团队声纹克隆需先由团队管理员审批配额后才能使用团队公账创建。"
+					quotaBilling["message"] = "当前个人配额为 0，且团队声纹克隆需先由团队管理员审批配额后才能使用团队公账创建。"
 				}
 			}
-			showQuote(used, limit, "personal", quotaBilling)
+			showQuote(used, limit, used, "personal", quotaBilling)
 			return
 		}
 		g, pool, _, err := o.wallet(c, h, gw, w, v.Model, service.MediaStudioVoiceClone)
@@ -338,7 +428,15 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 					if qErr != nil {
 						err = qErr
 					} else {
-						if eval.Sufficient && !eval.Decision.IsTeam() {
+						if requestedScope == "team" && (!eval.Sufficient || !eval.Decision.IsTeam()) {
+							eval.Sufficient = false
+							if eval.ReasonCode == "" {
+								eval.ReasonCode = "TEAM_WALLET_UNAVAILABLE"
+							}
+							if eval.Decision.FellBackToPersonal || !eval.Decision.IsTeam() {
+								eval.UserMessage = "团队钱包当前余额不足或未开启，已指定 scope=team 时不会静默降级到个人钱包。"
+							}
+						} else if eval.Sufficient && !eval.Decision.IsTeam() {
 							useTeamQuota = false
 						}
 						quoteBilling = buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
@@ -369,9 +467,14 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			} else if useTeamQuota {
 				decision, err = o.fund(c, amt, v.Model)
 				if err == nil && !decision.IsTeam() {
-					// Team wallet fell back to personal wallet; downgrade to personal voice quota so
-					// team shared voice slots are never mixed with personal billing.
-					useTeamQuota = false
+					if requestedScope == "team" {
+						// Explicitly requested team scope must never silently downgrade into a personal voice.
+						err = infra.New(http.StatusPaymentRequired, "TEAM_WALLET_UNAVAILABLE", "团队钱包当前余额不足或未开通，已指定创建团队声纹时不会降级为个人声纹。")
+					} else {
+						// Team wallet fell back to personal wallet; downgrade to personal voice quota so
+						// team shared voice slots are never mixed with personal billing.
+						useTeamQuota = false
+					}
 				}
 			} else {
 				// Personal voice quota: strictly fund from member's own wallet (never debit team wallet for a private voice).
@@ -402,7 +505,7 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			return
 		}
 		if !useTeamQuota && used >= limit {
-			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+			if requestedScope == "auto" && teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
 				if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
 					o.reject(c, service.ErrTeamVoiceQuotaExhausted)
 				} else {
@@ -419,9 +522,9 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		}
 		if o.quote {
 			if useTeamQuota {
-				showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, "team", quoteBilling)
+				showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, used, "team", quoteBilling)
 			} else {
-				showQuote(used, limit, "personal", quoteBilling)
+				showQuote(used, limit, used, "personal", quoteBilling)
 			}
 			return
 		}
@@ -579,6 +682,83 @@ func (h *CLIOAuthHandler) CLIDeleteVoice(gw *OpenAIGatewayHandler) gin.HandlerFu
 		}
 		response.Success(c, gin.H{"deleted": true, "upstream_erased": erased, "status": status})
 	}
+}
+
+// UserCustomVoiceSummary handles GET /api/v1/user/custom-voices/summary (JWT auth),
+// returning dual-pool (personal + active team) voice quota status and current enrollment pricing.
+func (h *CLIOAuthHandler) UserCustomVoiceSummary(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "Unauthorized")
+		return
+	}
+	if h == nil || h.settings == nil || h.caps == nil {
+		response.ErrorFrom(c, service.ErrAudioWalletUnavailable)
+		return
+	}
+	ctx := c.Request.Context()
+	w, err := h.settings.AudioStudioWalletConfig(ctx)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	limit, err := h.caps.MaxCustomVoices(ctx, subject.UserID, w)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	personalUsed := 0
+	var teamQuota gin.H
+	defaultScope := "personal"
+	if h.oauth != nil {
+		if store, ok := h.oauth.PaidStore().(service.VoiceEnrollmentStore); ok {
+			if cnt, _, cErr := store.VoiceCounts(ctx, subject.UserID, nil); cErr == nil {
+				personalUsed = cnt
+			}
+		}
+		if lookup, ok := h.oauth.PaidStore().(service.TeamVoiceEnrollmentLookup); ok {
+			if st, tErr := lookup.TeamVoiceGrantStatus(ctx, subject.UserID); tErr == nil && st != nil && st.InActiveTeam {
+				avail := st.TeamMaxVoices - st.TeamUsedVoices - st.TeamReservedCount
+				if avail < 0 {
+					avail = 0
+				}
+				canEnroll := st.CanEnrollForTeam()
+				if canEnroll {
+					defaultScope = "team"
+				}
+				teamQuota = gin.H{
+					"team_id":            st.TeamID,
+					"team_name":          st.TeamName,
+					"role":               st.TeamRole,
+					"team_base_max":      st.TeamBaseMaxVoices,
+					"team_max":           st.TeamMaxVoices,
+					"team_used":          st.TeamUsedVoices,
+					"team_reserved":      st.TeamReservedCount,
+					"team_available":     avail,
+					"my_approved_grants": st.ApprovedRemaining,
+					"can_enroll":         canEnroll,
+				}
+			}
+		}
+	}
+	personalRem := limit - personalUsed
+	if personalRem < 0 {
+		personalRem = 0
+	}
+	out := gin.H{
+		"enrollment_price":     w.VoiceEnrollmentPrice,
+		"enrollment_currency":  w.VoiceEnrollmentCurrency,
+		"default_enroll_scope": defaultScope,
+		"personal_quota": gin.H{
+			"max":       limit,
+			"used":      personalUsed,
+			"remaining": personalRem,
+		},
+	}
+	if teamQuota != nil {
+		out["team_quota"] = teamQuota
+	}
+	response.Success(c, out)
 }
 
 // A false result never claims erasure: the provider might still hold the voice.

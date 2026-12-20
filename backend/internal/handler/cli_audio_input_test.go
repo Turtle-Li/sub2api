@@ -66,3 +66,40 @@ func TestCLIM3EnrollmentCountsMultipartEpilogue(t *testing.T) {
 		require.ErrorAs(t, err, &size)
 	}
 }
+
+func TestParseCLIVoice_ScopeValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		scope     string
+		wantScope string
+		wantErr   bool
+	}{
+		{name: "default empty is auto", scope: "", wantScope: "auto"},
+		{name: "explicit auto", scope: "AUTO", wantScope: "auto"},
+		{name: "explicit team", scope: "team", wantScope: "team"},
+		{name: "explicit personal", scope: "Personal", wantScope: "personal"},
+		{name: "invalid scope rejected", scope: "org", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			require.NoError(t, mw.WriteField("target_model", "qwen3-tts-vc"))
+			if tc.scope != "" {
+				require.NoError(t, mw.WriteField("scope", tc.scope))
+			}
+			require.NoError(t, mw.Close())
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/", &body)
+			c.Request.Header.Set("Content-Type", mw.FormDataContentType())
+
+			in, _, err := parseCLIVoice(c, true)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantScope, in.Scope)
+		})
+	}
+}

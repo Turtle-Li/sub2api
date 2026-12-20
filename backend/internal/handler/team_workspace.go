@@ -22,6 +22,7 @@ type TeamWorkspaceHandler struct {
 	settings      *service.SettingService
 	inviteLimiter *ratelimit.RateLimiter
 	payment       *service.PaymentService
+	mediaCloud    *service.MediaCloudService
 }
 
 func NewTeamWorkspaceHandler(repo service.TeamWorkspaceStore, settings *service.SettingService, inviteLimiter *ratelimit.RateLimiter, payment *service.PaymentService) *TeamWorkspaceHandler {
@@ -29,6 +30,12 @@ func NewTeamWorkspaceHandler(repo service.TeamWorkspaceStore, settings *service.
 		inviteLimiter = ratelimit.NewRateLimiter(nil)
 	}
 	return &TeamWorkspaceHandler{repo: repo, settings: settings, inviteLimiter: inviteLimiter, payment: payment}
+}
+
+func (h *TeamWorkspaceHandler) SetMediaCloud(mc *service.MediaCloudService) {
+	if h != nil {
+		h.mediaCloud = mc
+	}
 }
 
 // PendingRemindersSummary returns an extensible summary of pending approval/action reminders

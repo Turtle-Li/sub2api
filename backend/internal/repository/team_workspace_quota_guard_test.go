@@ -84,8 +84,8 @@ func TestTeamWorkspaceRepository_AdminUpdateQuotasAllowsSiteAdminElevation(t *te
 		WithArgs(int64(7), int64(1), true).
 		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
 			AddRow(int64(900), int64(42), "active", "site_admin", true))
-	mock.ExpectExec(`UPDATE teams SET\s+max_members=COALESCE\(\$2,max_members\)`).
-		WithArgs(int64(7), nil, 300).
+	mock.ExpectExec(`UPDATE teams SET\s+max_members=COALESCE\(\$2,max_members\),\s+max_api_keys=COALESCE\(\$3,max_api_keys\),\s+max_custom_voices=COALESCE\(\$4,max_custom_voices\),\s+storage_quota_mb=COALESCE\(\$5,storage_quota_mb\)`).
+		WithArgs(int64(7), nil, 300, 10, 2048).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT id FROM users WHERE id=\$1 FOR NO KEY UPDATE`).
 		WithArgs(int64(900)).
@@ -109,9 +109,11 @@ func TestTeamWorkspaceRepository_AdminUpdateQuotasAllowsSiteAdminElevation(t *te
 	mock.ExpectCommit()
 
 	doc, err := repo.AdminUpdateQuotas(context.Background(), 7, 1, service.TeamAdminQuotasUpdate{
-		Concurrency: intPtrQuota(50),
-		RPMLimit:    intPtrQuota(120),
-		MaxAPIKeys:  intPtrQuota(300),
+		Concurrency:     intPtrQuota(50),
+		RPMLimit:        intPtrQuota(120),
+		MaxAPIKeys:      intPtrQuota(300),
+		MaxCustomVoices: intPtrQuota(10),
+		StorageQuotaMB:  intPtrQuota(2048),
 	})
 	require.NoError(t, err)
 	require.Contains(t, string(doc), `"concurrency":50`)

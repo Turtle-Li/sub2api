@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -176,6 +177,18 @@ func ProvideMembershipHandler(
 	return h
 }
 
+func ProvideTeamWorkspaceHandler(
+	repo service.TeamWorkspaceStore,
+	settings *service.SettingService,
+	inviteLimiter *ratelimit.RateLimiter,
+	payment *service.PaymentService,
+	mediaCloud *service.MediaCloudService,
+) *TeamWorkspaceHandler {
+	h := NewTeamWorkspaceHandler(repo, settings, inviteLimiter, payment)
+	h.SetMediaCloud(mediaCloud)
+	return h
+}
+
 func ProvideBatchImageHandler(
 	batchService *service.BatchImagePublicService,
 	download *service.BatchImageDownloadService,
@@ -296,7 +309,7 @@ func ProvideHandlers(
 
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
-	NewTeamWorkspaceHandler,
+	ProvideTeamWorkspaceHandler,
 	NewCreativeCanvasHandler,
 	NewAudioStudioHandler,
 	NewCanvasExportHandler,

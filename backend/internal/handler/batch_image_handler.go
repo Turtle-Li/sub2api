@@ -344,6 +344,14 @@ func (h *BatchImageHandler) Cancel(c *gin.Context) {
 	c.JSON(http.StatusOK, got)
 }
 
+func (h *BatchImageHandler) OpenItemContentForUser(ctx context.Context, userID int64, batchID, customID string, imageIndex int) (*service.BatchImageContentStream, error) {
+	if h == nil || h.download == nil || userID <= 0 {
+		return nil, service.ErrBatchImageDownloadFailed
+	}
+	owner := service.BatchImageOwner{UserID: userID, APIKeyID: 0}
+	return h.download.OpenItemContent(ctx, owner, batchID, customID, imageIndex)
+}
+
 func (h *BatchImageHandler) ItemContent(c *gin.Context) {
 	owner, ok := batchImageOwnerFromContext(c)
 	if !ok {

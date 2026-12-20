@@ -149,18 +149,61 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 	if remaining < 0 {
 		remaining = 0
 	}
+	personalQuota := map[string]any{
+		"max":       limit,
+		"used":      used,
+		"remaining": remaining,
+	}
+	quotas := map[string]any{
+		"personal":             personalQuota,
+		"default_enroll_scope": "personal",
+		"supported_scopes":     []string{"auto", "team", "personal"},
+	}
+	defaultScope := "personal"
+	if lookup, ok := s.voices.(TeamVoiceEnrollmentLookup); ok && u != nil && u.ID > 0 {
+		if teamSt, tErr := lookup.TeamVoiceGrantStatus(ctx, u.ID); tErr == nil && teamSt != nil && teamSt.InActiveTeam {
+			teamAvail := teamSt.TeamMaxVoices - teamSt.TeamUsedVoices - teamSt.TeamReservedCount
+			if teamAvail < 0 {
+				teamAvail = 0
+			}
+			canTeamEnroll := teamSt.CanEnrollForTeam()
+			if canTeamEnroll {
+				defaultScope = "team"
+			}
+			quotas["team"] = map[string]any{
+				"team_id":            teamSt.TeamID,
+				"team_name":          teamSt.TeamName,
+				"role":               teamSt.TeamRole,
+				"team_base_max":      teamSt.TeamBaseMaxVoices,
+				"team_max":           teamSt.TeamMaxVoices,
+				"team_used":          teamSt.TeamUsedVoices,
+				"team_reserved":      teamSt.TeamReservedCount,
+				"team_available":     teamAvail,
+				"my_approved_grants": teamSt.ApprovedRemaining,
+				"can_enroll":         canTeamEnroll,
+			}
+			quotas["default_enroll_scope"] = defaultScope
+		}
+	}
 	voice := map[string]any{
-		"enabled":             false,
-		"delegable":           false,
-		"read_only_in_cli":    false,
-		"operations":          []string{"list", "get", "quote", "enroll", "update", "delete"},
-		"max_voices_per_user": limit,
-		"max_voices":          limit,
-		"used_voices":         used,
-		"remaining_voices":    remaining,
-		"enrollment_price":    w.VoiceEnrollmentPrice,
-		"enrollment_currency": w.VoiceEnrollmentCurrency,
-		"models":              []CreativeCapabilityModel{},
+		"enabled":              false,
+		"delegable":            false,
+		"read_only_in_cli":     false,
+		"operations":           []string{"list", "get", "quote", "enroll", "update", "delete"},
+		"max_voices_per_user":  limit,
+		"max_voices":           limit,
+		"used_voices":          used,
+		"remaining_voices":     remaining,
+		"personal_quota":       personalQuota,
+		"quotas":               quotas,
+		"default_enroll_scope": defaultScope,
+		"supported_scopes":     []string{"auto", "team", "personal"},
+		"enrollment_price":     w.VoiceEnrollmentPrice,
+		"enrollment_currency":  w.VoiceEnrollmentCurrency,
+		"models":               []CreativeCapabilityModel{},
+	}
+	if teamQuota, ok := quotas["team"]; ok {
+		voice["team_quota"] = teamQuota
 	}
 	if w.GroupID == 0 {
 		return audio, voice, nil

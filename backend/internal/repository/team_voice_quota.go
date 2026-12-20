@@ -10,24 +10,41 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-var _ service.TeamVoiceQuotaStore = (*TeamWorkspaceRepository)(nil)
+var (
+	_ service.TeamVoiceQuotaStore           = (*TeamWorkspaceRepository)(nil)
+	_ service.TeamVoiceCapacityRequestStore = (*TeamWorkspaceRepository)(nil)
+)
 
 const maxPendingVoiceQuotaRequestsPerMember = 5
 
-func teamPrincipalVoiceCapacityTx(ctx context.Context, q teamQueryer, principalUID int64) (level int, maxVoices int, err error) {
-	err = q.QueryRowContext(ctx, `SELECT COALESCE(ums.level, 0),
+func teamEffectiveVoiceCapacityTx(ctx context.Context, q teamQueryer, teamID, principalUID int64) (level, baseLimit, membershipLimit, effectiveMax int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT
+		COALESCE(ums.level, 0),
+		COALESCE(t.max_custom_voices, $3),
 		COALESCE(mt.max_custom_voices, COALESCE(ums.level, 0))
-		FROM users u
+		FROM teams t
+		JOIN users u ON u.id = COALESCE(NULLIF($2, 0), t.principal_user_id)
 		LEFT JOIN user_membership_status ums ON ums.user_id = u.id
 		LEFT JOIN membership_tiers mt ON mt.level = ums.level
-		WHERE u.id = $1`, principalUID).Scan(&level, &maxVoices)
+		WHERE t.id = $1`, teamID, principalUID, service.DefaultTeamMaxCustomVoices).Scan(&level, &baseLimit, &membershipLimit)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, nil
+		return 0, 0, 0, 0, nil
 	}
-	if maxVoices < 0 {
-		maxVoices = 0
+	if err != nil {
+		return 0, 0, 0, 0, err
 	}
-	return level, maxVoices, err
+	if baseLimit < 0 {
+		baseLimit = 0
+	}
+	if membershipLimit < 0 {
+		membershipLimit = 0
+	}
+	if baseLimit == 0 {
+		effectiveMax = 0
+	} else {
+		effectiveMax = max(baseLimit, membershipLimit)
+	}
+	return level, baseLimit, membershipLimit, effectiveMax, nil
 }
 
 func teamVoiceUsageCountsTx(ctx context.Context, q teamQueryer, teamID int64) (usedVoices, reservedGrants, pendingRequests, pendingUpstreamDeletes int, err error) {
@@ -85,7 +102,7 @@ func (r *TeamWorkspaceRepository) GetTeamVoiceWorkspace(ctx context.Context, tea
 	if err != nil {
 		return nil, err
 	}
-	level, maxVoices, err := teamPrincipalVoiceCapacityTx(ctx, r.db, a.principalID)
+	level, baseMaxVoices, membershipMaxVoices, maxVoices, err := teamEffectiveVoiceCapacityTx(ctx, r.db, teamID, a.principalID)
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +209,49 @@ func (r *TeamWorkspaceRepository) GetTeamVoiceWorkspace(ctx context.Context, tea
 		return nil, err
 	}
 
+	var capacityRequests []service.TeamVoiceCapacityRequest
+	var pendingCapacityReq *service.TeamVoiceCapacityRequest
+	if a.manager() {
+		capRows, capErr := r.db.QueryContext(ctx, `SELECT
+			r.id, r.team_id, COALESCE(t.name, ''), r.requester_user_id,
+			COALESCE(NULLIF(ru.username, ''), ru.email, ''), COALESCE(ru.email, ''),
+			r.current_limit, r.requested_limit, r.approved_limit, r.reason, r.status,
+			r.review_note, r.reviewed_by, COALESCE(NULLIF(au.username, ''), au.email, ''), r.reviewed_at,
+			r.created_at, r.updated_at
+			FROM team_voice_capacity_requests r
+			JOIN teams t ON t.id = r.team_id
+			LEFT JOIN users ru ON ru.id = r.requester_user_id
+			LEFT JOIN users au ON au.id = r.reviewed_by
+			WHERE r.team_id = $1
+			ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END ASC, r.created_at DESC, r.id DESC
+			LIMIT 20`, teamID)
+		if capErr == nil {
+			defer func() { _ = capRows.Close() }()
+			for capRows.Next() {
+				item, scanErr := scanTeamVoiceCapacityRequest(capRows)
+				if scanErr != nil {
+					return nil, scanErr
+				}
+				if item.Status == "pending" && pendingCapacityReq == nil {
+					cp := item
+					pendingCapacityReq = &cp
+				}
+				capacityRequests = append(capacityRequests, item)
+			}
+			if err := capRows.Err(); err != nil {
+				return nil, err
+			}
+		} else if !isUndefinedTableDBError(capErr) {
+			return nil, capErr
+		}
+	}
+
 	return &service.TeamVoiceWorkspaceView{
 		Summary: service.TeamVoiceQuotaSummary{
 			TeamID:                 teamID,
 			MembershipLevel:        level,
+			BaseMaxVoices:          baseMaxVoices,
+			MembershipMaxVoices:    membershipMaxVoices,
 			MaxVoices:              maxVoices,
 			UsedVoices:             usedVoices,
 			ReservedGrants:         reservedGrants,
@@ -204,9 +260,11 @@ func (r *TeamWorkspaceRepository) GetTeamVoiceWorkspace(ctx context.Context, tea
 			PendingUpstreamDeletes: pendingUpstreamDeletes,
 			MyAvailableGrants:      myAvailableGrants,
 			CanManage:              a.manager(),
+			PendingCapacityRequest: pendingCapacityReq,
 		},
-		Voices:   voices,
-		Requests: requests,
+		Voices:           voices,
+		Requests:         requests,
+		CapacityRequests: capacityRequests,
 	}, nil
 }
 
@@ -355,7 +413,7 @@ func (r *TeamWorkspaceRepository) ReviewTeamVoiceQuotaRequest(ctx context.Contex
 			return service.ErrTeamInvalid
 		}
 
-		_, maxVoices, err := teamPrincipalVoiceCapacityTx(ctx, tx, a.principalID)
+		_, _, _, maxVoices, err := teamEffectiveVoiceCapacityTx(ctx, tx, teamID, a.principalID)
 		if err != nil {
 			return err
 		}
@@ -548,6 +606,280 @@ func readTeamVoiceQuotaRequestByIDTx(ctx context.Context, q teamQueryer, teamID,
 		LEFT JOIN users au ON au.id = r.reviewed_by
 		WHERE r.id = $1 AND r.team_id = $2`, requestID, teamID)
 	return scanTeamVoiceQuotaRequest(row)
+}
+
+func scanTeamVoiceCapacityRequest(scanner interface{ Scan(dest ...any) error }) (service.TeamVoiceCapacityRequest, error) {
+	var (
+		rec           service.TeamVoiceCapacityRequest
+		approvedLimit sql.NullInt64
+		reviewedBy    sql.NullInt64
+		reviewedAt    sql.NullTime
+	)
+	if err := scanner.Scan(
+		&rec.ID, &rec.TeamID, &rec.TeamName, &rec.RequesterUserID,
+		&rec.RequesterName, &rec.RequesterEmail,
+		&rec.CurrentLimit, &rec.RequestedLimit, &approvedLimit, &rec.Reason, &rec.Status,
+		&rec.ReviewNote, &reviewedBy, &rec.ReviewerName, &reviewedAt,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	); err != nil {
+		return rec, err
+	}
+	if approvedLimit.Valid {
+		v := int(approvedLimit.Int64)
+		rec.ApprovedLimit = &v
+	}
+	if reviewedBy.Valid {
+		v := reviewedBy.Int64
+		rec.ReviewedBy = &v
+	}
+	if reviewedAt.Valid {
+		t := reviewedAt.Time
+		rec.ReviewedAt = &t
+	}
+	return rec, nil
+}
+
+func readTeamVoiceCapacityRequestByIDTx(ctx context.Context, q teamQueryer, requestID int64) (service.TeamVoiceCapacityRequest, error) {
+	row := q.QueryRowContext(ctx, `SELECT
+		r.id, r.team_id, COALESCE(t.name, ''), r.requester_user_id,
+		COALESCE(NULLIF(ru.username, ''), ru.email, ''), COALESCE(ru.email, ''),
+		r.current_limit, r.requested_limit, r.approved_limit, r.reason, r.status,
+		r.review_note, r.reviewed_by, COALESCE(NULLIF(au.username, ''), au.email, ''), r.reviewed_at,
+		r.created_at, r.updated_at
+		FROM team_voice_capacity_requests r
+		JOIN teams t ON t.id = r.team_id
+		LEFT JOIN users ru ON ru.id = r.requester_user_id
+		LEFT JOIN users au ON au.id = r.reviewed_by
+		WHERE r.id = $1`, requestID)
+	return scanTeamVoiceCapacityRequest(row)
+}
+
+func (r *TeamWorkspaceRepository) CreateTeamVoiceCapacityRequest(ctx context.Context, teamID, actor int64, input service.TeamVoiceCapacityRequestCreate) (*service.TeamVoiceCapacityRequest, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	var out service.TeamVoiceCapacityRequest
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if !a.manager() {
+			return service.ErrTeamForbidden
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		_, _, _, currentEffective, err := teamEffectiveVoiceCapacityTx(ctx, tx, teamID, a.principalID)
+		if err != nil {
+			return err
+		}
+		if input.RequestedLimit <= currentEffective {
+			return service.ErrTeamVoiceCapacityLimitNotHigher
+		}
+		var hasPending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM team_voice_capacity_requests
+			WHERE team_id = $1 AND status = 'pending'
+		)`, teamID).Scan(&hasPending); err != nil {
+			return err
+		}
+		if hasPending {
+			return service.ErrTeamVoiceCapacityRequestPending
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO team_voice_capacity_requests
+			(team_id, requester_user_id, current_limit, requested_limit, reason, status)
+			VALUES ($1, $2, $3, $4, $5, 'pending')
+			RETURNING id`, teamID, actor, currentEffective, input.RequestedLimit, input.Reason).Scan(&id); err != nil {
+			return err
+		}
+		if err := teamAudit(ctx, tx, teamID, actor, "team.voice_capacity.request", "team_voice_capacity_request", id); err != nil {
+			return err
+		}
+		out, err = readTeamVoiceCapacityRequestByIDTx(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, service.ErrTeamConflict) {
+			return nil, service.ErrTeamVoiceCapacityRequestPending
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *TeamWorkspaceRepository) CancelTeamVoiceCapacityRequest(ctx context.Context, teamID, actor, requestID int64) (*service.TeamVoiceCapacityRequest, error) {
+	var out service.TeamVoiceCapacityRequest
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if !a.manager() {
+			return service.ErrTeamForbidden
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		var status string
+		err = tx.QueryRowContext(ctx, `SELECT status FROM team_voice_capacity_requests
+			WHERE id = $1 AND team_id = $2 FOR UPDATE`, requestID, teamID).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamVoiceCapacityRequestNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if status != "pending" {
+			return service.ErrTeamVoiceCapacityRequestStateConflict
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE team_voice_capacity_requests
+			SET status = 'cancelled', updated_at = NOW()
+			WHERE id = $1 AND team_id = $2`, requestID, teamID); err != nil {
+			return err
+		}
+		if err := teamAudit(ctx, tx, teamID, actor, "team.voice_capacity.cancel", "team_voice_capacity_request", requestID); err != nil {
+			return err
+		}
+		out, err = readTeamVoiceCapacityRequestByIDTx(ctx, tx, requestID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *TeamWorkspaceRepository) ListAdminTeamVoiceCapacityRequests(ctx context.Context, status string, limit int) ([]service.TeamVoiceCapacityRequest, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	normalizedStatus := strings.ToLower(strings.TrimSpace(status))
+	query := `SELECT
+		r.id, r.team_id, COALESCE(t.name, ''), r.requester_user_id,
+		COALESCE(NULLIF(ru.username, ''), ru.email, ''), COALESCE(ru.email, ''),
+		r.current_limit, r.requested_limit, r.approved_limit, r.reason, r.status,
+		r.review_note, r.reviewed_by, COALESCE(NULLIF(au.username, ''), au.email, ''), r.reviewed_at,
+		r.created_at, r.updated_at
+		FROM team_voice_capacity_requests r
+		JOIN teams t ON t.id = r.team_id
+		LEFT JOIN users ru ON ru.id = r.requester_user_id
+		LEFT JOIN users au ON au.id = r.reviewed_by`
+	args := []any{}
+	if normalizedStatus != "" && normalizedStatus != "all" {
+		query += ` WHERE r.status = $1`
+		args = append(args, normalizedStatus)
+	}
+	query += ` ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END ASC, r.created_at DESC, r.id DESC`
+	if len(args) == 0 {
+		query += ` LIMIT $1`
+	} else {
+		query += ` LIMIT $2`
+	}
+	args = append(args, limit)
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		if isUndefinedTableDBError(err) {
+			return []service.TeamVoiceCapacityRequest{}, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]service.TeamVoiceCapacityRequest, 0)
+	for rows.Next() {
+		item, scanErr := scanTeamVoiceCapacityRequest(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *TeamWorkspaceRepository) ReviewAdminTeamVoiceCapacityRequest(ctx context.Context, adminActor, requestID int64, input service.TeamVoiceCapacityRequestReview) (*service.TeamVoiceCapacityRequest, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	var out service.TeamVoiceCapacityRequest
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		var teamID int64
+		err := tx.QueryRowContext(ctx, `SELECT team_id FROM team_voice_capacity_requests WHERE id = $1`, requestID).Scan(&teamID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamVoiceCapacityRequestNotFound
+		}
+		if err != nil {
+			return err
+		}
+		// Canonical lock order: lock teams row first, then request row.
+		a, err := readTeamAccess(ctx, tx, teamID, adminActor, true, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "site_admin" {
+			return service.ErrTeamForbidden
+		}
+		var requestedLimit int
+		var status string
+		err = tx.QueryRowContext(ctx, `SELECT requested_limit, status
+			FROM team_voice_capacity_requests
+			WHERE id = $1 AND team_id = $2
+			FOR UPDATE`, requestID, teamID).Scan(&requestedLimit, &status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamVoiceCapacityRequestNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if status != "pending" {
+			return service.ErrTeamVoiceCapacityRequestStateConflict
+		}
+		if input.Action == "reject" {
+			if _, err := tx.ExecContext(ctx, `UPDATE team_voice_capacity_requests
+				SET status = 'rejected', review_note = $2, reviewed_by = $3, reviewed_at = NOW(), updated_at = NOW()
+				WHERE id = $1`, requestID, input.ReviewNote, adminActor); err != nil {
+				return err
+			}
+			if err := teamAudit(ctx, tx, teamID, adminActor, "team.voice_capacity.reject", "team_voice_capacity_request", requestID); err != nil {
+				return err
+			}
+			out, err = readTeamVoiceCapacityRequestByIDTx(ctx, tx, requestID)
+			return err
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		approvedLimit := requestedLimit
+		if input.ApprovedLimit != nil {
+			approvedLimit = *input.ApprovedLimit
+		}
+		if approvedLimit < 1 || approvedLimit > 200 {
+			return service.ErrTeamInvalid
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE teams
+			SET max_custom_voices = GREATEST(max_custom_voices, $2), updated_at = NOW()
+			WHERE id = $1`, teamID, approvedLimit); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE team_voice_capacity_requests
+			SET status = 'approved', approved_limit = $2, review_note = $3,
+			    reviewed_by = $4, reviewed_at = NOW(), updated_at = NOW()
+			WHERE id = $1`, requestID, approvedLimit, input.ReviewNote, adminActor); err != nil {
+			return err
+		}
+		if err := teamAudit(ctx, tx, teamID, adminActor, "team.voice_capacity.approve", "team_voice_capacity_request", requestID); err != nil {
+			return err
+		}
+		out, err = readTeamVoiceCapacityRequestByIDTx(ctx, tx, requestID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	service.InvalidateAllCLITeamBillingCache()
+	return &out, nil
 }
 
 // Unused time import guard for nullable time scanning.

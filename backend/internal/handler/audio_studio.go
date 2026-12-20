@@ -104,6 +104,15 @@ func (h *AudioStudioHandler) SetWalletTTSResolver(fn AudioStudioWalletTTSResolve
 	h.mu.Unlock()
 }
 
+// OpenAssetContentForUser opens a completed CanvasAudioAsset owned by userID for internal
+// server-side promotion into persistent Digital Assets.
+func (h *AudioStudioHandler) OpenAssetContentForUser(ctx context.Context, userID int64, assetID string) (*service.CanvasAudioAsset, io.ReadCloser, int64, string, error) {
+	if h == nil || h.audioService == nil {
+		return nil, nil, 0, "", service.ErrAudioStorageUnavailable
+	}
+	return h.audioService.OpenAssetContent(ctx, userID, assetID)
+}
+
 func (h *AudioStudioHandler) getWalletTTSResolver() AudioStudioWalletTTSResolver {
 	if h == nil {
 		return nil
@@ -191,15 +200,31 @@ func (h *AudioStudioHandler) Catalog(c *gin.Context) {
 				if name == "" {
 					name = v.PublicID
 				}
+				scope := strings.TrimSpace(v.OwnerScope)
+				if scope == "" {
+					if v.TeamID != nil && *v.TeamID > 0 {
+						scope = "team"
+					} else {
+						scope = "personal"
+					}
+				}
+				tag := "个人声纹"
+				switch scope {
+				case "team":
+					tag = "团队自有"
+				case "team_shared":
+					tag = "团队成员共享"
+				}
 				customVoiceOpts = append(customVoiceOpts, service.AudioStudioVoiceOption{
 					ID:          v.PublicID,
 					Name:        name,
 					Description: strings.TrimSpace(v.Description),
 					Language:    strings.TrimSpace(v.Language),
 					Source:      "custom",
+					OwnerScope:  scope,
 					Provider:    strings.TrimSpace(v.Provider),
 					TargetModel: strings.TrimSpace(v.TargetModel),
-					Tags:        []string{"我的音色"},
+					Tags:        []string{tag},
 				})
 			}
 		}

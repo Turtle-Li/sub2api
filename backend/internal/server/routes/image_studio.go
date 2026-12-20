@@ -18,7 +18,7 @@ func registerImageStudioRoutes(authenticated *gin.RouterGroup, h *handler.Handle
 		studio.GET("/keys", h.BatchImage.ImageStudioWalletDirectory(settings), h.APIKey.ListImageStudioKeys)
 		wallet := studio.Group("/wallet", middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize))
 		admit := h.BatchImage.ImageStudioWalletSession(settings, true)
-		wallet.POST("/batches", admit, policy, h.BatchImage.Submit)
+		wallet.POST("/batches", admit, handler.ResolveAssetReferenceMiddleware(h.TeamWorkspace), policy, h.BatchImage.Submit)
 		wallet.GET("/batches/models", admit, policy, h.BatchImage.Models)
 		registerImageStudioBatchHistory(wallet.Group("", h.BatchImage.ImageStudioWalletSession(settings, false)), h.BatchImage)
 	} else {
@@ -27,7 +27,7 @@ func registerImageStudioRoutes(authenticated *gin.RouterGroup, h *handler.Handle
 	legacy := studio.Group("", middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize),
 		middleware.ImageStudioKeyAuth(keys, subscriptions, cfg), middleware.GroupModelAllowlist(),
 		middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter))
-	legacy.POST("/batches", policy, h.BatchImage.Submit)
+	legacy.POST("/batches", handler.ResolveAssetReferenceMiddleware(h.TeamWorkspace), policy, h.BatchImage.Submit)
 	legacy.GET("/batches/models", policy, h.BatchImage.Models)
 	registerImageStudioBatchHistory(legacy, h.BatchImage)
 }

@@ -95,6 +95,82 @@ func (h *TeamWorkspaceHandler) RevokeTeamVoiceQuotaRequest(c *gin.Context) {
 	teamResult(c, rec, err, false)
 }
 
+func (h *TeamWorkspaceHandler) CreateTeamVoiceCapacityRequest(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	in, ok := teamBody[service.TeamVoiceCapacityRequestCreate](c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamVoiceCapacityRequestStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamDisabled)
+		return
+	}
+	rec, err := store.CreateTeamVoiceCapacityRequest(c.Request.Context(), team, actor, in)
+	teamResult(c, rec, err, true)
+}
+
+func (h *TeamWorkspaceHandler) CancelTeamVoiceCapacityRequest(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	reqID, ok := teamParam(c, "request_id")
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamVoiceCapacityRequestStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamDisabled)
+		return
+	}
+	rec, err := store.CancelTeamVoiceCapacityRequest(c.Request.Context(), team, actor, reqID)
+	teamResult(c, rec, err, false)
+}
+
+func (h *TeamWorkspaceHandler) AdminListTeamVoiceCapacityRequests(c *gin.Context) {
+	if _, ok := teamActor(c); !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamVoiceCapacityRequestStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamDisabled)
+		return
+	}
+	status := strings.TrimSpace(c.Query("status"))
+	items, err := store.ListAdminTeamVoiceCapacityRequests(c.Request.Context(), status, 100)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
+}
+
+func (h *TeamWorkspaceHandler) AdminReviewTeamVoiceCapacityRequest(c *gin.Context) {
+	actor, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	reqID, ok := teamParam(c, "request_id")
+	if !ok {
+		return
+	}
+	in, ok := teamBody[service.TeamVoiceCapacityRequestReview](c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamVoiceCapacityRequestStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamDisabled)
+		return
+	}
+	rec, err := store.ReviewAdminTeamVoiceCapacityRequest(c.Request.Context(), actor, reqID, in)
+	teamResult(c, rec, err, false)
+}
+
 // DeleteTeamVoice deletes a team-owned shared voice after deleting it on the upstream provider
 // so the provider's fixed voice slot limit (e.g., 1,000 per DashScope account) is freed.
 func (h *TeamWorkspaceHandler) DeleteTeamVoice(gw *OpenAIGatewayHandler) gin.HandlerFunc {

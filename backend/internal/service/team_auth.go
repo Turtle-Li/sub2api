@@ -193,6 +193,13 @@ const (
 	DefaultTeamConcurrency = 50
 	// DefaultTeamMemberConcurrency is the default per-member team concurrency limit for new members.
 	DefaultTeamMemberConcurrency = 5
+	// DefaultTeamMaxCustomVoices is the default shared custom-voice pool cap for newly created teams.
+	DefaultTeamMaxCustomVoices = 3
+	// DefaultTeamStorageQuotaMB is the default base cloud storage quota (1 GB) for teams.
+	// Effective team storage quota = 0 if base == 0 (disabled), else max(base, recharge_tier_quota_mb).
+	DefaultTeamStorageQuotaMB = 1024
+	// DefaultTeamMaxPersistentAssets is the default cap on long-term saved non-voice digital assets per team.
+	DefaultTeamMaxPersistentAssets = 5
 
 	WalletBillingModePersonal         = "personal"
 	WalletBillingModeTeam             = "team"

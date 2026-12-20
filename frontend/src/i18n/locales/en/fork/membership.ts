@@ -42,7 +42,7 @@ export default {
   ruleThreshold: 'Thresholds use total recharged and must increase level by level. Leave blank to keep a level closed. Existing users are re-levelled under new thresholds and may move up or down.',
   ruleConcurrency: 'Tier concurrency acts as a floor for all new and existing users: effective concurrency is the higher of account concurrency and tier concurrency (unlimited 0 stays unlimited, and higher manual values always win without overwriting account records).',
   ruleCloud: 'Cloud storage quota and retention apply across Image Studio and Video Studio. Items past retention or over quota are cleaned up oldest-first without blocking new creations.',
-  ruleCustomVoices: 'Voice limit caps how many active custom voices each user can hold (0–20; blank uses defaults: Lv.0–1 = 1, Lv.2–3 = 2, Lv.4 = 3, Lv.5 = 4, Lv.6 = 5).',
+  ruleCustomVoices: 'Voice limit caps how many active personal custom voices each user can hold (0–20; blank uses defaults: Lv.0 = 0, Lv.1 = 1, Lv.2 = 2, Lv.3 = 3, Lv.4 = 4, Lv.5 = 5, Lv.6 = 6). Team shared voices are counted separately using the team limit (default 3) or team tier floor.',
   ruleNote: 'Describe only what you already provide. The note does not grant any access.',
   unsaved: 'Edited', draftCount: '{n} level(s) with unpublished changes', noChanges: 'No unpublished changes', published: 'Membership rules published.',
   review: 'Review and publish', publish: 'Publish rules', discardDraft: 'Undo changes',

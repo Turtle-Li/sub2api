@@ -29,6 +29,7 @@ export interface PendingRemindersSummary {
     total: number
     pending_invoice_requests: number
     pending_support_kb_gaps?: number
+    pending_team_voice_capacity_requests?: number
   }
 }
 

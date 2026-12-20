@@ -43,28 +43,48 @@
             <button
               type="button"
               role="tab"
+              :aria-selected="adminTab === 'voice_capacity'"
+              data-test="admin-tab-voice-capacity"
+              class="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-all"
+              :class="adminTab === 'voice_capacity'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-white dark:text-zinc-950'
+                : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-white'"
+              @click="switchAdminTab('voice_capacity')"
+            >
+              <span>声纹扩容申请</span>
+              <span
+                v-if="pendingVoiceCapacityCount > 0"
+                data-test="admin-voice-capacity-pending-badge"
+                class="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white"
+              >
+                {{ pendingVoiceCapacityCount }}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
               :aria-selected="adminTab === 'redeem_codes'"
               data-test="admin-tab-redeem-codes"
               class="rounded-full px-4 py-1.5 text-xs font-medium transition-all"
               :class="adminTab === 'redeem_codes'
                 ? 'bg-white text-gray-900 shadow-sm dark:bg-white dark:text-zinc-950'
                 : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-white'"
-              @click="adminTab = 'redeem_codes'"
+              @click="switchAdminTab('redeem_codes')"
             >
               {{ t('team.admin.tabRedeemCodes') }}
             </button>
           </div>
 
           <button
-            v-if="adminTab === 'teams'"
+            v-if="adminTab === 'teams' || adminTab === 'voice_capacity'"
             type="button"
             class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 disabled:opacity-50 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-white/25 dark:hover:bg-white/[0.08]"
-            :disabled="loading"
-            @click="loadTeams"
+            :disabled="loading || loadingCapacityRequests"
+            @click="adminTab === 'voice_capacity' ? loadVoiceCapacityRequests() : refreshTeamsAndCapacity()"
           >
             <svg
               class="h-3.5 w-3.5"
-              :class="loading ? 'animate-spin' : ''"
+              :class="loading || loadingCapacityRequests ? 'animate-spin' : ''"
               fill="none"
               viewBox="0 0 24 24"
               stroke="currentColor"
@@ -80,8 +100,142 @@
       <!-- Enterprise Redeem Codes Panel -->
       <AdminTeamRedeemCodesPanel v-if="adminTab === 'redeem_codes'" />
 
+      <!-- Team Voice Capacity Expansion Requests Panel -->
+      <div
+        v-else-if="adminTab === 'voice_capacity'"
+        data-test="admin-voice-capacity-panel"
+        class="space-y-4"
+      >
+        <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-dark-800">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">团队声纹上限扩容申请</h2>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-zinc-400">
+                每个团队默认享有 3 个共享声纹基础上限（若团队会员等级更高则取较高值）。审批通过后立即提升该团队基础声纹上限。
+              </p>
+            </div>
+            <div class="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 p-0.5 text-xs dark:border-white/10 dark:bg-dark-900/60">
+              <button
+                v-for="opt in capacityStatusFilterOptions"
+                :key="opt.value"
+                type="button"
+                class="rounded-full px-3 py-1 font-medium transition"
+                :class="capacityStatusFilter === opt.value
+                  ? 'bg-white text-gray-900 shadow-xs dark:bg-white dark:text-zinc-950'
+                  : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-white'"
+                @click="setCapacityStatusFilter(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-4 overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-100 text-xs dark:divide-dark-700">
+              <thead>
+                <tr class="text-left text-[11px] font-medium text-gray-500 dark:text-zinc-400">
+                  <th class="py-2.5 pr-4">申请团队</th>
+                  <th class="py-2.5 pr-4">申请人</th>
+                  <th class="py-2.5 pr-4">上限变更</th>
+                  <th class="py-2.5 pr-4">申请原因</th>
+                  <th class="py-2.5 pr-4">状态</th>
+                  <th class="py-2.5 pr-4">提交时间</th>
+                  <th class="py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                <tr v-if="loadingCapacityRequests">
+                  <td colspan="7" class="py-8 text-center text-gray-400">加载中…</td>
+                </tr>
+                <tr v-else-if="voiceCapacityRequests.length === 0">
+                  <td colspan="7" class="py-8 text-center text-gray-400">暂无符合条件的扩容申请</td>
+                </tr>
+                <tr v-for="req in voiceCapacityRequests" :key="req.id" class="hover:bg-gray-50/60 dark:hover:bg-white/[0.02]">
+                  <td class="whitespace-nowrap py-3 pr-4">
+                    <div class="font-medium text-gray-900 dark:text-white">{{ req.team_name || `团队 #${req.team_id}` }}</div>
+                    <div class="font-mono text-[11px] text-gray-400">#{{ req.team_id }}</div>
+                  </td>
+                  <td class="whitespace-nowrap py-3 pr-4">
+                    <div class="font-medium text-gray-800 dark:text-zinc-200">{{ req.requester_name || `#${req.requester_user_id}` }}</div>
+                    <div v-if="req.requester_email" class="text-[11px] text-gray-400">{{ req.requester_email }}</div>
+                  </td>
+                  <td class="whitespace-nowrap py-3 pr-4 font-mono tabular-nums">
+                    <span class="text-gray-500 dark:text-zinc-400">{{ req.current_limit }}</span>
+                    <span class="mx-1 text-gray-300 dark:text-zinc-600">→</span>
+                    <span class="font-semibold text-primary-600 dark:text-primary-400">{{ req.requested_limit }}</span>
+                    <span
+                      v-if="req.status === 'approved' && (req.approved_limit ?? 0) > 0"
+                      class="ml-1.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    >
+                      批复 {{ req.approved_limit }}
+                    </span>
+                  </td>
+                  <td class="max-w-xs py-3 pr-4 text-gray-600 dark:text-zinc-300">
+                    <div>{{ req.reason || '—' }}</div>
+                    <div v-if="req.review_note" class="mt-0.5 text-[11px] text-gray-400">
+                      审批备注：{{ req.review_note }}
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap py-3 pr-4">
+                    <span class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium" :class="capacityStatusClass(req.status)">
+                      {{ capacityStatusLabel(req.status) }}
+                    </span>
+                  </td>
+                  <td class="whitespace-nowrap py-3 pr-4 text-gray-500 tabular-nums dark:text-zinc-400">
+                    {{ formatDateTime(req.created_at) }}
+                  </td>
+                  <td class="whitespace-nowrap py-3 text-right">
+                    <div v-if="req.status === 'pending'" class="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        :data-test="`admin-approve-capacity-${req.id}`"
+                        class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-emerald-700"
+                        @click="openCapacityReviewModal(req, 'approve')"
+                      >
+                        批准扩容
+                      </button>
+                      <button
+                        type="button"
+                        :data-test="`admin-reject-capacity-${req.id}`"
+                        class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10"
+                        @click="openCapacityReviewModal(req, 'reject')"
+                      >
+                        驳回
+                      </button>
+                    </div>
+                    <span v-else class="text-[11px] text-gray-400">
+                      {{ req.reviewed_at ? formatDateTime(req.reviewed_at) : '—' }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <!-- Teams Overview & Table -->
       <template v-else>
+        <!-- Pending Voice Capacity Requests Alert Banner -->
+        <div
+          v-if="pendingVoiceCapacityCount > 0"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+        >
+          <div class="flex items-center gap-2">
+            <span class="inline-flex h-2 w-2 rounded-full bg-amber-500" />
+            <span>
+              当前有 <strong class="font-mono font-semibold">{{ pendingVoiceCapacityCount }}</strong> 条团队声纹上限扩容申请待审批，审批通过后将立即生效。
+            </span>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-amber-700"
+            @click="switchAdminTab('voice_capacity')"
+          >
+            立即处理
+          </button>
+        </div>
+
         <!-- 4-Card Summary KPI Strip -->
         <div class="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
           <div class="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
@@ -364,12 +518,30 @@
                         Lv.{{ team.membership_level }}
                       </span>
                     </div>
-                    <div class="mt-1.5 flex items-center gap-2 text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
+                    <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
                       <span>成员 {{ team.member_count ?? 1 }}/{{ team.max_members ?? 50 }}</span>
                       <span class="text-gray-300 dark:text-zinc-600">·</span>
                       <span>RPM {{ team.rpm_limit || t('team.common.unlimited') }}</span>
                       <span class="text-gray-300 dark:text-zinc-600">·</span>
-                      <span>声纹 {{ team.membership_max_custom_voices ?? 0 }}</span>
+                      <span
+                        :title="`团队已用声纹 ${team.used_custom_voices ?? 0} / 有效上限 ${team.effective_max_custom_voices ?? team.max_custom_voices ?? 3}（基础 ${team.max_custom_voices ?? 3} · 等级保底 ${team.membership_max_custom_voices ?? 0}）`"
+                      >
+                        声纹 {{ team.used_custom_voices ?? 0 }}/{{ team.effective_max_custom_voices ?? team.max_custom_voices ?? team.membership_max_custom_voices ?? 0 }}
+                      </span>
+                      <span class="text-gray-300 dark:text-zinc-600">·</span>
+                      <span
+                        :title="`团队云空间已用 ${formatStorageBytes(team.used_storage_bytes)} / 有效上限 ${formatStorageMB(team.effective_storage_quota_mb ?? team.storage_quota_mb ?? 1024)}（基础 ${formatStorageMB(team.storage_quota_mb ?? 1024)} · 充值等级保底 ${formatStorageMB(team.membership_storage_quota_mb ?? 512)}）`"
+                      >
+                        云盘 {{ formatStorageMB(team.effective_storage_quota_mb ?? team.storage_quota_mb ?? 1024) }}
+                      </span>
+                      <button
+                        v-if="(team.pending_voice_capacity_requests ?? 0) > 0"
+                        type="button"
+                        class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 transition hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-300"
+                        @click="switchAdminTab('voice_capacity')"
+                      >
+                        扩容待审 ({{ team.pending_voice_capacity_requests }})
+                      </button>
                     </div>
                   </td>
 
@@ -868,7 +1040,8 @@
             <div class="mt-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
               团队会员等级 Lv.{{ quotasTeam.membership_level ?? 0 }}
               <span v-if="quotasTeam.membership_concurrency"> · 会员保底并发 {{ quotasTeam.membership_concurrency }}</span>
-              · 声纹配额 {{ quotasTeam.membership_max_custom_voices ?? 0 }}
+              · 有效声纹上限 {{ quotasTeam.effective_max_custom_voices ?? quotasTeam.max_custom_voices ?? 3 }}（已用 {{ quotasTeam.used_custom_voices ?? 0 }}）
+              · 有效云空间 {{ formatStorageMB(quotasTeam.effective_storage_quota_mb ?? quotasTeam.storage_quota_mb ?? 1024) }}（已用 {{ formatStorageBytes(quotasTeam.used_storage_bytes) }}）
             </div>
           </div>
 
@@ -889,9 +1062,33 @@
               <label class="input-label">最大 API Key 数（1–5000）</label>
               <input v-model.number="quotasForm.max_api_keys" type="number" min="1" max="5000" required class="input mt-1 w-full font-mono" />
             </div>
+            <div>
+              <label class="input-label">团队共享声纹基础上限（默认 3，0=禁用）</label>
+              <input
+                v-model.number="quotasForm.max_custom_voices"
+                data-test="admin-team-max-custom-voices-input"
+                type="number"
+                min="0"
+                max="200"
+                required
+                class="input mt-1 w-full font-mono"
+              />
+            </div>
+            <div>
+              <label class="input-label">团队云空间基础上限（MB，默认 1024=1GB，0=禁用）</label>
+              <input
+                v-model.number="quotasForm.storage_quota_mb"
+                data-test="admin-team-storage-quota-input"
+                type="number"
+                min="0"
+                max="1048576"
+                required
+                class="input mt-1 w-full font-mono"
+              />
+            </div>
           </div>
           <p class="rounded-lg bg-gray-50 px-3 py-2 text-[11px] leading-5 text-gray-500 dark:bg-dark-900/60 dark:text-zinc-400">
-            团队总并发池取「基础并发」与「团队会员等级保底并发」较高值；新成员默认单人团队上限为 5，且员工走团队钱包时自动按 <strong class="font-medium text-gray-700 dark:text-zinc-200">max(成员团队分配, 个人有效并发)</strong> 生效；走个人钱包时团队并发不参与计算。
+            并发、声纹上限与团队云空间采用一致规则：设为 0 表示禁用，否则自动取「团队基础配置」与「团队累计充值等级保底」较高值，且与成员个人空间完全隔离。
           </p>
         </form>
         <template #footer>
@@ -899,6 +1096,73 @@
             <button type="button" class="btn btn-secondary" @click="quotasTeam = null">{{ t('team.common.cancel') }}</button>
             <button type="submit" form="admin-team-quotas-form" class="btn btn-primary" :disabled="submittingQuotas">
               {{ submittingQuotas ? t('team.common.saving') : t('team.common.save') }}
+            </button>
+          </div>
+        </template>
+      </BaseDialog>
+
+      <!-- Review Team Voice Capacity Expansion Request Modal -->
+      <BaseDialog
+        :show="!!capacityReviewTarget"
+        :title="capacityReviewAction === 'approve' ? '批准团队声纹上限扩容' : '驳回团队声纹上限扩容'"
+        width="normal"
+        @close="capacityReviewTarget = null"
+      >
+        <form
+          v-if="capacityReviewTarget"
+          id="admin-voice-capacity-review-form"
+          class="space-y-4"
+          @submit.prevent="submitCapacityReview"
+        >
+          <div class="rounded-xl bg-gray-50 p-3.5 text-xs text-gray-700 dark:bg-dark-900/60 dark:text-zinc-200">
+            <p class="font-semibold text-gray-900 dark:text-white">
+              {{ capacityReviewTarget.team_name || `团队 #${capacityReviewTarget.team_id}` }} (#{{ capacityReviewTarget.team_id }})
+            </p>
+            <p class="mt-1">
+              申请人：{{ capacityReviewTarget.requester_name || `#${capacityReviewTarget.requester_user_id}` }}
+              · 当前生效上限 <strong class="font-mono">{{ capacityReviewTarget.current_limit }}</strong>
+              → 期望上限 <strong class="font-mono text-primary-600 dark:text-primary-400">{{ capacityReviewTarget.requested_limit }}</strong>
+            </p>
+            <p v-if="capacityReviewTarget.reason" class="mt-1 text-gray-500 dark:text-zinc-400">
+              申请说明：{{ capacityReviewTarget.reason }}
+            </p>
+          </div>
+
+          <div v-if="capacityReviewAction === 'approve'">
+            <label class="input-label">实际批准上限（个，{{ capacityReviewTarget.current_limit }}–200）</label>
+            <input
+              v-model.number="capacityReviewForm.approved_limit"
+              data-test="admin-capacity-approved-limit-input"
+              type="number"
+              :min="capacityReviewTarget.current_limit"
+              max="200"
+              required
+              class="input mt-1 w-full font-mono"
+            />
+          </div>
+
+          <div>
+            <label class="input-label">审批备注（可选）</label>
+            <input
+              v-model.trim="capacityReviewForm.review_note"
+              type="text"
+              maxlength="300"
+              class="input mt-1 w-full"
+              :placeholder="capacityReviewAction === 'approve' ? '例如：已核实业务需求，同意扩容' : '请说明驳回原因'"
+            />
+          </div>
+        </form>
+        <template #footer>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="btn btn-secondary" @click="capacityReviewTarget = null">{{ t('team.common.cancel') }}</button>
+            <button
+              type="submit"
+              form="admin-voice-capacity-review-form"
+              class="btn"
+              :class="capacityReviewAction === 'approve' ? 'btn-primary' : 'bg-rose-600 text-white hover:bg-rose-700'"
+              :disabled="submittingCapacityReview"
+            >
+              {{ submittingCapacityReview ? t('team.common.saving') : (capacityReviewAction === 'approve' ? '确认批准并扩容' : '确认驳回') }}
             </button>
           </div>
         </template>
@@ -977,19 +1241,29 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import AdminTeamRedeemCodesPanel from '@/components/admin/team/AdminTeamRedeemCodesPanel.vue'
 import AdminTeamSubscriptionDialog from '@/components/admin/team/AdminTeamSubscriptionDialog.vue'
 import { adminTeamAPI } from '@/api/team'
+import { formatStorageBytes, formatStorageMB } from '@/api/digitalAsset'
 import { getAll as getAllAdminGroups } from '@/api/admin/groups'
 import { useAppStore } from '@/stores/app'
+import { tryUseReminderStore } from '@/stores/reminders'
 import { useStepUp } from '@/composables/useStepUp'
 import type { AdminGroup } from '@/types'
-import type { Team, TeamAdminAllowedGroupInput, TeamLedgerEntry, TeamStatus, TeamWallet } from '@/types/team'
+import type {
+  Team,
+  TeamAdminAllowedGroupInput,
+  TeamLedgerEntry,
+  TeamStatus,
+  TeamVoiceCapacityRequest,
+  TeamWallet,
+} from '@/types/team'
 import {
   extractTeamErrorMessage,
   formatCredit,
@@ -999,15 +1273,35 @@ import {
 } from '@/features/team-workspace/utils'
 
 const { t } = useI18n()
+const route = useRoute()
 const appStore = useAppStore()
+const reminderStore = tryUseReminderStore()
 const stepUp = useStepUp()
 
-const adminTab = ref<'teams' | 'redeem_codes'>('teams')
+const adminTab = ref<'teams' | 'voice_capacity' | 'redeem_codes'>('teams')
 const subscriptionTeam = ref<Team | null>(null)
 
 const loading = ref(false)
 const teams = ref<Team[]>([])
 const adminGroups = ref<AdminGroup[]>([])
+
+const loadingCapacityRequests = ref(false)
+const voiceCapacityRequests = ref<TeamVoiceCapacityRequest[]>([])
+const pendingVoiceCapacityCount = ref(0)
+const capacityStatusFilter = ref<'pending' | 'all' | 'approved' | 'rejected'>('pending')
+const capacityStatusFilterOptions: Array<{ value: 'pending' | 'all' | 'approved' | 'rejected'; label: string }> = [
+  { value: 'pending', label: '待审批' },
+  { value: 'all', label: '全部' },
+  { value: 'approved', label: '已批准' },
+  { value: 'rejected', label: '已驳回' },
+]
+const capacityReviewTarget = ref<TeamVoiceCapacityRequest | null>(null)
+const capacityReviewAction = ref<'approve' | 'reject'>('approve')
+const submittingCapacityReview = ref(false)
+const capacityReviewForm = reactive({
+  approved_limit: 5,
+  review_note: '',
+})
 
 const searchQuery = ref('')
 const statusFilter = ref<'all' | TeamStatus>('all')
@@ -1197,6 +1491,8 @@ const quotasForm = reactive({
   rpm_limit: 0,
   max_members: 50,
   max_api_keys: 200,
+  max_custom_voices: 3,
+  storage_quota_mb: 1024,
 })
 
 const parsedGlobalRateFactor = computed<number | null>(() => {
@@ -1260,6 +1556,126 @@ const estimatedNewBalance = computed(() => {
 
 function customRateCount(team: Team): number {
   return Object.keys(team.group_rate_multipliers || {}).length
+}
+
+function switchAdminTab(tab: 'teams' | 'voice_capacity' | 'redeem_codes') {
+  adminTab.value = tab
+  if (tab === 'voice_capacity') {
+    void loadVoiceCapacityRequests()
+  }
+}
+
+function applyRouteTab() {
+  const raw = String(route.query?.tab || '').trim().toLowerCase()
+  if (raw === 'voice-capacity' || raw === 'voice_capacity') {
+    adminTab.value = 'voice_capacity'
+  } else if (raw === 'redeem-codes' || raw === 'redeem_codes') {
+    adminTab.value = 'redeem_codes'
+  }
+}
+
+async function loadVoiceCapacityRequests() {
+  if (typeof adminTeamAPI.listVoiceCapacityRequests !== 'function') return
+  loadingCapacityRequests.value = true
+  try {
+    const statusParam = capacityStatusFilter.value === 'all' ? 'all' : capacityStatusFilter.value
+    const list = await adminTeamAPI.listVoiceCapacityRequests(statusParam)
+    voiceCapacityRequests.value = list
+    if (capacityStatusFilter.value === 'pending') {
+      pendingVoiceCapacityCount.value = list.length
+    } else {
+      pendingVoiceCapacityCount.value = list.filter((r) => r.status === 'pending').length
+    }
+  } catch (err) {
+    appStore.showError(extractTeamErrorMessage(err))
+  } finally {
+    loadingCapacityRequests.value = false
+  }
+}
+
+async function refreshPendingVoiceCapacityCount() {
+  if (typeof adminTeamAPI.listVoiceCapacityRequests !== 'function') return
+  try {
+    const pending = await adminTeamAPI.listVoiceCapacityRequests('pending')
+    pendingVoiceCapacityCount.value = pending.length
+    if (capacityStatusFilter.value === 'pending') {
+      voiceCapacityRequests.value = pending
+    }
+  } catch {
+    // non-fatal badge fetch
+  }
+}
+
+function setCapacityStatusFilter(status: 'pending' | 'all' | 'approved' | 'rejected') {
+  capacityStatusFilter.value = status
+  void loadVoiceCapacityRequests()
+}
+
+function openCapacityReviewModal(req: TeamVoiceCapacityRequest, action: 'approve' | 'reject') {
+  capacityReviewTarget.value = req
+  capacityReviewAction.value = action
+  capacityReviewForm.approved_limit = Math.max(req.requested_limit, req.current_limit)
+  capacityReviewForm.review_note = ''
+}
+
+async function submitCapacityReview() {
+  const target = capacityReviewTarget.value
+  if (!target) return
+  submittingCapacityReview.value = true
+  try {
+    const action = capacityReviewAction.value
+    await stepUp.run(() =>
+      adminTeamAPI.reviewVoiceCapacityRequest(target.id, {
+        action,
+        ...(action === 'approve'
+          ? { approved_limit: Number(capacityReviewForm.approved_limit) || target.requested_limit }
+          : {}),
+        review_note: capacityReviewForm.review_note,
+      })
+    )
+    appStore.showSuccess(action === 'approve' ? '已批准该团队声纹上限扩容' : '已驳回该声纹扩容申请')
+    capacityReviewTarget.value = null
+    await Promise.all([loadVoiceCapacityRequests(), loadTeams()])
+    void reminderStore?.fetchSummary(true)
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'STEP_UP_CANCELLED') {
+      appStore.showError(extractTeamErrorMessage(err))
+    }
+  } finally {
+    submittingCapacityReview.value = false
+  }
+}
+
+function capacityStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending':
+      return '待审批'
+    case 'approved':
+      return '已批准'
+    case 'rejected':
+      return '已驳回'
+    case 'cancelled':
+      return '已取消'
+    default:
+      return status
+  }
+}
+
+function capacityStatusClass(status: string): string {
+  switch (status) {
+    case 'pending':
+      return 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+    case 'approved':
+      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+    case 'rejected':
+      return 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+    default:
+      return 'bg-gray-100 text-gray-600 dark:bg-white/[0.06] dark:text-gray-300'
+  }
+}
+
+async function refreshTeamsAndCapacity() {
+  await Promise.all([loadTeams(), refreshPendingVoiceCapacityCount()])
 }
 
 async function loadTeams() {
@@ -1400,6 +1816,8 @@ function openQuotasModal(team: Team) {
   quotasForm.rpm_limit = team.rpm_limit ?? 0
   quotasForm.max_members = team.max_members ?? 50
   quotasForm.max_api_keys = team.max_api_keys ?? 200
+  quotasForm.max_custom_voices = team.max_custom_voices ?? 3
+  quotasForm.storage_quota_mb = team.storage_quota_mb ?? 1024
 }
 
 async function submitQuotas() {
@@ -1412,6 +1830,8 @@ async function submitQuotas() {
         rpm_limit: Number(quotasForm.rpm_limit) || 0,
         max_members: Number(quotasForm.max_members) || 1,
         max_api_keys: Number(quotasForm.max_api_keys) || 1,
+        max_custom_voices: Math.max(0, Math.min(200, Math.trunc(Number(quotasForm.max_custom_voices) || 0))),
+        storage_quota_mb: Math.max(0, Math.min(1048576, Math.trunc(Number(quotasForm.storage_quota_mb) || 0))),
       })
     )
     appStore.showSuccess(t('team.common.save'))
@@ -1481,8 +1901,24 @@ async function openWalletDrawer(team: Team) {
   }
 }
 
+watch(
+  () => route.query?.tab,
+  () => {
+    applyRouteTab()
+    if (adminTab.value === 'voice_capacity') {
+      void loadVoiceCapacityRequests()
+    }
+  }
+)
+
 onMounted(() => {
+  applyRouteTab()
   void loadTeams()
+  if (adminTab.value === 'voice_capacity') {
+    void loadVoiceCapacityRequests()
+  } else {
+    void refreshPendingVoiceCapacityCount()
+  }
   window.addEventListener('click', handleGlobalClick)
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('scroll', closeActionMenu, true)

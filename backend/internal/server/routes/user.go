@@ -94,6 +94,9 @@ func registerUserPrincipalRoutes(
 			if h.OpenAIGateway != nil {
 				customVoices := user.Group("/custom-voices")
 				{
+					if h.CLIOAuth != nil {
+						customVoices.GET("/summary", h.CLIOAuth.UserCustomVoiceSummary)
+					}
 					customVoices.GET("", h.OpenAIGateway.UserListCustomVoices)
 					customVoices.GET("/:voice_id", h.OpenAIGateway.UserGetCustomVoice)
 					customVoices.PATCH("/:voice_id", h.OpenAIGateway.UserUpdateCustomVoice)

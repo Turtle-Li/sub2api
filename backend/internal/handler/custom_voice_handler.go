@@ -331,8 +331,21 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 		return
 	}
 
+	enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency, chargeErr := h.gatewayService.ResolveVoiceEnrollmentCharge(c.Request.Context())
+	if chargeErr != nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Failed to resolve custom voice enrollment pricing")
+		return
+	}
+	if enrollmentSettlementCost > 0 && apiKey.User != nil {
+		// Custom voice enrollment requires permanent balance only (bonus balance is disallowed).
+		if apiKey.User.Balance < enrollmentSettlementCost {
+			h.errorResponse(c, http.StatusPaymentRequired, "insufficient_balance", fmt.Sprintf("永久余额不足，创建自定义声纹需支付 %.4g %s（不支持赠金抵扣）", configuredPrice, configuredCurrency))
+			return
+		}
+	}
+
 	if targetPlatform == service.PlatformGrok {
-		h.createGrokIsolatedCustomVoice(c, apiKey, authSubject.UserID, parsed)
+		h.createGrokIsolatedCustomVoice(c, apiKey, authSubject.UserID, parsed, enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency)
 		return
 	}
 	if targetPlatform != service.PlatformOpenAI {
@@ -340,7 +353,7 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 		return
 	}
 
-	h.createDashScopeIsolatedCustomVoice(c, apiKey, authSubject.UserID, resolvedModel, parsed)
+	h.createDashScopeIsolatedCustomVoice(c, apiKey, authSubject.UserID, resolvedModel, parsed, enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency)
 }
 
 func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
@@ -349,6 +362,10 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 	userID int64,
 	targetModel string,
 	parsed *parsedCustomVoiceCreateInput,
+	settlementCost float64,
+	settlementCurrency string,
+	configuredPrice float64,
+	configuredCurrency string,
 ) {
 	if strings.TrimSpace(parsed.AudioDataURI) == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "audio sample (base64 data URI, URL, or multipart file) is required")
@@ -500,19 +517,21 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		groupID = &g
 	}
 	record := &service.UserCustomVoice{
-		PublicID:        service.GenerateCustomVoicePublicID(),
-		UserID:          userID,
-		APIKeyID:        &apiKeyID,
-		GroupID:         groupID,
-		AccountID:       selectedAccount.ID,
-		Provider:        service.CustomVoiceProviderDashScope,
-		Platform:        selectedAccount.Platform,
-		TargetModel:     enrollRes.TargetModel,
-		PreferredName:   displayName,
-		Description:     parsed.Description,
-		Language:        parsed.Language,
-		UpstreamVoiceID: enrollRes.UpstreamVoiceID,
-		Status:          "ready",
+		PublicID:           service.GenerateCustomVoicePublicID(),
+		UserID:             userID,
+		APIKeyID:           &apiKeyID,
+		GroupID:            groupID,
+		AccountID:          selectedAccount.ID,
+		Provider:           service.CustomVoiceProviderDashScope,
+		Platform:           selectedAccount.Platform,
+		TargetModel:        enrollRes.TargetModel,
+		PreferredName:      displayName,
+		Description:        parsed.Description,
+		Language:           parsed.Language,
+		UpstreamVoiceID:    enrollRes.UpstreamVoiceID,
+		Status:             "ready",
+		EnrollmentCost:     configuredPrice,
+		EnrollmentCurrency: configuredCurrency,
 		Metadata: map[string]any{
 			"upstream_request_id": enrollRes.RequestID,
 		},
@@ -545,6 +564,19 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		return
 	}
 
+	if settlementCost > 0 {
+		billCtx, billCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+		if billErr := h.gatewayService.BillVoiceEnrollment(billCtx, apiKey, selectedAccount, "apikey_voice:"+record.PublicID, settlementCost, settlementCurrency); billErr != nil {
+			reqLog.Error("custom_voices.bill_enrollment_failed",
+				zap.String("voice_id", record.PublicID),
+				zap.Float64("amount", settlementCost),
+				zap.String("currency", settlementCurrency),
+				zap.Error(billErr),
+			)
+		}
+		billCancel()
+	}
+
 	c.JSON(http.StatusCreated, record)
 }
 
@@ -553,6 +585,10 @@ func (h *OpenAIGatewayHandler) createGrokIsolatedCustomVoice(
 	apiKey *service.APIKey,
 	userID int64,
 	parsed *parsedCustomVoiceCreateInput,
+	settlementCost float64,
+	settlementCurrency string,
+	configuredPrice float64,
+	configuredCurrency string,
 ) {
 	if len(parsed.RawBody) == 0 {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "JSON request body is required for Grok custom voices")
@@ -642,25 +678,40 @@ func (h *OpenAIGatewayHandler) createGrokIsolatedCustomVoice(
 		groupID = &g
 	}
 	record := &service.UserCustomVoice{
-		PublicID:        service.GenerateCustomVoicePublicID(),
-		UserID:          userID,
-		APIKeyID:        &apiKeyID,
-		GroupID:         groupID,
-		AccountID:       selectedAccount.ID,
-		Provider:        service.CustomVoiceProviderGrok,
-		Platform:        service.PlatformGrok,
-		TargetModel:     parsed.TargetModel,
-		PreferredName:   displayName,
-		Description:     parsed.Description,
-		Language:        parsed.Language,
-		UpstreamVoiceID: upstreamVoiceID,
-		Status:          "ready",
+		PublicID:           service.GenerateCustomVoicePublicID(),
+		UserID:             userID,
+		APIKeyID:           &apiKeyID,
+		GroupID:            groupID,
+		AccountID:          selectedAccount.ID,
+		Provider:           service.CustomVoiceProviderGrok,
+		Platform:           service.PlatformGrok,
+		TargetModel:        parsed.TargetModel,
+		PreferredName:      displayName,
+		Description:        parsed.Description,
+		Language:           parsed.Language,
+		UpstreamVoiceID:    upstreamVoiceID,
+		Status:             "ready",
+		EnrollmentCost:     configuredPrice,
+		EnrollmentCurrency: configuredCurrency,
 	}
 	if err := h.customVoiceService.CreateRecord(c.Request.Context(), record); err != nil {
 		_ = h.gatewayService.DeleteGrokCustomVoice(context.Background(), selectedAccount, upstreamVoiceID)
 		reqLog.Error("custom_voices.grok_persist_failed", zap.Error(err))
 		h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to save custom voice profile")
 		return
+	}
+
+	if settlementCost > 0 {
+		billCtx, billCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+		if billErr := h.gatewayService.BillVoiceEnrollment(billCtx, apiKey, selectedAccount, "apikey_voice:"+record.PublicID, settlementCost, settlementCurrency); billErr != nil {
+			reqLog.Error("custom_voices.grok_bill_enrollment_failed",
+				zap.String("voice_id", record.PublicID),
+				zap.Float64("amount", settlementCost),
+				zap.String("currency", settlementCurrency),
+				zap.Error(billErr),
+			)
+		}
+		billCancel()
 	}
 
 	c.JSON(http.StatusCreated, record)

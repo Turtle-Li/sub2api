@@ -229,7 +229,7 @@
           :writes-enabled="writesEnabled"
         />
 
-        <TeamVoicesTab
+        <TeamDigitalAssetsTab
           v-else-if="activeTab === 'voices'"
           :team="activeTeam"
           :writes-enabled="writesEnabled"
@@ -355,7 +355,7 @@ import TeamSwitcherDropdown from '@/features/team-workspace/components/TeamSwitc
 import TeamOverviewTab from '@/features/team-workspace/components/TeamOverviewTab.vue'
 import TeamMembersTab from '@/features/team-workspace/components/TeamMembersTab.vue'
 import TeamKeysTab from '@/features/team-workspace/components/TeamKeysTab.vue'
-import TeamVoicesTab from '@/features/team-workspace/components/TeamVoicesTab.vue'
+import TeamDigitalAssetsTab from '@/features/team-workspace/components/TeamDigitalAssetsTab.vue'
 import TeamProjectsReportsTab from '@/features/team-workspace/components/TeamProjectsReportsTab.vue'
 import TeamBillingTab from '@/features/team-workspace/components/TeamBillingTab.vue'
 import TeamSettingsTab from '@/features/team-workspace/components/TeamSettingsTab.vue'
@@ -429,7 +429,7 @@ const visibleTabs = computed(() => {
     { id: 'overview', label: t('team.tabs.overview') },
     { id: 'members', label: t('team.tabs.members') },
     { id: 'keys', label: t('team.tabs.keys') },
-    { id: 'voices', label: '声纹资产', badgeCount: activeTeamPendingVoiceCount.value },
+    { id: 'voices', label: '数字资产', badgeCount: activeTeamPendingVoiceCount.value },
     { id: 'reports', label: t('team.tabs.reports') },
   ]
   if (isManager.value) {

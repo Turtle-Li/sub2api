@@ -274,6 +274,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/assets',
+    name: 'DigitalAssets',
+    component: () => import('@/views/user/DigitalAssetsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: '个人数字资产'
+    }
+  },
+  {
     path: '/batch-image',
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',
@@ -682,6 +692,12 @@ const routes: RouteRecordRaw[] = [
     name: 'AdminTeams',
     component: () => import('@/views/admin/TeamsAdminView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Team Workspaces', titleKey: 'team.nav.adminTeams' }
+  },
+  {
+    path: '/admin/assets',
+    name: 'AdminDigitalAssets',
+    component: () => import('@/views/admin/DigitalAssetsAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: '云资产空间治理' }
   },
   {
     path: '/admin/rewards', name: 'AdminRewards', component: () => import('@/views/admin/RewardsAdminView.vue'),

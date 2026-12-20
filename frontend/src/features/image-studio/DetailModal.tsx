@@ -31,6 +31,7 @@ type DetailProps = {
   readonly cancel: (task: StudioTask) => Promise<void>
   readonly onVideo?: OriginalAction
   readonly onCanvas?: OriginalAction
+  readonly onSaveAsset?: OriginalAction
 }
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -73,7 +74,7 @@ function ImageAsset({ task, api, image, index, measure, onReadable, onFailed }: 
   }} onError={() => { onReadable?.(null); onFailed?.(index); setSrc(''); setError('无法显示这张图片。') }} />
 }
 
-export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas }: DetailProps) {
+export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas, onSaveAsset }: DetailProps) {
   const [archive, setArchive] = useState<Awaited<ReturnType<API['archivePreview']>> | null>(null)
   const [openingArchive, setOpeningArchive] = useState(false)
   const archiveRequest = useRef<AbortController | null>(null)
@@ -83,7 +84,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
   const [index, setIndex] = useState(0)
   const [readableIndex, setReadableIndex] = useState<number | null>(null)
   const [failedIndex, setFailedIndex] = useState<number | null>(null)
-  const [handoff, setHandoff] = useState<'video' | 'canvas' | null>(null)
+  const [handoff, setHandoff] = useState<'video' | 'canvas' | 'asset' | null>(null)
   const handoffPending = useRef(false)
   const [sizes, setSizes] = useState<Readonly<Partial<Record<number, OutputSize>>>>({})
   const [viewer, setViewer] = useState('')
@@ -128,6 +129,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
   // Opened archive items are synthesized from a signed archive, not indexed originals.
   const videoOriginal = () => onVideo && !archive && readableIndex === index && failedIndex !== index ? api.originalLocator(task, index) : null
   const canvasOriginal = () => onCanvas && !archive && failedIndex !== index ? api.originalLocator(task, index) : null
+  const saveAssetOriginal = () => onSaveAsset && !archive && failedIndex !== index ? api.originalLocator(task, index) : null
 
   async function openVideo() {
     if (handoffPending.current) return
@@ -155,6 +157,25 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
     setError('')
     try {
       await onCanvas(original)
+    } catch (error) {
+      if (!closed.current && dialog.current?.isConnected) setError(errorMessage(error))
+    } finally {
+      handoffPending.current = false
+      if (!closed.current && dialog.current?.isConnected) setHandoff(null)
+    }
+  }
+
+  async function openSaveAsset() {
+    if (handoffPending.current) return
+    const original = saveAssetOriginal()
+    if (!original || !onSaveAsset) { setError('原图不可用或已过期，无法存为长期资产。'); return }
+    handoffPending.current = true
+    setHandoff('asset')
+    setError('')
+    try {
+      // Dismiss native <dialog> top-layer first so Vue SaveAsPersistentAssetModal is never occluded.
+      dismiss()
+      await onSaveAsset(original)
     } catch (error) {
       if (!closed.current && dialog.current?.isConnected) setError(errorMessage(error))
     } finally {
@@ -222,6 +243,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
   const showPagination = display.canViewOutput && item.image_count > 1
   const canVideo = Boolean(videoOriginal())
   const canCanvas = Boolean(canvasOriginal())
+  const canSaveAsset = Boolean(saveAssetOriginal())
   const hasActions = display.canViewOutput || display.canOpenArchive || pending
 
   return <dialog
@@ -319,6 +341,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
         <button type="button" className="studio-detail-action-quiet" onClick={() => void download()}><DownloadIcon aria-hidden="true" />下载图片</button>
         <button type="button" className="studio-detail-action-soft" onClick={editCurrent}><EditIcon aria-hidden="true" />引用此图继续修改</button>
         {canCanvas && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openCanvas()}>{handoff === 'canvas' ? '正在加入画布…' : '加入画布'}</button>}
+        {canSaveAsset && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openSaveAsset()}>{handoff === 'asset' ? '正在打开转存…' : '存为长期资产'}</button>}
         {canVideo && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openVideo()}>{handoff === 'video' ? '正在打开视频工作台…' : '用这张图生成视频'}</button>}
       </>}
     </footer>}

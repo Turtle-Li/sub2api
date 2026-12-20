@@ -40,6 +40,7 @@ type cliVoiceInput struct {
 	Name     string `json:"name"`
 	Language string `json:"language"`
 	Text     string `json:"text"`
+	Scope    string `json:"scope,omitempty"`
 	Sample   string `json:"-"`
 }
 
@@ -119,6 +120,8 @@ func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, er
 				v.Language = value
 			case "text":
 				v.Text = value
+			case "scope":
+				v.Scope = value
 			case "provider":
 				if value != "dashscope" {
 					return v, "", service.ErrCustomVoiceInvalidRequest
@@ -135,6 +138,13 @@ func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, er
 		if len(sample) == 0 && !quote {
 			return v, "", service.ErrCustomVoiceInvalidRequest
 		}
+	}
+	v.Scope = strings.ToLower(strings.TrimSpace(v.Scope))
+	if v.Scope == "" {
+		v.Scope = "auto"
+	}
+	if v.Scope != "auto" && v.Scope != "team" && v.Scope != "personal" {
+		return v, "", service.ErrCustomVoiceInvalidRequest
 	}
 	if !service.IsDashScopeQwenTTSModel(v.Model) || len(v.Model) > 128 || len(v.Name) > 128 || len(v.Language) > 32 || len(v.Text) > 4096 {
 		return v, "", service.ErrCustomVoiceInvalidRequest

@@ -1266,6 +1266,11 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
     studioChildren.push({ label: isEn ? 'Video Studio' : '视频工作台', desc: 'Seedance · Kling', to: '/video-studio' })
   }
+  studioChildren.push({
+    label: isEn ? 'Personal Assets' : '个人数字资产',
+    desc: isEn ? 'Voices, turnarounds & digital humans' : '声纹 · 角色三视图 · 数字人底片',
+    to: '/assets',
+  })
   if (isFeatureFlagEnabled(FeatureFlags.playground)) {
     studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
   }
@@ -1337,6 +1342,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/video-studio') ||
         p.startsWith('/image-studio') ||
         p.startsWith('/creative-canvas') ||
+        p.startsWith('/assets') ||
         p.startsWith('/batch-image') ||
         p.startsWith('/playground'),
       children: studioChildren,

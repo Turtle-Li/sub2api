@@ -46,7 +46,11 @@ type UsageBillingCommand struct {
 	CLITeamID            *int64
 	CLITeamHoldRef       string
 	CLITeamHoldAmount    float64
-	BalanceCost          float64
+	// Optional CLI attribution metadata (not part of request identity fingerprint).
+	CLIGroupID     *int64
+	CLIPlatform    string
+	CLIBillingMode string
+	BalanceCost    float64
 	SubscriptionCost     float64
 	APIKeyQuotaCost      float64
 	APIKeyRateLimitCost  float64

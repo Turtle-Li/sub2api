@@ -215,14 +215,14 @@ Examples:
 Subcommands:
   list                                  List your enrolled custom voices
   get <voice_id>                        Get details of a custom voice
-  quote --model ID                      Get a zero-charge voice enrollment quote and remaining quota
+  quote --model ID [--scope SCOPE]      Get a zero-charge voice enrollment quote and dual-pool quota
   clone [flags]                         Enroll a new custom voice from a local audio sample (alias: enroll)
   update <voice_id> [flags]             Rename or update a custom voice description
   delete <voice_id>                     Delete / disable a custom voice
 
 Examples:
-  ttapi voice quote --model qwen-audio-3.1-tts-plus --json
-  ttapi voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
+  ttapi voice quote --model qwen-audio-3.1-tts-plus --scope auto --json
+  ttapi voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --scope team --json
   ttapi voice list --json
 `
 )

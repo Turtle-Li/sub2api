@@ -424,6 +424,7 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 	}
 	fs := flag.NewFlagSet("voice "+sub, flag.ContinueOnError)
 	targetModel := fs.String("model", "", "Target TTS model for the cloned voice (e.g. qwen-audio-3.1-tts-plus)")
+	scope := fs.String("scope", "", "Ownership & billing scope: auto (default), team, or personal")
 	var (
 		filePath   = new(string)
 		name       = new(string)
@@ -432,7 +433,7 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 		dryRun     = new(bool)
 		idempKey   = new(string)
 	)
-	usageLine := "ttapi voice quote --model ID [--json]"
+	usageLine := "ttapi voice quote --model ID [--scope auto|team|personal] [--json]"
 	if !forceDryRun {
 		filePath = fs.String("file", "", "Local audio sample file (WAV/MP3/M4A/OGG/FLAC, <=10 MiB)")
 		name = fs.String("name", "", "Display name for the custom voice")
@@ -440,7 +441,7 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 		sampleText = fs.String("text", "", "Optional transcript of the audio sample")
 		dryRun = fs.Bool("dry-run", false, "Quote enrollment cost and quota without uploading or enrolling")
 		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
-		usageLine = "ttapi voice clone --model ID --file AUDIO_PATH [--name NAME] [--language LANG] [--text TRANSCRIPT]"
+		usageLine = "ttapi voice clone --model ID --file AUDIO_PATH [--name NAME] [--language LANG] [--text TRANSCRIPT] [--scope auto|team|personal]"
 	}
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
@@ -452,10 +453,17 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 	if strings.TrimSpace(*targetModel) == "" {
 		return nil, errors.New("--model is required (e.g. --model qwen-audio-3.1-tts-plus)")
 	}
+	normalizedScope := strings.ToLower(strings.TrimSpace(*scope))
+	if normalizedScope != "" && normalizedScope != "auto" && normalizedScope != "team" && normalizedScope != "personal" {
+		return nil, fmt.Errorf("invalid --scope %q (must be auto, team, or personal)", *scope)
+	}
 
 	if forceDryRun || *dryRun {
 		payload := map[string]any{
 			"target_model": strings.TrimSpace(*targetModel),
+		}
+		if normalizedScope != "" {
+			payload["scope"] = normalizedScope
 		}
 		body, _ := json.Marshal(payload)
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
@@ -484,6 +492,9 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("target_model", strings.TrimSpace(*targetModel))
 	_ = mw.WriteField("provider", "dashscope")
+	if normalizedScope != "" {
+		_ = mw.WriteField("scope", normalizedScope)
+	}
 	if v := strings.TrimSpace(*name); v != "" {
 		_ = mw.WriteField("name", v)
 	}

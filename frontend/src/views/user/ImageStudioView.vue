@@ -8,6 +8,10 @@
       :payload="canvasPayload"
       @close="closeCanvasDialog"
     />
+    <SaveAsPersistentAssetModal
+      :source="saveAssetSource"
+      @close="saveAssetSource = null"
+    />
   </AppLayout>
 </template>
 <script setup lang="ts">
@@ -23,6 +27,7 @@ import { Studio } from '@/features/image-studio/Studio'
 import { isSafeStudioOriginal, type StudioOriginal } from '@/features/image-studio/workspaceAPI'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
+import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
 
 const host = ref<HTMLElement>()
@@ -33,6 +38,7 @@ const videoEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.videoStudi
 const canvasEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.creativeCanvas))
 const canvasDialogOpen = ref(false)
 const canvasPayload = shallowRef<AddToCanvasPayload | null>(null)
+const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
 let root: Root | undefined
 
 function closeCanvasDialog() {
@@ -70,6 +76,19 @@ async function openCanvas(userId: number, original: StudioOriginal) {
   await nextTick()
 }
 
+async function openSaveAsset(userId: number, original: StudioOriginal) {
+  if (auth.user?.id !== userId) throw new Error('当前不能将原图存为长期资产。')
+  if (!isSafeStudioOriginal(original)) throw new Error('原图定位无效或已过期，无法存为长期资产。')
+  saveAssetSource.value = {
+    source_kind: 'batch_image',
+    source_id: original.batchId,
+    item_id: original.itemId,
+    image_index: original.index,
+    title: `生图作品 · 第 ${original.index + 1} 张`,
+  }
+  await nextTick()
+}
+
 function render() {
   const userId = auth.user?.id
   root?.render(userId ? createElement(Studio, {
@@ -79,6 +98,7 @@ function render() {
     onOpenMembership: () => { void router.push('/membership') },
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
+    onSaveAsset: (original: StudioOriginal) => openSaveAsset(userId, original),
   }) : null)
 }
 onMounted(() => { if (host.value) { root = createRoot(host.value); render() } })

@@ -94,6 +94,7 @@ export default {
     voiceCloneTitle: 'Custom Voice Cloning',
     voiceCloneDesc: 'Clone a custom voice from a short audio sample for narration and character voiceovers.',
     voiceCloneUnit: '/ voice',
+    voiceCloneBillingHint: 'One-time permanent balance charge · Non-refundable on delete',
     voiceCloneQuota: 'Default quota: {n} custom voice(s) per account',
     voiceCloneSupported: 'Supported models: {models}',
   },

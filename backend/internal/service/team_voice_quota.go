@@ -13,29 +13,110 @@ import (
 )
 
 var (
-	ErrTeamVoiceQuotaExhausted         = infraerrors.Conflict("TEAM_VOICE_QUOTA_EXHAUSTED", "团队声纹总配额已满，请先删除闲置团队声纹释放上游槽位，或升级团队会员等级。")
-	ErrTeamVoiceApprovalRequired       = infraerrors.Forbidden("TEAM_VOICE_QUOTA_APPROVAL_REQUIRED", "当前无可用的个人声纹配额；如需使用团队声纹配额，请先在团队工作区向管理员提交申请。")
-	ErrTeamVoiceDeleteForbidden        = infraerrors.Forbidden("TEAM_VOICE_DELETE_FORBIDDEN", "团队共享声纹属于团队资产，仅支持由团队管理员在团队工作区删除。")
-	ErrTeamVoiceRequestLimit           = infraerrors.Conflict("TEAM_VOICE_REQUEST_LIMIT", "您当前待审批的声纹配额申请过多，请等待管理员处理后再提交。")
-	ErrTeamVoiceRequestNotFound        = infraerrors.NotFound("TEAM_VOICE_REQUEST_NOT_FOUND", "声纹配额申请记录不存在。")
-	ErrTeamVoiceRequestStateConflict   = infraerrors.Conflict("TEAM_VOICE_REQUEST_STATE_CONFLICT", "当前申请状态不允许执行此操作。")
-	ErrTeamVoiceUpstreamDeleteFailed   = infraerrors.ServiceUnavailable("TEAM_VOICE_UPSTREAM_DELETE_FAILED", "上游声纹删除失败，暂未释放本地与上游槽位，请稍后重试。")
-	ErrVoiceCleanupAccountMissing      = errors.New("bound upstream account missing; cannot confirm upstream voice deletion")
-	ErrVoiceCleanupUnsupportedProvider = errors.New("unsupported voice provider; cannot confirm upstream voice deletion")
+	ErrTeamVoiceQuotaExhausted               = infraerrors.Conflict("TEAM_VOICE_QUOTA_EXHAUSTED", "团队声纹总配额已满，请先删除闲置团队声纹释放上游槽位，或由团队管理员向平台申请扩充团队声纹上限。")
+	ErrTeamVoiceApprovalRequired             = infraerrors.Forbidden("TEAM_VOICE_QUOTA_APPROVAL_REQUIRED", "当前无可用的个人声纹配额；如需使用团队声纹配额，请先在团队工作区向管理员提交申请。")
+	ErrTeamVoiceDeleteForbidden              = infraerrors.Forbidden("TEAM_VOICE_DELETE_FORBIDDEN", "团队共享声纹属于团队资产，仅支持由团队管理员在团队工作区删除。")
+	ErrTeamVoiceRequestLimit                 = infraerrors.Conflict("TEAM_VOICE_REQUEST_LIMIT", "您当前待审批的声纹配额申请过多，请等待管理员处理后再提交。")
+	ErrTeamVoiceRequestNotFound              = infraerrors.NotFound("TEAM_VOICE_REQUEST_NOT_FOUND", "声纹配额申请记录不存在。")
+	ErrTeamVoiceRequestStateConflict         = infraerrors.Conflict("TEAM_VOICE_REQUEST_STATE_CONFLICT", "当前申请状态不允许执行此操作。")
+	ErrTeamVoiceCapacityRequestPending       = infraerrors.Conflict("TEAM_VOICE_CAPACITY_REQUEST_PENDING", "当前已有待平台管理员审批的团队声纹扩容申请，请等待处理或先撤回后再提交。")
+	ErrTeamVoiceCapacityLimitNotHigher       = infraerrors.BadRequest("TEAM_VOICE_CAPACITY_LIMIT_NOT_HIGHER", "申请的目标声纹上限须高于团队当前有效上限。")
+	ErrTeamVoiceCapacityRequestNotFound      = infraerrors.NotFound("TEAM_VOICE_CAPACITY_REQUEST_NOT_FOUND", "团队声纹扩容申请记录不存在。")
+	ErrTeamVoiceCapacityRequestStateConflict = infraerrors.Conflict("TEAM_VOICE_CAPACITY_REQUEST_STATE_CONFLICT", "当前扩容申请状态不允许执行此操作。")
+	ErrTeamVoiceUpstreamDeleteFailed         = infraerrors.ServiceUnavailable("TEAM_VOICE_UPSTREAM_DELETE_FAILED", "上游声纹删除失败，暂未释放本地与上游槽位，请稍后重试。")
+	ErrVoiceCleanupAccountMissing            = errors.New("bound upstream account missing; cannot confirm upstream voice deletion")
+	ErrVoiceCleanupUnsupportedProvider       = errors.New("unsupported voice provider; cannot confirm upstream voice deletion")
 )
 
 // TeamVoiceQuotaSummary summarizes a team's voice enrollment capacity and usage.
 type TeamVoiceQuotaSummary struct {
-	TeamID                 int64 `json:"team_id"`
-	MembershipLevel        int   `json:"membership_level"`
-	MaxVoices              int   `json:"max_voices"`
-	UsedVoices             int   `json:"used_voices"`
-	ReservedGrants         int   `json:"reserved_grants"`
-	AvailableVoices        int   `json:"available_voices"`
-	PendingRequests        int   `json:"pending_requests"`
-	PendingUpstreamDeletes int   `json:"pending_upstream_deletes"`
-	MyAvailableGrants      int   `json:"my_available_grants"`
-	CanManage              bool  `json:"can_manage"`
+	TeamID                 int64                     `json:"team_id"`
+	MembershipLevel        int                       `json:"membership_level"`
+	BaseMaxVoices          int                       `json:"base_max_voices"`
+	MembershipMaxVoices    int                       `json:"membership_max_voices"`
+	MaxVoices              int                       `json:"max_voices"`
+	UsedVoices             int                       `json:"used_voices"`
+	ReservedGrants         int                       `json:"reserved_grants"`
+	AvailableVoices        int                       `json:"available_voices"`
+	PendingRequests        int                       `json:"pending_requests"`
+	PendingUpstreamDeletes int                       `json:"pending_upstream_deletes"`
+	MyAvailableGrants      int                       `json:"my_available_grants"`
+	CanManage              bool                      `json:"can_manage"`
+	PendingCapacityRequest *TeamVoiceCapacityRequest `json:"pending_capacity_request,omitempty"`
+}
+
+// TeamVoiceCapacityRequest records a team admin's request to the platform admin
+// for raising the team's shared custom-voice ceiling (teams.max_custom_voices).
+type TeamVoiceCapacityRequest struct {
+	ID              int64      `json:"id"`
+	TeamID          int64      `json:"team_id"`
+	TeamName        string     `json:"team_name,omitempty"`
+	RequesterUserID int64      `json:"requester_user_id"`
+	RequesterName   string     `json:"requester_name,omitempty"`
+	RequesterEmail  string     `json:"requester_email,omitempty"`
+	CurrentLimit    int        `json:"current_limit"`
+	RequestedLimit  int        `json:"requested_limit"`
+	ApprovedLimit   *int       `json:"approved_limit,omitempty"`
+	Reason          string     `json:"reason"`
+	Status          string     `json:"status"` // pending / approved / rejected / cancelled
+	ReviewNote      string     `json:"review_note,omitempty"`
+	ReviewedBy      *int64     `json:"reviewed_by,omitempty"`
+	ReviewerName    string     `json:"reviewer_name,omitempty"`
+	ReviewedAt      *time.Time `json:"reviewed_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type TeamVoiceCapacityRequestCreate struct {
+	RequestedLimit int    `json:"requested_limit"`
+	Reason         string `json:"reason"`
+}
+
+func (in *TeamVoiceCapacityRequestCreate) Validate() error {
+	if in == nil {
+		return ErrTeamInvalid
+	}
+	if in.RequestedLimit < 1 || in.RequestedLimit > 200 {
+		return ErrTeamInvalid
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if in.Reason == "" || utf8.RuneCountInString(in.Reason) > 500 {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+type TeamVoiceCapacityRequestReview struct {
+	Action        string `json:"action"` // approve | reject
+	ApprovedLimit *int   `json:"approved_limit,omitempty"`
+	ReviewNote    string `json:"review_note,omitempty"`
+}
+
+func (in *TeamVoiceCapacityRequestReview) Validate() error {
+	if in == nil {
+		return ErrTeamInvalid
+	}
+	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
+	if in.Action != "approve" && in.Action != "reject" {
+		return ErrTeamInvalid
+	}
+	if in.ApprovedLimit != nil && (*in.ApprovedLimit < 1 || *in.ApprovedLimit > 200) {
+		return ErrTeamInvalid
+	}
+	in.ReviewNote = strings.TrimSpace(in.ReviewNote)
+	if utf8.RuneCountInString(in.ReviewNote) > 500 {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+// TeamVoiceCapacityRequestStore is an optional extension implemented by TeamWorkspaceRepository
+// for team-to-platform voice ceiling expansion requests.
+type TeamVoiceCapacityRequestStore interface {
+	CreateTeamVoiceCapacityRequest(ctx context.Context, teamID, actor int64, input TeamVoiceCapacityRequestCreate) (*TeamVoiceCapacityRequest, error)
+	CancelTeamVoiceCapacityRequest(ctx context.Context, teamID, actor, requestID int64) (*TeamVoiceCapacityRequest, error)
+	ListAdminTeamVoiceCapacityRequests(ctx context.Context, status string, limit int) ([]TeamVoiceCapacityRequest, error)
+	ReviewAdminTeamVoiceCapacityRequest(ctx context.Context, adminActor, requestID int64, input TeamVoiceCapacityRequestReview) (*TeamVoiceCapacityRequest, error)
 }
 
 // TeamVoiceAsset is a team-owned shared cloned voice visible to all active team members.
@@ -83,9 +164,10 @@ type TeamVoiceQuotaRequest struct {
 }
 
 type TeamVoiceWorkspaceView struct {
-	Summary  TeamVoiceQuotaSummary   `json:"summary"`
-	Voices   []TeamVoiceAsset        `json:"voices"`
-	Requests []TeamVoiceQuotaRequest `json:"requests"`
+	Summary          TeamVoiceQuotaSummary      `json:"summary"`
+	Voices           []TeamVoiceAsset           `json:"voices"`
+	Requests         []TeamVoiceQuotaRequest    `json:"requests"`
+	CapacityRequests []TeamVoiceCapacityRequest `json:"capacity_requests,omitempty"`
 }
 
 type TeamVoiceQuotaRequestCreate struct {

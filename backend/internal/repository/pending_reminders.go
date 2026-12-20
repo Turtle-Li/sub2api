@@ -21,6 +21,7 @@ var pendingReminderCollectors = []pendingReminderCollector{
 	collectTeamVoiceQuotaReminders,
 	collectAdminInvoiceReminders,
 	collectAdminSupportGapReminders,
+	collectAdminTeamVoiceCapacityReminders,
 }
 
 func (r *TeamWorkspaceRepository) PendingReminders(ctx context.Context, actor int64, isSiteAdmin bool, includeTeam bool) (*service.PendingRemindersSummary, error) {
@@ -117,6 +118,39 @@ func collectAdminInvoiceReminders(ctx context.Context, q teamQueryer, in pending
 			Key:        service.ReminderKeyAdminInvoiceRequests,
 			Scope:      service.ReminderScopeAdmin,
 			TargetPath: "/admin/orders/invoices",
+			Count:      count,
+		},
+	}, nil
+}
+
+func collectAdminTeamVoiceCapacityReminders(ctx context.Context, q teamQueryer, in pendingReminderCollectInput) ([]service.PendingReminderItem, error) {
+	if !in.isSiteAdmin {
+		return nil, nil
+	}
+	var count int64
+	err := q.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM team_voice_capacity_requests r
+		JOIN teams t
+		  ON t.id = r.team_id
+		 AND t.status = 'active'
+		 AND t.deleted_at IS NULL
+		WHERE r.status = 'pending'`).Scan(&count)
+	if err != nil {
+		if isUndefinedTableDBError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if count <= 0 {
+		return nil, nil
+	}
+	return []service.PendingReminderItem{
+		{
+			Key:        service.ReminderKeyAdminTeamVoiceCapacityRequest,
+			Scope:      service.ReminderScopeAdmin,
+			TargetPath: "/admin/teams",
+			TargetTab:  "voice-capacity",
 			Count:      count,
 		},
 	}, nil

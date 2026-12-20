@@ -220,6 +220,55 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	return result, nil
 }
 
+func recordCLIGatewayTeamAttributionTx(ctx context.Context, tx *sql.Tx, teamID int64, cmd *service.UsageBillingCommand) error {
+	if teamID <= 0 || cmd == nil || strings.TrimSpace(cmd.RequestID) == "" || cmd.APIKeyID <= 0 {
+		return nil
+	}
+	billingMode := strings.TrimSpace(cmd.CLIBillingMode)
+	if billingMode == "" {
+		if strings.TrimSpace(cmd.MediaType) != "" {
+			billingMode = strings.TrimSpace(cmd.MediaType)
+		} else {
+			billingMode = "per_request"
+		}
+	}
+	if len(billingMode) > 20 {
+		billingMode = billingMode[:20]
+	}
+	costDec := usageBillingAmount(cmd.BalanceCost)
+	_, err := tx.ExecContext(ctx, `INSERT INTO team_usage_attributions (
+		team_id, request_id, api_key_id, member_user_id,
+		project_id, project_code, cost_center, group_id, platform,
+		model, billing_mode,
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, image_count,
+		total_cost, actual_cost, debited_amount, created_at,
+		billable_amount, wallet_debited
+	) VALUES (
+		$1, $2, $3, $4,
+		NULL, '', '', $5, $6,
+		$7, $8,
+		$9, $10, $11, $12, $13,
+		$14, $14, $14, NOW(),
+		$14, $14
+	) ON CONFLICT (request_id, api_key_id) DO NOTHING`,
+		teamID,
+		cmd.RequestID,
+		cmd.APIKeyID,
+		cmd.UserID,
+		cmd.CLIGroupID,
+		strings.TrimSpace(cmd.CLIPlatform),
+		strings.TrimSpace(cmd.Model),
+		billingMode,
+		cmd.InputTokens,
+		cmd.OutputTokens,
+		cmd.CacheCreationTokens,
+		cmd.CacheReadTokens,
+		cmd.ImageCount,
+		costDec,
+	)
+	return err
+}
+
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
 	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
 		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
@@ -243,6 +292,9 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				if err := storeUsageBonusReceipt(ctx, tx, cmd.RequestID, cmd.APIKeyID, decimal.Zero); err != nil {
 					return err
 				}
+				if err := recordCLIGatewayTeamAttributionTx(ctx, tx, *cmd.CLITeamID, cmd); err != nil {
+					return err
+				}
 			} else if cmd.BalanceCost > 0 {
 				idemKey := fmt.Sprintf("cli_gw:%s:%d", cmd.RequestID, cmd.APIKeyID)
 				afterBal, overdrafted, err := cliTeamDirectDebitTx(
@@ -255,6 +307,9 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				result.NewBalance = &afterBal
 				result.BalanceOverdrafted = overdrafted
 				if err := storeUsageBonusReceipt(ctx, tx, cmd.RequestID, cmd.APIKeyID, decimal.Zero); err != nil {
+					return err
+				}
+				if err := recordCLIGatewayTeamAttributionTx(ctx, tx, *cmd.CLITeamID, cmd); err != nil {
 					return err
 				}
 			}

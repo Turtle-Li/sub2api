@@ -95,23 +95,27 @@ var (
 )
 
 type TeamAdminQuotasUpdate struct {
-	Concurrency *int `json:"concurrency"`
-	RPMLimit    *int `json:"rpm_limit"`
-	MaxMembers  *int `json:"max_members"`
-	MaxAPIKeys  *int `json:"max_api_keys"`
+	Concurrency     *int `json:"concurrency"`
+	RPMLimit        *int `json:"rpm_limit"`
+	MaxMembers      *int `json:"max_members"`
+	MaxAPIKeys      *int `json:"max_api_keys"`
+	MaxCustomVoices *int `json:"max_custom_voices"`
+	StorageQuotaMB  *int `json:"storage_quota_mb"`
 }
 
 func (in *TeamAdminQuotasUpdate) Validate() error {
 	if in == nil {
 		return ErrTeamInvalid
 	}
-	if in.Concurrency == nil && in.RPMLimit == nil && in.MaxMembers == nil && in.MaxAPIKeys == nil {
+	if in.Concurrency == nil && in.RPMLimit == nil && in.MaxMembers == nil && in.MaxAPIKeys == nil && in.MaxCustomVoices == nil && in.StorageQuotaMB == nil {
 		return ErrTeamInvalid
 	}
 	if (in.Concurrency != nil && (*in.Concurrency < 1 || *in.Concurrency > 10000)) ||
 		(in.RPMLimit != nil && (*in.RPMLimit < 0 || *in.RPMLimit > 1000000)) ||
 		(in.MaxMembers != nil && (*in.MaxMembers < 1 || *in.MaxMembers > 1000)) ||
-		(in.MaxAPIKeys != nil && (*in.MaxAPIKeys < 1 || *in.MaxAPIKeys > 5000)) {
+		(in.MaxAPIKeys != nil && (*in.MaxAPIKeys < 1 || *in.MaxAPIKeys > 5000)) ||
+		(in.MaxCustomVoices != nil && (*in.MaxCustomVoices < 0 || *in.MaxCustomVoices > 200)) ||
+		(in.StorageQuotaMB != nil && (*in.StorageQuotaMB < 0 || *in.StorageQuotaMB > 1048576)) {
 		return ErrTeamInvalid
 	}
 	return nil

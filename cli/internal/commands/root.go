@@ -165,6 +165,12 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		} else {
 			data, err = a.cmdVoice(ctx, profile, rest[1:])
 		}
+	case "assets":
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdAssets(ctx, profile, rest[1:])
+		}
 	default:
 		err = fmt.Errorf("unknown command %q (run `ttapi --help`)", rest[0])
 	}
@@ -839,6 +845,7 @@ Read & write commands:
   ttapi bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   ttapi tts <voices|quote|generate>
   ttapi voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
+  ttapi assets <list|get <id>|resolve <id>|ephemeral|promote|create|upload <id>|delete <id>> [flags]
   ttapi skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
   ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync]
   ttapi guide [--topic director|media|audio|canvas | --list-topics] [--offline] [--base-url URL] [--out FILE]

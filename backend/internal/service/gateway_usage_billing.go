@@ -367,6 +367,21 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		if usageLog.SubscriptionID != nil {
 			cmd.SubscriptionID = usageLog.SubscriptionID
 		}
+		if usageLog.GroupID != nil {
+			gid := *usageLog.GroupID
+			cmd.CLIGroupID = &gid
+		}
+		if usageLog.BillingMode != nil && strings.TrimSpace(*usageLog.BillingMode) != "" {
+			cmd.CLIBillingMode = strings.TrimSpace(*usageLog.BillingMode)
+		}
+	}
+	if cmd.CLIGroupID == nil && p.APIKey.GroupID != nil {
+		gid := *p.APIKey.GroupID
+		cmd.CLIGroupID = &gid
+	}
+	cmd.CLIPlatform = strings.TrimSpace(p.Platform)
+	if cmd.CLIPlatform == "" {
+		cmd.CLIPlatform = PlatformFromAPIKey(p.APIKey)
 	}
 	if p.APIKey.Team.IsActive() && p.APIKey.TeamAttribution != nil {
 		at := p.APIKey.TeamAttribution.at

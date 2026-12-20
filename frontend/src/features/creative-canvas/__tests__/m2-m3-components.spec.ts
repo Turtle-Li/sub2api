@@ -172,7 +172,7 @@ describe('M2 & M3 Creative Canvas interactive components', () => {
     await toggleBtn!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('我的品牌解说（自定义）')
+    expect(wrapper.text()).toContain('我的品牌解说（个人）')
     expect(wrapper.text()).toContain('预计')
 
     const confirmBtn = wrapper.findAll('button').find(b => b.text().includes('确认扣费并生成配音'))

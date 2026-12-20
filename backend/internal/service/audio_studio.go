@@ -214,7 +214,8 @@ type AudioStudioVoiceOption struct {
 	Description string   `json:"description,omitempty"`
 	Gender      string   `json:"gender,omitempty"`
 	Language    string   `json:"language,omitempty"`
-	Source      string   `json:"source"` // "system" | "custom"
+	Source      string   `json:"source"`                // "system" | "custom"
+	OwnerScope  string   `json:"owner_scope,omitempty"` // "personal" | "team" (for custom voices)
 	Provider    string   `json:"provider,omitempty"`
 	TargetModel string   `json:"target_model,omitempty"`
 	Tags        []string `json:"tags,omitempty"`

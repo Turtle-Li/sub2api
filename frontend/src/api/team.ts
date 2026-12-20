@@ -49,8 +49,11 @@ import type {
   TeamSubscriptionSeat,
   TeamSubscriptionView,
   TeamTransferInRequest,
+  TeamVoiceCapacityRequest,
   TeamVoiceQuotaRequest,
   TeamVoiceWorkspaceView,
+  UserCustomVoiceRecord,
+  UserVoicePoolSummary,
   TeamWallet,
 } from '@/types/team'
 
@@ -334,7 +337,57 @@ export const teamAPI = {
       summary: data.summary,
       voices: data.voices || [],
       requests: data.requests || [],
+      capacity_requests: data.capacity_requests || [],
     }
+  },
+
+  async createVoiceCapacityRequest(
+    teamId: number,
+    payload: { requested_limit: number; reason: string }
+  ): Promise<TeamVoiceCapacityRequest> {
+    const { data } = await apiClient.post<TeamVoiceCapacityRequest>(
+      `/teams/${teamId}/voice-capacity-requests`,
+      payload
+    )
+    return data
+  },
+
+  async cancelVoiceCapacityRequest(
+    teamId: number,
+    requestId: number
+  ): Promise<TeamVoiceCapacityRequest> {
+    const { data } = await apiClient.post<TeamVoiceCapacityRequest>(
+      `/teams/${teamId}/voice-capacity-requests/${requestId}/cancel`
+    )
+    return data
+  },
+
+  async getUserVoiceSummary(): Promise<UserVoicePoolSummary> {
+    const { data } = await apiClient.get<UserVoicePoolSummary>('/user/custom-voices/summary')
+    return data
+  },
+
+  async listUserCustomVoices(): Promise<UserCustomVoiceRecord[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<UserCustomVoiceRecord>>('/user/custom-voices')
+    return data.items || []
+  },
+
+  async updateUserCustomVoice(
+    voiceId: string,
+    payload: { name?: string; description?: string }
+  ): Promise<UserCustomVoiceRecord> {
+    const { data } = await apiClient.patch<UserCustomVoiceRecord>(
+      `/user/custom-voices/${encodeURIComponent(voiceId)}`,
+      payload
+    )
+    return data
+  },
+
+  async deleteUserCustomVoice(voiceId: string): Promise<{ id: string; deleted: boolean }> {
+    const { data } = await apiClient.delete<{ id: string; deleted: boolean }>(
+      `/user/custom-voices/${encodeURIComponent(voiceId)}`
+    )
+    return data
   },
 
   async createVoiceQuotaRequest(
@@ -577,11 +630,33 @@ export const adminTeamAPI = {
       rpm_limit?: number
       max_members?: number
       max_api_keys?: number
+      max_custom_voices?: number
+      storage_quota_mb?: number
     }
   ): Promise<Team> {
     const { data } = await apiClient.patch<Team>(`/admin/teams/${teamId}/quotas`, payload, {
       skipAuthReplay: true,
     })
+    return data
+  },
+
+  async listVoiceCapacityRequests(status?: 'pending' | 'all' | string): Promise<TeamVoiceCapacityRequest[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamVoiceCapacityRequest>>(
+      '/admin/teams/voice-capacity-requests',
+      { params: cleanParams({ status }) }
+    )
+    return data.items || []
+  },
+
+  async reviewVoiceCapacityRequest(
+    requestId: number,
+    payload: { action: 'approve' | 'reject'; approved_limit?: number; review_note?: string }
+  ): Promise<TeamVoiceCapacityRequest> {
+    const { data } = await apiClient.post<TeamVoiceCapacityRequest>(
+      `/admin/teams/voice-capacity-requests/${requestId}/review`,
+      payload,
+      { skipAuthReplay: true }
+    )
     return data
   },
 

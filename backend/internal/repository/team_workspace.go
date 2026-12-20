@@ -126,10 +126,18 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
 	'low_balance_alert_threshold',t.low_balance_alert_threshold,
 	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
+	'max_custom_voices',t.max_custom_voices,
+	'storage_quota_mb',t.storage_quota_mb,
 	'effective_concurrency',CASE WHEN u.concurrency<=0 THEN 0 ELSE GREATEST(u.concurrency,COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),u.concurrency)) END,
 	'membership_level',COALESCE((SELECT ums.level FROM user_membership_status ums WHERE ums.user_id=t.principal_user_id),0),
 	'membership_concurrency',(SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),
 	'membership_max_custom_voices',COALESCE((SELECT COALESCE(mt.max_custom_voices,ums.level) FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),0),
+	'effective_max_custom_voices',CASE WHEN t.max_custom_voices<=0 THEN 0 ELSE GREATEST(t.max_custom_voices,COALESCE((SELECT COALESCE(mt.max_custom_voices,ums.level) FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),0)) END,
+	'membership_storage_quota_mb',COALESCE((SELECT mt.media_storage_quota_mb FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),512),
+	'effective_storage_quota_mb',CASE WHEN t.storage_quota_mb<=0 THEN 0 ELSE GREATEST(t.storage_quota_mb,COALESCE((SELECT mt.media_storage_quota_mb FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),512)) END,
+	'used_storage_bytes',(SELECT COALESCE(SUM(dai.byte_size),0) FROM digital_asset_items dai JOIN digital_assets da ON da.id=dai.asset_id WHERE da.owner_space='team' AND da.owner_team_id=t.id AND da.deleted_at IS NULL),
+	'used_custom_voices',(SELECT COUNT(*) FROM user_custom_voices ucv WHERE ucv.team_id=t.id AND ucv.deleted_at IS NULL AND ucv.status IN ('pending','ready','pending_reconcile')),
+	'pending_voice_capacity_requests',(SELECT COUNT(*) FROM team_voice_capacity_requests vcr WHERE vcr.team_id=t.id AND vcr.status='pending'),
 	'balance',u.balance,'frozen_balance',u.frozen_balance,
 	'allowed_group_ids',t.allowed_group_ids,
 	'group_rate_factor',t.group_rate_factor,
@@ -228,7 +236,7 @@ func createTeamWorkspaceTx(ctx context.Context, tx *sql.Tx, actor int64, input s
 		query string
 		args  []any
 	}{
-		{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id,billing_timezone,billing_mode,overage_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'block')`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal, timezone, mode}},
+		{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id,billing_timezone,billing_mode,overage_policy,max_custom_voices,storage_quota_mb) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'block',$9,$10)`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal, timezone, mode, service.DefaultTeamMaxCustomVoices, service.DefaultTeamStorageQuotaMB}},
 		{`INSERT INTO team_principals(user_id,team_id) VALUES($1,$2)`, []any{principal, teamID}},
 		{`INSERT INTO team_members(team_id,user_id,role,concurrency_limit) VALUES($1,$2,'owner',0)`, []any{teamID, actor}},
 	} {
@@ -494,12 +502,14 @@ func (r *TeamWorkspaceRepository) AdminUpdateQuotas(ctx context.Context, teamID,
 				return service.ErrTeamSeatLimit
 			}
 		}
-		if input.MaxMembers != nil || input.MaxAPIKeys != nil {
+		if input.MaxMembers != nil || input.MaxAPIKeys != nil || input.MaxCustomVoices != nil || input.StorageQuotaMB != nil {
 			if _, err = tx.ExecContext(ctx, `UPDATE teams SET
 				max_members=COALESCE($2,max_members),
 				max_api_keys=COALESCE($3,max_api_keys),
+				max_custom_voices=COALESCE($4,max_custom_voices),
+				storage_quota_mb=COALESCE($5,storage_quota_mb),
 				updated_at=NOW()
-				WHERE id=$1`, teamID, input.MaxMembers, input.MaxAPIKeys); err != nil {
+				WHERE id=$1`, teamID, input.MaxMembers, input.MaxAPIKeys, input.MaxCustomVoices, input.StorageQuotaMB); err != nil {
 				return err
 			}
 		}
@@ -605,6 +615,14 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 				WHERE team_id = $1 AND revoked_at IS NULL AND status IN ('pending', 'approved', 'consumed')`, teamID); err != nil {
 				return err
 			}
+			if _, err = tx.ExecContext(ctx, `UPDATE team_voice_capacity_requests
+				SET status = 'cancelled',
+				    review_note = CASE WHEN review_note = '' THEN '团队已归档，系统自动关闭扩容申请' ELSE review_note END,
+				    reviewed_at = COALESCE(reviewed_at, NOW()),
+				    updated_at = NOW()
+				WHERE team_id = $1 AND status = 'pending'`, teamID); err != nil {
+				return err
+			}
 			// Queue already-settled ready team voices for upstream slot reclamation via VoiceUpstreamReaper.
 			// Do NOT destroy in-flight pending/pending_reconcile rows here: TransitionVoice will persist
 			// their upstream ID, settle billing, and immediately mark them disabled_locally for the reaper.
@@ -660,6 +678,7 @@ func (r *TeamWorkspaceRepository) Delete(ctx context.Context, teamID, actor int6
 			arg   int64
 		}{
 			{`UPDATE user_custom_voices SET team_id=NULL WHERE team_id=$1 AND status='deleted'`, teamID},
+			{`DELETE FROM team_voice_capacity_requests WHERE team_id=$1`, teamID},
 			{`DELETE FROM team_voice_quota_requests WHERE team_id=$1`, teamID},
 			{`DELETE FROM cli_team_budget_holds WHERE team_id=$1`, teamID},
 			{`DELETE FROM team_budget_alert_outbox WHERE team_id=$1`, teamID},

@@ -53,5 +53,38 @@ ttapi video poster "$video_job" --out ./poster.jpg --json
 ttapi video download "$video_job" --out ./clip.mp4 --json
 ```
 
+## 个人与团队数字资产（长期资产管理 · 临时转存 · 免上传直调）
+
+平台将云空间分为两层：**临时创作云盘**（生图、生视频、TTS、BGM 按会员等级 7/14 天自动清理）与**长期数字资产**（永久保留、严格按等级限制总件数，适合固定数字人底片、主角三视图、常用 BGM/参考图）。
+
+1. **先发现再调用**：生成前先查用户个人、团队自有与成员共享的长期资产，直接引用返回的 `asset://<asset_id>#<slot>`（服务端自动鉴权并从私有对象存储拉取，免重复上传）：
+```sh
+ttapi assets list --json
+ttapi assets list --type digital_human_plate --json
+ttapi assets list --type character_turnaround --scope team --json
+ttapi assets get "$asset_id" --json
+ttapi video quote --model "$video_model" --prompt "$prompt" --ref-video "asset://${plate_id}#plate_video" --json
+ttapi image quote --model "$image_model" --prompt "$prompt" --ref "asset://${turnaround_id}#front" --json
+```
+
+2. **将 CLI 刚生成的万能底片 / 三视图 / 音频直接设为长期存储**（服务端对象存储直拷，免下载再上传；试稿默认不转存，待用户确认定稿后再转存）：
+```sh
+# 查看当前未过期的临时作品（含 batch_id / item_id / video_job_id / audio_asset_id）
+ttapi assets ephemeral --json
+# 生图结果转存为角色三视图（正面）
+ttapi assets promote --from-image "$image_job" --item "$custom_id" --type character_turnaround --slot front --name "主角-标准三视图" --json
+# 将同一角色的侧面/背面图追加到已有资产的新槽位（共用 1 个长期件数，不额外占额度！）
+ttapi assets promote --from-image "$side_job" --item "$side_item" --asset "$turnaround_id" --slot side --json
+# 生视频结果转存为数字人万能底片（或 --scope team --team-id <id> 存入团队空间）
+ttapi assets promote --from-video "$video_job" --type digital_human_plate --name "主播口播万能底片" --json
+# TTS / BGM 转存为长期音频资产
+ttapi assets promote --from-audio "$audio_asset_id" --type audio_asset --name "品牌片头BGM" --json
+# 本地已有素材直接建档上传 / 删除释放长期名额
+ttapi assets create --type reference_media --name "品牌产品白底图" --file ./product.png --slot reference_image --json
+ttapi assets upload "$asset_id" --slot back --file ./back.png --json
+ttapi assets delete "$asset_id" --json
+```
+
+
 提交超时、结果不明或 `poll_only` 时，只按原 ID 查询，禁止换 `Idempotency-Key` 或 `request_id` 重提。
 仅在确认失败和资金状态后再讨论切换渠道。下载只用 CLI，不向外部签名 URL 转发 `Authorization`。

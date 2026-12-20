@@ -129,6 +129,27 @@ func TestMemberTeamVoiceStatus_CanEnrollForTeam(t *testing.T) {
 	}).CanEnrollForTeam())
 }
 
+func TestTeamVoiceCapacityRequestAndAdminQuotasValidation(t *testing.T) {
+	neg := -1
+	over := 201
+	zero := 0
+	valid := 12
+
+	require.Error(t, (&TeamAdminQuotasUpdate{MaxCustomVoices: &neg}).Validate())
+	require.Error(t, (&TeamAdminQuotasUpdate{MaxCustomVoices: &over}).Validate())
+	require.NoError(t, (&TeamAdminQuotasUpdate{MaxCustomVoices: &zero}).Validate())
+	require.NoError(t, (&TeamAdminQuotasUpdate{MaxCustomVoices: &valid}).Validate())
+
+	require.Error(t, (&TeamVoiceCapacityRequestCreate{RequestedLimit: 0}).Validate())
+	require.Error(t, (&TeamVoiceCapacityRequestCreate{RequestedLimit: 201}).Validate())
+	require.NoError(t, (&TeamVoiceCapacityRequestCreate{RequestedLimit: 10, Reason: "项目扩容"}).Validate())
+
+	require.Error(t, (&TeamVoiceCapacityRequestReview{Action: "invalid"}).Validate())
+	require.Error(t, (&TeamVoiceCapacityRequestReview{Action: "approve", ApprovedLimit: &zero}).Validate())
+	require.NoError(t, (&TeamVoiceCapacityRequestReview{Action: "approve", ApprovedLimit: &valid}).Validate())
+	require.NoError(t, (&TeamVoiceCapacityRequestReview{Action: "reject", ReviewNote: "暂不扩容"}).Validate())
+}
+
 type stubTeamConcurrencyCache struct {
 	ConcurrencyCache
 	userAcquired   bool

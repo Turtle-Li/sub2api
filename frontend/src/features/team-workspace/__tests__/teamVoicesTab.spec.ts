@@ -9,6 +9,10 @@ const {
   revokeVoiceQuotaRequest,
   deleteTeamVoice,
   retryTeamVoiceUpstreamDelete,
+  createVoiceCapacityRequest,
+  cancelVoiceCapacityRequest,
+  getUserVoiceSummary,
+  listUserCustomVoices,
   showSuccess,
   showError,
 } = vi.hoisted(() => ({
@@ -18,6 +22,10 @@ const {
   revokeVoiceQuotaRequest: vi.fn(),
   deleteTeamVoice: vi.fn(),
   retryTeamVoiceUpstreamDelete: vi.fn(),
+  createVoiceCapacityRequest: vi.fn(),
+  cancelVoiceCapacityRequest: vi.fn(),
+  getUserVoiceSummary: vi.fn(),
+  listUserCustomVoices: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
 }))
@@ -30,6 +38,10 @@ vi.mock('@/api/team', () => ({
     revokeVoiceQuotaRequest,
     deleteTeamVoice,
     retryTeamVoiceUpstreamDelete,
+    createVoiceCapacityRequest,
+    cancelVoiceCapacityRequest,
+    getUserVoiceSummary,
+    listUserCustomVoices,
   },
 }))
 
@@ -370,5 +382,80 @@ describe('TeamVoicesTab', () => {
     // Stale completion from team 7 must not trigger success toast or reload team 7
     expect(showSuccess).not.toHaveBeenCalled()
     expect(getTeamVoices.mock.calls.length).toBe(callsBeforeResolve)
+  })
+
+  it('renders dual-pool summary and lets team manager request platform voice capacity expansion', async () => {
+    getUserVoiceSummary.mockResolvedValue({
+      enrollment_price: 0.5,
+      enrollment_currency: 'CNY',
+      default_enroll_scope: 'team',
+      personal_quota: { max: 2, used: 1, remaining: 1 },
+    })
+    listUserCustomVoices.mockResolvedValue([
+      {
+        id: 'cv_personal_1',
+        provider: 'dashscope',
+        platform: 'openai',
+        target_model: 'qwen-audio-3.1-tts-plus',
+        name: '我的个人声纹',
+        status: 'ready',
+        owner_scope: 'personal',
+        created_at: '2026-12-17T08:00:00Z',
+        updated_at: '2026-12-17T08:00:00Z',
+      },
+    ])
+    createVoiceCapacityRequest.mockResolvedValue({
+      id: 301,
+      team_id: 7,
+      requester_user_id: 10,
+      current_limit: 5,
+      requested_limit: 12,
+      status: 'pending',
+      reason: '业务扩张需要更多品牌主播音色',
+      created_at: '2026-12-20T10:00:00Z',
+      updated_at: '2026-12-20T10:00:00Z',
+    })
+
+    const wrapper = mount(TeamVoicesTab, {
+      props: {
+        team: {
+          id: 7,
+          slug: 'demo',
+          name: 'Demo Team',
+          description: '',
+          owner_user_id: 10,
+          status: 'active',
+          role: 'owner',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        writesEnabled: true,
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="dual-pool-voice-card"]').text()).toContain('¥0.50/个')
+    expect(wrapper.find('[data-test="personal-voices-section"]').text()).toContain('我的个人声纹')
+
+    await wrapper.get('[data-test="open-voice-capacity-request-btn"]').trigger('click')
+    await wrapper.get('[data-test="capacity-requested-limit-input"]').setValue('12')
+    await wrapper.get('[data-test="capacity-reason-input"]').setValue('业务扩张需要更多品牌主播音色')
+    await wrapper.get('#team-voice-capacity-request-form').trigger('submit')
+    await flushPromises()
+
+    expect(createVoiceCapacityRequest).toHaveBeenCalledWith(7, {
+      requested_limit: 12,
+      reason: '业务扩张需要更多品牌主播音色',
+    })
+    expect(showSuccess).toHaveBeenCalled()
   })
 })
