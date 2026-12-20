@@ -54,8 +54,10 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
 
     const currentGeneration = ++requestGeneration
 
-    // Start new request
-    loading.value = true
+    // Start new request (keep existing data visible without flashing loading state on refreshes)
+    if (!loaded.value) {
+      loading.value = true
+    }
     const requestPromise = subscriptionsAPI
       .getActiveSubscriptions()
       .then((data) => {

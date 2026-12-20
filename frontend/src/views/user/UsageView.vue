@@ -311,6 +311,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useUserUiVersion } from '@/composables/useUserUiVersion'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
@@ -578,11 +579,12 @@ const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams 
   sort_order: sortState.sort_order,
 })
 
-const loadLogs = async () => {
+const loadLogs = async (silent: unknown = false) => {
+  const isSilent = silent === true
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
-  loading.value = true
+  if (!isSilent) loading.value = true
   try {
     const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
       signal: controller.signal,
@@ -592,11 +594,11 @@ const loadLogs = async () => {
       pagination.total = res.total
     }
   } catch (error: any) {
-    if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+    if (!isSilent && error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {
-    if (abortController === controller) loading.value = false
+    if (abortController === controller && !isSilent) loading.value = false
   }
 }
 
@@ -1072,5 +1074,10 @@ onUnmounted(() => {
   ++errorReqSeq
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
+})
+
+useLocaleChange(() => {
+  void loadFilterOptions()
+  void loadLogs(true)
 })
 </script>

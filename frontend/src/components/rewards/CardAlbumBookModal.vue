@@ -27,8 +27,15 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
+import { ensureLocaleChunks } from '@/i18n'
 
-const AsyncCardAlbumBook = defineAsyncComponent(() => import('./CardAlbumBook.vue'))
+const AsyncCardAlbumBook = defineAsyncComponent(async () => {
+  const [, component] = await Promise.all([
+    ensureLocaleChunks?.(['rewards'], undefined, { sticky: true }),
+    import('./CardAlbumBook.vue')
+  ])
+  return component
+})
 
 const { albumOpen, albumTab, openSequence, closeCardAlbum } = useCardAlbumModal()
 

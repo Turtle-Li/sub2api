@@ -11,6 +11,7 @@ import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 
 const router = useRouter()
 const route = useRoute()
@@ -87,6 +88,15 @@ watch(subscriptionFeatureEnabled, (enabled) => {
     startSubscriptionSync()
   } else {
     subscriptionStore.clear()
+  }
+})
+
+// Silently refresh backend-localized active subscription labels on locale change (no page reload).
+useLocaleChange(() => {
+  if (authStore.isAuthenticated && subscriptionFeatureEnabled.value) {
+    subscriptionStore.fetchActiveSubscriptions(true).catch((error) => {
+      console.error('Failed to refresh subscriptions after locale switch:', error)
+    })
   }
 })
 

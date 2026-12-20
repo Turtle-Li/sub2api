@@ -232,7 +232,10 @@ describe('KeyUsageView daily detail', () => {
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/v1/usage?'),
       expect.objectContaining({
-        headers: { Authorization: 'Bearer sk-test-key' },
+        headers: expect.objectContaining({
+          Authorization: 'Bearer sk-test-key',
+          'Accept-Language': expect.any(String),
+        }),
       })
     )
     expect(String(fetchMock.mock.calls[0][0])).toContain('days=30')

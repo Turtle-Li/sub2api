@@ -1650,6 +1650,7 @@
 	import { useOnboardingStore } from '@/stores/onboarding'
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 
 const { t, locale } = useI18n()
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
@@ -2211,14 +2212,17 @@ const isAbortError = (error: unknown) => {
   return name === 'AbortError' || code === 'ERR_CANCELED'
 }
 
-const loadApiKeys = async () => {
+const loadApiKeys = async (silent: unknown = false) => {
+  const isSilent = silent === true
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
   const { signal } = controller
-  loading.value = true
-  usageStats.value = {}
-  usageLoading.value = false
+  if (!isSilent) {
+    loading.value = true
+    usageStats.value = {}
+    usageLoading.value = false
+  }
   try {
     // Build filters
     const filters: {
@@ -2244,17 +2248,21 @@ const loadApiKeys = async () => {
     pagination.value.pages = response.pages
 
     // 用量统计要聚合 30 天的 usage_logs，可能比列表慢很多：不阻塞表格渲染，单独加载
-    usageLoading.value = response.items.length > 0
-    if (response.items.length > 0) {
-      void loadUsageStats(response.items.map((k) => k.id), signal)
+    if (!isSilent) {
+      usageLoading.value = response.items.length > 0
+      if (response.items.length > 0) {
+        void loadUsageStats(response.items.map((k) => k.id), signal)
+      }
     }
   } catch (error) {
     if (isAbortError(error)) {
       return
     }
-    appStore.showError(t('keys.failedToLoad'))
+    if (!isSilent) {
+      appStore.showError(t('keys.failedToLoad'))
+    }
   } finally {
-    if (abortController === controller) {
+    if (abortController === controller && !isSilent) {
       loading.value = false
     }
   }
@@ -3039,5 +3047,10 @@ onUnmounted(() => {
   document.removeEventListener('click', closeGroupSelector)
   document.removeEventListener('keydown', handleGlobalKeydown)
   if (resetTimer) clearInterval(resetTimer)
+})
+
+useLocaleChange(() => {
+  void loadApiKeys(true)
+  void loadGroups()
 })
 </script>

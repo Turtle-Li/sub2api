@@ -235,6 +235,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import {
   getModelPlazaMedia,
   type MediaPlazaAvailability,
@@ -271,7 +272,7 @@ const catalog = ref<MediaPlazaCatalog | null>(null)
 const activeFilter = ref<MediaFilterKey>('all')
 const copiedId = ref('')
 
-onMounted(async () => {
+async function loadMediaCatalog(silent = false) {
   try {
     const res = await getModelPlazaMedia()
     if (res && ((res.groups?.length ?? 0) > 0 || (res.bundles?.length ?? 0) > 0)) {
@@ -279,8 +280,18 @@ onMounted(async () => {
     }
   } catch {
     // 404 when feature flag is off or transient failures stay completely isolated from main plaza.
-    catalog.value = null
+    if (!silent) {
+      catalog.value = null
+    }
   }
+}
+
+onMounted(() => {
+  void loadMediaCatalog()
+})
+
+useLocaleChange(() => {
+  void loadMediaCatalog(true)
 })
 
 const hasContent = computed(() => {

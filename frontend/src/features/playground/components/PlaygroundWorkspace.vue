@@ -471,6 +471,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { computeCompareBenchmark, formatDurationMs } from '../pricing'
 import { createDefaultParams, usePlaygroundStore } from '../usePlaygroundStore'
 import type { PlaygroundPreset } from '../types'
@@ -658,4 +659,8 @@ async function handleSend() {
   draftInput.value = ''
   await store.sendPrompt(text)
 }
+
+useLocaleChange(() => {
+  void store.refreshCatalog().catch(() => {})
+})
 </script>

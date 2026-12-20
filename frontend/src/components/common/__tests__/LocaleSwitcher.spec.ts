@@ -42,9 +42,18 @@ describe('LocaleSwitcher', () => {
     expect(wrapper.get('[data-test="locale-option-en"]').attributes('aria-pressed')).toBe('false')
   })
 
-  // 分组名称等内容由后端按请求语言返回，已加载的数据要靠整页刷新换成新语言
-  it('switches language in one click and reloads the page by default', async () => {
-    const wrapper = mountSwitcher()
+  it('switches locale seamlessly in place without reloading the page by default', async () => {
+    const wrapper = mountSwitcher({ tone: 'dark', size: 'lg' })
+
+    await wrapper.get('[data-test="locale-option-en"]').trigger('click')
+    await flushPromises()
+
+    expect(setLocale).toHaveBeenCalledWith('en')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('still supports opt-in full-page reload when reloadOnChange is explicitly true', async () => {
+    const wrapper = mountSwitcher({ reloadOnChange: true })
 
     await wrapper.get('[data-test="locale-option-en"]').trigger('click')
     await flushPromises()
@@ -52,16 +61,6 @@ describe('LocaleSwitcher', () => {
     expect(setLocale).toHaveBeenCalledWith('en')
     expect(reload).toHaveBeenCalledTimes(1)
     expect(setLocale.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0])
-  })
-
-  it('switches locale seamlessly without reloading when reloadOnChange is false', async () => {
-    const wrapper = mountSwitcher({ reloadOnChange: false, tone: 'dark' })
-
-    await wrapper.get('[data-test="locale-option-en"]').trigger('click')
-    await flushPromises()
-
-    expect(setLocale).toHaveBeenCalledWith('en')
-    expect(reload).not.toHaveBeenCalled()
   })
 
   it('does nothing when the current language segment is clicked again', async () => {

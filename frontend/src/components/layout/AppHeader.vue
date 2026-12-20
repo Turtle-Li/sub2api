@@ -71,7 +71,7 @@
                 <div class="us-top-submenu min-w-[232px] rounded-2xl p-1.5 shadow-2xl">
                   <router-link
                     v-for="child in tab.children"
-                    :key="child.label"
+                    :key="topNavPathOf(child.to)"
                     :to="child.to"
                     class="us-top-submenu-item"
                     :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
@@ -471,6 +471,8 @@
                     <button
                       type="button"
                       :aria-pressed="!isEnLocale"
+                      @mouseenter="preloadLocale?.('zh')"
+                      @focus="preloadLocale?.('zh')"
                       @click="handleStudioLocale('zh')"
                       class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
                       :class="
@@ -484,6 +486,8 @@
                     <button
                       type="button"
                       :aria-pressed="isEnLocale"
+                      @mouseenter="preloadLocale?.('en')"
+                      @focus="preloadLocale?.('en')"
                       @click="handleStudioLocale('en')"
                       class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
                       :class="
@@ -1125,7 +1129,7 @@
 import { ref, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { setLocale } from '@/i18n'
+import { setLocale, preloadLocale, ensureLocaleChunks } from '@/i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { tryUseReminderStore } from '@/stores/reminders'
@@ -1147,7 +1151,13 @@ import { tierVars } from '@/components/membership/tierArt'
 import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
 import type { CaptchaSubmission, RewardsOverview } from '@/types/rewards'
 
-const RewardCaptchaModal = defineAsyncComponent(() => import('@/components/rewards/RewardCaptchaModal.vue'))
+const RewardCaptchaModal = defineAsyncComponent(async () => {
+  const [, component] = await Promise.all([
+    ensureLocaleChunks?.(['rewards'], undefined, { sticky: true }),
+    import('@/components/rewards/RewardCaptchaModal.vue')
+  ])
+  return component
+})
 
 const router = useRouter()
 const route = useRoute()
@@ -1210,11 +1220,16 @@ const userShellLogo = computed(() => {
 
 const paymentFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
 
+const switchingStudioLocale = ref(false)
+
 async function handleStudioLocale(code: 'zh' | 'en') {
-  if (String(locale.value).toLowerCase().startsWith(code)) return
-  closeDropdown()
-  await setLocale(code)
-  window.location.reload()
+  if (switchingStudioLocale.value || String(locale.value).toLowerCase().startsWith(code)) return
+  switchingStudioLocale.value = true
+  try {
+    await setLocale(code)
+  } finally {
+    switchingStudioLocale.value = false
+  }
 }
 
 function handleToggleUiVersion() {

@@ -333,6 +333,7 @@ import {
   type RemainingDurationParts
 } from '@/utils/subscriptionQuota'
 import { createIdempotencyKey } from '@/utils/idempotency'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { isPaymentEntryVisible } from '@/utils/featureFlags'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 
@@ -389,15 +390,16 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
   return formatPeakRateWindow(subscription.group, serverTimezoneLabel(appStore.cachedPublicSettings?.server_utc_offset))
 }
 
-async function loadSubscriptions() {
+async function loadSubscriptions(silent: unknown = false) {
+  const isSilent = silent === true
   try {
-    loading.value = true
+    if (!isSilent) loading.value = true
     subscriptions.value = await subscriptionsAPI.getMySubscriptions()
   } catch (error) {
     console.error('Failed to load subscriptions:', error)
-    appStore.showError(t('userSubscriptions.failedToLoad'))
+    if (!isSilent) appStore.showError(t('userSubscriptions.failedToLoad'))
   } finally {
-    loading.value = false
+    if (!isSilent) loading.value = false
   }
 }
 
@@ -538,5 +540,9 @@ function formatResetTime(windowStart: string | null, windowHours: number): strin
 
 onMounted(() => {
   loadSubscriptions()
+})
+
+useLocaleChange(() => {
+  void loadSubscriptions(true)
 })
 </script>

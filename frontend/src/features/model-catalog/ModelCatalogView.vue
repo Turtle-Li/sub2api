@@ -30,6 +30,7 @@ import CatalogNavBar from './components/CatalogNavBar.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useUserShellTheme } from '@/composables/useUserShellTheme'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { getPublicModelCatalog, type PublicModelCatalog } from './api'
 import ModelCatalogContent from './ModelCatalogContent.vue'
 
@@ -68,6 +69,10 @@ async function refresh() {
 
 onMounted(() => {
   void appStore.fetchPublicSettings()
+  void refresh()
+})
+
+useLocaleChange(() => {
   void refresh()
 })
 

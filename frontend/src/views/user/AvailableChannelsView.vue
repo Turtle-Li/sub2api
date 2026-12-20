@@ -81,7 +81,7 @@
 
             <div class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-2 lg:w-auto">
               <button
-                @click="loadChannels"
+                @click="loadChannels()"
                 :disabled="loading"
                 class="btn btn-secondary !rounded-xl"
                 :title="t('common.refresh', 'Refresh')"
@@ -120,6 +120,7 @@ import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -198,8 +199,9 @@ const filteredChannels = computed(() => {
     .filter((ch): ch is UserAvailableChannel => ch !== null)
 })
 
-async function loadChannels() {
-  loading.value = true
+async function loadChannels(silent: unknown = false) {
+  const isSilent = silent === true
+  if (!isSilent) loading.value = true
   try {
     // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
     // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
@@ -213,11 +215,19 @@ async function loadChannels() {
     channels.value = list
     userGroupRates.value = rates
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    if (!isSilent) {
+      appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    }
   } finally {
-    loading.value = false
+    if (!isSilent) loading.value = false
   }
 }
 
-onMounted(loadChannels)
+onMounted(() => {
+  void loadChannels()
+})
+
+useLocaleChange(() => {
+  void loadChannels(true)
+})
 </script>

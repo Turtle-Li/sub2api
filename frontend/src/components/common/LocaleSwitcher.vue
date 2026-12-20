@@ -15,6 +15,8 @@
       :title="item.name"
       :data-locale="item.code"
       :data-test="`locale-option-${item.code}`"
+      @mouseenter="handlePreloadLocale(item.code)"
+      @focus="handlePreloadLocale(item.code)"
       @click="selectLocale(item.code)"
       class="inline-flex items-center justify-center rounded-full font-semibold tracking-[0.01em] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 disabled:cursor-not-allowed disabled:opacity-60"
       :class="[
@@ -30,7 +32,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { setLocale, availableLocales } from '@/i18n'
+import { setLocale, preloadLocale, availableLocales } from '@/i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -39,7 +41,7 @@ const props = withDefaults(
     size?: 'sm' | 'md' | 'lg'
   }>(),
   {
-    reloadOnChange: true,
+    reloadOnChange: false,
     tone: 'auto',
     size: 'md',
   },
@@ -103,6 +105,11 @@ function formatLocaleShortLabel(code: string, fallbackName: string): string {
   if (code === 'zh') return '中'
   if (code === 'en') return 'EN'
   return code ? code.toUpperCase() : fallbackName
+}
+
+function handlePreloadLocale(code: string) {
+  if (isLocaleActive(code)) return
+  preloadLocale?.(code)
 }
 
 async function selectLocale(code: string) {

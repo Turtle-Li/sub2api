@@ -16,6 +16,7 @@ import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { resolveShopGuideRedirect } from './shopGuideRedirect'
 import { captureTeamInviteTokenFromLocation, loadPendingTeamInviteToken } from '@/features/team-workspace/utils'
+import { ensureRouteLocaleChunks } from '@/i18n'
 
 /**
  * Route definitions with lazy loading
@@ -1145,7 +1146,15 @@ router.beforeEach(async (to, _from, next) => {
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
     ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
   ]
-  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
+  const updateRouteTitle = () => {
+    document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
+  }
+  const allowNavigation = async () => {
+    await ensureRouteLocaleChunks?.(to.path, to.meta)
+    updateRouteTitle()
+    next()
+  }
+  updateRouteTitle()
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
@@ -1170,7 +1179,7 @@ router.beforeEach(async (to, _from, next) => {
       // In backend mode, non-admin users should NOT be redirected away from login
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
-        next()
+        await allowNavigation()
         return
       }
       // If user has a pending team invitation token, resume joining immediately
@@ -1221,7 +1230,7 @@ router.beforeEach(async (to, _from, next) => {
         return
       }
     }
-    next()
+    await allowNavigation()
     return
   }
 
@@ -1349,7 +1358,7 @@ router.beforeEach(async (to, _from, next) => {
   // Backend mode: admin gets full access, non-admin blocked
   if (appStore.backendModeEnabled) {
     if (authStore.isAuthenticated && authStore.isAdmin) {
-      next()
+      await allowNavigation()
       return
     }
     const isAllowed = isBackendModePublicRouteAllowed(to.path, authStore.hasPendingAuthSession)
@@ -1360,7 +1369,7 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   // All checks passed, allow navigation
-  next()
+  await allowNavigation()
 })
 
 /**

@@ -32,6 +32,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import {
   list as listChannelMonitorViews,
@@ -165,6 +166,10 @@ onMounted(() => {
   if (appStore.cachedPublicSettings?.channel_monitor_enabled !== false) {
     autoRefresh.setEnabled(autoRefresh.enabled.value)
   }
+})
+
+useLocaleChange(() => {
+  void reload(true)
 })
 
 onBeforeUnmount(() => {

@@ -430,6 +430,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { useAppStore } from '@/stores'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
@@ -887,7 +888,10 @@ async function fetchUsage(key: string) {
   const dateParams = getDateParams()
   const url = buildGatewayUrl('/v1/usage') + (dateParams ? '?' + dateParams : '')
   const res = await fetch(url, {
-    headers: { 'Authorization': 'Bearer ' + key },
+    headers: {
+      'Authorization': 'Bearer ' + key,
+      'Accept-Language': String(locale?.value || 'en'),
+    },
   })
   if (!res.ok) {
     const body = await res.json().catch(() => null)
@@ -896,6 +900,18 @@ async function fetchUsage(key: string) {
   }
   return await res.json()
 }
+
+useLocaleChange(() => {
+  const key = apiKey.value.trim()
+  if (!showResults.value || !key || isQuerying.value) return
+  void fetchUsage(key)
+    .then((data) => {
+      if (!unmounted && showResults.value && apiKey.value.trim() === key) {
+        resultData.value = data
+      }
+    })
+    .catch(() => {})
+})
 
 async function queryKey() {
   if (isQuerying.value) return

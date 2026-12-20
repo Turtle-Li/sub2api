@@ -414,6 +414,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
 import { isEnterpriseTeamRedeemCode } from '@/features/team-workspace/utils'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 
 const PENDING_TEAM_REDEEM_STORAGE_KEY = 'sub2_pending_team_redeem_code'
 
@@ -507,10 +508,10 @@ const formatHistoryValue = (item: RedeemHistoryItem) => {
   }
 }
 
-const fetchHistory = async (page = 1) => {
+const fetchHistory = async (page = 1, silent = false) => {
   const request = ++historyRequest
   const pageSize = historyPageSize.value
-  loadingHistory.value = true
+  if (!silent) loadingHistory.value = true
   try {
     const result = await redeemAPI.getHistory(page, pageSize)
     if (request !== historyRequest) return
@@ -522,10 +523,10 @@ const fetchHistory = async (page = 1) => {
   } catch (error) {
     if (request !== historyRequest) return
     historyPageSize.value = loadedHistoryPageSize
-    appStore.showError(t('redeem.historyLoadFailed'))
+    if (!silent) appStore.showError(t('redeem.historyLoadFailed'))
     console.error('Failed to fetch history:', error)
   } finally {
-    if (request === historyRequest) loadingHistory.value = false
+    if (request === historyRequest && !silent) loadingHistory.value = false
   }
 }
 
@@ -604,6 +605,10 @@ onMounted(async () => {
   } catch (error) {
     console.error('Failed to load contact info:', error)
   }
+})
+
+useLocaleChange(() => {
+  void fetchHistory(historyPage.value, true)
 })
 </script>
 

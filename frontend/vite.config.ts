@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
 import { resolve } from 'path'
+import { i18nSplitPlugin } from './vite/i18nSplitPlugin'
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -86,6 +87,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       vue(),
+      i18nSplitPlugin(__dirname),
       checker({
         vueTsc: true,
         // Release already runs vue-tsc before bundling; avoid a duplicate build-time pass.
@@ -111,6 +113,13 @@ export default defineConfig(({ mode }) => {
          * 分离第三方库并按功能合并应用代码，避免循环依赖
          */
         manualChunks(id: string) {
+          if (id.startsWith('\0virtual:i18n-chunk/')) {
+            const [, locale, chunk] = id.split('/')
+            if (locale && chunk) {
+              return `i18n-${locale}-${chunk}`
+            }
+          }
+
           if (id.includes('node_modules')) {
             // 无限画布独立懒加载，避免 /@xyflow/vue/ 被下方 '/vue/' 误归入 vendor-vue
             if (id.includes('/@xyflow/vue/') || id.includes('/@xyflow/system/')) {

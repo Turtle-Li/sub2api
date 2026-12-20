@@ -32,6 +32,7 @@ import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useUserShellTheme } from '@/composables/useUserShellTheme'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 
 const route = useRoute()
 const appStore = useAppStore()
@@ -72,5 +73,6 @@ onMounted(() => {
   timer = setInterval(() => { void refresh() }, 60_000)
   document.addEventListener('visibilitychange', onVisible)
 })
+useLocaleChange(() => { void refresh() })
 onUnmounted(() => { clearInterval(timer); controller.abort(); document.removeEventListener('visibilitychange', onVisible) })
 </script>

@@ -394,6 +394,7 @@ import { useAuthStore } from '@/stores/auth'
 import { usePaymentStore } from '@/stores/payment'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import { useAppStore } from '@/stores'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { paymentAPI } from '@/api/payment'
 import { extractApiErrorCode, extractApiErrorMessage, extractI18nErrorMessage, extractMappedI18nErrorMessage } from '@/utils/apiError'
@@ -2679,6 +2680,10 @@ onBeforeUnmount(() => {
   checkoutDisposed = true
   window.removeEventListener('focus', refreshVisibleCheckout)
   document.removeEventListener('visibilitychange', refreshVisibleCheckout)
+})
+
+useLocaleChange(() => {
+  void refreshCheckoutCatalog()
 })
 
 onMounted(async () => {

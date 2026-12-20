@@ -281,6 +281,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { getModelStatus, type ModelStatusGroup, type ModelStatusResponse } from '@/api/modelStatus'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { useLocaleChange } from '@/composables/useLocaleChange'
 import { getVendorMeta, vendorLabel } from '@/features/model-catalog/vendors'
 import { quotaNotice } from './statusPresentation'
 import GroupStatusCard from './GroupStatusCard.vue'
@@ -481,9 +482,12 @@ function resetFilters() {
   searchQuery.value = ''
 }
 
-async function load() {
-  if (loading.value || document.hidden) return
-  loading.value = true
+let inFlight = false
+async function load(silent: unknown = false) {
+  const isSilent = silent === true
+  if (inFlight || document.hidden) return
+  inFlight = true
+  if (!isSilent) loading.value = true
   try {
     const next = await getModelStatus(controller.signal)
     if (controller.signal.aborted) return
@@ -491,20 +495,27 @@ async function load() {
     error.value = false
   } catch {
     if (controller.signal.aborted) return
-    error.value = true
-    if (data.value) {
+    if (!isSilent || !data.value) {
+      error.value = true
+    }
+    if (data.value && !isSilent) {
       data.value = {
         ...data.value,
         groups: data.value.groups.map((group) => ({ ...group, availability: null })),
       }
     }
   } finally {
+    inFlight = false
     if (!controller.signal.aborted) {
       loading.value = false
       remaining.value = 60
     }
   }
 }
+
+useLocaleChange(() => {
+  void load(true)
+})
 
 function visible() {
   if (!document.hidden) void load()
