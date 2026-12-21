@@ -12,11 +12,11 @@ import (
 func TestCCVideoHealthQuietKinds(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectBegin()
 	tx, err := db.Begin()
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	quiet := regexp.QuoteMeta(`('tier_unavailable','model_delisted','model_cooldown')`)
 	ok := sqlmock.NewResult(0, 1)
 	mock.ExpectExec(`DELETE FROM cc_video_health_signals WHERE expires_at`).WillReturnResult(ok)

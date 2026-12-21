@@ -17,7 +17,7 @@ import (
 func TestDispatchLeaseBounds(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	d := &DispatchRuntime{db: db}
 	for _, ttl := range []int{0, 1, 30, 180, 600, 601} {
 		valid := ttl >= 1 && ttl <= 600
@@ -346,7 +346,8 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			persisted := sqlmock.NewRows([]string{"payload", "sha", "cap"})
 			capturePayload := tierPolicyArg(func(v driver.Value) bool {
 				var actual VideoModelRegistryPayload
-				if json.Unmarshal([]byte(v.(string)), &actual) != nil || actual.Models[0].SpecSHA256 != next.models[id].SpecSHA256 {
+				s, ok := v.(string)
+				if !ok || json.Unmarshal([]byte(s), &actual) != nil || actual.Models[0].SpecSHA256 != next.models[id].SpecSHA256 {
 					return false
 				}
 				if id != CCVideoKling45RefModel && raw(actual) != raw(next.payload) {

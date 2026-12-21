@@ -548,7 +548,7 @@ func legacyNVOnlyTier(current *registrySnapshot, modelID, res string) bool {
 	}
 	found := false
 	for _, x := range current.skus[modelID] {
-		if x.Resolution != res || x.Status != "active" && x.Status != "canary" && !(retired && x.Status == "archived") {
+		if x.Resolution != res || x.Status != "active" && x.Status != "canary" && (!retired || x.Status != "archived") {
 			continue
 		}
 		if x.Material != "nv" {
