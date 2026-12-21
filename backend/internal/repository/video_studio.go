@@ -77,7 +77,8 @@ const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.m
  COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.media_sha256,''),j.media_probe,COALESCE(j.poster_object_key,''),
  COALESCE(j.media_archived_at,cc.archived_at),j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,''),
  CASE WHEN cc.state='review' AND cc.review_reason='archive_stalled' THEN 'delivery_delayed' ELSE '' END,
- CASE WHEN cc.id IS NOT NULL OR j.receipt LIKE 'ccv\_%' ESCAPE '\' THEN 'cc' ELSE j.lane END
+ CASE WHEN cc.id IS NOT NULL OR j.receipt LIKE 'ccv\_%' ESCAPE '\' THEN 'cc' ELSE j.lane END,
+ COALESCE(cc.state='failed' AND cc.failure_code='upstream_overloaded',false)
  FROM video_studio_jobs j
  LEFT JOIN usage_logs u ON j.api_key_id > 0 AND u.api_key_id=j.api_key_id AND u.request_id='grok-video:'||j.receipt
  AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model
@@ -92,12 +93,16 @@ func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 	var j service.VideoStudioJob
 	var params []byte
 	var probeRaw []byte
+	var overloaded bool
 	err := row.Scan(
 		&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint,
 		&j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS,
 		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.MediaSHA256, &probeRaw, &j.PosterObjectKey,
-		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase, &j.Lane,
+		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase, &j.Lane, &overloaded,
 	)
+	if overloaded {
+		j.Error = &service.VideoStudioJobError{Code: "upstream_overloaded", Message: service.VideoOverloadedMessage}
+	}
 	if err == nil && len(params) > 0 {
 		err = json.Unmarshal(params, &j.Parameters)
 	}

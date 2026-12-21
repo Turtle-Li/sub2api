@@ -92,7 +92,7 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 			j.Charged = new(bool)
 		}
 	}
-	if j.Status == "failed" && j.Error != nil && (j.Error.Code == "upstream_rate_limited" || j.Error.Code == "submission_not_sent") {
+	if j.Status == "failed" && j.Error != nil && (j.Error.Code == "upstream_overloaded" || j.Error.Code == "upstream_rate_limited" || j.Error.Code == "submission_not_sent") {
 		j.RetryPolicy = "retry_after_delay"
 		j.Charged = new(bool)
 		j.Message = j.Error.Message

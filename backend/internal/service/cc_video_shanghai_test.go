@@ -114,7 +114,7 @@ func TestCCVideoRetryPolicy(t *testing.T) {
 
 func TestCCVideoDispatchFailurePolicy(t *testing.T) {
 	for _, tc := range []struct{ name, body, code, message string }{
-		{"busy", `{"error":{"message":"rate limited"}}`, "upstream_rate_limited", VideoBusyMessage},
+		{"busy", `{"error":{"message":"rate limited"}}`, "upstream_overloaded", VideoOverloadedMessage},
 		{"uncertain", `{"error":"rate limited","task_id":"accepted"}`, "outcome_unconfirmed", VideoReviewMessage},
 		{"not_sent", "", "submission_not_sent", VideoPreparationMessage},
 	} {
@@ -138,6 +138,10 @@ func TestCCVideoDispatchFailurePolicy(t *testing.T) {
 			require.Equal(t, tc.message, repo.job.FailureMessage)
 			require.Equal(t, 1, repo.finishes)
 			require.Equal(t, tc.name == "not_sent", posts == 0)
+			if tc.name == "busy" {
+				require.Equal(t, 3, posts)
+				require.Equal(t, 2, repo.job.OverloadRetryCount)
+			}
 			out := CCVideoPublic(j)
 			if tc.name == "uncertain" {
 				require.Zero(t, repo.refunded)

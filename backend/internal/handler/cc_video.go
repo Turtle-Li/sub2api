@@ -76,6 +76,9 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 					m.RefundState = service.MediaActivityRefundFull
 					m.ChargedAmount = new(float64)
 					m.ErrorCode = firstNonEmpty(job.FailureCode, "generation_failed")
+					if job.FailureCode == "upstream_overloaded" {
+						m.ErrorDetail = service.VideoOverloadedMessage
+					}
 				}
 			})
 		}

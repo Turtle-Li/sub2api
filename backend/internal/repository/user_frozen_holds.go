@@ -667,9 +667,12 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 	updateSQL := fmt.Sprintf(`UPDATE %s SET state = $2 WHERE id = $1::uuid AND COALESCE(billing_user_id, user_id) = $3 AND state = $4`, spec.table)
 	args := []any{input.RecordID, targetState, billingUserID, state}
 	if spec.table == "cc_video_jobs" {
-		updateSQL = `UPDATE cc_video_jobs SET state = $2,archive_lease_token='',archive_lease_until=NULL,
+		// A retry started just before the 30-minute cutoff can still be in
+		// flight. Its one-shot POST lease must outlive the manual release gate.
+		updateSQL = `UPDATE cc_video_jobs SET state = $2,retry_payload=NULL,archive_lease_token='',archive_lease_until=NULL,
  delivery_phase='delivery_failed',failure_code='admin_released',failure_message='管理员核实后已释放冻结金额'
  WHERE id=$1::uuid AND COALESCE(billing_user_id,user_id)=$3 AND state=$4 AND archived_at IS NULL
+ AND NOT (state='submitting' AND overload_retry_count>0 AND review_reason='' AND next_poll_at>clock_timestamp())
  AND (archive_lease_until IS NULL OR archive_lease_until<=clock_timestamp())
  AND ((upstream_succeeded_at IS NULL AND delivery_phase='') OR
       (upstream_succeeded_at IS NOT NULL AND state='review' AND review_reason='archive_stalled'
@@ -1329,7 +1332,7 @@ func (r *userRepository) RequeueCCArchive(ctx context.Context, userID int64, id 
 
 func captureCCFrozenHold(ctx context.Context, db *sql.DB, tx *sql.Tx, userID int64, input service.ReleaseFrozenHoldInput) (*service.ReleaseFrozenHoldResult, error) {
 	ledger := videoJobLedger{&usageBillingRepository{db: db}, ccVideoTable}
-	job, err := ledger.scanJob(tx.QueryRowContext(ctx, `UPDATE cc_video_jobs SET state='completed',review_reason='',archive_lease_token='',archive_lease_until=NULL
+	job, err := ledger.scanJob(tx.QueryRowContext(ctx, `UPDATE cc_video_jobs SET state='completed',retry_payload=NULL,review_reason='',archive_lease_token='',archive_lease_until=NULL
  WHERE id=$1::uuid AND COALESCE(billing_user_id,user_id)=$2 AND native_id IS NOT NULL
  AND (state='review' OR (state='pending' AND created_at<=NOW()-INTERVAL '30 minutes')) AND `+ccDeliveryProofSQL+` RETURNING `+ledger.jobColumns(), input.RecordID, userID))
 	if err != nil {

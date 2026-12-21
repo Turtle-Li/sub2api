@@ -71,10 +71,50 @@ func (r videoJobLedger) claimCC(ctx context.Context) (*service.DurableVideoJob, 
   WHEN state='review' THEN INTERVAL '5 minutes'
   ELSE INTERVAL '25 seconds'
  END
- WHERE id=(SELECT id FROM cc_video_jobs WHERE next_poll_at<=clock_timestamp() AND
+ WHERE id=(SELECT id FROM cc_video_jobs WHERE next_poll_at<=clock_timestamp() AND review_reason<>'overload_retry' AND
  ((state IN ('pending','submitting') AND delivery_phase='')
   OR (state='review' AND delivery_phase='' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at>NOW()-INTERVAL '24 hours'))
- ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
+ ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+ccJobColumns+`,retry_payload`))
+}
+
+// The initial submitter still owns the account slot. Persist its retry budget
+// before sending, but never make the row claimable as a queued retry.
+func (r videoJobLedger) ConsumeCCOverloadRetry(ctx context.Context, id string, count int) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs SET overload_retry_count=overload_retry_count+1
+ WHERE id=$1 AND state='submitting' AND native_id IS NULL AND review_reason=''
+   AND delivery_phase='' AND upstream_succeeded_at IS NULL AND overload_retry_count=$2 AND overload_retry_count<2`, id, count)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (r videoJobLedger) ScheduleCCOverloadRetry(ctx context.Context, j service.DurableVideoJob, delay time.Duration) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs
+ SET state='submitting', native_id=NULL, review_reason='overload_retry', overload_retry_count=overload_retry_count+1,
+     next_poll_at=clock_timestamp()+$5*INTERVAL '1 millisecond'
+ WHERE id=$1 AND state=$2 AND COALESCE(native_id,'')=$3 AND overload_retry_count=$4
+   AND ((state='pending' AND native_id IS NOT NULL) OR (state='submitting' AND native_id IS NULL AND overload_retry_count>0))
+   AND review_reason='' AND delivery_phase='' AND upstream_succeeded_at IS NULL
+   AND overload_retry_count<2 AND octet_length(retry_payload)>0 AND created_at>clock_timestamp()-INTERVAL '30 minutes'`,
+		j.ID, j.State, j.NativeID, j.OverloadRetryCount, delay.Milliseconds())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// Consume the one-shot POST authorization before any network call. A crash
+// after claim leaves only ordinary quarantine recovery, not another POST.
+func (r videoJobLedger) ClaimCCOverloadRetry(ctx context.Context) (*service.DurableVideoJob, error) {
+	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs
+ SET review_reason='', next_poll_at=clock_timestamp()+INTERVAL '3 minutes'
+ WHERE id=(SELECT id FROM cc_video_jobs WHERE state='submitting' AND native_id IS NULL
+   AND review_reason='overload_retry' AND delivery_phase='' AND upstream_succeeded_at IS NULL
+   AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
+ RETURNING `+ccJobColumns+`,retry_payload`))
 }
 
 func (r videoJobLedger) MarkCCUpstreamSucceeded(ctx context.Context, id string, deadline time.Time) (bool, error) {
@@ -98,12 +138,12 @@ func (r videoJobLedger) markCCGenerated(ctx context.Context, id string, deadline
 	var userID, groupID, apiKeyID int64
 	var studioID, model, publicID string
 	err = tx.QueryRowContext(ctx, `UPDATE cc_video_jobs
- SET state='pending', review_reason='', delivery_phase='archiving', native_id=COALESCE(native_id,NULLIF($4,'')),
+ SET state='pending', review_reason='', retry_payload=NULL, delivery_phase='archiving', native_id=COALESCE(native_id,NULLIF($4,'')),
      upstream_succeeded_at=COALESCE(upstream_succeeded_at, clock_timestamp()),
      archive_deadline_at=COALESCE(archive_deadline_at, LEAST($2,clock_timestamp()+INTERVAL '20 minutes')),
      archive_next_attempt_at=clock_timestamp(),
      next_poll_at=clock_timestamp()
- WHERE id=$1 AND delivery_phase='' AND (
+ WHERE id=$1 AND delivery_phase='' AND review_reason<>'overload_retry' AND (
    ($3='' AND state IN ('pending','review') AND native_id IS NOT NULL)
    OR (public_id=$3 AND $4<>'' AND native_id IS NULL AND (state='submitting' OR (state='review' AND review_reason='submission_unconfirmed'))))
  RETURNING user_id, group_id, api_key_id, COALESCE(studio_request_id::text,''), model, public_id`, id, deadline, receipt, native).
@@ -251,10 +291,16 @@ func (r videoJobLedger) ReadCCDelivery(ctx context.Context, id string) ([]byte, 
 const ccCleanupEligible = `state IN ('completed','failed') AND (delivery_type='studio' OR COALESCE(archived_at,created_at)<=NOW()-INTERVAL '24 hours')`
 
 func (r videoJobLedger) ClaimCCCleanup(ctx context.Context) (*service.DurableVideoJob, error) {
+	// Expire prompts even when a provider never returns a terminal status.
+	if _, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs SET retry_payload=NULL WHERE id IN (
+ SELECT id FROM cc_video_jobs WHERE retry_payload IS NOT NULL AND created_at<=NOW()-INTERVAL '30 minutes'
+ ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 100)`); err != nil {
+		return nil, err
+	}
 	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs SET cleanup_at=NOW()+INTERVAL '5 minutes' WHERE id=(SELECT id FROM cc_video_jobs WHERE cleanup_at<=NOW() AND `+ccCleanupEligible+` ORDER BY cleanup_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
 }
 func (r videoJobLedger) FinishCCCleanup(ctx context.Context, id string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs SET cleanup_at=NULL,delivery_bytes=NULL,input_count=0 WHERE id=$1 AND `+ccCleanupEligible, id)
+	_, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs SET cleanup_at=NULL,delivery_bytes=NULL,input_count=0,retry_payload=NULL WHERE id=$1 AND `+ccCleanupEligible, id)
 	return err
 }
 

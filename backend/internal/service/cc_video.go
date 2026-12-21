@@ -275,6 +275,7 @@ type ccReceipt struct {
 	Reason             string `json:"-"`
 	ChannelUnavailable bool   `json:"-"`
 	RateLimited        bool   `json:"-"`
+	NoOverloadRetry    bool   `json:"-"`
 }
 
 const ccReceiptLimit = 256 << 10
@@ -383,9 +384,27 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 				r.Reason = sanitizeCCDiagnostic(errStr)
 			}
 		}
+		if r.Reason == "" {
+			for _, key := range []string{"message", "reason", "detail", "msg"} {
+				if msg, ok := fields[key].(string); ok && strings.TrimSpace(msg) != "" {
+					r.Reason = sanitizeCCDiagnostic(msg)
+					break
+				}
+			}
+		}
+		if r.Reason == "" {
+			nested, _ := fields["error"].(map[string]any)
+			for _, obj := range []map[string]any{nested, fields} {
+				if code, ok := obj["code"].(string); ok && ccOverloadPattern.MatchString(code) {
+					r.Reason = sanitizeCCDiagnostic(code)
+					break
+				}
+			}
+		}
 		if r.Reason == "" && expected != "" && status != "FAILED" {
 			r.Reason = sanitizeCCDiagnostic(strings.ToLower(r.Status))
 		}
+		r.NoOverloadRetry = (status != "FAILED" && !strings.HasPrefix(status, "FAILED:")) || ccRejectsOverloadRetry(fields)
 		r.Status = "FAILED"
 		return r, nil
 	}
@@ -477,7 +496,7 @@ func ccConflictEvidence(v any, depth int, errorDomain bool) bool {
 				if present && child != false && !strings.EqualFold(text, "false") {
 					return true
 				}
-			case "error", "message", "detail", "msg", "code":
+			case "error", "message", "reason", "detail", "msg", "code":
 				if isText && text != "" && isCCAmbiguousOrAcceptedText(text) {
 					return true
 				}
@@ -681,7 +700,7 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 			}
 		}
 		if reason == "" {
-			for _, field := range []string{"message", "detail", "msg"} {
+			for _, field := range []string{"message", "reason", "detail", "msg"} {
 				if v, ok := generic[field].(string); ok && strings.TrimSpace(v) != "" {
 					reason = sanitizeCCDiagnostic(v)
 					break
@@ -689,7 +708,7 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 			}
 		}
 		code, _ := generic["code"].(string)
-		if reason == "" && ccChannelUnavailable.MatchString(code) {
+		if reason == "" && (ccChannelUnavailable.MatchString(code) || ccOverloadPattern.MatchString(code)) {
 			reason = sanitizeCCDiagnostic(code)
 		}
 		if reason == "" && explicitFailed {
@@ -703,7 +722,7 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 			code, _ := obj["code"].(string)
 			unavailable = unavailable || ccChannelUnavailable.MatchString(code)
 		}
-		return ccReceipt{Status: "FAILED", Reason: reason, ChannelUnavailable: unavailable}, true
+		return ccReceipt{Status: "FAILED", Reason: reason, ChannelUnavailable: unavailable, NoOverloadRetry: ccRejectsOverloadRetry(generic)}, true
 	}
 	if statusCode == http.StatusServiceUnavailable {
 		if bytes.ContainsAny(trimmed, `{}[]"`) {
@@ -713,7 +732,7 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 	}
 	// Plain-text 4xx rejection from reverse proxy / rate limiter: fail closed on any
 	// ambiguous/acceptance-like text.
-	if isCCAmbiguousOrAcceptedText(string(trimmed)) || (!ccRejectionPattern.Match(trimmed) && !ccChannelUnavailable.Match(trimmed)) {
+	if bytes.ContainsAny(trimmed, `<>[]{}"`) || isCCAmbiguousOrAcceptedText(string(trimmed)) || (!ccRejectionPattern.Match(trimmed) && !ccChannelUnavailable.Match(trimmed) && !ccOverloadPattern.Match(trimmed)) {
 		return ccReceipt{}, false
 	}
 	txt := sanitizeCCDiagnostic(string(trimmed))
@@ -815,18 +834,17 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 		logger.L().Warn(event, fields...)
 		return ccReceipt{}, errCCUnconfirmed
 	}
-	complete := readErr == nil && len(b) <= ccReceiptLimit
+	complete := readErr == nil && len(b) <= ccReceiptLimit && (resp.ContentLength <= 0 || int64(len(b)) == resp.ContentLength) &&
+		!strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html")
 	if native == "" {
 		switch resp.StatusCode {
-		case http.StatusServiceUnavailable:
-			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") || (resp.ContentLength > 0 && int64(len(b)) != resp.ContentLength) {
-				return unconfirmed("cc_video.upstream_rejected_unconfirmed")
-			}
-			fallthrough
-		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		case http.StatusServiceUnavailable, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
 			// Only a complete, conflict-free rejection is safe to refund.
 			if result, ok := ccRejectionBytes(b, resp.StatusCode); complete && ok {
 				result.RateLimited = resp.StatusCode == http.StatusTooManyRequests
+				if !result.RateLimited && resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
+					result.NoOverloadRetry = true // auth, resource, media, and channel errors
+				}
 				logger.L().Warn("cc_video.upstream_rejected",
 					zap.Int64("account_id", a.ID),
 					zap.Int("http_status", resp.StatusCode),

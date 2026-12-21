@@ -521,6 +521,28 @@ func TestCCVideoSubmitDiagnostic(t *testing.T) {
 	}
 }
 
+func TestCCVideoOverloadClassification(t *testing.T) {
+	for _, text := range []string{"The requested model is temporarily overloaded.", "overload", "Too Many Requests", "rate limit exceeded", "rate_limit_exceeded", "model is busy", "temporarily busy", "at capacity", "insufficient capacity"} {
+		require.True(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: text}), text)
+	}
+	for _, text := range []string{"invalid parameter: capacity", "capacity parameter is required", "input length exceeds capacity", "content policy: model is busy", "unsafe content", "channel unavailable: overloaded", "model not found", "timeout", "capacity_limit_invalid", "insufficient quota"} {
+		require.False(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: text, RateLimited: true}), text)
+	}
+	require.False(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: "overloaded", ChannelUnavailable: true}))
+	for _, raw := range []string{`{"status":"FAILED","reason":"temporarily busy"}`, `{"status":"FAILED","error":{"code":"MODEL_OVERLOADED"}}`} {
+		r, err := decodeCCReceiptBytes([]byte(raw), "old")
+		require.NoError(t, err)
+		require.True(t, isCCOverloadFailure(r), raw)
+	}
+	_, err := decodeCCReceiptBytes([]byte(`{"status":"FAILED","reason":"overloaded but already accepted"}`), "old")
+	require.ErrorIs(t, err, errCCUnconfirmed)
+	for _, raw := range []string{`{"status":"TIMEOUT: overload"}`, `{"status":"CANCELLED: overload"}`, `{"status":"FAILED: overload","error":{"code":"CONTENT_POLICY"}}`} {
+		r, err := decodeCCReceiptBytes([]byte(raw), "old")
+		require.NoError(t, err)
+		require.False(t, isCCOverloadFailure(r), raw)
+	}
+}
+
 func TestCCVideoDiagnosticRedaction(t *testing.T) {
 	b := []byte(`{"error":{"message":"Service unavailable https://private.example/path Bearer fixture-123"},"message":"overloaded","msg":"prompt=private-input","detail":"upstream","code":"503","status":"error","data":{},"result":{},"id":1,"type":"test","state":"error","taskId":"secret","https://private.example":"prompt"}`)
 	fields := ccDiagnosticFields(b, nil)

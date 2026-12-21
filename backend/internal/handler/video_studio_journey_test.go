@@ -44,8 +44,31 @@ type ccJourneyLedger struct {
 	ccTestDelivery
 }
 
-// HTTP tests never start a reconciliation worker.
+// HTTP fixtures have no durable work for background workers to claim.
 type ccTestDelivery struct{}
+
+func (ccTestDelivery) ConsumeCCOverloadRetry(context.Context, string, int) (bool, error) {
+	return true, nil
+}
+func (ccTestDelivery) ScheduleCCOverloadRetry(context.Context, service.DurableVideoJob, time.Duration) (bool, error) {
+	panic("unexpected retry schedule")
+}
+func (ccTestDelivery) ClaimCCOverloadRetry(context.Context) (*service.DurableVideoJob, error) {
+	return nil, nil
+}
+func (ccTestDelivery) AttachCCPendingReceipt(context.Context, service.DurableVideoJob, string, []byte) error {
+	panic("unexpected receipt")
+}
+func (ccTestDelivery) FinishCCFailure(context.Context, service.DurableVideoJob) (bool, error) {
+	panic("unexpected failure")
+}
+func (l *ccJourneyLedger) AttachCCPendingReceipt(ctx context.Context, j service.DurableVideoJob, native string, _ []byte) error {
+	return l.AttachVideoReceipt(ctx, j.ID, j.PublicID, native)
+}
+func (l *ccJourneyLedger) FinishCCFailure(ctx context.Context, j service.DurableVideoJob) (bool, error) {
+	l.job.State, l.job.FailureCode, l.job.FailureMessage = "failed", j.FailureCode, j.FailureMessage
+	return l.FinishVideoJob(ctx, j.ID, "failed")
+}
 
 func (ccTestDelivery) AttachCCGeneratedReceipt(context.Context, string, string, string, time.Time) (bool, error) {
 	return false, nil
@@ -402,6 +425,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 					{"accepted", nil, false, 202, service.MediaActivityStatusInProgress, service.MediaActivityRefundNone},
 					{"pending reconcile", nil, true, 409, service.MediaActivityStatusPendingReconcile, service.MediaActivityRefundNone},
 					{"rejected after hold", nil, false, 202, service.MediaActivityStatusFailed, service.MediaActivityRefundFull},
+					{"overload exhausted", nil, false, 202, service.MediaActivityStatusFailed, service.MediaActivityRefundFull},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						activity := &captureMediaActivityRepo{}
@@ -416,16 +440,28 @@ func TestCCVideoCLIJourney(t *testing.T) {
 							previousBody := upstreamBody
 							t.Cleanup(func() { upstreamBody = previousBody })
 							upstreamBody = `{"status":"FAILED: rejected"}`
+							if tc.name == "overload exhausted" {
+								upstreamBody = `{"status":"FAILED: The requested model is temporarily overloaded."}`
+							}
 						}
 						cli.cliReceiptFault = cliReceiptFault{}
 						request := studioSubmission{ID: uuid.NewString(), Model: model, Prompt: "waves", Size: wide.Size, Seconds: 5, Quote: low["pricing_revision"].(string)}
-						runFor(t, "POST", "video/jobs", request, tc.status)
+						response := runFor(t, "POST", "video/jobs", request, tc.status)
 						require.NoError(t, recorder.Stop(t.Context()))
 						require.Len(t, activity.inserts, 1)
 						entry := activity.inserts[0]
 						require.EqualValues(t, tc.status, entry.HTTPStatus)
 						require.Equal(t, tc.activity, entry.Status)
 						require.Equal(t, tc.refund, entry.RefundState)
+						if tc.name == "overload exhausted" {
+							require.Equal(t, "upstream_overloaded", entry.ErrorCode)
+							require.Equal(t, service.VideoOverloadedMessage, entry.ErrorDetail)
+							require.Equal(t, "failed", response["status"])
+							require.Equal(t, "retry_after_delay", response["retry_policy"])
+							require.Equal(t, false, response["charged"])
+							require.Equal(t, service.VideoOverloadedMessage, response["message"])
+							require.Equal(t, "upstream_overloaded", response["error"].(map[string]any)["code"])
+						}
 						if tc.refund == service.MediaActivityRefundFull {
 							require.NotNil(t, entry.ChargedAmount)
 							require.Zero(t, *entry.ChargedAmount)

@@ -36,6 +36,8 @@ type DurableVideoJob struct {
 	CCPlan                                  CCVideoPlan
 	CCQuoteID                               string
 	CCInputCount                            int
+	OverloadRetryCount                      int    `json:"-"`
+	RetryPayload                            []byte `json:"-"`
 	CCDeliveryType                          string
 	CCDeliveryObjectKey                     string
 	DeliveryPhase                           string
