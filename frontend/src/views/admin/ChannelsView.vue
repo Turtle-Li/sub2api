@@ -2005,7 +2005,7 @@ async function handleSubmit() {
       const req: UpdateChannelRequest = {
         ...(Object.keys(displayUpdates).length ? { display_model_updates: displayUpdates } : {}),
         name: form.name.trim(),
-        description: form.description.trim() || undefined,
+        description: form.description.trim(),
         status: form.status,
         group_ids,
         model_pricing,

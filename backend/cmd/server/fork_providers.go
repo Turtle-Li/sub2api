@@ -60,7 +60,7 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "SubscriptionCacheInvalidationWorker", forkext.StageParallel, subscriptionCacheInvalidation)
 	forkext.RegisterStopper(r, "ProxyTimezoneBackfillService", forkext.StageParallel, proxyTimezoneBackfill)
 	forkext.RegisterStopper(r, "MediaCloudService", forkext.StageParallel, mediaCloud)
-	forkext.RegisterStopper(r, "ModelTraceService", forkext.StageParallel, modelTrace)
+	forkext.RegisterStopper(r, "ModelTraceService", forkext.StagePostIngress, modelTrace)
 	forkext.RegisterStopper(r, "PaymentMonthlyResetCardDeliveryService", forkext.StageParallel, paymentMonthlyResetCardDelivery)
 	forkext.RegisterStopper(r, "PaymentRefundReconciliationService", forkext.StageParallel, paymentRefundReconciliation)
 	forkext.RegisterStopper(r, "InvoiceNotificationService", forkext.StageParallel, invoiceNotifications)

@@ -133,7 +133,11 @@ func (s *adminServiceImpl) getGroupStatusModelCandidates(ctx context.Context, id
 	}
 	source := defaultModelsListCandidateIDs(group.Platform)
 	for i := range accounts {
-		for model := range accounts[i].GetModelMapping() {
+		mapping := accounts[i].GetModelMapping()
+		if len(mapping) == 0 && accounts[i].IsSystemOneCapable() {
+			source = append(source, accounts[i].GetConfiguredAllowedModels()...)
+		}
+		for model := range mapping {
 			source = append(source, model)
 		}
 	}
@@ -153,6 +157,7 @@ func (s *adminServiceImpl) getGroupStatusModelCandidates(ctx context.Context, id
 				break
 			}
 		}
+
 	}
 	return models, nil
 }
@@ -488,6 +493,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	imagePrice1K := normalizePrice(input.ImagePrice1K)
 	imagePrice2K := normalizePrice(input.ImagePrice2K)
 	imagePrice4K := normalizePrice(input.ImagePrice4K)
+	imagePrice8K := normalizePrice(input.ImagePrice8K)
 	videoPrice480P := normalizePrice(input.VideoPrice480P)
 	videoPrice720P := normalizePrice(input.VideoPrice720P)
 	videoPrice1080P := normalizePrice(input.VideoPrice1080P)
@@ -658,6 +664,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ImagePrice1K:                    imagePrice1K,
 		ImagePrice2K:                    imagePrice2K,
 		ImagePrice4K:                    imagePrice4K,
+		ImagePrice8K:                    imagePrice8K,
 		VideoPrice480P:                  videoPrice480P,
 		VideoPrice720P:                  videoPrice720P,
 		VideoPrice1080P:                 videoPrice1080P,
@@ -994,6 +1001,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ImagePrice4K != nil {
 		group.ImagePrice4K = normalizePrice(input.ImagePrice4K)
+	}
+	if input.ImagePrice8K != nil {
+		group.ImagePrice8K = normalizePrice(input.ImagePrice8K)
 	}
 	if input.VideoPrice480P != nil {
 		group.VideoPrice480P = normalizePrice(input.VideoPrice480P)

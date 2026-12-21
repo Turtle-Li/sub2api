@@ -205,6 +205,7 @@ verify_new_worker() {
   [ "$actual" = "$expected_mounts" ] || return 1
   capture_container_env "$id" "$env_file" || return 1
   [ "$(one_env_value "$env_file" SUB2API_PROCESS_MODE)" = worker ] \
+    && [ "$(one_env_value "$env_file" SUB2API_NO_SUPERVISOR)" = 1 ] \
     && [ "$(one_env_value "$env_file" SUB2API_WORKER_HEALTH_ADDR)" = "$WORKER_HEALTH_ADDR" ] \
     && ! grep -q '^SERVER_WORKER_HEALTH_ADDR=' "$env_file" \
     && ! grep -q '^SUB2API_TRAFFIC_STATE_FILE=' "$env_file" || return 1
@@ -425,13 +426,14 @@ runtime_env="$TEMP_FILE"
 operation_id="${runtime_env##*/}-$$"
 while IFS= read -r line; do
   case "${line%%=*}" in
-    SUB2API_PROCESS_MODE|SUB2API_WORKER_HEALTH_ADDR|SERVER_WORKER_HEALTH_ADDR|SUB2API_TRAFFIC_STATE_FILE|SUB2API_BACKGROUND_STATE_FILE|SUB2API_INTERNAL_HEALTH_TOKEN_FILE) continue ;;
+    SUB2API_PROCESS_MODE|SUB2API_NO_SUPERVISOR|SUB2API_WORKER_HEALTH_ADDR|SERVER_WORKER_HEALTH_ADDR|SUB2API_TRAFFIC_STATE_FILE|SUB2API_BACKGROUND_STATE_FILE|SUB2API_INTERNAL_HEALTH_TOKEN_FILE) continue ;;
     DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS|PGSSLROOTCERT)
       [ "$DEPENDENCY_MODE" != external ] || continue ;;
   esac
   printf '%s\n' "$line" >>"$runtime_env"
 done <"$source_env"
 [ "$DEPENDENCY_MODE" != external ] || write_external_overrides "$runtime_env"
+printf 'SUB2API_NO_SUPERVISOR=1\n' >>"$runtime_env"
 printf 'SUB2API_PROCESS_MODE=worker\nSUB2API_WORKER_HEALTH_ADDR=%s\n' "$WORKER_HEALTH_ADDR" >>"$runtime_env"
 [ -z "$HEALTH_TOKEN_FILE" ] || printf 'SUB2API_INTERNAL_HEALTH_TOKEN_FILE=%s\n' "$TOKEN_PATH" >>"$runtime_env"
 [ -z "$WORKER_BACKGROUND_FILE" ] || printf 'SUB2API_BACKGROUND_STATE_FILE=%s\n' "$BACKGROUND_PATH" >>"$runtime_env"

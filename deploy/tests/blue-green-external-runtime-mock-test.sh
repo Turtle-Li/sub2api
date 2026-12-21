@@ -496,11 +496,14 @@ if [ "${1:-}" = --phase4-worker ]; then
   target_env="$(state_path sub2api-green)/env"
   PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
   assert_not_contains "$target_env" 'SUB2API_PROCESS_MODE='
+  [ "$(grep '^SUB2API_NO_SUPERVISOR=' "$target_env")" = 'SUB2API_NO_SUPERVISOR=1' ] || fail 'supervisor must be disabled on the candidate'
+  printf 'SUB2API_NO_SUPERVISOR=0\n' >>"$source_env"
   printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$source_env"
   if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'external reuse accepted different process mode'; fi
   rm -rf "$(state_path sub2api-green)"
   PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
   assert_contains "$target_env" 'SUB2API_PROCESS_MODE=gateway'
+  [ "$(grep '^SUB2API_NO_SUPERVISOR=' "$target_env")" = 'SUB2API_NO_SUPERVISOR=1' ] || fail 'inherited supervisor override was not replaced'
   [ "$(grep -c '^SUB2API_PROCESS_MODE=' "$target_env")" = 1 ] || fail 'process mode was duplicated'
 
   printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$source_env"

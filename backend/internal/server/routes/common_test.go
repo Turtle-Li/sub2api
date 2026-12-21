@@ -8,10 +8,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// The irreversible process-drain branch is tested in drain_test, where the
+// package's test-only reset can safely restore state for subsequent tests.
+func TestHealthRouteSupportsGetAndHeadWithBootID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	RegisterCommonRoutes(r, nil)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(method, "/health", nil))
+		require.Equal(t, http.StatusOK, rec.Code, "method=%s", method)
+		require.Equal(t, sysutil.BootID(), rec.Header().Get(sysutil.BootIDHeader), "method=%s", method)
+	}
+}
 
 type fakeInternalHealth struct {
 	authorized        bool

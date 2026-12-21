@@ -46,6 +46,8 @@ services:
       # Auto Setup (REQUIRED for Docker deployment)
       # =======================================================================
       - AUTO_SETUP=true
+      # Container lifecycle and traffic handoff are managed outside the process.
+      - SUB2API_NO_SUPERVISOR=1
 
       # =======================================================================
       # Server Configuration

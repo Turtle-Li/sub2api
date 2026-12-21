@@ -13,6 +13,8 @@ const (
 	StageParallel StopStage = iota
 	// StagePreInfra stops in registration order before Redis and Ent close.
 	StagePreInfra
+	// StagePostIngress is for services whose Stop also cancels request-owned work.
+	StagePostIngress
 )
 
 type CleanupStep struct {

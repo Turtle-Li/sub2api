@@ -1331,7 +1331,7 @@ make_runtime_env_file() {
 	  SUB2API_FIXED_EGRESS_COMPATIBILITY_MODE)
 		[ "$FIXED_EGRESS_COMPATIBILITY_MODE" = preserve ] || continue
 		;;
-      SUB2API_PROCESS_MODE)
+      SUB2API_PROCESS_MODE|SUB2API_NO_SUPERVISOR)
         continue
         ;;
 	  DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS|PGSSLROOTCERT)
@@ -1340,6 +1340,7 @@ make_runtime_env_file() {
 	esac
 	printf '%s\n' "$line" >>"$output_file"
   done <"$old_env_file"
+  printf 'SUB2API_NO_SUPERVISOR=1\n' >>"$output_file"
   if [ -n "$PROCESS_MODE_EXPECTED_ENV" ]; then
     printf '%s\n' "$PROCESS_MODE_EXPECTED_ENV" >>"$output_file"
   fi

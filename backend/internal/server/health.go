@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
@@ -120,10 +121,11 @@ func (s *HealthService) Live() bool {
 	return s != nil
 }
 
-// Ready requires local traffic admission plus both shared dependencies. Each
-// dependency uses the same bounded context and the result exposes no details.
+// Ready requires local traffic admission, non-draining process state, plus both
+// shared dependencies. Each dependency uses the same bounded context and the
+// result exposes no details.
 func (s *HealthService) Ready(ctx context.Context) bool {
-	if s == nil || !s.acceptingTraffic() || s.db == nil || s.redis == nil {
+	if s == nil || !s.acceptingTraffic() || drain.Draining() || s.db == nil || s.redis == nil {
 		return false
 	}
 	timeout := s.dependencyTimeout

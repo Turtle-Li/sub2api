@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 上游前向迁移（2026-12-22，本地合并）：`backend/migrations/253_group_image_price_8k.sql` 原样增加可空的 `groups.image_price_8k`；不重命名历史迁移、不改已有费率，不涉及 Ext 数据库。
+
 Core 本地前向迁移（2026-12-21，未发布）：`backend/migrations/fork_202612211800_cc_video_jobs_drop_legacy_resolution_check.sql` 删除 `cc_video_jobs` 旧列级分辨率检查，保留统一的 CNY 与 480p、720p、1080p、4k 约束；不修改历史迁移或既有任务数据。
 
 同批 `backend/migrations/fork_202612211840_cc_video_overload_retry.sql` 为 `cc_video_jobs` 增加共享重试计数（0–2）、可空的短期输入和领取/过期索引。仅在可重试的待生成回执上保留提示词、外部素材 URL 与内联素材的 COS 序号，不保存内联字节或为其生成的签名链接；进入归档、复核、终态或用尽重试并绑定回执时清除，另由清理 worker 清除创建满 30 分钟的输入。历史任务无输入，不补发。
@@ -84,6 +86,7 @@ sub2api-src/
 ## 三、Git 远程、活跃工作树与分支拓扑
 
 ### 3.1 Remotes
+- 本地集成候选：[v0.2.31 合并契约](UPSTREAM_V0231_20261222.md)（`eb78a33700`，基线 `fork/main` `eae98320db`）。以下历史发布记录不是本次上线状态。
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.30` @ `bbdd6de938` 并于 2026-12-18 发布上线，见 [v0.2.30 合并契约](UPSTREAM_V0230_20261218.md)；前序 `v0.2.29` @ `b0d9717614` 见 [v0.2.29 合并契约](UPSTREAM_V0229_20261212.md)）
 - `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 线上版本为 `c31ffbeab4` / `v0.2.30`，运行 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
@@ -92,6 +95,7 @@ sub2api-src/
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
+| `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 双父 `eae98320db` + `eb78a33700` | 本地合并 v0.2.31；未推送、未部署，不改主工作树。 |
 | `t3/dispatch-archive-and-throttle` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `b6e5950bd2` + 本台账 | 基于 `ede6296c27`，CC 可用性告警降噪、轮询降频、可逆档位归档与飞书 L2 清理；Core 已独立复核，中心二轮返修待复核及隔离 PostgreSQL 验证，未推送、未发布 |
 | `t3/fix-video-gemini-batch-billing` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `81cfe27a32` + 本台账 | 基于 `dd75903c9d`，修复 4K 预留、官方 Gemini Batch、CLI 视频活动记录和 CC 过载重试；待复核与隔离 PG 验证，未推送、未发布 |
 | `t3/weighted-account-scheduling` | 隔离 T3 工作树 `sub2api-src/` | 已合入本地 `main` | 同优先级账号级无放回加权随机调度；已独立复核并合入本地 `main`，未推送、未发布 |
@@ -174,6 +178,7 @@ sub2api-src/
 | **CC 测试隔离** | `c72b4aa598` | `test(dispatch): assert quiet health filters and isolate the CLI pricing fixture` | 毛利 SQL 断言同步验证三类静默条件，CLI 旅程只使用固定目录。三包相关 unit race、四次 CLI 旅程、repository 全量 unit race 及 vet 通过；全量 unit 限制见 §5。 |
 | **调度中心归档** | `b59d9838ae` | `feat(dispatch): restore archived tiers and require one-time Feishu cleanup approval` | 静默停售、原价恢复、按归档时间去重、到期逐项审批与执行前复核；中心全量 race、vet、gofmt 及 Stage A 契约通过。 |
 | **调度中心审核返修** | `b6e5950bd2` | `fix(dispatch): isolate archive deadlines from evidence and preserve pending approvals` | 隔离清理时钟、保留仍符合条件的在途档位，启动校验 7–90 天。两种哈希顺序、普通调价稳定计数及整模型审批回归通过；中心无缓存全量 race、vet、gofmt、Stage A 13 项及迁移守卫通过。 |
+| **Core 上游 v0.2.31** | `eae98320db` + `eb78a33700`（本次 merge 的两个父提交） | 合并上游热重载、健康头、8K 定价及网关修复 | 独立 all 与容器分层，保留结算门禁、锁、槽位与 Core/Ext 边界；[离线验证记录](UPSTREAM_V0231_20261222.md#本地验证)。 |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -183,6 +188,7 @@ sub2api-src/
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
+| 进程级蓝绿与容器自然排空 | Core | Core `groups.image_price_8k`；排空无新表 | Supervisor 限独立 `all`，容器锁定关闭；Ext 不接管请求结算 | [迁移守卫及进程、部署模拟测试](UPSTREAM_V0231_20261222.md#本地验证)，未做线上 E2E | 未发布 | 保留现有路由、后台围栏与四阶段关停 |
 | CC 视频可用性与归档生命周期 | Core 控制面 + 独立模型调度中心 | Core 注册表 revision JSONB、分组价卡与健康事件；中心 SQLite `meta`、观测、审批及发件箱 | 纯停售保留配置，恢复与清理分开审批；同模型逐档排队，清理到期不改变上游证据 | 无新增迁移；[契约](../features/MODEL_DISPATCH_CENTER_CONTRACTS.md)、[Core 回归](../../backend/internal/service/dispatch_archive_test.go)、[中心审批回归](../../services/model-dispatch-center/internal/kernel/archive_test.go)、[配置边界](../../services/model-dispatch-center/internal/config/config_test.go)；PG 待实跑 | 仅本地，未切流 | 保留历史视频读链、账户路由及资金保护 |
 | CC 视频交付与冻结处置（含上海直拉 & 5 通道告警） | 留 Core + 上海中转节点 | `cc_video_jobs`、`cc_video_health_signals`、`video_studio_jobs`、`ops_alert_events`、`ops_alert_deliveries` | Core 归档/结算 Worker + 上海 `sub2api-image-delivery` + CLI `v2.2.2` | [隔离 PG/Redis 测试](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[处置与验证](../features/CC_VIDEO_DELIVERY.md)、CI `#50276495410` 6/6 全绿 | ✅ **已于 2026-12-18 随 `bff8dd098a` 上线生产**（上海直拉全量开启 `ENABLED=true`，`worker→上海` 实测 `204`） | 首尾帧与参考素材互斥；禁止上游成功后自动退款；归档凭证先于扣款；5 通道飞书+邮件去重告警与脱敏中文提示 |
 | 账号调度权重 | 留 Core | `accounts.extra.scheduling_weight` | 不拆分 | [本地单测](../features/ACCOUNT_SCHEDULING_WEIGHT.md)，无迁移 | 未发布 | 不改变粘性、并发及付费池边界 |
@@ -207,6 +213,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- v0.2.31 尚未推送或部署。另获授权后只从审核过的 `main` 发布，先核对全部待发迁移及在途图片任务，再按原容器门禁验 Worker、健康头、旧槽连接与跨版本静态资源。不以进程级 SIGUSR2 代替切槽；回退不删列、不重放不确定的计费任务。
 
 - CC 归档（`t3/dispatch-archive-and-throttle`）：Core 已独立复核，中心已修复清理观测污染、在途档位被抢占及保留期下限不一致，待返修复核。Docker 本地探活超时，仓储 integration 仅编译；需在隔离 PostgreSQL/Redis 的 `backend/` 运行 `go test -count=1 -tags integration ./internal/repository -run '^Test(CCVideoHealthAvailabilityRetired|CCVideoMarginHealthRollup|VideoIncidentHealthTransitions)$'`，核验历史 firing 收口、真实资金和交付告警不退化。Core 全量 `-race -tags unit` 仍有监控、缩略图和 Gin 基线测试竞态，以及大帧 WebSocket 超时、service 10 分钟总超时；本次改动的 Go 文件格式无差异，未夹带两处无关的基线 gofmt 修整。
 - 发布另行授权：先将全部 Core gateway/worker 升至注册表能力 3，再启用新调度中心。旧配置显式 `LEASE_TTL_SECONDS=30` 不随默认值变化；`VIDEO_ARCHIVE_RETENTION_DAYS=7`（仅接受 7–90 的整数，越界拒绝启动）。若从旧版中心升级，先排空旧摘要绑定的审批，避免因摘要算法变更而失效。回退先关写排空、对账，含 v3 归档信息时不得直接回退旧二进制；保留 SQLite 审批和去重事实，详见[控制面说明](../../services/model-dispatch-center/README.md)。
