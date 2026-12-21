@@ -141,9 +141,9 @@
 ```
 
 ### 2.4 `POST /api/v1/admin/dispatch/lease`
-单实例控制面抢占/续约租约（防双开）：
-- Request: `{"lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "ttl_seconds": 30}`
-- Response (`200`): `{"acquired": true, "lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "expires_at": "2026-12-18T12:00:30Z", "fencing_token": 42}`
+单实例控制面抢占/续约租约（防双开）：Core 接受 `ttl_seconds=1..600`，中心 `LEASE_TTL_SECONDS=6..600`，默认 180 秒，按 TTL/3（默认 60 秒）刷新身份并续约。旧的显式 30 秒继续有效。
+- Request: `{"lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "ttl_seconds": 180}`
+- Response (`200`): `{"acquired": true, "lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "expires_at": "2026-12-18T12:03:00Z", "fencing_token": 42}`
 - 已被其他活跃实例持有时返回 `200` 且 `acquired: false`（并给出当前 `holder_id` 和 `expires_at`）。
 - **阶段 B 必接**：`apply`、`rollback` 顶层透传本实例成功取得的 `holder_id` 与 `fencing_token`（正整数）。同一写事务提交前锁定 `dispatch_leader`，校验持有人、令牌严格相等且未过期；旧令牌、伪造更高令牌、失效租约均返回 `409 STALE_FENCING_TOKEN`。仅从未建立租约记录时兼容两字段均省略。二者不参与业务幂等摘要，换主恢复时须用新租约重新签名。
 
@@ -166,7 +166,7 @@
   "proposal_id": "prop_01K...",
   "site_instance_id": "01K...",
   "domain": "video.cc",
-  "action": "upsert_model | update_price | adopt_manual_card | delist_model | restore_model | update_llm_default_price",
+  "action": "upsert_model | update_price | adopt_manual_card | delist_model | restore_model | cleanup_tiers | archive_model | update_llm_default_price",
   "requested_mode": "l1 | l2",
   "required_capability": 2,
   "video_payload": {
@@ -274,7 +274,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
   1. 验急停开关 `dispatch_writes_enabled`（及 L1 时的 `dispatch_l1_enabled`）、`site_instance_id`、幂等键；
   2. 验能力版本门（不满足返回 `409 CAPABILITY_GATE_BLOCKED`）；
   3. 校验 CAS（`pointer_version` 与 `group_pricing_revisions`，冲突返回 `409 REVISION_CONFLICT`）；
-  4. 在锁内重算方案，复核不可越过的 `manual`、缩档及下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；`auto_unavailable` 仅允许 `video.cc` 下的整模型下架（`delist_model`，需实时 `delistEvidence` 通过）与纯分辨率缩档（`upsert_model`，仅移除已确认不可用分辨率及其对应 SKU，零新增档位、零保留 SKU 变更、零保留档位售价改动，需实时 `tierShrinkEvidence` 通过），且不要求开启 `dispatch_l1_enabled`，执行完成后向飞书发送一张合并通知卡片；
+  4. 在锁内重算方案，复核不可越过的 `manual`、缩档及下架证据和冷却门；L1 仅允许操作 `dispatch_managed == true` 分组；`auto_unavailable` 仅允许 `video.cc` 下的整模型下架（`delist_model`，需实时 `delistEvidence` 通过）与纯档位归档（`upsert_model`，需实时 `tierShrinkEvidence`，只将确认缺失的分辨率和原 SKU 转为归档，零价卡写入、零其他配置变更）。不要求开启 `dispatch_l1_enabled`，常规自动停售不推送；恢复及清理均不得使用该通道；
   5. **顺序保证（防毒丸）**：先写入 `video_model_registry_revisions` + 更新 `video_model_registry_models` + 移动 `video_model_registry_pointer` + 广播 Redis `video_registry_changed` → 再更新目标分组价格卡（递增 `pricing_revision`）与白名单；
   6. **回读自检**：校验新指针、完整不可变 payload（模型规格、分辨率、SKU 集合、能力及摘要）、分组版本、白名单和全价卡，并复核路由/利润门；失败仅尝试有围栏的补偿，不能把验证失败视为已回滚。
 - Apply Response:
@@ -324,7 +324,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 
 - 仅已满足 CC 专用能力与源站限制的账号可配置 `credentials.cc_sku_policy`，例如 `{"mode":"registry_managed","allowed_families":["seedance"],"allowed_adapters":["cc_seedance_v1"],"denied_skus":["cc-example"],"policy_revision":1}`。默认 `exact` 保留原行为（映射非空须有完全相等的 SKU → SKU，无通配或改写；未配置或空映射仍限 CC 专用账号）。`registry_managed` 免枚举，不免当前/候选注册表、协议、家族、源站、状态与分组校验。两模式均先拒绝黑名单，非空家族和适配器列表均须命中；未知模式拒绝。`policy_revision` 可选非负 int64。
 - 只取成功目录中包含 `default` 的行，`model_price × group_ratio.default` 十进制乘法四舍五入至 6 位，倍率缺失按 1，非法倍率拒绝；描述含独立的 `0视频`（可有空格）标为 `nv`，否则 `all`。同 SKU 同成本同材质合并，不一致隔离该 SKU。`catalog_state` 的目录状态 `fresh / uninitialized / stale`，SKU 还可为 `conflicting`。默认 TTL 30 分钟，冷启动或过期时拒绝新付费提交及预约（503），冲突 SKU 不可用；健康备选可用。不以静态成本兜底，不影响旧任务轮询、归档、下载、结算。
-- 能力 v2：按完整候选 payload 推导最低 `required_capability`（4k 或生命周期字段至少 2），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
+- 能力 v3：按完整候选 payload 推导最低 `required_capability`（4k 或整模型下架字段至少 2，含 `archived_resolutions`、`archived_at` 或归档 SKU 时至少 3），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
 - `(group_id, model_id, tier)` 滚动 24h 内再次改价 `price_change_cooldown`，7 天内再次降价 `price_decrease_cooldown`，两者均为 Plan/Apply 硬阻断，不因 L2 跳过。
 
 ### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）
@@ -467,13 +467,20 @@ type DomainPlugin interface {
 **成本与售价分开决策。** `video.cc` 的成本降幅不等于零售降幅。每个分组按最低有效倍率、可售时长和画幅检查原价。成本下降且原价满足 §4.2 地板时维持原价；原价失守才按规则修正。成本上升时，原价达到规则目标且通过地板也不改价；否则上调至目标，起步和续秒两项均不因重算而下调。若修正后仍不满足地板，禁止发布。按秒模型的按次备选只参与择优，不单独定零售价。
 
 - 纯成本更新：`action=upsert_model`、`kind=成本更新`、L2，提交包含新采购价的完整 `skus`，各组 `tiers={}`，不标记 `Lower` 或 `RetailTiers`。分组 CAS 递增，价卡内容、卡版本和归属不动，不写 `dispatch_price_changes`，不计入零售冷却。实际售价变动仍由调度中心建单和主站 Plan/Apply 共同检查冷却。
-- 扩档、缩档或同时增减（“档位调整”）均为 L2 `upsert_model`。写入完整目标档位价卡，新增档按规则定价，删档同时去掉对应 SKU 及 `res` 或 `res:base`、`res:step` 键，保留档一律原价。老档降本或无需调价的涨本随单写入；需要提价的老档涨本留待独立调价单。主站始终按实时成本复核路由和地板，不能靠延后更新绕过。最高分辨率标签重算，移除 4K 时清除自动附加的退费提示，保留人工说明。
+- 结构变化使用 `upsert_model`，仅纯档位归档可走 `auto_unavailable`，扩档、恢复和混合变更须 L2。新增档按规则定价，归档时保留原 SKU 和原价键，纯归档各组 `keep` 且 `tiers={}`，不改价卡版本或归属。老档降本或无需调价的涨本随单写入；需要提价的老档涨本留待独立调价单。主站始终按实时成本复核路由和地板，不能靠延后更新绕过。最高分辨率标签重算，移除 4K 时清除自动附加的退费提示，保留人工说明。
 - 人工卡（含空归属）永远禁止 `update_price`。仅当原卡未锁、确有档位结构变化、保留档所有价格键及数值严格一致时，主站允许结构更新并记录 `manual_card_tier_change_requires_l2`，否则 `MANUAL_OWNED_CARD`。协议中的 `target_managed_by=dispatch` 不是接管授权。已有卡按原始归属写回，只有新建卡和独立 `adopt_manual_card` 才能取得调度归属。锁定卡可以不动价卡只同步成本。
 
 **缩档证据。** 非空有效目录内，活跃或灰度模型仍有通道、但某已声明档位无可用通道且无冲突，才发 `missing_tier:<model>:<res>`（`ShrinkRes` 可选，旧 JSON 兼容）。复用 SQLite `user_version=3` 的 `sku_stability_state`；连续至少 6 次且持续至少 1 小时才就绪。恢复、冲突、采样中断会打断计数。整模型缺失仅走 §5.3；禁止缩到零档。
 
-- 主站仅允许 `resolutions / label / tags / best_for / display_priority / spec_sha256` 随档位变化，不得夹带协议、源站、家族、能力、计费模式或状态变化。主站记录 `tier_shrink_requires_l2`；Plan、Apply 锁内重算及提交前均要求实时目录 `fresh`、已知模型非空、无待确认丢失、被删档没有活跃通道、对应旧 SKU 在已知、发现、冲突集合中均不存在。证据不符阻断，Apply 返回 `409 TIER_SHRINK_EVIDENCE_STALE` 并回滚事务。
+- 主站仅允许 `resolutions / archived_resolutions / label / tags / best_for / display_priority / spec_sha256` 随档位变化，不得夹带协议、源站、家族、能力、计费模式或状态变化。主站记录 `tier_shrink_requires_l2`；Plan、Apply 锁内重算及提交前均要求实时目录 `fresh`、已知模型非空、无待确认丢失、拟归档档位没有活跃通道、对应旧 SKU 在已知、发现、冲突集合中均不存在。证据不符阻断，Apply 返回 `409 TIER_SHRINK_EVIDENCE_STALE` 并回滚事务。
 - **历史仅无视频通道例外**：Plan、Apply 和发布后回读均以发布前注册表为准。仅旧模型允许参考视频、旧档已声明且至少一个 `active/canary` SKU、该档全部此类 SKU 均为 `nv` 时，免检该档携带参考视频的路径；无参考视频路由、全部时长、画幅、账号、成本地板仍必检。新模型、新档、原有 `all` 的档位均不继承，此例外不授予参考视频能力。
+
+**可逆归档与人工清理（能力 v3，无新增 SQL 迁移）。**
+
+- 归档分辨率从 `resolutions` 移入 `archived_resolutions`（分辨率 → UTC 时间），对应 SKU 改为 `status=archived`，`archived_at` 与档位一致。Core 为新增归档统一赋时，拒绝篡改旧时钟。字段均可省略；完整 revision 摘要绑定时间，`spec_sha256` 保留归档集合及状态但排除动态时间。原分组价卡保留，报价、下单、可售目录过滤归档档位；管理诊断与控制面仍能读到归档事实。
+- 对原 SKU 的恢复观测不按新档定价。持续回归满 1 小时且至少 6 次采样后走 L2，移回 `resolutions`，原 SKU 恢复 `active` 并清除时间。原价安全且成本无显著变化时不改价；否则按原规则核价、校验覆盖与 20% 加价地板，禁止接管人工卡。
+- `VIDEO_ARCHIVE_RETENTION_DAYS=7`（1–90，Core 硬下限 7 天）。按模型、档位、归档时间标识同一次清理；上游再现会重算缺失期。到期仅发一次飞书确认，拒绝、失效、未批或证据变化均保留。单卡及批卡逐项重取目录再执行；Core Plan、Apply 锁内和提交前再次核验，冲突、重新发现通道或证据过期以 `ARCHIVE_EVIDENCE_STALE` 拒绝。要求 `requested_mode=l2`、`execution_mode=l2_approved`、`approval_ref.channel=feishu` 及有效人员、动作和时间，禁止整批批准删除。
+- `cleanup_tiers` 仅为仍在售模型清除到期档位、对应 SKU 及对应 `res` 或 `res:base`、`res:step` 价键，保留其他价键和原归属。`archive_model` 仅将到期 `delisted` 模型转为 `archived`，撤下公示，不带 SKU 或分组更新，保留模型行、价卡、SKU 和历史任务。历史读路径继续执行所有权校验和原下载有效期。
 
 **飞书明细及部分审批。** 单卡和批量逐项共用「➕ 增加了什么」「➖ 去掉了什么」「💰 价格变化」，无增减时省略对应段，价格段始终显示。逐组逐档说明售价、保留人工价或删除价卡，逐 SKU 说明新增成本、成本变化及按次备选节省区间；毛利率算例采用最低倍率和最短时长，不等同于加价率。下架与恢复展示白名单及公示变化。部分审批按模型串行重读目录、复核上游快照并重做 Plan，只允许随前一项刷新分组 CAS；模型、SKU、授权、价卡归属、锁、售价或审批依据漂移均不得沿用旧批准。
 
@@ -486,7 +493,7 @@ type DomainPlugin interface {
 - 仅暴露源头视角的中性三态 `availability`：
   - `available`（正常可调用；兼容旧客户端可省略或显式返回 `"available"`）
   - `temporarily_unavailable`（短期波动/维护中：保留卡片但置灰，显示 **「暂不可用」** + **「当前维护中，稍后恢复」**，恢复后自动还原）
-  - `delisted`（经人工确认正式下架：公告过渡期内保留卡片但置灰，显示 **「已下架」** + 可选 **「推荐替代：`<replacement_model>`」**，隐藏价格与下单入口；超过公告截止时间或人工设为隐藏后从广场彻底隐藏）
+  - `delisted`（经持续缺失确认下架：公告过渡期内保留卡片但置灰，显示 **「已下架」** + 可选 **「推荐替代：`<replacement_model>`」**，隐藏价格与下单入口；超过公告截止时间或人工设为隐藏后从广场彻底隐藏）
 
 ### 5.2 主站注册表与 `MediaStudioModelPolicy` 增量契约
 1. **增量 SQL 迁移**（`backend/migrations/fork_202612192359_video_model_plaza_lifecycle.sql`）：
@@ -525,10 +532,10 @@ type DomainPlugin interface {
 
 ### 5.3 独立调度中心 `videocc` 自动下架判定时机与 L2 审批规则
 - **防抖动窗口**：仅当 `videocc.Fetch` 拉回**非空有效目录且存在其它有效 CC SKU**，而注册表中某 `active`/`canary` 视频模型的**全部有效 SKU 均缺失**时，才记一次模型缺失观测（`Missing: true`，`SKU: "missing:<model_id>"`）。任何一次拉取失败或该模型重新出现任意有效 SKU 均会重置连续计数。
-- **自动发起下架门槛**：连续缺失 **≥ 6 次**完整采样 **且** 持续时长 **≥ 6 小时**（环境变量 `DISPATCH_VIDEO_DELIST_CONFIRM_HOURS`，默认 `6`，最小 `1`），才会生成 `action="delist_model"`、强制 **L2 审批** 提案（永不走 L1 自动下架）。
+- **自动发起下架门槛**：连续缺失 **≥ 6 次**完整采样 **且** 持续时长 **≥ 6 小时**（环境变量 `DISPATCH_VIDEO_DELIST_CONFIRM_HOURS`，默认 `6`，最小 `1`），才会生成 `action="delist_model"` 的 L2 风险提案，纯停售可按 §2 的 `auto_unavailable` 规则执行，不走 L1。
 - **批量缺失熔断**：单次轮询若同时检测到 `> 1` 个活跃视频模型同时缺失，判定为异常波动，升级 `L3` 告警人工介入，禁止批量发起下架。
 - **自动推演替代模型**：优先选取同 `family` 中状态为 `active` 且版本号高于当前模型的最新模型（如 `seedance-2.5` → `seedance-2.6`），默认 `plaza_notice_days = 14`（环境变量 `DISPATCH_VIDEO_DELIST_NOTICE_DAYS`，默认 `14`，范围 `0..90`）。
 - **双人工操作入口**：
-  - 入口 1：飞书交互审批卡片（点「批准」调用 `dispatch/apply` 执行下架并在广场打标；点「拒绝」则继续维持广场「暂不可用」置灰观察）；
+  - 入口 1：飞书交互审批卡片处理恢复和到期清理，拒绝则保留当前状态；
   - 入口 2：管理后台「媒体模型目录 → 启停与原价」抽屉（随时手动改自动/已下架/立即隐藏、修改推荐替代模型与公示截止日期）。
-- **默认放权**：服务启动默认全量 **L2 模式**（所有常规提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，4 小时过期，审批回调强验签名+审批人白名单+改价不得破 +20% 地板；视频整模型下架与纯缩档走受限 `auto_unavailable` 免审批止损并推送合并通知卡片）。
+- **默认放权**：服务启动默认全量 **L2 模式**（所有常规提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，4 小时过期，审批回调强验签名+审批人白名单+改价不得破 +20% 地板；视频整模型下架与纯档位归档走受限 `auto_unavailable` 静默止损）。
