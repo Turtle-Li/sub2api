@@ -1151,3 +1151,24 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	s.reconcileCCCleanup(ctx)
 	s.reconcileCCStatusOnly(ctx)
 }
+
+func TestCCVideoHistoricalReadAfterPermanentArchive(t *testing.T) {
+	prior := activeRegistry.Swap(permanentModelArchive(t))
+	defer activeRegistry.Store(prior)
+	r := &ccTestLedger{job: DurableVideoJob{ID: "job", Model: CCVideoModel, PublicID: "ccv_0123456789abcdef0123456789abcdef", State: "completed", UserID: 7, GroupID: 23, APIKeyID: 9, CCDeliveryType: "video/mp4", CreatedAt: time.Now()}, data: []byte("0000ftypisomcompleted")}
+	gw := ccTestGateway(r, goodPutReconcileTransport{})
+	key := &APIKey{ID: 9, UserID: 7, GroupID: &r.job.GroupID, Group: &Group{ID: 23}}
+	job, err := gw.FindCCVideoJob(t.Context(), key, r.job.PublicID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	body, _, _, err := gw.OpenCCVideo(t.Context(), job)
+	require.NoError(t, err)
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, r.data, data)
+	key.UserID++
+	job, err = gw.FindCCVideoJob(t.Context(), key, r.job.PublicID)
+	require.NoError(t, err)
+	require.Nil(t, job)
+}

@@ -6,14 +6,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
-const RegistryCapability = 2
+const RegistryCapability = 3
 const seedRevision = "11754b45-3773-4b3d-a816-bd7fe0391dbf"
 
 type ccQuoteBinding struct {
@@ -178,7 +180,8 @@ func videoPriority() []string {
 }
 
 func seedRegistry() VideoModelRegistryPayload {
-	p := VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: RegistryCapability}
+	// Bootstrap bytes must stay identical to the capability-2 seed.
+	p := VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 2}
 	for i, id := range videoDefaultPriority {
 		m, ok := ccModelSpecs[id]
 		if !ok {
@@ -242,6 +245,11 @@ func subset(xs, allowed []string) bool {
 }
 
 func validateCCSpec(m ccModelSpec) error {
+	for res, at := range m.ArchivedResolutions {
+		if at.IsZero() || !slices.Contains(registryResolutions, res) || slices.Contains(m.Resolutions, res) {
+			return errors.New("invalid archived tier: " + m.ID)
+		}
+	}
 	if !validCCFamilyV1(m) {
 		return errors.New("invalid family capabilities: " + m.ID)
 	}
@@ -280,12 +288,21 @@ func validCCFamilyV1(m ccModelSpec) bool {
 
 // Derive compatibility without mutating historical payloads (including v1 seeds).
 func requiredRegistryCapability(p VideoModelRegistryPayload) int {
+	required := p.RequiredCapability
 	for _, m := range p.Models {
+		if len(m.ArchivedResolutions) > 0 {
+			return max(3, required)
+		}
 		if slices.Contains(m.Resolutions, "4k") || m.Status == "delisted" || m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" {
-			return max(2, p.RequiredCapability)
+			required = max(2, required)
 		}
 	}
-	return p.RequiredCapability
+	for _, s := range p.SKUs {
+		if s.Status == "archived" || s.ArchivedAt != nil {
+			return max(3, required)
+		}
+	}
+	return required
 }
 
 func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*registrySnapshot, error) {
@@ -310,7 +327,13 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 	}
 	for _, s := range p.SKUs {
 		m, ok := r.models[s.LogicalModel]
-		if !ok || !dispatchID.MatchString(s.ID) || !slices.Contains(m.Resolutions, s.Resolution) || !subset(s.Ratios, m.Ratios) ||
+		at, archived := m.ArchivedResolutions[s.Resolution]
+		// Older revisions may have disabled individual SKUs on an active tier.
+		validTier := slices.Contains(m.Resolutions, s.Resolution) && s.ArchivedAt == nil
+		if archived {
+			validTier = s.Status == "archived" && s.ArchivedAt != nil && at.Equal(*s.ArchivedAt)
+		}
+		if !ok || !dispatchID.MatchString(s.ID) || !validTier || !subset(s.Ratios, m.Ratios) ||
 			(s.Material != "all" && s.Material != "nv") || (s.UpstreamUnit != "second" && s.UpstreamUnit != "request") || s.BillingGranularity != "per_"+s.UpstreamUnit ||
 			!finitePositiveVideoCost(s.UpstreamCost) || s.MinSeconds < m.MinSeconds || s.MaxSeconds > m.MaxSeconds || s.MinSeconds > s.MaxSeconds ||
 			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
@@ -327,7 +350,21 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 		// compile independently; the revision digest still binds the full payload.
 		spec := m
 		spec.SpecSHA256, spec.DelistedAt, spec.PlazaNoticeUntil = "", nil, nil
-		m.SpecSHA256 = ccHash([]any{spec, r.skus[m.ID]})
+		skus := r.skus[m.ID]
+		if len(m.ArchivedResolutions) > 0 {
+			spec.ArchivedResolutions = maps.Clone(m.ArchivedResolutions)
+			for res := range spec.ArchivedResolutions {
+				if !slices.ContainsFunc(skus, func(s ccSKU) bool { return s.Resolution == res }) {
+					return nil, errors.New("missing archived sku: " + m.ID)
+				}
+				spec.ArchivedResolutions[res] = time.Time{}
+			}
+			skus = slices.Clone(skus)
+			for j := range skus {
+				skus[j].ArchivedAt = nil
+			}
+		}
+		m.SpecSHA256 = ccHash([]any{spec, skus})
 		r.models[m.ID] = m
 		r.payload.Models[i] = m
 	}

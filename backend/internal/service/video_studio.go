@@ -308,7 +308,8 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 	if spec, ok := registry.models[id]; ok {
 		m.Label = spec.Label
 		m.Provider = "cc"
-		m.Family, m.Tags, m.BestFor, m.DisplayPriority = spec.Family, slices.Clone(spec.Tags), spec.BestFor, spec.DisplayPriority
+		m.Family, m.DisplayPriority = spec.Family, spec.DisplayPriority
+		m.Tags, m.BestFor = spec.visibleGuide()
 		m.Resolutions, m.Ratios = slices.Clone(spec.Resolutions), slices.Clone(spec.Ratios)
 		m.PriceTiers, m.BillingStrategy = spec.priceTiers(), spec.PricingMode
 		m.SupportsMedia, m.FrameRefExclusive, m.RegistryRevisionID = spec.SupportsMedia, spec.FrameRefExclusive, registry.id

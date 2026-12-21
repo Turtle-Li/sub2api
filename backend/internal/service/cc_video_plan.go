@@ -41,33 +41,34 @@ var ErrCCMarginFloorBlocked = errors.New("该视频档位或时长暂不可用�
 
 type DynamicCCModelSpec = ccModelSpec
 type ccModelSpec struct {
-	ID                                  string     `json:"id"`
-	Family                              string     `json:"family"`
-	ProtocolAdapter                     string     `json:"protocol_adapter"`
-	Origin                              string     `json:"origin"`
-	Status                              string     `json:"status"`
-	PricingMode                         string     `json:"pricing_mode"`
-	Label                               string     `json:"label"`
-	Tags                                []string   `json:"tags"`
-	BestFor                             string     `json:"best_for"`
-	DisplayPriority                     int        `json:"display_priority"`
-	MinSeconds                          int        `json:"min_seconds"`
-	MaxSeconds                          int        `json:"max_seconds"`
-	DefaultSeconds                      int        `json:"default_seconds"`
-	Resolutions                         []string   `json:"resolutions"`
-	Ratios                              []string   `json:"ratios"`
-	SupportsFrames                      bool       `json:"supports_frames"`
-	SupportsCombinedFramesAndReferences bool       `json:"supports_combined_frames_and_references"`
-	SupportsMedia                       bool       `json:"supports_media"`
-	MaxReferenceImages                  int        `json:"max_reference_images"`
-	MaxReferenceAudios                  int        `json:"max_reference_audios"`
-	MaxReferenceVideos                  int        `json:"max_reference_videos"`
-	MaxPromptChars                      int        `json:"max_prompt_chars"`
-	FrameRefExclusive                   bool       `json:"frame_ref_exclusive"`
-	SpecSHA256                          string     `json:"spec_sha256"`
-	ReplacementModel                    string     `json:"replacement_model,omitempty"`
-	DelistedAt                          *time.Time `json:"delisted_at,omitempty"`
-	PlazaNoticeUntil                    *time.Time `json:"plaza_notice_until,omitempty"`
+	ID                                  string               `json:"id"`
+	Family                              string               `json:"family"`
+	ProtocolAdapter                     string               `json:"protocol_adapter"`
+	Origin                              string               `json:"origin"`
+	Status                              string               `json:"status"`
+	PricingMode                         string               `json:"pricing_mode"`
+	Label                               string               `json:"label"`
+	Tags                                []string             `json:"tags"`
+	BestFor                             string               `json:"best_for"`
+	DisplayPriority                     int                  `json:"display_priority"`
+	MinSeconds                          int                  `json:"min_seconds"`
+	MaxSeconds                          int                  `json:"max_seconds"`
+	DefaultSeconds                      int                  `json:"default_seconds"`
+	Resolutions                         []string             `json:"resolutions"`
+	Ratios                              []string             `json:"ratios"`
+	SupportsFrames                      bool                 `json:"supports_frames"`
+	SupportsCombinedFramesAndReferences bool                 `json:"supports_combined_frames_and_references"`
+	SupportsMedia                       bool                 `json:"supports_media"`
+	MaxReferenceImages                  int                  `json:"max_reference_images"`
+	MaxReferenceAudios                  int                  `json:"max_reference_audios"`
+	MaxReferenceVideos                  int                  `json:"max_reference_videos"`
+	MaxPromptChars                      int                  `json:"max_prompt_chars"`
+	FrameRefExclusive                   bool                 `json:"frame_ref_exclusive"`
+	SpecSHA256                          string               `json:"spec_sha256"`
+	ReplacementModel                    string               `json:"replacement_model,omitempty"`
+	DelistedAt                          *time.Time           `json:"delisted_at,omitempty"`
+	PlazaNoticeUntil                    *time.Time           `json:"plaza_notice_until,omitempty"`
+	ArchivedResolutions                 map[string]time.Time `json:"archived_resolutions,omitempty"`
 }
 
 var ccModelSpecs = map[string]ccModelSpec{
@@ -317,19 +318,20 @@ func (r *registrySnapshot) allowsSKU(a *Account, model, sku string) bool {
 // per-request) and never caps or replaces the user-facing per-second tariff.
 type DynamicCCSKU = ccSKU
 type ccSKU struct {
-	ID                 string   `json:"id"`
-	LogicalModel       string   `json:"logical_model"`
-	Resolution         string   `json:"resolution"`
-	Material           string   `json:"material"`
-	UpstreamUnit       string   `json:"upstream_unit"`
-	UpstreamCost       float64  `json:"upstream_cost"`
-	MinSeconds         int      `json:"min_seconds"`
-	MaxSeconds         int      `json:"max_seconds"`
-	BillingGranularity string   `json:"billing_granularity"`
-	Ratios             []string `json:"ratios"`
-	BaselineCostMin    float64  `json:"baseline_cost_min"`
-	BaselineCostMax    float64  `json:"baseline_cost_max"`
-	Status             string   `json:"status"`
+	ID                 string     `json:"id"`
+	LogicalModel       string     `json:"logical_model"`
+	Resolution         string     `json:"resolution"`
+	Material           string     `json:"material"`
+	UpstreamUnit       string     `json:"upstream_unit"`
+	UpstreamCost       float64    `json:"upstream_cost"`
+	MinSeconds         int        `json:"min_seconds"`
+	MaxSeconds         int        `json:"max_seconds"`
+	BillingGranularity string     `json:"billing_granularity"`
+	Ratios             []string   `json:"ratios"`
+	BaselineCostMin    float64    `json:"baseline_cost_min"`
+	BaselineCostMax    float64    `json:"baseline_cost_max"`
+	Status             string     `json:"status"`
+	ArchivedAt         *time.Time `json:"archived_at,omitempty"`
 }
 
 var ccCoreRatios = []string{"16:9", "9:16", "1:1"}
@@ -486,6 +488,9 @@ func (r *registrySnapshot) priceTable(g *Group, model string, factor float64, ac
 	}
 	prices := map[string]float64{}
 	for _, v := range card.Intervals {
+		if spec.archivedPrice(v.TierLabel) {
+			continue
+		}
 		if _, dupe := prices[v.TierLabel]; dupe {
 			return t
 		}
@@ -501,6 +506,9 @@ func (r *registrySnapshot) priceTable(g *Group, model string, factor float64, ac
 	t.userPrices = prices
 	t.priceRevision = ccPriceRevision(model, prices, factor, r.id)
 	for _, sku := range skus {
+		if sku.Status == "archived" || !slices.Contains(spec.Resolutions, sku.Resolution) {
+			continue
+		}
 		o := ccOffer{SKU: sku}
 		for i := range accounts {
 			a := &accounts[i]
@@ -878,4 +886,25 @@ func (m VideoStudioModel) ForReferenceVideo(video bool) VideoStudioModel {
 		}
 	}
 	return m
+}
+
+// Derived marketing text is projected, not edited in the archived source spec.
+func (m ccModelSpec) visibleGuide() ([]string, string) {
+	tags, best := slices.Clone(m.Tags), m.BestFor
+	top := ""
+	for _, res := range registryResolutions {
+		if slices.Contains(m.Resolutions, res) {
+			top = res
+		}
+	}
+	if top != "4k" {
+		best = strings.TrimSpace(strings.ReplaceAll(best, "支持 4K 超清输出；4K 生成存在一定失败几率，失败将自动全额退费不扣款", ""))
+	}
+	for i, t := range tags {
+		res, ok := strings.CutPrefix(t, "最高")
+		if ok && slices.Contains(registryResolutions, strings.ToLower(res)) && !slices.Contains(m.Resolutions, strings.ToLower(res)) {
+			tags[i] = "最高" + strings.ToUpper(top)
+		}
+	}
+	return tags, best
 }

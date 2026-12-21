@@ -245,7 +245,7 @@ func TestDispatchBroadcastPricingAndQuarantine(t *testing.T) {
 
 func expectSeedRead(mock sqlmock.Sqlmock) {
 	raw, _ := json.Marshal(compiledSeed.payload)
-	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), RegistryCapability))
+	mock.ExpectQuery("SELECT payload,sha256,required_capability").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), compiledSeed.payload.RequiredCapability))
 }
 func TestDispatchRollbackReadbackCompensation(t *testing.T) {
 	start := currentRegistry()

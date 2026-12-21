@@ -294,7 +294,8 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 	}
 	if kind == MediaStudioVideo && currentRegistry() != nil {
 		if spec, ok := currentRegistry().models[id]; ok {
-			g.Label, g.Tags, g.BestFor = spec.Label, spec.Tags, spec.BestFor
+			g.Label = spec.Label
+			g.Tags, g.BestFor = spec.visibleGuide()
 		}
 	}
 	if m.Label == "" && g.Label != "" {
