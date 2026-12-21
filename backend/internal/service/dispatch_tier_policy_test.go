@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,22 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDispatchLeaseBounds(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	d := &DispatchRuntime{db: db}
+	for _, ttl := range []int{0, 1, 30, 180, 600, 601} {
+		valid := ttl >= 1 && ttl <= 600
+		if valid {
+			mock.ExpectQuery("INSERT INTO dispatch_leases").WithArgs("dispatch_leader", "holder", ttl).WillReturnRows(sqlmock.NewRows([]string{"holder", "expires", "token"}).AddRow("holder", time.Now().Add(time.Duration(ttl)*time.Second), 1))
+		}
+		_, err = d.lease(t.Context(), []byte(fmt.Sprintf(`{"lease_key":"dispatch_leader","holder_id":"holder","ttl_seconds":%d}`, ttl)))
+		require.Equal(t, valid, err == nil, "ttl=%d: %v", ttl, err)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
 
 func expectLegacyLease(mock sqlmock.Sqlmock) {
 	mock.ExpectExec("LOCK TABLE dispatch_leases").WillReturnResult(sqlmock.NewResult(0, 0))

@@ -564,7 +564,7 @@ func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client
 			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "consecutive_failures", failures)
 		}
 		if loaded {
-			timer.Reset(time.Minute)
+			timer.Reset(5 * time.Minute)
 		} else {
 			timer.Reset(30 * time.Second)
 		}

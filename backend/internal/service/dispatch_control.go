@@ -132,7 +132,7 @@ type dispatchLease struct {
 
 func (d *DispatchRuntime) lease(ctx context.Context, raw []byte) (any, error) {
 	var b dispatchLease
-	if decodeDispatch(raw, &b) != nil || b.Key != "dispatch_leader" || b.Holder == "" || len(b.Holder) > 128 || b.TTL < 1 || b.TTL > 60 {
+	if decodeDispatch(raw, &b) != nil || b.Key != "dispatch_leader" || b.Holder == "" || len(b.Holder) > 128 || b.TTL < 1 || b.TTL > 600 {
 		return nil, invalidDispatch()
 	}
 	var holder string

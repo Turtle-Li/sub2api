@@ -19,9 +19,17 @@ func TestConfig(t *testing.T) {
 		t.Fatal(e)
 	}
 	c, e := Load(f)
-	if e != nil || c.Mode != "l2" || c.TTL != 30*time.Second || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 {
+	if e != nil || c.Mode != "l2" || c.TTL != 180*time.Second || c.TTL/3 != time.Minute || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 {
 		t.Fatal(e)
 	}
+	t.Run("lease bounds", func(t *testing.T) {
+		for _, ttl := range []string{"30", "180", "600", "601", "5"} {
+			t.Setenv("LEASE_TTL_SECONDS", ttl)
+			if _, err := Load(f); (err != nil) != (ttl == "601" || ttl == "5") {
+				t.Fatal(ttl, err)
+			}
+		}
+	})
 	t.Run("video lifecycle", func(t *testing.T) {
 		t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "1")
 		t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "0")

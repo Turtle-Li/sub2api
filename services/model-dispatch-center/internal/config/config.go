@@ -201,10 +201,10 @@ func Load(path string) (c Config, err error) {
 	if e != nil || pe != nil || n < 1 || n > 65535 || !net.ParseIP(host).IsLoopback() || !filepath.IsAbs(c.SQLite) || c.Samples != "" && !filepath.IsAbs(c.Samples) {
 		return c, errors.New("require loopback listener and absolute paths")
 	}
-	c.TTL = 30 * time.Second
+	c.TTL = 180 * time.Second
 	if v := get("LEASE_TTL_SECONDS"); v != "" {
 		n, e = strconv.Atoi(v)
-		if e != nil || n < 6 || n > 300 {
+		if e != nil || n < 6 || n > 600 {
 			return c, errors.New("bad lease TTL")
 		}
 		c.TTL = time.Duration(n) * time.Second
