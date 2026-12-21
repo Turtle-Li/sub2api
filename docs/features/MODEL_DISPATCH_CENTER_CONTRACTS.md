@@ -479,7 +479,8 @@ type DomainPlugin interface {
 
 - 归档分辨率从 `resolutions` 移入 `archived_resolutions`（分辨率 → UTC 时间），对应 SKU 改为 `status=archived`，`archived_at` 与档位一致。Core 为新增归档统一赋时，拒绝篡改旧时钟。字段均可省略；完整 revision 摘要绑定时间，`spec_sha256` 保留归档集合及状态但排除动态时间。原分组价卡保留，报价、下单、可售目录过滤归档档位；管理诊断与控制面仍能读到归档事实。
 - 对原 SKU 的恢复观测不按新档定价。持续回归满 1 小时且至少 6 次采样后走 L2，移回 `resolutions`，原 SKU 恢复 `active` 并清除时间。原价安全且成本无显著变化时不改价；否则按原规则核价、校验覆盖与 20% 加价地板，禁止接管人工卡。
-- `VIDEO_ARCHIVE_RETENTION_DAYS=7`（1–90，Core 硬下限 7 天）。按模型、档位、归档时间标识同一次清理；上游再现会重算缺失期。到期仅发一次飞书确认，拒绝、失效、未批或证据变化均保留。单卡及批卡逐项重取目录再执行；Core Plan、Apply 锁内和提交前再次核验，冲突、重新发现通道或证据过期以 `ARCHIVE_EVIDENCE_STALE` 拒绝。要求 `requested_mode=l2`、`execution_mode=l2_approved`、`approval_ref.channel=feishu` 及有效人员、动作和时间，禁止整批批准删除。
+- `VIDEO_ARCHIVE_RETENTION_DAYS=7`（默认 7 天，仅接受 7–90 的整数，越界拒绝启动；Core 硬下限 7 天）。按模型、档位、归档时间标识同一次清理；上游再现会重算缺失期。到期仅发一次飞书确认，拒绝、失效、未批或证据变化均保留。单卡及批卡逐项重取目录再执行；Core Plan、Apply 锁内和提交前再次核验，冲突、重新发现通道或证据过期以 `ARCHIVE_EVIDENCE_STALE` 拒绝。要求 `requested_mode=l2`、`execution_mode=l2_approved`、`approval_ref.channel=feishu` 及有效人员、动作和时间，禁止整批批准删除。
+- 到期产生的 `cleanup:<key>` 是本地审批候选，不计入同模型的 SKU 集合指纹或上游事实。`SnapshotHash` 绑定非清理观测、分组策略及排序后的不可用和无视频通道清单；仅有整模型清理的 `delisted` 模型也有非空摘要。同模型普通变更优先，清理按档位串行；后到期档位不打断稳定计数或挤掉仍符合条件的在途清理。每轮均用新观测复核，真实上游或策略变化仍使旧证据失效。
 - `cleanup_tiers` 仅为仍在售模型清除到期档位、对应 SKU 及对应 `res` 或 `res:base`、`res:step` 价键，保留其他价键和原归属。`archive_model` 仅将到期 `delisted` 模型转为 `archived`，撤下公示，不带 SKU 或分组更新，保留模型行、价卡、SKU 和历史任务。历史读路径继续执行所有权校验和原下载有效期。
 
 **飞书明细及部分审批。** 单卡和批量逐项共用「➕ 增加了什么」「➖ 去掉了什么」「💰 价格变化」，无增减时省略对应段，价格段始终显示。逐组逐档说明售价、保留人工价或删除价卡，逐 SKU 说明新增成本、成本变化及按次备选节省区间；毛利率算例采用最低倍率和最短时长，不等同于加价率。下架与恢复展示白名单及公示变化。部分审批按模型串行重读目录、复核上游快照并重做 Plan，只允许随前一项刷新分组 CAS；模型、SKU、授权、价卡归属、锁、售价或审批依据漂移均不得沿用旧批准。
