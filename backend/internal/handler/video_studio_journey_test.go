@@ -152,7 +152,9 @@ func TestCCVideoCLIJourney(t *testing.T) {
 	t.Cleanup(cleanup)
 	for _, model := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
 		t.Run(model, func(t *testing.T) {
-			cfg := &config.Config{Gateway: config.GatewayConfig{CCVideoEnabled: true, CCVideoGroupID: 24}}
+			// The constructor starts a live pricing poller when CC is already
+			// enabled. Use only InstallCCCatalogFixture for this offline journey.
+			cfg := &config.Config{Gateway: config.GatewayConfig{CCVideoGroupID: 24}}
 			accounts := openAIImagesFailoverAccountRepo{accounts: []service.Account{{ID: 1, GroupIDs: []int64{24}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 5, Credentials: map[string]any{"base_url": service.CCVideoOrigin, "api_key": "fake"}, Extra: map[string]any{"openai_cc_video_supported": true}}}}
 			ledger := &ccJourneyLedger{}
 			inputs := &ccJourneyInputs{}
@@ -176,6 +178,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			concurrency := service.NewConcurrencyService(&grokMediaSlotsCache{accounts: map[string]int64{}, users: map[string]int64{}})
 			gw := service.NewOpenAIGatewayService(accounts, nil, ledger, nil, nil, nil, nil, cfg, nil, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
 			t.Cleanup(gw.CloseOpenAIWSPool)
+			cfg.Gateway.CCVideoEnabled = true
 			gw.SetMediaCloud(service.NewMediaCloudService(nil, inputs, nil, cfg))
 			h := NewOpenAIGatewayHandler(gw, concurrency, nil, nil, nil, nil, nil, nil, cfg)
 			k, repo, _, studio := studioJourney(t, h, model)
