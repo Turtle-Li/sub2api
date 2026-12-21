@@ -379,6 +379,10 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	if plan.Site != c.Site() || plan.Domain != p.Domain || !time.Now().Before(plan.Expires) {
 		return v, ErrPaused
 	}
+	if p.Cleanup() && (p.Mode != "l2" || p.Risk != plugin.L2 || plan.Eligible || plan.Risk != "L2" ||
+		a == nil || a.Channel != "feishu" || a.Who == "" || a.ID == "" || a.At.IsZero()) {
+		return v, ErrPaused
+	}
 	mode := "l2_approved"
 	isL1 := false
 	if a == nil {
@@ -388,7 +392,7 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 		mode = "l1"
 		isL1 = true
 	} else if a.Channel == "auto_unavailable" {
-		if p.Domain != "video.cc" || !(p.Action == "delist_model" || p.Action == "upsert_model" && p.PureShrink) || a.Who != "system" || a.ID == "" {
+		if p.Domain != "video.cc" || !(p.Action == "delist_model" || p.Action == "upsert_model" && p.PureArchive) || a.Who != "system" || a.ID == "" {
 			return v, ErrPaused
 		}
 		mode = "auto_unavailable"

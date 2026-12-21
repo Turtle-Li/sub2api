@@ -28,6 +28,7 @@ type Config struct {
 	Allowed                      map[string]bool
 	TTL, Poll                    time.Duration
 	VideoDelistConfirmHours      int
+	VideoArchiveRetentionDays    int
 	VideoDelistNoticeDays        int
 	Analyzer                     videocc.Analyzer
 	Vendors                      map[string]string
@@ -220,6 +221,13 @@ func Load(path string) (c Config, err error) {
 		c.VideoDelistNoticeDays, e = strconv.Atoi(v)
 		if e != nil || c.VideoDelistNoticeDays < 0 || c.VideoDelistNoticeDays > 90 {
 			return c, errors.New("bad video delist notice days")
+		}
+	}
+	c.VideoArchiveRetentionDays = 7
+	if v := get("VIDEO_ARCHIVE_RETENTION_DAYS"); v != "" {
+		c.VideoArchiveRetentionDays, e = strconv.Atoi(v)
+		if e != nil || c.VideoArchiveRetentionDays < 1 || c.VideoArchiveRetentionDays > 90 {
+			return c, errors.New("bad video archive retention days")
 		}
 	}
 	c.Poll = 10 * time.Minute

@@ -11,18 +11,19 @@ import (
 )
 
 type Plugin struct {
-	DelistNoticeDays    *int
-	DelistConfirmWindow time.Duration
-	HTTP                *http.Client
-	Main                *mainclient.Client
-	AI                  Analyzer
-	Rules               Rules
-	Names               *regexp.Regexp
+	ArchiveRetentionDays int
+	DelistNoticeDays     *int
+	DelistConfirmWindow  time.Duration
+	HTTP                 *http.Client
+	Main                 *mainclient.Client
+	AI                   Analyzer
+	Rules                Rules
+	Names                *regexp.Regexp
 }
 
 func (*Plugin) Domain() string { return "video.cc" }
 func (v *Plugin) PolicyHash() string {
-	return plugin.Hash(plugin.JSON([]any{v.Rules, v.DelistNoticeDays, v.AI.Model, v.Names}))
+	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.Names}))
 }
 func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel {
 	if p.Action != "update_price" {

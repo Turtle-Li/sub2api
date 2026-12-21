@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -39,6 +40,12 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 		var p plugin.Proposal
 		var err error
 		switch {
+		case list[0].CleanupKey != "":
+			if len(list) != 1 {
+				err = policyReason("清理必须单独审批。")
+				break
+			}
+			p, err = v.cleanup(list[0], base)
 		case list[0].Missing:
 			if list[0].Risk != plugin.L2 || len(list) != 1 {
 				err = policyReason("缺失证据冲突：%d 条观测，不允许自动下架。", len(list))
@@ -62,7 +69,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			p, err = v.compile(ctx, list, reg.Models, base, *caps)
 		}
-		if err == nil && !list[0].Missing {
+		if err == nil && !list[0].Missing && p.Action != "archive_model" {
 			var z Payload
 			if json.Unmarshal(p.Video, &z) == nil {
 				if list[0].Restore {
@@ -98,6 +105,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	var text, summary strings.Builder
 	var additions []SKU
 	var removed []string
+	var restored []string
 	for _, o := range list {
 		if res := o.ShrinkRes; res != "" {
 			if fresh || o.Model != id || o.Risk != plugin.L2 || o.Tier != id+":"+res || o.SKU != "missing_tier:"+o.Tier || !slices.Contains(m.Res, res) || slices.Contains(removed, res) {
@@ -124,6 +132,15 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			continue
 		}
 		old := &payload.SKUs[idx]
+		if o.RestoreRes != "" {
+			at, ok := m.ArchivedResolutions[o.RestoreRes]
+			if !ok || old.Res != o.RestoreRes || old.Status != "archived" || old.ArchivedAt == nil || !at.Equal(*old.ArchivedAt) || old.Material != d.SKU.Material {
+				return p, policyReason("归档档位与恢复依据不一致。")
+			}
+			if !slices.Contains(restored, old.Res) {
+				restored = append(restored, old.Res)
+			}
+		}
 		if len(o.Previous) != 1 || rat(old.Cost).Cmp(rat(o.Previous[0])) != 0 || old.Unit != d.SKU.Unit {
 			return p, policyReason("%s 的 SKU %s 基线不一致：登记成本 %s（观测基线 %v），单位 %s → %s。", o.Tier, o.SKU, old.Cost, o.Previous, old.Unit, d.SKU.Unit)
 		}
@@ -152,6 +169,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		m.Origin = origin
 		m.Status = "canary"
 		m.Res = nil
+		m.ArchivedResolutions = nil
 		m.Priority = max(0, t.Priority-1)
 		if err = enforceFamily(&m); err != nil {
 			return p, err
@@ -176,9 +194,21 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	}
 	// The site forbids coupling a capability repair to a resolution expansion.
 	// Re-observe the outstanding additions against the repaired revision.
-	if !fresh && len(removed) == 0 && needsRepair(m) && familyDrift(m) {
+	if !fresh && len(removed)+len(restored) == 0 && needsRepair(m) && familyDrift(m) {
 		additions = nil
 		payload.SKUs = slices.Clone(b.SKUs)
+	}
+	m.ArchivedResolutions = maps.Clone(m.ArchivedResolutions)
+	if len(restored) > 0 {
+		m.Res = tierOrder(m.Res, restored)
+		for _, res := range restored {
+			delete(m.ArchivedResolutions, res)
+		}
+		for i, x := range payload.SKUs {
+			if slices.Contains(restored, x.Res) {
+				payload.SKUs[i].Status, payload.SKUs[i].ArchivedAt = "active", nil
+			}
+		}
 	}
 	if len(removed) > 0 {
 		m.Res = slices.DeleteFunc(slices.Clone(m.Res), func(res string) bool { return slices.Contains(removed, res) })
@@ -188,8 +218,14 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		if slices.ContainsFunc(additions, func(x SKU) bool { return slices.Contains(removed, x.Res) }) {
 			return p, policyReason("待移除档位仍有新增通道，已暂停缩档。")
 		}
-		payload.SKUs = slices.DeleteFunc(payload.SKUs, func(x SKU) bool { return slices.Contains(removed, x.Res) })
-		metadata(&m)
+		if m.ArchivedResolutions == nil {
+			m.ArchivedResolutions = map[string]time.Time{}
+		}
+		now := time.Now().UTC()
+		for _, res := range removed {
+			m.ArchivedResolutions[res] = now
+		}
+		archiveSKUs(payload.SKUs, m.ArchivedResolutions)
 	}
 	if len(additions) > 0 {
 		var e error
@@ -228,7 +264,9 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		case added && len(removed) > 0:
 			p.Kind = "档位调整"
 		case len(removed) > 0:
-			p.Kind = "缩档"
+			p.Kind = "档位归档"
+		case len(restored) > 0:
+			p.Kind = "档位恢复"
 		case added:
 			p.Kind = "扩档"
 		case p.Kind == "调价":
@@ -238,16 +276,19 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	if slices.Contains(m.Res, "4k") {
 		p.Required = 2
 	}
+	if len(m.ArchivedResolutions)+len(restored) > 0 {
+		p.Required = 3
+	}
 	if e := v.tariffs(&p, &payload, b); e != nil {
 		return p, e
 	}
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
-	if !fresh && len(removed) > 0 && len(additions) == 0 && len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "缩档" {
-		expectedSKUs := slices.DeleteFunc(slices.Clone(b.SKUs), func(x SKU) bool { return slices.Contains(removed, x.Res) })
-		slices.SortFunc(expectedSKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
+	if !fresh && len(removed) > 0 && len(restored)+len(additions)+len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "档位归档" && p.Risk == plugin.L2 {
+		expectedSKUs := slices.Clone(b.SKUs)
+		archiveSKUs(expectedSKUs, m.ArchivedResolutions)
 		expStruct, expCost := digests(expectedSKUs)
 		if len(expectedSKUs) > 0 && expStruct == p.StructureHash && expCost == p.CostHash {
-			p.PureShrink = true
+			p.PureArchive = true
 		}
 	}
 	p.Video = plugin.JSON(payload)

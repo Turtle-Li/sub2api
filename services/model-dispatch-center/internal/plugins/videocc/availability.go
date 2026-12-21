@@ -19,11 +19,13 @@ func (*Plugin) Availability(s plugin.UpstreamSnapshot, obs []plugin.Observation)
 	declared := map[string][]string{}
 	available := map[string][]string{}
 	for _, m := range r.Models {
-		declared[m.ID] = m.Res
+		if m.Status == "active" || m.Status == "canary" {
+			declared[m.ID] = m.Res
+		}
 	}
 	for _, o := range obs {
 		var d detail
-		if o.Missing || o.Risk >= plugin.L3 || json.Unmarshal(o.Detail, &d) != nil {
+		if o.Missing || o.Restore || o.RestoreRes != "" || o.CleanupKey != "" || o.Risk >= plugin.L3 || json.Unmarshal(o.Detail, &d) != nil {
 			continue
 		}
 		if !slices.Contains(available[o.Model], d.SKU.Res) {

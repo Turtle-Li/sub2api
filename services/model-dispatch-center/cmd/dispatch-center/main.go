@@ -56,7 +56,7 @@ func run(c config.Config) error {
 	c.Analyzer.HTTP = mainclient.HTTP("")
 	fs := &feishu.Service{HTTP: mainclient.HTTP(""), URL: c.Webhook, Secret: c.Signing, Token: c.Token, AppID: c.FeishuAppID, AppSecret: c.FeishuAppSecret, ReceiveID: c.FeishuReceiveID, APIBase: c.FeishuBase, LongConn: c.FeishuLongConn, Allowed: c.Allowed}
 	window := time.Duration(c.VideoDelistConfirmHours) * time.Hour
-	sources := map[string]plugin.Source{"video.cc": &videocc.Plugin{HTTP: public, Main: mc, AI: c.Analyzer, Rules: c.Rules, Names: c.Names, DelistNoticeDays: &c.VideoDelistNoticeDays, DelistConfirmWindow: window}}
+	sources := map[string]plugin.Source{"video.cc": &videocc.Plugin{HTTP: public, Main: mc, AI: c.Analyzer, Rules: c.Rules, Names: c.Names, ArchiveRetentionDays: c.VideoArchiveRetentionDays, DelistNoticeDays: &c.VideoDelistNoticeDays, DelistConfirmWindow: window}}
 	if c.Ref != "" {
 		sources["llm"] = &llm.Plugin{Main: mc, HTTP: public, Ref: c.Ref, Vendors: c.Vendors}
 	}

@@ -94,17 +94,6 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 }
 
 func (k *Kernel) sendRound(ctx context.Context, src plugin.Source, b *store.Batch) error {
-	if len(b.AutoExecuted) > 0 {
-		var err error
-		if fs, ok := k.Notify.(*feishu.Service); ok {
-			err = fs.AutoUnavailableNotice(ctx, b.ID, b.AutoExecuted)
-		} else {
-			err = k.Notify.Alert(ctx, autoUnavailableSummary(b.AutoExecuted))
-		}
-		if err != nil {
-			log.Print("自动下架汇总通知发送失败")
-		}
-	}
 	attention := ""
 	if len(b.Attention) > 0 {
 		attention = "⚠️ 本轮需关注项（已自动拦截）\n" + strings.Join(b.Attention, "\n")
@@ -178,6 +167,9 @@ func (k *Kernel) decideBatch(ctx context.Context, a feishu.Action, ref plugin.Ap
 	found := false
 	pending := false
 	for _, x := range b.Items {
+		if a.Decision == "approve_all" && x.P.Cleanup() && x.State == "pending" {
+			return feishu.Invalid
+		}
 		if a.Item != "" && a.Item != x.P.ID {
 			continue
 		}
@@ -347,7 +339,9 @@ func (k *Kernel) executeItem(parent context.Context, x store.BatchItem, expires 
 	}
 	obs, e := src.Normalize(sample)
 	o := p.Observations[0]
-	if e != nil || o.SnapshotHash == "" || !slices.ContainsFunc(obs, func(n plugin.Observation) bool { return n.Model == o.Model && n.SnapshotHash == o.SnapshotHash }) {
+	if e != nil || o.SnapshotHash == "" || !slices.ContainsFunc(obs, func(n plugin.Observation) bool {
+		return n.Model == o.Model && n.SnapshotHash == o.SnapshotHash && (!p.Cleanup() || n.CleanupKey == o.CleanupKey && n.RetentionDays == o.RetentionDays)
+	}) {
 		return fail("上游报价、规格或通道集合已变化，需重新审批。")
 	}
 	path, body, e := src.PlanRequest(cur, c.Site)
@@ -408,33 +402,6 @@ func receipt(b store.Batch) string {
 	return fmt.Sprintf("%s 批量审批执行完成：成功 %d 项（%s），跳过 %d 项（%s），失败 %d 项（%s）", prefix, len(success), strings.Join(success, "、"), len(skipped), strings.Join(skipped, "、"), len(failed), strings.Join(failed, "；"))
 }
 
-func autoUnavailableSummary(items []plugin.Proposal) string {
-	var lines []string
-	lines = append(lines, fmt.Sprintf("🔔 已自动同步下架失效模型/档位（共 %d 项，主站核验通过，无需人工审批）：", len(items)))
-	for _, p := range items {
-		modelName := ""
-		if len(p.Observations) > 0 {
-			modelName = p.Observations[0].Model
-		}
-		kind := p.Kind
-		if p.Action == "delist_model" {
-			kind = "已自动下架"
-		} else if kind == "缩档" {
-			kind = "已自动移除失效档位"
-		}
-		line := fmt.Sprintf("• %s（%s）", modelName, kind)
-		if p.Diff != "" {
-			first, _, _ := strings.Cut(strings.TrimSpace(p.Diff), "\n")
-			if first != "" {
-				line += "：" + first
-			}
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// Treat omitted JSON fields and explicit JSON null as equivalent across SQLite round-trips.
 func sameRaw(a, b json.RawMessage) bool {
 	trim := func(raw json.RawMessage) []byte {
 		t := bytes.TrimSpace(raw)

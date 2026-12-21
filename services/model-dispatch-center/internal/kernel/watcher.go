@@ -164,7 +164,7 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 	if len(items) == 0 {
 		return k.sendRound(ctx, src, r)
 	}
-	// Execute auto-unavailable stop-loss items (delist / pure tier shrink) before
+	// Execute auto-unavailable stop-loss items (delist / pure tier archive) before
 	// L2 approval items so the subsequent L2 plans bind to the post-stop-loss catalog.
 	isStopLoss := func(i store.Intent) bool {
 		if len(i.Obs) == 0 {
@@ -193,6 +193,18 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 		}
 	}()
 	for _, i := range items {
+		if key := i.Obs[0].CleanupKey; key != "" {
+			notified, err := k.DB.Meta("archive-notified:" + key)
+			if err != nil {
+				return err
+			}
+			if notified != "" {
+				if _, err = k.DB.Exec("UPDATE change_intents SET state='inactive' WHERE id=? AND state IN ('queued','stale','expired','retry_wait')", i.ID); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if !k.Main.Ready() {
 			return mainclient.ErrPaused
 		}

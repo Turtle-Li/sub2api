@@ -186,10 +186,23 @@ func (s *Store) Outbox(ctx context.Context) (string, []byte, error) {
 	return id, raw, e
 }
 func (s *Store) Delivered(plan, msg string, ok bool) error {
-	if strings.HasPrefix(plan, "batch_") {
-		return one(s.Exec(`UPDATE approval_batches SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE id=? AND sent=0`, ok, msg, plan))
-	}
-	return one(s.Exec(`UPDATE notification_outbox SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE plan_id=? AND sent=0`, ok, msg, plan))
+	return s.Transaction(func(tx *sql.Tx) error {
+		var err error
+		if strings.HasPrefix(plan, "batch_") {
+			err = one(tx.Exec(`UPDATE approval_batches SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE id=? AND sent=0`, ok, msg, plan))
+		} else {
+			err = one(tx.Exec(`UPDATE notification_outbox SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE plan_id=? AND sent=0`, ok, msg, plan))
+		}
+		if err != nil || !ok {
+			return err
+		}
+		// Persist one notification per archive epoch atomically with delivery.
+		// A failed send remains retryable; expiry/rejection never prompts again.
+		_, err = tx.Exec(`INSERT OR IGNORE INTO meta(key,value)
+ SELECT 'archive-notified:'||json_extract(CAST(body AS TEXT),'$.Observations[0].CleanupKey'),id FROM proposals
+ WHERE source='video.cc' AND (plan_id=? OR batch_id=?) AND json_valid(CAST(body AS TEXT)) AND json_extract(CAST(body AS TEXT),'$.Action') IN ('cleanup_tiers','archive_model')`, plan, plan)
+		return err
+	})
 }
 func (s *Store) Metrics(ctx context.Context) map[string]any {
 	var queue, outbox int

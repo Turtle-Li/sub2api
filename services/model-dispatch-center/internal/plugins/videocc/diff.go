@@ -128,12 +128,16 @@ func (d details) String() string {
 func (d *details) changes(a, m Spec) {
 	for _, r := range m.Res {
 		if !slices.Contains(a.Res, r) {
-			d.added = append(d.added, "新增分辨率："+r)
+			if _, ok := a.ArchivedResolutions[r]; ok {
+				d.added = append(d.added, "恢复归档分辨率："+r)
+			} else {
+				d.added = append(d.added, "新增分辨率："+r)
+			}
 		}
 	}
 	for _, r := range a.Res {
 		if !slices.Contains(m.Res, r) {
-			d.removed = append(d.removed, "下架 "+r+" 分辨率，同步移除对应价卡档位")
+			d.removed = append(d.removed, "归档 "+r+" 分辨率，保留原 SKU 与价卡")
 		}
 	}
 	for _, tag := range m.Tags {
@@ -249,7 +253,7 @@ func (d *details) retail(b baseline, z Payload) {
 		}
 		for _, r := range b.Model.Res {
 			if !slices.Contains(m.Res, r) {
-				d.prices = append(d.prices, fmt.Sprintf("分组 #%d · %s 移除档位价卡（原价 %s）", u.ID, r, sale(priceAt(old, b.Model, r))))
+				d.prices = append(d.prices, fmt.Sprintf("分组 #%d · %s 归档保留原价卡（原价 %s）", u.ID, r, sale(priceAt(old, b.Model, r))))
 			}
 		}
 	}
@@ -348,7 +352,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 				view.Rows = append(view.Rows, plugin.CardRow{
 					Tier:   label + " ❌",
 					Before: beforeStr,
-					After:  "<font color='red'>已下架</font>",
+					After:  "<font color='red'>归档停售，保留原价</font>",
 					Cost:   "已下线",
 				})
 			default:
@@ -431,7 +435,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 	for _, r := range b.Model.Res {
 		if !slices.Contains(m.Res, r) {
 			if names := skuNames(b.SKUs, r); names != "" {
-				removed = append(removed, fmt.Sprintf("%s（`%s`）", r, names))
+				removed = append(removed, fmt.Sprintf("归档 %s（`%s`），保留原价卡", r, names))
 			} else {
 				removed = append(removed, r)
 			}
@@ -553,6 +557,11 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 func diff(b baseline, z Payload) string {
 	var d details
 	d.changes(b.Model, z.Model)
+	for _, x := range z.SKUs {
+		if x.Status == "archived" && slices.Contains(b.Model.Res, x.Res) {
+			d.removed = append(d.removed, "归档停售，保留通道："+x.ID)
+		}
+	}
 	d.retail(b, z)
 	for _, prev := range b.SKUs {
 		if !slices.ContainsFunc(z.SKUs, func(x SKU) bool { return x.ID == prev.ID }) {
