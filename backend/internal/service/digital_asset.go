@@ -55,17 +55,17 @@ const (
 )
 
 var (
-	ErrDigitalAssetNotFound             = infraerrors.NotFound("DIGITAL_ASSET_NOT_FOUND", "数字资产不存在或无权访问。")
-	ErrDigitalAssetItemNotFound         = infraerrors.NotFound("DIGITAL_ASSET_ITEM_NOT_FOUND", "数字资产文件槽位不存在或无权访问。")
-	ErrDigitalAssetForbidden            = infraerrors.Forbidden("DIGITAL_ASSET_FORBIDDEN", "您没有该数字资产的管理权限。")
-	ErrDigitalAssetInvalid              = infraerrors.BadRequest("DIGITAL_ASSET_INVALID", "数字资产参数无效。")
-	ErrDigitalAssetShareNotAllowed      = infraerrors.BadRequest("DIGITAL_ASSET_SHARE_NOT_ALLOWED", "仅个人空间的数字资产可由所有者本人共享给所在活跃团队。")
-	ErrDigitalAssetVoiceNativeOnly      = infraerrors.BadRequest("DIGITAL_ASSET_VOICE_CREATE_VIA_CLONE", "声纹资产请通过声音克隆流程创建。")
-	ErrDigitalAssetUnsupportedMedia     = infraerrors.BadRequest("DIGITAL_ASSET_UNSUPPORTED_MEDIA", "上传文件类型与该资产槽位要求不匹配。")
-	ErrDigitalAssetFileTooLarge             = infraerrors.New(413, "DIGITAL_ASSET_FILE_TOO_LARGE", "上传文件体积超出单文件大小上限。")
-	ErrDigitalAssetStorageQuotaExceeded     = infraerrors.New(413, "DIGITAL_ASSET_STORAGE_QUOTA_EXCEEDED", "当前空间云存储配额不足，请先清理闲置资产或提升等级/团队云空间上限。")
-	ErrDigitalAssetPersistentLimitExceeded  = infraerrors.Conflict("DIGITAL_ASSET_PERSISTENT_LIMIT_EXCEEDED", "长期保存的数字资产数量已达当前空间上限，请先清理闲置长期资产或联系管理员扩容。")
-	ErrDigitalAssetSpaceDisabled            = infraerrors.Forbidden("DIGITAL_ASSET_SPACE_DISABLED", "当前空间的数字资产创建与上传已被管理员限制，请联系管理员。")
+	ErrDigitalAssetNotFound                = infraerrors.NotFound("DIGITAL_ASSET_NOT_FOUND", "数字资产不存在或无权访问。")
+	ErrDigitalAssetItemNotFound            = infraerrors.NotFound("DIGITAL_ASSET_ITEM_NOT_FOUND", "数字资产文件槽位不存在或无权访问。")
+	ErrDigitalAssetForbidden               = infraerrors.Forbidden("DIGITAL_ASSET_FORBIDDEN", "您没有该数字资产的管理权限。")
+	ErrDigitalAssetInvalid                 = infraerrors.BadRequest("DIGITAL_ASSET_INVALID", "数字资产参数无效。")
+	ErrDigitalAssetShareNotAllowed         = infraerrors.BadRequest("DIGITAL_ASSET_SHARE_NOT_ALLOWED", "仅个人空间的数字资产可由所有者本人共享给所在活跃团队。")
+	ErrDigitalAssetVoiceNativeOnly         = infraerrors.BadRequest("DIGITAL_ASSET_VOICE_CREATE_VIA_CLONE", "声纹资产请通过声音克隆流程创建。")
+	ErrDigitalAssetUnsupportedMedia        = infraerrors.BadRequest("DIGITAL_ASSET_UNSUPPORTED_MEDIA", "上传文件类型与该资产槽位要求不匹配。")
+	ErrDigitalAssetFileTooLarge            = infraerrors.New(413, "DIGITAL_ASSET_FILE_TOO_LARGE", "上传文件体积超出单文件大小上限。")
+	ErrDigitalAssetStorageQuotaExceeded    = infraerrors.New(413, "DIGITAL_ASSET_STORAGE_QUOTA_EXCEEDED", "当前空间云存储配额不足，请先清理闲置资产或提升等级/团队云空间上限。")
+	ErrDigitalAssetPersistentLimitExceeded = infraerrors.Conflict("DIGITAL_ASSET_PERSISTENT_LIMIT_EXCEEDED", "长期保存的数字资产数量已达当前空间上限，请先清理闲置长期资产或联系管理员扩容。")
+	ErrDigitalAssetSpaceDisabled           = infraerrors.Forbidden("DIGITAL_ASSET_SPACE_DISABLED", "当前空间的数字资产创建与上传已被管理员限制，请联系管理员。")
 )
 
 // DefaultMaxPersistentAssets returns the restrained default cap on long-term saved
@@ -290,28 +290,28 @@ type ShareableTeamOption struct {
 // a personal space (governed by personal membership tier) or a team space (governed by
 // team base storage quota and team recharge-tier floor).
 type DigitalAssetStorageQuota struct {
-	Space                 DigitalAssetSpace `json:"space"`
-	MembershipLevel       int               `json:"membership_level"`
-	BaseQuotaMB           int               `json:"base_quota_mb"`
-	MembershipQuotaMB     int               `json:"membership_quota_mb"`
-	EffectiveQuotaMB      int               `json:"effective_quota_mb"`
-	QuotaBytes            int64             `json:"quota_bytes"`
-	UsedBytes             int64             `json:"used_bytes"`
-	DigitalAssetBytes     int64             `json:"digital_asset_bytes"`
-	EphemeralBytes        int64             `json:"ephemeral_bytes"`
-	RemainingBytes        int64             `json:"remaining_bytes"`
-	RetentionDays         int               `json:"retention_days,omitempty"`
-	PersistentCount       int               `json:"persistent_count"`
-	MaxPersistentAssets   int               `json:"max_persistent_assets"`
-	Disabled              bool              `json:"disabled"`
-	DisabledReason        string            `json:"disabled_reason,omitempty"`
-	StorageEnabled        bool              `json:"storage_enabled"`
+	Space               DigitalAssetSpace `json:"space"`
+	MembershipLevel     int               `json:"membership_level"`
+	BaseQuotaMB         int               `json:"base_quota_mb"`
+	MembershipQuotaMB   int               `json:"membership_quota_mb"`
+	EffectiveQuotaMB    int               `json:"effective_quota_mb"`
+	QuotaBytes          int64             `json:"quota_bytes"`
+	UsedBytes           int64             `json:"used_bytes"`
+	DigitalAssetBytes   int64             `json:"digital_asset_bytes"`
+	EphemeralBytes      int64             `json:"ephemeral_bytes"`
+	RemainingBytes      int64             `json:"remaining_bytes"`
+	RetentionDays       int               `json:"retention_days,omitempty"`
+	PersistentCount     int               `json:"persistent_count"`
+	MaxPersistentAssets int               `json:"max_persistent_assets"`
+	Disabled            bool              `json:"disabled"`
+	DisabledReason      string            `json:"disabled_reason,omitempty"`
+	StorageEnabled      bool              `json:"storage_enabled"`
 }
 
 // EphemeralCloudMediaItem summarizes a short-lived generated artifact (image batch,
 // video job, TTS voiceover, or BGM track) subject to membership-tier retention cleanup.
 type EphemeralCloudMediaItem struct {
-	Kind         string     `json:"kind"` // "image" | "video" | "tts" | "bgm" | "audio_upload"
+	Kind         string     `json:"kind"`        // "image" | "video" | "tts" | "bgm" | "audio_upload"
 	SourceKind   string     `json:"source_kind"` // "batch_image" | "video_studio" | "canvas_audio"
 	SourceID     string     `json:"source_id"`
 	SourceItemID string     `json:"source_item_id,omitempty"`
@@ -343,8 +343,8 @@ type EphemeralCloudMediaView struct {
 type PromoteEphemeralAssetRequest struct {
 	SourceKind      string           `json:"source_kind"` // "batch_image" | "video_studio" | "canvas_audio"
 	SourceID        string           `json:"source_id"`
-	ItemID          string           `json:"item_id,omitempty"`    // batch_image custom_id (defaults to first successful item)
-	ImageIndex      int              `json:"image_index,omitempty"` // batch_image output index (default 0)
+	ItemID          string           `json:"item_id,omitempty"`         // batch_image custom_id (defaults to first successful item)
+	ImageIndex      int              `json:"image_index,omitempty"`     // batch_image output index (default 0)
 	TargetAssetID   string           `json:"target_asset_id,omitempty"` // optional existing persistent asset public_id to append slot
 	TargetAssetType DigitalAssetType `json:"target_asset_type"`
 	Slot            string           `json:"slot"`
@@ -431,12 +431,12 @@ type AdminTeamDigitalAssetUsage struct {
 
 // AdminUserDigitalAssetPolicyUpdate updates a single user's digital asset restrictions.
 type AdminUserDigitalAssetPolicyUpdate struct {
-	Disabled              *bool   `json:"disabled"`
-	DisabledReason        *string `json:"disabled_reason"`
-	MaxPersistentAssets   *int    `json:"max_persistent_assets"`
-	ClearMaxPersistent    bool    `json:"clear_max_persistent_assets"`
-	StorageQuotaMB        *int    `json:"storage_quota_mb"`
-	ClearStorageQuotaMB   bool    `json:"clear_storage_quota_mb"`
+	Disabled            *bool   `json:"disabled"`
+	DisabledReason      *string `json:"disabled_reason"`
+	MaxPersistentAssets *int    `json:"max_persistent_assets"`
+	ClearMaxPersistent  bool    `json:"clear_max_persistent_assets"`
+	StorageQuotaMB      *int    `json:"storage_quota_mb"`
+	ClearStorageQuotaMB bool    `json:"clear_storage_quota_mb"`
 }
 
 func (in *AdminUserDigitalAssetPolicyUpdate) Validate() error {

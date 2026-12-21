@@ -518,10 +518,10 @@ func (r *TeamWorkspaceRepository) ListAdminUserDigitalAssetUsage(ctx context.Con
 	out := make([]service.AdminUserDigitalAssetUsage, 0)
 	for rows.Next() {
 		var (
-			rec          service.AdminUserDigitalAssetUsage
-			tierQuotaMB  sql.NullInt64
-			overrideMax  sql.NullInt64
-			overrideQMB  sql.NullInt64
+			rec         service.AdminUserDigitalAssetUsage
+			tierQuotaMB sql.NullInt64
+			overrideMax sql.NullInt64
+			overrideQMB sql.NullInt64
 		)
 		if err := rows.Scan(
 			&rec.UserID, &rec.Username, &rec.Email, &rec.MembershipLevel, &tierQuotaMB,

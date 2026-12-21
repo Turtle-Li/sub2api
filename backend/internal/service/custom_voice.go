@@ -48,31 +48,31 @@ var (
 // user account (user_id) and the specific upstream account (account_id) where
 // the upstream provider enrolled the voice.
 type UserCustomVoice struct {
-	WalletEnrollment bool           `json:"-"`
-	ID               int64          `json:"-"`
-	PublicID         string         `json:"id"`
-	VoiceID          string         `json:"voice_id"`
-	UserID           int64          `json:"user_id"`
-	TeamID           *int64         `json:"team_id,omitempty"`
-	CreatedByUserID  *int64         `json:"created_by_user_id,omitempty"`
-	TeamVoiceGrantID *int64         `json:"team_voice_grant_id,omitempty"`
-	OwnerScope       string         `json:"owner_scope,omitempty"` // "team" or "personal"
-	APIKeyID         *int64         `json:"api_key_id,omitempty"`
-	GroupID          *int64         `json:"group_id,omitempty"`
-	AccountID        int64          `json:"-"`
-	Provider         string         `json:"provider"`
-	Platform         string         `json:"platform"`
-	TargetModel      string         `json:"target_model,omitempty"`
-	PreferredName    string         `json:"name"`
-	Description      string         `json:"description,omitempty"`
-	Language         string         `json:"language,omitempty"`
+	WalletEnrollment   bool           `json:"-"`
+	ID                 int64          `json:"-"`
+	PublicID           string         `json:"id"`
+	VoiceID            string         `json:"voice_id"`
+	UserID             int64          `json:"user_id"`
+	TeamID             *int64         `json:"team_id,omitempty"`
+	CreatedByUserID    *int64         `json:"created_by_user_id,omitempty"`
+	TeamVoiceGrantID   *int64         `json:"team_voice_grant_id,omitempty"`
+	OwnerScope         string         `json:"owner_scope,omitempty"` // "team" or "personal"
+	APIKeyID           *int64         `json:"api_key_id,omitempty"`
+	GroupID            *int64         `json:"group_id,omitempty"`
+	AccountID          int64          `json:"-"`
+	Provider           string         `json:"provider"`
+	Platform           string         `json:"platform"`
+	TargetModel        string         `json:"target_model,omitempty"`
+	PreferredName      string         `json:"name"`
+	Description        string         `json:"description,omitempty"`
+	Language           string         `json:"language,omitempty"`
 	UpstreamVoiceID    string         `json:"-"`
 	Status             string         `json:"status"`
 	EnrollmentCost     float64        `json:"enrollment_cost,omitempty"`
 	EnrollmentCurrency string         `json:"enrollment_currency,omitempty"`
 	Metadata           map[string]any `json:"metadata,omitempty"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 // CustomVoiceListFilter scopes user custom-voice queries.

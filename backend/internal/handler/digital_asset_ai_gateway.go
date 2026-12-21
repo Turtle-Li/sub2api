@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	assetURIPrefix           = "asset://"
-	maxInlineAssetBytes      = 15 << 20 // 15 MiB inline base64 data URL cap
-	maxAssetRefsPerRequest   = 20
+	assetURIPrefix         = "asset://"
+	maxInlineAssetBytes    = 15 << 20 // 15 MiB inline base64 data URL cap
+	maxAssetRefsPerRequest = 20
 )
 
 // resolveCallerUserIDForAssets extracts the authenticated principal ID across JWT, CLI OAuth, and API Key flows.
@@ -130,8 +130,8 @@ func (h *TeamWorkspaceHandler) GatewayListDigitalAssets(c *gin.Context) {
 		summaries = append(summaries, buildAIDigitalAssetSummary(a))
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"object": "list",
-		"data":   summaries,
+		"object":      "list",
+		"data":        summaries,
 		"usage_guide": "Pass any slot's asset_uri (e.g. asset://da_dh_xxx#plate_video or asset://da_ct_xxx#front) directly into video/image reference URL fields; the server authenticates and fetches the private object automatically without re-uploading. For voice assets, pass voice_id into TTS requests.",
 	})
 }
@@ -201,7 +201,7 @@ func (h *TeamWorkspaceHandler) CLIListDigitalAssets(c *gin.Context) {
 		summaries = append(summaries, buildAIDigitalAssetSummary(a))
 	}
 	response.Success(c, gin.H{
-		"items": summaries,
+		"items":       summaries,
 		"usage_guide": "Pass slot asset_uri (asset://<id>#<slot>) directly to --ref / --ref-image / --ref-video / --first-frame; the server fetches the private object storage file automatically.",
 	})
 }

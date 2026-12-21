@@ -544,7 +544,6 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		ownedQuery += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, argIdx, argIdx, argIdx)
 		ownedArgs = append(ownedArgs, "%"+q+"%")
-		argIdx++
 	}
 	ownedQuery += ` ORDER BY da.created_at DESC, da.id DESC LIMIT 200`
 
@@ -591,7 +590,6 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		sharedQuery += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, sArgIdx, sArgIdx, sArgIdx)
 		sharedArgs = append(sharedArgs, "%"+q+"%")
-		sArgIdx++
 	}
 	sharedQuery += ` ORDER BY das.created_at DESC, da.id DESC LIMIT 200`
 

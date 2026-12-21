@@ -29,19 +29,23 @@ func TestTeamWorkspaceRepositoryPendingReminders_TeamAndAdmin(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(3)))
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM support_kb_gaps\s+WHERE status = 'pending'`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(2)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM team_voice_capacity_requests r`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
 
 	summary, err := repo.PendingReminders(context.Background(), 42, true, true)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	require.Equal(t, int64(9), summary.Total)
+	require.Equal(t, int64(10), summary.Total)
 	require.Equal(t, int64(4), summary.ByPath["/teams"])
 	require.Equal(t, int64(3), summary.ByPath["/admin/orders/invoices"])
 	require.Equal(t, int64(3), summary.ByPath["/admin/orders"])
 	require.Equal(t, int64(2), summary.ByPath["/admin/support-kb"])
+	require.Equal(t, int64(1), summary.ByPath["/admin/teams"])
 	require.Equal(t, int64(4), summary.Team.ByTeamID[2].PendingVoiceRequests)
 	require.Equal(t, int64(3), summary.Admin.PendingInvoiceRequests)
 	require.Equal(t, int64(2), summary.Admin.PendingSupportKBGaps)
+	require.Equal(t, int64(1), summary.Admin.PendingTeamVoiceCapacityRequest)
 }
 
 func TestTeamWorkspaceRepositoryPendingReminders_NonAdminSkipsInvoicesAndDegradesOnMissingTable(t *testing.T) {

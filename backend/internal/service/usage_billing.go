@@ -47,14 +47,14 @@ type UsageBillingCommand struct {
 	CLITeamHoldRef       string
 	CLITeamHoldAmount    float64
 	// Optional CLI attribution metadata (not part of request identity fingerprint).
-	CLIGroupID     *int64
-	CLIPlatform    string
-	CLIBillingMode string
-	BalanceCost    float64
-	SubscriptionCost     float64
-	APIKeyQuotaCost      float64
-	APIKeyRateLimitCost  float64
-	AccountQuotaCost     float64
+	CLIGroupID          *int64
+	CLIPlatform         string
+	CLIBillingMode      string
+	BalanceCost         float64
+	SubscriptionCost    float64
+	APIKeyQuotaCost     float64
+	APIKeyRateLimitCost float64
+	AccountQuotaCost    float64
 	// AccountRequestCount is an optional settlement hint, excluded from the
 	// fingerprint so quota configuration changes preserve request deduplication.
 	AccountRequestCount int
