@@ -104,14 +104,26 @@ func (p *GeminiAPIBatchImageProvider) Name() string {
 }
 
 func (p *GeminiAPIBatchImageProvider) SupportsAccount(account *Account) bool {
-	return account != nil &&
-		account.Platform == PlatformGemini &&
-		account.Type == AccountTypeAPIKey &&
-		batchImageProviderAPIKey(account) != ""
+	return isGeminiBatchAccount(account) && batchImageProviderAPIKey(account) != ""
+}
+
+// The Files and Batch clients always target Google, never a relay. Do not
+// forward a custom endpoint's credentials even when resuming an existing job.
+func isGeminiBatchAccount(account *Account) bool {
+	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	for _, raw := range []string{account.GetGeminiBaseURL(""), account.GetExtraString("base_url")} {
+		base := strings.TrimSpace(raw)
+		if base != "" && !strings.EqualFold(strings.TrimSuffix(base, "/"), geminicli.AIStudioBaseURL) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *GeminiAPIBatchImageProvider) Submit(ctx context.Context, job *BatchImageJob, account *Account, input BatchImageInput) (*BatchProviderJob, error) {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+	if !isGeminiBatchAccount(account) {
 		return nil, ErrBatchImageProviderUnsupportedAccount
 	}
 	apiKey := batchImageProviderAPIKey(account)
@@ -161,7 +173,7 @@ func (p *GeminiAPIBatchImageProvider) Submit(ctx context.Context, job *BatchImag
 }
 
 func (p *GeminiAPIBatchImageProvider) Get(ctx context.Context, job *BatchImageJob, account *Account) (*BatchProviderStatus, error) {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+	if !isGeminiBatchAccount(account) {
 		return nil, ErrBatchImageProviderUnsupportedAccount
 	}
 	apiKey := batchImageProviderAPIKey(account)
@@ -189,7 +201,7 @@ func (p *GeminiAPIBatchImageProvider) Get(ctx context.Context, job *BatchImageJo
 }
 
 func (p *GeminiAPIBatchImageProvider) Cancel(ctx context.Context, job *BatchImageJob, account *Account) error {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+	if !isGeminiBatchAccount(account) {
 		return ErrBatchImageProviderUnsupportedAccount
 	}
 	apiKey := batchImageProviderAPIKey(account)
@@ -204,7 +216,7 @@ func (p *GeminiAPIBatchImageProvider) Cancel(ctx context.Context, job *BatchImag
 }
 
 func (p *GeminiAPIBatchImageProvider) OpenResult(ctx context.Context, job *BatchImageJob, account *Account) (io.ReadCloser, string, error) {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+	if !isGeminiBatchAccount(account) {
 		return nil, "", ErrBatchImageProviderUnsupportedAccount
 	}
 	apiKey := batchImageProviderAPIKey(account)
@@ -276,7 +288,7 @@ func (s *geminiResultStream) Read(buf []byte) (int, error) {
 }
 
 func (p *GeminiAPIBatchImageProvider) Cleanup(ctx context.Context, job *BatchImageJob, account *Account, target CleanupTarget) error {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
+	if !isGeminiBatchAccount(account) {
 		return ErrBatchImageProviderUnsupportedAccount
 	}
 	apiKey := batchImageProviderAPIKey(account)
@@ -303,7 +315,16 @@ func (p *GeminiAPIBatchImageProvider) deleteGeminiFileIfPresent(ctx context.Cont
 	if strings.TrimSpace(fileName) == "" {
 		return nil
 	}
-	return mapGeminiClientError(p.client.DeleteFile(ctx, apiKey, fileName))
+	name := strings.TrimLeft(strings.TrimSpace(fileName), "/")
+	err := p.client.DeleteFile(ctx, apiKey, name)
+	var apiErr *GeminiAPIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound ||
+		(apiErr.StatusCode == http.StatusBadRequest && strings.HasPrefix(name, "files/batch-"))) {
+		// Long batch outputs may be downloadable but not addressable via
+		// Files CRUD. Google expires these managed results automatically.
+		return nil
+	}
+	return mapGeminiClientError(err)
 }
 
 type geminiJSONLLine struct {
@@ -457,10 +478,18 @@ func (batch *GeminiBatchJob) rawState() string {
 	return "UNKNOWN"
 }
 
+func hasGeminiBatchError(e *GeminiBatchError) bool {
+	if e == nil {
+		return false
+	}
+	code, status := strings.TrimSpace(e.Code), strings.TrimSpace(e.Status)
+	return strings.TrimSpace(e.Message) != "" || (status != "" && !strings.EqualFold(status, "OK")) || (code != "" && code != "0")
+}
+
 func mapGeminiBatchState(batch *GeminiBatchJob) *BatchProviderStatus {
 	state := batch.rawState()
 	batchErr := batch.Error
-	if batchErr == nil {
+	if !hasGeminiBatchError(batchErr) {
 		batchErr = batch.Metadata.Error
 	}
 	status := &BatchProviderStatus{RawState: state, SuggestedRequeueAfter: defaultGeminiBatchRequeueAfter}
@@ -488,7 +517,7 @@ func mapGeminiBatchState(batch *GeminiBatchJob) *BatchProviderStatus {
 		status.InternalState = BatchProviderStateRunning
 	}
 
-	if batchErr != nil {
+	if hasGeminiBatchError(batchErr) {
 		if status.InternalState != BatchProviderStateCancelled && status.InternalState != BatchProviderStateExpired {
 			status.InternalState = BatchProviderStateFailed
 			status.Done = true
@@ -690,24 +719,28 @@ func (c *GeminiBatchHTTPClient) CancelBatch(ctx context.Context, apiKey string, 
 }
 
 func (c *GeminiBatchHTTPClient) DownloadFile(ctx context.Context, apiKey string, fileName string) (io.ReadCloser, string, error) {
-	metaReq, err := c.newRequest(ctx, http.MethodGet, "/v1beta/"+strings.TrimLeft(fileName, "/"), apiKey, nil)
-	if err != nil {
-		return nil, "", err
-	}
+	name := strings.TrimLeft(strings.TrimSpace(fileName), "/")
 	var metadata struct {
 		DownloadURI string `json:"downloadUri"`
 		DownloadURL string `json:"download_url"`
 		MimeType    string `json:"mimeType"`
 	}
-	if err := c.doJSON(metaReq, &metadata); err != nil {
-		return nil, "", err
+	// Batch output IDs can exceed files.get's 40-character limit.
+	if !strings.HasPrefix(name, "files/batch-") {
+		metaReq, err := c.newRequest(ctx, http.MethodGet, "/v1beta/"+name, apiKey, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := c.doJSON(metaReq, &metadata); err != nil {
+			return nil, "", err
+		}
 	}
 	downloadURL := strings.TrimSpace(metadata.DownloadURI)
 	if downloadURL == "" {
 		downloadURL = strings.TrimSpace(metadata.DownloadURL)
 	}
 	if downloadURL == "" {
-		downloadURL = c.baseURL + "/download/v1beta/" + strings.TrimLeft(fileName, "/") + ":download?alt=media"
+		downloadURL = c.baseURL + "/download/v1beta/" + name + ":download?alt=media"
 	}
 	// 纵深加固：downloadUri 来自上游响应，跟随前校验目标 host，
 	// 防止异常/被劫持的响应把带 api key 的请求带到任意主机。
