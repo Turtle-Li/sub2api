@@ -32,7 +32,7 @@ func TestConfig(t *testing.T) {
 		}
 	})
 	t.Run("video lifecycle", func(t *testing.T) {
-		for _, n := range []string{"1", "90"} {
+		for _, n := range []string{"7", "90"} {
 			t.Setenv("VIDEO_ARCHIVE_RETENTION_DAYS", n)
 			if _, err := Load(f); err != nil {
 				t.Fatal(err)
@@ -44,7 +44,7 @@ func TestConfig(t *testing.T) {
 		if err != nil || c.VideoDelistConfirmHours != 1 || c.VideoDelistNoticeDays != 0 {
 			t.Fatal("explicit zero", err)
 		}
-		for key, bad := range map[string][]string{"VIDEO_ARCHIVE_RETENTION_DAYS": {"-1", "0", "91", "bad"}, "DISPATCH_VIDEO_DELIST_CONFIRM_HOURS": {"0", "-1", "1.5", "999999999"}, "DISPATCH_VIDEO_DELIST_NOTICE_DAYS": {"-1", "91", "bad"}} {
+		for key, bad := range map[string][]string{"VIDEO_ARCHIVE_RETENTION_DAYS": {"-1", "0", "1", "6", "91", "bad"}, "DISPATCH_VIDEO_DELIST_CONFIRM_HOURS": {"0", "-1", "1.5", "999999999"}, "DISPATCH_VIDEO_DELIST_NOTICE_DAYS": {"-1", "91", "bad"}} {
 			for _, v := range bad {
 				t.Run(key+v, func(t *testing.T) {
 					t.Setenv(key, v)

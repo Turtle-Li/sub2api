@@ -272,6 +272,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	unavailable := map[string][]string{}
 	noVideos := map[string][]string{}
 	for _, o := range out {
+		if o.CleanupKey != "" {
+			continue // Local deadlines must not change a sibling's evidence.
+		}
 		facts[o.Model] = append(facts[o.Model], []any{o.SKU, o.Costs, o.Capability, o.Policy, o.Risk, o.Missing})
 	}
 	for _, x := range reg.SKUs {
@@ -283,10 +286,11 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		}
 	}
 	hashes := map[string]string{}
-	for id, rows := range facts {
-		hashes[id] = plugin.Hash(plugin.JSON(rows))
+	// The policy map also covers delisted models with only a cleanup observation.
+	for id := range policies {
 		slices.Sort(unavailable[id])
 		slices.Sort(noVideos[id])
+		hashes[id] = plugin.Hash(plugin.JSON([]any{facts[id], policies[id], unavailable[id], noVideos[id]}))
 	}
 	for i, o := range out {
 		out[i].SnapshotHash = hashes[o.Model]

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/feishu"
@@ -16,10 +17,14 @@ import (
 
 func archiveSite(t *testing.T, count int, age time.Duration) (*siteFixture, string) {
 	t.Helper()
+	return archiveSiteAt(t, count, time.Now().UTC().Add(-age))
+}
+
+func archiveSiteAt(t *testing.T, count int, at time.Time) (*siteFixture, string) {
+	t.Helper()
 	site := newSite(t, "")
 	m := site.reg.Models[0]
 	site.reg.Models = nil
-	at := time.Now().UTC().Add(-age)
 	var rows []any
 	for i := 1; i <= count; i++ {
 		m.ID = fmt.Sprintf("seedance-2.%d", i)
@@ -51,7 +56,13 @@ func observeArchive(t *testing.T, k *Kernel, feed string, now time.Time) []plugi
 		t.Fatal(e)
 	}
 	s := plugin.UpstreamSnapshot{Catalog: c, Raw: []byte(feed)}
-	oo, e := src.Normalize(s)
+	// Advance only Normalize's clock to the poll time. Keep HTTP and SQLite
+	// outside the bubble, and the registry and its archive epochs unchanged.
+	var oo []plugin.Observation
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now.UTC()))
+		oo, e = src.Normalize(s)
+	})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -64,10 +75,93 @@ func observeArchive(t *testing.T, k *Kernel, feed string, now time.Time) []plugi
 
 const returnedFeed = `{"success":true,"data":[{"model_name":"cc-sd2.1-720","model_price":0.2,"enable_groups":["default"]},{"model_name":"cc-sd2.1-1080","model_price":0.2,"enable_groups":["default"]}]}`
 
+func TestArchiveStaggeredTierApprovals(t *testing.T) {
+	// These epochs exercise both sort orders of the two hashed cleanup SKUs.
+	for _, day := range []int{1, 2} {
+		t.Run(fmt.Sprintf("day%d", day), func(t *testing.T) {
+			at := time.Date(2025, 1, day, 0, 0, 0, 0, time.UTC)
+			site, feed := archiveSiteAt(t, 1, at)
+			later := at.Add(time.Hour)
+			site.reg.Models[0].ArchivedResolutions["480p"] = later
+			sku := site.reg.SKUs[1]
+			sku.ID, sku.Res, sku.ArchivedAt = "cc-sd2.1-480", "480p", &later
+			site.reg.SKUs = append(site.reg.SKUs, sku)
+			site.group.Cards[0].Tiers["480p"] = "0.27"
+			k := site.kernel(filepath.Join(t.TempDir(), "db"))
+			src := localSource{k.Sources["video.cc"].(*videocc.Plugin), feed}
+			k.Sources["video.cc"] = src
+			ctx := t.Context()
+			first := at.Add(7 * 24 * time.Hour)
+			ready := observeArchive(t, k, feed, first)
+			if len(ready) != 1 || ready[0].CleanupRes != "1080p" || ready[0].SnapshotHash == "" {
+				t.Fatal(ready)
+			}
+			if err := k.drain(ctx, src); err != nil || site.cards != 1 {
+				t.Fatal(err, site.cards, site.alerts)
+			}
+			action := click(t, k, "plan1")
+			next := observeArchive(t, k, feed, first.Add(time.Hour))
+			if len(next) != 1 || next[0].CleanupKey != ready[0].CleanupKey || next[0].SnapshotHash != ready[0].SnapshotHash {
+				t.Fatal("sibling expiry displaced the first cleanup or changed its evidence", next)
+			}
+			if err := k.Decide(ctx, action, ref("first")); err != nil {
+				t.Fatal(err)
+			}
+			a, err := k.DB.Lookup(ctx, "plan1")
+			if err != nil || a.State != "verified" || site.applies != 1 || site.rollbacks != 0 || len(site.reg.Models[0].ArchivedResolutions) != 1 || !site.reg.Models[0].ArchivedResolutions["480p"].Equal(later) {
+				t.Fatal(err, a.State, site.reg, site.alerts)
+			}
+			next = observeArchive(t, k, feed, first.Add(70*time.Minute))
+			if len(next) != 1 || next[0].CleanupRes != "480p" {
+				t.Fatal(next)
+			}
+			if err := k.drain(ctx, src); err != nil || site.cards != 2 || site.applies != 1 {
+				t.Fatal(err, site.cards, site.applies, site.alerts)
+			}
+			a, err = k.DB.Lookup(ctx, "plan2")
+			if err != nil || a.State != "pending_approval" || len(a.P.Observations) != 1 || a.P.Observations[0].CleanupKey != next[0].CleanupKey {
+				t.Fatal(err, a.State)
+			}
+		})
+	}
+}
+
+func TestArchiveExpiryPreservesPriceApprovalAndStreak(t *testing.T) {
+	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	site, feed := archiveSiteAt(t, 1, at)
+	site.group.Cards[0].Owner = "dispatch"
+	feed = strings.ReplaceAll(feed, `"model_price":0.2`, `"model_price":0.23`)
+	k := site.kernel(filepath.Join(t.TempDir(), "db"))
+	src := localSource{k.Sources["video.cc"].(*videocc.Plugin), feed}
+	k.Sources["video.cc"] = src
+	expires := at.Add(7 * 24 * time.Hour)
+	for i := range 7 {
+		observeArchive(t, k, feed, expires.Add(time.Duration(i-7)*10*time.Minute))
+	}
+	ctx := t.Context()
+	if err := k.drain(ctx, src); err != nil || site.cards != 1 {
+		t.Fatal(err, site.cards, site.alerts)
+	}
+	before, err := k.DB.Lookup(ctx, "plan1")
+	if err != nil || before.State != "pending_approval" || before.P.Action != "update_price" || len(before.P.Observations) != 1 {
+		t.Fatal(err, before.State, before.P.Action)
+	}
+	ready := observeArchive(t, k, feed, expires)
+	after, err := k.DB.Lookup(ctx, "plan1")
+	if err != nil || after.State != "pending_approval" || len(ready) != 1 || ready[0].CleanupKey != "" || ready[0].SnapshotHash != before.P.Observations[0].SnapshotHash {
+		t.Fatal(err, after.State, ready)
+	}
+	var streak int
+	if err := k.DB.QueryRow(`SELECT streak FROM sku_stability_state WHERE source='video.cc' AND sku='seedance-2.1|cc-sd2.1-720'`).Scan(&streak); err != nil || streak != 8 {
+		t.Fatal(err, streak)
+	}
+}
+
 func TestArchiveCleanupApprovalAndDedup(t *testing.T) {
-	for _, decision := range []string{"approve", "reject", "expire", "recovered"} {
+	for _, decision := range []string{"approve", "reject", "expire", "recovered", "price-drift"} {
 		t.Run(decision, func(t *testing.T) {
 			site, feed := archiveSite(t, 1, 7*24*time.Hour)
+			changed := strings.ReplaceAll(feed, `"model_price":0.2`, `"model_price":0.201`)
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "archive.db")
 			start := func() (*Kernel, localSource) {
@@ -94,11 +188,14 @@ func TestArchiveCleanupApprovalAndDedup(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
-				if decision == "recovered" {
+				switch decision {
+				case "recovered":
 					src.feed = returnedFeed
 					k.Sources["video.cc"] = src
-				}
-				if decision == "reject" {
+				case "price-drift":
+					src.feed = changed
+					k.Sources["video.cc"] = src
+				case "reject":
 					action.Decision = "reject"
 				}
 				if e := k.Decide(ctx, action, ref("click")); e != nil {
@@ -127,7 +224,6 @@ func TestArchiveCleanupApprovalAndDedup(t *testing.T) {
 				t.Fatal(e)
 			}
 			for d := 1; d <= 3; d++ {
-				changed := strings.ReplaceAll(feed, "0.2,", "0.201,")
 				observeArchive(t, k, changed, now.Add(time.Duration(d)*24*time.Hour))
 				if e := k.drain(ctx, src); e != nil {
 					t.Fatal(e)
@@ -218,7 +314,7 @@ func TestArchiveModelRequiresApprovalAndPreservesHistory(t *testing.T) {
 	k.Sources["video.cc"] = src
 	ctx := t.Context()
 	ready := observeArchive(t, k, feed, time.Now())
-	if len(ready) != 1 || ready[0].CleanupKey == "" || ready[0].CleanupRes != "" || ready[0].Model != modelID {
+	if len(ready) != 1 || ready[0].CleanupKey == "" || ready[0].CleanupRes != "" || ready[0].Model != modelID || ready[0].SnapshotHash == "" || ready[0].Presence != "" {
 		t.Fatal(ready)
 	}
 	if e := k.drain(ctx, src); e != nil {

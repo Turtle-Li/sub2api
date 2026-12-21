@@ -226,8 +226,8 @@ func Load(path string) (c Config, err error) {
 	c.VideoArchiveRetentionDays = 7
 	if v := get("VIDEO_ARCHIVE_RETENTION_DAYS"); v != "" {
 		c.VideoArchiveRetentionDays, e = strconv.Atoi(v)
-		if e != nil || c.VideoArchiveRetentionDays < 1 || c.VideoArchiveRetentionDays > 90 {
-			return c, errors.New("bad video archive retention days")
+		if e != nil || c.VideoArchiveRetentionDays < 7 || c.VideoArchiveRetentionDays > 90 {
+			return c, errors.New("VIDEO_ARCHIVE_RETENTION_DAYS must be between 7 and 90")
 		}
 	}
 	c.Poll = 10 * time.Minute

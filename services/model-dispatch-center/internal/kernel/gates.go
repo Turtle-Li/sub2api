@@ -86,6 +86,9 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 	policy = plugin.Hash(plugin.JSON([]any{policy, snap.Catalog.PolicyRevision, window}))
 	presence := map[string][]string{}
 	for _, o := range obs {
+		if o.CleanupKey != "" {
+			continue // A retention deadline is not an upstream SKU change.
+		}
 		presence[o.Model] = append(presence[o.Model], o.SKU)
 	}
 	for id, ids := range presence {
@@ -103,7 +106,9 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 	proofs := make([]proof, len(obs))
 	for i := range obs {
 		obs[i].Policy = plugin.Hash([]byte(policy + obs[i].Policy))
-		obs[i].Presence = presence[obs[i].Model][0]
+		if ids := presence[obs[i].Model]; len(ids) > 0 {
+			obs[i].Presence = ids[0]
+		}
 		o := obs[i]
 		pr, ec, cap, pol := fingerprints(o)
 		proofs[i] = proof{pr, ec, cap, pol, plugin.Hash(plugin.JSON([]any{o.Model, o.Tier, pr, ec, cap, pol, o.Risk}))}
@@ -271,17 +276,29 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 			// Never bundle deletion with pricing, restoration or stop-loss.
 			for _, o := range cleanups {
-				if slices.ContainsFunc(ready, func(x plugin.Observation) bool { return x.Model == o.Model }) {
+				i := slices.IndexFunc(ready, func(x plugin.Observation) bool { return x.Model == o.Model })
+				if i >= 0 && ready[i].CleanupKey == "" {
 					continue
 				}
-				var skip bool
+				// A newly due sibling can sort before the in-flight cleanup. Prefer
+				// the current key, but let SyncIntents recheck its fresh evidence.
+				var skip, current bool
 				e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM meta WHERE key=? AND CAST(value AS INTEGER)>?) OR EXISTS(
- SELECT 1 FROM meta m WHERE key=? AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.id=m.value AND p.status='pending_approval'))`, "archive-seen:"+o.CleanupKey, now.Add(-time.Duration(o.RetentionDays)*24*time.Hour).Unix(), "archive-notified:"+o.CleanupKey).Scan(&skip)
+ SELECT 1 FROM meta m WHERE key=? AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.id=m.value AND p.status='pending_approval')),
+ EXISTS(SELECT 1 FROM change_intents WHERE source=? AND model=? AND state IN ('draft','planned','pending_approval')
+ AND json_extract(CAST(observations AS TEXT),'$[0].CleanupKey')=?)`,
+					"archive-seen:"+o.CleanupKey, now.Add(-time.Duration(o.RetentionDays)*24*time.Hour).Unix(), "archive-notified:"+o.CleanupKey,
+					source, o.Model, o.CleanupKey).Scan(&skip, &current)
 				if e != nil {
 					return e
 				}
-				if !skip {
+				if skip {
+					continue
+				}
+				if i < 0 {
 					ready = append(ready, o)
+				} else if current {
+					ready[i] = o
 				}
 			}
 			if e = store.ResetUnconfirmedDelistings(tx, poll); e != nil {
