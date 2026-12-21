@@ -163,24 +163,40 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.NoError(t, err)
 		exec(`UPDATE groups SET is_exclusive=false,allow_image_generation=true,rate_multiplier=1,video_rate_independent=false,models_list_config='{"enabled":true,"models":["seedance-2.5","muse-video","seedance-2.6"]}',model_pricing=$1::jsonb WHERE id=$2`, string(b), g.ID)
 	}
+	price4K := 0.63
+	g.ModelPricing[0].Intervals = append(g.ModelPricing[0].Intervals, service.PricingInterval{TierLabel: "4k", PerRequestPrice: &price4K})
 	setPrice(0.30)
 	accounts, err := videoCatalogueAccounts(ctx, integrationDB, []int64{g.ID}, false)
 	require.NoError(t, err)
 	require.Len(t, accounts[g.ID], 1)
 	require.Empty(t, accounts[g.ID][0].GetCredential("api_key"))
-	wallet := func(b, f float64) {
+	checkWallet := func(t *testing.T, b, f float64) {
 		t.Helper()
 		var balance, frozen float64
 		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance,frozen_balance FROM users WHERE id=$1", user.ID).Scan(&balance, &frozen))
 		require.InDelta(t, b, balance, 1e-8)
 		require.InDelta(t, f, frozen, 1e-8)
 	}
-	makeJob := func() service.DurableVideoJob {
+	makeJobForSize := func(t *testing.T, size string) service.DurableVideoJob {
 		t.Helper()
-		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, "832x480", 10, true, 1, accounts[g.ID])
+		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, size, 10, true, 1, accounts[g.ID])
 		require.True(t, ok)
 		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: plan.Seconds, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
 	}
+	t.Run("4k reservation and release", func(t *testing.T) {
+		j := makeJobForSize(t, "3840x2160")
+		require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+		var resolution string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolution FROM cc_video_jobs WHERE id=$1`, j.ID).Scan(&resolution))
+		require.Equal(t, "4k", resolution)
+		checkWallet(t, 13.70, 6.30)
+		applied, err := repo.FinishVideoJob(ctx, j.ID, "failed")
+		require.NoError(t, err)
+		require.True(t, applied)
+		checkWallet(t, 20, 0)
+	})
+	wallet := func(b, f float64) { t.Helper(); checkWallet(t, b, f) }
+	makeJob := func() service.DurableVideoJob { return makeJobForSize(t, "832x480") }
 	studio := &apiKeyRepository{sql: integrationDB}
 	makeStudio := func() service.DurableVideoJob {
 		j := makeJob()

@@ -408,14 +408,13 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			if !cliFunding(c, user, price, false, q.Model) {
 				return
 			}
-			hold := price
 			SetCLIActivityMeta(c, func(am *CLIActivityMeta) {
 				if q.Model != "" {
 					am.Model = q.Model
 				}
-				if hold > 0 {
-					am.HoldAmount = &hold
-				}
+				// Funding only checks eligibility. Promote the quote to a hold
+				// after dispatch, never on a synchronous rejection.
+				am.videoQuote = price
 				if m.Currency != "" {
 					am.Currency = m.Currency
 				}

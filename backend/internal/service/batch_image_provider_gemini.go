@@ -41,11 +41,19 @@ type GeminiUploadedFile struct {
 
 type GeminiBatchJob struct {
 	Name     string               `json:"name"`
+	Done     bool                 `json:"done"`
+	Metadata GeminiBatchMetadata  `json:"metadata"`
 	State    string               `json:"state"`
 	Dest     *GeminiBatchDest     `json:"dest"`
 	Response *GeminiBatchResponse `json:"response"`
 	Error    *GeminiBatchError    `json:"error"`
 	Raw      map[string]any       `json:"-"`
+}
+
+type GeminiBatchMetadata struct {
+	State  string               `json:"state"`
+	Output *GeminiBatchResponse `json:"output"`
+	Error  *GeminiBatchError    `json:"error"`
 }
 
 type GeminiBatchDest struct {
@@ -54,16 +62,29 @@ type GeminiBatchDest struct {
 }
 
 type GeminiBatchResponse struct {
-	ResponsesFile       string `json:"responsesFile"`
-	ResponsesFileSnake  string `json:"responses_file"`
-	InlinedResponses    []any  `json:"inlinedResponses"`
-	InlinedResponsesAlt []any  `json:"inlined_responses"`
+	ResponsesFile      string `json:"responsesFile"`
+	ResponsesFileSnake string `json:"responses_file"`
+	// The REST API wraps inline results in an object; older clients use an array.
+	InlinedResponses    any `json:"inlinedResponses"`
+	InlinedResponsesAlt any `json:"inlined_responses"`
 }
 
 type GeminiBatchError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Status  string `json:"status"`
+}
+
+// Google RPC Status uses a numeric code, while legacy batches use a string.
+func (e *GeminiBatchError) UnmarshalJSON(data []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	e.Code = batchImageMapString(fields, "code")
+	e.Message = batchImageMapString(fields, "message")
+	e.Status = batchImageMapString(fields, "status")
+	return nil
 }
 
 type GeminiAPIBatchImageProvider struct {
@@ -130,10 +151,12 @@ func (p *GeminiAPIBatchImageProvider) Submit(ctx context.Context, job *BatchImag
 		return nil, geminiProviderError("GEMINI_INVALID_RESPONSE", "Gemini batch response is missing job name", nil)
 	}
 
+	status := mapGeminiBatchState(batch)
 	return &BatchProviderJob{
-		ProviderJobName:  batch.Name,
-		ProviderInputRef: uploaded.Name,
-		RawState:         batch.State,
+		ProviderJobName:   batch.Name,
+		ProviderInputRef:  uploaded.Name,
+		ProviderOutputRef: status.ProviderOutputRef,
+		RawState:          status.RawState,
 	}, nil
 }
 
@@ -159,18 +182,8 @@ func (p *GeminiAPIBatchImageProvider) Get(ctx context.Context, job *BatchImageJo
 	}
 
 	status := mapGeminiBatchState(batch)
-	if status.InternalState == BatchProviderStateSucceeded {
-		if geminiBatchHasInlineResults(batch) {
-			return nil, ErrBatchImageProviderInlineResultUnsupported
-		}
-		outputRef := geminiBatchOutputRef(batch)
-		if outputRef == "" {
-			status.InternalState = BatchProviderStateFailed
-			status.Done = true
-			status.ErrorCode = "GEMINI_RESULT_FILE_MISSING"
-			status.ErrorMessage = "Gemini batch succeeded without a result file reference"
-		}
-		status.ProviderOutputRef = outputRef
+	if status.InternalState == BatchProviderStateFailed && status.ErrorCode == ErrBatchImageProviderInlineResultUnsupported.Reason {
+		return status, ErrBatchImageProviderInlineResultUnsupported
 	}
 	return status, nil
 }
@@ -434,50 +447,73 @@ func batchImageGeminiParts(prompt string, refs []BatchImageReference) ([]geminiP
 	return parts, nil
 }
 
-func mapGeminiBatchState(batch *GeminiBatchJob) *BatchProviderStatus {
-	state := strings.TrimSpace(batch.State)
-	normalized := strings.ToUpper(state)
-	status := &BatchProviderStatus{
-		RawState:              state,
-		InternalState:         BatchProviderStateRunning,
-		SuggestedRequeueAfter: defaultGeminiBatchRequeueAfter,
+func (batch *GeminiBatchJob) rawState() string {
+	if state := batchImageFirstNonEmptyString(batch.Metadata.State, batch.State); state != "" {
+		return state
 	}
+	if batch.Done {
+		return "DONE"
+	}
+	return "UNKNOWN"
+}
 
-	switch normalized {
-	case "JOB_STATE_PENDING", "JOB_STATE_QUEUED":
+func mapGeminiBatchState(batch *GeminiBatchJob) *BatchProviderStatus {
+	state := batch.rawState()
+	batchErr := batch.Error
+	if batchErr == nil {
+		batchErr = batch.Metadata.Error
+	}
+	status := &BatchProviderStatus{RawState: state, SuggestedRequeueAfter: defaultGeminiBatchRequeueAfter}
+
+	switch strings.ToUpper(state) {
+	case "JOB_STATE_PENDING", "JOB_STATE_QUEUED", "BATCH_STATE_PENDING", "BATCH_STATE_QUEUED":
 		status.InternalState = BatchProviderStateQueued
-	case "JOB_STATE_RUNNING":
-		status.InternalState = BatchProviderStateRunning
-	case "JOB_STATE_SUCCEEDED":
+	case "JOB_STATE_SUCCEEDED", "BATCH_STATE_SUCCEEDED":
 		status.InternalState = BatchProviderStateSucceeded
 		status.Done = true
-	case "JOB_STATE_FAILED":
+	case "JOB_STATE_FAILED", "BATCH_STATE_FAILED":
 		status.InternalState = BatchProviderStateFailed
 		status.Done = true
 		status.ErrorCode = "GEMINI_BATCH_FAILED"
-	case "JOB_STATE_CANCELLED":
+	case "JOB_STATE_CANCELLED", "BATCH_STATE_CANCELLED":
 		status.InternalState = BatchProviderStateCancelled
 		status.Done = true
 		status.ErrorCode = "GEMINI_BATCH_CANCELLED"
-	case "JOB_STATE_EXPIRED":
+	case "JOB_STATE_EXPIRED", "BATCH_STATE_EXPIRED":
 		status.InternalState = BatchProviderStateExpired
 		status.Done = true
 		status.ErrorCode = "GEMINI_BATCH_EXPIRED"
 	default:
-		if batch.Error != nil && (strings.TrimSpace(batch.Error.Message) != "" || strings.TrimSpace(batch.Error.Code) != "") {
-			status.InternalState = BatchProviderStateFailed
-			status.Done = true
-			status.ErrorCode = "GEMINI_BATCH_FAILED"
-		}
+		// Both RUNNING spellings and unknown non-terminal states remain pollable.
+		status.InternalState = BatchProviderStateRunning
 	}
 
-	if batch.Error != nil {
-		if code := strings.TrimSpace(batch.Error.Code); code != "" {
-			status.ErrorCode = code
-		} else if status.ErrorCode == "" && strings.TrimSpace(batch.Error.Status) != "" {
-			status.ErrorCode = strings.TrimSpace(batch.Error.Status)
+	if batchErr != nil {
+		if status.InternalState != BatchProviderStateCancelled && status.InternalState != BatchProviderStateExpired {
+			status.InternalState = BatchProviderStateFailed
+			status.Done = true
 		}
-		status.ErrorMessage = strings.TrimSpace(batch.Error.Message)
+		status.ErrorCode = batchImageFirstNonEmptyString(batchErr.Code, batchErr.Status, status.ErrorCode, "GEMINI_BATCH_FAILED")
+		status.ErrorMessage = strings.TrimSpace(batchErr.Message)
+		return status
+	}
+	// A completed Operation may omit the state or still report RUNNING. Only
+	// accept file-mode success with a result ref, and never poll after done.
+	if status.InternalState == BatchProviderStateSucceeded || (batch.Done && !status.Done) {
+		status.Done = true
+		status.ProviderOutputRef = geminiBatchOutputRef(batch)
+		switch {
+		case status.ProviderOutputRef != "":
+			status.InternalState = BatchProviderStateSucceeded
+		case geminiBatchHasInlineResults(batch):
+			status.InternalState = BatchProviderStateFailed
+			status.ErrorCode = ErrBatchImageProviderInlineResultUnsupported.Reason
+			status.ErrorMessage = ErrBatchImageProviderInlineResultUnsupported.Message
+		default:
+			status.InternalState = BatchProviderStateFailed
+			status.ErrorCode = "GEMINI_RESULT_FILE_MISSING"
+			status.ErrorMessage = "Gemini batch completed without a result file reference"
+		}
 	}
 	return status
 }
@@ -487,28 +523,31 @@ func geminiBatchOutputRef(batch *GeminiBatchJob) string {
 		return ""
 	}
 	if batch.Dest != nil {
-		if v := strings.TrimSpace(batch.Dest.FileName); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(batch.Dest.FileNameSnake); v != "" {
-			return v
+		if ref := batchImageFirstNonEmptyString(batch.Dest.FileName, batch.Dest.FileNameSnake); ref != "" {
+			return ref
 		}
 	}
-	if batch.Response != nil {
-		if v := strings.TrimSpace(batch.Response.ResponsesFile); v != "" {
-			return v
+	for _, output := range []*GeminiBatchResponse{batch.Response, batch.Metadata.Output} {
+		if output == nil {
+			continue
 		}
-		if v := strings.TrimSpace(batch.Response.ResponsesFileSnake); v != "" {
-			return v
+		if ref := batchImageFirstNonEmptyString(output.ResponsesFile, output.ResponsesFileSnake); ref != "" {
+			return ref
 		}
 	}
 	return ""
 }
 
 func geminiBatchHasInlineResults(batch *GeminiBatchJob) bool {
-	return batch != nil &&
-		batch.Response != nil &&
-		(len(batch.Response.InlinedResponses) > 0 || len(batch.Response.InlinedResponsesAlt) > 0)
+	if batch == nil {
+		return false
+	}
+	for _, output := range []*GeminiBatchResponse{batch.Response, batch.Metadata.Output} {
+		if output != nil && (output.InlinedResponses != nil || output.InlinedResponsesAlt != nil) {
+			return true
+		}
+	}
+	return false
 }
 
 func geminiProviderError(reason, message string, cause error) error {
@@ -668,7 +707,7 @@ func (c *GeminiBatchHTTPClient) DownloadFile(ctx context.Context, apiKey string,
 		downloadURL = strings.TrimSpace(metadata.DownloadURL)
 	}
 	if downloadURL == "" {
-		downloadURL = c.baseURL + "/v1beta/" + strings.TrimLeft(fileName, "/") + ":download"
+		downloadURL = c.baseURL + "/download/v1beta/" + strings.TrimLeft(fileName, "/") + ":download?alt=media"
 	}
 	// 纵深加固：downloadUri 来自上游响应，跟随前校验目标 host，
 	// 防止异常/被劫持的响应把带 api key 的请求带到任意主机。

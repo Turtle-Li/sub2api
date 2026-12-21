@@ -133,6 +133,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			accounts := openAIImagesFailoverAccountRepo{accounts: []service.Account{{ID: 1, GroupIDs: []int64{24}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 5, Credentials: map[string]any{"base_url": service.CCVideoOrigin, "api_key": "fake"}, Extra: map[string]any{"openai_cc_video_supported": true}}}}
 			ledger := &ccJourneyLedger{}
 			inputs := &ccJourneyInputs{}
+			upstreamBody := `{"status":"RUNNING","task_id":"native"}`
 			upstream := &grokMediaSlotUpstream{call: func(req *http.Request, _ int64) (*http.Response, error) {
 				require.Equal(t, "POST", req.Method)
 				require.Equal(t, service.CCVideoOrigin+"/v1/videos", req.URL.String())
@@ -147,7 +148,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				} else {
 					require.NotContains(t, string(b), "sig=test")
 				}
-				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"status":"RUNNING","task_id":"native"}`))}, nil
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(upstreamBody))}, nil
 			}}
 			concurrency := service.NewConcurrencyService(&grokMediaSlotsCache{accounts: map[string]int64{}, users: map[string]int64{}})
 			gw := service.NewOpenAIGatewayService(accounts, nil, ledger, nil, nil, nil, nil, cfg, nil, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -166,13 +167,13 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			settings := service.NewSettingService(ccJourneySettings{}, cfg)
 			caps := NewCLIOAuthHandler(nil, service.NewCreativeCapabilityService(settings, nil, gw, h.apiKeyService, cfg, nil), settings, cfg)
 			r := gin.New()
-			g := r.Group("/api/v1/cli/v1", middleware.CLIOAuthAuth(cli))
+			g := r.Group("/api/v1/cli/v1", middleware.CLIOAuthAuth(cli), CLIMediaActivityMiddleware())
 			g.GET("/capabilities", middleware.RequireCLIScope(useraccess.AccountRead), caps.Capabilities)
 			g.GET("/me", middleware.RequireCLIScope(useraccess.AccountRead), caps.Me)
 			for _, path := range []string{"/video/jobs/quote", "/video/jobs"} {
 				g.POST(path, middleware.RequireCLIScope(useraccess.VideoCreate), middleware.RequestBodyLimit(VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(512<<20)), CLIPaidGate(cli, "video:create", strings.HasSuffix(path, "/quote")), MediaStudioPolicyRoutes(settings), h.PrepareVideoStudioSubmit, h.VideoStudioBind(func(*gin.Context) { t.Fatal("unexpected bearer fallback") }), middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), CLIDispatch(h.VideoStudioSubmit))
 			}
-			run := func(method, path string, q studioSubmission, code int) map[string]any {
+			runFor := func(t *testing.T, method, path string, q studioSubmission, code int) map[string]any {
 				t.Helper()
 				b, err := json.Marshal(q)
 				require.NoError(t, err)
@@ -191,6 +192,10 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
 				return envelope.Data
+			}
+			run := func(method, path string, q studioSubmission, code int) map[string]any {
+				t.Helper()
+				return runFor(t, method, path, q, code)
 			}
 			k.User.FrozenBalance = 3.5
 			me := run("GET", "me", studioSubmission{}, 200)
@@ -378,6 +383,61 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				require.Contains(t, w.Body.String(), tc.code)
 				if tc.status == 429 {
 					require.Contains(t, w.Body.String(), "5")
+				}
+			}
+
+			if model == service.CCVideoModel {
+				for _, tc := range []struct {
+					name       string
+					reserveErr error
+					failSave   bool
+					status     int
+					activity   int16
+					refund     int16
+				}{
+					{"reservation unavailable", errors.New("reservation failed"), false, 503, service.MediaActivityStatusFailed, service.MediaActivityRefundNone},
+					{"insufficient funds", service.ErrGoodPutVideoFunds, false, 402, service.MediaActivityStatusFailed, service.MediaActivityRefundNone},
+					{"price changed", service.ErrCCQuoteChanged, false, 409, service.MediaActivityStatusFailed, service.MediaActivityRefundNone},
+					{"limit", service.ErrGoodPutVideoLimit, false, 429, service.MediaActivityStatusFailed, service.MediaActivityRefundNone},
+					{"accepted", nil, false, 202, service.MediaActivityStatusInProgress, service.MediaActivityRefundNone},
+					{"pending reconcile", nil, true, 409, service.MediaActivityStatusPendingReconcile, service.MediaActivityRefundNone},
+					{"rejected after hold", nil, false, 202, service.MediaActivityStatusFailed, service.MediaActivityRefundFull},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						activity := &captureMediaActivityRepo{}
+						previous := service.GlobalMediaActivityRecorder()
+						recorder := service.NewMediaActivityRecorder(activity)
+						t.Cleanup(func() {
+							service.SetGlobalMediaActivityRecorder(previous)
+							_ = recorder.Stop(context.Background())
+						})
+						ledger.reserveErr, repo.failSave = tc.reserveErr, tc.failSave
+						if tc.refund == service.MediaActivityRefundFull {
+							previousBody := upstreamBody
+							t.Cleanup(func() { upstreamBody = previousBody })
+							upstreamBody = `{"status":"FAILED: rejected"}`
+						}
+						cli.cliReceiptFault = cliReceiptFault{}
+						request := studioSubmission{ID: uuid.NewString(), Model: model, Prompt: "waves", Size: wide.Size, Seconds: 5, Quote: low["pricing_revision"].(string)}
+						runFor(t, "POST", "video/jobs", request, tc.status)
+						require.NoError(t, recorder.Stop(t.Context()))
+						require.Len(t, activity.inserts, 1)
+						entry := activity.inserts[0]
+						require.EqualValues(t, tc.status, entry.HTTPStatus)
+						require.Equal(t, tc.activity, entry.Status)
+						require.Equal(t, tc.refund, entry.RefundState)
+						if tc.refund == service.MediaActivityRefundFull {
+							require.NotNil(t, entry.ChargedAmount)
+							require.Zero(t, *entry.ChargedAmount)
+						}
+						require.Equal(t, tc.activity == service.MediaActivityStatusFailed, entry.FinishedAt != nil)
+						if tc.reserveErr != nil {
+							require.Nil(t, entry.HoldAmount)
+						} else {
+							require.NotNil(t, entry.HoldAmount)
+							require.InDelta(t, 5*p720, *entry.HoldAmount, 1e-8)
+						}
+					})
 				}
 			}
 		})

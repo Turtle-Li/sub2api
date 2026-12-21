@@ -26,7 +26,9 @@ type CLIActivityMeta struct {
 	ResourceID       string
 	TeamID           *int64
 	HoldAmount       *float64
+	videoQuote       float64
 	ChargedAmount    *float64
+	RefundState      int16
 	Currency         string
 	Status           int16
 	ErrorCode        string
@@ -221,9 +223,8 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 			if meta.TeamID != nil && *meta.TeamID > 0 {
 				entry.TeamID = meta.TeamID
 			}
-			if meta.HoldAmount != nil {
-				entry.HoldAmount = meta.HoldAmount
-			}
+			entry.HoldAmount = meta.HoldAmount
+			entry.RefundState = meta.RefundState
 			if meta.ChargedAmount != nil {
 				entry.ChargedAmount = meta.ChargedAmount
 			}
@@ -236,6 +237,10 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 					fin := time.Now().UTC()
 					entry.FinishedAt = &fin
 				}
+			}
+			if op == service.MediaActivityOpVideo && entry.HoldAmount == nil && meta.videoQuote > 0 &&
+				((httpStatus >= 200 && httpStatus < 300) || entry.Status == service.MediaActivityStatusPendingReconcile) {
+				entry.HoldAmount = &meta.videoQuote
 			}
 			if meta.ErrorCode != "" {
 				entry.ErrorCode = meta.ErrorCode

@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"github.com/lib/pq"
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
@@ -37,6 +38,21 @@ var (
 )
 
 func IsCCVideoTaskID(id string) bool { return ccPublicID.MatchString(id) }
+
+// CCVideoSubmitDiagnostic deliberately omits database row details, request
+// bodies and arbitrary wrapped error text, which may contain private media.
+func CCVideoSubmitDiagnostic(err error) string {
+	var pg *pq.Error
+	if errors.As(err, &pg) {
+		return fmt.Sprintf("SQLSTATE %s (%s) constraint=%s", pg.Code, pg.Code.Name(), pg.Constraint)
+	}
+	for _, known := range []error{errCCNotSent, ErrGoodPutVideoGroup, ErrBundleNoRoute, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return fmt.Sprintf("%T", err)
+}
 
 type CCVideoRequest struct {
 	Model   string      `json:"model"`

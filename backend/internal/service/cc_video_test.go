@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 )
@@ -501,6 +502,22 @@ func TestCCVideoTrackableReceipts(t *testing.T) {
 	} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "native")
 		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+}
+
+func TestCCVideoSubmitDiagnostic(t *testing.T) {
+	private := "prompt=private-input https://private.example/media Bearer fixture-123"
+	err := fmt.Errorf("%s: %w", private, &pq.Error{
+		Code: "23514", Constraint: "cc_video_jobs_resolution_check", Message: private, Detail: private,
+	})
+	got := CCVideoSubmitDiagnostic(err)
+	require.Contains(t, got, "23514")
+	require.Contains(t, got, "cc_video_jobs_resolution_check")
+	require.Equal(t, errCCNotSent.Error(), CCVideoSubmitDiagnostic(fmt.Errorf("%s: %w", private, errCCNotSent)))
+	for _, diagnostic := range []string{got, CCVideoSubmitDiagnostic(fmt.Errorf("%s", private))} {
+		for _, secret := range []string{"private", "fixture-123", "Bearer", "https://"} {
+			require.NotContains(t, diagnostic, secret)
+		}
 	}
 }
 

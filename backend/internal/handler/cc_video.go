@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 func ccTierUnavailable(c *gin.Context, model string, models []service.VideoStudioModel, tier string, sizes []string) {
@@ -53,8 +55,30 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 	case errors.Is(err, service.ErrGoodPutVideoLimit):
 		videoError(c, 429, "video_limit", ccVideoLimitMessage)
 	case err != nil:
+		fields := []zap.Field{zap.String("err", service.CCVideoSubmitDiagnostic(err))}
+		if key != nil {
+			fields = append(fields, zap.Int64("user_id", key.UserID), zap.Int64("group_id", derefGroupID(key.GroupID)))
+		}
+		if r != nil {
+			fields = append(fields, zap.String("model", r.Model), zap.String("size", r.Size), zap.Int("seconds", r.Seconds))
+		}
+		logger.L().Error("cc_video.submit_failed", fields...)
 		videoError(c, 503, "video_unavailable", service.VideoUnavailableMessage)
 	default:
+		if middleware.GetCLIPrincipal(c) != nil {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				hold := job.HoldAmount
+				m.HoldAmount = &hold
+				// dispatchCC returns failed only after FinishVideoJob released
+				// the reservation. An unconfirmed release returns review instead.
+				if job.State == "failed" {
+					m.Status = service.MediaActivityStatusFailed
+					m.RefundState = service.MediaActivityRefundFull
+					m.ChargedAmount = new(float64)
+					m.ErrorCode = firstNonEmpty(job.FailureCode, "generation_failed")
+				}
+			})
+		}
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusAccepted, service.CCVideoPublic(job))
 	}
