@@ -61,6 +61,20 @@ func priceNotBelow(low, high Price, m Spec) bool {
 	return false
 }
 
+// priceStrictlyAbove reports whether a lower resolution costs strictly more than
+// a higher resolution at any second in [Min, Max].
+func priceStrictlyAbove(low, high Price, m Spec) bool {
+	if !low.Valid() || !high.Valid() {
+		return false
+	}
+	for s := m.Min; s <= m.Max; s++ {
+		if rat(low.At(s)).Cmp(rat(high.At(s))) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func strictlyLower(next, prev Price, m Spec) bool {
 	if !next.Valid() || !prev.Valid() {
 		return false
@@ -208,7 +222,6 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		_, restoring := b.Model.ArchivedResolutions[res]
 		added := !restoring && !slices.Contains(b.Model.Res, res)
 		oldTier := tierPayload(old, res, b)
-		oldSup := analyzeTierSupply(oldTier, res)
 		prev, had := primarySKU(oldTier, res)
 		x := sup.BestRep
 		if restoring {
@@ -219,10 +232,14 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				}
 			}
 		}
-		degradedToReq := !added && !restoring && oldSup.SecFull && !sup.SecFull && sup.ReqFull
+		hadLiveSecBefore := slices.ContainsFunc(b.SKUs, func(s SKU) bool {
+			return s.Res == res && s.Unit == "second" && (live(s) || (restoring && s.Status == "archived"))
+		})
+		hasLiveSecNow := slices.ContainsFunc(z.SKUs, func(s SKU) bool {
+			return s.Res == res && s.Unit == "second" && live(s)
+		})
+		degradedToReq := !added && hadLiveSecBefore && !hasLiveSecNow && sup.ReqFull
 		rising := had && prev.Unit == x.Unit && rat(x.Cost).Cmp(rat(prev.Cost)) > 0 && (!restoring || materialCostChange(prev.Cost, x.Cost))
-		dropping := had && prev.Unit == x.Unit && rat(x.Cost).Cmp(rat(prev.Cost)) < 0 && materialCostChange(prev.Cost, x.Cost)
-		reqChanged := sup.ReqFull && (!oldSup.ReqFull || rat(sup.WorstReq.Cost).Cmp(rat(oldSup.WorstReq.Cost)) != 0)
 
 		for i := range z.Updates {
 			u := &z.Updates[i]
@@ -239,8 +256,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			floorOK := coverageAt(tier, res, cur, factors[u.ID], floor)
 			overpriced := isTierOverpriced(tier, res, cur, v.Rules)
 			needHybridShift := sup.SecFull && sup.ReqFull && target.IsHybrid() && cur.Shape() == "per_second" && overpriced
-			if !floorOK || degradedToReq {
-				if structural && rising && !restoring && !degradedToReq {
+			needDegradeReprice := degradedToReq && cur.Shape() != "base_plus_second"
+			if !floorOK || needDegradeReprice {
+				if structural && rising && !restoring && !needDegradeReprice {
 					// Defer rising cost on unrelated tier during structural expansion.
 					continue
 				}
@@ -248,7 +266,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 					return "", policyReason("分组 #%d 的 %s 档位需调整售价以满足 30%% 地板或按次退化；人工价卡不允许自动修改，请单独核价。", u.ID, res)
 				}
 				repriceNeeded[res] = true
-				if degradedToReq {
+				if needDegradeReprice {
 					repriceReason[res] = "degraded_to_request"
 				} else {
 					repriceReason[res] = "floor_guard"
@@ -280,8 +298,8 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				continue
 			}
 			// Break old "raise-only" lock: allow L2 repricing on dispatch-managed cards when
-			// cost drops materially or hybrid/request options make current tariff overpriced.
-			if card.Owner == "dispatch" && !structural && (needHybridShift || ((dropping || reqChanged) && overpriced)) {
+			// existing or post-drop tariff exceeds overprice guardrails or requires hybrid ramp shift.
+			if card.Owner == "dispatch" && !structural && (needHybridShift || overpriced) {
 				repriceNeeded[res] = true
 				repriceReason[res] = "overprice_or_drop"
 			}
@@ -430,6 +448,11 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				if !slices.Contains(p.LadderTiers, key) {
 					p.LadderTiers = append(p.LadderTiers, key)
 				}
+				for k := range p.Observations {
+					if p.Observations[k].Tier == key {
+						p.Observations[k].Lower = true
+					}
+				}
 				p.Risk = max(p.Risk, plugin.L2)
 			}
 		}
@@ -443,6 +466,27 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			p.Reason = fmt.Sprintf("分组 #%d 最低倍率 %s 下，档位 %v 的 %d–%d 秒报价未覆盖成本 × %s。", u.ID, factors[u.ID], m.Res, m.Min, m.Max, addRat(rat("1"), rat(floor)).FloatString(2))
 			p.Kind = "财务隔离"
 			p.Risk = plugin.L3
+		}
+		if len(m.Res) > 1 && p.Risk < plugin.L3 && (fresh || card.Owner == "dispatch") {
+			ordered := tierOrder(nil, m.Res)
+			for idx := 0; idx < len(ordered)-1; idx++ {
+				lowRes, highRes := ordered[idx], ordered[idx+1]
+				touched := fresh ||
+					repriceNeeded[lowRes] || repriceNeeded[highRes] ||
+					!slices.Contains(b.Model.Res, lowRes) || !slices.Contains(b.Model.Res, highRes) ||
+					slices.Contains(p.RetailTiers, m.ID+":"+lowRes) || slices.Contains(p.RetailTiers, m.ID+":"+highRes)
+				if !touched {
+					continue
+				}
+				lowP, highP := priceAt(t, m, lowRes), priceAt(t, m, highRes)
+				inverted := (fresh && priceNotBelow(lowP, highP, m)) || (!fresh && priceStrictlyAbove(lowP, highP, m))
+				if lowP.Valid() && highP.Valid() && inverted {
+					p.Reason = fmt.Sprintf("分组 #%d 的 %s 与 %s 档位在 %d–%d 秒区间存在分辨率倒挂（低档售价高于高档），已隔离待人工核价。", u.ID, lowRes, highRes, m.Min, m.Max)
+					p.Kind = "阶梯倒挂隔离"
+					p.Risk = plugin.L3
+					break
+				}
+			}
 		}
 	}
 	if p.Action == "update_price" && slices.ContainsFunc(z.Updates, func(u Update) bool { return len(u.Tiers) == 0 }) {

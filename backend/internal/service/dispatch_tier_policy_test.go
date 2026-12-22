@@ -311,7 +311,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 				}
 				prevPrices := dispatchTiers(g.card(id), old.models[id])
 				for k, v := range req.Video.Updates[0].Tiers {
-					if prevPrices[k] > 0 && prevPrices[k] != v && !isTierLadderCorrection(req.Action, old.models[id], req.Video.Model, prevPrices, req.Video.Updates[0].Tiers, k) {
+					if prevPrices[k] > 0 && prevPrices[k] != v {
 						mock.ExpectQuery("SELECT COALESCE.*dispatch_price_changes").WillReturnRows(sqlmock.NewRows([]string{"change", "cut"}).AddRow(false, false))
 					}
 				}
@@ -704,5 +704,249 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 		require.Equal(t, "blocker", check.Status)
 		require.NotNil(t, check.Worst)
 		require.Equal(t, "expensive-all", check.Worst.PrimarySKU)
+	})
+
+	t.Run("P1-01_ladder_correction_enforces_7d_cooldown", func(t *testing.T) {
+		resetCCVideoCatalogForTest(t)
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		m := ccModelSpec{
+			ID: "seedance-2.6", Family: "seedance", ProtocolAdapter: "cc_seedance_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "Seedance 2.6", MinSeconds: 4, MaxSeconds: 15,
+			DefaultSeconds: 5, Resolutions: []string{"720p"}, Ratios: []string{"16:9", "9:16"},
+			SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 10, MaxPromptChars: 4000,
+		}
+		oldSKUs := []ccSKU{
+			{ID: "cc-sd2.6-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.30, MinSeconds: 4, MaxSeconds: 15, BillingGranularity: "per_second", BaselineCostMin: 0.15, BaselineCostMax: 0.60, Status: "active"},
+		}
+		old, err := compileRegistry("p1-01-ladder-old", 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: oldSKUs})
+		require.NoError(t, err)
+		installRegistry(old)
+
+		nextModel := m
+		nextModel.Resolutions = []string{"720p", "1080p"}
+		nextSKUs := []ccSKU{
+			{ID: "cc-sd2.6-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.25, MinSeconds: 4, MaxSeconds: 15, BillingGranularity: "per_second", BaselineCostMin: 0.13, BaselineCostMax: 0.50, Status: "active"},
+			{ID: "cc-sd2.6-1080", LogicalModel: m.ID, Resolution: "1080p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.30, MinSeconds: 4, MaxSeconds: 15, BillingGranularity: "per_second", BaselineCostMin: 0.15, BaselineCostMax: 0.60, Status: "active"},
+		}
+		snap := freshCCFixture(old)
+		snap.ActiveSKUs = map[string][]ccSKU{m.ID: nextSKUs}
+		snap.Models = map[string]ccCatalogEntry{
+			"cc-sd2.6-720":  {ModelPrice: 0.25, SupportsReferenceVideo: true},
+			"cc-sd2.6-1080": {ModelPrice: 0.30, SupportsReferenceVideo: true},
+		}
+		ccVideoCatalog.Lock()
+		ccVideoCatalog.snapshot = snap
+		ccVideoCatalog.Unlock()
+
+		g := dispatchGroup{ID: 50, Name: "cc", Factor: 1, Rate: 1, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{m.ID}}, Updated: time.Now().UTC()}
+		g = patchDispatchGroup(g, old.models[m.ID], dispatchUpdate{Tiers: map[string]float64{"720p": 0.54}})
+		g.Cards[0].ManagedBy = "dispatch"
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
+		req := dispatchProposal{
+			Domain: "video.cc", Site: "site", Proposal: "ladder-cooldown-1", Action: "upsert_model", Requested: "l2", Required: 2,
+			Video: &dispatchVideo{
+				Model: nextModel, SKUs: nextSKUs, Dry: true,
+				Updates: []dispatchUpdate{{Group: 50, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: map[string]float64{"720p": 0.45, "1080p": 0.54}}},
+			},
+		}
+		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
+		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
+		for _, x := range nextSKUs {
+			mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs(x.ID, x.UpstreamCost).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
+			if x.ID == "cc-sd2.6-1080" {
+				mock.ExpectQuery("SELECT EXISTS.*dispatch_probe_ledger").WillReturnRows(sqlmock.NewRows([]string{"passed"}).AddRow(true))
+			}
+		}
+		// Simulate a price decrease within the last 7 days on 720p: ladder cut must be blocked.
+		mock.ExpectQuery("SELECT COALESCE.*dispatch_price_changes").WillReturnRows(sqlmock.NewRows([]string{"change", "cut"}).AddRow(false, true))
+		mock.ExpectExec("INSERT INTO dispatch_idempotency").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
+		require.NoError(t, err)
+		p := res.(dispatchPlan)
+		require.False(t, p.Dry)
+		require.Contains(t, p.Blockers, "price_decrease_cooldown")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("P1-02_minimal_update_price_records_cooldown_history", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		spec := ccModelSpec{
+			ID: "seedance-2.5", Family: "seedance", ProtocolAdapter: "cc_seedance_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "Seedance 2.5", MinSeconds: 5, MaxSeconds: 30,
+			DefaultSeconds: 5, Resolutions: []string{"720p"}, Ratios: []string{"16:9"},
+		}
+		gBefore := dispatchGroup{ID: 50, Factor: 1, Rate: 1, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{spec.ID}}, Updated: time.Now().UTC()}
+		gBefore = patchDispatchGroup(gBefore, spec, dispatchUpdate{Tiers: map[string]float64{"720p": 0.60}})
+		gAfter := patchDispatchGroup(gBefore, spec, dispatchUpdate{Tiers: map[string]float64{"720p": 0.50}})
+
+		mock.ExpectBegin()
+		mock.ExpectExec("INSERT INTO dispatch_publications").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO dispatch_price_changes").WithArgs("rev-2", int64(50), spec.ID, "720p", true).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		// Minimal update_price request omits Model.Resolutions/Family; recordPublication must use compiled nextModel.
+		minimalReq := &dispatchVideo{
+			Model:   ccModelSpec{ID: spec.ID},
+			Updates: []dispatchUpdate{{Group: 50, Tiers: map[string]float64{"720p": 0.50}}},
+		}
+		require.NoError(t, recordPublication(t.Context(), tx, "rev-2", minimalReq, spec, spec, map[int64]dispatchGroup{50: gBefore}, map[int64]dispatchGroup{50: gAfter}))
+		require.NoError(t, tx.Commit())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("P1-03_degraded_archived_tier_restores_per_request_only", func(t *testing.T) {
+		at := time.Now().UTC().Add(-2 * time.Hour)
+		oldModel := ccModelSpec{
+			ID: "seedance-2.5", Family: "seedance", ProtocolAdapter: "cc_seedance_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "Seedance 2.5", MinSeconds: 5, MaxSeconds: 30,
+			DefaultSeconds: 5, Resolutions: []string{"480p"}, ArchivedResolutions: map[string]time.Time{"720p": at},
+			Ratios: []string{"16:9"}, SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 10, MaxPromptChars: 4000,
+		}
+		before := []ccSKU{
+			{ID: "cc-sd2.5-480", LogicalModel: oldModel.ID, Resolution: "480p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.18, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_second", BaselineCostMin: 0.09, BaselineCostMax: 0.36, Status: "active"},
+			{ID: "cc-sd2.5-720", LogicalModel: oldModel.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.22, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_second", BaselineCostMin: 0.11, BaselineCostMax: 0.44, Status: "archived", ArchivedAt: &at},
+			{ID: "cc-sd2.5-t-720", LogicalModel: oldModel.ID, Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.20, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_request", BaselineCostMin: 2.10, BaselineCostMax: 8.40, Status: "archived", ArchivedAt: &at},
+		}
+		restoredModel := oldModel
+		restoredModel.Resolutions = []string{"480p", "720p"}
+		restoredModel.ArchivedResolutions = nil
+		after := slices.Clone(before)
+		after[1].Status, after[1].ArchivedAt = "disabled", nil // per-second still missing upstream
+		after[2].Status, after[2].ArchivedAt = "active", nil   // per-request restored
+		after[2].UpstreamCost = 4.00
+		after[2].BaselineCostMin = 2.00
+		after[2].BaselineCostMax = 8.00
+		require.NoError(t, validateTierLifecycle(oldModel, before, &restoredModel, after, "upsert_model", time.Now().UTC()))
+
+		// Restoring a resolution with zero active/canary SKUs must still be rejected.
+		allDisabled := slices.Clone(after)
+		allDisabled[2].Status = "disabled"
+		require.Error(t, validateTierLifecycle(oldModel, before, &restoredModel, allDisabled, "upsert_model", time.Now().UTC()))
+	})
+
+	t.Run("P1-04_auditCCTier_blocks_empty_candidates_on_declared_tier", func(t *testing.T) {
+		spec := ccModelSpec{
+			ID: "seedance-2.5", MinSeconds: 5, MaxSeconds: 30, PricingMode: "per_second",
+			Resolutions: []string{"720p", "1080p"}, Ratios: []string{"16:9"},
+		}
+		// Only 720p has an active SKU; 1080p has zero routable candidates.
+		skus := []ccSKU{
+			{ID: "cc-sd2.5-720", LogicalModel: spec.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.22, MinSeconds: 5, MaxSeconds: 30, Status: "active"},
+		}
+		tariff := ccTariff{model: spec.ID, spec: spec, factor: 1, userPrices: map[string]float64{"720p": 0.40, "1080p": 0.60}}
+		check := MediaPublishMarginCheck{Status: "ok", FloorMarkup: CCVideoMinMarkupFloor}
+		var worst big.Rat
+		check.auditCCTier(tariff, spec, "720p", false, skus, true, &worst)
+		require.Equal(t, "ok", check.Status)
+
+		check.auditCCTier(tariff, spec, "1080p", false, skus, true, &worst)
+		require.Equal(t, "blocker", check.Status)
+		require.NotNil(t, check.Worst)
+		require.Equal(t, "1080p", check.Worst.Tier)
+		require.Equal(t, "unavailable", check.Worst.PrimarySKU)
+	})
+
+	t.Run("cross_service_json_plan_degraded_and_hybrid_payload", func(t *testing.T) {
+		resetCCVideoCatalogForTest(t)
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		m := ccModelSpec{
+			ID: "seedance-2.5", Family: "seedance", ProtocolAdapter: "cc_seedance_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "Seedance 2.5", MinSeconds: 5, MaxSeconds: 30,
+			DefaultSeconds: 5, Resolutions: []string{"480p", "720p"}, Ratios: []string{"16:9", "9:16"},
+			SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 10, MaxPromptChars: 4000,
+		}
+		oldSKUs := []ccSKU{
+			{ID: "cc-sd2.5-480", LogicalModel: m.ID, Resolution: "480p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.18, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_second", BaselineCostMin: 0.09, BaselineCostMax: 0.36, Status: "active"},
+			{ID: "cc-sd2.5-t-480", LogicalModel: m.ID, Resolution: "480p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.40, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_request", BaselineCostMin: 2.20, BaselineCostMax: 8.80, Status: "active"},
+			{ID: "cc-sd2.5-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.22, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_second", BaselineCostMin: 0.11, BaselineCostMax: 0.44, Status: "active"},
+			{ID: "cc-sd2.5-t-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.20, MinSeconds: 5, MaxSeconds: 30, BillingGranularity: "per_request", BaselineCostMin: 2.10, BaselineCostMax: 8.40, Status: "active"},
+		}
+		old, err := compileRegistry("cross-old", 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: oldSKUs})
+		require.NoError(t, err)
+		installRegistry(old)
+
+		snap := freshCCFixture(old)
+		snap.ActiveSKUs = map[string][]ccSKU{m.ID: {oldSKUs[0], oldSKUs[1], oldSKUs[3]}}
+		snap.Models = map[string]ccCatalogEntry{
+			"cc-sd2.5-480":   {ModelPrice: 0.18, SupportsReferenceVideo: true},
+			"cc-sd2.5-t-480": {ModelPrice: 4.40, SupportsReferenceVideo: true},
+			"cc-sd2.5-t-720": {ModelPrice: 4.20, SupportsReferenceVideo: true},
+		}
+		ccVideoCatalog.Lock()
+		ccVideoCatalog.snapshot = snap
+		ccVideoCatalog.Unlock()
+
+		g := dispatchGroup{ID: 50, Name: "cc", Factor: 1, Rate: 1, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{m.ID}}, Updated: time.Now().UTC()}
+		g = patchDispatchGroup(g, old.models[m.ID], dispatchUpdate{Tiers: map[string]float64{"480p": 0.33, "720p": 0.40}})
+		g.Cards[0].ManagedBy = "dispatch"
+
+		// Exact wire JSON format emitted by model-dispatch-center PlanRequest:
+		// 480p hybrid ramp (per_sec + base + step), 720p degraded to per-request ramp with disabled per-sec SKU.
+		wireJSON := fmt.Sprintf(`{
+			"domain":"video.cc","site_instance_id":"site","proposal_id":"prop_cross_1","action":"upsert_model",
+			"requested_mode":"l2","required_capability":2,
+			"video_payload":{
+				"dry_run_probe":true,
+				"model_spec":{
+					"id":"seedance-2.5","family":"seedance","protocol_adapter":"cc_seedance_v1","origin":"%s",
+					"status":"active","pricing_mode":"per_second","label":"Seedance 2.5",
+					"min_seconds":5,"max_seconds":30,"default_seconds":5,
+					"resolutions":["480p","720p"],"ratios":["16:9","9:16"],
+					"supports_frames":true,"supports_media":true,"frame_ref_exclusive":true,
+					"max_reference_images":10,"max_prompt_chars":4000
+				},
+				"skus":[
+					{"id":"cc-sd2.5-480","logical_model":"seedance-2.5","resolution":"480p","material":"all","upstream_unit":"second","upstream_cost":0.18,"min_seconds":5,"max_seconds":30,"billing_granularity":"per_second","baseline_cost_min":0.09,"baseline_cost_max":0.36,"status":"active"},
+					{"id":"cc-sd2.5-t-480","logical_model":"seedance-2.5","resolution":"480p","material":"all","upstream_unit":"request","upstream_cost":4.40,"min_seconds":5,"max_seconds":30,"billing_granularity":"per_request","baseline_cost_min":2.20,"baseline_cost_max":8.80,"status":"active"},
+					{"id":"cc-sd2.5-720","logical_model":"seedance-2.5","resolution":"720p","material":"all","upstream_unit":"second","upstream_cost":0.22,"min_seconds":5,"max_seconds":30,"billing_granularity":"per_second","baseline_cost_min":0.11,"baseline_cost_max":0.44,"status":"disabled"},
+					{"id":"cc-sd2.5-t-720","logical_model":"seedance-2.5","resolution":"720p","material":"all","upstream_unit":"request","upstream_cost":4.20,"min_seconds":5,"max_seconds":30,"billing_granularity":"per_request","baseline_cost_min":2.10,"baseline_cost_max":8.40,"status":"active"}
+				],
+				"group_updates":[{
+					"group_id":50,"expected_pricing_revision":%d,"target_managed_by":"dispatch","allowlist_action":"keep",
+					"tiers":{"480p":0.33,"480p:base":8.00,"480p:step":0.13,"720p:base":7.60,"720p:step":0.12}
+				}]
+			}
+		}`, CCVideoOrigin, g.Revision)
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
+		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
+		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
+		for _, pair := range []struct {
+			id   string
+			cost float64
+		}{{"cc-sd2.5-480", 0.18}, {"cc-sd2.5-t-480", 4.40}, {"cc-sd2.5-t-720", 4.20}} {
+			mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs(pair.id, pair.cost).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
+		}
+		mock.ExpectQuery("SELECT COALESCE.*dispatch_price_changes").WillReturnRows(sqlmock.NewRows([]string{"change", "cut"}).AddRow(false, false))
+		mock.ExpectQuery("SELECT COALESCE.*dispatch_price_changes").WillReturnRows(sqlmock.NewRows([]string{"change", "cut"}).AddRow(false, false))
+		mock.ExpectExec("INSERT INTO dispatch_idempotency").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(wireJSON))
+		require.NoError(t, err)
+		p := res.(dispatchPlan)
+		require.True(t, p.Dry, "blockers=%v errors=%v", p.Blockers, p.Errors)
+		require.Equal(t, "L2", p.Risk)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

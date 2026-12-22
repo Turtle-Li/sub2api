@@ -165,7 +165,7 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 			if o.Model != model {
 				return Conflict
 			}
-			exempt := o.NewModel || len(o.Previous) == 0 || slices.Contains(p.LadderTiers, o.Tier)
+			exempt := o.NewModel || len(o.Previous) == 0
 			if !o.Internal && !exempt && (o.Lower || p.Action == "update_price" && len(p.RetailTiers) == 0 || slices.Contains(p.RetailTiers, o.Tier)) {
 				var cooling bool
 				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.Lower, now.Unix()-7*86400).Scan(&cooling); e != nil {
@@ -186,6 +186,15 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 				if count > 2 {
 					return Conflict
 				}
+			}
+		}
+		for _, tier := range p.LadderTiers {
+			var cooling bool
+			if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR last_drop>?))", p.Domain, tier, now.Unix()-86400, now.Unix()-7*86400).Scan(&cooling); e != nil {
+				return e
+			}
+			if cooling {
+				return Conflict
 			}
 		}
 		if p.IntentID != 0 {
@@ -293,11 +302,28 @@ func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time, delistedA
 			if o.NewModel || len(o.Previous) == 0 {
 				continue
 			}
-			if !slices.Contains(p.RetailTiers, o.Tier) && !(p.Kind == "" && p.Action == "update_price") {
+			isLadder := slices.Contains(p.LadderTiers, o.Tier)
+			if !isLadder && !slices.Contains(p.RetailTiers, o.Tier) && !(p.Kind == "" && p.Action == "update_price") {
 				continue
 			}
-			if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), o.Lower, now.Unix(), p.Domain, o.Tier); e != nil {
+			lower := o.Lower || isLadder
+			if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), lower, now.Unix(), p.Domain, o.Tier); e != nil {
 				return e
+			}
+		}
+		for _, tier := range p.LadderTiers {
+			res, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=? WHERE source=? AND tier=?", now.Unix(), now.Unix(), p.Domain, tier)
+			if e != nil {
+				return e
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				if _, e := tx.Exec(`INSERT OR IGNORE INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,last_change,last_drop) VALUES(?,?,?,?,0,0,0,?,?)`,
+					p.Domain, "tier:"+tier, tier, "", now.Unix(), now.Unix()); e != nil {
+					return e
+				}
+				if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=? WHERE source=? AND tier=?", now.Unix(), now.Unix(), p.Domain, tier); e != nil {
+					return e
+				}
 			}
 		}
 		_, e := tx.Exec("INSERT OR REPLACE INTO meta VALUES('last_registry_revision',?)", rev)

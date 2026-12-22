@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -355,6 +356,180 @@ func TestGPT63AstraPricingAdvisorAcceptAndGuardrailFallback(t *testing.T) {
 		}
 		if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
 			t.Fatalf("CheckPlan failed: %v", err)
+		}
+	})
+}
+
+func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
+	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"video_cc": map[string]any{
+					"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1"},
+					"origins":           []string{origin},
+					"resolutions":       []string{"480p", "720p", "1080p", "4k"},
+					"ratios":            []string{"16:9", "9:16", "1:1"},
+					"materials":         []string{"all", "nv"},
+					"min_seconds_bound": 1,
+					"max_seconds_bound": 120,
+				},
+			},
+		})
+	}))
+	defer mainSrv.Close()
+	plg := &Plugin{Main: mainclient.New(mainSrv.URL, "adm_sc_1234567890", strings.Repeat("s", 32), "site", 60, nil)}
+
+	t.Run("P1-03_degraded_archived_tier_restores_per_request_only_and_passes_CheckPlan", func(t *testing.T) {
+		at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		b := legacy("seedance-2.5", "per_second", 0, map[string]N{"480p": "0.33", "720p:base": "7.60", "720p:step": "0.12"}, "480p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 30, 5
+		b.Model.ArchivedResolutions = map[string]time.Time{"720p": at}
+		o480 := channel(&b, "cc-sd2.5-480", "480p", "all", "second", "0.18")
+		_ = channel(&b, "cc-sd2.5-720", "720p", "all", "second", "0.22")
+		o720Req := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 30
+			if b.SKUs[i].Res == "720p" {
+				b.SKUs[i].Status = "archived"
+				b.SKUs[i].ArchivedAt = &at
+			}
+		}
+		o720Req.Price = 4.00 // only per-request SKU returns, at updated price
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{o480, o720Req}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		var z Payload
+		if err := json.Unmarshal(props[0].Video, &z); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		var secStatus, reqStatus string
+		for _, s := range z.SKUs {
+			if s.ID == "cc-sd2.5-720" {
+				secStatus = s.Status
+			}
+			if s.ID == "cc-sd2.5-t-720" {
+				reqStatus = s.Status
+			}
+		}
+		if secStatus != "disabled" || reqStatus != "active" {
+			t.Fatalf("expected disabled per-sec & active per-req on restore, got sec=%q req=%q", secStatus, reqStatus)
+		}
+		if err := plg.CheckPlan(props[0], "1"); err != nil {
+			t.Fatalf("CheckPlan must accept degraded archive restore: %v", err)
+		}
+	})
+
+	t.Run("P1-05_deterministic_fallback_ladder_inversion_quarantines_to_L3", func(t *testing.T) {
+		b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.54", "1080p": "0.72"}, "720p", "1080p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 15, 5
+		o720 := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.30")
+		o1080 := channel(&b, "cc-sd2.6-1080", "1080p", "all", "second", "0.40")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 15
+		}
+		// 1080p drops below 720p cost (0.25 vs 0.30); deterministic baseline yields 720p=0.54 > 1080p=0.45.
+		// 720p stays at floor/cost 0.30 (0.54), cannot drop below 0.45 without failing 30% floor (0.39) -> wait, 0.30*1.3=0.39,
+		// so use 0.35 (floor 0.455) vs 1080p 0.25 (baseline 0.45) to make deterministic lower-tier fix impossible.
+		b.SKUs[0].Cost = "0.35"
+		o720.Price = 0.35
+		b.Groups[0].Cards[0].Tiers["720p"] = "0.63"
+		o1080.Price = 0.25
+
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{o720, o1080}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		if props[0].Risk != plugin.L3 || props[0].Kind != "阶梯倒挂隔离" {
+			t.Fatalf("expected L3 ladder inversion quarantine, got risk=%v kind=%q reason=%q", props[0].Risk, props[0].Kind, props[0].Reason)
+		}
+	})
+
+	t.Run("P2-01_partial_duration_per_sec_disappearance_degrades_to_request_ramp", func(t *testing.T) {
+		b := legacy("kling-4.5", "per_second", 0, map[string]N{"1080p": "0.81"}, "1080p")
+		b.Model.Family = "kling"
+		b.Model.Adapter = "cc_kling_v1"
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 45, 5
+		_ = channel(&b, "cc-kling-4.5-1080", "1080p", "all", "second", "0.20")
+		oReq := channel(&b, "cc-kling-4.5-t-1080", "1080p", "all", "request", "4.60")
+		b.SKUs[0].Min, b.SKUs[0].Max = 10, 45 // partial-duration per-second SKU (oldSup.SecFull == false)
+		b.SKUs[1].Min, b.SKUs[1].Max = 5, 45
+		// Even if old price satisfies floor (e.g. 1.20/s * 5s = 6.00 >= 4.60*1.3=5.98), losing the per-sec SKU must degrade to base+step.
+		b.Groups[0].Cards[0].Tiers["1080p"] = "1.20"
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{oReq}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		var z Payload
+		if err := json.Unmarshal(props[0].Video, &z); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got := z.Updates[0].Tiers
+		if got["1080p"] != "" || got["1080p:base"] == "" || got["1080p:step"] == "" {
+			t.Fatalf("expected degraded base+step tariff after partial per-sec loss, got %v", got)
+		}
+	})
+
+	t.Run("P2-02_preexisting_overpriced_tariff_triggers_L2_reprice_without_cost_change", func(t *testing.T) {
+		b := legacy("seedance-2.0", "base_plus_second", 0, map[string]N{"720p:base": "15.00", "720p:step": "0.10"}, "720p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 4, 15, 5
+		oReq := channel(&b, "cc-sd2-t-720", "720p", "all", "request", "4.00")
+		b.SKUs[0].Min, b.SKUs[0].Max = 4, 15
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{oReq}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		var z Payload
+		if err := json.Unmarshal(props[0].Video, &z); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(z.Updates) != 1 || z.Updates[0].Tiers["720p:base"] == "" || rat(z.Updates[0].Tiers["720p:base"]).Cmp(rat("15.00")) >= 0 {
+			t.Fatalf("expected L2 repricing downward for overpriced static tariff, got %+v", z.Updates)
 		}
 	})
 }

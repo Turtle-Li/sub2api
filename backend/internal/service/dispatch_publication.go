@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old ccModelSpec, before, after map[int64]dispatchGroup) error {
+func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old, nextModel ccModelSpec, before, after map[int64]dispatchGroup) error {
 	prev, err := json.Marshal(before)
 	if err != nil {
 		return err
@@ -20,32 +20,40 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 	if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_publications(revision_id,prior_groups,result_groups) VALUES($1,$2::jsonb,$3::jsonb)`, revision, string(prev), string(next)); err != nil {
 		return err
 	}
+	modelID := nextModel.ID
+	if modelID == "" && v != nil {
+		modelID = v.Model.ID
+	}
 	for _, u := range v.Updates {
-		original := dispatchTiers(before[u.Group].card(v.Model.ID), old)
-		oldTariff := ccTariff{model: v.Model.ID, spec: old, userPrices: original, factor: 1}
-		newTariff := ccTariff{model: v.Model.ID, spec: v.Model, userPrices: u.Tiers, factor: 1}
+		original := dispatchTiers(before[u.Group].card(modelID), old)
+		updated := dispatchTiers(after[u.Group].card(modelID), nextModel)
+		if len(updated) == 0 {
+			updated = u.Tiers
+		}
+		oldTariff := ccTariff{model: modelID, spec: old, userPrices: original, factor: 1}
+		newTariff := ccTariff{model: modelID, spec: nextModel, userPrices: updated, factor: 1}
 		// Record every resolution price change under the canonical resolution tier key
 		// so subsequent edits across per-second / base / step keys share one 24h/7d cooldown.
-		for _, res := range v.Model.Resolutions {
+		for _, res := range nextModel.Resolutions {
 			if !slices.Contains(old.Resolutions, res) {
 				continue
 			}
 			oldSec, oldBS, oldOK := validCCTierTariffKeys(original, res)
-			newSec, newBS, newOK := validCCTierTariffKeys(u.Tiers, res)
+			newSec, newBS, newOK := validCCTierTariffKeys(updated, res)
 			if !oldOK || !newOK {
 				continue
 			}
 			shapeChanged := oldSec != newSec || oldBS != newBS
 			changed := shapeChanged ||
-				(oldSec && original[res] != u.Tiers[res]) ||
-				(oldBS && (original[res+":base"] != u.Tiers[res+":base"] || original[res+":step"] != u.Tiers[res+":step"]))
+				(oldSec && original[res] != updated[res]) ||
+				(oldBS && (original[res+":base"] != updated[res+":base"] || original[res+":step"] != updated[res+":step"]))
 			if !changed {
 				continue
 			}
 			anyLower := false
-			for sec := v.Model.MinSeconds; sec <= v.Model.MaxSeconds; sec++ {
+			for sec := nextModel.MinSeconds; sec <= nextModel.MaxSeconds; sec++ {
 				_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
-				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, v.Model.MinSeconds, false)
+				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, nextModel.MinSeconds, false)
 				if ok1 && ok2 && newU < oldU {
 					anyLower = true
 					break
@@ -53,13 +61,13 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 			}
 			if !anyLower && !shapeChanged {
 				for _, tk := range []string{res, res + ":base", res + ":step"} {
-					if original[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] < original[tk] {
+					if original[tk] > 0 && updated[tk] > 0 && updated[tk] < original[tk] {
 						anyLower = true
 						break
 					}
 				}
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, v.Model.ID, res, anyLower); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, modelID, res, anyLower); err != nil {
 				return err
 			}
 		}

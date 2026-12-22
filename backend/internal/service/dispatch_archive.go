@@ -111,6 +111,11 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 				want.BaselineCostMin = s.BaselineCostMin
 				want.BaselineCostMax = s.BaselineCostMax
 			}
+			// Allow a per-second SKU that remains missing upstream during archive restoration
+			// to be restored directly as disabled, provided the resolution keeps at least one active SKU.
+			if s.Status == "disabled" && want.UpstreamUnit == "second" && s.ArchivedAt == nil {
+				want.Status = "disabled"
+			}
 		}
 		if ccHash(want) != ccHash(s) {
 			return invalidDispatch()
@@ -122,6 +127,15 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 	}
 	if len(expected) != 0 {
 		return invalidDispatch()
+	}
+	if !cleanup {
+		for _, res := range ended {
+			if !slices.ContainsFunc(skus, func(s ccSKU) bool {
+				return s.Resolution == res && (s.Status == "active" || s.Status == "canary")
+			}) {
+				return invalidDispatch()
+			}
+		}
 	}
 	for _, res := range removed {
 		m.ArchivedResolutions[res] = now

@@ -298,7 +298,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 						needsRepriceTier[tierKey] = true
 						continue
 					}
-					if (presentSecTier[tierKey] && presentReqTier[tierKey] || curPrice.HasRamp()) && isTierOverpriced(tp, res, curPrice, v.Rules) {
+					if isTierOverpriced(tp, res, curPrice, v.Rules) {
 						needsRepriceTier[tierKey] = true
 					}
 				}

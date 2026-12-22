@@ -13,7 +13,7 @@ const (
 	DefaultFloorMarkup            N = "0.30"
 	DefaultBaseMarkup             N = "0.80"
 	DefaultMaxDurMarkup           N = "1.50"
-	DefaultOverpricePerSecMarkup  N = "1.20"
+	DefaultOverpricePerSecMarkup  N = "1.50"
 	DefaultOverpriceRequestMarkup N = "2.20"
 )
 

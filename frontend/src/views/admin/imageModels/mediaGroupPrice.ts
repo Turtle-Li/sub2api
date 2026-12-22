@@ -108,16 +108,18 @@ function ccEffectiveTiers(
   )
   const out: string[] = []
   for (const res of resolutions) {
-    const baseHasPerSec = baseTiers.includes(res)
     const baseHasRamp = baseTiers.includes(`${res}:base`) || baseTiers.includes(`${res}:step`)
     const cardHasPerSec = existingKeys.has(res)
     const cardHasRamp = existingKeys.has(`${res}:base`) || existingKeys.has(`${res}:step`)
     if (cardHasPerSec && cardHasRamp) {
       // Existing hybrid ramp card: expose all three keys.
       out.push(res, `${res}:base`, `${res}:step`)
-    } else if (baseHasPerSec && cardHasRamp) {
-      // Single resolution degraded to per-request ramp (e.g. seedance-2.5 720p) while model stays per_second.
+    } else if (cardHasRamp) {
+      // Existing per-request ramp card (including single-tier degradation on per_second models).
       out.push(`${res}:base`, `${res}:step`)
+    } else if (cardHasPerSec) {
+      // Existing per-second card (including single-tier per-second override on base_plus_second models).
+      out.push(res)
     } else if (baseHasRamp) {
       out.push(`${res}:base`, `${res}:step`)
     } else {

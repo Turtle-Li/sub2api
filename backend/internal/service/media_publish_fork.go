@@ -1472,6 +1472,13 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 		}
 	}
 	if len(candidates) == 0 {
+		// Model has active SKUs overall, yet this declared (resolution, material) pair has zero routable candidates.
+		check.Status = "blocker"
+		if check.Worst == nil {
+			_, _, _, amt, _, _ := t.resolveUserCharge(res, spec.MinSeconds, spec.MinSeconds, video)
+			check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: spec.MinSeconds, Rate: t.factor,
+				User: amt, HasVideo: video, PrimarySKU: "unavailable"}
+		}
 		return
 	}
 	ratios := spec.Ratios

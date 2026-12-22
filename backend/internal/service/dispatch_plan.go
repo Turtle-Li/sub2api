@@ -560,17 +560,16 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			}()
 			if ladderOnly {
 				p.deny("tier_ladder_reprice_requires_l2")
-			} else {
-				var recentChange, recentCut bool
-				if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step").Scan(&recentChange, &recentCut); err != nil {
-					return p, nil, err
-				}
-				p.checkCooldown(recentChange, recentCut, anyLower)
-				if !shapeChanged && b.Action == "update_price" && anyHigher && !anyLower {
-					for _, tk := range []string{res, res + ":base", res + ":step"} {
-						if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] && u.Tiers[tk] < prices[tk]*1.05 {
-							p.deny("price_hysteresis")
-						}
+			}
+			var recentChange, recentCut bool
+			if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step").Scan(&recentChange, &recentCut); err != nil {
+				return p, nil, err
+			}
+			p.checkCooldown(recentChange, recentCut, anyLower)
+			if !ladderOnly && !shapeChanged && b.Action == "update_price" && anyHigher && !anyLower {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] && u.Tiers[tk] < prices[tk]*1.05 {
+						p.deny("price_hysteresis")
 					}
 				}
 			}

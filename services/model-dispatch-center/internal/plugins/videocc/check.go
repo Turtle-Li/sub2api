@@ -412,6 +412,11 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 				want.Cost = x.Cost
 				want.Low = x.Low
 				want.High = x.High
+				if x.Status == "disabled" && want.Unit == "second" &&
+					slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return slices.Contains(o.Unavailable, want.ID) }) &&
+					slices.ContainsFunc(v.SKUs, func(other SKU) bool { return other.Res == want.Res && live(other) }) {
+					want.Status = "disabled"
+				}
 			}
 			return reflect.DeepEqual(x, want)
 		}) {
