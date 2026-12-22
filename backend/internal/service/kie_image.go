@@ -384,7 +384,7 @@ func sanitizeKieFileNamePrefix(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		}
 		if b.Len() >= 48 {
 			break

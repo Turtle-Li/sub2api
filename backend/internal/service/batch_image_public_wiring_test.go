@@ -47,7 +47,7 @@ func TestProvideBatchImagePublicServiceNativeRuntime(t *testing.T) {
 				provider, ok := svc.ProviderRegistry.Get(name)
 				require.True(t, ok)
 				want := tc.ready
-				if name == BatchImageProviderWan {
+				if name == BatchImageProviderWan || name == BatchImageProviderSeedream {
 					want = tc.ready || tc.bridgeReady
 				} else if isImageBridgeProvider(name) {
 					want = tc.bridgeReady
