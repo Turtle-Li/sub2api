@@ -7,6 +7,7 @@ export interface DigitalHumanTierDisplay {
   readonly order: number
   readonly shortTitle: string
   readonly badge: string
+  readonly shortSummary: string
   readonly effectSummary: string
   readonly inputHint: string
   readonly defaultCropMode: DigitalHumanCropMode
@@ -18,7 +19,8 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
     id: 'dh-infinitetalk-fast',
     order: 1,
     shortTitle: '灵动口播档',
-    badge: '默认推荐',
+    badge: '推荐',
+    shortSummary: '自然表情微动 · 支持视频底片 / 单图直出',
     effectSummary: '面部表情与头部自然微动，音画同步流畅；支持竖屏/横屏/方形与高清画质，兼顾质感与性价比。',
     inputHint: '支持视频底片（推荐）或单张人像图',
     defaultCropMode: 'none',
@@ -28,7 +30,8 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
     id: 'dh-infinitetalk-pro',
     order: 2,
     shortTitle: '旗舰精修档',
-    badge: '零跳帧精修',
+    badge: '零跳帧',
+    shortSummary: '精修唇齿纹理 · 支持视频底片 / 单图直出',
     effectSummary: '高精度精修唇齿纹理与光影细节，长段口播稳定无跳帧；适合商业主推、课程与高质感口播成片。',
     inputHint: '支持视频底片（推荐）或单张人像图',
     defaultCropMode: 'none',
@@ -38,7 +41,8 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
     id: 'dh-latentsync-lite',
     order: 3,
     shortTitle: '极速口型档',
-    badge: '原片清晰度',
+    badge: '原画质',
+    shortSummary: '保留原视频清晰度 · 仅支持视频底片',
     effectSummary: '仅精准重绘嘴部区域，完整保留原视频清晰度与构图，出片最快、单价最低；仅支持视频底片。',
     inputHint: '仅支持视频底片（不支持单张人像图）',
     defaultCropMode: 'none',
@@ -55,6 +59,7 @@ export function getDigitalHumanTierDisplay(model: Pick<VideoModel, 'id' | 'label
     order: 99,
     shortTitle: model.label || '数字人口播',
     badge: '数字人',
+    shortSummary: '音频驱动自然对口型 · 支持多画幅',
     effectSummary: '音频驱动自然口播对口型，支持多画幅输出。',
     inputHint: '支持视频底片与音频驱动',
     defaultCropMode: defaultCrop,
@@ -213,10 +218,10 @@ export interface DigitalHumanBilledSeconds {
 export function resolveDigitalHumanBilledSeconds(
   durationMs: number | null,
   minSeconds = 5,
-  maxSeconds = 60,
+  maxSeconds = 180,
 ): DigitalHumanBilledSeconds {
   const safeMin = Math.max(1, minSeconds || 5)
-  const safeMax = Math.max(safeMin, maxSeconds || 60)
+  const safeMax = Math.max(safeMin, maxSeconds || 180)
   if (durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0) {
     return { seconds: Math.min(safeMax, Math.max(safeMin, 10)), actualSeconds: null, clampedMin: false, exceedsMax: false }
   }

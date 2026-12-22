@@ -55,6 +55,7 @@ type DigitalHumanResult struct {
 	ExternalJobID    string `json:"-"`
 	DurationSec      float64
 	InferMs          int64
+	Chunks           int
 	BilledSec        float64
 	EstimatedCostUSD float64
 	EstimatedCostCNY float64

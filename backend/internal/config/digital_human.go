@@ -23,13 +23,19 @@ type DigitalHumanConfig struct {
 	DefaultFastInferenceSteps int      `mapstructure:"default_fast_inference_steps"`
 	DefaultFPS                int      `mapstructure:"default_fps"`
 
-	ColabEnabled               bool   `mapstructure:"colab_enabled"`
-	ColabBaseURL               string `mapstructure:"colab_base_url"`
-	ColabToken                 string `mapstructure:"-" json:"-" yaml:"-"`
-	ColabBigBootTimeoutSeconds int    `mapstructure:"colab_big_boot_timeout_seconds"`
-	ColabBigCooldownSeconds    int    `mapstructure:"colab_big_cooldown_seconds"`
-	ColabL4CooldownSeconds     int    `mapstructure:"colab_l4_cooldown_seconds"`
-	ColabRequestTimeoutSeconds int    `mapstructure:"colab_request_timeout_seconds"`
+	ColabEnabled                 bool   `mapstructure:"colab_enabled"`
+	ColabBaseURL                 string `mapstructure:"colab_base_url"`
+	ColabToken                   string `mapstructure:"-" json:"-" yaml:"-"`
+	ColabAgentSocket             string `mapstructure:"colab_agent_socket"`
+	ColabTokenVaultRef           string `mapstructure:"colab_token_vault_ref"`
+	ColabProtocolMode            string `mapstructure:"colab_protocol_mode"`
+	ColabLatentSyncBundleURL     string `mapstructure:"colab_latentsync_bundle_url" json:"-"`
+	ColabLatentSyncBundleSHA256  string `mapstructure:"colab_latentsync_bundle_sha256"`
+	ColabChunkSeconds            int    `mapstructure:"colab_chunk_seconds"`
+	ColabBigBootTimeoutSeconds   int    `mapstructure:"colab_big_boot_timeout_seconds"`
+	ColabBigCooldownSeconds      int    `mapstructure:"colab_big_cooldown_seconds"`
+	ColabL4CooldownSeconds       int    `mapstructure:"colab_l4_cooldown_seconds"`
+	ColabRequestTimeoutSeconds   int    `mapstructure:"colab_request_timeout_seconds"`
 
 	ModalEnabled              bool    `mapstructure:"modal_enabled"`
 	ModalEndpointURL          string  `mapstructure:"modal_endpoint_url" json:"-"`
@@ -70,9 +76,17 @@ type DigitalHumanConfig struct {
 	RunningHubFPSNodeID             string `mapstructure:"runninghub_fps_node_id"`
 	RunningHubA1VideoNodeID         string `mapstructure:"runninghub_a1_video_node_id"`
 	RunningHubA1AudioNodeID         string `mapstructure:"runninghub_a1_audio_node_id"`
-	RunningHubPollIntervalMillis    int    `mapstructure:"runninghub_poll_interval_millis"`
-	RunningHubTimeoutSeconds        int    `mapstructure:"runninghub_timeout_seconds"`
-	RunningHubCooldownSeconds       int    `mapstructure:"runninghub_cooldown_seconds"`
+	RunningHubPollIntervalMillis    int     `mapstructure:"runninghub_poll_interval_millis"`
+	RunningHubTimeoutSeconds        int     `mapstructure:"runninghub_timeout_seconds"`
+	RunningHubCooldownSeconds       int     `mapstructure:"runninghub_cooldown_seconds"`
+	RunningHubLowCoinsThreshold     float64 `mapstructure:"runninghub_low_coins_threshold"`
+
+	ReconcileIntervalSeconds    int     `mapstructure:"reconcile_interval_seconds"`
+	LongClipThresholdSeconds    int     `mapstructure:"long_clip_threshold_seconds"`
+	LongClipSurchargeMultiplier float64 `mapstructure:"long_clip_surcharge_multiplier"`
+	SegmentTargetSeconds        int     `mapstructure:"segment_target_seconds"`
+	SegmentOverlapMillis        int     `mapstructure:"segment_overlap_millis"`
+	SegmentMaxConcurrency       int     `mapstructure:"segment_max_concurrency"`
 
 	PPIOEnabled         bool   `mapstructure:"ppio_enabled"`
 	PPIOEndpointURL     string `mapstructure:"ppio_endpoint_url" json:"-"`
@@ -93,11 +107,13 @@ func DefaultDigitalHumanConfig() DigitalHumanConfig {
 	return DigitalHumanConfig{
 		A1Providers: []string{"colab_l4", "modal", "runninghub"}, B1Providers: []string{"colab_big", "modal", "runninghub"},
 		DefaultAudioGuideScale: 1.5, DefaultInferenceSteps: 6, DefaultFastInferenceSteps: 4, DefaultFPS: 25,
-		ColabBigBootTimeoutSeconds: 45, ColabBigCooldownSeconds: 900, ColabL4CooldownSeconds: 120, ColabRequestTimeoutSeconds: 1800,
-		ModalMonthlyFreeBudgetUSD: 28, ModalRateUSDPerSec: 0.001334, ModalTimeoutSeconds: 900, ModalCooldownSeconds: 120,
-		RunningHubBaseURL: "https://www.runninghub.cn", RunningHubAPIMode: "v1", RunningHubTargetType: "workflow", RunningHubInstanceType: "default", RunningHubPollIntervalMillis: 3000, RunningHubTimeoutSeconds: 1800, RunningHubCooldownSeconds: 60,
-		PPIOTimeoutSeconds: 1800, PPIOCooldownSeconds: 120,
-		AI302BaseURL: "https://api.302.ai", AI302Model: "wavespeed-ai/infinitetalk-fast/video-to-video", AI302Resolution: "480p", AI302PollIntervalMillis: 3000, AI302TimeoutSeconds: 900,
+		ColabProtocolMode: "compat", ColabChunkSeconds: 20,
+		ColabBigBootTimeoutSeconds: 45, ColabBigCooldownSeconds: 900, ColabL4CooldownSeconds: 120, ColabRequestTimeoutSeconds: 3600,
+		ModalMonthlyFreeBudgetUSD: 28, ModalRateUSDPerSec: 0.001334, ModalTimeoutSeconds: 2400, ModalCooldownSeconds: 120,
+		RunningHubBaseURL: "https://www.runninghub.cn", RunningHubAPIMode: "v1", RunningHubTargetType: "workflow", RunningHubInstanceType: "default", RunningHubPollIntervalMillis: 3000, RunningHubTimeoutSeconds: 3600, RunningHubCooldownSeconds: 60, RunningHubLowCoinsThreshold: 200,
+		ReconcileIntervalSeconds: 120, LongClipThresholdSeconds: 60, LongClipSurchargeMultiplier: 1.25, SegmentTargetSeconds: 40, SegmentOverlapMillis: 400, SegmentMaxConcurrency: 2,
+		PPIOTimeoutSeconds: 3600, PPIOCooldownSeconds: 120,
+		AI302BaseURL: "https://api.302.ai", AI302Model: "wavespeed-ai/infinitetalk-fast/video-to-video", AI302Resolution: "480p", AI302PollIntervalMillis: 3000, AI302TimeoutSeconds: 2400,
 	}
 }
 
@@ -112,6 +128,12 @@ func setDigitalHumanDefaults() {
 	viper.SetDefault("digital_human.default_fps", c.DefaultFPS)
 	viper.SetDefault("digital_human.colab_enabled", false)
 	viper.SetDefault("digital_human.colab_base_url", "")
+	viper.SetDefault("digital_human.colab_agent_socket", "")
+	viper.SetDefault("digital_human.colab_token_vault_ref", "")
+	viper.SetDefault("digital_human.colab_protocol_mode", c.ColabProtocolMode)
+	viper.SetDefault("digital_human.colab_latentsync_bundle_url", "")
+	viper.SetDefault("digital_human.colab_latentsync_bundle_sha256", "")
+	viper.SetDefault("digital_human.colab_chunk_seconds", c.ColabChunkSeconds)
 	viper.SetDefault("digital_human.colab_big_boot_timeout_seconds", c.ColabBigBootTimeoutSeconds)
 	viper.SetDefault("digital_human.colab_big_cooldown_seconds", c.ColabBigCooldownSeconds)
 	viper.SetDefault("digital_human.colab_l4_cooldown_seconds", c.ColabL4CooldownSeconds)
@@ -155,6 +177,13 @@ func setDigitalHumanDefaults() {
 	viper.SetDefault("digital_human.runninghub_poll_interval_millis", c.RunningHubPollIntervalMillis)
 	viper.SetDefault("digital_human.runninghub_timeout_seconds", c.RunningHubTimeoutSeconds)
 	viper.SetDefault("digital_human.runninghub_cooldown_seconds", c.RunningHubCooldownSeconds)
+	viper.SetDefault("digital_human.runninghub_low_coins_threshold", c.RunningHubLowCoinsThreshold)
+	viper.SetDefault("digital_human.reconcile_interval_seconds", c.ReconcileIntervalSeconds)
+	viper.SetDefault("digital_human.long_clip_threshold_seconds", c.LongClipThresholdSeconds)
+	viper.SetDefault("digital_human.long_clip_surcharge_multiplier", c.LongClipSurchargeMultiplier)
+	viper.SetDefault("digital_human.segment_target_seconds", c.SegmentTargetSeconds)
+	viper.SetDefault("digital_human.segment_overlap_millis", c.SegmentOverlapMillis)
+	viper.SetDefault("digital_human.segment_max_concurrency", c.SegmentMaxConcurrency)
 	viper.SetDefault("digital_human.ppio_enabled", false)
 	viper.SetDefault("digital_human.ppio_endpoint_url", "")
 	viper.SetDefault("digital_human.ppio_timeout_seconds", c.PPIOTimeoutSeconds)
@@ -183,6 +212,27 @@ func (c *DigitalHumanConfig) loadEnv() {
 	c.AI302APIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_AI302_API_KEY"))
 }
 
+// inheritColabFromImageUpscale lets DigitalHuman reuse the existing approved
+// Colab scheduler Vault Agent socket and endpoint from ImageUpscale when
+// ColabEnabled is true and no dedicated static DIGITAL_HUMAN_COLAB_TOKEN is set.
+func (c *DigitalHumanConfig) inheritColabFromImageUpscale(up ImageUpscaleConfig) {
+	if !c.Enabled || !c.ColabEnabled {
+		return
+	}
+	if strings.TrimSpace(c.ColabBaseURL) == "" && strings.TrimSpace(up.ColabBaseURL) != "" {
+		c.ColabBaseURL = strings.TrimSpace(up.ColabBaseURL)
+	}
+	if strings.TrimSpace(c.ColabToken) != "" {
+		return
+	}
+	if strings.TrimSpace(c.ColabAgentSocket) == "" && strings.TrimSpace(up.ColabAgentSocket) != "" {
+		c.ColabAgentSocket = strings.TrimSpace(up.ColabAgentSocket)
+	}
+	if strings.TrimSpace(c.ColabTokenVaultRef) == "" && strings.TrimSpace(up.ColabTokenVaultRef) != "" {
+		c.ColabTokenVaultRef = strings.TrimSpace(up.ColabTokenVaultRef)
+	}
+}
+
 func validDHURL(raw string, origin bool) bool {
 	if raw == "" {
 		return true
@@ -203,6 +253,7 @@ func validDHURL(raw string, origin bool) bool {
 var dhModelPath = regexp.MustCompile(`^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*(/[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*)*$`)
 var dhRunningHubID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 var dhRunningHubNodeSpec = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}(:[a-zA-Z0-9_.-]{1,64})?$`)
+var dhSHA256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (c DigitalHumanConfig) Validate() error {
 	if !c.Enabled {
@@ -221,8 +272,26 @@ func (c DigitalHumanConfig) Validate() error {
 			seen[name] = true
 		}
 	}
-	if !validDHURL(c.ColabBaseURL, true) || !validDHURL(c.RunningHubBaseURL, true) || !validDHURL(c.AI302BaseURL, true) || !validDHURL(c.ModalEndpointURL, false) || !validDHURL(c.ModalBillingEndpointURL, false) || !validDHURL(c.PPIOEndpointURL, false) {
+	if !validDHURL(c.ColabBaseURL, true) || !validDHURL(c.RunningHubBaseURL, true) || !validDHURL(c.AI302BaseURL, true) || !validDHURL(c.ModalEndpointURL, false) || !validDHURL(c.ModalBillingEndpointURL, false) || !validDHURL(c.PPIOEndpointURL, false) || !validDHURL(c.ColabLatentSyncBundleURL, false) {
 		return errors.New("digital_human: invalid HTTPS origin or endpoint")
+	}
+	colabProto := strings.ToLower(strings.TrimSpace(c.ColabProtocolMode))
+	if colabProto != "" && colabProto != "compat" && colabProto != "extended" {
+		return errors.New("digital_human: invalid colab protocol mode")
+	}
+	switch strings.TrimSpace(c.ColabAgentSocket) {
+	case "", ImageUpscaleColabHostAgentSocket, "/run/sub2api-upscale-vault/public.sock":
+	default:
+		return errors.New("digital_human: invalid colab agent socket")
+	}
+	if ref := strings.TrimSpace(c.ColabTokenVaultRef); ref != "" && !validImageUpscaleVaultReference(ref) {
+		return errors.New("digital_human: invalid colab token vault ref")
+	}
+	if sum := strings.TrimSpace(c.ColabLatentSyncBundleSHA256); sum != "" && !dhSHA256Hex.MatchString(sum) {
+		return errors.New("digital_human: invalid colab latentsync bundle sha256")
+	}
+	if c.ColabChunkSeconds != 0 && (c.ColabChunkSeconds < 8 || c.ColabChunkSeconds > 60) {
+		return errors.New("digital_human: colab chunk_seconds out of range")
 	}
 	apiMode := strings.ToLower(strings.TrimSpace(c.RunningHubAPIMode))
 	if apiMode != "" && apiMode != "v1" && apiMode != "v2" {
@@ -254,7 +323,7 @@ func (c DigitalHumanConfig) Validate() error {
 		}
 	}
 	for _, n := range []int{c.ColabBigBootTimeoutSeconds, c.ColabRequestTimeoutSeconds, c.ModalTimeoutSeconds, c.RunningHubTimeoutSeconds, c.PPIOTimeoutSeconds, c.AI302TimeoutSeconds} {
-		if n < 1 || n > 7200 {
+		if n < 1 || n > 10800 {
 			return errors.New("digital_human: timeout out of range")
 		}
 	}
@@ -267,6 +336,27 @@ func (c DigitalHumanConfig) Validate() error {
 		if n < 1 || n > 60000 {
 			return errors.New("digital_human: poll interval out of range")
 		}
+	}
+	if math.IsNaN(c.RunningHubLowCoinsThreshold) || c.RunningHubLowCoinsThreshold < 0 || c.RunningHubLowCoinsThreshold > 1000000 {
+		return errors.New("digital_human: invalid runninghub low coins threshold")
+	}
+	if c.ReconcileIntervalSeconds != 0 && (c.ReconcileIntervalSeconds < 10 || c.ReconcileIntervalSeconds > 3600) {
+		return errors.New("digital_human: reconcile interval out of range")
+	}
+	if c.LongClipThresholdSeconds != 0 && (c.LongClipThresholdSeconds < 10 || c.LongClipThresholdSeconds > 180) {
+		return errors.New("digital_human: long clip threshold out of range")
+	}
+	if c.LongClipSurchargeMultiplier != 0 && (math.IsNaN(c.LongClipSurchargeMultiplier) || c.LongClipSurchargeMultiplier < 1.0 || c.LongClipSurchargeMultiplier > 5.0) {
+		return errors.New("digital_human: long clip surcharge multiplier out of range")
+	}
+	if c.SegmentTargetSeconds != 0 && (c.SegmentTargetSeconds < 15 || c.SegmentTargetSeconds > 55) {
+		return errors.New("digital_human: segment target seconds out of range")
+	}
+	if c.SegmentOverlapMillis < 0 || c.SegmentOverlapMillis > 1000 {
+		return errors.New("digital_human: segment overlap millis out of range")
+	}
+	if c.SegmentMaxConcurrency != 0 && (c.SegmentMaxConcurrency < 1 || c.SegmentMaxConcurrency > 4) {
+		return errors.New("digital_human: segment max concurrency out of range")
 	}
 	if !(c.ModalMonthlyFreeBudgetUSD >= 0 && c.ModalMonthlyFreeBudgetUSD <= 10000 && c.ModalRateUSDPerSec >= 0 && c.ModalRateUSDPerSec <= 100) {
 		return errors.New("digital_human: invalid Modal budget or rate")

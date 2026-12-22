@@ -49,8 +49,9 @@ vi.mock('@/api/digitalAsset', async (importOriginal) => {
 
 function buildPerSecTable(rate: number): Record<string, number> {
   const out: Record<string, number> = {}
-  for (let s = 5; s <= 60; s += 1) {
-    out[String(s)] = Number((rate * s).toFixed(4))
+  for (let s = 5; s <= 180; s += 1) {
+    const effective = s <= 60 ? s : 60 + (s - 60) * 1.25
+    out[String(s)] = Number((rate * effective).toFixed(4))
   }
   return out
 }
@@ -77,8 +78,10 @@ const dhModels: VideoModel[] = [
     label: '数字人 · 极速口型档',
     provider: 'digital_human',
     min_seconds: 5,
-    max_seconds: 60,
+    max_seconds: 180,
     default_seconds: 10,
+    long_clip_threshold_seconds: 60,
+    long_clip_surcharge_multiplier: 1.25,
     sizes: ['original'],
     crop_modes: ['none'],
     default_crop_mode: 'none',
@@ -99,8 +102,10 @@ const dhModels: VideoModel[] = [
     provider: 'digital_human',
     recommended: true,
     min_seconds: 5,
-    max_seconds: 60,
+    max_seconds: 180,
     default_seconds: 10,
+    long_clip_threshold_seconds: 60,
+    long_clip_surcharge_multiplier: 1.25,
     sizes: ['480x480', '448x832', '832x480', '720x720', '720x1280', '1280x720'],
     crop_modes: ['avatar_square', 'none'],
     default_crop_mode: 'avatar_square',
@@ -127,8 +132,10 @@ const dhModels: VideoModel[] = [
     label: '数字人 · 旗舰精修档',
     provider: 'digital_human',
     min_seconds: 5,
-    max_seconds: 60,
+    max_seconds: 180,
     default_seconds: 10,
+    long_clip_threshold_seconds: 60,
+    long_clip_surcharge_multiplier: 1.25,
     sizes: ['480x480', '448x832', '832x480', '720x720', '720x1280', '1280x720'],
     crop_modes: ['avatar_square', 'none'],
     default_crop_mode: 'avatar_square',
@@ -177,7 +184,7 @@ function makeSyntheticWav(durationSeconds: number, sampleRate = 16000): ArrayBuf
 }
 
 describe('Digital Human Studio audio utilities', () => {
-  it('parses WAV duration accurately and clamps billed seconds to 5..60s', () => {
+  it('parses WAV duration accurately and clamps billed seconds to 5..180s', () => {
     expect(parseWavDurationMs(makeSyntheticWav(12.4))).toBe(12400)
     expect(resolveDigitalHumanBilledSeconds(2300)).toEqual({
       seconds: 5,
@@ -191,9 +198,15 @@ describe('Digital Human Studio audio utilities', () => {
       clampedMin: false,
       exceedsMax: false,
     })
-    expect(resolveDigitalHumanBilledSeconds(65000)).toEqual({
-      seconds: 60,
-      actualSeconds: 65,
+    expect(resolveDigitalHumanBilledSeconds(90000)).toEqual({
+      seconds: 90,
+      actualSeconds: 90,
+      clampedMin: false,
+      exceedsMax: false,
+    })
+    expect(resolveDigitalHumanBilledSeconds(185000)).toEqual({
+      seconds: 180,
+      actualSeconds: 185,
       clampedMin: false,
       exceedsMax: true,
     })

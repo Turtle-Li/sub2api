@@ -15,7 +15,11 @@
 
 凭据仅由授权进程环境注入 `DIGITAL_HUMAN_{COLAB_TOKEN,MODAL_TOKEN,RUNNINGHUB_API_KEY,PPIO_API_KEY,AI302_API_KEY}`，不写配置文件。所有 URL 和任务 ID 只在受控路径使用。
 
-1. **Colab & Modal**：Colab `/v1/digital-human/lipsync` 严格对齐 `colab-video-scheduler` 的 `LipsyncRequest`；Modal 支持 200 同步直出及 202 异步提交 + 同源 `/status/{job_id}` 轮询，并验证 `output_url` 和必需的 `billed_sec`。
+1. **Colab & Modal**：
+   - Colab `/v1/digital-human/lipsync` 支持两种协议模式：`colab_protocol_mode=compat`（默认，严格对齐线上运行中的 `cvs-upscale-pool:20261220-dh` `LipsyncRequest` `extra="forbid"`，并自动对单张人像图零冷却跳过至 Modal / RunningHub I2V）与 `extended`（扩展字段模式）。
+   - Colab 凭据支持直接环境变量 `DIGITAL_HUMAN_COLAB_TOKEN`，也可通过 `colab_agent_socket` + `colab_token_vault_ref` 复用既有 `/run/sub2api-upscale-vault/colab/public.sock` Vault Agent Socket（当 `colab_enabled=true` 且未单独配静态 Token 时自动继承 `image_upscale` 的 Colab BaseURL 与 Socket 配置）。
+   - A1 `latentsync16` 可选配置 `colab_latentsync_bundle_url` / `colab_latentsync_bundle_sha256` 预构建权重包加速 L4 hydrate。
+   - Modal 支持 200 同步直出及 202 异步提交 + 同源 `/status/{job_id}` 轮询，并验证 `output_url` 和必需的 `billed_sec`。
 2. **RunningHub（支持 v1 / v2、Workflow / AI 应用、三档双形态与媒体自动上传）**：
    - 基础与协议开关：
      - `DIGITAL_HUMAN_RUNNINGHUB_ENABLED=true`
@@ -41,4 +45,13 @@
    - 联调自检命令（受 `//go:build manual` 标签保护，默认单测不会触发）：
      - 0 消耗验证 Key 与余量：`DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... go test -tags=manual -v -run TestRunningHubLiveAccountProbe ./internal/service`
      - 单次真机任务实测（消耗算力，需显式二次确认）：`DIGITAL_HUMAN_RUNNINGHUB_LIVE_CONFIRM=1 DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... ... go test -tags=manual -v -run TestRunningHubLiveDispatch ./internal/service`
-3. **防重放铁律**：只允许明确未提交或容量拒绝（如 `421` 队列满、`429`、`503`）切换。付费 POST 断连、无法确认的回执、已受理拿到 `taskId` 后的轮询/交付异常均停止，调用方必须按 `ExternalJobID` 或本地请求记录对账，绝不重发 `Dispatch`。
+3. **防重放铁律、超时保障与自动对账**：
+   - 只允许明确未提交或容量拒绝（如 `421` 队列满、`429`、`503`、`UNSUPPORTED_INPUT`）切换。付费 POST 断连、无法确认的回执、已受理拿到 `taskId` 后的轮询/交付异常均停止，绝不重发 `Dispatch`。
+   - 默认上游超时已抬升：`runninghub_timeout_seconds=3600`（60 分钟）、`colab_request_timeout_seconds=3600`、`modal_timeout_seconds=2400`，外层执行上下文动态高于上游超时（≥90 分钟，上限 3 小时），`MediaCloud` 预签名输入/输出 URL TTL 同步抬升至 `2 小时`，避免客户端先于上游断开或签名过期。
+   - 后台自动对账守护（`StartDigitalHumanReconciler`，默认每 `120s` 由 `background=active` 节点执行）：对滞留 `review` 的 RunningHub 任务只读回查 `/openapi/v2/query`（或 v1 `/status`），上游延迟 `SUCCESS` 自动补拉归档并结算，确认终态 `FAILED`/`1006` 自动全额退还用户余额并发送飞书告警（附 `taskId` 供核查 RH 币账单），同时每 30 分钟零消耗探测 `remainCoins` 并在低于 `runninghub_low_coins_threshold`（默认 `200`）时飞书预警。
+4. **长视频（61–180 秒）防闪烁/防瞬移自动分段与阶梯定价**：
+   - `DigitalHumanMaxSeconds=180`；超过 `long_clip_threshold_seconds`（默认 `60` 秒）时自动按阶梯计费（前 60 秒原价，超出部分默认 `long_clip_surcharge_multiplier=1.25`）。
+   - 自动通过 FFmpeg `silencedetect` 在自然静音/换气处对齐帧边界切分（A1 额外对齐 16 帧 = `0.64s` 边界）：
+     - **视频底片（V2V）**：先构建正放+倒放 ping-pong 连续无跳变底片，按对称重叠帧（默认 `400ms`）切片并受控并发派发（`segment_max_concurrency=2`）；
+     - **单张人像（I2V）**：采用尾帧接力链式推理（从上一段静音切点处提取无损 PNG 尾帧作为下一段输入人像 + `200ms` 重叠），消除头部姿态与表情瞬移；
+     - **最终合片**：统一帧率/尺寸/像素格式，经 `signalstats` 跨段亮度对齐 + `xfade=fade` 重叠平滑过渡，再一次性回灌用户原始完整音频轨，杜绝接缝闪烁、跳帧与音画漂移。

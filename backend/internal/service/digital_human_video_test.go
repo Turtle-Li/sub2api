@@ -144,6 +144,38 @@ func (r *fakeDHJobRepo) ReviewDigitalHumanJob(_ context.Context, id, provider, e
 	return j != nil, nil
 }
 
+func (r *fakeDHJobRepo) ListReviewDigitalHumanJobs(_ context.Context, limit int) ([]*DigitalHumanVideoJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*DigitalHumanVideoJob
+	for _, j := range r.jobs {
+		if j != nil && j.State == "review" {
+			cp := *j
+			out = append(out, &cp)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeDHJobRepo) ListStalePendingDigitalHumanJobs(_ context.Context, olderThan time.Time, limit int) ([]*DigitalHumanVideoJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*DigitalHumanVideoJob
+	for _, j := range r.jobs {
+		if j != nil && (j.State == "pending" || j.State == "submitting") && j.UpdatedAt.Before(olderThan) {
+			cp := *j
+			out = append(out, &cp)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 type fakeDHObjectStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
@@ -304,7 +336,8 @@ func TestDigitalHumanPricingAndGroupOverride(t *testing.T) {
 func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
 	wav3s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(3.2))
 	wav12s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(12.1))
-	wav61s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(61.0))
+	wav75s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(75.0))
+	wav181s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(181.0))
 
 	// 1. Short audio (3.2s) clamps up to 5s minimum
 	req, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
@@ -373,16 +406,26 @@ func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "13 秒")
 
-	// 3. >60s audio rejected
+	// 3. Long clip (75s) accepted under 180s ceiling; >180s audio rejected
+	req75, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav75s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, 75, req75.Seconds)
+
 	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
 		"model":"dh-infinitetalk-fast",
 		"media":[
 			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
-			{"type":"reference_audio","url":"`+wav61s+`"}
+			{"type":"reference_audio","url":"`+wav181s+`"}
 		]
 	}`))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "60 秒上限")
+	require.Contains(t, err.Error(), "180 秒上限")
 
 	// 4. LatentSync rejects single portrait image (video plate only)
 	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{

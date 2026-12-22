@@ -2309,6 +2309,7 @@ func loadWithOptions(allowMissingJWTSecret bool, forcedMode ProcessMode) (*Confi
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
 	}
 	cfg.DigitalHuman.loadEnv()
+	cfg.DigitalHuman.inheritColabFromImageUpscale(cfg.ImageUpscale)
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
 	}

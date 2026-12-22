@@ -167,10 +167,19 @@ func (s *MediaCloudService) digitalHumanStagingPrefix() string {
 // StageDigitalHumanInput uploads inline media bytes to an isolated private staging
 // prefix and mints a short-lived signed GET URL for downstream inference workers.
 func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID int64, jobID, role, contentType string, data []byte) (string, string, error) {
+	if len(data) == 0 {
+		return "", "", errors.New("invalid digital human staging input")
+	}
+	return s.StageDigitalHumanInputReader(ctx, userID, jobID, role, contentType, bytes.NewReader(data), int64(len(data)))
+}
+
+// StageDigitalHumanInputReader streams a staged media file to private object storage
+// without buffering the entire payload in memory, minting a 2-hour signed GET URL.
+func (s *MediaCloudService) StageDigitalHumanInputReader(ctx context.Context, userID int64, jobID, role, contentType string, r io.Reader, size int64) (string, string, error) {
 	if !s.DigitalAssetObjectStoreEnabled() {
 		return "", "", ErrMediaCloudUnavailable
 	}
-	if userID <= 0 || strings.TrimSpace(jobID) == "" || len(data) == 0 {
+	if userID <= 0 || strings.TrimSpace(jobID) == "" || r == nil || size <= 0 {
 		return "", "", errors.New("invalid digital human staging input")
 	}
 	role = strings.ToLower(strings.TrimSpace(role))
@@ -180,7 +189,7 @@ func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID i
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	ext := digitalHumanMediaExt(ct)
 	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/%s_%s%s", userID, strings.TrimSpace(jobID), role, uuid.NewString(), ext))
-	if err := s.objectStore.Put(ctx, key, ct, bytes.NewReader(data), int64(len(data))); err != nil {
+	if err := s.objectStore.Put(ctx, key, ct, r, size); err != nil {
 		return "", "", err
 	}
 	presigner, ok := s.objectStore.(mediaCloudPresigner)
@@ -188,7 +197,7 @@ func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID i
 		_ = s.objectStore.Delete(ctx, []string{key})
 		return "", "", ErrMediaCloudUnavailable
 	}
-	signed, err := presigner.PresignGet(ctx, key, role+ext, 15*time.Minute)
+	signed, err := presigner.PresignGet(ctx, key, role+ext, 2*time.Hour)
 	if err != nil || strings.TrimSpace(signed) == "" {
 		_ = s.objectStore.Delete(ctx, []string{key})
 		return "", "", ErrMediaCloudUnavailable
@@ -211,7 +220,7 @@ func (s *MediaCloudService) PresignDigitalHumanOutputPut(ctx context.Context, us
 		return "", "", ErrMediaCloudUnavailable
 	}
 	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/output_%s.mp4", userID, strings.TrimSpace(jobID), uuid.NewString()))
-	putURL, err := signer.PresignPut(ctx, key, 20*time.Minute)
+	putURL, err := signer.PresignPut(ctx, key, 2*time.Hour)
 	if err != nil || strings.TrimSpace(putURL) == "" {
 		return "", "", ErrMediaCloudUnavailable
 	}

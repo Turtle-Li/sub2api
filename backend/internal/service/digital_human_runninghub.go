@@ -846,3 +846,193 @@ func (d *DigitalHumanDispatcher) ProbeRunningHubAccount(ctx context.Context) (*R
 		RemainPoint:       rhRawScalarString(parsed.Data.RemainPoint),
 	}, nil
 }
+
+// RunningHubTaskState represents the observed terminal or active state of an
+// upstream RunningHub task during read-only reconciliation.
+type RunningHubTaskState string
+
+const (
+	RunningHubTaskStateRunning RunningHubTaskState = "running"
+	RunningHubTaskStateSuccess RunningHubTaskState = "success"
+	RunningHubTaskStateFailed  RunningHubTaskState = "failed"
+	RunningHubTaskStateUnknown RunningHubTaskState = "unknown"
+)
+
+// RunningHubTaskSnapshot is returned by QueryRunningHubTask for safe read-only
+// status reconciliation without ever resubmitting a paid job.
+type RunningHubTaskSnapshot struct {
+	TaskID    string
+	State     RunningHubTaskState
+	OutputURL string
+	ErrorCode string
+}
+
+func isRunningHubTerminalFailureStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "FAILED", "FAILURE", "FAIL", "ERROR", "CANCELLED", "CANCELED", "TIMEOUT", "TIMED_OUT", "EXPIRED":
+		return true
+	default:
+		return false
+	}
+}
+
+// QueryRunningHubTask performs a read-only status/output lookup for a previously
+// submitted RunningHub taskId (supports both v2 /openapi/v2/query and v1
+// /task/openapi/status + /outputs). It never submits a new job.
+func (d *DigitalHumanDispatcher) QueryRunningHubTask(ctx context.Context, taskID string) (*RunningHubTaskSnapshot, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || !dhJobID.MatchString(taskID) {
+		return nil, &DigitalHumanError{Provider: "runninghub", Code: "INVALID_INPUT"}
+	}
+	if d == nil {
+		return nil, &DigitalHumanError{Provider: "runninghub", Code: "DISABLED"}
+	}
+	d.mu.Lock()
+	c := d.cfg
+	d.mu.Unlock()
+	if !c.Enabled || !c.RunningHubEnabled || strings.TrimSpace(c.RunningHubBaseURL) == "" || strings.TrimSpace(c.RunningHubAPIKey) == "" {
+		return nil, &DigitalHumanError{Provider: "runninghub", Code: "DISABLED"}
+	}
+	adapter := &dhAdapter{cfg: &c, name: "runninghub"}
+	if rhNormalizedAPIMode(c) == "v2" {
+		return adapter.queryRunningHubV2Once(ctx, taskID)
+	}
+	return adapter.queryRunningHubV1Once(ctx, taskID)
+}
+
+func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*RunningHubTaskSnapshot, error) {
+	c := a.cfg
+	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/openapi/v2/"
+	out, err := a.call(ctx, base+"query", c.RunningHubAPIKey, map[string]string{"taskId": taskID}, taskID)
+	if err != nil {
+		return nil, err
+	}
+	type rhV2ResultItem struct {
+		URL        string `json:"url"`
+		FileURL    string `json:"fileUrl"`
+		OutputType string `json:"outputType"`
+		FileType   string `json:"fileType"`
+	}
+	type rhV2QueryPayload struct {
+		TaskID    string           `json:"taskId"`
+		Status    string           `json:"status"`
+		ErrorCode string           `json:"errorCode"`
+		Results   []rhV2ResultItem `json:"results"`
+	}
+	var resp struct {
+		Code *int `json:"code"`
+		rhV2QueryPayload
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(out.body, &resp) != nil {
+		return nil, a.failure("POLL_ERROR", taskID)
+	}
+	payload := resp.rhV2QueryPayload
+	if len(resp.Data) > 0 && resp.Data[0] == '{' {
+		var nested rhV2QueryPayload
+		if json.Unmarshal(resp.Data, &nested) != nil {
+			return nil, a.failure("POLL_ERROR", taskID)
+		}
+		if nested.Status != "" {
+			payload.Status = nested.Status
+		}
+		if nested.ErrorCode != "" {
+			payload.ErrorCode = nested.ErrorCode
+		}
+		if len(nested.Results) > 0 {
+			payload.Results = nested.Results
+		}
+	}
+	qCode := 0
+	if resp.Code != nil {
+		qCode = *resp.Code
+	}
+	if qCode == 804 || qCode == 813 {
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+	}
+	if qCode == 1006 || qCode == 805 || qCode == 1504 {
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: strconv.Itoa(qCode)}, nil
+	}
+	if qCode != 0 {
+		return nil, a.failure("POLL_ERROR", taskID)
+	}
+	status := strings.ToUpper(strings.TrimSpace(payload.Status))
+	switch {
+	case status == "QUEUED" || status == "RUNNING" || status == "CREATE" || status == "PENDING":
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+	case status == "SUCCESS":
+		if ec := strings.TrimSpace(payload.ErrorCode); ec != "" {
+			return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: ec}, nil
+		}
+		for _, item := range payload.Results {
+			uStr := rhFirstNonEmpty(item.URL, item.FileURL)
+			fType := rhFirstNonEmpty(item.OutputType, item.FileType)
+			if u, ok := rhVideoResultURL(uStr, fType); ok {
+				return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateSuccess, OutputURL: u}, nil
+			}
+		}
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: "INVALID_OUTPUT"}, nil
+	case isRunningHubTerminalFailureStatus(status):
+		ec := strings.TrimSpace(payload.ErrorCode)
+		if ec == "" {
+			ec = status
+		}
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: ec}, nil
+	default:
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: status}, nil
+	}
+}
+
+func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*RunningHubTaskSnapshot, error) {
+	c := a.cfg
+	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/task/openapi/"
+	query := map[string]string{"apiKey": c.RunningHubAPIKey, "taskId": taskID}
+	out, err := a.call(ctx, base+"status", "", query, taskID)
+	if err != nil {
+		if out.status == http.StatusNotFound || out.status == http.StatusGone {
+			res, pending, outErr := a.pollRunningHubV1Outputs(ctx, base, query, taskID)
+			if outErr != nil {
+				return nil, outErr
+			}
+			if pending {
+				return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+			}
+			return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateSuccess, OutputURL: res.OutputURL}, nil
+		}
+		return nil, err
+	}
+	var status struct {
+		Code int    `json:"code"`
+		Data string `json:"data"`
+	}
+	if json.Unmarshal(out.body, &status) != nil {
+		return nil, a.failure("POLL_ERROR", taskID)
+	}
+	if status.Code == 804 || status.Code == 813 {
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+	}
+	if status.Code == 1006 || status.Code == 805 || status.Code == 1504 {
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: strconv.Itoa(status.Code)}, nil
+	}
+	if status.Code != 0 {
+		return nil, a.failure("POLL_ERROR", taskID)
+	}
+	st := strings.ToUpper(strings.TrimSpace(status.Data))
+	switch {
+	case st == "RUNNING" || st == "QUEUED" || st == "CREATE" || st == "PENDING":
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+	case st == "SUCCESS":
+		res, pending, outErr := a.pollRunningHubV1Outputs(ctx, base, query, taskID)
+		if outErr != nil {
+			return nil, outErr
+		}
+		if pending {
+			return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
+		}
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateSuccess, OutputURL: res.OutputURL}, nil
+	case isRunningHubTerminalFailureStatus(st):
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: st}, nil
+	default:
+		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: st}, nil
+	}
+}

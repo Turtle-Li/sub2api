@@ -38,6 +38,8 @@ export interface VideoModel {
   readonly default_crop_mode?: string
   readonly supports_plate_video?: boolean
   readonly supports_portrait_image?: boolean
+  readonly long_clip_threshold_seconds?: number
+  readonly long_clip_surcharge_multiplier?: number
   readonly recommended?: boolean
   readonly max_references: number
   readonly max_reference_images?: number

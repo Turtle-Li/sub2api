@@ -873,7 +873,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	}
 	model := fs.String("model", "", "Video model ID")
 	prompt := fs.String("prompt", "", "Video prompt (optional for digital human models)")
-	seconds := fs.Int("seconds", 0, "Optional target duration in seconds (digital human: 5-60s, auto-detected from audio when omitted)")
+	seconds := fs.Int("seconds", 0, "Optional target duration in seconds (digital human: 5-180s, auto-detected from audio when omitted)")
 	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, e.g. 480x480 or 448x832 for digital human)")
 	cropMode := fs.String("crop-mode", "", "Optional digital human framing mode: avatar_square (circular PiP default) or none (full frame)")
 	videoMode := fs.String("video-mode", "", "Optional Muse reference video mode: edit (edit @Video1 without continuing) or extend (continue from @Video1 tail frame)")

@@ -75,10 +75,15 @@ func TestDigitalHumanStudioSubmissionDecodeAndPrepare(t *testing.T) {
 	require.Equal(t, "448x832", qAsset.Size)
 	require.Equal(t, "none", qAsset.CropMode)
 
-	// Over 60s asset audio duration is rejected.
+	// Long clip (95s) is accepted under 180s ceiling; over 180s is rejected.
+	qLong, err := decodeStudioSubmissionMode(rawAssetQuote, true)
+	require.NoError(t, err)
+	require.NoError(t, qLong.prepareDigitalHuman(context.Background(), 95_000, true))
+	require.Equal(t, 95, qLong.Seconds)
+
 	qTooLong, err := decodeStudioSubmissionMode(rawAssetQuote, true)
 	require.NoError(t, err)
-	require.Error(t, qTooLong.prepareDigitalHuman(context.Background(), 65_000, true))
+	require.Error(t, qTooLong.prepareDigitalHuman(context.Background(), 185_000, true))
 }
 
 func TestDigitalHumanReceiptStateMapping(t *testing.T) {

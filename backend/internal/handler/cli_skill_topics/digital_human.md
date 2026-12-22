@@ -10,7 +10,7 @@ ttapi assets list --type character_turnaround --json
 ttapi assets list --type audio_asset --json
 ```
 
-数字人仅使用永久余额（`permanent_balance_only`），按驱动音频向上取整秒数计费（最低 5 秒起计，单次上限 60 秒）。每次生成前必须先用相同素材和参数执行 `ttapi video quote`，核对 `duration_seconds`、`estimated_max_cost`、`pricing_revision` 与 `billing` 后再确认提交。
+数字人仅使用永久余额（`permanent_balance_only`），按驱动音频向上取整秒数计费（最低 5 秒起计，单次最长支持 180 秒；超过 60 秒自动静音分段无缝拼接，超出 60 秒部分按阶梯倍率计费）。每次生成前必须先用相同素材和参数执行 `ttapi video quote`，核对 `duration_seconds`、`estimated_max_cost`、`pricing_revision` 与 `billing` 后再确认提交。
 
 ## 1. 三档效果选型策略
 
@@ -75,7 +75,7 @@ ttapi video generate --model dh-latentsync-lite --ref-video ./plate.mp4 --ref-au
 
 ## 3. 音频时长、报价与故障红线
 
-- 省略 `--seconds` 时，本地音频文件或已入库音频资产由服务端自动探测真实时长并向上取整计费（5–60 秒）；若传入外部 HTTPS 音频链接，需附带准确的 `--seconds`。
-- 单次驱动音频不得超过 60 秒；超过 60 秒请先按自然语义拆分为多段配音逐段生成，再通过无限画布拼接导出。
+- 省略 `--seconds` 时，本地音频文件或已入库音频资产由服务端自动探测真实时长并向上取整计费（5–180 秒）；若传入外部 HTTPS 音频链接，需附带准确的 `--seconds`。
+- 单次驱动音频最长支持 180 秒；超过 60 秒时，服务端会在自然静音/换气处自动分段并采用无闪烁交叉融合无缝拼接（超过 60 秒的部分默认按 ×1.25 阶梯计费，具体金额以 `ttapi video quote` 实时返回为准）。超过 180 秒请拆分多段配音后在无限画布拼接导出。
 - 若参数、素材或画幅变化，必须重新执行 `ttapi video quote` 刷新 `pricing_revision` 并再次确认。
 - 遇提交超时或 `poll_only`，严禁更换 `Idempotency-Key` 或 `request_id` 重提，只用 `ttapi video get <job_id>` 查询原任务状态。

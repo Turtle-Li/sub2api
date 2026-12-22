@@ -295,6 +295,8 @@ type VideoStudioModel struct {
 	DefaultCropMode                     string                                   `json:"default_crop_mode,omitempty"`
 	SupportsPlateVideo                  bool                                     `json:"supports_plate_video,omitempty"`
 	SupportsPortraitImage               bool                                     `json:"supports_portrait_image,omitempty"`
+	LongClipThresholdSeconds            int                                      `json:"long_clip_threshold_seconds,omitempty"`
+	LongClipSurchargeMultiplier         float64                                  `json:"long_clip_surcharge_multiplier,omitempty"`
 	Recommended                         bool                                     `json:"recommended,omitempty"`
 	MaxReferences                       int                                      `json:"max_references"`
 	Quotes                              map[int]float64                          `json:"quotes"`
@@ -591,10 +593,17 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 // quoteVideoTierAmount computes a single non-CC video tier quote at ledger 8-decimal precision.
 // Shared by priceVideoStudioModel and Model Plaza media projection so quotes stay single-sourced.
 func quoteVideoTierAmount(rawRate float64, seconds int, factor, consumption float64, policy PricingCurrencySettings, k *APIKey) (float64, string) {
-	if !finitePositiveVideoCost(rawRate) || !finitePositiveVideoCost(factor) || seconds <= 0 {
+	if seconds <= 0 {
 		return 0, ""
 	}
-	cost := mediaUnitCost(rawRate*float64(seconds), factor)
+	return quoteVideoTierAmountFloat(rawRate, float64(seconds), factor, consumption, policy, k)
+}
+
+func quoteVideoTierAmountFloat(rawRate, effectiveSeconds, factor, consumption float64, policy PricingCurrencySettings, k *APIKey) (float64, string) {
+	if !finitePositiveVideoCost(rawRate) || !finitePositiveVideoCost(factor) || !finitePositiveVideoCost(effectiveSeconds) {
+		return 0, ""
+	}
+	cost := mediaUnitCost(rawRate*effectiveSeconds, factor)
 	applyConsumptionMultiplier(cost, consumption)
 	settleCostWithPolicy(cost, policy)
 	finalizeUsageCurrency(cost, k, false)
@@ -663,6 +672,9 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		m.Quotes = quotes
 		priceTable = []any{strategy, m.Quotes}
 	} else if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
+		longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+		m.LongClipThresholdSeconds = longThreshold
+		m.LongClipSurchargeMultiplier = longMult
 		m.SizeQuotes = make(map[string]map[int]float64, len(spec.Sizes))
 		for _, size := range spec.Sizes {
 			tier := DigitalHumanTierForSize(m.ID, size)
@@ -672,7 +684,8 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 			}
 			quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
 			for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
-				amount, unit := quoteVideoTierAmount(rate, n, factor, consumption, policy, k)
+				effectiveSec := DigitalHumanEffectiveBilledSeconds(n, longThreshold, longMult)
+				amount, unit := quoteVideoTierAmountFloat(rate, effectiveSec, factor, consumption, policy, k)
 				if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
 					return false
 				}

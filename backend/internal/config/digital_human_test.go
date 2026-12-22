@@ -24,6 +24,12 @@ func TestDigitalHumanDefaultsAndEnv(t *testing.T) {
 	require.Equal(t, "default", d.RunningHubInstanceType)
 	require.False(t, d.RunningHubUploadMedia)
 	require.Equal(t, 60, d.RunningHubCooldownSeconds)
+	require.Equal(t, 3600, d.RunningHubTimeoutSeconds)
+	require.Equal(t, 3600, d.ColabRequestTimeoutSeconds)
+	require.Equal(t, 2400, d.ModalTimeoutSeconds)
+	require.Equal(t, "compat", d.ColabProtocolMode)
+	require.Equal(t, 60, d.LongClipThresholdSeconds)
+	require.Equal(t, 1.25, d.LongClipSurchargeMultiplier)
 	require.Equal(t, 28.0, d.ModalMonthlyFreeBudgetUSD)
 	require.Equal(t, 0.001334, d.ModalRateUSDPerSec)
 	require.Equal(t, 900, d.ColabBigCooldownSeconds)
@@ -63,6 +69,10 @@ func TestDigitalHumanValidation(t *testing.T) {
 		func(c *DigitalHumanConfig) { c.B1Providers = []string{"colab_l4"} },
 		func(c *DigitalHumanConfig) { c.A1Providers = []string{"modal", "modal"} },
 		func(c *DigitalHumanConfig) { c.ColabBaseURL = "http://example.org" },
+		func(c *DigitalHumanConfig) { c.ColabProtocolMode = "v99" },
+		func(c *DigitalHumanConfig) { c.ColabAgentSocket = "/tmp/bad.sock" },
+		func(c *DigitalHumanConfig) { c.ColabLatentSyncBundleSHA256 = "not-a-sha" },
+		func(c *DigitalHumanConfig) { c.LongClipSurchargeMultiplier = 0.5 },
 		func(c *DigitalHumanConfig) { c.RunningHubBaseURL = "https://example.org/path" },
 		func(c *DigitalHumanConfig) { c.RunningHubAPIMode = "v3" },
 		func(c *DigitalHumanConfig) { c.RunningHubTargetType = "invalid" },

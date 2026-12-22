@@ -61,35 +61,49 @@
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
         <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
-          <div
-            v-if="hasDigitalHumanModels"
-            class="vs-mode-tabs"
-            role="tablist"
-            aria-label="创作模式切换"
-            data-testid="vs-composer-mode-tabs"
-          >
-            <button
-              type="button"
-              role="tab"
-              class="vs-mode-tab"
-              :aria-selected="!isDigitalHumanMode"
-              :disabled="!standardModels.length"
-              data-testid="vs-mode-tab-standard"
-              @click="switchComposerMode('standard')"
+          <div v-if="hasDigitalHumanModels" class="vs-mode-block">
+            <div
+              class="vs-mode-tabs"
+              role="tablist"
+              aria-label="创作模式切换"
+              data-testid="vs-composer-mode-tabs"
             >
-              常规生视频
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="vs-mode-tab"
-              :aria-selected="isDigitalHumanMode"
-              data-testid="vs-mode-tab-digital-human"
-              @click="switchComposerMode('digital_human')"
-            >
-              数字人口播
-              <span class="vs-mode-tab-badge">3 档</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                class="vs-mode-tab"
+                :aria-selected="!isDigitalHumanMode"
+                :disabled="!standardModels.length"
+                data-testid="vs-mode-tab-standard"
+                @click="switchComposerMode('standard')"
+              >
+                <span class="vs-mode-tab-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.5" y="4.25" width="15" height="11.5" rx="2.2" />
+                    <path d="M8.5 7.75 12.75 10 8.5 12.25V7.75Z" fill="currentColor" stroke="none" />
+                  </svg>
+                </span>
+                <span class="vs-mode-tab-label">常规生视频</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="vs-mode-tab"
+                :aria-selected="isDigitalHumanMode"
+                data-testid="vs-mode-tab-digital-human"
+                @click="switchComposerMode('digital_human')"
+              >
+                <span class="vs-mode-tab-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8.5" cy="7" r="3" />
+                    <path d="M3.5 15.75c.6-2.5 2.55-3.75 5-3.75s4.4 1.25 5 3.75" />
+                    <path d="M14.75 6.75a3.2 3.2 0 0 1 0 4.5M16.85 5a5.6 5.6 0 0 1 0 8" />
+                  </svg>
+                </span>
+                <span class="vs-mode-tab-label">数字人口播</span>
+                <span class="vs-mode-tab-badge">{{ digitalHumanModels.length }} 档</span>
+              </button>
+            </div>
           </div>
           <DigitalHumanComposerSection
             v-if="isDigitalHumanMode"
@@ -549,7 +563,10 @@ const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
   if (isDigitalHumanVideoModel(m)) {
-    return '按驱动音频向上取整秒数计费（最低 5 秒起，上限 60 秒）；生成成功后按确认单价结算，失败自动退还冻结额度。'
+    const maxSec = m.max_seconds || 180
+    const threshold = m.long_clip_threshold_seconds || 60
+    const mult = m.long_clip_surcharge_multiplier && m.long_clip_surcharge_multiplier > 1 ? m.long_clip_surcharge_multiplier : 1.25
+    return `按驱动音频向上取整秒数计费（最低 ${m.min_seconds || 5} 秒起，最长 ${maxSec} 秒；超过 ${threshold} 秒自动无缝分段拼接，超出部分 ×${mult}），生成成功后按确认总价结算，失败自动退还冻结额度。`
   }
   if (isCCVideoModel(m)) {
     if (isBasePlusSecondVideoModel(m)) {
@@ -1443,40 +1460,65 @@ defineExpose({ open, close, useExample, reuse })
 </script>
 
 <style scoped>
+.vs-mode-block {
+  display: grid;
+  gap: 6px;
+}
 .vs-mode-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--vs-line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--vs-field) 90%, transparent);
+  gap: 8px;
 }
 .vs-mode-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
-  padding: 6px 10px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--vs-muted);
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1px solid var(--vs-line-strong);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--vs-field) 92%, var(--vs-surface));
+  color: var(--vs-ink);
   font-size: 0.8125rem;
-  font-weight: 650;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
-.vs-mode-tab:hover:not(:disabled) {
+.vs-mode-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--vs-muted);
+  transition: color 0.16s ease;
+}
+.vs-mode-tab-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.vs-mode-tab-label {
+  line-height: 1.2;
+}
+.vs-mode-tab:hover:not(:disabled):not([aria-selected='true']) {
+  border-color: color-mix(in srgb, var(--vs-accent) 48%, var(--vs-line-strong));
+  background: var(--vs-hover);
+}
+.vs-mode-tab:hover:not(:disabled):not([aria-selected='true']) .vs-mode-tab-icon {
   color: var(--vs-ink);
 }
 .vs-mode-tab[aria-selected='true'] {
-  border-color: var(--vs-soft-line);
-  background: var(--vs-surface);
+  border-color: var(--vs-accent);
+  background: color-mix(in srgb, var(--vs-soft) 92%, var(--vs-surface));
   color: var(--vs-accent);
   font-weight: 700;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.vs-mode-tab[aria-selected='true'] .vs-mode-tab-icon {
+  color: var(--vs-accent);
 }
 .vs-mode-tab:disabled {
   opacity: 0.45;
@@ -1487,10 +1529,17 @@ defineExpose({ open, close, useExample, reuse })
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
+  border: 1px solid var(--vs-soft-line);
   background: var(--vs-soft);
   color: var(--vs-accent);
   font-size: 0.65rem;
   font-weight: 700;
+  line-height: 1.35;
+}
+.vs-mode-tab[aria-selected='true'] .vs-mode-tab-badge {
+  border-color: transparent;
+  background: var(--vs-accent);
+  color: var(--vs-on-accent);
 }
 .vs-price {
   flex-wrap: wrap;

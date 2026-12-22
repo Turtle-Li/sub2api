@@ -1,0 +1,388 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+)
+
+const (
+	dhReconcileBatchSize            = 20
+	dhReconcilePassTimeout          = 2 * time.Minute
+	dhReconcileAlertTimeout         = 5 * time.Second
+	dhReconcileLongRunWarnThreshold = 65 * time.Minute
+	dhReconcileReviewAlertCooldown  = 30 * time.Minute
+	dhReconcileCoinCheckInterval    = 30 * time.Minute
+	dhReconcileCoinAlertCooldown    = 6 * time.Hour
+)
+
+// DigitalHumanReconcileSummary reports the actions taken in a single
+// reconciliation sweep for observability and deterministic unit testing.
+type DigitalHumanReconcileSummary struct {
+	ReviewScanned   int
+	Recovered       int
+	Refunded        int
+	StillRunning    int
+	StalePending    int
+	AlertsSent      int
+	RunningHubCoins float64
+	CoinChecked     bool
+}
+
+func (s *OpenAIGatewayService) digitalHumanNow() time.Time {
+	if s != nil && s.dhNow != nil {
+		return s.dhNow()
+	}
+	return time.Now()
+}
+
+func (s *OpenAIGatewayService) digitalHumanAlertSender() FeishuPaymentTextSender {
+	if s == nil {
+		return nil
+	}
+	s.dhAlertMu.Lock()
+	custom := s.dhAlertSender
+	s.dhAlertMu.Unlock()
+	if custom != nil {
+		return custom
+	}
+	if s.cfg != nil && s.cfg.FeishuPaymentAlerts.Enabled {
+		return NewFeishuPaymentTextSender()
+	}
+	return nil
+}
+
+// SetDigitalHumanAlertSender injects a Feishu sender (primarily for tests).
+func (s *OpenAIGatewayService) SetDigitalHumanAlertSender(sender FeishuPaymentTextSender) {
+	if s == nil {
+		return
+	}
+	s.dhAlertMu.Lock()
+	s.dhAlertSender = sender
+	s.dhAlertMu.Unlock()
+}
+
+func (s *OpenAIGatewayService) sendDigitalHumanAlert(ctx context.Context, dedupeKey string, cooldown time.Duration, text string) bool {
+	sender := s.digitalHumanAlertSender()
+	if sender == nil || strings.TrimSpace(text) == "" {
+		return false
+	}
+	now := s.digitalHumanNow()
+	if dedupeKey != "" && cooldown > 0 {
+		s.dhAlertMu.Lock()
+		if s.dhAlertedAt == nil {
+			s.dhAlertedAt = make(map[string]time.Time)
+		}
+		if last := s.dhAlertedAt[dedupeKey]; !last.IsZero() && now.Sub(last) < cooldown {
+			s.dhAlertMu.Unlock()
+			return false
+		}
+		s.dhAlertedAt[dedupeKey] = now
+		// Bound dedupe cache memory.
+		if len(s.dhAlertedAt) > 512 {
+			for k, ts := range s.dhAlertedAt {
+				if now.Sub(ts) > 24*time.Hour {
+					delete(s.dhAlertedAt, k)
+				}
+			}
+		}
+		s.dhAlertMu.Unlock()
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, dhReconcileAlertTimeout)
+	defer cancel()
+	if err := sender.SendText(sendCtx, text); err != nil {
+		slog.Warn("digital human feishu alert delivery failed", "key", dedupeKey, "error", err)
+		if dedupeKey != "" {
+			s.dhAlertMu.Lock()
+			delete(s.dhAlertedAt, dedupeKey)
+			s.dhAlertMu.Unlock()
+		}
+		return false
+	}
+	return true
+}
+
+func (s *OpenAIGatewayService) notifyDigitalHumanReview(ctx context.Context, job DigitalHumanVideoJob, provider, externalJobID, reason, code string) {
+	if s == nil {
+		return
+	}
+	taskRef := strings.TrimSpace(externalJobID)
+	if taskRef == "" {
+		taskRef = "未返回"
+	}
+	prov := strings.TrimSpace(provider)
+	if prov == "" {
+		prov = "unknown"
+	}
+	msg := fmt.Sprintf(
+		"⚠️ [Sub2API 数字人待核实告警]\n任务ID：%s\n模型：%s（%d秒 / %s）\n渠道：%s（上游 taskId：%s）\n原因：%s / %s\n当前状态：review（用户冻结余额未扣死，后台对账任务将自动回查上游状态并完成交付或退费；若 RunningHub 异常扣费可凭 taskId 核对账单）",
+		job.PublicID, job.Model, job.Seconds, job.Size, prov, taskRef, reason, code,
+	)
+	s.sendDigitalHumanAlert(ctx, "review:"+job.ID+":"+code, dhReconcileReviewAlertCooldown, msg)
+}
+
+// StartDigitalHumanReconciler launches the bounded background reconciler loop
+// that queries RunningHub for jobs stuck in `review`, recovers late-finishing
+// outputs, refunds confirmed upstream terminal failures, and monitors coin balance.
+func (s *OpenAIGatewayService) StartDigitalHumanReconciler() {
+	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled {
+		return
+	}
+	s.dhCloseMu.Lock()
+	defer s.dhCloseMu.Unlock()
+	if s.dhClosed || s.dhReconcileCancel != nil {
+		return
+	}
+	intervalSec := s.cfg.DigitalHuman.ReconcileIntervalSeconds
+	if intervalSec < 10 {
+		intervalSec = 120
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.dhReconcileCancel = cancel
+	s.dhReconcileDone = done
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !runtimegate.SharedWorkAllowed() {
+					continue
+				}
+				passCtx, passCancel := context.WithTimeout(ctx, dhReconcilePassTimeout)
+				summary := s.ReconcileDigitalHumanJobsOnce(passCtx)
+				passCancel()
+				if summary.Recovered > 0 || summary.Refunded > 0 || summary.StalePending > 0 {
+					slog.Info("digital human reconcile pass completed",
+						"scanned", summary.ReviewScanned,
+						"recovered", summary.Recovered,
+						"refunded", summary.Refunded,
+						"still_running", summary.StillRunning,
+						"stale_pending", summary.StalePending,
+						"alerts_sent", summary.AlertsSent,
+					)
+				}
+			}
+		}
+	}()
+}
+
+// ReconcileDigitalHumanJobsOnce runs one bounded reconciliation pass over
+// review jobs, stale pending jobs, and RunningHub coin balance.
+func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context) DigitalHumanReconcileSummary {
+	var summary DigitalHumanReconcileSummary
+	if s == nil {
+		return summary
+	}
+	repo := s.digitalHumanVideoJobs()
+	dispatcher := s.digitalHumanDispatcher()
+	if repo == nil || dispatcher == nil {
+		return summary
+	}
+	now := s.digitalHumanNow()
+
+	// 1. Reconcile jobs in `review` state.
+	reviewJobs, err := repo.ListReviewDigitalHumanJobs(ctx, dhReconcileBatchSize)
+	if err != nil {
+		slog.Warn("digital human reconciler failed to list review jobs", "error", err)
+	} else {
+		summary.ReviewScanned = len(reviewJobs)
+		for _, job := range reviewJobs {
+			if job == nil || ctx.Err() != nil {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(job.Provider), "runninghub") && strings.TrimSpace(job.NativeID) != "" {
+				s.reconcileRunningHubReviewJob(ctx, repo, dispatcher, job, now, &summary)
+				continue
+			}
+			// Non-RunningHub or missing native_id review jobs older than 5 minutes trigger an ops alert.
+			if now.Sub(job.UpdatedAt) >= 5*time.Minute {
+				msg := fmt.Sprintf(
+					"⚠️ [Sub2API 数字人人工核查提醒]\n任务ID：%s\n模型：%s（%d秒）\n渠道：%s（上游ID：%s）\n挂起原因：%s / %s\n已停留 review 超过 %d 分钟，请人工确认上游执行状态后解冻或补单。",
+					job.PublicID, job.Model, job.Seconds,
+					nonEmptyOrDefault(job.Provider, "unknown"),
+					nonEmptyOrDefault(job.NativeID, "无"),
+					nonEmptyOrDefault(job.ReviewReason, "unknown"),
+					nonEmptyOrDefault(job.FailureCode, "unknown"),
+					int(now.Sub(job.UpdatedAt).Minutes()),
+				)
+				if s.sendDigitalHumanAlert(ctx, "manual-review:"+job.ID, time.Hour, msg) {
+					summary.AlertsSent++
+				}
+			}
+		}
+	}
+
+	// 2. Surface stale pending jobs (e.g., interrupted by an unexpected process crash/OOM).
+	staleWindow := s.digitalHumanExecuteTimeout(DigitalHumanMaxSeconds) + 15*time.Minute
+	if staleWindow < 2*time.Hour {
+		staleWindow = 2 * time.Hour
+	}
+	staleJobs, err := repo.ListStalePendingDigitalHumanJobs(ctx, now.Add(-staleWindow), dhReconcileBatchSize)
+	if err != nil {
+		slog.Warn("digital human reconciler failed to list stale pending jobs", "error", err)
+	} else {
+		summary.StalePending = len(staleJobs)
+		for _, job := range staleJobs {
+			if job == nil || ctx.Err() != nil {
+				continue
+			}
+			msg := fmt.Sprintf(
+				"🚨 [Sub2API 数字人超时滞留告警]\n任务ID：%s\n模型：%s（%d秒）\n状态：%s，已超过 %d 分钟未更新（可能被进程重启中断）\n请核实上游任务状态，避免用户余额长期冻结。",
+				job.PublicID, job.Model, job.Seconds, job.State, int(now.Sub(job.UpdatedAt).Minutes()),
+			)
+			if s.sendDigitalHumanAlert(ctx, "stale-pending:"+job.ID, time.Hour, msg) {
+				summary.AlertsSent++
+			}
+		}
+	}
+
+	// 3. Periodically probe RunningHub remaining coins (zero-cost read-only endpoint).
+	s.checkRunningHubCoinsIfDue(ctx, dispatcher, now, &summary)
+
+	return summary
+}
+
+func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
+	ctx context.Context,
+	repo DigitalHumanVideoJobRepository,
+	dispatcher *DigitalHumanDispatcher,
+	job *DigitalHumanVideoJob,
+	now time.Time,
+	summary *DigitalHumanReconcileSummary,
+) {
+	snap, err := dispatcher.QueryRunningHubTask(ctx, job.NativeID)
+	if err != nil {
+		slog.Warn("digital human runninghub reconcile query failed", "public_id", job.PublicID, "task_id", job.NativeID, "error", err)
+		return
+	}
+	switch snap.State {
+	case RunningHubTaskStateSuccess:
+		archiveCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout+30*time.Second)
+		mediaKey, archErr := s.archiveDigitalHumanResult(archiveCtx, *job, &DigitalHumanResult{
+			Provider:      "runninghub",
+			ExternalJobID: job.NativeID,
+			OutputURL:     snap.OutputURL,
+		}, "")
+		cancel()
+		if archErr != nil {
+			slog.Warn("digital human reconcile archive failed", "public_id", job.PublicID, "task_id", job.NativeID, "error", archErr)
+			msg := fmt.Sprintf(
+				"⚠️ [Sub2API 数字人成片补归档失败]\n任务ID：%s（RunningHub taskId：%s）\n上游已生成完成，但拉取归档失败，稍后将继续自动重试。",
+				job.PublicID, job.NativeID,
+			)
+			if s.sendDigitalHumanAlert(ctx, "archive-retry:"+job.ID, dhReconcileReviewAlertCooldown, msg) {
+				summary.AlertsSent++
+			}
+			return
+		}
+		if applied, cErr := repo.CompleteDigitalHumanJob(ctx, job.ID, "runninghub", job.NativeID, mediaKey, 0, 0); cErr != nil {
+			slog.Error("digital human reconcile completion failed", "public_id", job.PublicID, "error", cErr)
+			return
+		} else if applied {
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			summary.Recovered++
+			msg := fmt.Sprintf(
+				"✅ [Sub2API 数字人自动补单成功]\n任务ID：%s（%s / %d秒）\nRunningHub taskId：%s\n上游延迟生成完成后已自动拉回归档、交付给用户并完成结算。",
+				job.PublicID, job.Model, job.Seconds, job.NativeID,
+			)
+			if s.sendDigitalHumanAlert(ctx, "recovered:"+job.ID, 24*time.Hour, msg) {
+				summary.AlertsSent++
+			}
+		}
+
+	case RunningHubTaskStateFailed:
+		failCode := "runninghub_failed"
+		if ec := strings.TrimSpace(snap.ErrorCode); ec != "" {
+			failCode = "runninghub_" + strings.ToLower(ec)
+		}
+		if applied, fErr := repo.FailDigitalHumanJob(
+			ctx, job.ID, "runninghub", job.NativeID,
+			failCode, "上游数字人算力确认失败或超时，冻结金额已全额退还",
+		); fErr != nil {
+			slog.Error("digital human reconcile refund failed", "public_id", job.PublicID, "error", fErr)
+			return
+		} else if applied {
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			summary.Refunded++
+			msg := fmt.Sprintf(
+				"💸 [Sub2API 数字人失败已自动退费 · 请核对 RH 币]\n任务ID：%s（%s / %d秒）\nRunningHub taskId：%s\n上游终态错误码：%s\n处理结果：已自动全额解冻并退还用户余额。\n请抽查 RunningHub 账单确认该 taskId 的 RH 币是否已自动退回。",
+				job.PublicID, job.Model, job.Seconds, job.NativeID, nonEmptyOrDefault(snap.ErrorCode, "FAILED"),
+			)
+			if s.sendDigitalHumanAlert(ctx, "refunded:"+job.ID, 24*time.Hour, msg) {
+				summary.AlertsSent++
+			}
+		}
+
+	case RunningHubTaskStateRunning:
+		summary.StillRunning++
+		if now.Sub(job.CreatedAt) >= dhReconcileLongRunWarnThreshold {
+			msg := fmt.Sprintf(
+				"⏳ [Sub2API 数字人长时运行监控]\n任务ID：%s（%s / %d秒）\nRunningHub taskId：%s\n上游状态仍为 RUNNING/QUEUED，累计已耗时 %d 分钟；后台对账会持续跟进直到终态，暂未退费。",
+				job.PublicID, job.Model, job.Seconds, job.NativeID, int(now.Sub(job.CreatedAt).Minutes()),
+			)
+			if s.sendDigitalHumanAlert(ctx, "long-running:"+job.ID, dhReconcileReviewAlertCooldown, msg) {
+				summary.AlertsSent++
+			}
+		}
+	}
+}
+
+func (s *OpenAIGatewayService) checkRunningHubCoinsIfDue(
+	ctx context.Context,
+	dispatcher *DigitalHumanDispatcher,
+	now time.Time,
+	summary *DigitalHumanReconcileSummary,
+) {
+	cfg := dispatcher.Config()
+	if !cfg.RunningHubEnabled || cfg.RunningHubLowCoinsThreshold <= 0 {
+		return
+	}
+	s.dhAlertMu.Lock()
+	if !s.dhLastCoinCheckAt.IsZero() && now.Sub(s.dhLastCoinCheckAt) < dhReconcileCoinCheckInterval {
+		s.dhAlertMu.Unlock()
+		return
+	}
+	s.dhLastCoinCheckAt = now
+	s.dhAlertMu.Unlock()
+
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	status, err := dispatcher.ProbeRunningHubAccount(probeCtx)
+	cancel()
+	if err != nil || status == nil || strings.TrimSpace(status.RemainCoins) == "" {
+		return
+	}
+	coins, err := strconv.ParseFloat(strings.TrimSpace(status.RemainCoins), 64)
+	if err != nil {
+		return
+	}
+	summary.CoinChecked = true
+	summary.RunningHubCoins = coins
+	if coins < cfg.RunningHubLowCoinsThreshold {
+		msg := fmt.Sprintf(
+			"💰 [Sub2API RunningHub 算力余额预警]\n当前剩余 RH 币：%.2f（阈值：%.0f）\n当前并发任务数：%s\n请及时补充 RunningHub 余额，避免数字人兜底线路中断。",
+			coins, cfg.RunningHubLowCoinsThreshold, nonEmptyOrDefault(status.CurrentTaskCounts, "0"),
+		)
+		if s.sendDigitalHumanAlert(ctx, "rh-low-coins", dhReconcileCoinAlertCooldown, msg) {
+			summary.AlertsSent++
+		}
+	}
+}
+
+func nonEmptyOrDefault(v, fallback string) string {
+	if s := strings.TrimSpace(v); s != "" {
+		return s
+	}
+	return fallback
+}

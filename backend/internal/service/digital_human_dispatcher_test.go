@@ -21,6 +21,7 @@ import (
 func dhTestConfig(origin string) config.DigitalHumanConfig {
 	c := config.DefaultDigitalHumanConfig()
 	c.Enabled = true
+	c.ColabProtocolMode = "extended"
 	c.ColabEnabled, c.ModalEnabled, c.RunningHubEnabled, c.PPIOEnabled, c.AI302Enabled = true, true, true, true, true
 	c.ColabBaseURL, c.ModalEndpointURL, c.RunningHubBaseURL, c.PPIOEndpointURL, c.AI302BaseURL = origin, origin+"/modal", origin, origin+"/ppio", origin
 	c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey = "mock-colab", "mock-modal", "mock-runninghub", "mock-ppio", "mock-ai302"

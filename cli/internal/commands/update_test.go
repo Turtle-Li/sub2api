@@ -188,3 +188,17 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 		}
 	})
 }
+
+func TestCLIVersionMatchesVersionFile(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil {
+		t.Fatalf("read cli/VERSION: %v", err)
+	}
+	want := string(bytes.TrimSpace(raw))
+	if want == "" {
+		t.Fatal("cli/VERSION must not be empty")
+	}
+	if Version != want {
+		t.Fatalf("commands.Version (%q) must match cli/VERSION (%q); bump both whenever CLI changes", Version, want)
+	}
+}

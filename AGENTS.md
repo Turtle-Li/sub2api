@@ -12,6 +12,7 @@
 ## Release boundary
 
 - **通用禁令**：不得按旧记录选主机、动其他项目、泄露凭据、覆盖线上 Caddyfile、擅改入口/DNS、删除 Core 窄 API/账务/prober/历史迁移、回退旧库或不兼容镜像、重跑迁移或钱包缩放、删改财务事实、重复退款、重放不确定付费请求。先核下文目标隔离和业务门禁，真实验收另批。
+- **CLI 版本必升门禁**：只要改动 `cli/` 下代码或内置 Skill（`cli/cmd`、`cli/internal`、`cli/skills`、`cli/go.mod`），必须至少递增一个小版本并三处同步（`cli/VERSION`、`cli/internal/commands/root.go`、`backend/internal/handler/cli_release.go`），禁止同版本号覆盖发布；发布前须通过 `bash cli/check-version-bump.sh` 与对应 Go 单测。
 - **只允许 `main` → `fork/main` 上生产**，禁止直发开发、功能、worktree 分支。`fork` 是自有目标，`origin` 是第三方上游。推送或部署任一端前先 fetch，逐项核本机 main 全部待发提交；有未审或未授权任务列出并停等，全部获准后一起整合，不漏发、不强推、不绕保护。推送不授权部署；本地测试、构建或报告不授权 SSH、push、发布、生产配置、Caddy 变更或删缓存。
 - 远程前先读 `deploy/README.md`，获准后只读核 root 管理的发布配置，不凭本地猜分支或活动容器。发布前核生产仓库与分支、活动容器健康、自动回滚路径。Core 仅显式 dispatch `sub2api-production-deploy.yml` 蓝绿；普通 push/tag 禁触发 Actions。Actions 构建打包精确 main 提交，生产只校验、加载镜像再切换，禁拉源码/编译。状态 `/opt/sub2api`、配置 `/etc/sub2api-autodeploy.env`、日志 `/var/log/sub2api-release/`。硅谷 Ext 走台账 §6 的 `git archive` 路径。
 - 同机准备、提升、恢复前读 `deploy/CONNECTION_SAFE_CUTOVER_RUNBOOK.md`。首次挂 Caddy 是另排期的边缘变更。改路由前验证即使当前 Agent 失去 Sub2API 仍可用的回滚操作人/控制路径。默认逐步转新请求/WS 握手，旧连接排空；仅有证据的严重事故可一次性 `--force-cutover INC-…`，常规失败或低内存不准断连，未经另批禁回退至断连直发。

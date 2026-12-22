@@ -208,3 +208,18 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, false, relCurrent["update_required"])
 	})
 }
+
+func TestCLILatestVersionFallbackMatchesCLIVersionFile(t *testing.T) {
+	versionPath := filepath.Join("..", "..", "..", "cli", "VERSION")
+	raw, err := os.ReadFile(versionPath)
+	if os.IsNotExist(err) {
+		t.Skip("cli/VERSION not present in isolated backend checkout")
+	}
+	require.NoError(t, err)
+	cliVersion := strings.TrimSpace(string(raw))
+	require.Equal(t, cliVersion, CLILatestVersionFallback, "CLILatestVersionFallback must stay synced with cli/VERSION")
+
+	cmp, ok := compareCLISemver(CLILatestVersionFallback, CLIMinSupportedVersion)
+	require.True(t, ok, "invalid CLI semver constants")
+	require.GreaterOrEqual(t, cmp, 0, "CLILatestVersionFallback must be >= CLIMinSupportedVersion")
+}

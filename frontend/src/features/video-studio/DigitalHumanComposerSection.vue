@@ -1,11 +1,11 @@
 <template>
   <div class="dh-composer" data-testid="digital-human-composer">
-    <!-- 3-Tier Effect Selector (no underlying model names exposed) -->
-    <div class="vs-field wb-field">
-      <span class="vs-label-row wb-label-row">
-        <span class="wb-label">生成效果档位</span>
-        <small class="wb-label-meta">按驱动音频向上取整秒数计费（最低 5 秒起）</small>
-      </span>
+    <!-- 1. Effect Tier Selector (compact, scannable radio cards) -->
+    <section class="vs-field wb-field dh-section">
+      <div class="vs-label-row wb-label-row">
+        <span class="wb-label">效果档位</span>
+        <small class="wb-label-meta">按音频时长计费 · {{ minSeconds }}–{{ maxSeconds }}s</small>
+      </div>
       <div class="dh-tier-list" role="radiogroup" aria-label="选择数字人效果档位">
         <button
           v-for="item in sortedModels"
@@ -19,70 +19,67 @@
           :disabled="disabled"
           @click="emit('selectModel', item)"
         >
-          <span class="dh-tier-top">
-            <span class="dh-tier-title-wrap">
-              <strong>{{ tierDisplay(item).shortTitle }}</strong>
-              <span class="dh-tier-badge" :class="{ 'is-rec': isRecommendedTier(item) }">{{ tierDisplay(item).badge }}</span>
+          <span class="dh-tier-radio" aria-hidden="true" />
+          <span class="dh-tier-body">
+            <span class="dh-tier-top">
+              <span class="dh-tier-title-wrap">
+                <strong>{{ tierDisplay(item).shortTitle }}</strong>
+                <span class="dh-tier-badge" :class="{ 'is-rec': isRecommendedTier(item) }">{{ tierDisplay(item).badge }}</span>
+              </span>
+              <span class="dh-tier-price">
+                <strong>{{ tierRateText(item) }}</strong>
+                <small v-if="tierMinRate(item) !== null">{{ tierHasMultipleRates(item) ? '点/秒起' : '点/秒' }}</small>
+              </span>
             </span>
-            <span class="dh-tier-price">
-              <strong>{{ tierRateText(item) }}</strong>
-              <small v-if="tierMinRate(item) !== null">{{ tierHasMultipleRates(item) ? '点/秒起' : '点/秒' }}</small>
-            </span>
-          </span>
-          <span class="dh-tier-sub">{{ tierDisplay(item).effectSummary }}</span>
-          <span class="dh-tier-tags">
-            <span class="dh-chip is-accent">视频底片</span>
-            <span v-if="item.supports_portrait_image !== false" class="dh-chip">单张人像直出</span>
-            <span v-else class="dh-chip is-muted">仅视频底片</span>
-            <span v-if="hasMultiFraming(item)" class="dh-chip">标清 / 高清多画幅</span>
-            <span v-else class="dh-chip">原片清晰度</span>
+            <span class="dh-tier-sub">{{ tierDisplay(item).shortSummary }}</span>
           </span>
         </button>
       </div>
-    </div>
+    </section>
 
-    <!-- Resolution & Aspect Ratio Selector -->
-    <div v-if="framingOptions.length" class="vs-field wb-field" data-testid="dh-framing-section">
-      <span class="vs-label-row wb-label-row">
-        <span class="wb-label">清晰度与输出画幅</span>
-        <small class="wb-label-meta">
-          {{ hasQualitySwitch ? '自由选择画质与构图比例' : '保持原视频分辨率与画幅' }}
-        </small>
-      </span>
-
-      <template v-if="isOriginalOnly">
-        <div class="dh-original-card">
-          <strong>沿用原片画幅与清晰度</strong>
-          <small>不做裁剪或压缩，输入 1080p 视频底片即输出 1080p 原画质成片。</small>
-        </div>
-      </template>
-
-      <template v-else>
-        <!-- Quality Toggle: SD vs HD -->
-        <div v-if="hasQualitySwitch" class="dh-seg" role="group" aria-label="选择清晰度" data-testid="dh-quality-switch">
+    <!-- 2. Framing & Quality Selector -->
+    <section v-if="framingOptions.length" class="vs-field wb-field dh-section" data-testid="dh-framing-section">
+      <div class="vs-label-row wb-label-row dh-head-with-seg">
+        <span class="wb-label">输出画幅</span>
+        <div
+          v-if="!isOriginalOnly && hasQualitySwitch"
+          class="dh-mini-seg"
+          role="group"
+          aria-label="选择清晰度"
+          data-testid="dh-quality-switch"
+        >
           <button
             type="button"
-            class="dh-seg-btn"
+            class="dh-mini-seg-btn"
             :aria-pressed="activeQuality === 'sd'"
             data-testid="dh-quality-sd"
             :disabled="disabled"
             @click="selectQuality('sd')"
           >
-            标清流畅（高性价比）
+            标清
           </button>
           <button
             type="button"
-            class="dh-seg-btn"
+            class="dh-mini-seg-btn"
             :aria-pressed="activeQuality === 'hd'"
             data-testid="dh-quality-hd"
             :disabled="disabled"
             @click="selectQuality('hd')"
           >
-            高清精锐（720p 正片）
+            高清 720p
           </button>
         </div>
+        <small v-else class="wb-label-meta">沿用原片分辨率</small>
+      </div>
 
-        <!-- Aspect Ratio Cards (9:16 / 16:9 / 1:1) -->
+      <template v-if="isOriginalOnly">
+        <div class="dh-original-card">
+          <strong>原片画幅与清晰度直出</strong>
+          <small>不做裁剪或压缩，输入 1080p 底片即输出 1080p 成片。</small>
+        </div>
+      </template>
+
+      <template v-else>
         <div class="dh-ratio-grid" role="group" aria-label="选择输出画幅比例">
           <button
             v-for="opt in visibleRatioOptions"
@@ -94,6 +91,7 @@
             :data-testid="`dh-size-${opt.size}`"
             @click="pickFraming(opt)"
           >
+            <span class="dh-ratio-glyph" :class="`is-${opt.ratio.replace(':', '-')}`" aria-hidden="true" />
             <span class="dh-ratio-title">{{ opt.ratioLabel }}</span>
             <span class="dh-ratio-px">{{ opt.pixelLabel }}</span>
             <span v-if="framingUnitRate(opt.size) !== null" class="dh-ratio-rate">
@@ -102,60 +100,61 @@
           </button>
         </div>
 
-        <p v-if="activeFramingChoice" class="vs-hint dh-inline-note">
-          {{ activeFramingChoice.hint }}
-        </p>
-
-        <!-- Optional Avatar Circle Crop Toggle (only for 1:1 square sizes) -->
+        <!-- Optional Avatar Circle Crop Switch (only for 1:1 square sizes) -->
         <label v-if="activeIsSquare" class="dh-crop-toggle" data-testid="dh-avatar-crop-toggle">
-          <input
-            type="checkbox"
-            :checked="cropMode === 'avatar_square'"
-            :disabled="disabled"
-            @change="onAvatarCropToggle"
-          />
           <span class="dh-crop-copy">
-            <strong>人像居中裁切（适配圆形画中画）</strong>
-            <small>开启后自动聚焦人脸居中；关闭则保留 1:1 完整原构图。</small>
+            <strong>人像居中裁切</strong>
+            <small>适配圆形画中画；关闭则保留 1:1 完整构图</small>
+          </span>
+          <span class="dh-switch">
+            <input
+              type="checkbox"
+              class="dh-switch-input"
+              :checked="cropMode === 'avatar_square'"
+              :disabled="disabled"
+              @change="onAvatarCropToggle"
+            />
+            <span class="dh-switch-track" aria-hidden="true">
+              <span class="dh-switch-thumb" />
+            </span>
           </span>
         </label>
       </template>
-    </div>
+    </section>
 
-    <!-- Subject Input: Plate Video (V2V, recommended) vs Single Portrait Image (I2V) -->
-    <div class="vs-field wb-field">
-      <span class="vs-label-row wb-label-row">
-        <span class="wb-label">人物底片 / 人像</span>
-        <small class="wb-label-meta">{{ inputKind === 'video' ? '推荐：10–30s 微动底片，真人度最高' : '零门槛单图直出' }}</small>
-      </span>
-      <div class="dh-seg" role="group" aria-label="选择人物输入方式">
-        <button
-          type="button"
-          class="dh-seg-btn"
-          :aria-pressed="inputKind === 'video'"
-          data-testid="dh-input-mode-video"
-          :disabled="disabled"
-          @click="switchInputKind('video')"
-        >
-          万能视频底片（推荐）
-        </button>
-        <button
-          type="button"
-          class="dh-seg-btn"
-          :aria-pressed="inputKind === 'image'"
-          :disabled="disabled || !supportsPortraitImage"
-          :title="supportsPortraitImage ? '上传单张正面清晰人像图直接开口说话' : '当前极速口型档仅支持视频底片，请切换灵动口播档或旗舰精修档'"
-          data-testid="dh-input-mode-image"
-          @click="switchInputKind('image')"
-        >
-          单张正面人像图
-        </button>
+    <!-- 3. Subject & Driving Audio Inputs -->
+    <section class="vs-field wb-field dh-section">
+      <div class="vs-label-row wb-label-row dh-head-with-seg">
+        <span class="wb-label">人物素材</span>
+        <div class="dh-mini-seg" role="group" aria-label="选择人物输入方式">
+          <button
+            type="button"
+            class="dh-mini-seg-btn"
+            :aria-pressed="inputKind === 'video'"
+            data-testid="dh-input-mode-video"
+            :disabled="disabled"
+            @click="switchInputKind('video')"
+          >
+            视频底片
+          </button>
+          <button
+            type="button"
+            class="dh-mini-seg-btn"
+            :aria-pressed="inputKind === 'image'"
+            :disabled="disabled || !supportsPortraitImage"
+            :title="supportsPortraitImage ? '上传单张正面清晰人像图直接开口说话' : '当前极速口型档仅支持视频底片，请切换灵动口播档或旗舰精修档'"
+            data-testid="dh-input-mode-image"
+            @click="switchInputKind('image')"
+          >
+            单张人像
+          </button>
+        </div>
       </div>
+
       <p v-if="!supportsPortraitImage" class="vs-hint dh-inline-note">
-        当前「极速口型档」仅支持视频底片；如需单张人像图直出，请切换「灵动口播档」或「旗舰精修档」。
+        极速口型档仅支持视频底片；单图直出请切换灵动或旗舰档。
       </p>
 
-      <!-- Selected Subject Card or Upload/Asset Picker -->
       <div v-if="subjectSelection" class="dh-picked-card" data-testid="dh-subject-picked">
         <div class="dh-picked-copy">
           <span class="dh-picked-kind">{{ subjectSelection.source === 'asset' ? '长期资产' : '本地文件' }}</span>
@@ -175,16 +174,24 @@
             data-testid="dh-subject-file-input"
             @change="onSubjectFileChange"
           />
-          <span>{{ inputKind === 'video' ? '上传本地视频底片' : '上传正面人像图' }}</span>
+          <svg class="dh-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 10.5V3.5M5.25 6.25 8 3.5l2.75 2.75M3 12.5h10" />
+          </svg>
+          <span>{{ inputKind === 'video' ? '上传视频底片' : '上传正面人像' }}</span>
         </label>
         <button
           type="button"
-          class="vs-button dh-asset-btn"
+          class="dh-asset-btn"
+          :class="{ 'is-open': subjectPickerOpen }"
           :disabled="disabled || loadingSubjectAssets"
           data-testid="dh-subject-asset-toggle"
           @click="toggleSubjectAssets"
         >
-          {{ loadingSubjectAssets ? '加载资产…' : subjectPickerOpen ? '收起资产库' : inputKind === 'video' ? '从底片资产选取' : '从角色人像选取' }}
+          <svg class="dh-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.25" y="3" width="11.5" height="10" rx="1.8" />
+            <path d="M2.25 6.5h11.5" />
+          </svg>
+          <span>{{ loadingSubjectAssets ? '加载资产…' : subjectPickerOpen ? '收起资产库' : inputKind === 'video' ? '从底片库选取' : '从角色库选取' }}</span>
         </button>
       </div>
 
@@ -209,14 +216,14 @@
         </ul>
       </div>
       <p v-if="subjectError" class="vs-error" role="alert">{{ subjectError }}</p>
-    </div>
+    </section>
 
-    <!-- Driving Audio Input (Required) -->
-    <div class="vs-field wb-field">
-      <span class="vs-label-row wb-label-row">
+    <section class="vs-field wb-field dh-section">
+      <div class="vs-label-row wb-label-row">
         <span class="wb-label">驱动口播音频</span>
-        <small class="wb-label-meta">WAV / MP3 / M4A，最长 60 秒</small>
-      </span>
+        <small class="wb-label-meta">WAV / MP3 / M4A · ≤ {{ maxSeconds }}s</small>
+      </div>
+
       <div v-if="audioSelection" class="dh-picked-card is-audio" data-testid="dh-audio-picked">
         <div class="dh-picked-copy">
           <span class="dh-picked-kind">{{ audioSelection.source === 'asset' ? '音频资产' : '本地音频' }}</span>
@@ -224,10 +231,10 @@
           <small>
             <template v-if="probingAudio">正在检测音频时长…</template>
             <template v-else-if="billingInfo.actualSeconds !== null">
-              实测 {{ billingInfo.actualSeconds.toFixed(1) }} 秒 → 计费 {{ billingInfo.seconds }} 秒
-              <template v-if="billingInfo.clampedMin">（最低 5 秒起计）</template>
+              实测 {{ billingInfo.actualSeconds.toFixed(1) }}s → 计费 {{ billingInfo.seconds }}s
+              <template v-if="billingInfo.clampedMin">（最低 {{ minSeconds }}s 起）</template>
             </template>
-            <template v-else>{{ audioSelection.meta }} · 预估 {{ seconds }} 秒</template>
+            <template v-else>{{ audioSelection.meta }} · 预估 {{ seconds }}s</template>
           </small>
         </div>
         <button type="button" class="vs-text dh-clear-btn" :disabled="disabled" @click="clearAudio">更换</button>
@@ -243,16 +250,23 @@
             data-testid="dh-audio-file-input"
             @change="onAudioFileChange"
           />
-          <span>上传本地配音 / 音频</span>
+          <svg class="dh-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 10.5V3.5M5.25 6.25 8 3.5l2.75 2.75M3 12.5h10" />
+          </svg>
+          <span>上传本地音频</span>
         </label>
         <button
           type="button"
-          class="vs-button dh-asset-btn"
+          class="dh-asset-btn"
+          :class="{ 'is-open': audioPickerOpen }"
           :disabled="disabled || loadingAudioAssets"
           data-testid="dh-audio-asset-toggle"
           @click="toggleAudioAssets"
         >
-          {{ loadingAudioAssets ? '加载音频…' : audioPickerOpen ? '收起音频库' : '从音频资产选取' }}
+          <svg class="dh-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9.5v-3M6.25 11.5v-7M9.75 10.5v-5M13 9v-2" />
+          </svg>
+          <span>{{ loadingAudioAssets ? '加载音频…' : audioPickerOpen ? '收起音频库' : '从音频库选取' }}</span>
         </button>
       </div>
 
@@ -280,46 +294,50 @@
         </ul>
       </div>
 
-      <!-- Fallback/preview seconds slider when audio duration is not yet probed -->
+      <!-- Compact estimate slider before audio is selected -->
       <div v-if="billingInfo.actualSeconds === null" class="dh-est-row">
-        <span class="dh-est-label">试算计费秒数（选择音频后自动锁定实际时长）</span>
-        <div class="dh-est-controls">
-          <input
-            type="range"
-            :min="minSeconds"
-            :max="maxSeconds"
-            step="1"
-            :value="seconds"
-            :disabled="disabled"
-            aria-label="预估口播时长"
-            @input="onEstimateSecondsInput"
-          />
-          <output class="dh-est-val">{{ seconds }}s</output>
-        </div>
+        <span class="dh-est-label">试算秒数</span>
+        <input
+          type="range"
+          class="dh-est-range"
+          :min="minSeconds"
+          :max="maxSeconds"
+          step="1"
+          :value="seconds"
+          :disabled="disabled"
+          aria-label="预估口播时长"
+          @input="onEstimateSecondsInput"
+        />
+        <output class="dh-est-val">{{ seconds }}s</output>
       </div>
 
       <p v-if="billingInfo.exceedsMax" class="vs-error" role="alert" data-testid="dh-audio-too-long">
         音频时长 {{ billingInfo.actualSeconds?.toFixed(1) }} 秒超过单次上限 {{ maxSeconds }} 秒，请裁剪或分段后重试。
       </p>
       <p v-else-if="audioError" class="vs-error" role="alert">{{ audioError }}</p>
-    </div>
+      <p v-else-if="isLongClip" class="vs-hint dh-long-clip-hint" data-testid="dh-long-clip-hint">
+        超过 {{ longClipThreshold }}s 将自动静音分段无缝拼接（超出部分按 ×{{ longClipMultiplier }} 计费，底部已实时换算总价）
+      </p>
+    </section>
 
-    <!-- Optional Expression / Style Prompt -->
-    <label class="vs-field wb-field">
-      <span class="vs-label-row wb-label-row">
-        <span class="wb-label">神态与语气补充（选填）</span>
-        <small class="wb-label-meta">可留空，默认自然口播</small>
-      </span>
-      <textarea
-        :value="prompt"
-        rows="2"
-        maxlength="500"
-        :disabled="disabled"
-        aria-label="数字人神态与语气补充"
-        placeholder="选填：如「自然微笑、温和讲述、轻微点头」，留空即可直接对口型"
-        @input="emit('updatePrompt', ($event.target as HTMLTextAreaElement).value)"
-      />
-    </label>
+    <!-- 4. Collapsible Optional Expression Prompt (matches Advanced Options pattern) -->
+    <details class="vs-channel-params dh-prompt-details" :open="prompt.trim().length > 0 || undefined">
+      <summary class="vs-label-row wb-label-row vs-channel-params-head">
+        <span>神态与语气补充</span>
+        <small class="wb-label-meta">{{ prompt.trim() ? '已填写' : '选填 · 默认自然口播' }}</small>
+      </summary>
+      <div class="dh-prompt-body">
+        <textarea
+          :value="prompt"
+          rows="2"
+          maxlength="500"
+          :disabled="disabled"
+          aria-label="数字人神态与语气补充"
+          placeholder="如「自然微笑、温和讲述、轻微点头」，留空即可直接对口型"
+          @input="emit('updatePrompt', ($event.target as HTMLTextAreaElement).value)"
+        />
+      </div>
+    </details>
   </div>
 </template>
 
@@ -387,7 +405,14 @@ const emit = defineEmits<{
 const sortedModels = computed(() => sortDigitalHumanModels(props.models))
 const supportsPortraitImage = computed(() => props.selectedModel?.supports_portrait_image !== false)
 const minSeconds = computed(() => Math.max(1, props.selectedModel?.min_seconds || 5))
-const maxSeconds = computed(() => Math.max(minSeconds.value, props.selectedModel?.max_seconds || 60))
+const maxSeconds = computed(() => Math.max(minSeconds.value, props.selectedModel?.max_seconds || 180))
+const longClipThreshold = computed(() => Math.max(minSeconds.value, props.selectedModel?.long_clip_threshold_seconds || 60))
+const longClipMultiplier = computed(() => {
+  const mult = props.selectedModel?.long_clip_surcharge_multiplier
+  return typeof mult === 'number' && Number.isFinite(mult) && mult >= 1 ? mult : 1.25
+})
+const effectiveSeconds = computed(() => (billingInfo.value.actualSeconds !== null ? billingInfo.value.seconds : props.seconds))
+const isLongClip = computed(() => effectiveSeconds.value > longClipThreshold.value && longClipMultiplier.value > 1)
 
 const preferAvatarCrop = ref(true)
 const inputKind = ref<'video' | 'image'>('video')
@@ -413,7 +438,6 @@ const formatRate = (value: number) => rateFormatter.format(value)
 
 const tierDisplay = (item: VideoModel) => getDigitalHumanTierDisplay(item)
 const isRecommendedTier = (item: VideoModel) => Boolean(item.recommended || item.id === 'dh-infinitetalk-fast')
-const hasMultiFraming = (item: VideoModel) => (item.sizes?.length ?? 0) > 1
 
 function tierRates(item: VideoModel): number[] {
   if (!props.catalogVerified) return []
@@ -466,7 +490,7 @@ const visibleRatioOptions = computed(() => {
 
 function framingUnitRate(targetSize: string): number | null {
   if (!props.selectedModel || !props.catalogVerified) return null
-  return videoQuoteUnitRate(props.selectedModel, targetSize, props.seconds || props.selectedModel.default_seconds || 10)
+  return videoQuoteUnitRate(props.selectedModel, targetSize, props.selectedModel.default_seconds || minSeconds.value)
 }
 
 function selectQuality(nextQuality: 'sd' | 'hd') {
@@ -754,22 +778,77 @@ defineExpose({ ready, validationMessage, prepare, reset })
 <style scoped>
 .dh-composer {
   display: grid;
-  gap: 14px;
+  gap: 15px;
 }
 
+.dh-section {
+  gap: 8px;
+}
+
+.dh-head-with-seg {
+  align-items: center;
+}
+
+/* Compact inline segmented toggle inside section header */
+.dh-mini-seg {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, auto));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vs-line-strong);
+  border-radius: 8px;
+  background: var(--vs-field);
+  flex-shrink: 0;
+}
+
+.dh-mini-seg-btn {
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 0.71rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.dh-mini-seg-btn:hover:not(:disabled):not([aria-pressed='true']) {
+  color: var(--vs-ink);
+  background: var(--vs-hover);
+}
+
+.dh-mini-seg-btn[aria-pressed='true'] {
+  border-color: var(--vs-soft-line);
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+  font-weight: 700;
+}
+
+.dh-mini-seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* 1. Compact Radio Tier Cards */
 .dh-tier-list {
   display: grid;
-  gap: 8px;
+  gap: 7px;
 }
 
 .dh-tier-card {
   display: grid;
-  gap: 5px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--vs-line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--vs-field) 86%, transparent);
+  padding: 9px 11px;
+  border: 1px solid var(--vs-line-strong);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--vs-field) 88%, var(--vs-surface));
   color: var(--vs-ink);
   text-align: left;
   cursor: pointer;
@@ -777,14 +856,45 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-tier-card:hover:not(:disabled) {
-  border-color: var(--vs-line-strong);
+  border-color: color-mix(in srgb, var(--vs-accent) 45%, var(--vs-line-strong));
   background: var(--vs-hover);
 }
 
 .dh-tier-card.is-selected {
   border-color: var(--vs-accent);
-  background: var(--vs-soft);
-  box-shadow: 0 0 0 1px var(--vs-soft-line);
+  background: color-mix(in srgb, var(--vs-soft) 86%, var(--vs-surface));
+  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.25);
+}
+
+.dh-tier-radio {
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border: 1.5px solid var(--vs-line-strong);
+  border-radius: 50%;
+  background: var(--vs-surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dh-tier-card.is-selected .dh-tier-radio {
+  border-color: var(--vs-accent);
+  background: var(--vs-accent);
+}
+
+.dh-tier-card.is-selected .dh-tier-radio::after {
+  content: '';
+  position: absolute;
+  inset: 3.5px;
+  border-radius: 50%;
+  background: var(--vs-on-accent);
+}
+
+.dh-tier-body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
 }
 
 .dh-tier-top {
@@ -797,15 +907,15 @@ defineExpose({ ready, validationMessage, prepare, reset })
 .dh-tier-title-wrap {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 
 .dh-tier-title-wrap strong {
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 700;
   color: var(--vs-ink);
+  white-space: nowrap;
 }
 
 .dh-tier-badge {
@@ -813,15 +923,17 @@ defineExpose({ ready, validationMessage, prepare, reset })
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid var(--vs-line);
+  border: 1px solid var(--vs-line-strong);
   background: var(--vs-surface);
   color: var(--vs-muted);
-  font-size: 0.65rem;
-  font-weight: 700;
+  font-size: 0.64rem;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .dh-tier-badge.is-rec {
-  border-color: var(--vs-soft-line);
+  border-color: transparent;
   background: var(--vs-accent);
   color: var(--vs-on-accent);
 }
@@ -836,11 +948,12 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-tier-price strong {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 750;
 }
 
 .dh-tier-price small {
+  margin-left: 0;
   font-size: 0.68rem;
   color: var(--vs-muted);
 }
@@ -848,44 +961,20 @@ defineExpose({ ready, validationMessage, prepare, reset })
 .dh-tier-sub {
   font-size: 0.72rem;
   color: var(--vs-muted);
-  line-height: 1.45;
+  line-height: 1.38;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.dh-tier-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 2px;
-}
-
-.dh-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--vs-surface) 80%, transparent);
-  border: 1px solid var(--vs-line);
-  font-size: 0.66rem;
-  font-weight: 600;
-  color: var(--vs-ink);
-}
-
-.dh-chip.is-accent {
-  border-color: var(--vs-soft-line);
-  color: var(--vs-accent);
-}
-
-.dh-chip.is-muted {
-  color: var(--vs-muted);
-}
-
+/* 2. Framing Cards & 1:1 Switch */
 .dh-original-card {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   padding: 9px 11px;
   border: 1px solid var(--vs-soft-line);
   border-radius: 10px;
-  background: var(--vs-soft);
+  background: color-mix(in srgb, var(--vs-soft) 82%, var(--vs-surface));
 }
 
 .dh-original-card strong {
@@ -895,60 +984,27 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-original-card small {
+  margin-left: 0;
   font-size: 0.7rem;
   color: var(--vs-muted);
   line-height: 1.4;
 }
 
-.dh-seg {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--vs-line);
-  border-radius: 10px;
-  background: var(--vs-field);
-}
-
-.dh-seg-btn {
-  min-height: 32px;
-  padding: 5px 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--vs-muted);
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.dh-seg-btn[aria-pressed='true'] {
-  border-color: var(--vs-soft-line);
-  background: var(--vs-surface);
-  color: var(--vs-accent);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-}
-
-.dh-seg-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .dh-ratio-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 7px;
 }
 
 .dh-ratio-btn {
   display: grid;
   justify-items: center;
-  gap: 2px;
-  padding: 8px 6px;
-  border: 1px solid var(--vs-line);
+  align-content: center;
+  gap: 3px;
+  padding: 9px 6px 8px;
+  border: 1px solid var(--vs-line-strong);
   border-radius: 10px;
-  background: var(--vs-field);
+  background: color-mix(in srgb, var(--vs-field) 88%, var(--vs-surface));
   color: var(--vs-ink);
   text-align: center;
   cursor: pointer;
@@ -956,100 +1012,226 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-ratio-btn:hover:not(:disabled) {
-  border-color: var(--vs-line-strong);
+  border-color: color-mix(in srgb, var(--vs-accent) 45%, var(--vs-line-strong));
   background: var(--vs-hover);
 }
 
 .dh-ratio-btn[aria-pressed='true'] {
   border-color: var(--vs-accent);
-  background: var(--vs-soft);
-  box-shadow: 0 0 0 1px var(--vs-soft-line);
+  background: color-mix(in srgb, var(--vs-soft) 88%, var(--vs-surface));
+  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.25);
+}
+
+.dh-ratio-glyph {
+  display: block;
+  margin-bottom: 2px;
+  border: 1.5px solid var(--vs-muted);
+  border-radius: 2.5px;
+  background: transparent;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dh-ratio-glyph.is-9-16 {
+  width: 11px;
+  height: 17px;
+}
+
+.dh-ratio-glyph.is-16-9 {
+  width: 19px;
+  height: 11px;
+  margin-top: 3px;
+  margin-bottom: 5px;
+}
+
+.dh-ratio-glyph.is-1-1 {
+  width: 14px;
+  height: 14px;
+  margin-top: 1.5px;
+  margin-bottom: 3.5px;
+}
+
+.dh-ratio-btn[aria-pressed='true'] .dh-ratio-glyph {
+  border-color: var(--vs-accent);
+  background: color-mix(in srgb, var(--vs-accent) 20%, transparent);
 }
 
 .dh-ratio-title {
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--vs-ink);
+  line-height: 1.25;
 }
 
 .dh-ratio-px {
-  font-size: 0.68rem;
+  font-size: 0.67rem;
   color: var(--vs-muted);
   font-variant-numeric: tabular-nums;
+  line-height: 1.2;
 }
 
 .dh-ratio-rate {
-  font-size: 0.68rem;
+  font-size: 0.69rem;
   font-weight: 700;
   color: var(--vs-accent);
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
+/* 1:1 Avatar Crop Switch Card */
 .dh-crop-toggle {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--vs-line);
-  border-radius: 9px;
-  background: var(--vs-field);
-  cursor: pointer;
-}
-
-.dh-crop-toggle input[type='checkbox'] {
-  margin-top: 2px;
-  accent-color: var(--vs-accent);
-  flex-shrink: 0;
-}
-
-.dh-crop-copy {
-  display: grid;
-  gap: 1px;
-}
-
-.dh-crop-copy strong {
-  font-size: 0.74rem;
-  font-weight: 650;
-  color: var(--vs-ink);
-}
-
-.dh-crop-copy small {
-  font-size: 0.68rem;
-  color: var(--vs-muted);
-  line-height: 1.4;
-}
-
-.dh-inline-note {
-  margin: 0;
-}
-
-.dh-source-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.dh-upload-btn {
-  position: relative;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 7px 10px;
-  border: 1px dashed var(--vs-line-strong);
-  border-radius: 9px;
-  background: var(--vs-field);
-  color: var(--vs-ink);
-  font-size: 0.75rem;
-  font-weight: 650;
-  text-align: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--vs-line-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--vs-field) 90%, var(--vs-surface));
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.dh-upload-btn:hover:not(.is-disabled) {
+.dh-crop-toggle:hover {
+  border-color: color-mix(in srgb, var(--vs-accent) 45%, var(--vs-line-strong));
+}
+
+.dh-crop-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dh-crop-copy strong {
+  font-size: 0.77rem;
+  font-weight: 650;
+  color: var(--vs-ink);
+  line-height: 1.3;
+}
+
+.dh-crop-copy small {
+  margin-left: 0;
+  font-size: 0.69rem;
+  color: var(--vs-muted);
+  line-height: 1.35;
+}
+
+.dh-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 22px;
+}
+
+.dh-switch-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.dh-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--vs-line-strong);
+  border-radius: 999px;
+  background: var(--vs-surface);
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.dh-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--vs-muted);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+}
+
+.dh-switch-input:checked + .dh-switch-track {
   border-color: var(--vs-accent);
-  background: var(--vs-soft);
+  background: var(--vs-accent);
+}
+
+.dh-switch-input:checked + .dh-switch-track .dh-switch-thumb {
+  transform: translateX(16px);
+  background: var(--vs-on-accent);
+}
+
+.dh-switch-input:focus-visible + .dh-switch-track {
+  outline: 2px solid var(--vs-accent);
+  outline-offset: 2px;
+}
+
+.dh-inline-note {
+  margin: 0;
+  font-size: 0.71rem;
+}
+
+/* 3. Subject & Audio Input Action Pairs */
+.dh-source-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dh-action-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--vs-muted);
+  transition: color 0.15s ease;
+}
+
+.dh-upload-btn,
+.dh-asset-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.dh-upload-btn {
+  border: 1px dashed var(--vs-line-strong);
+  background: color-mix(in srgb, var(--vs-field) 90%, var(--vs-surface));
+  color: var(--vs-ink);
+}
+
+.dh-asset-btn {
+  border: 1px solid var(--vs-line-strong);
+  background: var(--vs-surface);
+  color: var(--vs-ink);
+}
+
+.dh-upload-btn:hover:not(.is-disabled),
+.dh-asset-btn:hover:not(:disabled),
+.dh-asset-btn.is-open {
+  border-color: var(--vs-accent);
+  background: color-mix(in srgb, var(--vs-soft) 84%, var(--vs-surface));
+  color: var(--vs-accent);
+}
+
+.dh-upload-btn:hover:not(.is-disabled) .dh-action-icon,
+.dh-asset-btn:hover:not(:disabled) .dh-action-icon,
+.dh-asset-btn.is-open .dh-action-icon {
   color: var(--vs-accent);
 }
 
@@ -1067,11 +1249,6 @@ defineExpose({ ready, validationMessage, prepare, reset })
   cursor: pointer;
 }
 
-.dh-asset-btn {
-  min-height: 36px;
-  font-size: 0.75rem;
-}
-
 .dh-picked-card {
   display: flex;
   align-items: center;
@@ -1080,7 +1257,7 @@ defineExpose({ ready, validationMessage, prepare, reset })
   padding: 9px 11px;
   border: 1px solid var(--vs-soft-line);
   border-radius: 10px;
-  background: var(--vs-soft);
+  background: color-mix(in srgb, var(--vs-soft) 86%, var(--vs-surface));
 }
 
 .dh-picked-copy {
@@ -1096,7 +1273,7 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-picked-copy strong {
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   font-weight: 650;
   color: var(--vs-ink);
   white-space: nowrap;
@@ -1105,6 +1282,7 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-picked-copy small {
+  margin-left: 0;
   font-size: 0.7rem;
   color: var(--vs-muted);
   white-space: nowrap;
@@ -1119,11 +1297,11 @@ defineExpose({ ready, validationMessage, prepare, reset })
 .dh-asset-drawer {
   display: grid;
   gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid var(--vs-line);
+  padding: 8px 9px;
+  border: 1px solid var(--vs-line-strong);
   border-radius: 10px;
   background: var(--vs-surface);
-  max-height: 170px;
+  max-height: 168px;
   overflow-y: auto;
 }
 
@@ -1141,14 +1319,15 @@ defineExpose({ ready, validationMessage, prepare, reset })
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--vs-line);
+  border-radius: 8px;
   background: var(--vs-field);
   color: var(--vs-ink);
   font-size: 0.75rem;
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .dh-asset-option:hover:not(:disabled) {
@@ -1157,42 +1336,75 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-asset-option small {
+  margin-left: 0;
   color: var(--vs-muted);
   font-size: 0.68rem;
   flex-shrink: 0;
 }
 
+/* Compact inline estimate slider */
 .dh-est-row {
-  display: grid;
-  gap: 4px;
-  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 11px;
   border: 1px solid var(--vs-line);
   border-radius: 9px;
-  background: var(--vs-field);
+  background: color-mix(in srgb, var(--vs-field) 86%, var(--vs-surface));
 }
 
 .dh-est-label {
-  font-size: 0.7rem;
+  font-size: 0.72rem;
+  font-weight: 600;
   color: var(--vs-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.dh-est-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.dh-est-controls input[type='range'] {
+.dh-est-range {
   flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   accent-color: var(--vs-accent);
+  cursor: pointer;
 }
 
 .dh-est-val {
-  min-width: 34px;
+  min-width: 30px;
   text-align: right;
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   font-weight: 700;
   color: var(--vs-accent);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* 4. Collapsible Optional Prompt */
+.dh-prompt-details {
+  border-color: var(--vs-line-strong);
+}
+
+.dh-prompt-body {
+  padding: 10px 12px 12px;
+}
+
+.dh-prompt-body textarea {
+  min-height: 68px;
+}
+
+@media (max-width: 820px) {
+  .dh-mini-seg-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+  }
+  .dh-upload-btn,
+  .dh-asset-btn {
+    min-height: 44px;
+    font-size: 0.8rem;
+  }
 }
 </style>

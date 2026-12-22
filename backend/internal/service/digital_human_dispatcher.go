@@ -45,6 +45,18 @@ func NewDigitalHumanDispatcher(c config.DigitalHumanConfig) (*DigitalHumanDispat
 	return d, nil
 }
 
+func (d *DigitalHumanDispatcher) Config() config.DigitalHumanConfig {
+	if d == nil {
+		return config.DigitalHumanConfig{}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.cfg
+	c.A1Providers = slices.Clone(c.A1Providers)
+	c.B1Providers = slices.Clone(c.B1Providers)
+	return c
+}
+
 func (d *DigitalHumanDispatcher) ReloadConfig(c config.DigitalHumanConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -225,8 +237,10 @@ func (d *DigitalHumanDispatcher) finish(name string, tier DigitalHumanTier, rese
 		d.record(now, tier, name, "OK", false)
 		return
 	}
-	state.Failed++
-	state.LastErrorCode = failure.Code
+	if failure.Code != "UNSUPPORTED_INPUT" {
+		state.Failed++
+		state.LastErrorCode = failure.Code
+	}
 	if fallback {
 		state.Fallbacks++
 	}
@@ -241,7 +255,7 @@ func dhMayAdvance(e *DigitalHumanError) bool {
 		return false
 	}
 	switch e.Code {
-	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE":
+	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT":
 		return true
 	}
 	return false

@@ -502,6 +502,13 @@ type OpenAIGatewayService struct {
 	dhCloseMu                sync.Mutex
 	dhClosed                 bool
 	dhWG                     sync.WaitGroup
+	dhReconcileCancel        context.CancelFunc
+	dhReconcileDone          chan struct{}
+	dhAlertMu                sync.Mutex
+	dhAlertSender            FeishuPaymentTextSender
+	dhAlertedAt              map[string]time.Time
+	dhLastCoinCheckAt        time.Time
+	dhNow                    func() time.Time
 
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository

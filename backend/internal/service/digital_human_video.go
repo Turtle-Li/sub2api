@@ -33,10 +33,12 @@ const (
 	DigitalHumanModelInfiniteTalkFast = "dh-infinitetalk-fast"
 	DigitalHumanModelInfiniteTalkPro  = "dh-infinitetalk-pro"
 
-	DigitalHumanMinSeconds         = 5
-	DigitalHumanMaxSeconds         = 60
-	DigitalHumanDefaultSeconds     = 10
-	DigitalHumanUserMaxConcurrency = 3
+	DigitalHumanMinSeconds                  = 5
+	DigitalHumanMaxSeconds                  = 180
+	DigitalHumanDefaultSeconds              = 10
+	DigitalHumanLongClipThresholdSeconds    = 60
+	DigitalHumanLongClipSurchargeMultiplier = 1.25
+	DigitalHumanUserMaxConcurrency          = 3
 
 	DigitalHumanCropAvatarSquare = "avatar_square"
 	DigitalHumanCropNone         = "none"
@@ -55,7 +57,7 @@ const (
 	digitalHumanOutputDownloadMaxBytes = 300_000_000
 	digitalHumanInlineMediaMaxBytes    = 20 << 20
 	digitalHumanOutputFetchTimeout     = 3 * time.Minute
-	digitalHumanJobExecuteTimeout      = 32 * time.Minute
+	digitalHumanJobExecuteTimeout      = 90 * time.Minute
 )
 
 var (
@@ -295,15 +297,92 @@ func (s *OpenAIGatewayService) digitalHumanDispatcher() *DigitalHumanDispatcher 
 	return s.digitalHumanDispatcherFn()
 }
 
+// DigitalHumanEffectiveBilledSeconds computes the weighted billing seconds for a
+// digital human clip: seconds up to threshold (default 60s) bill at 1.0x, while
+// excess seconds above threshold bill at surchargeMultiplier (default 1.25x) to
+// cover multi-segment overlap compute and seamless crossfade stitching.
+func DigitalHumanEffectiveBilledSeconds(seconds, threshold int, surchargeMultiplier float64) float64 {
+	if seconds <= 0 {
+		return 0
+	}
+	if threshold <= 0 {
+		threshold = DigitalHumanLongClipThresholdSeconds
+	}
+	if surchargeMultiplier < 1.0 || math.IsNaN(surchargeMultiplier) {
+		surchargeMultiplier = DigitalHumanLongClipSurchargeMultiplier
+	}
+	if seconds <= threshold {
+		return float64(seconds)
+	}
+	return float64(threshold) + float64(seconds-threshold)*surchargeMultiplier
+}
+
+func digitalHumanLongClipParams(cfg *config.Config) (int, float64) {
+	threshold := DigitalHumanLongClipThresholdSeconds
+	mult := DigitalHumanLongClipSurchargeMultiplier
+	if cfg != nil {
+		if cfg.DigitalHuman.LongClipThresholdSeconds >= 10 {
+			threshold = cfg.DigitalHuman.LongClipThresholdSeconds
+		}
+		if cfg.DigitalHuman.LongClipSurchargeMultiplier >= 1.0 && !math.IsNaN(cfg.DigitalHuman.LongClipSurchargeMultiplier) {
+			mult = cfg.DigitalHuman.LongClipSurchargeMultiplier
+		}
+	}
+	return threshold, mult
+}
+
+// digitalHumanExecuteTimeout guarantees the outer job context is always longer
+// than the upstream provider timeout so Sub2API never cancels a job while
+// RunningHub or Colab is still rendering.
+func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int) time.Duration {
+	timeout := digitalHumanJobExecuteTimeout
+	if s != nil && s.cfg != nil {
+		dh := s.cfg.DigitalHuman
+		maxProvSec := slices.Max([]int{dh.RunningHubTimeoutSeconds, dh.ColabRequestTimeoutSeconds, dh.ModalTimeoutSeconds, dh.PPIOTimeoutSeconds, dh.AI302TimeoutSeconds})
+		if maxProvSec > 0 {
+			candidate := time.Duration(maxProvSec)*time.Second + 15*time.Minute
+			if candidate > timeout {
+				timeout = candidate
+			}
+		}
+		threshold, _ := digitalHumanLongClipParams(s.cfg)
+		if seconds > threshold {
+			target := dh.SegmentTargetSeconds
+			if target < 15 {
+				target = 40
+			}
+			segs := max(2, int(math.Ceil(float64(seconds)/float64(target))))
+			segBudget := time.Duration(segs)*35*time.Minute + 20*time.Minute
+			if segBudget > timeout {
+				timeout = segBudget
+			}
+		}
+	}
+	if timeout > 3*time.Hour {
+		timeout = 3 * time.Hour
+	}
+	return timeout
+}
+
 func (s *OpenAIGatewayService) StopDigitalHumanJobs(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
 	s.dhCloseMu.Lock()
 	s.dhClosed = true
+	cancelRec := s.dhReconcileCancel
+	doneRec := s.dhReconcileDone
+	s.dhReconcileCancel = nil
+	s.dhReconcileDone = nil
 	s.dhCloseMu.Unlock()
+	if cancelRec != nil {
+		cancelRec()
+	}
 	done := make(chan struct{})
 	go func() {
+		if doneRec != nil {
+			<-doneRec
+		}
 		s.dhWG.Wait()
 		close(done)
 	}()
@@ -337,6 +416,8 @@ type DigitalHumanVideoJobRepository interface {
 	CompleteDigitalHumanJob(ctx context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error)
 	FailDigitalHumanJob(ctx context.Context, id, provider, externalJobID, code, message string) (bool, error)
 	ReviewDigitalHumanJob(ctx context.Context, id, provider, externalJobID, reason, code, message string) (bool, error)
+	ListReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*DigitalHumanVideoJob, error)
+	ListStalePendingDigitalHumanJobs(ctx context.Context, olderThan time.Time, limit int) ([]*DigitalHumanVideoJob, error)
 }
 
 type digitalHumanVideoLedgerProvider interface {
@@ -734,7 +815,9 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	if s.resolver != nil && matchGroupModelPricing(k.Group, req.Model) != nil && s.billingService != nil {
 		consumption = s.billingService.modelConsumptionMultiplier(req.Model)
 	}
-	refAmount, _ := quoteVideoTierAmount(rawRate, req.Seconds, 1.0, consumption, s.billingService.currentCurrencyPolicy(), &k)
+	longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+	effectiveSec := DigitalHumanEffectiveBilledSeconds(req.Seconds, longThreshold, longMult)
+	refAmount, _ := quoteVideoTierAmountFloat(rawRate, effectiveSec, 1.0, consumption, s.billingService.currentCurrencyPolicy(), &k)
 	if !finitePositiveVideoCost(refAmount) {
 		refAmount = price
 	}
@@ -888,18 +971,35 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(
 	outputStageKey string,
 	stagingKeys []string,
 ) {
+	allStagingKeys := slices.Clone(stagingKeys)
 	defer func() {
-		if s.mediaCloud != nil && len(stagingKeys) > 0 {
-			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			s.mediaCloud.DeleteDigitalHumanStaging(cleanCtx, stagingKeys)
+		if s.mediaCloud != nil && len(allStagingKeys) > 0 {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			s.mediaCloud.DeleteDigitalHumanStaging(cleanCtx, allStagingKeys)
 			cancel()
 		}
 	}()
 
-	runCtx, cancel := context.WithTimeout(context.Background(), digitalHumanJobExecuteTimeout)
+	runCtx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds))
 	defer cancel()
 
-	res, err := dispatcher.Dispatch(runCtx, dhReq)
+	longThreshold, _ := digitalHumanLongClipParams(s.cfg)
+	var (
+		res             *DigitalHumanResult
+		err             error
+		finalStageKey   = outputStageKey
+		segmentedExtras []string
+	)
+	if job.Seconds > longThreshold && s.mediaCloud != nil && s.mediaCloud.DigitalAssetObjectStoreEnabled() {
+		res, finalStageKey, segmentedExtras, err = s.executeSegmentedDigitalHumanJob(runCtx, dispatcher, job, dhReq)
+		allStagingKeys = append(allStagingKeys, segmentedExtras...)
+		if finalStageKey == "" {
+			finalStageKey = outputStageKey
+		}
+	} else {
+		res, err = dispatcher.Dispatch(runCtx, dhReq)
+	}
+
 	settleCtx, settleCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer settleCancel()
 
@@ -910,8 +1010,9 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(
 				_, _ = repo.ReviewDigitalHumanJob(
 					settleCtx, job.ID, dhErr.Provider, dhErr.ExternalJobID,
 					"dispatch_uncertain", dhErr.Code,
-					"数字人推理回执待核实，费用仍在冻结中，请勿重复提交",
+					"数字人推理回执待核实，费用仍在冻结中，后台将自动回查上游状态，请勿重复提交",
 				)
+				s.notifyDigitalHumanReview(settleCtx, job, dhErr.Provider, dhErr.ExternalJobID, "dispatch_uncertain", dhErr.Code)
 				return
 			}
 			_, _ = repo.FailDigitalHumanJob(
@@ -928,15 +1029,16 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(
 		return
 	}
 
-	mediaObjectKey, archiveErr := s.archiveDigitalHumanResult(runCtx, job, res, outputStageKey)
+	mediaObjectKey, archiveErr := s.archiveDigitalHumanResult(runCtx, job, res, finalStageKey)
 	if archiveErr != nil {
 		slog.Warn("digital human video archive failed after dispatch succeeded",
 			"job_id", job.ID, "public_id", job.PublicID, "provider", res.Provider, "error", archiveErr)
 		_, _ = repo.ReviewDigitalHumanJob(
 			settleCtx, job.ID, res.Provider, res.ExternalJobID,
 			"archive_failed", "archive_failed",
-			"数字人视频已生成，但成片归档暂未完成，费用仍在冻结中，请稍后查询或联系支持",
+			"数字人视频已生成，但成片归档暂未完成，费用仍在冻结中，后台将自动重试归档",
 		)
+		s.notifyDigitalHumanReview(settleCtx, job, res.Provider, res.ExternalJobID, "archive_failed", "archive_failed")
 		return
 	}
 

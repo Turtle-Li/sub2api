@@ -24,21 +24,35 @@ type dhAdapter struct {
 	enabled           bool
 	engine            DigitalHumanEngine // empty for dual-engine workers
 	timeout, cooldown time.Duration
+	loadColabToken    imageUpscaleAPIKeyLoader
 	run               func(*dhAdapter, context.Context, DigitalHumanRequest) (*DigitalHumanResult, error)
 }
 
+func dhColabTokenLoader(c config.DigitalHumanConfig) imageUpscaleAPIKeyLoader {
+	if strings.TrimSpace(c.ColabToken) != "" {
+		return nil
+	}
+	socket := strings.TrimSpace(c.ColabAgentSocket)
+	ref := strings.TrimSpace(c.ColabTokenVaultRef)
+	if socket == "" || ref == "" {
+		return nil
+	}
+	return newImageUpscaleVaultLoader(socket, ref)
+}
+
 func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
-	colab := c.ColabEnabled && c.ColabBaseURL != "" && c.ColabToken != ""
+	colabLoader := dhColabTokenLoader(c)
+	colab := c.ColabEnabled && c.ColabBaseURL != "" && (c.ColabToken != "" || colabLoader != nil)
 	rh := hasAnyRunningHubRoute(c)
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	providers := map[string]DigitalHumanProvider{}
 	for _, a := range []*dhAdapter{
-		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), (*dhAdapter).colab},
-		{&c, "colab_big", colab, DigitalHumanInfiniteTalk, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabBigCooldownSeconds), (*dhAdapter).colab},
-		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), (*dhAdapter).modal},
-		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), (*dhAdapter).runningHub},
-		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), (*dhAdapter).ppio},
-		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, (*dhAdapter).ai302},
+		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), colabLoader, (*dhAdapter).colab},
+		{&c, "colab_big", colab, DigitalHumanInfiniteTalk, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabBigCooldownSeconds), colabLoader, (*dhAdapter).colab},
+		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), nil, (*dhAdapter).modal},
+		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), nil, (*dhAdapter).runningHub},
+		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), nil, (*dhAdapter).ppio},
+		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, nil, (*dhAdapter).ai302},
 	} {
 		providers[a.name] = a
 	}

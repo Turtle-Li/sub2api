@@ -53,6 +53,8 @@ type CreativeCapabilityModel struct {
 	DefaultCropMode                     string                               `json:"default_crop_mode,omitempty"`
 	SupportsPlateVideo                  bool                                 `json:"supports_plate_video,omitempty"`
 	SupportsPortraitImage               bool                                 `json:"supports_portrait_image,omitempty"`
+	LongClipThresholdSeconds            int                                  `json:"long_clip_threshold_seconds,omitempty"`
+	LongClipSurchargeMultiplier         float64                              `json:"long_clip_surcharge_multiplier,omitempty"`
 	BillingStrategy                     string                               `json:"billing_strategy,omitempty"`
 	ID                                  string                               `json:"id"`
 	Sizes                               []string                             `json:"sizes,omitempty"`
@@ -322,7 +324,9 @@ func compactDurationQuotes(quotes map[int]float64, minSec, defaultSec, maxSec in
 		return quotes
 	}
 	anchors := []int{minSec, defaultSec, 5, 10, 15, maxSec}
-	if maxSec >= 60 {
+	if maxSec >= 120 {
+		anchors = []int{minSec, defaultSec, 10, 30, 60, 120, maxSec}
+	} else if maxSec >= 60 {
 		anchors = []int{minSec, defaultSec, 5, 10, 20, 30, maxSec}
 	}
 	out := make(map[int]float64, len(anchors))
@@ -447,6 +451,7 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 			SupportsCombinedFramesAndReferences: m.SupportsCombinedFramesAndReferences, MaxPromptChars: m.MaxPromptChars,
 			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
 			CropModes: m.CropModes, DefaultCropMode: m.DefaultCropMode, SupportsPlateVideo: m.SupportsPlateVideo, SupportsPortraitImage: m.SupportsPortraitImage,
+			LongClipThresholdSeconds: m.LongClipThresholdSeconds, LongClipSurchargeMultiplier: m.LongClipSurchargeMultiplier,
 		}
 		switch m.Provider {
 		case "cc":

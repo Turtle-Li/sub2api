@@ -1,0 +1,392 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+type recordingFeishuSender struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (s *recordingFeishuSender) SendText(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = append(s.messages, text)
+	return nil
+}
+
+func (s *recordingFeishuSender) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.messages)
+}
+
+func (s *recordingFeishuSender) last() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.messages) == 0 {
+		return ""
+	}
+	return s.messages[len(s.messages)-1]
+}
+
+func TestDigitalHumanColabCompatProtocolAndPortraitSkip(t *testing.T) {
+	var colabCalls, rhCalls atomic.Int32
+	var seenA1Body map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/digital-human/lipsync":
+			colabCalls.Add(1)
+			require.Equal(t, "Bearer compat-secret", r.Header.Get("Authorization"))
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			// Enforce strict extra="forbid" schema of live cvs-upscale-pool:20261220-dh.
+			allowed := map[string]bool{
+				"engine": true, "video_url": true, "audio_url": true, "output_put_url": true,
+				"bundle_url": true, "bundle_sha256": true, "inference_steps": true,
+				"guidance_scale": true, "loop_video": true, "chunk_seconds": true,
+				"fps": true, "enhance_face": true, "prompt": true,
+				"avatar_cache_id": true, "request_id": true,
+			}
+			for k := range body {
+				require.Truef(t, allowed[k], "unexpected extra field %q violates colab extra=forbid", k)
+			}
+			seenA1Body = body
+			io.WriteString(w, `{"engine":"latentsync16","width":720,"height":1280,"fps":25,"duration_sec":10.0,"bytes":512000,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","hydrate_ms":10,"prep_ms":20,"infer_ms":900,"upload_ms":30,"total_ms":960,"chunks":1,"gpu_name":"NVIDIA L4","worker":"cvs-dh-1","cold_start":false}`)
+		case strings.HasPrefix(r.URL.Path, "/openapi/v2/run/workflow/"):
+			rhCalls.Add(1)
+			io.WriteString(w, `{"code":0,"data":{"taskId":"rh-i2v-1"}}`)
+		case r.URL.Path == "/openapi/v2/query":
+			io.WriteString(w, `{"code":0,"data":{"taskId":"rh-i2v-1","status":"SUCCESS","results":[{"url":"https://media.example/i2v.mp4","outputType":"mp4"}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	c := config.DefaultDigitalHumanConfig()
+	c.Enabled = true
+	c.ColabEnabled = true
+	c.ColabBaseURL = srv.URL
+	c.ColabToken = "compat-secret"
+	c.ColabLatentSyncBundleURL = "https://storage.googleapis.com/bucket/latentsync16.tar.zst"
+	c.ColabLatentSyncBundleSHA256 = strings.Repeat("b", 64)
+	c.RunningHubEnabled = true
+	c.RunningHubBaseURL = srv.URL
+	c.RunningHubAPIKey = "rh-key"
+	c.RunningHubAPIMode = "v2"
+	c.RunningHubTargetType = "workflow"
+	c.RunningHubImageWorkflowID = "wf-img-1"
+	c.RunningHubImageNodeID = "133:image"
+	c.RunningHubImageAudioNodeID = "125:audio"
+	c.RunningHubPollIntervalMillis = 1
+
+	d, err := NewDigitalHumanDispatcher(c)
+	require.NoError(t, err)
+
+	// 1. A1 plate video goes to colab_l4 with strict compat schema + bundle metadata.
+	resA1, err := d.Dispatch(context.Background(), DigitalHumanRequest{
+		Tier:         DigitalHumanTierA1,
+		InputKind:    DigitalHumanInputPlateVideo,
+		VideoURL:     "https://media.example/plate.mp4",
+		AudioURL:     "https://media.example/voice.wav",
+		OutputPutURL: "https://media.example/out.mp4?sig=ok",
+		RequestID:    "job_123-abc",
+		LoopVideo:    true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "colab_l4", resA1.Provider)
+	require.Equal(t, "https://storage.googleapis.com/bucket/latentsync16.tar.zst", seenA1Body["bundle_url"])
+	require.Equal(t, strings.Repeat("b", 64), seenA1Body["bundle_sha256"])
+	require.Equal(t, 20.0, seenA1Body["chunk_seconds"])
+	require.Nil(t, seenA1Body["gpu_tier"])
+
+	// 2. Portrait image in compat mode cleanly skips colab_big with ZERO cooldown and ZERO Failed count,
+	//    advancing directly to RunningHub I2V.
+	resI2V, err := d.Dispatch(context.Background(), DigitalHumanRequest{
+		Tier:         DigitalHumanTierB1Fast,
+		InputKind:    DigitalHumanInputPortraitImage,
+		VideoURL:     "https://media.example/portrait.png",
+		AudioURL:     "https://media.example/voice.wav",
+		OutputPutURL: "https://media.example/out_i2v.mp4?sig=ok",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "runninghub", resI2V.Provider)
+	require.Contains(t, resI2V.FallbackTrace, "colab_big:UNSUPPORTED_INPUT")
+	require.EqualValues(t, 1, colabCalls.Load())
+	require.EqualValues(t, 1, rhCalls.Load())
+	snap := d.Snapshot()
+	require.Equal(t, 0, snap.Providers["colab_big"].CooldownRemainingSec)
+	require.EqualValues(t, 0, snap.Providers["colab_big"].Failed)
+	require.EqualValues(t, 1, snap.Providers["colab_big"].Fallbacks)
+}
+
+func TestDigitalHumanLongClipTieredPricing(t *testing.T) {
+	require.Equal(t, 10.0, DigitalHumanEffectiveBilledSeconds(10, 60, 1.25))
+	require.Equal(t, 60.0, DigitalHumanEffectiveBilledSeconds(60, 60, 1.25))
+	// 90s = 60*1.0 + 30*1.25 = 97.5 weighted seconds
+	require.InDelta(t, 97.5, DigitalHumanEffectiveBilledSeconds(90, 60, 1.25), 1e-9)
+	// 180s = 60*1.0 + 120*1.25 = 210.0 weighted seconds
+	require.InDelta(t, 210.0, DigitalHumanEffectiveBilledSeconds(180, 60, 1.25), 1e-9)
+
+	g := &Group{
+		ID:                   50,
+		Platform:             PlatformOpenAI,
+		SubscriptionType:     SubscriptionTypeStandard,
+		Status:               StatusActive,
+		AllowImageGeneration: true,
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{DigitalHumanModelInfiniteTalkFast}},
+	}
+	cfg := &config.Config{
+		DigitalHuman: config.DefaultDigitalHumanConfig(),
+	}
+	cfg.DigitalHuman.Enabled = true
+	cfg.Gateway.VideoStudioUnifiedGroupID = g.ID
+	gw := &OpenAIGatewayService{cfg: cfg, billingService: &BillingService{}}
+	key := &APIKey{ID: 1, UserID: 10, GroupID: &g.ID, Group: g}
+
+	m := studioModel(DigitalHumanModelInfiniteTalkFast)
+	m.KeyID, m.GroupID = key.ID, g.ID
+	require.True(t, gw.priceVideoStudioModel(context.Background(), key, &m, 1.0))
+	require.Equal(t, 180, m.MaxSeconds)
+	require.Equal(t, 60, m.LongClipThresholdSeconds)
+	require.Equal(t, 1.25, m.LongClipSurchargeMultiplier)
+
+	// 480x480 default rate is ¥0.18/s -> 60s = ¥10.80, 90s = 97.5*0.18 = ¥17.55
+	q60, ok := m.QuoteFor("480x480", 60)
+	require.True(t, ok)
+	require.InDelta(t, 10.80, q60, 1e-6)
+
+	q90, ok := m.QuoteFor("480x480", 90)
+	require.True(t, ok)
+	require.InDelta(t, 17.55, q90, 1e-6)
+}
+
+func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
+	var queryMode atomic.Value
+	queryMode.Store("success")
+	remainCoins := "85.50"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openapi/v2/query":
+			var req struct {
+				TaskID string `json:"taskId"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.TaskID {
+			case "rh-task-ok":
+				io.WriteString(w, `{"code":0,"data":{"taskId":"rh-task-ok","status":"SUCCESS","results":[{"url":"https://media.example/late_video.mp4","outputType":"mp4"}]}}`)
+			case "rh-task-timeout":
+				io.WriteString(w, `{"code":0,"data":{"taskId":"rh-task-timeout","status":"FAILED","errorCode":"1006"}}`)
+			case "rh-task-running":
+				io.WriteString(w, `{"code":0,"data":{"taskId":"rh-task-running","status":"RUNNING"}}`)
+			default:
+				w.WriteHeader(404)
+			}
+		case "/uc/openapi/accountStatus":
+			io.WriteString(w, `{"code":0,"data":{"remainCoins":"`+remainCoins+`","currentTaskCounts":"1"}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	dhCfg := config.DefaultDigitalHumanConfig()
+	dhCfg.Enabled = true
+	dhCfg.RunningHubEnabled = true
+	dhCfg.RunningHubBaseURL = srv.URL
+	dhCfg.RunningHubAPIKey = "rh-key"
+	dhCfg.RunningHubAPIMode = "v2"
+	dhCfg.RunningHubWorkflowID = "wf-1"
+	dhCfg.RunningHubVideoNodeID = "13:video"
+	dhCfg.RunningHubAudioNodeID = "32:audio"
+	dhCfg.RunningHubLowCoinsThreshold = 200
+
+	dispatcher, err := NewDigitalHumanDispatcher(dhCfg)
+	require.NoError(t, err)
+
+	repo := newFakeDHJobRepo()
+	now := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+
+	repo.jobs["job-ok"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "job-ok", PublicID: "dhv_11111111111111111111111111111111",
+			NativeID: "rh-task-ok", Model: DigitalHumanModelInfiniteTalkFast,
+			Seconds: 45, State: "review", UserID: 10, CreatedAt: now.Add(-35 * time.Minute),
+		},
+		Provider: "runninghub", Size: "480x480", UpdatedAt: now.Add(-5 * time.Minute),
+	}
+	repo.jobs["job-fail"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "job-fail", PublicID: "dhv_22222222222222222222222222222222",
+			NativeID: "rh-task-timeout", Model: DigitalHumanModelInfiniteTalkPro,
+			Seconds: 55, State: "review", UserID: 10, CreatedAt: now.Add(-40 * time.Minute),
+		},
+		Provider: "runninghub", Size: "720x1280", UpdatedAt: now.Add(-10 * time.Minute),
+	}
+	repo.jobs["job-run"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "job-run", PublicID: "dhv_33333333333333333333333333333333",
+			NativeID: "rh-task-running", Model: DigitalHumanModelInfiniteTalkFast,
+			Seconds: 60, State: "review", UserID: 10, CreatedAt: now.Add(-70 * time.Minute),
+		},
+		Provider: "runninghub", Size: "480x480", UpdatedAt: now.Add(-10 * time.Minute),
+	}
+
+	feishu := &recordingFeishuSender{}
+	cfg := &config.Config{DigitalHuman: dhCfg}
+	gw := &OpenAIGatewayService{
+		cfg:              cfg,
+		usageBillingRepo: repo,
+		dhNow:            func() time.Time { return now },
+	}
+	gw.SetDigitalHumanDispatcher(func() *DigitalHumanDispatcher { return dispatcher })
+	gw.SetDigitalHumanAlertSender(feishu)
+
+	sum := gw.ReconcileDigitalHumanJobsOnce(context.Background())
+	require.Equal(t, 3, sum.ReviewScanned)
+	require.Equal(t, 1, sum.Recovered)
+	require.Equal(t, 1, sum.Refunded)
+	require.Equal(t, 1, sum.StillRunning)
+	require.True(t, sum.CoinChecked)
+	require.InDelta(t, 85.5, sum.RunningHubCoins, 1e-6)
+	require.Equal(t, 4, feishu.count()) // recovered + refunded + long-running + low-coins
+
+	require.Equal(t, "completed", repo.jobs["job-ok"].State)
+	require.Equal(t, "failed", repo.jobs["job-fail"].State)
+	require.Equal(t, "runninghub_1006", repo.jobs["job-fail"].FailureCode)
+	require.Equal(t, "review", repo.jobs["job-run"].State) // NOT falsely refunded while still running!
+
+	// Second immediate pass deduplicates alerts and coin check.
+	sum2 := gw.ReconcileDigitalHumanJobsOnce(context.Background())
+	require.Equal(t, 1, sum2.ReviewScanned)
+	require.Equal(t, 1, sum2.StillRunning)
+	require.Equal(t, 0, sum2.AlertsSent)
+	require.False(t, sum2.CoinChecked)
+}
+
+func TestDigitalHumanPlanSegmentsSilenceAndAlignment(t *testing.T) {
+	silences := []dhSilenceInterval{
+		{Start: 43.2, End: 44.0}, // midpoint 43.6 near nominal 45s
+		{Start: 87.5, End: 88.5}, // midpoint 88.0 near nominal 90s
+	}
+
+	// V2V 90s clip -> 2 balanced segments snapped to silence around 43.6s with 0.40s symmetric overlap.
+	v2v := planDigitalHumanSegments(90.0, silences, 45.0, 0.40, 25, false, false)
+	require.Len(t, v2v, 2)
+	require.InDelta(t, 43.6, v2v[0].CoreEnd, 0.05)
+	require.InDelta(t, 0.40, v2v[1].FadeInSec, 1e-6)
+	require.InDelta(t, 0.40, v2v[0].End-v2v[1].Start, 1e-6)
+
+	// A1 LatentSync 120s clip -> cuts strictly quantized to 16-frame multiples (0.64s @ 25fps).
+	a1 := planDigitalHumanSegments(120.0, silences, 40.0, 0.40, 25, false, true)
+	require.Len(t, a1, 3)
+	for _, w := range a1[:len(a1)-1] {
+		rem := math.Mod(w.CoreEnd, 0.64)
+		require.True(t, rem < 1e-6 || math.Abs(rem-0.64) < 1e-6, "A1 cut %.4f not 16-frame aligned", w.CoreEnd)
+	}
+
+	// I2V 90s clip -> chained tail-frame handoff at exact seg[0].HandoffSec == seg[1].Start.
+	i2v := planDigitalHumanSegments(90.0, silences, 45.0, 0.20, 25, true, false)
+	require.Len(t, i2v, 2)
+	require.InDelta(t, i2v[1].Start, i2v[0].HandoffSec, 1e-6)
+	require.InDelta(t, 0.20, i2v[1].FadeInSec, 1e-6)
+}
+
+func TestDigitalHumanRealFFmpegPingPongAndSeamlessStitch(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobeBin, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	// 1. Synthesize a 7.0s master audio with speech-like tone [0..3.1s], clear silence [3.1..3.9s], tone [3.9..7.0s].
+	masterAudio := filepath.Join(dir, "master.wav")
+	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
+		"-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.1",
+		"-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=48000:d=0.8",
+		"-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=3.1",
+		"-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[aout]",
+		"-map", "[aout]", "-c:a", "pcm_s16le", masterAudio,
+	)
+	require.NoError(t, err)
+
+	silences := detectAudioSilences(ctx, ffmpegBin, masterAudio, 7.0)
+	require.NotEmpty(t, silences, "expected silencedetect to find the 3.1s-3.9s silence gap")
+	require.InDelta(t, 3.5, (silences[0].Start+silences[0].End)*0.5, 0.35)
+
+	// 2. Synthesize a 2.5s base plate video and expand to 7.0s via seamless ping-pong loop.
+	shortPlate := filepath.Join(dir, "short_plate.mp4")
+	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
+		"-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2.5",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", shortPlate,
+	)
+	require.NoError(t, err)
+
+	continuous, err := prepareContinuousPlateVideo(ctx, ffmpegBin, ffprobeBin, shortPlate, dir, 7.0, 25)
+	require.NoError(t, err)
+	contProbe, err := probeMediaFile(ctx, ffprobeBin, continuous)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, contProbe.Duration, 7.0)
+
+	// 3. Create 2 rendered segments with intentional brightness drift (+10 luma) and 0.40s overlap,
+	//    verify handoff frame extraction + luma-aligned xfade stitch + master audio remux.
+	seg0 := filepath.Join(dir, "seg0.mp4")
+	seg1 := filepath.Join(dir, "seg1.mp4")
+	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
+		"-y", "-ss", "0", "-i", continuous, "-t", "3.70",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", seg0,
+	)
+	require.NoError(t, err)
+	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
+		"-y", "-ss", "3.30", "-i", continuous, "-t", "3.70",
+		"-vf", "eq=brightness=0.04",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", seg1,
+	)
+	require.NoError(t, err)
+
+	handoffPNG := filepath.Join(dir, "handoff.png")
+	require.NoError(t, extractHandoffFramePNG(ctx, ffmpegBin, seg0, 3.50, handoffPNG))
+
+	windows := []dhSegmentWindow{
+		{Index: 0, CoreStart: 0, CoreEnd: 3.5, Start: 0, End: 3.7, FadeInSec: 0},
+		{Index: 1, CoreStart: 3.5, CoreEnd: 7.0, Start: 3.3, End: 7.0, FadeInSec: 0.40},
+	}
+	stitched := filepath.Join(dir, "stitched.mp4")
+	require.NoError(t, stitchDigitalHumanSegments(ctx, ffmpegBin, ffprobeBin, []string{seg0, seg1}, windows, masterAudio, stitched, 25))
+
+	outProbe, err := probeMediaFile(ctx, ffprobeBin, stitched)
+	require.NoError(t, err)
+	require.Equal(t, 320, outProbe.Width)
+	require.Equal(t, 240, outProbe.Height)
+	require.InDelta(t, 25.0, outProbe.FPS, 0.5)
+	require.InDelta(t, 7.0, outProbe.Duration, 0.25)
+}

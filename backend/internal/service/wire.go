@@ -940,6 +940,7 @@ func ProvideOpsService(
 	scheduleFinanceLedger(financeLedger, timingWheel)
 	if openAIGatewayService != nil {
 		openAIGatewayService.SetDigitalHumanDispatcher(svc.DigitalHumanDispatcher)
+		openAIGatewayService.StartDigitalHumanReconciler()
 	}
 	return svc
 }

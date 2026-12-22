@@ -219,6 +219,56 @@ func (r digitalHumanVideoLedger) FindDigitalHumanJob(ctx context.Context, public
 		publicID, userID, keyID, groupID, service.BundleEntryGroupID(ctx)))
 }
 
+func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, error) {
+	defer func() { _ = rows.Close() }()
+	var out []*service.DigitalHumanVideoJob
+	for rows.Next() {
+		var j service.DigitalHumanVideoJob
+		var tier string
+		if err := rows.Scan(
+			&j.ID, &j.PublicID, &j.NativeID, &j.UserID, &j.BillingUserID, &j.TeamID,
+			&j.APIKeyID, &j.GroupID, &j.AccountID, &j.Model, &tier, &j.Seconds, &j.Resolution, &j.Size, &j.CropMode, &j.InputKind,
+			&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
+			&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
+			&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
+			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		j.Tier = service.DigitalHumanTier(tier)
+		j.Lane = service.VideoLaneDigitalHuman
+		out = append(out, &j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r digitalHumanVideoLedger) ListReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*service.DigitalHumanVideoJob, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT `+dhJobColumns+` FROM digital_human_video_jobs
+		WHERE state='review' ORDER BY updated_at ASC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanDigitalHumanJobRows(rows)
+}
+
+func (r digitalHumanVideoLedger) ListStalePendingDigitalHumanJobs(ctx context.Context, olderThan time.Time, limit int) ([]*service.DigitalHumanVideoJob, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT `+dhJobColumns+` FROM digital_human_video_jobs
+		WHERE state IN ('submitting','pending') AND updated_at < $1 ORDER BY updated_at ASC LIMIT $2`, olderThan, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanDigitalHumanJobRows(rows)
+}
+
 func (r digitalHumanVideoLedger) CompleteDigitalHumanJob(ctx context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error) {
 	return r.transitionDigitalHumanJob(ctx, id, "completed", provider, externalJobID, mediaObjectKey, "", "", "", billedSec, estimatedCostUSD)
 }
