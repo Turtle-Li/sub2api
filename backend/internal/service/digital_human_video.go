@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -1091,12 +1090,4 @@ func digitalHumanFailureMessage(code string) string {
 	default:
 		return "数字人视频生成失败，已自动退还冻结金额"
 	}
-}
-
-func digitalHumanSourceURLHostname(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
 }

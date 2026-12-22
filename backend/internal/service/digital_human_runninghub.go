@@ -377,7 +377,7 @@ func (a *dhAdapter) uploadRunningHubMedia(ctx context.Context, apiMode, sourceUR
 	if err != nil {
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}
 	}
-	defer fetchResp.Body.Close()
+	defer func() { _ = fetchResp.Body.Close() }()
 	if fetchResp.StatusCode < 200 || fetchResp.StatusCode >= 300 {
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}
 	}
@@ -429,7 +429,7 @@ func (a *dhAdapter) uploadRunningHubMedia(ctx context.Context, apiMode, sourceUR
 		}
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}
 	}
-	defer uploadResp.Body.Close()
+	defer func() { _ = uploadResp.Body.Close() }()
 	respBody, err := io.ReadAll(io.LimitReader(uploadResp.Body, rhUploadRespLimit+1))
 	if err != nil || len(respBody) > rhUploadRespLimit {
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}

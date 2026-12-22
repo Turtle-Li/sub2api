@@ -54,38 +54,23 @@ CREATE INDEX IF NOT EXISTS digital_human_video_key_active_idx
 
 ALTER TABLE video_studio_jobs
     DROP CONSTRAINT IF EXISTS video_studio_jobs_seconds_check,
-    ADD CONSTRAINT video_studio_jobs_seconds_check CHECK (
-        (model IN ('dh-latentsync-lite', 'dh-infinitetalk-fast', 'dh-infinitetalk-pro') AND seconds BETWEEN 5 AND 60) OR
-        (model IN ('wan/wan3.0-video', 'wan/wan3.0-video-prime') AND seconds BETWEEN 2 AND 30) OR
-        (model IN ('wan/wan2.7-t2v', 'wan/wan2.7-i2v', 'wan/wan2.7-r2v') AND seconds BETWEEN 2 AND 15) OR
-        (model IN ('seedance-2.5', 'seedance-2.5-portrait', 'seedance-2.5-flash') AND seconds BETWEEN 5 AND 30) OR
-        (model IN ('seedance-2.0', 'seedance-2.0-fast', 'seedance-2.0-mini') AND seconds BETWEEN 4 AND 15) OR
-        (model IN ('kling-4.5', 'kling-4.5-ref') AND seconds BETWEEN 4 AND 45) OR
-        (model = 'muse-video' AND seconds BETWEEN 4 AND 30) OR
-        (model NOT IN (
-            'dh-latentsync-lite', 'dh-infinitetalk-fast', 'dh-infinitetalk-pro',
-            'seedance-2.5', 'seedance-2.5-portrait', 'seedance-2.5-flash',
-            'seedance-2.0', 'seedance-2.0-fast', 'seedance-2.0-mini',
-            'kling-4.5', 'kling-4.5-ref',
-            'muse-video',
-            'wan/wan3.0-video', 'wan/wan3.0-video-prime',
-            'wan/wan2.7-t2v', 'wan/wan2.7-i2v', 'wan/wan2.7-r2v'
-        ) AND seconds BETWEEN 4 AND 15)
-    );
+    ADD CONSTRAINT video_studio_jobs_seconds_check CHECK (seconds BETWEEN 1 AND 120);
 
 CREATE OR REPLACE FUNCTION video_studio_directory_card(g groups) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN g.deleted_at IS NULL AND g.status = 'active' AND g.platform = 'openai'
         AND g.subscription_type = 'standard' AND g.allow_image_generation
-        AND (g.models_list_config->'models') ?| ARRAY[
-            'seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash',
-            'seedance-2.0','seedance-2.0-fast','seedance-2.0-mini',
-            'kling-4.5','kling-4.5-ref',
-            'muse-video','minimax/h3','kling-video-v3',
-            'wan/wan3.0-video','wan/wan3.0-video-prime',
+        AND NOT (
+            COALESCE((g.models_list_config->>'enabled')::boolean, false)
+            AND g.models_list_config->'models' = '["seedance-2.0-mini"]'::jsonb
+        )
+        AND ((g.models_list_config->'models') ?| ARRAY[
+            'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime',
             'wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v',
-            'dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro'
-        ]
+            'dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro']
+          OR EXISTS (SELECT 1 FROM video_model_registry_models m WHERE (g.models_list_config->'models') ? m.model_id)
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.models_list_config->'models')='array' THEN g.models_list_config->'models' ELSE '[]' END) x(id)
+                     WHERE lower(btrim(x.id)) ~ '^((seedance|kling|vidu|veo|sora|hailuo|luma|runway|pika|pixverse|jimeng|wanx)[-_.]|(wan/|minimax/h))' AND lower(btrim(x.id)) !~ '(^$|[*]|(^|[-_/.:])(t2i|i2i|chat|embedding|tts|whisper|audio)([-_/.:]|$)|(^|[-_/.:])images?($|[-_.:]([0-9]|pro|edit|alpha|gen)))'))
     THEN jsonb_build_object(
         'id',g.id,'sort_order',g.sort_order,'is_exclusive',g.is_exclusive,
         'status',g.status,'platform',g.platform,'subscription_type',g.subscription_type,

@@ -161,15 +161,18 @@ func TestMediaStudioVideoAdminReportsLocalBindings(t *testing.T) {
 	cfg := &config.Config{Gateway: config.GatewayConfig{GoodPutVideoPublicGroupID: 46, VideoStudioH3GroupID: 46, GoodPutVideoWanGroupID: 58}}
 	view := MediaStudioVideoAdminConfig(cfg)
 	require.False(t, view.Enabled)
-	require.Len(t, view.Models, 16)
-	require.Equal(t, CCVideoModel, view.Models[8].ID)
-	require.False(t, view.Models[8].DispatchEnabled)
-	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, view.Models[8].PriceTiers)
-	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, view.Models[8].OfficialPriceTiers)
+	require.Len(t, view.Models, 19)
 	byID := map[string]MediaStudioAdminVideoModel{}
 	for _, m := range view.Models {
 		byID[m.ID] = m
 	}
+	require.Equal(t, CCVideoModel, byID[CCVideoModel].ID)
+	require.False(t, byID[CCVideoModel].DispatchEnabled)
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, byID[CCVideoModel].PriceTiers)
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, byID[CCVideoModel].OfficialPriceTiers)
+	require.Equal(t, []string{"480p"}, byID[DigitalHumanModelLatentSyncLite].PriceTiers)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, byID[DigitalHumanModelInfiniteTalkFast].PriceTiers)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, byID[DigitalHumanModelInfiniteTalkPro].PriceTiers)
 	require.Equal(t, []string{"480p", "720p"}, byID[CCVideoPortraitModel].PriceTiers)
 	require.Equal(t, []string{"480p", "720p"}, byID[CCVideoPortraitModel].OfficialPriceTiers)
 	require.Equal(t, []string{"480p", "720p"}, byID[CCVideoFlashModel].PriceTiers)

@@ -139,7 +139,7 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 		}
 		return out, a.failure("TRANSPORT_ERROR", acceptedID)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	const limit = 1 << 20
 	out.status, out.location = resp.StatusCode, resp.Header.Get("Location")
 	out.body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))

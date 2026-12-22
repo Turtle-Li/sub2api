@@ -448,12 +448,13 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
 			CropModes: m.CropModes, DefaultCropMode: m.DefaultCropMode, SupportsPlateVideo: m.SupportsPlateVideo, SupportsPortraitImage: m.SupportsPortraitImage,
 		}
-		if m.Provider == "cc" {
+		switch m.Provider {
+		case "cc":
 			p.Family, p.RegistryRevisionID = m.Family, m.RegistryRevisionID
 			p.Resolutions, p.Ratios, p.PriceTiers = m.Resolutions, m.Ratios, m.PriceTiers
 			p.DisplayPriority, p.SupportsMedia, p.FrameRefExclusive = m.DisplayPriority, &m.SupportsMedia, &m.FrameRefExclusive
 			p.ConcurrencyScope = "group"
-		} else if m.Provider == VideoLaneDigitalHuman {
+		case VideoLaneDigitalHuman:
 			p.Family = VideoLaneDigitalHuman
 			p.PriceTiers = slices.Clone(m.PriceTiers)
 			p.DisplayPriority = m.DisplayPriority

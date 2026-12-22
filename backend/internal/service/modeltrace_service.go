@@ -32,15 +32,15 @@ const (
 
 // ModelTraceRecord represents one single probe execution record.
 type ModelTraceRecord struct {
-	DetectedModel      string                    `json:"detected_model"`
-	Detector           string                    `json:"detector,omitempty"`
-	Probability        float64                   `json:"probability"`
-	ProbabilityStatus  string                    `json:"probability_status,omitempty"`
-	LatencyMs          int64                     `json:"latency_ms"`
-	TestedAt           time.Time                 `json:"tested_at"`
-	Error              string                    `json:"error,omitempty"`
-	Requests           []ModelTraceRequestRecord `json:"requests,omitempty"`
-	ExpectedModel      string                    `json:"expected_model,omitempty"`
+	DetectedModel         string                    `json:"detected_model"`
+	Detector              string                    `json:"detector,omitempty"`
+	Probability           float64                   `json:"probability"`
+	ProbabilityStatus     string                    `json:"probability_status,omitempty"`
+	LatencyMs             int64                     `json:"latency_ms"`
+	TestedAt              time.Time                 `json:"tested_at"`
+	Error                 string                    `json:"error,omitempty"`
+	Requests              []ModelTraceRequestRecord `json:"requests,omitempty"`
+	ExpectedModel         string                    `json:"expected_model,omitempty"`
 	MatchStatus           string                    `json:"match_status,omitempty"`
 	MismatchSeverity      string                    `json:"mismatch_severity,omitempty"`
 	AccountPaused         bool                      `json:"account_paused,omitempty"`
