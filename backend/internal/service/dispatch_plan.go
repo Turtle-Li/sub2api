@@ -268,14 +268,16 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 }
 
 // ccTariffRequiresV4 reports whether a CC video group tariff uses v4-only
-// billing semantics (3-key hybrid ramp including legacy per-second keys, or
-// single-tier per-second override on a base_plus_second model) that older v3
-// binaries would price differently.
+// billing semantics (3-key hybrid ramp including legacy per-second keys or
+// sub-cent runtime ramp steps, or single-tier per-second override on a
+// base_plus_second model) that older v3 binaries would price differently.
 func ccTariffRequiresV4(m ccModelSpec, tiers map[string]float64) bool {
 	t := ccTariff{model: m.ID, spec: m, userPrices: tiers, factor: 1}
 	for _, res := range m.Resolutions {
-		hasSec, hasBS, _ := validCCTierTariffKeys(tiers, res)
-		hasAnySec := hasSec || t.userSecondPrice(res, false) > 0 || t.userSecondPrice(res, true) > 0
+		basePrice, basePresent := tiers[res+":base"]
+		stepPrice, stepPresent := tiers[res+":step"]
+		hasBS := basePresent && stepPresent && finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice)
+		hasAnySec := t.userSecondPrice(res, false) > 0 || t.userSecondPrice(res, true) > 0
 		if hasAnySec && hasBS {
 			return true
 		}

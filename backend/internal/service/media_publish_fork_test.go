@@ -1067,7 +1067,8 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 0, h.repo.applyCount)
 
-		// All three legacy per-second suffixes paired with base+step must also hit CAPABILITY_GATE_BLOCKED under v2.
+		// All three legacy per-second suffixes paired with base+step must hit CAPABILITY_GATE_BLOCKED
+		// in both Plan and Apply under v2.
 		for _, legacyKey := range []string{"480p:nv:second", "480p:av:second", "480p:all:second"} {
 			legacyReq := hybridReq
 			legacyReq.Pricing = &MediaPublishPricingInput{
@@ -1082,9 +1083,27 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 			legacyPlan, err := h.svc.Plan(t.Context(), legacyReq)
 			require.NoError(t, err)
 			require.Contains(t, legacyPlan.Blockers, "CAPABILITY_GATE_BLOCKED", "legacy key %s must require v4", legacyKey)
+			_, err = h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+				MediaPublishPlanRequest: legacyReq,
+				PlanID:                  legacyPlan.PlanID,
+				Confirm:                 true,
+			})
+			require.Error(t, err, "legacy key %s Apply must be rejected under v2", legacyKey)
+			require.Equal(t, 0, h.repo.applyCount)
 		}
 
-		// Plain admin group pricing update path must also reject v4 tariffs before registry v4.
+		// Plain admin group pricing update path must reject all runtime-active v4 tariffs under v2
+		// (including sub-cent step=0.005, zero standard key + legacy second key, and wildcard match)
+		// with 409 CAPABILITY_GATE_BLOCKED, while NOT blocking unrelated non-video wildcard cards.
+		assertCapBlocked := func(name string, cards []ChannelModelPricing) {
+			t.Helper()
+			_, err := normalizeGroupModelPricing(PlatformOpenAI, cards)
+			require.Error(t, err, "%s must be blocked under v2", name)
+			var appErr *infraerrors.ApplicationError
+			require.ErrorAs(t, err, &appErr, "%s must return ApplicationError", name)
+			require.Equal(t, int32(http.StatusConflict), appErr.Code, "%s status", name)
+			require.Equal(t, "CAPABILITY_GATE_BLOCKED", appErr.Reason, "%s reason", name)
+		}
 		v4Card := []ChannelModelPricing{{
 			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
 			Intervals: []PricingInterval{
@@ -1094,8 +1113,41 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
 			},
 		}}
-		_, err = normalizeGroupModelPricing(PlatformOpenAI, v4Card)
-		require.Error(t, err)
+		assertCapBlocked("legacy_nv_second_hybrid", v4Card)
+		assertCapBlocked("sub_cent_step_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.005)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		assertCapBlocked("zero_std_key_with_legacy_second_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0)},
+				{TierLabel: "480p:nv:second", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		assertCapBlocked("wildcard_cny_video_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"kling-4.5*"}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		// Non-video wildcard per_request card must NOT be falsely blocked by CC video v4 gate (P2-01).
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"*"}, BillingMode: BillingModePerRequest, Currency: PricingCurrencyCNY,
+			PerRequestPrice: ptrF64(1.0),
+		}})
+		require.NoError(t, err)
 
 		// Once the active registry has persisted v4 capability, Plan has zero blockers and Apply commits cleanly.
 		v4Payload := original.payload

@@ -1285,6 +1285,9 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 	}
 	if reg := currentRegistry(); reg != nil && reg.payload.RequiredCapability < 4 {
 		for _, entry := range out {
+			if entry.BillingMode != BillingModeVideo || !strings.EqualFold(strings.TrimSpace(entry.Currency), PricingCurrencyCNY) {
+				continue
+			}
 			for _, spec := range reg.models {
 				matched := false
 				for _, pat := range entry.Models {
