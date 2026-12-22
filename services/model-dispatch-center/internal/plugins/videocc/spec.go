@@ -138,6 +138,45 @@ func parseSKUDurationBounds(desc string, modelMin, modelMax int) (int, int, bool
 	return lo, hi, true
 }
 
+// parseMergedSKUDurationBounds intersects duration constraints across one or more
+// descriptions (e.g. merged duplicate SKU rows separated by newlines) with [modelMin, modelMax].
+// Returns ok=false if any description or their combined intersection leaves zero valid seconds.
+func parseMergedSKUDurationBounds(descs []string, modelMin, modelMax int) (int, int, bool) {
+	lo, hi := modelMin, modelMax
+	if lo < 1 || hi < lo {
+		return lo, hi, true
+	}
+	for _, desc := range descs {
+		if strings.TrimSpace(desc) == "" {
+			continue
+		}
+		var ok bool
+		lo, hi, ok = parseSKUDurationBounds(desc, lo, hi)
+		if !ok {
+			return 0, 0, false
+		}
+	}
+	return lo, hi, true
+}
+
+// mergeSKUDescriptions produces a deterministic, order-independent description string
+// retaining every distinct non-empty upstream description for a physical SKU so duplicate
+// offers cannot drop duration or parameter constraints via lexicographic deduplication.
+func mergeSKUDescriptions(descs []string) string {
+	nonEmpty := make([]string, 0, len(descs))
+	for _, d := range descs {
+		if strings.TrimSpace(d) != "" {
+			nonEmpty = append(nonEmpty, d)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return ""
+	}
+	slices.Sort(nonEmpty)
+	nonEmpty = slices.Compact(nonEmpty)
+	return strings.Join(nonEmpty, "\n")
+}
+
 func unfamiliar(text string) bool {
 	for _, m := range keywords.FindAllStringSubmatch(text, -1) {
 		switch strings.ToLower(m[1]) {

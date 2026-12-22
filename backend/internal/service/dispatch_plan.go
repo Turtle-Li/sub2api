@@ -260,14 +260,24 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	}
 	p.RequiredCapability = requiredRegistryCapability(p)
 	for _, u := range v.Updates {
-		for _, res := range m.Resolutions {
-			hasSec, hasBS, ok := validCCTierTariffKeys(u.Tiers, res)
-			if ok && (hasSec && hasBS || (hasSec && !hasBS && m.PricingMode == "base_plus_second")) {
-				p.RequiredCapability = max(4, p.RequiredCapability)
-			}
+		if ccTariffRequiresV4(m, u.Tiers) {
+			p.RequiredCapability = max(4, p.RequiredCapability)
 		}
 	}
 	return compileRegistry(uuid.NewString(), current.version+1, p)
+}
+
+// ccTariffRequiresV4 reports whether a CC video group tariff uses v4-only
+// billing semantics (3-key hybrid ramp or single-tier per-second override on a
+// base_plus_second model) that older v3 binaries would price differently.
+func ccTariffRequiresV4(m ccModelSpec, tiers map[string]float64) bool {
+	for _, res := range m.Resolutions {
+		hasSec, hasBS, ok := validCCTierTariffKeys(tiers, res)
+		if ok && (hasSec && hasBS || (hasSec && !hasBS && m.PricingMode == "base_plus_second")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Plan and Apply share the exact same validator, including the existing media

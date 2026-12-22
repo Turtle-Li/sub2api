@@ -665,4 +665,90 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 			t.Fatalf("expected L3 quarantine proposal on disjoint restore, err=%v props=%+v", err, props)
 		}
 	})
+
+	t.Run("fifth_review_P1-02_duplicate_sku_offers_merge_duration_constraints_order_independently", func(t *testing.T) {
+		// 1) Archive restore path with duplicate offers in both orders: [empty, disjoint] and [disjoint, empty].
+		at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		b := legacy("seedance-2.5", "per_second", 0, map[string]N{"480p": "0.33", "720p:base": "7.60", "720p:step": "0.12"}, "480p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 30, 5
+		b.Model.ArchivedResolutions = map[string]time.Time{"720p": at}
+		o480 := channel(&b, "cc-sd2.5-480", "480p", "all", "second", "0.18")
+		o720Empty := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 30
+			if b.SKUs[i].Res == "720p" {
+				b.SKUs[i].Status = "archived"
+				b.SKUs[i].ArchivedAt = &at
+			}
+		}
+		o720Empty.Description = ""
+		o720Disjoint := o720Empty
+		o720Disjoint.Description = "最低45秒，按次计费"
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		for name, rows := range map[string][]offer{
+			"restore_empty_first":    {o480, o720Empty, o720Disjoint},
+			"restore_disjoint_first": {o480, o720Disjoint, o720Empty},
+		} {
+			obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+				Raw:     plugin.JSON(map[string]any{"success": true, "data": rows}),
+				Catalog: cat,
+			})
+			if err != nil {
+				t.Fatalf("%s normalize: %v", name, err)
+			}
+			var got plugin.Observation
+			for _, o := range obs {
+				if o.SKU == "cc-sd2.5-t-720" {
+					got = o
+				}
+			}
+			if got.Risk != plugin.L3 || !strings.Contains(got.Issue, "无交集") {
+				t.Fatalf("%s: expected L3 disjoint observation, got %+v", name, got)
+			}
+			props, err := plg.Propose(context.Background(), obs, cat)
+			if err != nil || len(props) != 1 || props[0].Risk != plugin.L3 || props[0].Action != "" {
+				t.Fatalf("%s: expected L3 quarantine proposal, err=%v props=%+v", name, err, props)
+			}
+		}
+
+		// 2) Newly discovered SKU path with duplicate offers in both orders.
+		b2 := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.54"}, "720p")
+		b2.Model.Min, b2.Model.Max, b2.Model.Default = 5, 30, 5
+		o720 := channel(&b2, "cc-sd2.6-720", "720p", "all", "second", "0.30")
+		b2.SKUs[0].Min, b2.SKUs[0].Max = 5, 30
+		addEmpty := offer{Name: "cc-sd2.6-1080", Price: 0.40, Groups: []string{"default"}, Description: ""}
+		addDisjoint := offer{Name: "cc-sd2.6-1080", Price: 0.40, Groups: []string{"default"}, Description: "支持 40-60 秒"}
+		cat2 := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b2.Model}, SKUs: b2.SKUs}),
+			Groups:   plugin.JSON(b2.Groups),
+		}
+		for name, rows := range map[string][]offer{
+			"new_sku_empty_first":    {o720, addEmpty, addDisjoint},
+			"new_sku_disjoint_first": {o720, addDisjoint, addEmpty},
+		} {
+			obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+				Raw:     plugin.JSON(map[string]any{"success": true, "data": rows}),
+				Catalog: cat2,
+			})
+			if err != nil {
+				t.Fatalf("%s normalize: %v", name, err)
+			}
+			var got plugin.Observation
+			for _, o := range obs {
+				if o.SKU == "cc-sd2.6-1080" {
+					got = o
+				}
+			}
+			if got.Risk != plugin.L3 || !strings.Contains(got.Issue, "交集") {
+				t.Fatalf("%s: expected L3 disjoint new-SKU observation, got %+v", name, got)
+			}
+			props, err := plg.Propose(context.Background(), obs, cat2)
+			if err != nil || len(props) != 1 || props[0].Risk != plugin.L3 || props[0].Action != "" {
+				t.Fatalf("%s: expected L3 quarantine proposal on disjoint new SKU, err=%v props=%+v", name, err, props)
+			}
+		}
+	})
 }

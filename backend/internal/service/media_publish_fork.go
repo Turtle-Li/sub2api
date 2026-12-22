@@ -1982,6 +1982,17 @@ func (s *MediaPublishService) computePlan(ctx context.Context, req MediaPublishP
 		case "invalid":
 			blockers = append(blockers, "PRICING_INVALID")
 		}
+		// Never allow manual media publish to introduce v4-only tariff semantics
+		// (3-key hybrid ramp or per-second override on a base_plus_second model)
+		// before the active registry has persisted capability v4 across the cluster.
+		if kind == MediaPlazaKindVideo && groupAfter != nil {
+			if spec, known := ccModelSpecFor(model); known {
+				tariff := ccPriceTableForSKUs(groupAfter, model, 1, nil, nil)
+				if ccTariffRequiresV4(spec, tariff.userPrices) && currentRegistry().payload.RequiredCapability < 4 {
+					blockers = append(blockers, "CAPABILITY_GATE_BLOCKED")
+				}
+			}
+		}
 	}
 
 	// 3. Simulate Account upstream SKU patches (B1, H2, M3, M4, M5, L7 hardened).

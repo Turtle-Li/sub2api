@@ -130,6 +130,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		names = Names
 	}
 	physical := map[string]offer{}
+	descriptions := map[string][]string{}
 	conflicts := map[string]bool{}
 	present := map[string]bool{}
 	presentTier := map[string]bool{}
@@ -144,6 +145,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		if !ok {
 			continue
 		}
+		descriptions[id] = append(descriptions[id], r.Description)
 		if prev, exists := physical[id]; exists {
 			if prev.cost != r.cost || prev.material != r.material || prev.Unit != r.Unit || prev.Billing != r.Billing {
 				conflicts[id] = true
@@ -153,6 +155,10 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 		}
 		physical[id] = r
+	}
+	for id, row := range physical {
+		row.Description = mergeSKUDescriptions(descriptions[id])
+		physical[id] = row
 	}
 	var out []plugin.Observation
 	for _, id := range slices.Sorted(maps.Keys(physical)) {
@@ -190,7 +196,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			skuMin, skuMax, durationOK := x.Min, x.Max, true
 			if exists && m.Min > 0 && m.Max >= m.Min {
-				parsedMin, parsedMax, ok := parseSKUDurationBounds(row.Description, m.Min, m.Max)
+				parsedMin, parsedMax, ok := parseMergedSKUDurationBounds(strings.Split(row.Description, "\n"), m.Min, m.Max)
 				durationOK = ok
 				if ok {
 					if known {
@@ -286,7 +292,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				x.Cost = row.cost
-				parsedMin, parsedMax, durationOK := parseSKUDurationBounds(row.Description, m.Min, m.Max)
+				parsedMin, parsedMax, durationOK := parseMergedSKUDurationBounds(strings.Split(row.Description, "\n"), m.Min, m.Max)
 				if !durationOK {
 					continue
 				}

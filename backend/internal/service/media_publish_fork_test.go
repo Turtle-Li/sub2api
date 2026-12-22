@@ -1021,4 +1021,63 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, plan.Blockers, "POLICY_LIMIT_EXCEEDED")
 	})
+
+	// Fifth Codex review P1-01: manual media publish cannot introduce v4 hybrid tariff before registry reaches v4.
+	t.Run("V4_hybrid_tariff_blocked_until_registry_v4_and_kept_across_dispatch_updates", func(t *testing.T) {
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		v2Payload := original.payload
+		v2Payload.RequiredCapability = 2
+		v2Reg, err := compileRegistry("media-publish-v2", 1, v2Payload)
+		require.NoError(t, err)
+		installRegistry(v2Reg)
+
+		h := newPublishHarness(t)
+		hybridReq := MediaPublishPlanRequest{
+			Kind:    "video",
+			Model:   CCVideoKling45Model,
+			GroupID: 50,
+			Phase:   MediaPublishPhaseStage,
+			Pricing: &MediaPublishPricingInput{
+				Currency: PricingCurrencyCNY,
+				Tiers: map[string]float64{
+					"480p":       0.29,
+					"480p:base":  5.30,
+					"480p:step":  0.06,
+					"1080p":      0.45,
+					"1080p:base": 8.30,
+					"1080p:step": 0.09,
+				},
+			},
+		}
+		planV2, err := h.svc.Plan(t.Context(), hybridReq)
+		require.NoError(t, err)
+		require.Contains(t, planV2.Blockers, "CAPABILITY_GATE_BLOCKED")
+
+		// Once the active registry has persisted v4 capability, manual hybrid publish is permitted.
+		v4Payload := original.payload
+		v4Payload.RequiredCapability = 4
+		v4Reg, err := compileRegistry("media-publish-v4", 2, v4Payload)
+		require.NoError(t, err)
+		installRegistry(v4Reg)
+
+		planV4, err := h.svc.Plan(t.Context(), hybridReq)
+		require.NoError(t, err)
+		require.NotContains(t, planV4.Blockers, "CAPABILITY_GATE_BLOCKED")
+
+		// Subsequent unrelated dispatch cost update must preserve capability v4.
+		otherModel := v4Reg.models[CCVideoModel]
+		otherSKUs := slices.Clone(v4Reg.skus[CCVideoModel])
+		nextReg, err := candidateRegistry(v4Reg, dispatchProposal{
+			Domain: "video.cc", Site: "site", Proposal: "unrelated-cost", Action: "upsert_model", Requested: "l2", Required: 2,
+			Video: &dispatchVideo{
+				Model:   otherModel,
+				SKUs:    otherSKUs,
+				Updates: []dispatchUpdate{{Group: 50, Expected: 1, Owner: "dispatch", Action: "keep"}},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 4, nextReg.payload.RequiredCapability)
+	})
 }
