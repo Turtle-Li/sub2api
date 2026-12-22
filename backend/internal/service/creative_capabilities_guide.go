@@ -22,6 +22,7 @@ var (
 		"gemini-3-pro-image",
 		"wan2.7-image",
 		"wan2.7-image-pro",
+		KieSeedream55Model,
 		"doubao-seedream-5-0-pro-260628",
 		"doubao-seedream-5-0-lite-260128",
 		"doubao-seedream-5.0",
@@ -137,6 +138,13 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 				Label:   "混元图像",
 				Tags:    []string{"中文理解强", "国风写实", "高性价比"},
 				BestFor: "中文创意海报、国风场景与本土化商业插画",
+			}
+		case strings.Contains(id, "seedream") && strings.Contains(id, "5-5"):
+			g = capabilityModelGuide{
+				Label:       "即梦 Seedream 5.5",
+				Tags:        []string{"最新代", "高性价比", "中文场景强"},
+				BestFor:     "旗舰商业海报、人物精修与多图参考高质感视觉",
+				Recommended: true,
 			}
 		case strings.Contains(id, "seedream") && strings.Contains(id, "pro"):
 			g = capabilityModelGuide{

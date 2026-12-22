@@ -62,9 +62,12 @@ func kieModelMap(a *Account) map[string]string {
 	// An explicit map is an allowlist; default aliases apply only when absent.
 	models := map[string]string{}
 	add := func(k, v string) {
-		if k = strings.ToLower(strings.TrimSpace(k)); k != "" && strings.TrimSpace(v) != "" {
-			models[k] = strings.TrimSpace(v)
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.TrimSpace(v)
+		if k == "" || v == "" || isKieImageModel(k) || IsBatchImageModel(k) {
+			return
 		}
+		models[k] = v
 	}
 	switch m := a.Credentials["model_mapping"].(type) {
 	case map[string]any:

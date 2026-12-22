@@ -259,6 +259,9 @@ func (e *bridgeImageExecutor) executeGoodPutWanImage(ctx context.Context, accoun
 	// Enforce GoodPut price ceiling before spending or marking attempt started.
 	rat, ok := e.resolveGoodPutWanImagePrice(ctx, account)
 	if !ok || rat.Cmp(big.NewRat(goodPutWanImageHardCeilingCents, 100)) > 0 {
+		if ok && e.gateway != nil {
+			notifyGoodPutCeilingBlocked(e.gateway.cfg, GoodPutWanImageModel, fmt.Sprintf("GoodPut 生图单价 ¥%s/张 超过安全天花板 ¥0.20/张", rat.FloatString(2)))
+		}
 		return nil, errors.New("goodput wan2.7-image price unavailable or exceeds ceiling")
 	}
 
@@ -435,42 +438,66 @@ func batchImageRequestHasReferences(req BatchImageSubmitRequest) bool {
 }
 
 // orderWanImageAccounts prioritizes GoodPut when text-only wan2.7-image is
-// strictly cheaper than official Aliyun pricing (<= ¥0.19/image), falls back
-// to VSO first if GoodPut returns to official list price (¥0.20), and skips
-// GoodPut completely when reference images are present or price exceeds ¥0.20.
+// strictly cheaper than official Aliyun pricing (<= ¥0.19/image), prefers Kie.ai
+// ahead of official VSO when reference images are present, for wan2.7-image-pro,
+// or when GoodPut returns to official list price (¥0.20), and skips GoodPut
+// completely when reference images are present or price exceeds ¥0.20.
 func orderWanImageAccounts(ctx context.Context, provider BatchImageProvider, accounts []Account, model string, hasReferences bool) []Account {
-	if model != GoodPutWanImageModel || len(accounts) == 0 {
+	if len(accounts) == 0 {
+		return accounts
+	}
+	if model == KieWan27ImageProModel {
+		var kie []Account
+		var other []Account
+		for _, account := range accounts {
+			if isKieImageAccount(&account, model) {
+				kie = append(kie, account)
+			} else {
+				other = append(other, account)
+			}
+		}
+		return append(kie, other...)
+	}
+	if model != GoodPutWanImageModel {
 		return accounts
 	}
 	var goodPut []Account
-	var vso []Account
+	var kie []Account
+	var other []Account
 	for _, account := range accounts {
-		if isGoodPutWanImageAccount(&account, model) {
+		switch {
+		case isGoodPutWanImageAccount(&account, model):
 			goodPut = append(goodPut, account)
-		} else {
-			vso = append(vso, account)
+		case isKieImageAccount(&account, model):
+			kie = append(kie, account)
+		default:
+			other = append(other, account)
 		}
 	}
+	nonGoodPut := append(kie, other...)
 	if len(goodPut) == 0 {
-		return vso
+		return nonGoodPut
 	}
 	if hasReferences {
-		return vso
+		return nonGoodPut
 	}
 	p, ok := provider.(*OpenAIImagesBatchProvider)
 	if !ok {
-		return vso
+		return nonGoodPut
 	}
 	exec, ok := p.executor.(*bridgeImageExecutor)
 	if !ok || !exec.goodPutWanImageAvailable() {
-		return vso
+		return nonGoodPut
 	}
 	rat, verified := exec.resolveGoodPutWanImagePrice(ctx, &goodPut[0])
 	if !verified || rat.Cmp(big.NewRat(goodPutWanImageHardCeilingCents, 100)) > 0 {
-		return vso
+		if verified && exec.gateway != nil {
+			notifyGoodPutCeilingBlocked(exec.gateway.cfg, GoodPutWanImageModel, fmt.Sprintf("GoodPut 生图单价 ¥%s/张 超过安全天花板 ¥0.20/张（已自动切换至备用渠道）", rat.FloatString(2)))
+		}
+		return nonGoodPut
 	}
 	if rat.Cmp(big.NewRat(goodPutWanImagePreferCents, 100)) <= 0 {
-		return append(goodPut, vso...)
+		return append(goodPut, nonGoodPut...)
 	}
-	return append(vso, goodPut...)
+	return append(nonGoodPut, goodPut...)
 }

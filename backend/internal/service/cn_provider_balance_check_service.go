@@ -39,6 +39,13 @@ type CNProviderBalanceCheckService struct {
 	stopCh         chan struct{}
 	stopOnce       sync.Once
 	wg             sync.WaitGroup
+
+	goodPutMu          sync.Mutex
+	goodPutLastCheckAt time.Time
+	goodPutAlertedAt   map[int64]time.Time
+	goodPutCheckEvery  time.Duration
+	goodPutAlertSender FeishuPaymentTextSender
+	goodPutNow         func() time.Time
 }
 
 // NewCNProviderBalanceCheckService 构造周期余额/额度检测服务。
@@ -229,6 +236,7 @@ func (s *CNProviderBalanceCheckService) runOnce() {
 	if paused > 0 || cleared > 0 {
 		log.Printf("[CNBalance] paused=%d cleared=%d (threshold=%.2f)", paused, cleared, threshold)
 	}
+	s.checkGoodPutBalancesIfDue(ctx)
 }
 
 // accountProbeCheck 是走账号接口探测的平台的周期检测函数。

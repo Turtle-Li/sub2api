@@ -20,6 +20,7 @@ import (
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/llm"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/videocc"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/pricewatch"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
 )
 
@@ -109,6 +110,10 @@ func run(c config.Config) error {
 		mc.Run(ctx)
 	})
 	wg.Go(func() { k.Run(ctx, c.Poll) })
+	if c.PriceWatch.Enabled {
+		pw := pricewatch.New(public, db, fs, c.PriceWatch)
+		wg.Go(func() { pw.Run(ctx) })
+	}
 	if c.FeishuLongConn {
 		wg.Go(func() {
 			if err := fs.RunLongConn(ctx); err != nil && ctx.Err() == nil {

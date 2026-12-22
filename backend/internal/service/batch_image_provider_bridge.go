@@ -67,6 +67,21 @@ func newBridgeImagesProvider(cfg *config.Config, store BatchImageProviderObjectS
 			e.models[GoodPutWanImageModel] = defaultGoodPutWanImageBridgeModel()
 		}
 	}
+	if e.kieImageAvailable() {
+		switch provider {
+		case BatchImageProviderSeedream:
+			if _, ok := e.models[KieSeedream55Model]; !ok {
+				e.models[KieSeedream55Model] = defaultKieSeedream55BridgeModel()
+			}
+		case BatchImageProviderWan:
+			if existing, ok := e.models[GoodPutWanImageModel]; !ok || existing.MaxReferenceImages == 0 {
+				e.models[GoodPutWanImageModel] = defaultKieWan27ImageBridgeModel()
+			}
+			if _, ok := e.models[KieWan27ImageProModel]; !ok {
+				e.models[KieWan27ImageProModel] = defaultKieWan27ImageProBridgeModel()
+			}
+		}
+	}
 	p := NewOpenAIImagesBatchProvider(store, e, batchImageOpenAIStoragePrefix(cfg))
 	p.providerName = provider
 	return p
@@ -82,7 +97,7 @@ func (e *bridgeImageExecutor) pythonBridgeAvailable() bool {
 	return err == nil && !info.IsDir() && info.Mode()&0111 != 0 && e.gateway != nil && e.gateway.concurrencyService != nil && len(e.models) > 0
 }
 func (e *bridgeImageExecutor) available() bool {
-	return e.pythonBridgeAvailable() || e.goodPutWanImageAvailable()
+	return e.pythonBridgeAvailable() || (e.provider == BatchImageProviderWan && e.goodPutWanImageAvailable()) || e.kieImageAvailable()
 }
 func (e *bridgeImageExecutor) validate(r OpenAIImageBatchItemRequest) error {
 	m, ok := e.models[r.Model]
@@ -99,6 +114,9 @@ func (e *bridgeImageExecutor) validate(r OpenAIImageBatchItemRequest) error {
 func (e *bridgeImageExecutor) Execute(ctx context.Context, a *Account, r OpenAIImageBatchItemRequest, before func() error) (*OpenAIImageBatchItemResult, error) {
 	if e.provider == BatchImageProviderWan && isGoodPutWanImageAccount(a, r.Model) {
 		return e.executeGoodPutWanImage(ctx, a, r, before)
+	}
+	if isKieImageAccount(a, r.Model) {
+		return e.executeKieImage(ctx, a, r, before)
 	}
 	if err := e.validate(r); err != nil {
 		return nil, err
@@ -134,6 +152,9 @@ func (e *bridgeImageExecutor) Execute(ctx context.Context, a *Account, r OpenAII
 var bridgeTaskID = regexp.MustCompile(`^[A-Za-z0-9-]{8,100}$`)
 
 func (e *bridgeImageExecutor) Resume(ctx context.Context, a *Account, r OpenAIImageBatchItemRequest) (*OpenAIImageBatchItemResult, error) {
+	if isKieImageAccount(a, r.Model) {
+		return e.resumeKieImage(ctx, a, r)
+	}
 	if e.provider != BatchImageProviderWan {
 		return nil, errors.New("synchronous bridge attempt outcome unknown; replay forbidden")
 	}

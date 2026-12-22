@@ -1801,6 +1801,9 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 	if isWorkBuddyImageModel(model) {
 		return workBuddyImageReferenceCount(model)
 	}
+	if strings.TrimSpace(model) == KieSeedream55Model {
+		return kieImageMaxReferenceCount
+	}
 	if imageBridgeProviderForModel(model) != "" {
 		return 14
 	}
@@ -2424,6 +2427,28 @@ func isOpenAIImageBatchModel(model string) bool {
 	return slices.Contains(openAIImageBatchModels[:], strings.ToLower(strings.TrimSpace(model)))
 }
 
+// isOpenAIImageBatchMappedModel validates that an OpenAI account's mapped model
+// stays inside the same GPT Image family. Community/free relays such as
+// rainflow expose bare "gpt-image-2.6" / "gpt-image-2.5" upstream while public
+// catalogs keep only the concrete flare/sunburst identifiers.
+func isOpenAIImageBatchMappedModel(requestedModel, mappedModel string) bool {
+	requested := strings.ToLower(strings.TrimSpace(requestedModel))
+	mapped := strings.ToLower(strings.TrimSpace(mappedModel))
+	if !isOpenAIImageBatchModel(requested) {
+		return false
+	}
+	if isOpenAIImageBatchModel(mapped) {
+		return true
+	}
+	if strings.HasPrefix(requested, "gpt-image-2.6-") && mapped == "gpt-image-2.6" {
+		return true
+	}
+	if strings.HasPrefix(requested, "gpt-image-2.5-") && mapped == "gpt-image-2.5" {
+		return true
+	}
+	return false
+}
+
 func batchImageModelsFromAccountMapping(account *Account) []string {
 	if account == nil {
 		return nil
@@ -2464,6 +2489,9 @@ func batchImageAccountSupportsProviderModel(providerName string, account *Accoun
 		if imageBridgeProviderForModel(requestedModel) != providerName || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
 			return false
 		}
+		if isKieImageAccount(account, requestedModel) {
+			return true
+		}
 		if account.GetModelMapping()[requestedModel] == requestedModel {
 			return true
 		}
@@ -2485,7 +2513,7 @@ func batchImageAccountSupportsProviderModel(providerName string, account *Accoun
 		return false
 	}
 	if providerName == BatchImageProviderOpenAI {
-		return isOpenAIImageBatchModel(account.GetMappedModel(requestedModel))
+		return isOpenAIImageBatchMappedModel(requestedModel, account.GetMappedModel(requestedModel))
 	}
 	return true
 }

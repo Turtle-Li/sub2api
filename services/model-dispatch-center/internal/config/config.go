@@ -15,6 +15,7 @@ import (
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/videocc"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/pricewatch"
 )
 
 type Config struct {
@@ -34,6 +35,7 @@ type Config struct {
 	Vendors                      map[string]string
 	Rules                        videocc.Rules
 	Names                        *regexp.Regexp
+	PriceWatch                   pricewatch.Config
 }
 
 func file(path string) (map[string]string, error) {
@@ -259,6 +261,66 @@ func Load(path string) (c Config, err error) {
 		if e != nil {
 			return c, errors.New("invalid SKU regex")
 		}
+	}
+	c.PriceWatch = pricewatch.Config{
+		Enabled:           true,
+		GoodPutCatalogURL: pricewatch.DefaultGoodPutCatalogURL,
+		GoodPutInterval:   pricewatch.DefaultGoodPutInterval,
+		GoodPutModels:     append([]string(nil), pricewatch.DefaultGoodPutModels...),
+		KiePricingURL:     pricewatch.DefaultKiePricingURL,
+		KieDetailBaseURL:  pricewatch.DefaultKieDetailBaseURL,
+		KieInterval:       pricewatch.DefaultKieInterval,
+	}
+	if v := get("PRICE_WATCH_ENABLED"); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return c, errors.New("invalid PRICE_WATCH_ENABLED")
+		}
+		c.PriceWatch.Enabled = b
+	}
+	if v := get("GOODPUT_CATALOG_URL"); v != "" {
+		if _, ok := endpoint(v); !ok {
+			return c, errors.New("invalid GOODPUT_CATALOG_URL")
+		}
+		c.PriceWatch.GoodPutCatalogURL = v
+	}
+	if v := get("GOODPUT_WATCH_INTERVAL"); v != "" {
+		d, perr := time.ParseDuration(v)
+		if perr != nil || d < time.Minute || d > 24*time.Hour {
+			return c, errors.New("invalid GOODPUT_WATCH_INTERVAL")
+		}
+		c.PriceWatch.GoodPutInterval = d
+	}
+	if v := get("GOODPUT_WATCH_MODELS"); v != "" {
+		var models []string
+		for _, item := range strings.Split(v, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				models = append(models, item)
+			}
+		}
+		if len(models) == 0 {
+			return c, errors.New("invalid GOODPUT_WATCH_MODELS")
+		}
+		c.PriceWatch.GoodPutModels = models
+	}
+	if v := get("KIE_PRICING_URL"); v != "" {
+		if _, ok := endpoint(v); !ok {
+			return c, errors.New("invalid KIE_PRICING_URL")
+		}
+		c.PriceWatch.KiePricingURL = v
+	}
+	if v := get("KIE_DETAIL_BASE_URL"); v != "" {
+		if _, ok := endpoint(v); !ok {
+			return c, errors.New("invalid KIE_DETAIL_BASE_URL")
+		}
+		c.PriceWatch.KieDetailBaseURL = strings.TrimRight(v, "/")
+	}
+	if v := get("KIE_WATCH_INTERVAL"); v != "" {
+		d, perr := time.ParseDuration(v)
+		if perr != nil || d < time.Minute || d > 24*time.Hour {
+			return c, errors.New("invalid KIE_WATCH_INTERVAL")
+		}
+		c.PriceWatch.KieInterval = d
 	}
 	for k := range m {
 		if !strings.HasPrefix(k, "LITESTREAM_") {
