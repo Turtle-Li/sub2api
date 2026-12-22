@@ -137,12 +137,21 @@
               </RouterLink>
               <span
                 v-if="account.auto_pause?.active && account.schedulable === false"
-                class="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-900/30 dark:text-amber-300"
+                class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset"
+                :class="isConfirmingRecovery(account)
+                  ? 'bg-sky-50 text-sky-800 ring-sky-600/20 dark:bg-sky-900/30 dark:text-sky-300'
+                  : 'bg-amber-50 text-amber-800 ring-amber-600/20 dark:bg-amber-900/30 dark:text-amber-300'"
               >
                 {{
-                  globalConfig.auto_recover_paused_account && account.auto_pause.next_probe_at
-                    ? t('admin.modelTrace.autoPauseCooldownBadge', { time: formatDateTime(account.auto_pause.next_probe_at) })
-                    : t('admin.modelTrace.autoPauseManualBadge')
+                  isConfirmingRecovery(account)
+                    ? t('admin.modelTrace.autoPauseConfirmingBadge', {
+                        current: account.auto_pause.recovery_confirmations,
+                        target: account.auto_pause.recovery_confirm_target || 3,
+                        time: formatDateTime(account.auto_pause.next_probe_at)
+                      })
+                    : globalConfig.auto_recover_paused_account && account.auto_pause.next_probe_at
+                      ? t('admin.modelTrace.autoPauseCooldownBadge', { time: formatDateTime(account.auto_pause.next_probe_at) })
+                      : t('admin.modelTrace.autoPauseManualBadge')
                 }}
               </span>
 
@@ -714,7 +723,7 @@
                   {{ rec.error }}
                 </span>
                 <ModelTraceResultStatus
-                  v-if="rec.match_status || rec.notification_status || rec.account_paused || rec.action_error"
+                  v-if="rec.match_status || rec.notification_status || rec.account_paused || rec.account_resumed || rec.recovery_confirmations || rec.action_error"
                   :record="rec"
                   :class="rec.error ? 'mt-1' : ''"
                 />
@@ -967,6 +976,16 @@ function probBarClass(prob: number): string {
   if (prob >= 0.8) return 'bg-emerald-500'
   if (prob >= 0.5) return 'bg-amber-500'
   return 'bg-gray-400'
+}
+
+function isConfirmingRecovery(account: ModelTraceMonitorItem): boolean {
+  return Boolean(
+    globalConfig.value.auto_recover_paused_account &&
+    account.auto_pause?.active &&
+    account.schedulable === false &&
+    (account.auto_pause.recovery_confirmations ?? 0) > 0 &&
+    account.auto_pause.next_probe_at
+  )
 }
 
 function isProbing(accountId: number, modelId: string): boolean {

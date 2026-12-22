@@ -23,6 +23,9 @@ const (
 	modelTraceSeverityMinor  = "minor"
 	modelTraceSeveritySevere = "severe"
 
+	modelTraceRecoveryFollowUpChecks         = 2
+	modelTraceRecoveryConfirmTarget          = 1 + modelTraceRecoveryFollowUpChecks
+	modelTraceRecoveryConfirmInterval        = 15 * time.Minute
 	modelTraceInconclusiveRecoveryRetryDelay = time.Hour
 	modelTraceMaxDisplayAccountNameRunes     = 80
 )
@@ -37,18 +40,52 @@ type ModelTraceAlertState struct {
 // ModelTraceAutoPauseState tracks an account whose business traffic and regular
 // fingerprint monitoring were paused due to a severe fingerprint mismatch.
 type ModelTraceAutoPauseState struct {
-	Active        bool      `json:"active"`
-	PausedAt      time.Time `json:"paused_at"`
-	NextProbeAt   time.Time `json:"next_probe_at"`
-	TriggerModel  string    `json:"trigger_model"`
-	ExpectedModel string    `json:"expected_model"`
-	DetectedModel string    `json:"detected_model"`
-	Severity      string    `json:"severity,omitempty"`
-	RetryCount    int       `json:"retry_count,omitempty"`
+	Active                bool      `json:"active"`
+	PausedAt              time.Time `json:"paused_at"`
+	NextProbeAt           time.Time `json:"next_probe_at"`
+	TriggerModel          string    `json:"trigger_model"`
+	ExpectedModel         string    `json:"expected_model"`
+	DetectedModel         string    `json:"detected_model"`
+	Severity              string    `json:"severity,omitempty"`
+	RetryCount            int       `json:"retry_count,omitempty"`
+	RecoveryConfirmations int       `json:"recovery_confirmations,omitempty"`
+	RecoveryConfirmTarget int       `json:"recovery_confirm_target,omitempty"`
+	LastRecoveryConfirmAt time.Time `json:"last_recovery_confirm_at,omitempty"`
 }
 
 func (a *ModelTraceAutoPauseState) isActive() bool {
 	return a != nil && a.Active
+}
+
+func (a *ModelTraceAutoPauseState) effectiveRecoveryConfirmTarget() int {
+	if a != nil && a.RecoveryConfirmTarget >= modelTraceRecoveryConfirmTarget {
+		return a.RecoveryConfirmTarget
+	}
+	return modelTraceRecoveryConfirmTarget
+}
+
+func (a *ModelTraceAutoPauseState) isConfirmingRecovery() bool {
+	return a.isActive() && a.RecoveryConfirmations > 0
+}
+
+func (a *ModelTraceAutoPauseState) resetRecoveryConfirmation() {
+	if a == nil {
+		return
+	}
+	a.RecoveryConfirmations = 0
+	a.RecoveryConfirmTarget = 0
+	a.LastRecoveryConfirmAt = time.Time{}
+}
+
+func (a *ModelTraceAutoPauseState) isConfirmationModel(accountCfg *ModelTraceAccountConfig, modelID string) bool {
+	if a == nil || a.TriggerModel == "" || a.TriggerModel == modelID {
+		return true
+	}
+	if accountCfg == nil || len(accountCfg.Models) == 0 {
+		return true
+	}
+	_, triggerStillMonitored := accountCfg.Models[a.TriggerModel]
+	return !triggerStillMonitored
 }
 
 func (a *ModelTraceAlertState) effectiveKind() string {
@@ -358,24 +395,64 @@ func (s *ModelTraceService) applyAutoRecoveryIfEligible(
 	if record == nil {
 		return false
 	}
+	ap := accountCfg.AutoPause
+	target := ap.effectiveRecoveryConfirmTarget()
+	probeAt := record.TestedAt
+	if probeAt.IsZero() {
+		probeAt = s.now()
+	}
+
+	if ap.RecoveryConfirmations > 0 {
+		if !ap.isConfirmationModel(accountCfg, modelID) {
+			return false
+		}
+		// Require the 15-minute confirmation interval to elapse before advancing progress;
+		// rapid manual re-tests must not bypass the 30-minute confirmation window.
+		if probeAt.Before(ap.NextProbeAt) {
+			record.RecoveryConfirmations = ap.RecoveryConfirmations
+			record.RecoveryConfirmTarget = target
+			return true
+		}
+	}
+
+	nextConfirmations := ap.RecoveryConfirmations + 1
+	if nextConfirmations < target {
+		ap.RecoveryConfirmations = nextConfirmations
+		ap.RecoveryConfirmTarget = target
+		ap.LastRecoveryConfirmAt = probeAt
+		ap.NextProbeAt = probeAt.Add(modelTraceRecoveryConfirmInterval)
+		record.RecoveryConfirmations = nextConfirmations
+		record.RecoveryConfirmTarget = target
+		model.Alert = nil
+		return true
+	}
+
 	if err := s.accountRepo.SetSchedulable(ctx, account.ID, true); err != nil {
 		record.ActionError = "Could not resume account scheduling"
-		baseTime := record.TestedAt
-		if baseTime.IsZero() {
-			baseTime = s.now()
-		}
-		accountCfg.AutoPause.NextProbeAt = baseTime.Add(modelTraceInconclusiveRecoveryRetryDelay)
+		ap.RecoveryConfirmations = target - 1
+		ap.RecoveryConfirmTarget = target
+		ap.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
 		return true
 	}
 	account.Schedulable = true
 	record.AccountResumed = true
+	record.RecoveryConfirmations = target
+	record.RecoveryConfirmTarget = target
 	accountCfg.AutoPause = nil
 	model.Alert = nil
 
 	if cfg.NotifyOnMismatch {
-		detail := "指纹恢复匹配，已自动恢复账号业务调度与常规指纹监控"
+		detail := fmt.Sprintf(
+			"指纹连续 %d 次复检正常（含 %d 次间隔 15 分钟复核），已自动恢复账号业务调度与常规指纹监控",
+			target,
+			modelTraceRecoveryFollowUpChecks,
+		)
 		if record.MatchStatus == "mismatch" && record.MismatchSeverity == modelTraceSeverityMinor {
-			detail = "复检为轻度同系列版本漂移（无严重降质），已自动恢复账号业务调度与常规指纹监控"
+			detail = fmt.Sprintf(
+				"连续 %d 次复检通过（含 %d 次间隔 15 分钟复核，最近一次为轻度同系列版本漂移、无严重降质），已自动恢复账号业务调度与常规指纹监控",
+				target,
+				modelTraceRecoveryFollowUpChecks,
+			)
 		}
 		message := fmt.Sprintf(
 			"【Sub2】ModelTrace 指纹恢复正常（已自动放开）\n账号：%s\n预期模型：%q\n复检指纹：%q\n归因概率：%.1f%%\n处理：%s\n检测时间：%s",
@@ -452,6 +529,7 @@ func (s *ModelTraceService) applyMismatchPolicy(
 
 	// Severe mismatch (e.g. gpt-6.3-astra -> gpt-5.6-luna).
 	wasAutoPaused := accountCfg != nil && accountCfg.AutoPause.isActive()
+	wasConfirming := wasAutoPaused && accountCfg.AutoPause.isConfirmingRecovery()
 	if cfg.PauseOnMismatch {
 		if !account.Schedulable {
 			record.AccountPaused = true
@@ -476,6 +554,7 @@ func (s *ModelTraceService) applyMismatchPolicy(
 				accountCfg.AutoPause.DetectedModel = record.DetectedModel
 				accountCfg.AutoPause.Severity = modelTraceSeveritySevere
 				accountCfg.AutoPause.RetryCount++
+				accountCfg.AutoPause.resetRecoveryConfirmation()
 			} else {
 				accountCfg.AutoPause = &ModelTraceAutoPauseState{
 					Active:        true,
@@ -488,6 +567,19 @@ func (s *ModelTraceService) applyMismatchPolicy(
 				}
 			}
 		}
+	} else if wasAutoPaused && !account.Schedulable {
+		baseTime := record.TestedAt
+		if baseTime.IsZero() {
+			baseTime = s.now()
+		}
+		cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
+		accountCfg.AutoPause.NextProbeAt = baseTime.Add(time.Duration(cooldownHours) * time.Hour)
+		accountCfg.AutoPause.TriggerModel = modelID
+		accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
+		accountCfg.AutoPause.DetectedModel = record.DetectedModel
+		accountCfg.AutoPause.Severity = modelTraceSeveritySevere
+		accountCfg.AutoPause.RetryCount++
+		accountCfg.AutoPause.resetRecoveryConfirmation()
 	}
 	if !cfg.NotifyOnMismatch {
 		return
@@ -504,7 +596,13 @@ func (s *ModelTraceService) applyMismatchPolicy(
 	if record.AccountPaused {
 		if cfg.AutoRecoverPausedAccount && accountCfg != nil && accountCfg.AutoPause.isActive() {
 			cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
-			if wasAutoPaused {
+			if wasConfirming {
+				action = fmt.Sprintf(
+					"复检确认期再次检出严重异常，已终止放开并继续暂停账号调用与常规监控，预计 %d 小时后（%s）再次复检",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+				)
+			} else if wasAutoPaused {
 				action = fmt.Sprintf(
 					"复检仍为严重异常，继续暂停账号调用与常规监控，预计 %d 小时后（%s）再次复检",
 					cooldownHours,
@@ -512,9 +610,10 @@ func (s *ModelTraceService) applyMismatchPolicy(
 				)
 			} else {
 				action = fmt.Sprintf(
-					"账号业务调度与常规指纹监控已暂停，预计 %d 小时后（%s）自动复检，正常后自动放开",
+					"账号业务调度与常规指纹监控已暂停，预计 %d 小时后（%s）自动复检，首次正常后再按 15 分钟间隔连续复核 %d 次通过后自动放开",
 					cooldownHours,
 					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+					modelTraceRecoveryFollowUpChecks,
 				)
 			}
 		} else {

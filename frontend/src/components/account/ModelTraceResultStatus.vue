@@ -13,6 +13,12 @@
       {{ t('admin.modelTrace.callsResumed') }}
     </span>
     <span
+      v-else-if="record.recovery_confirmations && record.recovery_confirm_target"
+      class="text-sky-700 dark:text-sky-300"
+    >
+      {{ t('admin.modelTrace.recoveryConfirming', { current: record.recovery_confirmations, target: record.recovery_confirm_target }) }}
+    </span>
+    <span
       v-if="record.notification_status"
       :class="record.notification_status === 'failed' ? 'text-rose-700 dark:text-rose-300' : 'text-gray-600 dark:text-gray-300'"
     >{{ t(`admin.modelTrace.notification.${record.notification_status}`) }}</span>

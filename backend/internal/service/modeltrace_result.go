@@ -78,12 +78,16 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 				if account.Schedulable {
 					cfg.AutoPause = nil
 					actionExecuted = true
-				} else if record.MatchStatus == "inconclusive" && policy.AutoRecoverPausedAccount {
+				} else if record.MatchStatus == "inconclusive" && policy.AutoRecoverPausedAccount && !isModelTraceCanceledError(record.Error) {
 					probeAt := record.TestedAt
 					if probeAt.IsZero() {
 						probeAt = now
 					}
-					if !probeAt.Before(cfg.AutoPause.NextProbeAt) {
+					if cfg.AutoPause.isConfirmingRecovery() && cfg.AutoPause.isConfirmationModel(cfg, modelID) {
+						cfg.AutoPause.resetRecoveryConfirmation()
+						cfg.AutoPause.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
+						actionExecuted = true
+					} else if !cfg.AutoPause.isConfirmingRecovery() && !probeAt.Before(cfg.AutoPause.NextProbeAt) {
 						cfg.AutoPause.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
 						actionExecuted = true
 					}

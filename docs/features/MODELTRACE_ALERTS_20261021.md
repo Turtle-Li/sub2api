@@ -16,7 +16,13 @@ Since 2026-12-19, per owner requirement:
 - Feishu alerts include the sanitized account name alongside the numeric account ID (`账号：<name>（ID：<id>）`), while still excluding credentials, prompts, provider responses and webhook URLs.
 - Calibrated mismatches are classified into `minor` (adjacent minor-version drift within the same family, major version and tier, e.g. `gpt-6.3-astra → gpt-6.2-astra`, notify-only without pausing) and `severe` (cross-generation, cross-tier, or multi-minor degradation, e.g. `gpt-6.3-astra → gpt-5.6-luna`).
 - When `pause_on_mismatch` is enabled and a `severe` mismatch occurs, both business scheduling (`SetSchedulable(false)`) and regular ModelTrace probing are paused via `extra.modeltrace.auto_pause`.
-- When `auto_recover_paused_account` is also enabled, the scheduler runs one verification probe after `auto_recovery_cooldown_hours` (default `24`, range `1–168`, e.g. 24h or 36h): a `match` or `minor` result automatically restores `SetSchedulable(true)` and regular monitoring (sending a Feishu recovery notice if notifications are enabled); a repeated `severe` result extends another cooldown cycle; an `inconclusive` probe retries after 1 hour without resuming traffic. Manual admin resumption clears `auto_pause` automatically.
+- When `auto_recover_paused_account` is also enabled, the scheduler runs a verification probe after `auto_recovery_cooldown_hours` (default `24`, range `1–168`, e.g. 24h or 36h): a repeated `severe` result extends another cooldown cycle; an `inconclusive` probe retries after 1 hour without resuming traffic. Manual admin resumption clears `auto_pause` automatically.
+
+Since 2026-12-22, per owner requirement (multi-check recovery confirmation):
+- A single healthy (`match` or `minor`) probe on an auto-paused account — whether from scheduled cooldown expiry or manual "立即测试" — no longer resumes business scheduling immediately, avoiding false recovery on long-idle accounts that degrade again on subsequent requests.
+- Instead, the first healthy probe enters a confirmation stage (`recovery_confirmations = 1/3`) and schedules 2 automatic follow-up checks at 15-minute intervals (`next_probe_at = tested_at + 15m`, evaluated every minute by the scheduler when `auto_recover_paused_account` is enabled).
+- Only after both 15-minute follow-up checks also pass (3 consecutive healthy checks spanning 30 minutes) does ModelTrace call `SetSchedulable(true)`, clear `auto_pause`, restore regular 30-minute monitoring, and send the Feishu recovery notice.
+- Rapid manual probes submitted before the 15-minute interval elapses do not advance confirmation progress. Any `severe` mismatch during confirmation immediately resets confirmation progress, restarts the full cooldown, and sends a Feishu relapse alert; any non-canceled `inconclusive` probe resets confirmation progress and retries after 1 hour.
 
 ## Legacy Behavior
 
