@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"slices"
 	"testing"
 	"time"
@@ -546,5 +547,162 @@ func TestDispatchAutoUnavailableGate(t *testing.T) {
 		future := apply
 		future.Approval.At = time.Now().UTC().Add(2 * time.Minute)
 		require.EqualError(t, checkApplyWithContext(future, identity, saved, saved.Plan, old, next, groups), "APPROVAL_REQUIRED")
+	})
+}
+
+func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.T) {
+	t.Run("P1-01_disabled_degraded_sku_compiles_and_plans", func(t *testing.T) {
+		resetCCVideoCatalogForTest(t)
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		m := ccModelSpec{
+			ID: "seedance-2.5", Family: "seedance", ProtocolAdapter: "cc_seedance_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "Seedance 2.5", MinSeconds: 4, MaxSeconds: 15,
+			DefaultSeconds: 5, Resolutions: []string{"720p"}, Ratios: []string{"16:9", "9:16"},
+			SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 10, MaxPromptChars: 4000,
+		}
+		skus := []ccSKU{
+			{ID: "cc-sd2.5-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.22, MinSeconds: 4, MaxSeconds: 15, BillingGranularity: "per_second", BaselineCostMin: 0.11, BaselineCostMax: 0.44, Status: "active"},
+			{ID: "cc-sd2.5-t-720", LogicalModel: m.ID, Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.20, MinSeconds: 4, MaxSeconds: 15, BillingGranularity: "per_request", BaselineCostMin: 2.10, BaselineCostMax: 8.40, Status: "active"},
+		}
+		old, err := compileRegistry("p1-01-old", 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: skus})
+		require.NoError(t, err)
+		installRegistry(old)
+
+		nextSKUs := slices.Clone(skus)
+		nextSKUs[0].Status = "disabled"
+		g := dispatchGroup{ID: 50, Factor: 1, Rate: 1, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{m.ID}}, Updated: time.Now().UTC()}
+		g = patchDispatchGroup(g, old.models[m.ID], dispatchUpdate{Tiers: map[string]float64{"720p": 0.40}})
+		g.Cards[0].ManagedBy = "dispatch"
+
+		req := dispatchProposal{
+			Domain: "video.cc", Site: "site", Proposal: "degrade-1", Action: "upsert_model", Requested: "l2", Required: 2,
+			Video: &dispatchVideo{
+				Model: old.models[m.ID], SKUs: nextSKUs, Dry: true,
+				Updates: []dispatchUpdate{{Group: 50, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: map[string]float64{"720p:base": 7.60, "720p:step": 0.27}}},
+			},
+		}
+		next, err := candidateRegistry(old, req)
+		require.NoError(t, err)
+		snap := freshCCFixture(next)
+		snap.ActiveSKUs = map[string][]ccSKU{m.ID: {nextSKUs[1]}}
+		snap.Models = map[string]ccCatalogEntry{"cc-sd2.5-t-720": {ModelPrice: 4.20, SupportsReferenceVideo: true}}
+		ccVideoCatalog.Lock()
+		ccVideoCatalog.snapshot = snap
+		ccVideoCatalog.Unlock()
+
+		avail := next.available(m.ID, false)
+		require.Len(t, avail, 1)
+		require.Equal(t, "cc-sd2.5-t-720", avail[0].ID)
+
+		// Archiving a resolution that already contains a disabled SKU must also succeed.
+		at := time.Now().UTC()
+		archModel := next.models[m.ID]
+		archModel.Resolutions = []string{"480p"}
+		archModel.ArchivedResolutions = map[string]time.Time{"720p": at}
+		archSKUs := slices.Clone(nextSKUs)
+		for i := range archSKUs {
+			archSKUs[i].Status, archSKUs[i].ArchivedAt = "archived", &at
+		}
+		require.NoError(t, validateTierLifecycle(next.models[m.ID], next.skus[m.ID], &archModel, archSKUs, "upsert_model", at))
+	})
+
+	t.Run("P1-02_baseline_refresh_lifts_price_anomaly_quarantine", func(t *testing.T) {
+		resetCCVideoCatalogForTest(t)
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		m := ccModelSpec{
+			ID: "kling-4.5", Family: "kling", ProtocolAdapter: "cc_kling_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "可灵 4.5", MinSeconds: 5, MaxSeconds: 45,
+			DefaultSeconds: 5, Resolutions: []string{"1080p"}, Ratios: []string{"16:9", "9:16"},
+			SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 2, MaxPromptChars: 4000,
+		}
+		oldSKU := ccSKU{ID: "cc-kling-4.5-1080", LogicalModel: m.ID, Resolution: "1080p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.45, MinSeconds: 5, MaxSeconds: 45, BillingGranularity: "per_second", BaselineCostMin: 0.225, BaselineCostMax: 0.675, Status: "active"}
+		oldReg, err := compileRegistry("p1-02-old", 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: []ccSKU{oldSKU}})
+		require.NoError(t, err)
+		installRegistry(oldReg)
+
+		// Live upstream dropped 0.45 -> 0.20 (-55.6%), quarantined under old baseline [0.225, 0.675].
+		snap := freshCCFixture(oldReg)
+		liveSKU := oldSKU
+		liveSKU.UpstreamCost = 0.20
+		snap.ActiveSKUs = map[string][]ccSKU{m.ID: {liveSKU}}
+		snap.Models = map[string]ccCatalogEntry{oldSKU.ID: {ModelPrice: 0.20, SupportsReferenceVideo: true}}
+		snap.priceAlerts = map[string]float64{oldSKU.ID: 0.45}
+		ccVideoCatalog.Lock()
+		ccVideoCatalog.snapshot = snap
+		ccVideoCatalog.Unlock()
+
+		// Under old registry, SKU stays strictly quarantined.
+		require.Empty(t, oldReg.available(m.ID, false))
+
+		// L2 candidate updates registered cost & baseline window to [0.10, 0.40].
+		newSKU := oldSKU
+		newSKU.UpstreamCost = 0.20
+		newSKU.BaselineCostMin = 0.10
+		newSKU.BaselineCostMax = 0.40
+		newReg, err := compileRegistry("p1-02-new", 2, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: []ccSKU{newSKU}})
+		require.NoError(t, err)
+
+		// Candidate registry immediately sees the unquarantined SKU during Plan & post-install.
+		avail := newReg.available(m.ID, false)
+		require.Len(t, avail, 1)
+		require.InDelta(t, 0.20, avail[0].UpstreamCost, 1e-9)
+
+		// Installing the approved registry recomputes snapshot priceAlerts immediately.
+		installRegistry(newReg)
+		afterSnap, _ := currentCCVideoCatalog()
+		require.Empty(t, afterSnap.priceAlerts)
+
+		// Unapproved spike (0.20 -> 0.60, +200%) must still be quarantined.
+		spikeSnap := *afterSnap
+		spikeSKU := newSKU
+		spikeSKU.UpstreamCost = 0.60
+		spikeSnap.ActiveSKUs = map[string][]ccSKU{m.ID: {spikeSKU}}
+		require.Contains(t, ccPriceAlerts(afterSnap, &spikeSnap), oldSKU.ID)
+	})
+
+	t.Run("P1-05_archive_restore_allows_verified_baseline_refresh", func(t *testing.T) {
+		at := time.Now().UTC().Add(-2 * time.Hour)
+		oldModel := ccModelSpec{
+			ID: "kling-4.5", Family: "kling", ProtocolAdapter: "cc_kling_v1", Origin: CCVideoOrigin,
+			Status: "active", PricingMode: "per_second", Label: "可灵 4.5", MinSeconds: 5, MaxSeconds: 45,
+			DefaultSeconds: 5, Resolutions: []string{"480p"}, ArchivedResolutions: map[string]time.Time{"1080p": at},
+			Ratios: []string{"16:9"}, SupportsFrames: true, SupportsMedia: true, FrameRefExclusive: true, MaxReferenceImages: 2, MaxPromptChars: 4000,
+		}
+		before := []ccSKU{
+			{ID: "cc-kling-4.5-480", LogicalModel: oldModel.ID, Resolution: "480p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.16, MinSeconds: 5, MaxSeconds: 45, BillingGranularity: "per_second", BaselineCostMin: 0.08, BaselineCostMax: 0.32, Status: "active"},
+			{ID: "cc-kling-4.5-1080", LogicalModel: oldModel.ID, Resolution: "1080p", Material: "all", UpstreamUnit: "second", UpstreamCost: 0.45, MinSeconds: 5, MaxSeconds: 45, BillingGranularity: "per_second", BaselineCostMin: 0.23, BaselineCostMax: 0.90, Status: "archived", ArchivedAt: &at},
+		}
+		restoredModel := oldModel
+		restoredModel.Resolutions = []string{"480p", "1080p"}
+		restoredModel.ArchivedResolutions = nil
+		after := slices.Clone(before)
+		after[1].Status, after[1].ArchivedAt = "active", nil
+		after[1].UpstreamCost = 0.20
+		after[1].BaselineCostMin = 0.10
+		after[1].BaselineCostMax = 0.40
+		require.NoError(t, validateTierLifecycle(oldModel, before, &restoredModel, after, "upsert_model", time.Now().UTC()))
+	})
+
+	t.Run("P1-06_auditCCTier_enforces_per_ratio_coverage", func(t *testing.T) {
+		spec := ccModelSpec{
+			ID: "seedance-2.0", MinSeconds: 4, MaxSeconds: 15, PricingMode: "base_plus_second",
+			Resolutions: []string{"720p"}, Ratios: []string{"16:9", "9:16"},
+		}
+		skus := []ccSKU{
+			{ID: "cheap-16-9", LogicalModel: spec.ID, Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 2.00, MinSeconds: 4, MaxSeconds: 15, Ratios: []string{"16:9"}, Status: "active"},
+			{ID: "expensive-all", LogicalModel: spec.ID, Resolution: "720p", Material: "all", UpstreamUnit: "request", UpstreamCost: 4.00, MinSeconds: 4, MaxSeconds: 15, Status: "active"},
+		}
+		// Base price ¥3.00 passes 30% floor for ¥2.00 (16:9) but fails for ¥4.00 (9:16, needs >= ¥5.20).
+		tariff := ccTariff{model: spec.ID, spec: spec, factor: 1, userPrices: map[string]float64{"720p:base": 3.00, "720p:step": 0.10}}
+		check := MediaPublishMarginCheck{Status: "ok", FloorMarkup: CCVideoMinMarkupFloor}
+		var worst big.Rat
+		check.auditCCTier(tariff, spec, "720p", false, skus, true, &worst)
+		require.Equal(t, "blocker", check.Status)
+		require.NotNil(t, check.Worst)
+		require.Equal(t, "expensive-all", check.Worst.PrimarySKU)
 	})
 }

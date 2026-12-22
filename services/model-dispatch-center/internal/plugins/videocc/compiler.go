@@ -157,7 +157,8 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			}
 		}
 		old.Material = d.SKU.Material
-		if d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min {
+		// Do not couple SKU duration mutations into an archive restore proposal.
+		if o.RestoreRes == "" && d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min {
 			old.Min = d.SKU.Min
 			old.Max = d.SKU.Max
 		}

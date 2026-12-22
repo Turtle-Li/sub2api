@@ -80,7 +80,7 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 	for _, s := range before {
 		switch {
 		case slices.Contains(removed, s.Resolution):
-			if s.Status != "active" && s.Status != "canary" {
+			if s.Status != "active" && s.Status != "canary" && s.Status != "disabled" {
 				return invalidDispatch()
 			}
 			at := m.ArchivedResolutions[s.Resolution]
@@ -104,8 +104,13 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 			continue
 		}
 		if !cleanup && slices.Contains(ended, want.Resolution) {
-			// Cost changes are audited by the L2 plan against live routes and tariffs.
+			// Cost and verified baseline bounds updates are audited by the L2 plan against live routes and tariffs.
 			want.UpstreamCost = s.UpstreamCost
+			if s.BaselineCostMin > 0 && s.BaselineCostMax >= s.BaselineCostMin &&
+				s.UpstreamCost >= s.BaselineCostMin && s.UpstreamCost <= s.BaselineCostMax {
+				want.BaselineCostMin = s.BaselineCostMin
+				want.BaselineCostMax = s.BaselineCostMax
+			}
 		}
 		if ccHash(want) != ccHash(s) {
 			return invalidDispatch()

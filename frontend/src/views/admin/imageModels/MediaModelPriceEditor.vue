@@ -301,7 +301,7 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
         return {
           key: res,
           label: res.toUpperCase(),
-          routing,
+          routing: `${routing}（1× 基础倍率参考）`,
           suggestedPrice,
           summary: `混合缓坡实付 ${spec.minSeconds}s ${symbol}${formatPreviewPrice(minRev)} · ${midSec}s ${symbol}${formatPreviewPrice(midRev)} · ${spec.maxSeconds}s ${symbol}${formatPreviewPrice(maxRev)} · 毛利 ${symbol}${formatPreviewPrice(minRev - minCost)} → ${symbol}${formatPreviewPrice(maxRev - maxCost)}`,
           warning,

@@ -1423,9 +1423,15 @@ func (s *MediaPublishService) evaluateMarginCheck(
 		if !known {
 			continue
 		}
-		skus := currentRegistry().skus[target]
-		if snapshot != nil && len(snapshot.ActiveSKUs[target]) > 0 {
-			skus = snapshot.ActiveSKUs[target]
+		// Prefer runtime-filtered live SKUs (excludes disabled, conflict, and price_anomaly SKUs);
+		// fall back to registry active/canary SKUs only when no live catalog snapshot is fresh.
+		skus := currentRegistry().available(target, false)
+		if len(skus) == 0 && (snapshot == nil || snapshot.state("") != "fresh") {
+			for _, s := range currentRegistry().skus[target] {
+				if s.Status == "active" || s.Status == "canary" {
+					skus = append(skus, s)
+				}
+			}
 		}
 		if !autoAllMode && len(accounts) > 0 {
 			skus = slices.DeleteFunc(slices.Clone(skus), func(sku ccSKU) bool {
@@ -1441,6 +1447,9 @@ func (s *MediaPublishService) evaluateMarginCheck(
 					if video && spec.MaxReferenceVideos == 0 {
 						continue
 					}
+					if video && legacyNVOnlyTier(currentRegistry(), target, res) {
+						continue
+					}
 					check.auditCCTier(tariff, spec, res, video, skus, i == len(rates)-1, &worstDeficit)
 				}
 			}
@@ -1449,11 +1458,13 @@ func (s *MediaPublishService) evaluateMarginCheck(
 	return check
 }
 
-// Audit every duration against the cheapest active candidate SKU covering that
-// second (matching runtime least-cost routing for pure per-second, pure
-// per-request, and hybrid per-second+ramp tiers). Fallback windows are reported
-// at the lowest effective rate.
+// Audit every (ratio, duration) cell against the cheapest active, non-quarantined
+// candidate SKU covering that cell (matching runtime least-cost routing for pure
+// per-second, pure per-request, and hybrid per-second+ramp tiers).
 func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, res string, video bool, skus []ccSKU, reportWindows bool, worstDeficit *big.Rat) {
+	if len(skus) == 0 {
+		return // Account/upstream availability blockers are evaluated separately by evaluateUpstream.
+	}
 	var candidates []ccSKU
 	for _, sku := range skus {
 		if sku.matchesMaterial(res, video) {
@@ -1462,6 +1473,10 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 	}
 	if len(candidates) == 0 {
 		return
+	}
+	ratios := spec.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
 	}
 	slices.SortStableFunc(candidates, func(a, b ccSKU) int {
 		if a.UpstreamUnit != b.UpstreamUnit {
@@ -1473,7 +1488,7 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 		return cmp.Compare(a.UpstreamCost, b.UpstreamCost)
 	})
 	var windows []MediaPublishFallbackWindow
-	if reportWindows {
+	if reportWindows && len(candidates) > 1 {
 		for _, sku := range candidates[1:] {
 			windows = append(windows, MediaPublishFallbackWindow{Model: t.model, Tier: res, HasVideo: video, SKU: sku.ID, Rate: t.factor, AlwaysBlocked: true})
 		}
@@ -1485,24 +1500,40 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 			continue // Missing tariffs are handled by the pricing checks.
 		}
 		priced = true
-		bestSKU := candidates[0]
-		bestCost := bestSKU.costUnits(sec)
-		for _, sku := range candidates[1:] {
-			c := sku.costUnits(sec)
-			if c > 0 && (bestCost <= 0 || c < bestCost) {
-				bestSKU, bestCost = sku, c
+		for _, ratio := range ratios {
+			var bestSKU ccSKU
+			var bestCost int64
+			for _, sku := range candidates {
+				if ratio != "" && !sku.matchesCanvas(res, ratio, video) {
+					continue
+				}
+				c := sku.costUnits(sec)
+				if c > 0 && (bestCost <= 0 || c < bestCost) {
+					bestSKU, bestCost = sku, c
+				}
 			}
-		}
-		if !meetsCCMarginFloor(bestCost, units, CCVideoMinMarkupFloor) {
-			deficit := new(big.Rat).Mul(big.NewRat(bestCost, 1), ccDecimal(CCVideoMinMarkupFloor))
-			deficit.Add(deficit, big.NewRat(bestCost-units, 1))
-			if check.Worst == nil || deficit.Cmp(worstDeficit) > 0 {
-				worstDeficit.Set(deficit)
-				markup, gross := ccMarkupAndGrossMargin(bestCost, units)
-				check.Status = "blocker"
-				check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: sec, Rate: t.factor,
-					User: amt, UpstreamMax: float64(bestCost) / 1e8, HasVideo: video, PrimarySKU: bestSKU.ID,
-					ActualMarkup: markup, ActualGrossMargin: gross}
+			if bestCost <= 0 {
+				// No routable candidate covers this (ratio, duration) cell.
+				if check.Worst == nil {
+					check.Status = "blocker"
+					check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: sec, Rate: t.factor,
+						User: amt, HasVideo: video, PrimarySKU: "unavailable"}
+				} else {
+					check.Status = "blocker"
+				}
+				continue
+			}
+			if !meetsCCMarginFloor(bestCost, units, CCVideoMinMarkupFloor) {
+				deficit := new(big.Rat).Mul(big.NewRat(bestCost, 1), ccDecimal(CCVideoMinMarkupFloor))
+				deficit.Add(deficit, big.NewRat(bestCost-units, 1))
+				if check.Worst == nil || deficit.Cmp(worstDeficit) > 0 {
+					worstDeficit.Set(deficit)
+					markup, gross := ccMarkupAndGrossMargin(bestCost, units)
+					check.Status = "blocker"
+					check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: sec, Rate: t.factor,
+						User: amt, UpstreamMax: float64(bestCost) / 1e8, HasVideo: video, PrimarySKU: bestSKU.ID,
+						ActualMarkup: markup, ActualGrossMargin: gross}
+				}
 			}
 		}
 		for j := range windows {

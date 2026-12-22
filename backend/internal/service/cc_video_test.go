@@ -359,10 +359,19 @@ func TestCCVideoBasePlusStepPricing(t *testing.T) {
 	require.Equal(t, "second", pLegacy.BillingUnit)
 	require.InDelta(t, 3.4, pLegacy.FinalAmount, 1e-8)
 
-	k.Group.ModelPricing[0].Intervals = append(k.Group.ModelPricing[0].Intervals,
-		PricingInterval{TierLabel: "720p:base", PerRequestPrice: &base},
-		PricingInterval{TierLabel: "720p:step", PerRequestPrice: &step},
-	)
+	// Three-key hybrid ramp on any model follows unified min(perSec*s, base+(s-min)*step) semantics.
+	hybridSec := 0.45
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "720p", PerRequestPrice: &hybridSec},
+		{TierLabel: "720p:base", PerRequestPrice: &base},
+		{TierLabel: "720p:step", PerRequestPrice: &step},
+	}
+	// At 5s: 0.45*5 = 2.25 < 2.80+0.20 = 3.00 -> per-second wins.
+	pShort, ok := ResolveCCVideoPlan(k.Group, CCVideo20FastModel, "1280x720", 5, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "second", pShort.BillingUnit)
+	require.InDelta(t, 2.25, pShort.FinalAmount, 1e-8)
+	// At 10s: 0.45*10 = 4.50 > 2.80+6*0.20 = 4.00 -> ramp curve wins.
 	pPair, ok := ResolveCCVideoPlan(k.Group, CCVideo20FastModel, "1280x720", 10, false, 1, accounts)
 	require.True(t, ok)
 	require.Equal(t, "request", pPair.BillingUnit)

@@ -1214,6 +1214,11 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	}
 	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
+	billedSeconds := float64(durationSeconds)
+	if IsDigitalHumanVideoModel(billingModel) {
+		longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+		billedSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, longThreshold, longMult)
+	}
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if billingModel == MuseVideoModel && resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
 		gid := apiKey.Group.ID
@@ -1246,7 +1251,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			UsageUnits: float64(videoCount * durationSeconds), SizeTier: resolution,
+			UsageUnits: float64(videoCount) * billedSeconds, SizeTier: resolution,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		})
@@ -1256,13 +1261,13 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	}
 	groupConfig := videoPriceConfigFromAPIKey(apiKey)
 	if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-		return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+		return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 	}
 	if refreshed := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey); refreshed != apiKey {
 		apiKey = refreshed
 		groupConfig = videoPriceConfigFromAPIKey(apiKey)
 		if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-			return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+			return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 		}
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel &&
@@ -1271,7 +1276,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		gid := apiKey.Group.ID
 		units := float64(videoCount)
 		if resolved.Mode == BillingModeVideo {
-			units = float64(videoCount * durationSeconds)
+			units = float64(videoCount) * billedSeconds
 		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx:             ctx,
@@ -1295,14 +1300,14 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 
 	if IsDigitalHumanVideoModel(billingModel) {
 		if rate := DigitalHumanDefaultRateForTier(billingModel, resolution); finitePositiveVideoCost(rate) {
-			cost := mediaUnitCost(rate*float64(videoCount*durationSeconds), multiplier)
+			cost := mediaUnitCost(rate*float64(videoCount)*billedSeconds, multiplier)
 			cost.BillingMode = string(BillingModeVideo)
 			s.billingService.settleCost(cost)
 			return cost
 		}
 	}
 
-	return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+	return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 }
 
 func (s *OpenAIGatewayService) apiKeyWithFreshGroupMediaPricing(ctx context.Context, apiKey *APIKey) *APIKey {

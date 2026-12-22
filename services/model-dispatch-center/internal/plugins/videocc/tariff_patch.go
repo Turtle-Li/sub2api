@@ -26,17 +26,12 @@ func tiers(c Card) map[string]N {
 }
 
 func priceAt(t map[string]N, m Spec, res string) Price {
-	p := Price{
+	return Price{
 		PerSec: t[res],
 		Base:   t[res+":base"],
 		Step:   t[res+":step"],
 		Min:    m.Min,
 	}
-	// Backwards compatibility for legacy base_plus_second cards that still carry a stray per-second key.
-	if m.Mode == "base_plus_second" && p.HasRamp() && p.HasPerSec() {
-		p.PerSec = ""
-	}
-	return p
 }
 
 func writeTierPrice(t map[string]N, res string, p Price) {
@@ -52,11 +47,18 @@ func writeTierPrice(t map[string]N, res string, p Price) {
 	}
 }
 
+// priceNotBelow checks every second in [Min, Max] so hybrid crossover curves
+// can never invert adjacent resolution tiers in the middle of the range.
 func priceNotBelow(low, high Price, m Spec) bool {
 	if !low.Valid() || !high.Valid() {
 		return false
 	}
-	return rat(low.At(m.Min)).Cmp(rat(high.At(m.Min))) >= 0 || rat(low.At(m.Max)).Cmp(rat(high.At(m.Max))) >= 0
+	for s := m.Min; s <= m.Max; s++ {
+		if rat(low.At(s)).Cmp(rat(high.At(s))) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func strictlyLower(next, prev Price, m Spec) bool {
@@ -162,12 +164,15 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 	baselines := map[string]Price{}
 	repriceNeeded := map[string]bool{}
 	repriceReason := map[string]string{}
-	firstGroupCurrent := map[string]Price{}
-	if len(z.Updates) > 0 {
-		t0 := tiers(cards[z.Updates[0].ID])
+	allowedModes := map[string][]string{}
+	var allGroupCurrents []map[string]Price
+	for _, u := range z.Updates {
+		tu := tiers(cards[u.ID])
+		curMap := map[string]Price{}
 		for _, res := range m.Res {
-			firstGroupCurrent[res] = priceAt(t0, m, res)
+			curMap[res] = priceAt(tu, m, res)
 		}
+		allGroupCurrents = append(allGroupCurrents, curMap)
 	}
 
 	for _, res := range m.Res {
@@ -189,6 +194,14 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		target, err := deterministicTierTarget(v.Rules, tier, res, minFactor)
 		if err != nil {
 			return "", policyReason("%s 档位 SKU %s 的成本、时长或加价规则无效。", res, sup.BestRep.ID)
+		}
+		if !sup.SecFull && sup.ReqFull {
+			// Per-request-only or degraded-to-request tiers must stay base_plus_second (P2-02).
+			allowedModes[res] = []string{"base_plus_second"}
+		} else if sup.SecFull && !sup.ReqFull {
+			allowedModes[res] = []string{"per_second"}
+		} else {
+			allowedModes[res] = []string{"per_second", "base_plus_second", "hybrid_ramp"}
 		}
 		baselines[res] = target
 
@@ -286,7 +299,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		}
 	}
 	if len(advisorTiers) > 0 && v.AI.PricingAdvisorEnabled && v.AI.Base != "" && v.AI.Model != "" {
-		advice, err := v.AI.advisePricing(ctx, *z, b, minFactor, v.Rules, advisorTiers, firstGroupCurrent, baselines)
+		advice, err := v.AI.advisePricing(ctx, *z, b, minFactor, v.Rules, advisorTiers, allowedModes, allGroupCurrents, baselines)
 		if err == nil {
 			for res, ap := range advice.Prices {
 				chosenTargets[res] = ap

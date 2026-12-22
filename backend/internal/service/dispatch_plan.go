@@ -497,69 +497,87 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if len(u.Tiers) == 0 && (b.Action == "restore_model" || b.Action == "adopt_manual_card" || b.Action == "upsert_model") {
 			u.Tiers = prices
 		}
+		for _, v := range u.Tiers {
+			if !finitePositiveVideoCost(v) || v > 1e6 {
+				p.block("invalid_price")
+			}
+		}
 		oldTariff := ccTariff{model: m.ID, spec: old, userPrices: prices, factor: 1}
 		newTariff := ccTariff{model: m.ID, spec: m, userPrices: u.Tiers, factor: 1}
-		shapeChangedRes := map[string]bool{}
+		// Unify price-change and decrease cooldown checks at the (group, model, resolution)
+		// level across all three tariff shapes, querying historical key variants for compatibility.
 		for _, res := range m.Resolutions {
 			if !slices.Contains(old.Resolutions, res) {
 				continue
 			}
 			oldHasSec, oldHasBS, oldValid := validCCTierTariffKeys(prices, res)
 			newHasSec, newHasBS, newValid := validCCTierTariffKeys(u.Tiers, res)
-			if oldValid && newValid && (oldHasSec != newHasSec || oldHasBS != newHasBS) {
-				shapeChangedRes[res] = true
+			if !oldValid || !newValid {
+				continue
+			}
+			shapeChanged := oldHasSec != newHasSec || oldHasBS != newHasBS
+			keysChanged := shapeChanged ||
+				(oldHasSec && prices[res] != u.Tiers[res]) ||
+				(oldHasBS && (prices[res+":base"] != u.Tiers[res+":base"] || prices[res+":step"] != u.Tiers[res+":step"]))
+			if !keysChanged {
+				continue
+			}
+			if shapeChanged {
 				p.deny("tariff_shape_change_requires_l2")
-				var anyLower, anyHigher bool
-				for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
-					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
-					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, false)
-					if ok1 && ok2 {
-						if newU < oldU {
-							anyLower = true
-						} else if newU > oldU {
-							anyHigher = true
+			}
+			var anyLower, anyHigher bool
+			for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
+				_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
+				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, false)
+				if ok1 && ok2 {
+					if newU < oldU {
+						anyLower = true
+					} else if newU > oldU {
+						anyHigher = true
+					}
+				}
+			}
+			// Also detect component-level decrease when shape is unchanged (e.g. lowering step while raising base).
+			if !shapeChanged {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] < prices[tk] {
+						anyLower = true
+					}
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] > prices[tk] {
+						anyHigher = true
+					}
+				}
+			}
+			ladderOnly := !shapeChanged && !anyHigher && anyLower && func() bool {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] {
+						if !isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, tk) {
+							return false
 						}
 					}
 				}
-				if anyLower {
-					p.deny("price_decrease_requires_l2")
-				}
-				if anyHigher {
-					raised = true
-				}
+				return true
+			}()
+			if ladderOnly {
+				p.deny("tier_ladder_reprice_requires_l2")
+			} else {
 				var recentChange, recentCut bool
 				if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step").Scan(&recentChange, &recentCut); err != nil {
 					return p, nil, err
 				}
 				p.checkCooldown(recentChange, recentCut, anyLower)
-			}
-		}
-		for k, v := range u.Tiers {
-			if !finitePositiveVideoCost(v) || v > 1e6 {
-				p.block("invalid_price")
-			}
-			resKey, _, _ := strings.Cut(k, ":")
-			if shapeChangedRes[resKey] {
-				continue
-			}
-			if prices[k] > 0 && v != prices[k] {
-				if isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, k) {
-					p.deny("tier_ladder_reprice_requires_l2")
-				} else {
-					var recentChange, recentCut bool
-					if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
-						return p, nil, err
-					}
-					p.checkCooldown(recentChange, recentCut, v < prices[k])
-					if b.Action == "update_price" && v < prices[k]*1.05 {
-						p.deny("price_hysteresis")
+				if !shapeChanged && b.Action == "update_price" && anyHigher && !anyLower {
+					for _, tk := range []string{res, res + ":base", res + ":step"} {
+						if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] && u.Tiers[tk] < prices[tk]*1.05 {
+							p.deny("price_hysteresis")
+						}
 					}
 				}
 			}
-			if v < prices[k] {
+			if anyLower {
 				p.deny("price_decrease_requires_l2")
 			}
-			if v > prices[k] {
+			if anyHigher {
 				raised = true
 				if b.Action != "update_price" {
 					p.deny("price_change_requires_l2")

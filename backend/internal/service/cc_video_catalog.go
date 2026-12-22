@@ -286,9 +286,10 @@ func (r *registrySnapshot) available(model string, schedule bool) []ccSKU {
 		if s.Status != "active" && s.Status != "canary" || schedule && time.Now().Before(cooldown[s.ID]) {
 			continue
 		}
-		if _, quarantine := snap.priceAlerts[s.ID]; quarantine || snap.Conflicts[s.ID] {
+		if snap.Conflicts[s.ID] {
 			continue
 		}
+		regSKU := s
 		entry, ok := snap.Models[s.ID]
 		if !ok {
 			entry, ok = snap.Discovered[s.ID]
@@ -310,7 +311,17 @@ func (r *registrySnapshot) available(model string, schedule bool) []ccSKU {
 		} else {
 			continue
 		}
-		if finitePositiveVideoCost(s.UpstreamCost) && !ccPriceAnomaly(s, 0) {
+		if !finitePositiveVideoCost(s.UpstreamCost) {
+			continue
+		}
+		if oldAlertBase, quarantine := snap.priceAlerts[s.ID]; quarantine {
+			// Only lift a prior price_anomaly quarantine when the candidate/active registry
+			// has explicitly updated the SKU's baseline & registered cost to match live cost.
+			if !ccPriceAnomalyClearedByRegistry(regSKU, s.UpstreamCost, oldAlertBase) {
+				continue
+			}
+		}
+		if !ccPriceAnomaly(s, 0) {
 			active = append(active, s)
 		}
 	}

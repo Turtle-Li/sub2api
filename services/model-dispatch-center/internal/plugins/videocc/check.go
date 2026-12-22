@@ -525,6 +525,12 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		v.SKUs = before.SKUs
 	}
 	floor := src.Rules.Floor()
+	groupFactors := map[int64]N{}
+	for _, g := range before.Groups {
+		if plugin.Positive(g.Factor) {
+			groupFactors[g.ID] = g.Factor
+		}
+	}
 	for _, u := range v.Updates {
 		if p.Action == "restore_model" && (u.Allow != "add" || len(u.Tiers) > 0) {
 			return bad
@@ -533,7 +539,16 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 			card, _ := originalCard(before, u.ID)
 			u.Tiers = tiers(card)
 		}
-		if !checkWithFloor(v, u, f, floor, before) {
+		gf := f
+		if own, ok := groupFactors[u.ID]; ok {
+			// Use each group's own effective factor when present (P2-04), but never looser than Core's f for single-group cards.
+			if len(v.Updates) == 1 && rat(f).Cmp(rat(own)) < 0 {
+				gf = f
+			} else {
+				gf = own
+			}
+		}
+		if !checkWithFloor(v, u, gf, floor, before) {
 			return bad
 		}
 	}

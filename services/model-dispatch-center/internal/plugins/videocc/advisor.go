@@ -13,6 +13,7 @@ import (
 
 type pricingAdvisorTierInput struct {
 	Resolution     string             `json:"resolution"`
+	AllowedModes   []string           `json:"allowed_modes"`
 	AvailableSKUs  []pricingSKUDetail `json:"available_skus"`
 	CurrentTariff  *pricingTierOutput `json:"current_tariff,omitempty"`
 	BaselineTariff pricingTierOutput  `json:"baseline_tariff"`
@@ -98,9 +99,13 @@ func normalizeMoneyN(raw string) (N, bool) {
 	return N(rat(n).FloatString(2)), true
 }
 
-func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, factor N, rules Rules, targetRes []string, current map[string]Price, baselines map[string]Price) (pricingAdvice, error) {
+func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, factor N, rules Rules, targetRes []string, allowedModes map[string][]string, groupCurrents []map[string]Price, baselines map[string]Price) (pricingAdvice, error) {
 	if !a.PricingAdvisorEnabled || a.Base == "" || a.Model == "" || a.HTTP == nil || len(targetRes) == 0 {
 		return pricingAdvice{}, errors.New("pricing advisor disabled")
+	}
+	var current map[string]Price
+	if len(groupCurrents) > 0 {
+		current = groupCurrents[0]
 	}
 	m := z.Model
 	orderedAll := tierOrder(nil, m.Res)
@@ -119,8 +124,13 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 			continue
 		}
 		tier := tierPayload(z, res, b)
+		modes := allowedModes[res]
+		if len(modes) == 0 {
+			modes = []string{"per_second", "base_plus_second", "hybrid_ramp"}
+		}
 		tIn := pricingAdvisorTierInput{
 			Resolution:     res,
+			AllowedModes:   modes,
 			BaselineTariff: priceToOutput(res, baselines[res]),
 			CostCurve:      map[string]string{},
 		}
@@ -222,6 +232,9 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		if !p.Valid() || p.Shape() != item.Mode {
 			return pricingAdvice{}, fmt.Errorf("invalid tariff shape for %s", item.Resolution)
 		}
+		if modes := allowedModes[item.Resolution]; len(modes) > 0 && !slices.Contains(modes, item.Mode) {
+			return pricingAdvice{}, fmt.Errorf("mode %s disallowed for %s (allowed %v)", item.Mode, item.Resolution, modes)
+		}
 		proposed[item.Resolution] = p
 	}
 	if len(proposed) != len(targetRes) {
@@ -259,21 +272,27 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 			prev = cur
 		}
 	}
-	// Check resolution ladder monotonicity across all active resolutions (advised + untouched).
-	effective := map[string]Price{}
-	for _, res := range orderedAll {
-		if p, ok := proposed[res]; ok {
-			effective[res] = p
-		} else if p, ok := current[res]; ok && p.Valid() {
-			effective[res] = p
-		}
+	// Check resolution ladder monotonicity across ALL target groups and ALL seconds (P2-01).
+	checkGroups := groupCurrents
+	if len(checkGroups) == 0 {
+		checkGroups = []map[string]Price{{}}
 	}
-	for i := 0; i+1 < len(orderedAll); i++ {
-		lo, hi := orderedAll[i], orderedAll[i+1]
-		lp, okL := effective[lo]
-		hp, okH := effective[hi]
-		if okL && okH && priceNotBelow(lp, hp, m) {
-			return pricingAdvice{}, fmt.Errorf("resolution ladder inverted: %s vs %s", lo, hi)
+	for _, gCur := range checkGroups {
+		effective := map[string]Price{}
+		for _, res := range orderedAll {
+			if p, ok := proposed[res]; ok {
+				effective[res] = p
+			} else if p, ok := gCur[res]; ok && p.Valid() {
+				effective[res] = p
+			}
+		}
+		for i := 0; i+1 < len(orderedAll); i++ {
+			lo, hi := orderedAll[i], orderedAll[i+1]
+			lp, okL := effective[lo]
+			hp, okH := effective[hi]
+			if okL && okH && priceNotBelow(lp, hp, m) {
+				return pricingAdvice{}, fmt.Errorf("resolution ladder inverted: %s vs %s", lo, hi)
+			}
 		}
 	}
 

@@ -336,7 +336,7 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 		if !ok || !dispatchID.MatchString(s.ID) || !validTier || !subset(s.Ratios, m.Ratios) ||
 			(s.Material != "all" && s.Material != "nv") || (s.UpstreamUnit != "second" && s.UpstreamUnit != "request") || s.BillingGranularity != "per_"+s.UpstreamUnit ||
 			!finitePositiveVideoCost(s.UpstreamCost) || s.MinSeconds < m.MinSeconds || s.MaxSeconds > m.MaxSeconds || s.MinSeconds > s.MaxSeconds ||
-			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
+			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "disabled", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
 			slices.ContainsFunc(r.skus[m.ID], func(x ccSKU) bool { return x.ID == s.ID }) {
 			return nil, errors.New("unsupported sku: " + s.ID)
 		}
@@ -396,4 +396,5 @@ func installRegistry(r *registrySnapshot) {
 		registryCache.entries = registryCache.entries[:32:32]
 	}
 	activeRegistry.Store(r)
+	recomputeCCPriceAlertsForRegistry(r)
 }

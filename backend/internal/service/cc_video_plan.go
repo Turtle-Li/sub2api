@@ -595,10 +595,10 @@ func ccBasePlusStepReference(basePrice, stepPrice float64, extraSeconds int) (in
 
 // validCCTierTariffKeys validates the configured price keys for a single active
 // resolution tier. Each resolution supports three mutually well-defined shapes:
-//   1. Pure per-second: only "<res>" (> 0)
-//   2. Pure base+step: only "<res>:base" (> 0) and "<res>:step" (>= 0.01)
-//   3. Hybrid per-second + ramp: "<res>" (> 0), "<res>:base" (> 0), and
-//      "<res>:step" (>= 0.01 and < "<res>"), charged as min(per_sec*t, base+(t-min)*step).
+//  1. Pure per-second: only "<res>" (> 0)
+//  2. Pure base+step: only "<res>:base" (> 0) and "<res>:step" (>= 0.01)
+//  3. Hybrid per-second + ramp: "<res>" (> 0), "<res>:base" (> 0), and
+//     "<res>:step" (>= 0.01 and < "<res>"), charged as min(per_sec*t, base+(t-min)*step).
 func validCCTierTariffKeys(prices map[string]float64, res string) (hasSec, hasBaseStep, valid bool) {
 	sec, secPresent := prices[res]
 	base, basePresent := prices[res+":base"]
@@ -629,10 +629,10 @@ func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVide
 		return "", 0, 0, 0, 0, false
 	}
 	var (
-		haveBase    bool
-		refAmount   float64
-		baseAmt     float64
-		baseUnits   int64
+		haveBase  bool
+		refAmount float64
+		baseAmt   float64
+		baseUnits int64
 	)
 	if basePresent && finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice) {
 		extra := seconds - minSeconds
@@ -666,21 +666,17 @@ func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVide
 		}
 	}
 
-	// For pure per-request models (base_plus_second), base+step always supersedes
-	// any legacy per-second interval retained during migration.
-	if haveBase && t.spec.PricingMode == "base_plus_second" {
-		return "request", 1, refAmount, baseAmt, baseUnits, true
-	}
 	// Hybrid tier: charge min(per_second_line, base_plus_ramp_line), strictly
 	// monotonic and uncapped so longer videos remain profitable without extreme spikes.
+	// Applied uniformly across all models regardless of model-level PricingMode so
+	// runtime billing, Model Plaza, public catalog, and dispatch center stay 100% consistent.
 	if haveSec && haveBase {
-		if stepPrice < perSec && secUnits <= baseUnits {
+		if stepPrice >= perSec {
+			return "", 0, 0, 0, 0, false
+		}
+		if secUnits <= baseUnits {
 			return "second", seconds, perSec, secAmt, secUnits, true
 		}
-		if stepPrice < perSec {
-			return "request", 1, refAmount, baseAmt, baseUnits, true
-		}
-		// If step >= perSec (legacy leftover), prefer base+step safely.
 		return "request", 1, refAmount, baseAmt, baseUnits, true
 	}
 	if haveBase {
