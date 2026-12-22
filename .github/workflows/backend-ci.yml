@@ -14,6 +14,23 @@ permissions:
   contents: read
 
 jobs:
+  cli-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check CLI release version
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^1' }}
+        run: |
+          base="$BASE_REF"
+          if [[ "$base" =~ ^0+$ ]]; then
+            base="HEAD^1"
+          fi
+          bash cli/check-version-bump.sh "$base"
+
   shell:
     runs-on: ubuntu-latest
     steps:
@@ -242,6 +259,7 @@ jobs:
     runs-on: ubuntu-latest
     if: always()
     needs:
+      - cli-version
       - regen-check
       - test-unit-other
       - test-unit-service
@@ -251,6 +269,7 @@ jobs:
     steps:
       - name: Require every backend test gate to succeed
         env:
+          RES_CLI: ${{ needs.cli-version.result }}
           RES_REGEN: ${{ needs.regen-check.result }}
           RES_UNIT_OTHER: ${{ needs.test-unit-other.result }}
           RES_UNIT_SERVICE: ${{ needs.test-unit-service.result }}
@@ -259,6 +278,7 @@ jobs:
           RES_CMD_SERVER: ${{ needs.test-integration-cmd-server.result }}
         run: |
           for pair in \
+            "cli-version:${RES_CLI}" \
             "regen-check:${RES_REGEN}" \
             "test-unit-other:${RES_UNIT_OTHER}" \
             "test-unit-service:${RES_UNIT_SERVICE}" \

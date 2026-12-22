@@ -57,7 +57,7 @@ func legacyVideoLimits(id string) videoLimits {
 				supportsFrames:   false,
 				supportsCombined: false,
 				minSeconds:       5,
-				maxSeconds:       60,
+				maxSeconds:       180,
 				images:           imgs,
 				audios:           1,
 				videos:           1,

@@ -93,3 +93,24 @@ func TestDigitalHumanValidation(t *testing.T) {
 		require.Error(t, d.Validate())
 	}
 }
+
+func TestDigitalHumanColabInheritanceBoundToOrigin(t *testing.T) {
+	c := DefaultDigitalHumanConfig()
+	c.Enabled = true
+	c.ColabEnabled = true
+	up := ImageUpscaleConfig{ColabBaseURL: "https://compute.example", ColabTokenVaultRef: "vault://secret/data/test-colab#token"}
+	inherited := c.WithColabDefaults(up)
+	require.Equal(t, up.ColabBaseURL, inherited.ColabBaseURL)
+	require.Equal(t, "/run/sub2api-upscale-vault/public.sock", inherited.ColabAgentSocket)
+	require.Equal(t, up.ColabTokenVaultRef, inherited.ColabTokenVaultRef)
+	require.NoError(t, inherited.Validate())
+	up.ColabAgentSocket = ImageUpscaleColabHostAgentSocket
+	c.ColabBaseURL = "https://COMPUTE.example:443/"
+	require.Equal(t, up.ColabAgentSocket, c.WithColabDefaults(up).ColabAgentSocket)
+	for _, base := range []string{"https://other.example", "https://compute.example:444"} {
+		inherited.ColabBaseURL = base
+		other := inherited.WithColabDefaults(up)
+		require.Empty(t, other.ColabAgentSocket)
+		require.Empty(t, other.ColabTokenVaultRef)
+	}
+}

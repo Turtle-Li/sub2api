@@ -60,7 +60,7 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 		// Live colab-video-scheduler LipsyncRequest requires a video plate and
 		// a presigned output_put_url; skip cleanly with zero cooldown so portrait
 		// images or non-PUT callers fall through to Modal / RunningHub I2V.
-		if r.InputKind == DigitalHumanInputPortraitImage || strings.TrimSpace(r.OutputPutURL) == "" {
+		if r.InputKind == DigitalHumanInputPortraitImage || strings.TrimSpace(r.OutputPutURL) == "" || r.CropMode == "avatar_square" || (r.TargetSize != "" && r.TargetSize != DigitalHumanSizeOriginal) {
 			return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
 		}
 	}

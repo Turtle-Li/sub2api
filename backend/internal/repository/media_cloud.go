@@ -130,10 +130,10 @@ func (r *mediaCloudRepository) SaveVideoStudioArchive(ctx context.Context, meta 
 		    media_probe = $10::jsonb,
 		    actual_duration_ms = $11
 		WHERE user_id = $1 AND id = $2
-		  AND media_object_key IS NULL
+		  AND ($12='' OR receipt=$12) AND media_object_key IS NULL
 		  AND media_deleted_at IS NULL
 		  AND state NOT IN ('failed', 'expired')
-	`, meta.UserID, meta.JobID, meta.MediaObjectKey, meta.MediaContentType, meta.MediaSizeBytes, meta.PosterObjectKey, meta.ArchivedAt, meta.ExpiresAt, sha, probeArg, durationArg)
+	`, meta.UserID, meta.JobID, meta.MediaObjectKey, meta.MediaContentType, meta.MediaSizeBytes, meta.PosterObjectKey, meta.ArchivedAt, meta.ExpiresAt, sha, probeArg, durationArg, meta.DigitalHumanReceipt)
 	if err != nil {
 		return false, err
 	}
@@ -313,4 +313,17 @@ func (r *mediaCloudRepository) ListUserEvictableMediaAssets(ctx context.Context,
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+func (r *mediaCloudRepository) ExistingDigitalHumanArchive(ctx context.Context, j service.VideoStudioJob) (*service.VideoStudioArchiveMetadata, error) {
+	var m service.VideoStudioArchiveMetadata
+	err := r.db.QueryRowContext(ctx, `SELECT user_id,id::text,receipt,media_object_key,media_size_bytes,media_content_type,media_sha256,media_archived_at,media_expires_at FROM video_studio_jobs
+ WHERE user_id=$1 AND id=$2 AND receipt=$3 AND model=$4 AND group_id=$5 AND api_key_id=$6 AND media_object_key IS NOT NULL AND media_deleted_at IS NULL AND media_expires_at>NOW() AND state NOT IN ('failed','expired')`, j.UserID, j.ID, j.Receipt, j.Model, j.GroupID, j.KeyID).Scan(&m.UserID, &m.JobID, &m.DigitalHumanReceipt, &m.MediaObjectKey, &m.MediaSizeBytes, &m.MediaContentType, &m.MediaSHA256, &m.ArchivedAt, &m.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }

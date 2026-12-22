@@ -1,0 +1,68 @@
+//go:build unit
+
+package repository
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDigitalHumanReviewLeaseAndReceiptCAS(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	ctx := context.Background()
+	mock.ExpectQuery(`WITH due AS .*next_poll_at<=NOW\(\).*ORDER BY next_poll_at, updated_at, id LIMIT \$1 FOR UPDATE SKIP LOCKED.*next_poll_at=NOW\(\)\+INTERVAL '5 minutes'.*RETURNING`).WithArgs(1).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	jobs, err := ledger.ClaimDueReviewDigitalHumanJobs(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+	lease := time.Now()
+	mock.ExpectExec(`UPDATE digital_human_video_jobs SET next_poll_at=.*WHERE id=\$1 AND state='review' AND next_poll_at=\$2`).WithArgs("parent", lease, 60.0).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, ledger.RescheduleDigitalHumanReview(ctx, "parent", lease, time.Minute))
+	mock.ExpectExec(`UPDATE digital_human_video_segments SET provider=.*state='planned'`).WithArgs("parent", 1, "runninghub", "part2").WillReturnResult(sqlmock.NewResult(0, 0))
+	require.Error(t, ledger.RecordDigitalHumanSubmission(ctx, "parent", 1, "runninghub", "part2"))
+	applied, err := ledger.CompleteDigitalHumanJob(ctx, "parent", "runninghub", "part2", "", 0, 0)
+	require.Error(t, err)
+	require.False(t, applied)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDigitalHumanSegmentPlanRollsBackAsAUnit(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE digital_human_video_jobs SET is_segmented=true,master_duration_ms=.*AND NOT is_segmented`).WithArgs("parent", 61000).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO digital_human_video_segments`).WithArgs("parent", 0, 0, 30700).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO digital_human_video_segments`).WithArgs("parent", 1, 30300, 61000).WillReturnError(context.Canceled)
+	mock.ExpectRollback()
+	err = ledger.PlanDigitalHumanSegments(context.Background(), "parent", 61000, []service.DigitalHumanSegment{{Index: 0, EndMS: 30700}, {Index: 1, StartMS: 30300, EndMS: 61000}})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDigitalHumanDirectAPIArchiveClaimInHoldTransaction(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	job := service.DigitalHumanVideoJob{DurableVideoJob: service.DurableVideoJob{ID: "parent", PublicID: "dhv_test", UserID: 7, APIKeyID: 8, GroupID: 9, Seconds: 90, Model: service.DigitalHumanModelInfiniteTalkFast, HoldAmount: 17.55}, NextPollAt: time.Now().Add(3 * time.Hour), Size: "480x480"}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT is_exclusive FROM groups`).WithArgs(9, job.Model).WillReturnRows(sqlmock.NewRows([]string{"exclusive"}).AddRow(true))
+	mock.ExpectQuery(`SELECT EXISTS .*FROM team_principals`).WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"team"}).AddRow(false))
+	mock.ExpectExec(`UPDATE users SET balance=balance-`).WithArgs(7, 17.55).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT .*quota_used.*FROM api_keys CROSS JOIN`).WithArgs(8, 7, 9, 17.55).WillReturnRows(sqlmock.NewRows([]string{"allowance"}).AddRow(true))
+	mock.ExpectQuery(`SELECT COUNT.*FROM digital_human_video_jobs`).WithArgs(8).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(`INSERT INTO digital_human_video_jobs .*next_poll_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO video_studio_jobs .*receipt,state,team_id`).WithArgs(7, job.ID, 8, 9, job.Model, 90, job.Size, job.PublicID, service.VideoLaneDigitalHuman, nil).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	require.ErrorContains(t, ledger.ReserveDigitalHumanJob(context.Background(), job, true), "no longer writable")
+	require.NoError(t, mock.ExpectationsWereMet())
+}

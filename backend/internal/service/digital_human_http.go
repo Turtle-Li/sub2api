@@ -91,12 +91,12 @@ type dhResponse struct {
 }
 
 // Only provider job identifiers are retained, never response messages or URLs.
-func (a *dhAdapter) safeID(raw string) string {
+func (a *dhAdapter) safeID(raw string, dynamic ...string) string {
 	if !dhJobID.MatchString(raw) {
 		return ""
 	}
 	c := a.cfg
-	for _, secret := range []string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey} {
+	for _, secret := range append([]string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...) {
 		if secret != "" && strings.Contains(raw, secret) {
 			return ""
 		}
@@ -175,7 +175,7 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 			raw = nested.first()
 		}
 	}
-	out.id = a.safeID(raw)
+	out.id = a.safeID(raw, token)
 	if acceptedID != "" {
 		out.id = acceptedID
 	}

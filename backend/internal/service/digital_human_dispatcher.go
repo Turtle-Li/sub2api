@@ -24,22 +24,23 @@ type dhProviderState struct {
 // One dispatcher per process. Reload swaps immutable routes, never accounting
 // state. A dispatch pins its adapter configuration for the entire waterfall.
 type DigitalHumanDispatcher struct {
-	mu          sync.Mutex
-	now         func() time.Time
-	cfg         config.DigitalHumanConfig
-	providers   map[string]DigitalHumanProvider
-	states      map[string]*dhProviderState
-	month       string
-	spent       float64
-	reserved    float64
-	uncertain   bool
-	events      [dhEventCapacity]OpsDispatchDigitalHumanEvent
-	next, count int
+	mu            sync.Mutex
+	now           func() time.Time
+	cfg           config.DigitalHumanConfig
+	colabDefaults config.ImageUpscaleConfig
+	providers     map[string]DigitalHumanProvider
+	states        map[string]*dhProviderState
+	month         string
+	spent         float64
+	reserved      float64
+	uncertain     bool
+	events        [dhEventCapacity]OpsDispatchDigitalHumanEvent
+	next, count   int
 }
 
-func NewDigitalHumanDispatcher(c config.DigitalHumanConfig) (*DigitalHumanDispatcher, error) {
+func NewDigitalHumanDispatcher(c config.DigitalHumanConfig, up ...config.ImageUpscaleConfig) (*DigitalHumanDispatcher, error) {
 	d := &DigitalHumanDispatcher{now: time.Now, states: make(map[string]*dhProviderState)}
-	if err := d.ReloadConfig(c); err != nil {
+	if err := d.ReloadConfig(c, up...); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -57,15 +58,21 @@ func (d *DigitalHumanDispatcher) Config() config.DigitalHumanConfig {
 	return c
 }
 
-func (d *DigitalHumanDispatcher) ReloadConfig(c config.DigitalHumanConfig) error {
+func (d *DigitalHumanDispatcher) ReloadConfig(c config.DigitalHumanConfig, up ...config.ImageUpscaleConfig) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	defaults := d.colabDefaults
+	if len(up) > 0 {
+		defaults = config.ImageUpscaleConfig{ColabBaseURL: up[0].ColabBaseURL, ColabAgentSocket: up[0].ColabAgentSocket, ColabTokenVaultRef: up[0].ColabTokenVaultRef}
+	}
+	c = c.WithColabDefaults(defaults)
 	if err := c.Validate(); err != nil {
 		return err
 	}
 	c.A1Providers = slices.Clone(c.A1Providers)
 	c.B1Providers = slices.Clone(c.B1Providers)
 	providers := dhProviders(c)
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.colabDefaults = defaults
 	for name := range providers {
 		if d.states[name] == nil {
 			d.states[name] = &dhProviderState{}
@@ -146,6 +153,9 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 	}
 	r.CropMode = strings.ToLower(strings.TrimSpace(r.CropMode))
 	r.TargetSize = strings.ToLower(strings.TrimSpace(r.TargetSize))
+	if r.TargetSize == DigitalHumanSizeOriginal && r.Tier == DigitalHumanTierA1 {
+		r.TargetSize = ""
+	}
 	if r.Tier == DigitalHumanTierB1Fast {
 		if r.CropMode == "" {
 			r.CropMode = "avatar_square"

@@ -19,22 +19,24 @@ const (
 // Internal inputs only: media URLs may include short-lived signatures. The
 // caller owns authorization and media provenance; no public routing override.
 type DigitalHumanRequest struct {
-	RequestID        string `json:"-"`
-	Tier             DigitalHumanTier
-	Engine           DigitalHumanEngine
-	InputKind        string // "", "plate_video" (default V2V), or "portrait_image" (single-portrait I2V)
-	VideoURL         string `json:"-"`
-	AudioURL         string `json:"-"`
-	OutputPutURL     string `json:"-"`
-	Prompt           string `json:"-"`
-	AudioGuideScale  float64
-	InferenceSteps   int
-	FPS              int
-	LoopVideo        bool
-	CropMode         string  // "", "none", or "avatar_square" (1:1 circular avatar framing)
-	CropYRatio       float64 // vertical anchor ratio for avatar_square (default 0.16)
-	TargetSize       string  // optional WxH override (multiples of 16 in [256,1280], e.g. "480x480")
-	ProviderOverride string  `json:"-"`
+	onSubmission                  func(provider, nativeID string) error
+	audioStageKey, visualStageKey string
+	RequestID                     string `json:"-"`
+	Tier                          DigitalHumanTier
+	Engine                        DigitalHumanEngine
+	InputKind                     string // "", "plate_video" (default V2V), or "portrait_image" (single-portrait I2V)
+	VideoURL                      string `json:"-"`
+	AudioURL                      string `json:"-"`
+	OutputPutURL                  string `json:"-"`
+	Prompt                        string `json:"-"`
+	AudioGuideScale               float64
+	InferenceSteps                int
+	FPS                           int
+	LoopVideo                     bool
+	CropMode                      string  // "", "none", or "avatar_square" (1:1 circular avatar framing)
+	CropYRatio                    float64 // vertical anchor ratio for avatar_square (default 0.16)
+	TargetSize                    string  // optional WxH override (multiples of 16 in [256,1280], e.g. "480x480")
+	ProviderOverride              string  `json:"-"`
 }
 
 // RunningHubAccountStatus holds sanitized read-only account metrics returned by

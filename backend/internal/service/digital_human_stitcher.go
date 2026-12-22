@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,10 +48,11 @@ type dhSegmentWindow struct {
 }
 
 type dhMediaProbe struct {
-	Width    int
-	Height   int
-	Duration float64
-	FPS      float64
+	AudioDuration, VideoDuration float64
+	Width                        int
+	Height                       int
+	Duration                     float64
+	FPS                          float64
 }
 
 type dhSeamLumaStats struct {
@@ -124,16 +126,21 @@ func planDigitalHumanSegments(
 		targetSec = 40
 	}
 	if totalDur <= targetSec+2.0 {
+		end := totalDur
+		if align16Frames {
+			end = math.Ceil(totalDur*float64(fps)/16) * 16 / float64(fps)
+		}
 		return []dhSegmentWindow{{
 			Index:     0,
 			CoreStart: 0,
 			CoreEnd:   totalDur,
 			Start:     0,
-			End:       totalDur,
+			End:       end,
 		}}
 	}
 
-	n := max(2, int(math.Ceil(totalDur/targetSec)))
+	// The 250 ms container tolerance must not add an unbudgeted GPU batch.
+	n := max(2, int(math.Ceil(math.Min(totalDur, DigitalHumanMaxSeconds)/targetSec)))
 	// Guarantee balanced chunks with every chunk >= dhStitchMinSegmentSec.
 	for n > 2 && totalDur/float64(n) < dhStitchMinSegmentSec {
 		n--
@@ -193,10 +200,7 @@ func planDigitalHumanSegments(
 	// Quantize overlap to an even number of frames for V2V symmetric half-overlaps,
 	// or exact frame count for I2V chained tail-frame overlaps.
 	if isPortraitI2V {
-		if overlapSec <= 0 {
-			overlapSec = dhStitchI2VOverlapSec
-		}
-		overlapSec = math.Min(overlapSec, 0.32)
+		overlapSec = dhStitchI2VOverlapSec
 		overlapSec = quantizeFrame(overlapSec, fps, false)
 	} else {
 		if overlapSec < 0 {
@@ -206,7 +210,7 @@ func planDigitalHumanSegments(
 			overlapSec = 0.80
 		}
 		// Ensure half-overlap is also an exact multiple of 1/fps.
-		halfFrames := math.Round((overlapSec * 0.5) * float64(fps))
+		halfFrames := math.Max(1, math.Round((overlapSec*0.5)*float64(fps)))
 		overlapSec = (2.0 * halfFrames) / float64(fps)
 	}
 
@@ -257,16 +261,43 @@ func planDigitalHumanSegments(
 				win.FadeInSec = math.Max(0, windows[i-1].End-win.Start)
 			}
 		}
+		if align16Frames {
+			// Round the actual inference span (including overlap) up, padding the
+			// last tail only. The output graph trims the extra frames to the master.
+			frames := int(math.Ceil((win.End-win.Start)*float64(fps) - 1e-7))
+			win.End = win.Start + float64((frames+15)/16*16)/float64(fps)
+			if i > 0 {
+				win.FadeInSec = windows[i-1].End - win.Start
+			}
+		}
 		windows = append(windows, win)
 	}
 	return windows
 }
 
+// Keep pipe draining even when an adversarial file makes the decoder noisy.
+type dhBoundedLog struct{ buf bytes.Buffer }
+
+func (b *dhBoundedLog) String() string { return b.buf.String() }
+func (b *dhBoundedLog) Write(p []byte) (int, error) {
+	if left := (256 << 10) - b.buf.Len(); left > 0 {
+		_, _ = b.buf.Write(p[:min(left, len(p))])
+	}
+	return len(p), nil
+}
 func runFFmpegCmd(ctx context.Context, bin string, timeout time.Duration, args ...string) (string, error) {
+	select {
+	case dhFFmpegSlot <- struct{}{}:
+		defer func() { <-dhFFmpegSlot }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	args, dir := dhFFmpegArgs(args)
 	cmd := exec.CommandContext(runCtx, bin, args...)
-	var stderr bytes.Buffer
+	cmd.Dir = dir
+	var stderr dhBoundedLog
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -275,17 +306,30 @@ func runFFmpegCmd(ctx context.Context, bin string, timeout time.Duration, args .
 		}
 		return stderr.String(), fmt.Errorf("%s failed: %w (%s)", filepath.Base(bin), err, msg)
 	}
+	if file := args[len(args)-1]; filepath.IsAbs(file) && strings.HasSuffix(file, ".mp4") {
+		if info, err := os.Stat(file); err != nil || info.Size() > CCVideoArchiveMaxBytes {
+			return "", errors.New("invalid or oversized digital human output")
+		}
+		if err := checkDHScratch(filepath.Dir(file)); err != nil {
+			return "", err
+		}
+	}
 	return stderr.String(), nil
 }
 
 func probeMediaFile(ctx context.Context, ffprobeBin, mediaPath string) (dhMediaProbe, error) {
+	select {
+	case dhFFmpegSlot <- struct{}{}:
+		defer func() { <-dhFFmpegSlot }()
+	case <-ctx.Done():
+		return dhMediaProbe{}, ctx.Err()
+	}
 	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, ffprobeBin,
+	cmd := exec.CommandContext(runCtx, ffprobeBin, "-protocol_whitelist", "file,pipe", "-format_whitelist", dhInputFormats, "-max_pixels", "8294400",
 		"-v", "error",
 		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
+		"-show_entries", "format=duration:stream=codec_type,width,height,duration,avg_frame_rate",
 		mediaPath,
 	)
 	out, err := cmd.Output()
@@ -312,7 +356,12 @@ func probeMediaFile(ctx context.Context, ffprobeBin, mediaPath string) (dhMediaP
 		p.Duration = d
 	}
 	for _, st := range parsed.Streams {
+		d, _ := strconv.ParseFloat(st.Duration, 64)
+		if st.CodecType == "audio" {
+			p.AudioDuration = d
+		}
 		if st.CodecType == "video" {
+			p.VideoDuration = d
 			p.Width = st.Width
 			p.Height = st.Height
 			if p.Duration == 0 {
@@ -371,18 +420,29 @@ func detectAudioSilences(ctx context.Context, ffmpegBin, audioPath string, total
 // and builds a seamless ping-pong (forward + trimmed reverse) loop whenever the
 // source plate is shorter than the target audio duration, eliminating wrap-around
 // head-pose teleports.
-func prepareContinuousPlateVideo(ctx context.Context, ffmpegBin, ffprobeBin, srcVideo, workDir string, targetDur float64, fps int) (string, error) {
+func prepareContinuousPlateVideo(ctx context.Context, ffmpegBin, ffprobeBin, srcVideo, workDir string, targetDur float64, fps int, targetSize ...string) (string, error) {
 	if fps <= 0 {
 		fps = dhStitchDefaultFPS
+	}
+	src, err := probeMediaFile(ctx, ffprobeBin, srcVideo)
+	if err != nil || src.Width <= 0 || src.Height <= 0 || int64(src.Width)*int64(src.Height) > 8294400 || !finitePositiveVideoCost(src.Duration) || src.Duration > 600 || src.FPS > 120 || fps > 60 || !finitePositiveVideoCost(targetDur) || targetDur > 182 {
+		return "", errors.New("invalid plate dimensions, frame rate or duration")
 	}
 	normPath := filepath.Join(workDir, "plate_norm.mp4")
 	scaleFilter := fmt.Sprintf(
 		"fps=%d,scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1",
 		fps,
 	)
+	if len(targetSize) > 0 && targetSize[0] != "" && targetSize[0] != DigitalHumanSizeOriginal {
+		if !dhValidTargetSize(targetSize[0]) {
+			return "", errors.New("invalid target size")
+		}
+		size := strings.Replace(targetSize[0], "x", ":", 1)
+		scaleFilter = fmt.Sprintf("fps=%d,scale=%s:force_original_aspect_ratio=increase,crop=%s,setsar=1", fps, size, size)
+	}
 	if _, err := runFFmpegCmd(ctx, ffmpegBin, 3*time.Minute,
 		"-y", "-threads", dhStitchFFmpegThreads,
-		"-i", srcVideo, "-an",
+		"-i", srcVideo, "-t", fmt.Sprintf("%.4f", targetDur+1), "-an",
 		"-vf", scaleFilter,
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
 		normPath,
@@ -400,31 +460,32 @@ func prepareContinuousPlateVideo(ctx context.Context, ffmpegBin, ffprobeBin, src
 
 	// Build seamless ping-pong loop: forward + reverse (trimming 1 frame on each turnaround
 	// so there is no double-frame pause at direction reversal).
-	frameSec := 1.0 / float64(fps)
-	revStart := frameSec
-	revEnd := probe.Duration - frameSec
 	pingPongSrc := normPath
-	if revEnd > revStart+frameSec*2 {
-		revPath := filepath.Join(workDir, "plate_rev.mp4")
-		if _, err := runFFmpegCmd(ctx, ffmpegBin, 3*time.Minute,
-			"-y", "-threads", dhStitchFFmpegThreads,
-			"-i", normPath,
-			"-vf", fmt.Sprintf("trim=start=%.4f:end=%.4f,setpts=PTS-STARTPTS,reverse", revStart, revEnd),
-			"-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
-			revPath,
-		); err == nil {
-			ppList := filepath.Join(workDir, "pingpong.txt")
-			listBody := fmt.Sprintf("file '%s'\nfile '%s'\n", normPath, revPath)
-			if writeErr := os.WriteFile(ppList, []byte(listBody), 0o600); writeErr == nil {
-				ppPath := filepath.Join(workDir, "plate_pingpong.mp4")
-				if _, err := runFFmpegCmd(ctx, ffmpegBin, 2*time.Minute,
-					"-y", "-threads", dhStitchFFmpegThreads,
-					"-f", "concat", "-safe", "0", "-i", ppList,
-					"-c", "copy", ppPath,
-				); err == nil {
-					pingPongSrc = ppPath
-				}
+	end := int(math.Round(probe.Duration*float64(fps))) - 1
+	if end > 1 {
+		var list strings.Builder
+		list.WriteString("file 'plate_norm.mp4'\n")
+		// Seek on the CFR frame grid, excluding duplicate turnaround frames.
+		chunkFrames := min(3*fps, max(1, (150<<20)/(probe.Width*probe.Height*2)))
+		for end > 1 {
+			start := max(1, end-chunkFrames)
+			name := fmt.Sprintf("rev_%06d.mp4", start)
+			if err := checkDHScratch(workDir); err != nil {
+				return "", err
 			}
+			if _, err := runFFmpegCmd(ctx, ffmpegBin, time.Minute, "-y", "-ss", fmt.Sprintf("%.9f", float64(start)/float64(fps)), "-t", fmt.Sprintf("%.9f", float64(end-start)/float64(fps)), "-i", normPath, "-vf", fmt.Sprintf("trim=end_frame=%d,reverse,setpts=PTS-STARTPTS", end-start), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", filepath.Join(workDir, name)); err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&list, "file '%s'\n", name)
+			end = start
+		}
+		ppList := filepath.Join(workDir, "pingpong.txt")
+		if err := os.WriteFile(ppList, []byte(list.String()), 0600); err != nil {
+			return "", err
+		}
+		pingPongSrc = filepath.Join(workDir, "plate_pingpong.mp4")
+		if _, err := runFFmpegCmd(ctx, ffmpegBin, 2*time.Minute, "-y", "-f", "concat", "-i", ppList, "-c", "copy", pingPongSrc); err != nil {
+			return "", err
 		}
 	}
 
@@ -472,21 +533,11 @@ func measureClipBoundaryLuma(ctx context.Context, ffmpegBin, videoPath string, f
 	if !fromStart {
 		startSec = math.Max(0, clipDur-0.28)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, ffmpegBin,
-		"-hide_banner", "-nostats",
-		"-ss", fmt.Sprintf("%.3f", startSec),
-		"-i", videoPath,
-		"-t", "0.24",
-		"-vf", "signalstats,metadata=mode=print:file=-",
-		"-f", "null", "-",
-	)
-	out, err := cmd.CombinedOutput()
+	out, err := runFFmpegCmd(ctx, ffmpegBin, 20*time.Second, "-hide_banner", "-nostats", "-ss", fmt.Sprintf("%.3f", startSec), "-i", videoPath, "-t", "0.24", "-vf", "signalstats,metadata=mode=print", "-f", "null", "-")
 	if err != nil && len(out) == 0 {
 		return dhSeamLumaStats{}
 	}
-	matches := reYAvg.FindAllStringSubmatch(string(out), -1)
+	matches := reYAvg.FindAllStringSubmatch(out, -1)
 	if len(matches) == 0 {
 		return dhSeamLumaStats{}
 	}
@@ -515,6 +566,7 @@ func stitchDigitalHumanSegments(
 	masterAudioPath string,
 	outPath string,
 	fps int,
+	targetSize ...string,
 ) error {
 	if len(segmentPaths) == 0 || len(segmentPaths) != len(windows) {
 		return errors.New("invalid digital human stitch inputs")
@@ -522,23 +574,10 @@ func stitchDigitalHumanSegments(
 	if fps <= 0 {
 		fps = dhStitchDefaultFPS
 	}
-	if len(segmentPaths) == 1 {
-		_, err := runFFmpegCmd(ctx, ffmpegBin, 3*time.Minute,
-			"-y", "-threads", dhStitchFFmpegThreads,
-			"-i", segmentPaths[0],
-			"-i", masterAudioPath,
-			"-map", "0:v:0", "-map", "1:a:0",
-			"-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
-			"-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
-			outPath,
-		)
-		return err
-	}
-
 	probes := make([]dhMediaProbe, len(segmentPaths))
 	for i, p := range segmentPaths {
 		pr, err := probeMediaFile(ctx, ffprobeBin, p)
-		if err != nil || pr.Width <= 0 || pr.Height <= 0 || pr.Duration <= 0 {
+		if err != nil || pr.Width <= 0 || pr.Height <= 0 || int64(pr.Width)*int64(pr.Height) > 2073600 || pr.FPS > 120 || pr.Duration > 182 || pr.Duration <= 0 {
 			return fmt.Errorf("probe rendered segment %d: %w", i, err)
 		}
 		probes[i] = pr
@@ -546,6 +585,19 @@ func stitchDigitalHumanSegments(
 
 	targetW := (probes[0].Width / 2) * 2
 	targetH := (probes[0].Height / 2) * 2
+	cropToTarget := false
+	if len(targetSize) > 0 {
+		if reqSize := strings.ToLower(strings.TrimSpace(targetSize[0])); reqSize != "" && reqSize != DigitalHumanSizeOriginal && dhValidTargetSize(reqSize) {
+			if ws, hs, ok := strings.Cut(reqSize, "x"); ok {
+				if w, errW := strconv.Atoi(ws); errW == nil && w > 0 {
+					if h, errH := strconv.Atoi(hs); errH == nil && h > 0 {
+						targetW, targetH = w, h
+						cropToTarget = true
+					}
+				}
+			}
+		}
+	}
 
 	// Measure boundary luma between adjacent clips to smooth away subtle
 	// per-segment diffusion brightness shifts without accumulating color drift.
@@ -572,52 +624,54 @@ func stitchDigitalHumanSegments(
 	var filters []string
 	for i := range segmentPaths {
 		// Normalize every segment to identical dimensions, constant FPS, SAR=1, yuv420p, PTS=0.
-		chain := fmt.Sprintf("[%d:v]fps=%d,scale=%d:%d:flags=lanczos,setsar=1,format=yuv420p", i, fps, targetW, targetH)
-		if math.Abs(brightnessAdj[i]) >= 0.008 {
-			chain += fmt.Sprintf(",eq=brightness=%.4f", brightnessAdj[i])
+		scaleExpr := fmt.Sprintf("scale=%d:%d:flags=lanczos", targetW, targetH)
+		if cropToTarget {
+			scaleExpr = fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d", targetW, targetH, targetW, targetH)
 		}
-		chain += fmt.Sprintf(",setpts=PTS-STARTPTS[v%d]", i)
+		chain := fmt.Sprintf("[%d:v]fps=%d,%s,setsar=1,format=yuv420p", i, fps, scaleExpr)
+		if math.Abs(brightnessAdj[i]) >= 0.008 {
+			// Apply the measured Y-code delta directly. eq brightness is not
+			// expressed in signalstats units and can overshoot a subtle seam.
+			chain += fmt.Sprintf(",lutyuv=y=val%+d", int(math.Round(brightnessAdj[i]*219)))
+		}
+		frames := int(math.Round(windows[i].End*float64(fps))) - int(math.Round(windows[i].Start*float64(fps)))
+		gotFrames := probes[i].Duration * float64(fps)
+		if frames <= 0 || frames > 182*fps || gotFrames < float64(frames)-float64(fps) || gotFrames > float64(frames)+float64(5*fps) {
+			return fmt.Errorf("segment %d duration mismatch", i)
+		}
+		chain += fmt.Sprintf(",tpad=stop_mode=clone:stop=%d,trim=end_frame=%d,settb=1/%d,setpts=N[v%d]", frames, frames, fps, i)
 		filters = append(filters, chain)
 	}
 
 	// Chain overlapped xfade transitions; track exact cumulative timeline length so
 	// every xfade offset aligns to the rendered clip boundaries with zero A/V drift.
 	curLabel := "[v0]"
-	curLen := probes[0].Duration
 	for i := 1; i < len(segmentPaths); i++ {
-		fade := windows[i].FadeInSec
-		maxFade := math.Min(curLen, probes[i].Duration) * 0.45
-		if fade > maxFade {
-			fade = maxFade
+		offset := int(math.Round(windows[i].Start * float64(fps)))
+		fade := int(math.Round(windows[i-1].End*float64(fps))) - offset
+		if fade <= 0 || offset < 0 {
+			return errors.New("invalid segment overlap")
 		}
-		if fade < 0.04 {
-			fade = 0.04 // Minimum 1-frame smooth dissolve to prevent hard seam flash.
-		}
-		offset := math.Max(0, curLen-fade)
-		nextLabel := fmt.Sprintf("[vx%d]", i)
-		if i == len(segmentPaths)-1 {
-			nextLabel = "[vout]"
-		}
-		filters = append(filters, fmt.Sprintf("%s[v%d]xfade=transition=fade:duration=%.4f:offset=%.4f%s",
-			curLabel, i, fade, offset, nextLabel))
-		curLabel = nextLabel
-		curLen = offset + probes[i].Duration
+		next := fmt.Sprintf("[vx%d]", i)
+		filters = append(filters, fmt.Sprintf("%s[v%d]xfade=transition=fade:duration=%.9f:offset=%.9f%s", curLabel, i, float64(fade)/float64(fps), float64(offset)/float64(fps), next))
+		curLabel = next
 	}
-
+	duration := windows[len(windows)-1].CoreEnd
+	filters = append(filters, fmt.Sprintf("%strim=end_frame=%d,setpts=PTS-STARTPTS[vout]", curLabel, int(math.Round(duration*float64(fps)))))
 	args = append(args,
 		"-filter_complex", strings.Join(filters, ";"),
 		"-map", "[vout]",
 		"-map", fmt.Sprintf("%d:a:0", audioInputIdx),
 		"-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-b:a", "192k",
-		"-shortest", "-movflags", "+faststart",
+		"-movflags", "+faststart",
 		outPath,
 	)
 
 	if _, err := runFFmpegCmd(ctx, ffmpegBin, 8*time.Minute, args...); err != nil {
 		return fmt.Errorf("stitch segments: %w", err)
 	}
-	return nil
+	return verifyDHFilm(ctx, outPath, "", duration)
 }
 
 func downloadURLToFile(ctx context.Context, rawURL, destPath string, maxBytes int64) error {
@@ -627,7 +681,7 @@ func downloadURLToFile(ctx context.Context, rawURL, destPath string, maxBytes in
 	if err != nil {
 		return err
 	}
-	resp, err := dhClient.Do(req)
+	resp, err := dhMediaFetch(req)
 	if err != nil {
 		return err
 	}
@@ -666,6 +720,12 @@ func (s *OpenAIGatewayService) stageLocalFileForDigitalHuman(ctx context.Context
 	if err != nil {
 		return "", "", err
 	}
+	if role == "stitched" || strings.HasSuffix(role, "out") {
+		// Recovery material never needs a signed GET. A signing outage must
+		// not delete a paid result that has already been staged.
+		key, err := s.mediaCloud.stageDigitalHumanObject(ctx, userID, jobID, role, contentType, f, info.Size())
+		return key, "", err
+	}
 	return s.mediaCloud.StageDigitalHumanInputReader(ctx, userID, jobID, role, contentType, f, info.Size())
 }
 
@@ -678,8 +738,8 @@ func (s *OpenAIGatewayService) stageLocalFileForDigitalHuman(ctx context.Context
 func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 	ctx context.Context,
 	dispatcher *DigitalHumanDispatcher,
-	job DigitalHumanVideoJob,
-	dhReq DigitalHumanRequest,
+	job *DigitalHumanVideoJob,
+	dhReq DigitalHumanRequest, repo DigitalHumanVideoJobRepository, accepted *atomic.Bool, workDir, masterAudioWAV string, masterDuration float64,
 ) (*DigitalHumanResult, string, []string, error) {
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -693,16 +753,13 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		return nil, "", nil, ErrDigitalHumanInputStage
 	}
 
-	workDir, err := os.MkdirTemp("", "sub2-dh-seg-*")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	defer func() { _ = os.RemoveAll(workDir) }()
-
 	cfg := dispatcher.Config()
 	fps := cfg.DefaultFPS
 	if fps <= 0 {
 		fps = dhStitchDefaultFPS
+	}
+	if fps < 5 || fps > 60 {
+		return nil, "", nil, ErrDigitalHumanInvalid
 	}
 	targetSec := float64(cfg.SegmentTargetSeconds)
 	if targetSec < 15 {
@@ -717,39 +774,30 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		maxConc = 2
 	}
 
-	// 1. Download master audio & visual asset to local scratch dir (streaming, bounded RAM).
-	masterAudioRaw := filepath.Join(workDir, "master_audio.bin")
-	if err := downloadURLToFile(ctx, dhReq.AudioURL, masterAudioRaw, dhStitchMaxAudioBytes); err != nil {
-		return nil, "", nil, fmt.Errorf("download master audio: %w", err)
-	}
-	masterAudioWAV := filepath.Join(workDir, "master_audio.wav")
-	if _, err := runFFmpegCmd(ctx, ffmpegBin, 60*time.Second,
-		"-y", "-threads", dhStitchFFmpegThreads,
-		"-i", masterAudioRaw, "-vn", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le",
-		masterAudioWAV,
-	); err != nil {
-		return nil, "", nil, fmt.Errorf("normalize master audio: %w", err)
-	}
-	audioProbe, err := probeMediaFile(ctx, ffprobeBin, masterAudioWAV)
-	if err != nil || audioProbe.Duration <= 0 {
-		return nil, "", nil, fmt.Errorf("probe master audio: %w", err)
-	}
-
 	isPortrait := dhReq.InputKind == DigitalHumanInputPortraitImage
 	align16 := dhReq.Engine == DigitalHumanLatentSync
-	silences := detectAudioSilences(ctx, ffmpegBin, masterAudioWAV, audioProbe.Duration)
-	windows := planDigitalHumanSegments(audioProbe.Duration, silences, targetSec, overlapSec, fps, isPortrait, align16)
-	if len(windows) <= 1 {
-		// Audio turned out shorter than split threshold; run single-shot directly.
-		res, dErr := dispatcher.Dispatch(ctx, dhReq)
-		return res, "", nil, dErr
+	silences := detectAudioSilences(ctx, ffmpegBin, masterAudioWAV, masterDuration)
+	windows := planDigitalHumanSegments(masterDuration, silences, targetSec, overlapSec, fps, isPortrait, align16)
+	if len(windows) == 0 {
+		return nil, "", nil, ErrDigitalHumanInvalid
 	}
-
+	planned := make([]DigitalHumanSegment, len(windows))
+	for i, w := range windows {
+		planned[i] = DigitalHumanSegment{Index: i, StartMS: int(math.Round(w.Start * 1000)), EndMS: int(math.Round(w.End * 1000)), State: "planned"}
+	}
+	job.IsSegmented = true
+	job.MasterDurationMS = int(math.Round(masterDuration * 1000))
+	if err := repo.PlanDigitalHumanSegments(ctx, job.ID, job.MasterDurationMS, planned); err != nil {
+		return nil, "", nil, err
+	}
+	if isPortrait {
+		maxConc = 1
+	}
 	slog.Info("digital human long-clip segmented dispatch planned",
 		"public_id", job.PublicID,
 		"model", job.Model,
 		"input_kind", dhReq.InputKind,
-		"audio_sec", fmt.Sprintf("%.2f", audioProbe.Duration),
+		"audio_sec", fmt.Sprintf("%.2f", masterDuration),
 		"segments", len(windows),
 		"silences_found", len(silences),
 	)
@@ -772,12 +820,23 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 	segResults := make([]*DigitalHumanResult, len(windows))
 
 	runSingleSegment := func(segIdx int, segWin dhSegmentWindow, visualURL string) (*DigitalHumanResult, string, error) {
+		if err := checkDHScratch(workDir); err != nil {
+			return nil, "", err
+		}
+		if !isPortrait {
+			key, signed, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, fmt.Sprintf("seg%02dvid", segIdx), "video/mp4", visualURL)
+			if err != nil {
+				return nil, "", err
+			}
+			trackStage(key)
+			visualURL = signed
+		}
 		segAudioPath := filepath.Join(workDir, fmt.Sprintf("seg_%02d_audio.wav", segIdx))
 		segDur := math.Max(0.5, segWin.End-segWin.Start)
 		if _, err := runFFmpegCmd(ctx, ffmpegBin, 45*time.Second,
 			"-y", "-threads", dhStitchFFmpegThreads,
 			"-ss", fmt.Sprintf("%.4f", segWin.Start),
-			"-i", masterAudioWAV,
+			"-i", masterAudioWAV, "-af", "apad",
 			"-t", fmt.Sprintf("%.4f", segDur),
 			"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
 			segAudioPath,
@@ -802,31 +861,61 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		segReq.AudioURL = audURL
 		segReq.OutputPutURL = outPutURL
 
+		seg := planned[segIdx]
+		segReq.onSubmission = dhSubmissionRecorder(repo, job.ID, segIdx, accepted)
+		save := func() error {
+			return dhPersist(func(writeCtx context.Context) error { return repo.SaveDigitalHumanSegment(writeCtx, job.ID, seg) })
+		}
 		res, dispErr := dispatcher.Dispatch(ctx, segReq)
 		if dispErr != nil {
-			return nil, "", dispErr
-		}
-
-		// Download rendered segment to local scratch for stitching.
-		localSegOut := filepath.Join(workDir, fmt.Sprintf("seg_%02d_out.mp4", segIdx))
-		if outStageKey != "" && res.Provider != "runninghub" && res.Provider != "ai302" {
-			rc, _, _, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outStageKey)
-			if openErr == nil {
-				f, cErr := os.Create(localSegOut)
-				if cErr == nil {
-					_, cpErr := io.Copy(f, io.LimitReader(rc, dhStitchMaxVideoBytes))
-					_ = f.Close()
-					_ = rc.Close()
-					if cpErr == nil {
-						return res, localSegOut, nil
-					}
-				} else {
-					_ = rc.Close()
+			seg.State = "failed"
+			seg.FailureCode = "dispatch_failed"
+			var de *DigitalHumanError
+			if errors.As(dispErr, &de) {
+				seg.Provider = de.Provider
+				seg.NativeID = de.ExternalJobID
+				seg.FailureCode = de.Code
+				if de.UncertainPaidSubmission || de.ExternalJobID != "" {
+					accepted.Store(true)
+					seg.State = "review"
 				}
 			}
+			if err := save(); err != nil {
+				return nil, "", errors.Join(dispErr, err)
+			}
+			return nil, "", dispErr
 		}
-		if err := downloadURLToFile(ctx, res.OutputURL, localSegOut, dhStitchMaxVideoBytes); err != nil {
-			return res, "", fmt.Errorf("download segment %d output: %w", segIdx, err)
+		accepted.Store(true)
+		seg.Provider = res.Provider
+		seg.NativeID = res.ExternalJobID
+		seg.BilledSec = res.BilledSec
+		seg.EstimatedCostUSD = res.EstimatedCostUSD
+		seg.State = "generated"
+		if res.Provider == "runninghub" || res.Provider == "ai302" {
+			outStageKey = ""
+		}
+		seg.StagedOutputKey = outStageKey
+		if err := save(); err != nil {
+			return nil, "", err
+		}
+		localSegOut := filepath.Join(workDir, fmt.Sprintf("seg_%02d_out.mp4", segIdx))
+		if outStageKey == "" || s.fetchDHMedia(ctx, outStageKey, "", localSegOut, dhStitchMaxVideoBytes) != nil {
+			if err := downloadURLToFile(ctx, res.OutputURL, localSegOut, dhStitchMaxVideoBytes); err != nil {
+				return res, "", fmt.Errorf("download segment %d output: %w", segIdx, err)
+			}
+			key, _, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, fmt.Sprintf("seg%02dout", segIdx), "video/mp4", localSegOut)
+			if err != nil {
+				return res, "", err
+			}
+			trackStage(key)
+			seg.StagedOutputKey = key
+		}
+		seg.State = "staged"
+		if err := save(); err != nil {
+			return res, "", err
+		}
+		if err := checkDHScratch(workDir); err != nil {
+			return res, "", err
 		}
 		return res, localSegOut, nil
 	}
@@ -857,16 +946,16 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 	} else {
 		// V2V Continuous Ping-Pong Plate + Bounded Concurrent Dispatch.
 		masterPlateRaw := filepath.Join(workDir, "master_plate.mp4")
-		if err := downloadURLToFile(ctx, dhReq.VideoURL, masterPlateRaw, dhStitchMaxVideoBytes); err != nil {
+		if err := s.fetchDHMedia(ctx, dhReq.visualStageKey, dhReq.VideoURL, masterPlateRaw, dhStitchMaxVideoBytes); err != nil {
 			return nil, "", extraStaging, fmt.Errorf("download master plate video: %w", err)
 		}
-		continuousPlate, err := prepareContinuousPlateVideo(ctx, ffmpegBin, ffprobeBin, masterPlateRaw, workDir, audioProbe.Duration, fps)
+		continuousPlate, err := prepareContinuousPlateVideo(ctx, ffmpegBin, ffprobeBin, masterPlateRaw, workDir, windows[len(windows)-1].End, fps, dhReq.TargetSize)
 		if err != nil {
 			return nil, "", extraStaging, err
 		}
 
-		// Pre-slice all video segments from the continuous ping-pong master and stage them.
-		segVisualURLs := make([]string, len(windows))
+		// Pre-slice all video segments from the continuous ping-pong master and sign only after acquiring a dispatch slot.
+		segVisualPaths := make([]string, len(windows))
 		for i, w := range windows {
 			segVidPath := filepath.Join(workDir, fmt.Sprintf("seg_%02d_plate.mp4", i))
 			segDur := math.Max(0.5, w.End-w.Start)
@@ -880,19 +969,17 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 			); err != nil {
 				return nil, "", extraStaging, fmt.Errorf("slice segment %d plate video: %w", i, err)
 			}
-			vidKey, vidURL, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, fmt.Sprintf("seg%02dvid", i), "video/mp4", segVidPath)
-			if err != nil {
+			segVisualPaths[i] = segVidPath
+			if err := checkDHScratch(workDir); err != nil {
 				return nil, "", extraStaging, err
 			}
-			trackStage(vidKey)
-			segVisualURLs[i] = vidURL
 		}
 
 		sem := make(chan struct{}, maxConc)
 		var (
-			wg       sync.WaitGroup
-			errMu    sync.Mutex
-			firstErr error
+			wg           sync.WaitGroup
+			errMu        sync.Mutex
+			firstErr     error
 			uncertainErr *DigitalHumanError
 		)
 		segCtx, cancelSegs := context.WithCancel(ctx)
@@ -906,6 +993,9 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-segCtx.Done():
+					return
+				}
+				if segCtx.Err() != nil {
 					return
 				}
 				res, outFile, segErr := runSingleSegment(idx, win, visURL)
@@ -924,7 +1014,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 				}
 				segResults[idx] = res
 				segVideoPaths[idx] = outFile
-			}(i, w, segVisualURLs[i])
+			}(i, w, segVisualPaths[i])
 		}
 		wg.Wait()
 
@@ -938,28 +1028,33 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 
 	// 3. Cinema-grade seamless xfade stitch + luma alignment + original master audio remux.
 	stitchedPath := filepath.Join(workDir, "stitched_final.mp4")
-	if err := stitchDigitalHumanSegments(ctx, ffmpegBin, ffprobeBin, segVideoPaths, windows, masterAudioRaw, stitchedPath, fps); err != nil {
-		// Fallback to normalized WAV if raw container audio cannot be directly remuxed.
-		if wavErr := stitchDigitalHumanSegments(ctx, ffmpegBin, ffprobeBin, segVideoPaths, windows, masterAudioWAV, stitchedPath, fps); wavErr != nil {
-			return nil, "", extraStaging, wavErr
-		}
+	if err := checkDHScratch(workDir); err != nil {
+		return nil, "", extraStaging, err
 	}
-
+	if err := stitchDigitalHumanSegments(ctx, ffmpegBin, ffprobeBin, segVideoPaths, windows, masterAudioWAV, stitchedPath, fps, job.Size); err != nil {
+		return nil, "", extraStaging, err
+	}
+	if err := verifyDHFilm(ctx, stitchedPath, job.Size, masterDuration); err != nil {
+		return nil, "", extraStaging, err
+	}
 	// 4. Stage stitched MP4 into MediaCloud staging so archiveDigitalHumanResult picks it up directly.
-	finalStageKey, finalURL, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, "stitched", "video/mp4", stitchedPath)
+	finalStageKey, _, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, "stitched", "video/mp4", stitchedPath)
 	if err != nil {
 		return nil, "", extraStaging, err
 	}
 	trackStage(finalStageKey)
+	job.StitchedStageKey = finalStageKey
+	if err := dhPersist(func(c context.Context) error { return repo.RecordDigitalHumanStitch(c, job.ID, finalStageKey) }); err != nil {
+		return nil, finalStageKey, extraStaging, err
+	}
 
 	agg := &DigitalHumanResult{
-		Provider:    segResults[0].Provider,
+		Provider:    "segmented",
 		Engine:      dhReq.Engine,
-		OutputURL:   finalURL,
-		DurationSec: audioProbe.Duration,
+		DurationSec: masterDuration,
 		Chunks:      len(windows),
 	}
-	var extIDs []string
+
 	for _, r := range segResults {
 		if r == nil {
 			continue
@@ -967,12 +1062,6 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		agg.BilledSec += r.BilledSec
 		agg.EstimatedCostUSD += r.EstimatedCostUSD
 		agg.InferMs += r.InferMs
-		if r.ExternalJobID != "" {
-			extIDs = append(extIDs, r.ExternalJobID)
-		}
-	}
-	if len(extIDs) > 0 {
-		agg.ExternalJobID = strings.Join(extIDs, ",")
 	}
 	return agg, finalStageKey, extraStaging, nil
 }

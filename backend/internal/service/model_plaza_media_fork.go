@@ -126,11 +126,13 @@ type MediaPlazaPricingTier struct {
 }
 
 type MediaPlazaPricing struct {
-	Mode                 string                  `json:"mode"`
-	Currency             string                  `json:"currency"`
-	Tiers                []MediaPlazaPricingTier `json:"tiers,omitempty"`
-	PricePerMillionChars *float64                `json:"price_per_million_chars,omitempty"`
-	DisplayPer10KChars   *float64                `json:"display_per_10k_chars,omitempty"`
+	LongClipThresholdSeconds    int                     `json:"long_clip_threshold_seconds,omitempty"`
+	LongClipSurchargeMultiplier float64                 `json:"long_clip_surcharge_multiplier,omitempty"`
+	Mode                        string                  `json:"mode"`
+	Currency                    string                  `json:"currency"`
+	Tiers                       []MediaPlazaPricingTier `json:"tiers,omitempty"`
+	PricePerMillionChars        *float64                `json:"price_per_million_chars,omitempty"`
+	DisplayPer10KChars          *float64                `json:"display_per_10k_chars,omitempty"`
 }
 
 type MediaPlazaExample struct {
@@ -1070,6 +1072,7 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	}
 
 	if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
+		threshold, mult := digitalHumanLongClipParams(s.openAIGateway.cfg)
 		tiers := make([]MediaPlazaPricingTier, 0, len(spec.PriceTiers))
 		var exRawRate float64
 		exRes := spec.DefaultSize
@@ -1112,7 +1115,7 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 				Recommended: spec.Recommended,
 				Tags:        slices.Clone(spec.Tags),
 				BestFor:     spec.BestFor,
-				Pricing: MediaPlazaPricing{
+				Pricing: MediaPlazaPricing{LongClipThresholdSeconds: threshold, LongClipSurchargeMultiplier: mult,
 					Mode:     MediaPlazaPricingModePerSecond,
 					Currency: currency,
 					Tiers:    tiers,
@@ -1635,7 +1638,11 @@ func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel
 			}
 		} else {
 			key := &APIKey{Group: g, GroupID: &g.ID}
-			amount, _ = quoteVideoTierAmount(cm.videoRawRate, cm.videoExampleSecs, effective, cm.videoConsumption, cm.videoPolicy, key)
+			seconds := float64(cm.videoExampleSecs)
+			if IsDigitalHumanVideoModel(out.ID) {
+				seconds = DigitalHumanEffectiveBilledSeconds(cm.videoExampleSecs, out.Pricing.LongClipThresholdSeconds, out.Pricing.LongClipSurchargeMultiplier)
+			}
+			amount, _ = quoteVideoTierAmountFloat(cm.videoRawRate, seconds, effective, cm.videoConsumption, cm.videoPolicy, key)
 		}
 		out.Example = &MediaPlazaExample{
 			Resolution: cm.videoExampleRes,

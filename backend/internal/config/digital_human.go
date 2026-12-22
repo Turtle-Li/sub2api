@@ -15,27 +15,29 @@ import (
 
 // Credentials are process-only injections, never config-file or JSON fields.
 type DigitalHumanConfig struct {
-	Enabled                   bool     `mapstructure:"enabled"`
-	A1Providers               []string `mapstructure:"a1_providers"`
-	B1Providers               []string `mapstructure:"b1_providers"`
-	DefaultAudioGuideScale    float64  `mapstructure:"default_audio_guide_scale"`
-	DefaultInferenceSteps     int      `mapstructure:"default_inference_steps"`
-	DefaultFastInferenceSteps int      `mapstructure:"default_fast_inference_steps"`
-	DefaultFPS                int      `mapstructure:"default_fps"`
+	// Track inherited (not explicitly configured) fields across Config -> ReloadConfig.
+	inheritedOrigin, inheritedSocket, inheritedRef string
+	Enabled                                        bool     `mapstructure:"enabled"`
+	A1Providers                                    []string `mapstructure:"a1_providers"`
+	B1Providers                                    []string `mapstructure:"b1_providers"`
+	DefaultAudioGuideScale                         float64  `mapstructure:"default_audio_guide_scale"`
+	DefaultInferenceSteps                          int      `mapstructure:"default_inference_steps"`
+	DefaultFastInferenceSteps                      int      `mapstructure:"default_fast_inference_steps"`
+	DefaultFPS                                     int      `mapstructure:"default_fps"`
 
-	ColabEnabled                 bool   `mapstructure:"colab_enabled"`
-	ColabBaseURL                 string `mapstructure:"colab_base_url"`
-	ColabToken                   string `mapstructure:"-" json:"-" yaml:"-"`
-	ColabAgentSocket             string `mapstructure:"colab_agent_socket"`
-	ColabTokenVaultRef           string `mapstructure:"colab_token_vault_ref"`
-	ColabProtocolMode            string `mapstructure:"colab_protocol_mode"`
-	ColabLatentSyncBundleURL     string `mapstructure:"colab_latentsync_bundle_url" json:"-"`
-	ColabLatentSyncBundleSHA256  string `mapstructure:"colab_latentsync_bundle_sha256"`
-	ColabChunkSeconds            int    `mapstructure:"colab_chunk_seconds"`
-	ColabBigBootTimeoutSeconds   int    `mapstructure:"colab_big_boot_timeout_seconds"`
-	ColabBigCooldownSeconds      int    `mapstructure:"colab_big_cooldown_seconds"`
-	ColabL4CooldownSeconds       int    `mapstructure:"colab_l4_cooldown_seconds"`
-	ColabRequestTimeoutSeconds   int    `mapstructure:"colab_request_timeout_seconds"`
+	ColabEnabled                bool   `mapstructure:"colab_enabled"`
+	ColabBaseURL                string `mapstructure:"colab_base_url"`
+	ColabToken                  string `mapstructure:"-" json:"-" yaml:"-"`
+	ColabAgentSocket            string `mapstructure:"colab_agent_socket"`
+	ColabTokenVaultRef          string `mapstructure:"colab_token_vault_ref"`
+	ColabProtocolMode           string `mapstructure:"colab_protocol_mode"`
+	ColabLatentSyncBundleURL    string `mapstructure:"colab_latentsync_bundle_url" json:"-"`
+	ColabLatentSyncBundleSHA256 string `mapstructure:"colab_latentsync_bundle_sha256"`
+	ColabChunkSeconds           int    `mapstructure:"colab_chunk_seconds"`
+	ColabBigBootTimeoutSeconds  int    `mapstructure:"colab_big_boot_timeout_seconds"`
+	ColabBigCooldownSeconds     int    `mapstructure:"colab_big_cooldown_seconds"`
+	ColabL4CooldownSeconds      int    `mapstructure:"colab_l4_cooldown_seconds"`
+	ColabRequestTimeoutSeconds  int    `mapstructure:"colab_request_timeout_seconds"`
 
 	ModalEnabled              bool    `mapstructure:"modal_enabled"`
 	ModalEndpointURL          string  `mapstructure:"modal_endpoint_url" json:"-"`
@@ -46,36 +48,36 @@ type DigitalHumanConfig struct {
 	ModalTimeoutSeconds       int     `mapstructure:"modal_timeout_seconds"`
 	ModalCooldownSeconds      int     `mapstructure:"modal_cooldown_seconds"`
 
-	RunningHubEnabled               bool   `mapstructure:"runninghub_enabled"`
-	RunningHubBaseURL               string `mapstructure:"runninghub_base_url"`
-	RunningHubAPIKey                string `mapstructure:"-" json:"-" yaml:"-"`
-	RunningHubAPIMode               string `mapstructure:"runninghub_api_mode"`
-	RunningHubTargetType            string `mapstructure:"runninghub_target_type"`
-	RunningHubUploadMedia           bool   `mapstructure:"runninghub_upload_media"`
-	RunningHubWorkflowID            string `mapstructure:"runninghub_workflow_id"`
-	RunningHubFastWorkflowID        string `mapstructure:"runninghub_fast_workflow_id"`
-	RunningHubImageWorkflowID       string `mapstructure:"runninghub_image_workflow_id"`
-	RunningHubFastImageWorkflowID   string `mapstructure:"runninghub_fast_image_workflow_id"`
-	RunningHubA1WorkflowID          string `mapstructure:"runninghub_a1_workflow_id"`
-	RunningHubInstanceType          string `mapstructure:"runninghub_instance_type"`
-	RunningHubVideoNodeID           string `mapstructure:"runninghub_video_node_id"`
-	RunningHubImageNodeID           string `mapstructure:"runninghub_image_node_id"`
-	RunningHubAudioNodeID           string `mapstructure:"runninghub_audio_node_id"`
-	RunningHubImageAudioNodeID      string `mapstructure:"runninghub_image_audio_node_id"`
-	RunningHubPromptNodeID          string `mapstructure:"runninghub_prompt_node_id"`
-	RunningHubImagePromptNodeID     string `mapstructure:"runninghub_image_prompt_node_id"`
-	RunningHubWidthNodeID           string `mapstructure:"runninghub_width_node_id"`
-	RunningHubHeightNodeID          string `mapstructure:"runninghub_height_node_id"`
-	RunningHubImageWidthNodeID      string `mapstructure:"runninghub_image_width_node_id"`
-	RunningHubImageHeightNodeID     string `mapstructure:"runninghub_image_height_node_id"`
-	RunningHubStepsNodeID           string `mapstructure:"runninghub_steps_node_id"`
-	RunningHubImageStepsNodeID      string `mapstructure:"runninghub_image_steps_node_id"`
-	RunningHubCropModeNodeID        string `mapstructure:"runninghub_crop_mode_node_id"`
-	RunningHubAudioScaleNodeID      string `mapstructure:"runninghub_audio_scale_node_id"`
-	RunningHubImageAudioScaleNodeID string `mapstructure:"runninghub_image_audio_scale_node_id"`
-	RunningHubFPSNodeID             string `mapstructure:"runninghub_fps_node_id"`
-	RunningHubA1VideoNodeID         string `mapstructure:"runninghub_a1_video_node_id"`
-	RunningHubA1AudioNodeID         string `mapstructure:"runninghub_a1_audio_node_id"`
+	RunningHubEnabled               bool    `mapstructure:"runninghub_enabled"`
+	RunningHubBaseURL               string  `mapstructure:"runninghub_base_url"`
+	RunningHubAPIKey                string  `mapstructure:"-" json:"-" yaml:"-"`
+	RunningHubAPIMode               string  `mapstructure:"runninghub_api_mode"`
+	RunningHubTargetType            string  `mapstructure:"runninghub_target_type"`
+	RunningHubUploadMedia           bool    `mapstructure:"runninghub_upload_media"`
+	RunningHubWorkflowID            string  `mapstructure:"runninghub_workflow_id"`
+	RunningHubFastWorkflowID        string  `mapstructure:"runninghub_fast_workflow_id"`
+	RunningHubImageWorkflowID       string  `mapstructure:"runninghub_image_workflow_id"`
+	RunningHubFastImageWorkflowID   string  `mapstructure:"runninghub_fast_image_workflow_id"`
+	RunningHubA1WorkflowID          string  `mapstructure:"runninghub_a1_workflow_id"`
+	RunningHubInstanceType          string  `mapstructure:"runninghub_instance_type"`
+	RunningHubVideoNodeID           string  `mapstructure:"runninghub_video_node_id"`
+	RunningHubImageNodeID           string  `mapstructure:"runninghub_image_node_id"`
+	RunningHubAudioNodeID           string  `mapstructure:"runninghub_audio_node_id"`
+	RunningHubImageAudioNodeID      string  `mapstructure:"runninghub_image_audio_node_id"`
+	RunningHubPromptNodeID          string  `mapstructure:"runninghub_prompt_node_id"`
+	RunningHubImagePromptNodeID     string  `mapstructure:"runninghub_image_prompt_node_id"`
+	RunningHubWidthNodeID           string  `mapstructure:"runninghub_width_node_id"`
+	RunningHubHeightNodeID          string  `mapstructure:"runninghub_height_node_id"`
+	RunningHubImageWidthNodeID      string  `mapstructure:"runninghub_image_width_node_id"`
+	RunningHubImageHeightNodeID     string  `mapstructure:"runninghub_image_height_node_id"`
+	RunningHubStepsNodeID           string  `mapstructure:"runninghub_steps_node_id"`
+	RunningHubImageStepsNodeID      string  `mapstructure:"runninghub_image_steps_node_id"`
+	RunningHubCropModeNodeID        string  `mapstructure:"runninghub_crop_mode_node_id"`
+	RunningHubAudioScaleNodeID      string  `mapstructure:"runninghub_audio_scale_node_id"`
+	RunningHubImageAudioScaleNodeID string  `mapstructure:"runninghub_image_audio_scale_node_id"`
+	RunningHubFPSNodeID             string  `mapstructure:"runninghub_fps_node_id"`
+	RunningHubA1VideoNodeID         string  `mapstructure:"runninghub_a1_video_node_id"`
+	RunningHubA1AudioNodeID         string  `mapstructure:"runninghub_a1_audio_node_id"`
 	RunningHubPollIntervalMillis    int     `mapstructure:"runninghub_poll_interval_millis"`
 	RunningHubTimeoutSeconds        int     `mapstructure:"runninghub_timeout_seconds"`
 	RunningHubCooldownSeconds       int     `mapstructure:"runninghub_cooldown_seconds"`
@@ -216,6 +218,15 @@ func (c *DigitalHumanConfig) loadEnv() {
 // Colab scheduler Vault Agent socket and endpoint from ImageUpscale when
 // ColabEnabled is true and no dedicated static DIGITAL_HUMAN_COLAB_TOKEN is set.
 func (c *DigitalHumanConfig) inheritColabFromImageUpscale(up ImageUpscaleConfig) {
+	if c.inheritedOrigin != "" && (!sameColabOrigin(c.ColabBaseURL, c.inheritedOrigin) || up.ColabBaseURL != "") {
+		if c.ColabAgentSocket == c.inheritedSocket {
+			c.ColabAgentSocket = ""
+		}
+		if c.ColabTokenVaultRef == c.inheritedRef {
+			c.ColabTokenVaultRef = ""
+		}
+		c.inheritedOrigin, c.inheritedSocket, c.inheritedRef = "", "", ""
+	}
 	if !c.Enabled || !c.ColabEnabled {
 		return
 	}
@@ -225,11 +236,20 @@ func (c *DigitalHumanConfig) inheritColabFromImageUpscale(up ImageUpscaleConfig)
 	if strings.TrimSpace(c.ColabToken) != "" {
 		return
 	}
-	if strings.TrimSpace(c.ColabAgentSocket) == "" && strings.TrimSpace(up.ColabAgentSocket) != "" {
+	if !sameColabOrigin(c.ColabBaseURL, up.ColabBaseURL) {
+		return
+	}
+	c.inheritedOrigin = up.ColabBaseURL
+	if strings.TrimSpace(c.ColabAgentSocket) == "" {
 		c.ColabAgentSocket = strings.TrimSpace(up.ColabAgentSocket)
+		if c.ColabAgentSocket == "" {
+			c.ColabAgentSocket = "/run/sub2api-upscale-vault/public.sock"
+		}
+		c.inheritedSocket = c.ColabAgentSocket
 	}
 	if strings.TrimSpace(c.ColabTokenVaultRef) == "" && strings.TrimSpace(up.ColabTokenVaultRef) != "" {
 		c.ColabTokenVaultRef = strings.TrimSpace(up.ColabTokenVaultRef)
+		c.inheritedRef = c.ColabTokenVaultRef
 	}
 }
 
@@ -368,4 +388,29 @@ func (c DigitalHumanConfig) Validate() error {
 		return errors.New("digital_human: invalid ai302 model or resolution")
 	}
 	return nil
+}
+
+func sameColabOrigin(a, b string) bool {
+	origin := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !validDHURL(raw, true) {
+			return ""
+		}
+		u, _ := url.Parse(raw)
+		port := u.Port()
+		if port == "" {
+			port = "443"
+			if u.Scheme == "http" {
+				port = "80"
+			}
+		}
+		return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	}
+	return origin(a) != "" && origin(a) == origin(b)
+}
+
+// WithColabDefaults applies the same origin policy at startup and hot reload.
+func (c DigitalHumanConfig) WithColabDefaults(up ImageUpscaleConfig) DigitalHumanConfig {
+	c.inheritColabFromImageUpscale(up)
+	return c
 }

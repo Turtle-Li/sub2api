@@ -37,6 +37,7 @@ export default {
   },
   pricing: {
     perImageUnit: '/张',
+    longClip: '基础价，超出 {seconds} 秒的部分 ×{multiplier}',
     perSecondUnit: '/秒',
     perVideoUnit: '/次',
     per10KCharsUnit: '/万字',

@@ -28,7 +28,7 @@
               </span>
               <span class="dh-tier-price">
                 <strong>{{ tierRateText(item) }}</strong>
-                <small v-if="tierMinRate(item) !== null">{{ tierHasMultipleRates(item) ? '点/秒起' : '点/秒' }}</small>
+                <small v-if="tierMinRate(item) !== null">基础价 {{ tierHasMultipleRates(item) ? '点/秒起' : '点/秒' }}</small>
               </span>
             </span>
             <span class="dh-tier-sub">{{ tierDisplay(item).shortSummary }}</span>
@@ -95,7 +95,7 @@
             <span class="dh-ratio-title">{{ opt.ratioLabel }}</span>
             <span class="dh-ratio-px">{{ opt.pixelLabel }}</span>
             <span v-if="framingUnitRate(opt.size) !== null" class="dh-ratio-rate">
-              {{ formatRate(framingUnitRate(opt.size)!) }} 点/秒
+              基础价 {{ formatRate(framingUnitRate(opt.size)!) }} 点/秒
             </span>
           </button>
         </div>
@@ -316,7 +316,7 @@
       </p>
       <p v-else-if="audioError" class="vs-error" role="alert">{{ audioError }}</p>
       <p v-else-if="isLongClip" class="vs-hint dh-long-clip-hint" data-testid="dh-long-clip-hint">
-        超过 {{ longClipThreshold }}s 将自动静音分段无缝拼接（超出部分按 ×{{ longClipMultiplier }} 计费，底部已实时换算总价）
+        超过 {{ Math.min(60, longClipThreshold) }}s 自动分段拼接（超过 {{ longClipThreshold }}s 的部分按 ×{{ longClipMultiplier }} 计费，底部已实时换算总价）
       </p>
     </section>
 
@@ -412,7 +412,7 @@ const longClipMultiplier = computed(() => {
   return typeof mult === 'number' && Number.isFinite(mult) && mult >= 1 ? mult : 1.25
 })
 const effectiveSeconds = computed(() => (billingInfo.value.actualSeconds !== null ? billingInfo.value.seconds : props.seconds))
-const isLongClip = computed(() => effectiveSeconds.value > longClipThreshold.value && longClipMultiplier.value > 1)
+const isLongClip = computed(() => effectiveSeconds.value > Math.min(60, longClipThreshold.value))
 
 const preferAvatarCrop = ref(true)
 const inputKind = ref<'video' | 'image'>('video')
@@ -442,7 +442,7 @@ const isRecommendedTier = (item: VideoModel) => Boolean(item.recommended || item
 function tierRates(item: VideoModel): number[] {
   if (!props.catalogVerified) return []
   const sizes = item.sizes?.length ? item.sizes : [tierDisplay(item).defaultSize]
-  const refSec = Math.max(item.min_seconds || 5, item.default_seconds || 10)
+  const refSec = Math.max(item.min_seconds || 5, Math.min(item.default_seconds || 10, item.long_clip_threshold_seconds || 60))
   const rates: number[] = []
   for (const sz of sizes) {
     const r = videoQuoteUnitRate(item, sz, refSec)
@@ -490,7 +490,7 @@ const visibleRatioOptions = computed(() => {
 
 function framingUnitRate(targetSize: string): number | null {
   if (!props.selectedModel || !props.catalogVerified) return null
-  return videoQuoteUnitRate(props.selectedModel, targetSize, props.selectedModel.default_seconds || minSeconds.value)
+  return videoQuoteUnitRate(props.selectedModel, targetSize, Math.min(props.selectedModel.default_seconds || minSeconds.value, longClipThreshold.value))
 }
 
 function selectQuality(nextQuality: 'sd' | 'hd') {

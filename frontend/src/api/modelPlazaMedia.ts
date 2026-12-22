@@ -36,6 +36,8 @@ export interface MediaPlazaPerImagePricing {
 }
 
 export interface MediaPlazaPerSecondPricing {
+  long_clip_threshold_seconds?: number
+  long_clip_surcharge_multiplier?: number
   mode: 'per_second'
   currency: string
   tiers: Array<{ label: string; price_per_second: number }>

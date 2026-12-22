@@ -227,13 +227,13 @@ export function resolveDigitalHumanBilledSeconds(
   }
   const actualSeconds = durationMs / 1000
   const ceiled = Math.ceil(actualSeconds)
-  if (ceiled > safeMax) {
+  if (durationMs > safeMax * 1000 + 250) {
     return { seconds: safeMax, actualSeconds, clampedMin: false, exceedsMax: true }
   }
   if (ceiled < safeMin) {
     return { seconds: safeMin, actualSeconds, clampedMin: true, exceedsMax: false }
   }
-  return { seconds: ceiled, actualSeconds, clampedMin: false, exceedsMax: false }
+  return { seconds: Math.min(ceiled, safeMax), actualSeconds, clampedMin: false, exceedsMax: false }
 }
 
 /** Parses PCM/IEEE-float WAV header chunks without needing AudioContext. */

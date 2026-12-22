@@ -2913,7 +2913,12 @@ func (s *BillingService) CalculateVideoCost(model string, resolution string, vid
 	durationSeconds = normalizeVideoBillingDurationForModel(model, durationSeconds)
 
 	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)
-	totalCost := perSecondPrice * float64(durationSeconds) * float64(videoCount)
+	seconds := float64(durationSeconds)
+	if IsDigitalHumanVideoModel(model) {
+		threshold, mult := digitalHumanLongClipParams(s.cfg)
+		seconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, threshold, mult)
+	}
+	totalCost := perSecondPrice * seconds * float64(videoCount)
 
 	if rateMultiplier < 0 {
 		rateMultiplier = 0

@@ -1214,6 +1214,12 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	}
 	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
+	billSeconds := float64(durationSeconds)
+	if IsDigitalHumanVideoModel(billingModel) {
+		threshold, mult := digitalHumanLongClipParams(s.cfg)
+		billSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, threshold, mult)
+	}
+	videoUnits := float64(videoCount) * billSeconds
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if billingModel == MuseVideoModel && resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
 		gid := apiKey.Group.ID
@@ -1246,7 +1252,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			UsageUnits: float64(videoCount * durationSeconds), SizeTier: resolution,
+			UsageUnits: videoUnits, SizeTier: resolution,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		})
@@ -1271,7 +1277,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		gid := apiKey.Group.ID
 		units := float64(videoCount)
 		if resolved.Mode == BillingModeVideo {
-			units = float64(videoCount * durationSeconds)
+			units = videoUnits
 		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx:             ctx,
@@ -1295,7 +1301,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 
 	if IsDigitalHumanVideoModel(billingModel) {
 		if rate := DigitalHumanDefaultRateForTier(billingModel, resolution); finitePositiveVideoCost(rate) {
-			cost := mediaUnitCost(rate*float64(videoCount*durationSeconds), multiplier)
+			cost := mediaUnitCost(rate*videoUnits, multiplier)
 			cost.BillingMode = string(BillingModeVideo)
 			s.billingService.settleCost(cost)
 			return cost

@@ -28,6 +28,9 @@
           <span class="font-sans text-[11px] font-medium text-gray-500 dark:text-zinc-400">{{ tier.label }}</span>
           <span class="font-semibold">{{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}</span>
         </span>
+        <small v-if="pricing.long_clip_threshold_seconds && pricing.long_clip_surcharge_multiplier" class="basis-full text-gray-500 dark:text-zinc-400">
+          {{ t('modelPlazaMedia.pricing.longClip', { seconds: pricing.long_clip_threshold_seconds, multiplier: pricing.long_clip_surcharge_multiplier }) }}
+        </small>
       </div>
 
       <div

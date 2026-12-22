@@ -214,7 +214,7 @@ func (s *OpsService) getDispatchMonitor() *opsDispatchMonitor {
 		}
 		if s.cfg != nil && s.cfg.DigitalHuman.Enabled && s.dispatchMonitor.digitalHuman == nil {
 			// Config.Load validates this configuration; fail closed for invalid manual configs.
-			s.dispatchMonitor.digitalHuman, _ = NewDigitalHumanDispatcher(s.cfg.DigitalHuman)
+			s.dispatchMonitor.digitalHuman, _ = NewDigitalHumanDispatcher(s.cfg.DigitalHuman, s.cfg.ImageUpscale)
 		}
 	})
 	return s.dispatchMonitor

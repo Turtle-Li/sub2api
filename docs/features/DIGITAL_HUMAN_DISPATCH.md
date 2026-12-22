@@ -16,8 +16,8 @@
 凭据仅由授权进程环境注入 `DIGITAL_HUMAN_{COLAB_TOKEN,MODAL_TOKEN,RUNNINGHUB_API_KEY,PPIO_API_KEY,AI302_API_KEY}`，不写配置文件。所有 URL 和任务 ID 只在受控路径使用。
 
 1. **Colab & Modal**：
-   - Colab `/v1/digital-human/lipsync` 支持两种协议模式：`colab_protocol_mode=compat`（默认，严格对齐线上运行中的 `cvs-upscale-pool:20261220-dh` `LipsyncRequest` `extra="forbid"`，并自动对单张人像图零冷却跳过至 Modal / RunningHub I2V）与 `extended`（扩展字段模式）。
-   - Colab 凭据支持直接环境变量 `DIGITAL_HUMAN_COLAB_TOKEN`，也可通过 `colab_agent_socket` + `colab_token_vault_ref` 复用既有 `/run/sub2api-upscale-vault/colab/public.sock` Vault Agent Socket（当 `colab_enabled=true` 且未单独配静态 Token 时自动继承 `image_upscale` 的 Colab BaseURL 与 Socket 配置）。
+   - Colab `/v1/digital-human/lipsync` 支持两种协议模式：`colab_protocol_mode=compat`（默认，严格对齐线上运行中的 `cvs-upscale-pool:20261220-dh` `LipsyncRequest` `extra="forbid"`，单图、非原画幅、`avatar_square` 或无输出 PUT 时零冷却跳过至后续支持该规格的渠道）与 `extended`（扩展字段模式）。
+   - Colab 凭据支持直接环境变量 `DIGITAL_HUMAN_COLAB_TOKEN`，也可通过 `colab_agent_socket` + `colab_token_vault_ref` 复用既有 `/run/sub2api-upscale-vault/colab/public.sock` Vault Agent Socket（仅当数字人 BaseURL 留空或与超分同源时，加载和热更新才继承超分 Socket 与引用；共享 Socket 未配时归一到 `/run/sub2api-upscale-vault/public.sock`。独立域名须自行配置，动态 bearer 不得出现在任务 ID 中）。
    - A1 `latentsync16` 可选配置 `colab_latentsync_bundle_url` / `colab_latentsync_bundle_sha256` 预构建权重包加速 L4 hydrate。
    - Modal 支持 200 同步直出及 202 异步提交 + 同源 `/status/{job_id}` 轮询，并验证 `output_url` 和必需的 `billed_sec`。
 2. **RunningHub（支持 v1 / v2、Workflow / AI 应用、三档双形态与媒体自动上传）**：
@@ -47,11 +47,13 @@
      - 单次真机任务实测（消耗算力，需显式二次确认）：`DIGITAL_HUMAN_RUNNINGHUB_LIVE_CONFIRM=1 DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... ... go test -tags=manual -v -run TestRunningHubLiveDispatch ./internal/service`
 3. **防重放铁律、超时保障与自动对账**：
    - 只允许明确未提交或容量拒绝（如 `421` 队列满、`429`、`503`、`UNSUPPORTED_INPUT`）切换。付费 POST 断连、无法确认的回执、已受理拿到 `taskId` 后的轮询/交付异常均停止，绝不重发 `Dispatch`。
-   - 默认上游超时已抬升：`runninghub_timeout_seconds=3600`（60 分钟）、`colab_request_timeout_seconds=3600`、`modal_timeout_seconds=2400`，外层执行上下文动态高于上游超时（≥90 分钟，上限 3 小时），`MediaCloud` 预签名输入/输出 URL TTL 同步抬升至 `2 小时`，避免客户端先于上游断开或签名过期。
-   - 后台自动对账守护（`StartDigitalHumanReconciler`，默认每 `120s` 由 `background=active` 节点执行）：对滞留 `review` 的 RunningHub 任务只读回查 `/openapi/v2/query`（或 v1 `/status`），上游延迟 `SUCCESS` 自动补拉归档并结算，确认终态 `FAILED`/`1006` 自动全额退还用户余额并发送飞书告警（附 `taskId` 供核查 RH 币账单），同时每 30 分钟零消耗探测 `remainCoins` 并在低于 `runninghub_low_coins_threshold`（默认 `200`）时飞书预警。
-4. **长视频（61–180 秒）防闪烁/防瞬移自动分段与阶梯定价**：
-   - `DigitalHumanMaxSeconds=180`；超过 `long_clip_threshold_seconds`（默认 `60` 秒）时自动按阶梯计费（前 60 秒原价，超出部分默认 `long_clip_surcharge_multiplier=1.25`）。
-   - 自动通过 FFmpeg `silencedetect` 在自然静音/换气处对齐帧边界切分（A1 额外对齐 16 帧 = `0.64s` 边界）：
-     - **视频底片（V2V）**：先构建正放+倒放 ping-pong 连续无跳变底片，按对称重叠帧（默认 `400ms`）切片并受控并发派发（`segment_max_concurrency=2`）；
-     - **单张人像（I2V）**：采用尾帧接力链式推理（从上一段静音切点处提取无损 PNG 尾帧作为下一段输入人像 + `200ms` 重叠），消除头部姿态与表情瞬移；
-     - **最终合片**：统一帧率/尺寸/像素格式，经 `signalstats` 跨段亮度对齐 + `xfade=fade` 重叠平滑过渡，再一次性回灌用户原始完整音频轨，杜绝接缝闪烁、跳帧与音画漂移。
+   - 默认上游超时已抬升：`runninghub_timeout_seconds=3600`（60 分钟）、`colab_request_timeout_seconds=3600`、`modal_timeout_seconds=2400`，外层执行预算按 I2V 串行段数或 V2V 并发批次数计算，至少 90 分钟，另留归档结算时间，不截断至 3 小时，`MediaCloud` 预签名输入/输出 URL TTL 同步抬升至 `2 小时`，V2V 取得并发槽后才签发本段 URL。
+   - `StartDigitalHumanReconciler` 默认每 120 秒在允许共享工作的进程运行。领取条件为 `next_poll_at` 到期，`FOR UPDATE SKIP LOCKED` 租约 5 分钟；在途预约覆盖执行预算，过期未完成单仅转 `review`，不重发。运行中、查询异常和人工核查分别按 1、5、15 分钟退避。余额独立探测，成功后 30 分钟内不重复查询，默认不足 200 RH 币提醒。
+   - 单段 RunningHub 受理即落库。回查需所有非空 taskId 一致；成功须有有效视频，明确失败、取消、超时、过期或无冲突且无输出的 1006 才可退款。805、1504、未知错误、冲突或查询异常保留冻结并告警。已有同用户/任务/回执归档优先，校验对象路径、有效期、大小和 SHA-256 后才结算。无有效归档不能交付；数字人成片上限 300 MB。
+4. **长视频（61–180 秒）与阶梯定价**：
+   - 所有订单派发前以解码后的音频样本核验时长；向上取整不得超过申报秒数，180 秒端点允许 250 ms 容器误差。默认前 60 秒原价，超出部分按 `long_clip_surcharge_multiplier=1.25`；90 秒为 97.5 个计费秒，180 秒为 210 个。倍率 1.0 表示原价。重叠和补帧不另向用户计费。
+   - V2V 使用连续正反底片、默认 400 ms 重叠、并发上限默认 2；A1 含重叠的实际窗口按 16 帧补齐。I2V 使用 200 ms 重叠和尾帧接力。按帧裁剪或复制尾帧，依绝对帧位置 `xfade`，使用 `signalstats` 校正亮度，回灌母带音轨，核验音视频时长和目标尺寸。
+   - 公网仅允许校验解析地址的 HTTPS，不跟随重定向；私有暂存直接读。FFmpeg/ffprobe 进程级串行，限制协议与容器，先缩放再按 ≤3 秒块倒放，concat 仅相对路径。临时工作目录按 4 GiB 检查；上线仍需目标机峰值内存、磁盘与并发实测。
+5. **迁移与故障恢复（本轮本地待复审，并非上线记录）**：
+   - 先 `fork_202612220100_digital_human_video_jobs.sql`，再 `fork_202612230100_digital_human_long_clips_and_segments.sql`。后者仅放宽三种数字人的工作台时长，新增父单恢复字段、到期领取索引和 `digital_human_video_segments`；其他模型仍限 120 秒。新代码依赖新表，升级前需做 PostgreSQL 集成验证。
+   - 父单保存计划和母带时长，每段单独保存渠道、回执、窗口、成本和暂存键。零受理失败可退款清理；有受理或情况不明则保留冻结与暂存、飞书升级。分段或历史长单绝不按单个 taskId 交付或退款；仅持久化的完整合片可重试归档和父单结算，无合片仅观测子任务并人工处理。核查前不要删除暂存、自动重放或手动按单段结算。

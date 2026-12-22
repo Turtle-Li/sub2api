@@ -37,6 +37,7 @@ export default {
   },
   pricing: {
     perImageUnit: '/img',
+    longClip: 'Base price; seconds beyond {seconds}s cost ×{multiplier}',
     perSecondUnit: '/s',
     perVideoUnit: '/video',
     per10KCharsUnit: '/10k chars',

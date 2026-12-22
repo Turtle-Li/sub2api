@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -334,33 +333,39 @@ func digitalHumanLongClipParams(cfg *config.Config) (int, float64) {
 // digitalHumanExecuteTimeout guarantees the outer job context is always longer
 // than the upstream provider timeout so Sub2API never cancels a job while
 // RunningHub or Colab is still rendering.
-func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int) time.Duration {
+func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...string) time.Duration {
 	timeout := digitalHumanJobExecuteTimeout
 	if s != nil && s.cfg != nil {
 		dh := s.cfg.DigitalHuman
 		maxProvSec := slices.Max([]int{dh.RunningHubTimeoutSeconds, dh.ColabRequestTimeoutSeconds, dh.ModalTimeoutSeconds, dh.PPIOTimeoutSeconds, dh.AI302TimeoutSeconds})
 		if maxProvSec > 0 {
-			candidate := time.Duration(maxProvSec)*time.Second + 15*time.Minute
+			candidate := time.Duration(maxProvSec)*time.Second + 16*time.Minute
 			if candidate > timeout {
 				timeout = candidate
 			}
 		}
 		threshold, _ := digitalHumanLongClipParams(s.cfg)
-		if seconds > threshold {
+		if seconds > min(60, threshold) {
 			target := dh.SegmentTargetSeconds
 			if target < 15 {
 				target = 40
 			}
 			segs := max(2, int(math.Ceil(float64(seconds)/float64(target))))
-			segBudget := time.Duration(segs)*35*time.Minute + 20*time.Minute
+			parallel := 1
+			if len(kind) > 0 && kind[0] == DigitalHumanInputPlateVideo {
+				parallel = dh.SegmentMaxConcurrency
+				if parallel <= 0 {
+					parallel = 2
+				}
+			}
+			batches := (segs + parallel - 1) / parallel
+			segBudget := time.Duration(batches)*(time.Duration(maxProvSec)*time.Second+5*time.Minute) + 20*time.Minute
 			if segBudget > timeout {
 				timeout = segBudget
 			}
 		}
 	}
-	if timeout > 3*time.Hour {
-		timeout = 3 * time.Hour
-	}
+
 	return timeout
 }
 
@@ -406,8 +411,17 @@ type DigitalHumanVideoJob struct {
 	BilledSec        float64
 	EstimatedCostUSD float64
 	MediaObjectKey   string
-	OutputURL        string // In-memory fallback only when MediaCloud archive is disabled (unit tests).
+	IsSegmented      bool
+	StitchedStageKey string
+	MasterDurationMS int
+	NextPollAt       time.Time
 	UpdatedAt        time.Time
+}
+
+type DigitalHumanSegment struct {
+	Index, StartMS, EndMS                                   int
+	Provider, NativeID, State, StagedOutputKey, FailureCode string
+	BilledSec, EstimatedCostUSD                             float64
 }
 
 type DigitalHumanVideoJobRepository interface {
@@ -416,8 +430,13 @@ type DigitalHumanVideoJobRepository interface {
 	CompleteDigitalHumanJob(ctx context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error)
 	FailDigitalHumanJob(ctx context.Context, id, provider, externalJobID, code, message string) (bool, error)
 	ReviewDigitalHumanJob(ctx context.Context, id, provider, externalJobID, reason, code, message string) (bool, error)
-	ListReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*DigitalHumanVideoJob, error)
-	ListStalePendingDigitalHumanJobs(ctx context.Context, olderThan time.Time, limit int) ([]*DigitalHumanVideoJob, error)
+	ClaimDueReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*DigitalHumanVideoJob, error)
+	RescheduleDigitalHumanReview(ctx context.Context, id string, lease time.Time, delay time.Duration) error
+	RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID string) error
+	PlanDigitalHumanSegments(ctx context.Context, id string, masterMS int, segments []DigitalHumanSegment) error
+	SaveDigitalHumanSegment(ctx context.Context, id string, seg DigitalHumanSegment) error
+	ListDigitalHumanSegments(ctx context.Context, id string) ([]DigitalHumanSegment, error)
+	RecordDigitalHumanStitch(ctx context.Context, id, key string) error
 }
 
 type digitalHumanVideoLedgerProvider interface {
@@ -475,13 +494,13 @@ func NormalizeDigitalHumanFraming(model, size, cropMode string) (string, string,
 			s = DigitalHumanSizeOriginal
 		}
 		if s != DigitalHumanSizeOriginal {
-			return "", "", errors.New("dh-latentsync-lite 保持原视频底片画幅（size 仅支持 original 或留空）")
+			return "", "", errors.New("原画换口型保持原视频底片画幅（size 仅支持 original 或留空）")
 		}
 		if cm == "" {
 			cm = DigitalHumanCropNone
 		}
 		if cm != DigitalHumanCropNone {
-			return "", "", errors.New("dh-latentsync-lite 仅支持原画幅换口型（crop_mode 仅支持 none 或留空）")
+			return "", "", errors.New("原画换口型仅支持原画幅换口型（crop_mode 仅支持 none 或留空）")
 		}
 		return s, cm, nil
 	case DigitalHumanModelInfiniteTalkFast, DigitalHumanModelInfiniteTalkPro:
@@ -516,7 +535,7 @@ func NormalizeDigitalHumanFraming(model, size, cropMode string) (string, string,
 }
 
 // ProbeDigitalHumanAudioSeconds decodes a data:audio/... URI, measures its duration,
-// and returns the ceiling billed seconds clamped to [5, 60] (rejecting audio > 60s).
+// and returns the ceiling billed seconds clamped to [5, 180] with 250 ms container tolerance.
 func ProbeDigitalHumanAudioSeconds(ctx context.Context, audioDataURL string) (int, int, error) {
 	mimeType, raw, err := decodeDigitalHumanDataURL(audioDataURL, "audio")
 	if err != nil {
@@ -657,7 +676,7 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 		visualSource = videos[0]
 	} else {
 		if !spec.SupportsPortraitImage {
-			return nil, errors.New("极速省钱档 dh-latentsync-lite 仅支持视频底片，不支持单张人像图；单图直出请切换至 dh-infinitetalk-fast 或 dh-infinitetalk-pro")
+			return nil, errors.New("极速省钱档仅支持视频底片，不支持单张人像图；单图直出请切换至灵动口播档或旗舰精修档")
 		}
 		if !validDigitalHumanSourceURL(images[0], "image") {
 			return nil, errors.New("人像图须为有效的 HTTPS 链接或 PNG/JPEG/WebP 图片")
@@ -879,11 +898,12 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 			StudioRequestID:   studio.requestID,
 			CreatedAt:         now,
 		},
-		Tier:      spec.Tier,
-		Size:      req.Size,
-		CropMode:  req.CropMode,
-		InputKind: req.InputKind,
-		UpdatedAt: now,
+		Tier:       spec.Tier,
+		Size:       req.Size,
+		CropMode:   req.CropMode,
+		InputKind:  req.InputKind,
+		UpdatedAt:  now,
+		NextPollAt: now.Add(s.digitalHumanExecuteTimeout(req.Seconds, req.InputKind) + 15*time.Minute),
 	}
 
 	publicEnabled := isConfiguredUnifiedVideoGroup(s.cfg, k.Group) ||
@@ -897,7 +917,7 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	s.invalidateGoodPutWallet(context.WithoutCancel(ctx), job.EffectiveBillingUserID())
 
 	dhReq := DigitalHumanRequest{
-		RequestID:    job.ID,
+		RequestID: job.ID, audioStageKey: audioStageKey, visualStageKey: visualStageKey,
 		Tier:         spec.Tier,
 		Engine:       spec.Engine,
 		InputKind:    req.InputKind,
@@ -919,7 +939,12 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	}
 	s.dhCloseMu.Unlock()
 	if closed {
-		_, _ = repo.FailDigitalHumanJob(context.WithoutCancel(ctx), job.ID, "", "", "service_shutting_down", "服务正在重启，未提交推理，费用已退回")
+		if err := dhPersist(func(c context.Context) error {
+			_, err := repo.FailDigitalHumanJob(c, job.ID, "", "", "service_shutting_down", "服务正在重启，未提交推理，费用已退回")
+			return err
+		}); err != nil {
+			return nil, err
+		}
 		if s.mediaCloud != nil && len(stagingKeys) > 0 {
 			s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), stagingKeys)
 		}
@@ -963,96 +988,6 @@ func (s *OpenAIGatewayService) prepareDigitalHumanMediaURL(ctx context.Context, 
 	return signedURL, key, nil
 }
 
-func (s *OpenAIGatewayService) executeDigitalHumanJob(
-	repo DigitalHumanVideoJobRepository,
-	dispatcher *DigitalHumanDispatcher,
-	job DigitalHumanVideoJob,
-	dhReq DigitalHumanRequest,
-	outputStageKey string,
-	stagingKeys []string,
-) {
-	allStagingKeys := slices.Clone(stagingKeys)
-	defer func() {
-		if s.mediaCloud != nil && len(allStagingKeys) > 0 {
-			cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			s.mediaCloud.DeleteDigitalHumanStaging(cleanCtx, allStagingKeys)
-			cancel()
-		}
-	}()
-
-	runCtx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds))
-	defer cancel()
-
-	longThreshold, _ := digitalHumanLongClipParams(s.cfg)
-	var (
-		res             *DigitalHumanResult
-		err             error
-		finalStageKey   = outputStageKey
-		segmentedExtras []string
-	)
-	if job.Seconds > longThreshold && s.mediaCloud != nil && s.mediaCloud.DigitalAssetObjectStoreEnabled() {
-		res, finalStageKey, segmentedExtras, err = s.executeSegmentedDigitalHumanJob(runCtx, dispatcher, job, dhReq)
-		allStagingKeys = append(allStagingKeys, segmentedExtras...)
-		if finalStageKey == "" {
-			finalStageKey = outputStageKey
-		}
-	} else {
-		res, err = dispatcher.Dispatch(runCtx, dhReq)
-	}
-
-	settleCtx, settleCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer settleCancel()
-
-	if err != nil {
-		var dhErr *DigitalHumanError
-		if errors.As(err, &dhErr) {
-			if dhErr.UncertainPaidSubmission {
-				_, _ = repo.ReviewDigitalHumanJob(
-					settleCtx, job.ID, dhErr.Provider, dhErr.ExternalJobID,
-					"dispatch_uncertain", dhErr.Code,
-					"数字人推理回执待核实，费用仍在冻结中，后台将自动回查上游状态，请勿重复提交",
-				)
-				s.notifyDigitalHumanReview(settleCtx, job, dhErr.Provider, dhErr.ExternalJobID, "dispatch_uncertain", dhErr.Code)
-				return
-			}
-			_, _ = repo.FailDigitalHumanJob(
-				settleCtx, job.ID, dhErr.Provider, dhErr.ExternalJobID,
-				dhErr.Code, digitalHumanFailureMessage(dhErr.Code),
-			)
-			s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
-			return
-		}
-		_, _ = repo.FailDigitalHumanJob(
-			settleCtx, job.ID, "", "", "digital_human_failed", "数字人推理执行失败，已全额退还冻结金额",
-		)
-		s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
-		return
-	}
-
-	mediaObjectKey, archiveErr := s.archiveDigitalHumanResult(runCtx, job, res, finalStageKey)
-	if archiveErr != nil {
-		slog.Warn("digital human video archive failed after dispatch succeeded",
-			"job_id", job.ID, "public_id", job.PublicID, "provider", res.Provider, "error", archiveErr)
-		_, _ = repo.ReviewDigitalHumanJob(
-			settleCtx, job.ID, res.Provider, res.ExternalJobID,
-			"archive_failed", "archive_failed",
-			"数字人视频已生成，但成片归档暂未完成，费用仍在冻结中，后台将自动重试归档",
-		)
-		s.notifyDigitalHumanReview(settleCtx, job, res.Provider, res.ExternalJobID, "archive_failed", "archive_failed")
-		return
-	}
-
-	if applied, completeErr := repo.CompleteDigitalHumanJob(
-		settleCtx, job.ID, res.Provider, res.ExternalJobID,
-		mediaObjectKey, res.BilledSec, res.EstimatedCostUSD,
-	); completeErr != nil {
-		slog.Error("digital human job completion settlement failed",
-			"job_id", job.ID, "public_id", job.PublicID, "error", completeErr)
-	} else if applied {
-		s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
-	}
-}
-
 func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 	ctx context.Context,
 	job DigitalHumanVideoJob,
@@ -1060,11 +995,34 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 	outputStageKey string,
 ) (string, error) {
 	if !s.MediaCloudArchiveEnabled() {
-		// In lightweight tests without MediaCloud, allow completion if a valid HTTPS output_url exists.
-		if res != nil && dhMediaURL(res.OutputURL) {
-			return "", nil
-		}
 		return "", ErrMediaCloudUnavailable
+	}
+	studioJobID := job.StudioRequestID
+	if studioJobID == "" {
+		studioJobID = job.ID
+	}
+	studioJob := VideoStudioJob{
+		ID:      studioJobID,
+		UserID:  job.UserID,
+		KeyID:   job.APIKeyID,
+		GroupID: job.GroupID,
+		Model:   job.Model,
+		Seconds: job.Seconds,
+		Size:    job.Size,
+		Lane:    VideoLaneDigitalHuman,
+		Receipt: job.PublicID,
+	}
+	if job.IsSegmented || job.Seconds > 60 {
+		prefix := fmt.Sprintf("%s/u%d/%s/stitched_", s.mediaCloud.digitalHumanStagingPrefix(), job.UserID, job.ID)
+		if !job.IsSegmented || job.MasterDurationMS <= 0 || job.StitchedStageKey != outputStageKey || !strings.HasPrefix(outputStageKey, prefix) || strings.ContainsAny(strings.TrimPrefix(outputStageKey, prefix), "/\\") {
+			return "", ErrMediaCloudUnavailable
+		}
+		studioJob.ActualDurationMS = int64(job.MasterDurationMS)
+	}
+	if old, lookupErr := s.mediaCloud.existingDigitalHumanArchive(ctx, studioJob); lookupErr != nil {
+		return "", lookupErr
+	} else if old != nil {
+		return old.MediaObjectKey, nil
 	}
 	tmp, err := os.CreateTemp("", "dh-output-*.mp4")
 	if err != nil {
@@ -1083,10 +1041,10 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 	// Prefer reading directly from private staging object if worker uploaded via output_put_url.
 	loadedFromStage := false
 	if outputStageKey != "" && s.mediaCloud != nil {
-		if rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey); openErr == nil && size > 0 {
+		if rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey); openErr == nil {
 			n, copyErr := io.Copy(tmp, io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
 			_ = rc.Close()
-			if copyErr == nil && n > 0 && n <= digitalHumanOutputDownloadMaxBytes {
+			if copyErr == nil && n == size && n > 0 && n <= digitalHumanOutputDownloadMaxBytes {
 				written = n
 				if strings.TrimSpace(ct) != "" {
 					contentType = ct
@@ -1106,7 +1064,7 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		if err != nil {
 			return "", err
 		}
-		resp, err := dhClient.Do(httpReq)
+		resp, err := dhMediaFetch(httpReq)
 		if err != nil {
 			return "", err
 		}
@@ -1130,23 +1088,16 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		}
 	}
 
-	studioJobID := job.StudioRequestID
-	if studioJobID == "" {
-		studioJobID = job.ID
-	}
-	studioJob := VideoStudioJob{
-		ID:      studioJobID,
-		UserID:  job.UserID,
-		KeyID:   job.APIKeyID,
-		GroupID: job.GroupID,
-		Model:   job.Model,
-		Seconds: job.Seconds,
-		Size:    job.Size,
-		Lane:    VideoLaneDigitalHuman,
-		Receipt: job.PublicID,
+	if job.IsSegmented || job.Seconds > 60 {
+		if !loadedFromStage || outputStageKey == "" || job.StitchedStageKey != outputStageKey {
+			return "", ErrMediaCloudUnavailable
+		}
+		if err := verifyDHFilm(ctx, tmp.Name(), job.Size, float64(job.MasterDurationMS)/1000); err != nil {
+			return "", err
+		}
 	}
 	meta, err := s.mediaCloud.ArchiveVideoWithProbe(ctx, studioJob, tmp, written, contentType, nil, nil)
-	if err != nil || meta == nil {
+	if err != nil || meta == nil || meta.MediaObjectKey == "" {
 		if err == nil {
 			err = ErrMediaCloudUnavailable
 		}

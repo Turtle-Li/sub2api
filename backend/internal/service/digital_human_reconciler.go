@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ const (
 	dhReconcileLongRunWarnThreshold = 65 * time.Minute
 	dhReconcileReviewAlertCooldown  = 30 * time.Minute
 	dhReconcileCoinCheckInterval    = 30 * time.Minute
-	dhReconcileCoinAlertCooldown    = 6 * time.Hour
+	dhReconcileCoinAlertCooldown    = 30 * time.Minute
 )
 
 // DigitalHumanReconcileSummary reports the actions taken in a single
@@ -120,6 +121,11 @@ func (s *OpenAIGatewayService) notifyDigitalHumanReview(ctx context.Context, job
 	if prov == "" {
 		prov = "unknown"
 	}
+	if job.IsSegmented {
+		s.sendDigitalHumanAlert(ctx, "review:"+job.ID+":"+code, dhReconcileReviewAlertCooldown,
+			fmt.Sprintf("数字人分段任务 %s 待核实（%s / %s）。保留冻结和分片，仅完整合片可补归档，请核查分段回执，勿重放。", job.PublicID, reason, code))
+		return
+	}
 	msg := fmt.Sprintf(
 		"⚠️ [Sub2API 数字人待核实告警]\n任务ID：%s\n模型：%s（%d秒 / %s）\n渠道：%s（上游 taskId：%s）\n原因：%s / %s\n当前状态：review（用户冻结余额未扣死，后台对账任务将自动回查上游状态并完成交付或退费；若 RunningHub 异常扣费可凭 taskId 核对账单）",
 		job.PublicID, job.Model, job.Seconds, job.Size, prov, taskRef, reason, code,
@@ -192,20 +198,35 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 	}
 	now := s.digitalHumanNow()
 
-	// 1. Reconcile jobs in `review` state.
-	reviewJobs, err := repo.ListReviewDigitalHumanJobs(ctx, dhReconcileBatchSize)
-	if err != nil {
-		slog.Warn("digital human reconciler failed to list review jobs", "error", err)
-	} else {
-		summary.ReviewScanned = len(reviewJobs)
-		for _, job := range reviewJobs {
-			if job == nil || ctx.Err() != nil {
-				continue
+	// Claim just in time. A slow download must not lease the remaining
+	// nineteen jobs until the next sweep, nor acquire work after draining.
+	for summary.ReviewScanned < dhReconcileBatchSize && ctx.Err() == nil && runtimegate.SharedWorkAllowed() {
+		jobs, err := repo.ClaimDueReviewDigitalHumanJobs(ctx, 1)
+		if err != nil {
+			slog.Warn("digital human reconciler failed to claim review job", "error", err)
+			break
+		}
+		if len(jobs) == 0 || jobs[0] == nil {
+			break
+		}
+		job := jobs[0]
+		summary.ReviewScanned++
+		if job.ReviewReason == "execution_expired" {
+			summary.StalePending++
+		}
+		delay := 15 * time.Minute
+		if job.IsSegmented || job.Seconds > 60 {
+			s.reconcileDHSegments(ctx, repo, dispatcher, job, &summary)
+		} else if strings.EqualFold(job.Provider, "runninghub") && dhJobID.MatchString(job.NativeID) {
+			before := summary.StillRunning
+			s.reconcileRunningHubReviewJob(ctx, repo, dispatcher, job, now, &summary)
+			delay = 5 * time.Minute
+			if summary.StillRunning > before {
+				delay = time.Minute
 			}
-			if strings.EqualFold(strings.TrimSpace(job.Provider), "runninghub") && strings.TrimSpace(job.NativeID) != "" {
-				s.reconcileRunningHubReviewJob(ctx, repo, dispatcher, job, now, &summary)
-				continue
-			}
+		} else if (job.ReviewReason == "settlement_failed" || job.ReviewReason == "execution_expired") && s.recoverDHArchive(ctx, repo, job, &summary) {
+			// Completed or unsafe to proceed; preserve the normal retry lease.
+		} else {
 			// Non-RunningHub or missing native_id review jobs older than 5 minutes trigger an ops alert.
 			if now.Sub(job.UpdatedAt) >= 5*time.Minute {
 				msg := fmt.Sprintf(
@@ -222,34 +243,14 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 				}
 			}
 		}
-	}
-
-	// 2. Surface stale pending jobs (e.g., interrupted by an unexpected process crash/OOM).
-	staleWindow := s.digitalHumanExecuteTimeout(DigitalHumanMaxSeconds) + 15*time.Minute
-	if staleWindow < 2*time.Hour {
-		staleWindow = 2 * time.Hour
-	}
-	staleJobs, err := repo.ListStalePendingDigitalHumanJobs(ctx, now.Add(-staleWindow), dhReconcileBatchSize)
-	if err != nil {
-		slog.Warn("digital human reconciler failed to list stale pending jobs", "error", err)
-	} else {
-		summary.StalePending = len(staleJobs)
-		for _, job := range staleJobs {
-			if job == nil || ctx.Err() != nil {
-				continue
-			}
-			msg := fmt.Sprintf(
-				"🚨 [Sub2API 数字人超时滞留告警]\n任务ID：%s\n模型：%s（%d秒）\n状态：%s，已超过 %d 分钟未更新（可能被进程重启中断）\n请核实上游任务状态，避免用户余额长期冻结。",
-				job.PublicID, job.Model, job.Seconds, job.State, int(now.Sub(job.UpdatedAt).Minutes()),
-			)
-			if s.sendDigitalHumanAlert(ctx, "stale-pending:"+job.ID, time.Hour, msg) {
-				summary.AlertsSent++
-			}
+		if err := repo.RescheduleDigitalHumanReview(ctx, job.ID, job.NextPollAt, delay); err != nil {
+			slog.Warn("digital human reschedule failed", "job_id", job.ID, "error", err)
 		}
 	}
-
-	// 3. Periodically probe RunningHub remaining coins (zero-cost read-only endpoint).
-	s.checkRunningHubCoinsIfDue(ctx, dispatcher, now, &summary)
+	// Coin probing owns its deadline even when the review budget expired.
+	if runtimegate.SharedWorkAllowed() {
+		s.checkRunningHubCoinsIfDue(context.WithoutCancel(ctx), dispatcher, now, &summary)
+	}
 
 	return summary
 }
@@ -262,9 +263,22 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 	now time.Time,
 	summary *DigitalHumanReconcileSummary,
 ) {
-	snap, err := dispatcher.QueryRunningHubTask(ctx, job.NativeID)
+	if job.IsSegmented || job.Seconds > 60 {
+		return
+	}
+	if s.recoverDHArchive(ctx, repo, job, summary) {
+		return
+	}
+	queryCtx, stopQuery := context.WithTimeout(ctx, 15*time.Second)
+	snap, err := dispatcher.QueryRunningHubTask(queryCtx, job.NativeID)
+	stopQuery()
 	if err != nil {
+		s.dhUnknownAlert(ctx, job, summary)
 		slog.Warn("digital human runninghub reconcile query failed", "public_id", job.PublicID, "task_id", job.NativeID, "error", err)
+		return
+	}
+	if snap == nil || snap.State == RunningHubTaskStateUnknown {
+		s.dhUnknownAlert(ctx, job, summary)
 		return
 	}
 	switch snap.State {
@@ -276,7 +290,7 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 			OutputURL:     snap.OutputURL,
 		}, "")
 		cancel()
-		if archErr != nil {
+		if archErr != nil || mediaKey == "" {
 			slog.Warn("digital human reconcile archive failed", "public_id", job.PublicID, "task_id", job.NativeID, "error", archErr)
 			msg := fmt.Sprintf(
 				"⚠️ [Sub2API 数字人成片补归档失败]\n任务ID：%s（RunningHub taskId：%s）\n上游已生成完成，但拉取归档失败，稍后将继续自动重试。",
@@ -287,7 +301,9 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 			}
 			return
 		}
-		if applied, cErr := repo.CompleteDigitalHumanJob(ctx, job.ID, "runninghub", job.NativeID, mediaKey, 0, 0); cErr != nil {
+		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if applied, cErr := repo.CompleteDigitalHumanJob(settleCtx, job.ID, "runninghub", job.NativeID, mediaKey, 0, 0); cErr != nil {
 			slog.Error("digital human reconcile completion failed", "public_id", job.PublicID, "error", cErr)
 			return
 		} else if applied {
@@ -307,8 +323,10 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 		if ec := strings.TrimSpace(snap.ErrorCode); ec != "" {
 			failCode = "runninghub_" + strings.ToLower(ec)
 		}
+		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
 		if applied, fErr := repo.FailDigitalHumanJob(
-			ctx, job.ID, "runninghub", job.NativeID,
+			settleCtx, job.ID, "runninghub", job.NativeID,
 			failCode, "上游数字人算力确认失败或超时，冻结金额已全额退还",
 		); fErr != nil {
 			slog.Error("digital human reconcile refund failed", "public_id", job.PublicID, "error", fErr)
@@ -354,8 +372,20 @@ func (s *OpenAIGatewayService) checkRunningHubCoinsIfDue(
 		s.dhAlertMu.Unlock()
 		return
 	}
-	s.dhLastCoinCheckAt = now
+	if s.dhCoinCheckActive {
+		s.dhAlertMu.Unlock()
+		return
+	}
+	s.dhCoinCheckActive = true
 	s.dhAlertMu.Unlock()
+	defer func() {
+		s.dhAlertMu.Lock()
+		s.dhCoinCheckActive = false
+		if summary.CoinChecked {
+			s.dhLastCoinCheckAt = now
+		}
+		s.dhAlertMu.Unlock()
+	}()
 
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	status, err := dispatcher.ProbeRunningHubAccount(probeCtx)
@@ -364,7 +394,7 @@ func (s *OpenAIGatewayService) checkRunningHubCoinsIfDue(
 		return
 	}
 	coins, err := strconv.ParseFloat(strings.TrimSpace(status.RemainCoins), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(coins) || math.IsInf(coins, 0) {
 		return
 	}
 	summary.CoinChecked = true
@@ -385,4 +415,95 @@ func nonEmptyOrDefault(v, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+func (s *OpenAIGatewayService) dhUnknownAlert(ctx context.Context, j *DigitalHumanVideoJob, summary *DigitalHumanReconcileSummary) {
+	if s.sendDigitalHumanAlert(ctx, "rh-unknown:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人回查异常，保留冻结，请核查任务 %s，RunningHub taskId：%s", j.PublicID, j.NativeID)) {
+		summary.AlertsSent++
+	}
+}
+
+// An existing archive takes precedence over any later conflicting provider
+// status. A failed lookup is not evidence of absence and cannot permit refund.
+func (s *OpenAIGatewayService) recoverDHArchive(ctx context.Context, repo DigitalHumanVideoJobRepository, j *DigitalHumanVideoJob, summary *DigitalHumanReconcileSummary) bool {
+	if !s.MediaCloudArchiveEnabled() {
+		s.dhUnknownAlert(ctx, j, summary)
+		return true
+	}
+	studioID := j.StudioRequestID
+	if studioID == "" {
+		studioID = j.ID
+	}
+	m, err := s.mediaCloud.existingDigitalHumanArchive(ctx, VideoStudioJob{ID: studioID, UserID: j.UserID, Receipt: j.PublicID, GroupID: j.GroupID, Model: j.Model, KeyID: j.APIKeyID})
+	if err != nil {
+		s.dhUnknownAlert(ctx, j, summary)
+		return true
+	}
+	if m == nil {
+		return false
+	}
+	s.finishRecoveredDH(ctx, repo, j, m.MediaObjectKey, summary)
+	return true
+}
+func (s *OpenAIGatewayService) finishRecoveredDH(ctx context.Context, repo DigitalHumanVideoJobRepository, j *DigitalHumanVideoJob, key string, summary *DigitalHumanReconcileSummary) {
+	if key == "" {
+		return
+	}
+	settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	applied, err := repo.CompleteDigitalHumanJob(settleCtx, j.ID, j.Provider, j.NativeID, key, j.BilledSec, j.EstimatedCostUSD)
+	if err != nil {
+		slog.Error("digital human archive settlement failed", "job_id", j.ID, "error", err)
+		return
+	}
+	if applied {
+		summary.Recovered++
+		s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
+	}
+}
+func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo DigitalHumanVideoJobRepository, d *DigitalHumanDispatcher, j *DigitalHumanVideoJob, summary *DigitalHumanReconcileSummary) {
+	segments, err := repo.ListDigitalHumanSegments(ctx, j.ID)
+	var refs []string
+	if err == nil {
+		j.BilledSec, j.EstimatedCostUSD = 0, 0
+		for _, seg := range segments {
+			j.BilledSec += seg.BilledSec
+			j.EstimatedCostUSD += seg.EstimatedCostUSD
+			if seg.Provider != "runninghub" || !dhJobID.MatchString(seg.NativeID) {
+				continue
+			}
+			refs = append(refs, seg.NativeID)
+			if j.StitchedStageKey != "" || seg.State == "failed" || seg.State == "staged" || seg.State == "generated" {
+				continue
+			}
+			queryCtx, stopQuery := context.WithTimeout(ctx, 10*time.Second)
+			snap, e := d.QueryRunningHubTask(queryCtx, seg.NativeID)
+			stopQuery()
+			if e != nil || snap == nil {
+				continue
+			}
+			switch snap.State {
+			case RunningHubTaskStateSuccess:
+				seg.State = "generated"
+			case RunningHubTaskStateFailed:
+				seg.State = "failed"
+				seg.FailureCode = snap.ErrorCode
+			default:
+				continue
+			}
+			if e := repo.SaveDigitalHumanSegment(ctx, j.ID, seg); e != nil {
+				slog.Warn("digital human segment observation failed", "job_id", j.ID, "error", e)
+			}
+		}
+		if j.IsSegmented && j.StitchedStageKey != "" && len(segments) > 0 && j.MasterDurationMS > 0 {
+			key, e := s.archiveDigitalHumanResult(ctx, *j, nil, j.StitchedStageKey)
+			if e == nil && key != "" {
+				s.finishRecoveredDH(ctx, repo, j, key, summary)
+				return
+			}
+		}
+	}
+	if s.sendDigitalHumanAlert(ctx, "segmented:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人分段任务 %s 待人工核查，保留冻结和分片，不重放、不按单段结算。RunningHub taskId：%s", j.PublicID, strings.Join(refs, "、"))) {
+		summary.AlertsSent++
+	}
 }

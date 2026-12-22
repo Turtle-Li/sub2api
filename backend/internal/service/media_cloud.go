@@ -55,16 +55,17 @@ type UserMediaCloudUsage struct {
 }
 
 type VideoStudioArchiveMetadata struct {
-	UserID           int64
-	JobID            string
-	MediaObjectKey   string
-	MediaContentType string
-	MediaSizeBytes   int64
-	MediaSHA256      string
-	MediaProbe       *MediaStreamProbe
-	PosterObjectKey  string
-	ArchivedAt       time.Time
-	ExpiresAt        time.Time
+	DigitalHumanReceipt string
+	UserID              int64
+	JobID               string
+	MediaObjectKey      string
+	MediaContentType    string
+	MediaSizeBytes      int64
+	MediaSHA256         string
+	MediaProbe          *MediaStreamProbe
+	PosterObjectKey     string
+	ArchivedAt          time.Time
+	ExpiresAt           time.Time
 }
 
 type MediaCloudAsset struct {
@@ -176,22 +177,12 @@ func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID i
 // StageDigitalHumanInputReader streams a staged media file to private object storage
 // without buffering the entire payload in memory, minting a 2-hour signed GET URL.
 func (s *MediaCloudService) StageDigitalHumanInputReader(ctx context.Context, userID int64, jobID, role, contentType string, r io.Reader, size int64) (string, string, error) {
-	if !s.DigitalAssetObjectStoreEnabled() {
-		return "", "", ErrMediaCloudUnavailable
-	}
-	if userID <= 0 || strings.TrimSpace(jobID) == "" || r == nil || size <= 0 {
-		return "", "", errors.New("invalid digital human staging input")
-	}
 	role = strings.ToLower(strings.TrimSpace(role))
-	if role == "" || strings.Contains(role, "/") || strings.Contains(role, "..") {
-		return "", "", errors.New("invalid digital human staging role")
-	}
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	ext := digitalHumanMediaExt(ct)
-	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/%s_%s%s", userID, strings.TrimSpace(jobID), role, uuid.NewString(), ext))
-	if err := s.objectStore.Put(ctx, key, ct, r, size); err != nil {
+	key, err := s.stageDigitalHumanObject(ctx, userID, jobID, role, contentType, r, size)
+	if err != nil {
 		return "", "", err
 	}
+	ext := path.Ext(key)
 	presigner, ok := s.objectStore.(mediaCloudPresigner)
 	if !ok || presigner == nil {
 		_ = s.objectStore.Delete(ctx, []string{key})
@@ -203,6 +194,26 @@ func (s *MediaCloudService) StageDigitalHumanInputReader(ctx context.Context, us
 		return "", "", ErrMediaCloudUnavailable
 	}
 	return key, signed, nil
+}
+
+func (s *MediaCloudService) stageDigitalHumanObject(ctx context.Context, userID int64, jobID, role, contentType string, r io.Reader, size int64) (string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return "", ErrMediaCloudUnavailable
+	}
+	if userID <= 0 || strings.TrimSpace(jobID) == "" || r == nil || size <= 0 {
+		return "", errors.New("invalid digital human staging input")
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role == "" || strings.Contains(role, "/") || strings.Contains(role, "..") {
+		return "", errors.New("invalid digital human staging role")
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	ext := digitalHumanMediaExt(ct)
+	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/%s_%s%s", userID, strings.TrimSpace(jobID), role, uuid.NewString(), ext))
+	if err := s.objectStore.Put(ctx, key, ct, r, size); err != nil {
+		return "", err
+	}
+	return key, nil
 }
 
 type mediaCloudPutPresigner interface {
@@ -528,7 +539,7 @@ func (s *MediaCloudService) ArchiveVideoWithProbe(
 		return nil, ErrMediaCloudUnavailable
 	}
 	limit := int64(VideoArchiveMaxBytes)
-	if j.IsCCLane() {
+	if j.IsCCLane() || j.Lane == VideoLaneDigitalHuman {
 		limit = CCVideoArchiveMaxBytes
 	}
 	if j.UserID <= 0 || j.ID == "" || videoFile == nil || videoSize <= 0 || videoSize > limit {
@@ -603,6 +614,9 @@ func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudi
 		ArchivedAt:       now,
 		ExpiresAt:        now.Add(time.Duration(policy.RetentionDays) * 24 * time.Hour),
 	}
+	if j.Lane == VideoLaneDigitalHuman {
+		meta.DigitalHumanReceipt = j.Receipt
+	}
 	saved, err := s.store.SaveVideoStudioArchive(ctx, meta)
 	if err != nil {
 		// On uncertain DB error, do NOT delete the uploaded object immediately:
@@ -616,6 +630,9 @@ func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudi
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
 		cancel()
+		if j.Lane == VideoLaneDigitalHuman {
+			return s.existingDigitalHumanArchive(ctx, j)
+		}
 		return nil, nil
 	}
 	// Only sweep user quota for already-completed jobs; pre-settlement staged
@@ -900,4 +917,52 @@ func (s *MediaCloudService) Stop() {
 	if done != nil {
 		<-done
 	}
+}
+
+// The ledger and archive commit separately. Reuse only verified bytes belonging
+// to this exact Studio receipt, even if the upstream URL has since expired.
+func (s *MediaCloudService) existingDigitalHumanArchive(ctx context.Context, j VideoStudioJob) (*VideoStudioArchiveMetadata, error) {
+	lookup, ok := s.store.(interface {
+		ExistingDigitalHumanArchive(context.Context, VideoStudioJob) (*VideoStudioArchiveMetadata, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	m, err := lookup.ExistingDigitalHumanArchive(ctx, j)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	prefix := path.Join(s.cosPrefix(), fmt.Sprintf("u%d/%s", j.UserID, j.ID)) + "/"
+	if m.UserID != j.UserID || m.JobID != j.ID || j.Receipt == "" || m.DigitalHumanReceipt != j.Receipt || !strings.HasPrefix(m.MediaObjectKey, prefix) || path.Clean(m.MediaObjectKey) != m.MediaObjectKey || m.MediaSizeBytes <= 0 || m.MediaSizeBytes > CCVideoArchiveMaxBytes || !m.ExpiresAt.After(time.Now()) {
+		return nil, ErrMediaCloudUnavailable
+	}
+	rc, n, _, err := s.OpenArchivedVideo(ctx, m.MediaObjectKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	h := sha256.New()
+	var sink io.Writer = h
+	var film *os.File
+	if j.ActualDurationMS > 0 {
+		film, err = os.CreateTemp("", "dh-winner-*.mp4")
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			_ = film.Close()
+			_ = os.Remove(film.Name())
+		}()
+		sink = io.MultiWriter(h, film)
+	}
+	written, err := io.Copy(sink, io.LimitReader(rc, m.MediaSizeBytes+1))
+	if err != nil || n != m.MediaSizeBytes || written != n || hex.EncodeToString(h.Sum(nil)) != m.MediaSHA256 {
+		return nil, ErrMediaCloudUnavailable
+	}
+	if film != nil {
+		if err := verifyDHFilm(ctx, film.Name(), j.Size, float64(j.ActualDurationMS)/1000); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
 }

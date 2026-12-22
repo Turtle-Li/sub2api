@@ -373,7 +373,7 @@ func (a *dhAdapter) uploadRunningHubMedia(ctx context.Context, apiMode, sourceUR
 	if err != nil {
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}
 	}
-	fetchResp, err := dhClient.Do(fetchReq)
+	fetchResp, err := dhMediaFetch(fetchReq)
 	if err != nil {
 		return "", &DigitalHumanError{Provider: a.name, Code: "UPLOAD_ERROR"}
 	}
@@ -509,12 +509,12 @@ func (a *dhAdapter) runningHub(ctx context.Context, r DigitalHumanRequest) (*Dig
 	nodes := buildRunningHubNodes(c, route, r, visualValue, audioValue)
 	instanceType := resolveRunningHubInstanceType(c.RunningHubInstanceType, r.TargetSize)
 	if apiMode == "v2" {
-		return a.runningHubV2(ctx, targetType, route.targetID, instanceType, nodes)
+		return a.runningHubV2(ctx, targetType, route.targetID, instanceType, nodes, r.onSubmission)
 	}
-	return a.runningHubV1(ctx, targetType, route.targetID, instanceType, nodes)
+	return a.runningHubV1(ctx, targetType, route.targetID, instanceType, nodes, r.onSubmission)
 }
 
-func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string) (*DigitalHumanResult, error) {
+func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string) error) (*DigitalHumanResult, error) {
 	c := a.cfg
 	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/task/openapi/"
 	submitPath := base + "create"
@@ -533,6 +533,13 @@ func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, inst
 	}
 
 	out, err := a.call(ctx, submitPath, "", body, "")
+	id := out.id
+	if id != "" && !rhMatchingIDs(out.body, id) {
+		return nil, a.failure("SUBMIT_ERROR", "")
+	}
+	if id != "" && record != nil && record(a.name, id) != nil {
+		return nil, a.failure("RECEIPT_WRITE_ERROR", id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +549,6 @@ func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, inst
 			TaskID string `json:"taskId"`
 		} `json:"data"`
 	}
-	id := out.id
 	if json.Unmarshal(out.body, &create) != nil {
 		return nil, a.failure("SUBMIT_ERROR", id)
 	}
@@ -597,7 +603,7 @@ func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, inst
 			Code int    `json:"code"`
 			Data string `json:"data"`
 		}
-		if json.Unmarshal(out.body, &status) != nil || status.Code != 0 {
+		if !rhMatchingIDs(out.body, id) || json.Unmarshal(out.body, &status) != nil || status.Code != 0 {
 			return nil, a.failure("POLL_ERROR", id)
 		}
 		switch strings.ToUpper(strings.TrimSpace(status.Data)) {
@@ -626,20 +632,22 @@ func (a *dhAdapter) pollRunningHubV1Outputs(ctx context.Context, base string, qu
 		return nil, false, err
 	}
 	var outputs struct {
-		Code int `json:"code"`
-		Data []struct {
+		ErrorCode string `json:"errorCode"`
+		Status    string `json:"status"`
+		Code      int    `json:"code"`
+		Data      []struct {
 			URL  string `json:"fileUrl"`
 			Type string `json:"fileType"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(out.body, &outputs) != nil {
+	if !rhMatchingIDs(out.body, id) || json.Unmarshal(out.body, &outputs) != nil {
 		return nil, false, a.failure("INVALID_OUTPUT", id)
 	}
 	// RunningHub /task/openapi/outputs returns 804 (running) or 813 (queued) while still in flight.
 	if outputs.Code == 804 || outputs.Code == 813 {
 		return nil, true, nil
 	}
-	if outputs.Code != 0 {
+	if outputs.Code != 0 || rhHasError(outputs.ErrorCode) || (outputs.Status != "" && !strings.EqualFold(outputs.Status, "SUCCESS")) {
 		return nil, false, a.failure("JOB_ERROR", id)
 	}
 	for _, file := range outputs.Data {
@@ -650,7 +658,7 @@ func (a *dhAdapter) pollRunningHubV1Outputs(ctx context.Context, base string, qu
 	return nil, false, a.failure("INVALID_OUTPUT", id)
 }
 
-func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string) (*DigitalHumanResult, error) {
+func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string) error) (*DigitalHumanResult, error) {
 	c := a.cfg
 	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/openapi/v2/"
 	submitPath := base + "run/workflow/" + url.PathEscape(targetID)
@@ -665,6 +673,13 @@ func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, inst
 	}
 
 	out, err := a.call(ctx, submitPath, c.RunningHubAPIKey, body, "")
+	id := out.id
+	if id != "" && !rhMatchingIDs(out.body, id) {
+		return nil, a.failure("SUBMIT_ERROR", "")
+	}
+	if id != "" && record != nil && record(a.name, id) != nil {
+		return nil, a.failure("RECEIPT_WRITE_ERROR", id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -681,7 +696,6 @@ func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, inst
 		ErrorCode string          `json:"errorCode"`
 		Data      json.RawMessage `json:"data"`
 	}
-	id := out.id
 	if json.Unmarshal(out.body, &submit) != nil {
 		return nil, a.failure("SUBMIT_ERROR", id)
 	}
@@ -703,80 +717,23 @@ func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, inst
 		}
 		return nil, a.failure("SUBMIT_ERROR", "")
 	}
-	if id == "" || respTaskID != id || code != 0 || errCode != "" {
+	if id == "" || respTaskID != id || code != 0 || rhHasError(errCode) {
 		return nil, a.failure("SUBMIT_ERROR", id)
 	}
 
-	query := map[string]string{"taskId": id}
 	for {
 		if err := a.wait(ctx, id, c.RunningHubPollIntervalMillis); err != nil {
 			return nil, err
 		}
-		out, err = a.call(ctx, base+"query", c.RunningHubAPIKey, query, id)
+		snap, err := a.queryRunningHubV2Once(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		type rhV2ResultItem struct {
-			URL        string `json:"url"`
-			FileURL    string `json:"fileUrl"`
-			OutputType string `json:"outputType"`
-			FileType   string `json:"fileType"`
-		}
-		type rhV2QueryPayload struct {
-			TaskID    string           `json:"taskId"`
-			Status    string           `json:"status"`
-			ErrorCode string           `json:"errorCode"`
-			Results   []rhV2ResultItem `json:"results"`
-		}
-		var resp struct {
-			Code *int `json:"code"`
-			rhV2QueryPayload
-			Data json.RawMessage `json:"data"`
-		}
-		if json.Unmarshal(out.body, &resp) != nil {
-			return nil, a.failure("POLL_ERROR", id)
-		}
-		payload := resp.rhV2QueryPayload
-		if len(resp.Data) > 0 && resp.Data[0] == '{' {
-			var nestedQuery rhV2QueryPayload
-			if json.Unmarshal(resp.Data, &nestedQuery) != nil {
-				return nil, a.failure("POLL_ERROR", id)
-			}
-			if nestedQuery.Status != "" {
-				payload.Status = nestedQuery.Status
-			}
-			if nestedQuery.ErrorCode != "" {
-				payload.ErrorCode = nestedQuery.ErrorCode
-			}
-			if len(nestedQuery.Results) > 0 {
-				payload.Results = nestedQuery.Results
-			}
-		}
-		qCode := 0
-		if resp.Code != nil {
-			qCode = *resp.Code
-		}
-		if qCode == 804 || qCode == 813 {
+		switch snap.State {
+		case RunningHubTaskStateRunning:
 			continue
-		}
-		if qCode != 0 {
-			return nil, a.failure("POLL_ERROR", id)
-		}
-		switch strings.ToUpper(strings.TrimSpace(payload.Status)) {
-		case "QUEUED", "RUNNING", "CREATE", "PENDING":
-			continue
-		case "SUCCESS":
-			if strings.TrimSpace(payload.ErrorCode) != "" {
-				return nil, a.failure("JOB_ERROR", id)
-			}
-			for _, item := range payload.Results {
-				uStr := rhFirstNonEmpty(item.URL, item.FileURL)
-				fType := rhFirstNonEmpty(item.OutputType, item.FileType)
-				if u, ok := rhVideoResultURL(uStr, fType); ok {
-					return &DigitalHumanResult{ExternalJobID: id, OutputURL: u}, nil
-				}
-			}
-			return nil, a.failure("INVALID_OUTPUT", id)
+		case RunningHubTaskStateSuccess:
+			return &DigitalHumanResult{ExternalJobID: id, OutputURL: snap.OutputURL}, nil
 		default:
 			return nil, a.failure("JOB_ERROR", id)
 		}
@@ -869,7 +826,7 @@ type RunningHubTaskSnapshot struct {
 
 func isRunningHubTerminalFailureStatus(status string) bool {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case "FAILED", "FAILURE", "FAIL", "ERROR", "CANCELLED", "CANCELED", "TIMEOUT", "TIMED_OUT", "EXPIRED":
+	case "FAILED", "FAILURE", "CANCELLED", "CANCELED", "TIMEOUT", "TIMED_OUT", "EXPIRED":
 		return true
 	default:
 		return false
@@ -907,6 +864,9 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 	if err != nil {
 		return nil, err
 	}
+	if !rhMatchingIDs(out.body, taskID) {
+		return rhUnknown(taskID), nil
+	}
 	type rhV2ResultItem struct {
 		URL        string `json:"url"`
 		FileURL    string `json:"fileUrl"`
@@ -914,13 +874,13 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 		FileType   string `json:"fileType"`
 	}
 	type rhV2QueryPayload struct {
+		Code      int              `json:"code"`
 		TaskID    string           `json:"taskId"`
 		Status    string           `json:"status"`
 		ErrorCode string           `json:"errorCode"`
 		Results   []rhV2ResultItem `json:"results"`
 	}
 	var resp struct {
-		Code *int `json:"code"`
 		rhV2QueryPayload
 		Data json.RawMessage `json:"data"`
 	}
@@ -928,10 +888,19 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 		return nil, a.failure("POLL_ERROR", taskID)
 	}
 	payload := resp.rhV2QueryPayload
+	if len(resp.Data) > 0 && resp.Data[0] != '{' && string(resp.Data) != "null" {
+		return rhUnknown(taskID), nil
+	}
 	if len(resp.Data) > 0 && resp.Data[0] == '{' {
 		var nested rhV2QueryPayload
 		if json.Unmarshal(resp.Data, &nested) != nil {
 			return nil, a.failure("POLL_ERROR", taskID)
+		}
+		if nested.Code != 0 {
+			return rhUnknown(taskID), nil
+		}
+		if nested.Status != "" && payload.Status != "" && !strings.EqualFold(nested.Status, payload.Status) || rhHasError(payload.ErrorCode) && nested.ErrorCode != "" && nested.ErrorCode != payload.ErrorCode {
+			return rhUnknown(taskID), nil
 		}
 		if nested.Status != "" {
 			payload.Status = nested.Status
@@ -943,26 +912,23 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 			payload.Results = nested.Results
 		}
 	}
-	qCode := 0
-	if resp.Code != nil {
-		qCode = *resp.Code
-	}
-	if qCode == 804 || qCode == 813 {
+	qCode := resp.Code
+	if (qCode == 804 || qCode == 813) && (payload.Status == "" || strings.EqualFold(payload.Status, "running") || strings.EqualFold(payload.Status, "queued")) {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
 	}
-	if qCode == 1006 || qCode == 805 || qCode == 1504 {
+	if qCode == 1006 && len(payload.Results) == 0 && (payload.Status == "" || isRunningHubTerminalFailureStatus(payload.Status)) && (!rhHasError(payload.ErrorCode) || payload.ErrorCode == "1006") {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: strconv.Itoa(qCode)}, nil
 	}
-	if qCode != 0 {
-		return nil, a.failure("POLL_ERROR", taskID)
+	if qCode != 0 || rhHasError(payload.ErrorCode) && !(payload.ErrorCode == "1006" && isRunningHubTerminalFailureStatus(payload.Status)) {
+		return rhUnknown(taskID), nil
 	}
 	status := strings.ToUpper(strings.TrimSpace(payload.Status))
 	switch {
 	case status == "QUEUED" || status == "RUNNING" || status == "CREATE" || status == "PENDING":
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
 	case status == "SUCCESS":
-		if ec := strings.TrimSpace(payload.ErrorCode); ec != "" {
-			return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: ec}, nil
+		if rhHasError(payload.ErrorCode) {
+			return rhUnknown(taskID), nil
 		}
 		for _, item := range payload.Results {
 			uStr := rhFirstNonEmpty(item.URL, item.FileURL)
@@ -973,13 +939,16 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 		}
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: "INVALID_OUTPUT"}, nil
 	case isRunningHubTerminalFailureStatus(status):
-		ec := strings.TrimSpace(payload.ErrorCode)
-		if ec == "" {
+		if len(payload.Results) > 0 {
+			return rhUnknown(taskID), nil
+		}
+		ec := a.safeID(strings.TrimSpace(payload.ErrorCode))
+		if !rhHasError(ec) {
 			ec = status
 		}
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: ec}, nil
 	default:
-		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: status}, nil
+		return rhUnknown(taskID), nil
 	}
 }
 
@@ -992,7 +961,7 @@ func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*
 		if out.status == http.StatusNotFound || out.status == http.StatusGone {
 			res, pending, outErr := a.pollRunningHubV1Outputs(ctx, base, query, taskID)
 			if outErr != nil {
-				return nil, outErr
+				return rhUnknown(taskID), nil
 			}
 			if pending {
 				return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
@@ -1001,21 +970,30 @@ func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*
 		}
 		return nil, err
 	}
+	if !rhMatchingIDs(out.body, taskID) {
+		return rhUnknown(taskID), nil
+	}
 	var status struct {
-		Code int    `json:"code"`
-		Data string `json:"data"`
+		ErrorCode string            `json:"errorCode"`
+		Results   []json.RawMessage `json:"results"`
+		Status    string            `json:"status"`
+		Code      int               `json:"code"`
+		Data      string            `json:"data"`
 	}
 	if json.Unmarshal(out.body, &status) != nil {
-		return nil, a.failure("POLL_ERROR", taskID)
+		return rhUnknown(taskID), nil
 	}
-	if status.Code == 804 || status.Code == 813 {
+	if (status.Code == 804 || status.Code == 813) && (status.Data == "" || strings.EqualFold(status.Data, "running") || strings.EqualFold(status.Data, "queued")) {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
 	}
-	if status.Code == 1006 || status.Code == 805 || status.Code == 1504 {
+	if len(status.Results) > 0 || (status.Status != "" && !strings.EqualFold(status.Status, status.Data)) || rhHasError(status.ErrorCode) && !(status.ErrorCode == "1006" && isRunningHubTerminalFailureStatus(status.Data)) {
+		return rhUnknown(taskID), nil
+	}
+	if status.Code == 1006 && (status.Data == "" || isRunningHubTerminalFailureStatus(status.Data)) {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: strconv.Itoa(status.Code)}, nil
 	}
 	if status.Code != 0 {
-		return nil, a.failure("POLL_ERROR", taskID)
+		return rhUnknown(taskID), nil
 	}
 	st := strings.ToUpper(strings.TrimSpace(status.Data))
 	switch {
@@ -1024,7 +1002,7 @@ func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*
 	case st == "SUCCESS":
 		res, pending, outErr := a.pollRunningHubV1Outputs(ctx, base, query, taskID)
 		if outErr != nil {
-			return nil, outErr
+			return rhUnknown(taskID), nil
 		}
 		if pending {
 			return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
@@ -1035,4 +1013,41 @@ func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*
 	default:
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateUnknown, ErrorCode: st}, nil
 	}
+}
+
+func rhHasError(code string) bool { code = strings.TrimSpace(code); return code != "" && code != "0" }
+func rhUnknown(id string) *RunningHubTaskSnapshot {
+	return &RunningHubTaskSnapshot{TaskID: id, State: RunningHubTaskStateUnknown}
+}
+
+// Never let a nested payload silently override a conflicting outer receipt.
+func rhMatchingIDs(raw []byte, id string) bool {
+	// Validate before flattening the response: neither the envelope nor a
+	// result item may silently override a receipt from another task.
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var matches func(any) bool
+	matches = func(v any) bool {
+		switch x := v.(type) {
+		case map[string]any:
+			for key, child := range x {
+				if strings.EqualFold(key, "taskId") && child != nil && child != "" && child != id {
+					return false
+				}
+				if !matches(child) {
+					return false
+				}
+			}
+		case []any:
+			for _, item := range x {
+				if !matches(item) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return matches(value)
 }

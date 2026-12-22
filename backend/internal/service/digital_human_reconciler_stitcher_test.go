@@ -179,6 +179,17 @@ func TestDigitalHumanLongClipTieredPricing(t *testing.T) {
 	q90, ok := m.QuoteFor("480x480", 90)
 	require.True(t, ok)
 	require.InDelta(t, 17.55, q90, 1e-6)
+	plaza := &ModelPlazaMediaService{openAIGateway: gw}
+	cm, ok := plaza.buildCachedVideoModel(context.Background(), g, key, m, nil, MediaStudioPolicy{}, gw.billingService.currentCurrencyPolicy())
+	require.True(t, ok)
+	require.Equal(t, 60, cm.model.Pricing.LongClipThresholdSeconds)
+	require.Equal(t, 1.25, cm.model.Pricing.LongClipSurchargeMultiplier)
+	cm.videoExampleSecs = 90
+	q, ok := m.QuoteFor(cm.videoExampleRes, 90)
+	require.True(t, ok)
+	out := materializeMediaPlazaModel(g, MediaPlazaKindDigitalHuman, &cm, 1)
+	require.NotNil(t, out.Example)
+	require.InDelta(t, q, out.Example.Amount, 1e-6)
 }
 
 func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
@@ -262,6 +273,12 @@ func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
 	}
 	gw.SetDigitalHumanDispatcher(func() *DigitalHumanDispatcher { return dispatcher })
 	gw.SetDigitalHumanAlertSender(feishu)
+	gw.mediaCloud = NewMediaCloudService(&dhTestMediaCloudStore{}, newFakeDHObjectStore(), nil, cfg)
+	origFetch := dhMediaFetch
+	defer func() { dhMediaFetch = origFetch }()
+	dhMediaFetch = func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("test-video"))}, nil
+	}
 
 	sum := gw.ReconcileDigitalHumanJobsOnce(context.Background())
 	require.Equal(t, 3, sum.ReviewScanned)
@@ -277,7 +294,9 @@ func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
 	require.Equal(t, "runninghub_1006", repo.jobs["job-fail"].FailureCode)
 	require.Equal(t, "review", repo.jobs["job-run"].State) // NOT falsely refunded while still running!
 
-	// Second immediate pass deduplicates alerts and coin check.
+	// No duplicate claims before next_poll_at. Once due, probes still dedupe alerts.
+	require.Zero(t, gw.ReconcileDigitalHumanJobsOnce(context.Background()).ReviewScanned)
+	repo.jobs["job-run"].NextPollAt = time.Time{}
 	sum2 := gw.ReconcileDigitalHumanJobsOnce(context.Background())
 	require.Equal(t, 1, sum2.ReviewScanned)
 	require.Equal(t, 1, sum2.StillRunning)
@@ -363,12 +382,13 @@ func TestDigitalHumanRealFFmpegPingPongAndSeamlessStitch(t *testing.T) {
 	seg1 := filepath.Join(dir, "seg1.mp4")
 	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
 		"-y", "-ss", "0", "-i", continuous, "-t", "3.70",
+		"-vf", "drawbox=c=gray:t=fill",
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", seg0,
 	)
 	require.NoError(t, err)
 	_, err = runFFmpegCmd(ctx, ffmpegBin, 30*time.Second,
 		"-y", "-ss", "3.30", "-i", continuous, "-t", "3.70",
-		"-vf", "eq=brightness=0.04",
+		"-vf", "drawbox=c=gray:t=fill,eq=brightness=0.04",
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", seg1,
 	)
 	require.NoError(t, err)
@@ -388,5 +408,15 @@ func TestDigitalHumanRealFFmpegPingPongAndSeamlessStitch(t *testing.T) {
 	require.Equal(t, 320, outProbe.Width)
 	require.Equal(t, 240, outProbe.Height)
 	require.InDelta(t, 25.0, outProbe.FPS, 0.5)
-	require.InDelta(t, 7.0, outProbe.Duration, 0.25)
+	require.InDelta(t, 7.0, outProbe.Duration, 0.1)
+	require.InDelta(t, 7.0, outProbe.AudioDuration, 0.1)
+	require.InDelta(t, 7.0, outProbe.VideoDuration, 0.1)
+	prev := measureClipBoundaryLuma(ctx, ffmpegBin, seg0, false, 3.7)
+	next := measureClipBoundaryLuma(ctx, ffmpegBin, seg1, true, 3.7)
+	before := measureClipBoundaryLuma(ctx, ffmpegBin, stitched, false, 3.3)
+	after := measureClipBoundaryLuma(ctx, ffmpegBin, stitched, false, 4.0)
+	require.True(t, prev.OK && next.OK && before.OK && after.OK)
+	require.Greater(t, math.Abs(prev.YAvg-next.YAvg), 5.0)
+	require.Less(t, math.Abs(before.YAvg-after.YAvg), math.Abs(prev.YAvg-next.YAvg)/2)
+	verifyRecoveredFilm(t, stitched)
 }

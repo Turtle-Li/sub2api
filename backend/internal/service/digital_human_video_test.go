@@ -43,6 +43,7 @@ func makeTestWAV(durationSec float64) []byte {
 }
 
 type fakeDHJobRepo struct {
+	segments    map[string][]DigitalHumanSegment
 	mu          sync.Mutex
 	jobs        map[string]*DigitalHumanVideoJob
 	byPublicID  map[string]*DigitalHumanVideoJob
@@ -144,12 +145,13 @@ func (r *fakeDHJobRepo) ReviewDigitalHumanJob(_ context.Context, id, provider, e
 	return j != nil, nil
 }
 
-func (r *fakeDHJobRepo) ListReviewDigitalHumanJobs(_ context.Context, limit int) ([]*DigitalHumanVideoJob, error) {
+func (r *fakeDHJobRepo) ClaimDueReviewDigitalHumanJobs(_ context.Context, limit int) ([]*DigitalHumanVideoJob, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*DigitalHumanVideoJob
 	for _, j := range r.jobs {
-		if j != nil && j.State == "review" {
+		if j != nil && j.State == "review" && !j.NextPollAt.After(time.Now()) {
+			j.NextPollAt = time.Now().Add(5 * time.Minute)
 			cp := *j
 			out = append(out, &cp)
 			if limit > 0 && len(out) >= limit {
@@ -160,20 +162,54 @@ func (r *fakeDHJobRepo) ListReviewDigitalHumanJobs(_ context.Context, limit int)
 	return out, nil
 }
 
-func (r *fakeDHJobRepo) ListStalePendingDigitalHumanJobs(_ context.Context, olderThan time.Time, limit int) ([]*DigitalHumanVideoJob, error) {
+func (r *fakeDHJobRepo) RescheduleDigitalHumanReview(_ context.Context, id string, lease time.Time, delay time.Duration) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []*DigitalHumanVideoJob
-	for _, j := range r.jobs {
-		if j != nil && (j.State == "pending" || j.State == "submitting") && j.UpdatedAt.Before(olderThan) {
-			cp := *j
-			out = append(out, &cp)
-			if limit > 0 && len(out) >= limit {
-				break
-			}
-		}
+	if j := r.jobs[id]; j != nil && j.State == "review" && j.NextPollAt.Equal(lease) {
+		j.NextPollAt = time.Now().Add(delay)
 	}
-	return out, nil
+	return nil
+}
+func (r *fakeDHJobRepo) RecordDigitalHumanSubmission(_ context.Context, id string, idx int, provider, native string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if idx < 0 {
+		r.jobs[id].NativeID = native
+		r.jobs[id].Provider = provider
+	} else {
+		r.segments[id][idx].NativeID = native
+		r.segments[id][idx].Provider = provider
+		r.segments[id][idx].State = "submitted"
+	}
+	return nil
+}
+func (r *fakeDHJobRepo) PlanDigitalHumanSegments(_ context.Context, id string, ms int, segs []DigitalHumanSegment) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.segments == nil {
+		r.segments = map[string][]DigitalHumanSegment{}
+	}
+	r.segments[id] = append([]DigitalHumanSegment(nil), segs...)
+	r.jobs[id].IsSegmented = true
+	r.jobs[id].MasterDurationMS = ms
+	return nil
+}
+func (r *fakeDHJobRepo) SaveDigitalHumanSegment(_ context.Context, id string, seg DigitalHumanSegment) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.segments[id][seg.Index] = seg
+	return nil
+}
+func (r *fakeDHJobRepo) ListDigitalHumanSegments(_ context.Context, id string) ([]DigitalHumanSegment, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]DigitalHumanSegment(nil), r.segments[id]...), nil
+}
+func (r *fakeDHJobRepo) RecordDigitalHumanStitch(_ context.Context, id, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.jobs[id].StitchedStageKey = key
+	return nil
 }
 
 type fakeDHObjectStore struct {
@@ -494,6 +530,9 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 
 	origClient := dhClient
 	dhClient = workerSrv.Client()
+	origFetch := dhMediaFetch
+	dhMediaFetch = dhClient.Do
+	defer func() { dhMediaFetch = origFetch }()
 	defer func() { dhClient = origClient }()
 
 	dhCfg := config.DefaultDigitalHumanConfig()
@@ -588,9 +627,7 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	require.Equal(t, "480x480", lastWorkerReq["target_size"])
 	require.Equal(t, float64(4), lastWorkerReq["inference_steps"])
 	workerMu.Unlock()
-	objStore.mu.Lock()
-	require.NotEmpty(t, objStore.deleted)
-	objStore.mu.Unlock()
+	require.Eventually(t, func() bool { objStore.mu.Lock(); defer objStore.mu.Unlock(); return len(objStore.deleted) > 0 }, time.Second, 10*time.Millisecond)
 
 	// Explicit refusal -> fails cleanly and releases hold (refund)
 	workerMu.Lock()

@@ -508,6 +508,7 @@ type OpenAIGatewayService struct {
 	dhAlertSender            FeishuPaymentTextSender
 	dhAlertedAt              map[string]time.Time
 	dhLastCoinCheckAt        time.Time
+	dhCoinCheckActive        bool
 	dhNow                    func() time.Time
 
 	accountRepo           AccountRepository

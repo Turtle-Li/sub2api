@@ -25,7 +25,7 @@ const dhJobColumns = `id,public_id,COALESCE(native_id,''),user_id,COALESCE(billi
 	hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,
 	account_quota_daily,account_quota_weekly,account_request_count,state,provider,billed_sec,
 	estimated_cost_usd,failure_code,failure_message,review_reason,media_object_key,
-	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at`
+	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at,is_segmented,stitched_stage_key,master_duration_ms,next_poll_at`
 
 func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 	var j service.DigitalHumanVideoJob
@@ -36,7 +36,7 @@ func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 		&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 		&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 		&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt,
+		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -180,31 +180,40 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 		id,public_id,user_id,billing_user_id,team_id,api_key_id,group_id,account_id,
 		model,tier,seconds,resolution,size,crop_mode,input_kind,
 		hold_amount,reference_amount,rate_multiplier,currency,
-		state,entry_group_id,studio_request_id
+		state,entry_group_id,studio_request_id,next_poll_at
 	) VALUES (
 		$1,$2,$3,$4,$5,$6,$7,$8,
 		$9,$10,$11,$12,$13,$14,$15,
 		$16,$17,$18,$19,
-		'pending',$20,$21
+		'pending',$20,$21,$22
 	)`,
 		job.ID, job.PublicID, job.UserID, billingUIDArg, teamIDArg, job.APIKeyID, job.GroupID, job.AccountID,
 		job.Model, string(job.Tier), job.Seconds, job.Resolution, job.Size, job.CropMode, job.InputKind,
 		job.HoldAmount, job.ReferenceAmount, job.Multiplier, job.Currency,
-		job.EntryGroupID, studioIDArg,
+		job.EntryGroupID, studioIDArg, job.NextPollAt,
 	)
 	if err != nil {
 		return err
 	}
 
-	if job.APIKeyID == service.VideoStudioWalletSlot && job.StudioRequestID != "" {
+	// A direct /v1/videos request has no Studio claim. Create its private
+	// archive owner in the hold transaction, before any paid dispatch.
+	if job.StudioRequestID == "" {
+		if err := requireDHWrite(tx.ExecContext(ctx, `INSERT INTO video_studio_jobs
+			(user_id,id,api_key_id,group_id,model,seconds,size,fingerprint,lane,receipt,state,team_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,'running',$10)`,
+			job.UserID, job.ID, job.APIKeyID, job.GroupID, job.Model, job.Seconds, job.Size, job.PublicID, service.VideoLaneDigitalHuman, teamIDArg)); err != nil {
+			return err
+		}
+	} else {
 		var linked string
 		if err := tx.QueryRowContext(ctx, `UPDATE video_studio_jobs
 			SET receipt=$4, state=CASE WHEN state IN ('submitting','uncertain') THEN 'running' ELSE state END,
 			    team_id=COALESCE($5, team_id)
-			WHERE user_id=$1 AND id=$2 AND group_id=$3 AND api_key_id=0 AND model=$6 AND seconds=$7
+			WHERE user_id=$1 AND id=$2 AND group_id=$3 AND api_key_id=$8 AND model=$6 AND seconds=$7
 			  AND (receipt IS NULL OR receipt=$4)
 			RETURNING id::text`,
-			job.UserID, job.StudioRequestID, job.GroupID, job.PublicID, teamIDArg, job.Model, job.Seconds).Scan(&linked); err != nil {
+			job.UserID, job.StudioRequestID, job.GroupID, job.PublicID, teamIDArg, job.Model, job.Seconds, job.APIKeyID).Scan(&linked); err != nil {
 			return err
 		}
 	}
@@ -231,7 +240,7 @@ func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, e
 			&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 			&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 			&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt,
+			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt,
 		); err != nil {
 			return nil, err
 		}
@@ -245,31 +254,33 @@ func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, e
 	return out, nil
 }
 
-func (r digitalHumanVideoLedger) ListReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*service.DigitalHumanVideoJob, error) {
+// The initial deadline exceeds the entire execution budget. Expired pending
+// jobs are never resubmitted: recover their receipts under a review lease.
+func (r digitalHumanVideoLedger) ClaimDueReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*service.DigitalHumanVideoJob, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+dhJobColumns+` FROM digital_human_video_jobs
-		WHERE state='review' ORDER BY updated_at ASC LIMIT $1`, limit)
+	rows, err := r.db.QueryContext(ctx, `WITH due AS (
+ SELECT id FROM digital_human_video_jobs WHERE state IN ('review','pending','submitting') AND next_poll_at<=NOW()
+ AND (state='review' OR updated_at < NOW()-INTERVAL '2 hours')
+ ORDER BY next_poll_at, updated_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
+ UPDATE digital_human_video_jobs SET next_poll_at=NOW()+INTERVAL '5 minutes',
+ review_reason=CASE WHEN state='review' THEN review_reason ELSE 'execution_expired' END,state='review'
+ WHERE id IN (SELECT id FROM due) RETURNING `+dhJobColumns, limit)
 	if err != nil {
 		return nil, err
 	}
 	return scanDigitalHumanJobRows(rows)
 }
-
-func (r digitalHumanVideoLedger) ListStalePendingDigitalHumanJobs(ctx context.Context, olderThan time.Time, limit int) ([]*service.DigitalHumanVideoJob, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+dhJobColumns+` FROM digital_human_video_jobs
-		WHERE state IN ('submitting','pending') AND updated_at < $1 ORDER BY updated_at ASC LIMIT $2`, olderThan, limit)
-	if err != nil {
-		return nil, err
-	}
-	return scanDigitalHumanJobRows(rows)
+func (r digitalHumanVideoLedger) RescheduleDigitalHumanReview(ctx context.Context, id string, lease time.Time, delay time.Duration) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET next_poll_at=NOW()+$3*INTERVAL '1 second' WHERE id=$1 AND state='review' AND next_poll_at=$2`, id, lease, delay.Seconds())
+	return err
 }
 
 func (r digitalHumanVideoLedger) CompleteDigitalHumanJob(ctx context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error) {
+	if mediaObjectKey == "" {
+		return false, errors.New("missing digital human archive")
+	}
 	return r.transitionDigitalHumanJob(ctx, id, "completed", provider, externalJobID, mediaObjectKey, "", "", "", billedSec, estimatedCostUSD)
 }
 
@@ -300,27 +311,34 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		    provider=COALESCE(NULLIF($3,''), provider),
 		    native_id=COALESCE(NULLIF($4,''), native_id),
 		    media_object_key=COALESCE(NULLIF($5,''), media_object_key),
-		    review_reason=$6,
+		    review_reason=$6, next_poll_at=NOW(),
 		    failure_code=$7,
 		    failure_message=$8,
-		    billed_sec=CASE WHEN $9 > 0 THEN $9 ELSE billed_sec END,
-		    estimated_cost_usd=CASE WHEN $10 > 0 THEN $10 ELSE estimated_cost_usd END,
+		    billed_sec=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.billed_sec) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),billed_sec) WHEN $9::double precision > 0 THEN $9 ELSE billed_sec END,
+		    estimated_cost_usd=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.estimated_cost_usd) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),estimated_cost_usd) WHEN $10::double precision > 0 THEN $10 ELSE estimated_cost_usd END,
 		    updated_at=NOW()
 		WHERE id=$1 AND state IN ('submitting','pending','review')
+		  AND ($2 <> 'completed' OR (NOT is_segmented AND seconds<=60) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
+		  AND ($2 <> 'failed' OR NOT is_segmented OR NOT EXISTS (
+		    SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND
+		    (native_id<>'' OR state IN ('submitted','generated','staged','review') OR billed_sec>0 OR estimated_cost_usd>0)))
 		RETURNING `+dhJobColumns,
 		id, state, provider, externalJobID, mediaObjectKey, reviewReason, failureCode, failureMessage, billedSec, estimatedCostUSD))
 	if err != nil || job == nil {
 		return false, err
 	}
 
+	studioID := job.StudioRequestID
+	if studioID == "" {
+		studioID = job.ID
+	}
 	if state == "review" {
-		if job.APIKeyID == service.VideoStudioWalletSlot && job.StudioRequestID != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs
+		if err := requireDHWrite(tx.ExecContext(ctx, `UPDATE video_studio_jobs
 				SET state='uncertain', billing_review=true, receipt=COALESCE(receipt, $3)
-				WHERE user_id=$1 AND id=$2 AND api_key_id=0 AND state IN ('submitting','queued','running','uncertain')`,
-				job.UserID, job.StudioRequestID, job.PublicID); err != nil {
-				return false, err
-			}
+				WHERE user_id=$1 AND id=$2 AND api_key_id=$4 AND group_id=$5 AND model=$6 AND receipt=$3
+				AND state IN ('submitting','queued','running','uncertain')`,
+			job.UserID, studioID, job.PublicID, job.APIKeyID, job.GroupID, job.Model)); err != nil {
+			return false, err
 		}
 	} else {
 		debit := job.HoldAmount
@@ -347,15 +365,16 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 			}
 		}
 
-		if job.APIKeyID == service.VideoStudioWalletSlot && job.StudioRequestID != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs
+		if err := requireDHWrite(tx.ExecContext(ctx, `UPDATE video_studio_jobs
 				SET state=$3, billing_review=false, receipt=COALESCE(receipt, NULLIF($8,'')),
 				    charged_amount=CASE WHEN $3='completed' THEN $4::numeric ELSE NULL END,
 				    charged_currency=CASE WHEN $3='completed' THEN $5::text ELSE NULL END
-				WHERE user_id=$1 AND id=$2 AND group_id=$6 AND api_key_id=0 AND model=$7 AND (receipt IS NULL OR receipt=$8)`,
-				job.UserID, job.StudioRequestID, state, debit, job.Currency, job.GroupID, job.Model, job.PublicID); err != nil {
-				return false, err
-			}
+				WHERE user_id=$1 AND id=$2 AND group_id=$6 AND api_key_id=$9 AND model=$7 AND receipt=$8
+				AND state IN ('submitting','queued','running','uncertain')
+				AND (($3='failed' AND media_object_key IS NULL) OR
+				     ($3='completed' AND media_object_key=$10 AND media_deleted_at IS NULL AND media_expires_at>NOW()))`,
+			job.UserID, studioID, state, debit, job.Currency, job.GroupID, job.Model, job.PublicID, job.APIKeyID, mediaObjectKey)); err != nil {
+			return false, err
 		}
 
 		if state == "completed" && job.APIKeyID > 0 {
@@ -426,4 +445,69 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 	}
 
 	return true, nil
+}
+
+func requireDHWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("digital human job no longer writable")
+	}
+	return nil
+}
+
+func (r digitalHumanVideoLedger) PlanDigitalHumanSegments(ctx context.Context, id string, masterMS int, segments []service.DigitalHumanSegment) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = requireDHWrite(tx.ExecContext(ctx, `UPDATE digital_human_video_jobs SET is_segmented=true,master_duration_ms=$2,updated_at=NOW() WHERE id=$1 AND state='pending' AND NOT is_segmented`, id, masterMS)); err != nil {
+		return err
+	}
+	for _, seg := range segments {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO digital_human_video_segments(parent_job_id,seg_index,start_ms,end_ms) VALUES($1,$2,$3,$4)`, id, seg.Index, seg.StartMS, seg.EndMS); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r digitalHumanVideoLedger) RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID string) error {
+	if index < 0 {
+		return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET provider=$2,native_id=$3,updated_at=NOW() WHERE id=$1 AND state='pending' AND NOT is_segmented AND (native_id IS NULL OR native_id=$3)`, id, provider, nativeID))
+	}
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_segments SET provider=$3,native_id=$4,state='submitted',updated_at=NOW() WHERE parent_job_id=$1 AND seg_index=$2 AND state='planned'`, id, index, provider, nativeID))
+}
+
+func (r digitalHumanVideoLedger) SaveDigitalHumanSegment(ctx context.Context, id string, seg service.DigitalHumanSegment) error {
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_segments SET state=$3,provider=COALESCE(NULLIF($4,''),provider),native_id=COALESCE(NULLIF($5,''),native_id),
+ staged_output_key=COALESCE(NULLIF($6,''),staged_output_key),billed_sec=GREATEST(billed_sec,$7),estimated_cost_usd=GREATEST(estimated_cost_usd,$8),failure_code=$9,updated_at=NOW()
+ WHERE parent_job_id=$1 AND seg_index=$2 AND (native_id='' OR $5='' OR native_id=$5) AND state NOT IN ('staged','failed')`, id, seg.Index, seg.State, seg.Provider, seg.NativeID, seg.StagedOutputKey, seg.BilledSec, seg.EstimatedCostUSD, seg.FailureCode))
+}
+
+func (r digitalHumanVideoLedger) ListDigitalHumanSegments(ctx context.Context, id string) ([]service.DigitalHumanSegment, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT seg_index,start_ms,end_ms,state,provider,native_id,staged_output_key,billed_sec,estimated_cost_usd,failure_code FROM digital_human_video_segments WHERE parent_job_id=$1 ORDER BY seg_index`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var segments []service.DigitalHumanSegment
+	for rows.Next() {
+		var seg service.DigitalHumanSegment
+		if err = rows.Scan(&seg.Index, &seg.StartMS, &seg.EndMS, &seg.State, &seg.Provider, &seg.NativeID, &seg.StagedOutputKey, &seg.BilledSec, &seg.EstimatedCostUSD, &seg.FailureCode); err != nil {
+			return nil, err
+		}
+		segments = append(segments, seg)
+	}
+	return segments, rows.Err()
+}
+
+func (r digitalHumanVideoLedger) RecordDigitalHumanStitch(ctx context.Context, id, key string) error {
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET stitched_stage_key=$2,updated_at=NOW() WHERE id=$1 AND is_segmented AND state='pending' AND NOT EXISTS (SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND state<>'staged')`, id, key))
 }

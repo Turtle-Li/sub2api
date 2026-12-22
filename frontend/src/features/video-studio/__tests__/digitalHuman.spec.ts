@@ -204,6 +204,9 @@ describe('Digital Human Studio audio utilities', () => {
       clampedMin: false,
       exceedsMax: false,
     })
+    expect(resolveDigitalHumanBilledSeconds(180250)).toMatchObject({ seconds: 180, exceedsMax: false })
+    expect(resolveDigitalHumanBilledSeconds(180251).exceedsMax).toBe(true)
+    expect(resolveDigitalHumanBilledSeconds(60001).seconds).toBe(61)
     expect(resolveDigitalHumanBilledSeconds(185000)).toEqual({
       seconds: 180,
       actualSeconds: 185,
@@ -314,6 +317,28 @@ describe('VideoComposer Digital Human Tab', () => {
       }
       return []
     })
+  })
+
+  it('keeps a configured 1.0 multiplier on the 180s estimate and labels base rates', async () => {
+    mocks.models.mockResolvedValueOnce({
+      enabled: true,
+      items: [standardModel, ...dhModels.map(m => ({ ...m, long_clip_surcharge_multiplier: 1 }))],
+    })
+    const wrapper = mount(VideoComposer, {
+      props: { userId: 42, source: null, mobile: false, heldId: '', unconfirmed: false, failed: false, example: '示例', reserve: vi.fn() },
+      global: { stubs: { Icon: true, Teleport: false } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="vs-mode-tab-digital-human"]').trigger('click')
+    await flushPromises()
+    const estimate = wrapper.get('.dh-est-range')
+    expect(estimate.attributes('max')).toBe('180')
+    await estimate.setValue('180')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dh-long-clip-hint"]').text()).toContain('×1 ')
+    expect(wrapper.text()).toContain('基础价')
+    expect(wrapper.text()).not.toMatch(/×1\.25|InfiniteTalk|LatentSync/i)
+    wrapper.unmount()
   })
 
   it('switches to digital human tab, disables single portrait on LatentSync, calculates audio cost and submits typed media', async () => {

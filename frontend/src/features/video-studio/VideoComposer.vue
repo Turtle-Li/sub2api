@@ -565,8 +565,8 @@ const priceHint = computed(() => {
   if (isDigitalHumanVideoModel(m)) {
     const maxSec = m.max_seconds || 180
     const threshold = m.long_clip_threshold_seconds || 60
-    const mult = m.long_clip_surcharge_multiplier && m.long_clip_surcharge_multiplier > 1 ? m.long_clip_surcharge_multiplier : 1.25
-    return `按驱动音频向上取整秒数计费（最低 ${m.min_seconds || 5} 秒起，最长 ${maxSec} 秒；超过 ${threshold} 秒自动无缝分段拼接，超出部分 ×${mult}），生成成功后按确认总价结算，失败自动退还冻结额度。`
+    const mult = m.long_clip_surcharge_multiplier && Number.isFinite(m.long_clip_surcharge_multiplier) && m.long_clip_surcharge_multiplier >= 1 ? m.long_clip_surcharge_multiplier : 1.25
+    return `按驱动音频向上取整秒数计费（最低 ${m.min_seconds || 5} 秒起，最长 ${maxSec} 秒；超过 ${Math.min(60, threshold)} 秒自动分段拼接，超过 ${threshold} 秒的部分 ×${mult}），生成成功后按确认总价结算。确认失败后退回冻结额度，待核实期间请勿重复提交。`
   }
   if (isCCVideoModel(m)) {
     if (isBasePlusSecondVideoModel(m)) {

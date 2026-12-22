@@ -205,6 +205,9 @@ func TestDigitalHumanRunningHubTiersInputKindAndMediaUpload(t *testing.T) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	defer func() { dhClient = origClient }()
+	origFetch := dhMediaFetch
+	dhMediaFetch = dhClient.Do
+	defer func() { dhMediaFetch = origFetch }()
 
 	// 1. B1 Portrait Image (I2V) unconfigured image route skips cleanly with ZERO cooldown,
 	//    leaving B1 Video Plate (V2V) unaffected immediately afterwards.
