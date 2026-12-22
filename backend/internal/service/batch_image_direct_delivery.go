@@ -954,6 +954,7 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 				request := OpenAIImageBatchItemRequest{
 					StateKey:         attemptKey + ".upstream",
 					BatchID:          batchID,
+					GroupID:          batchImageJobFallbackGroupID(job),
 					CustomID:         item.CustomID,
 					Model:            manifest.Input.Model,
 					Prompt:           item.Prompt,

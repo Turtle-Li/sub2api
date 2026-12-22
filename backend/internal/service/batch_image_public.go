@@ -923,7 +923,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		}
 		for i := range accounts {
 			account := accounts[i]
-			if !account.IsSchedulable() || !provider.SupportsAccount(&account) {
+			if !account.IsSchedulable() || account.IsPaidFallback() || !provider.SupportsAccount(&account) {
 				continue
 			}
 			for _, model := range batchImageModelsFromAccountMapping(&account) {
@@ -1840,8 +1840,11 @@ func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context
 		if err != nil {
 			return nil, nil, err
 		}
-		// 与普通账号调度一致：priority 数值越小越优先，同优先级按 ID 排序。
+		// 与普通账号调度一致：priority 数值越小越优先；OpenAI 同优先级优先显式映射的 API Key 账号，再按 ID 排序。
 		sort.SliceStable(accounts, func(i, j int) bool {
+			if providerName == BatchImageProviderOpenAI {
+				return compareOpenAIBatchImageAccountOrder(accounts[i], accounts[j], model) < 0
+			}
 			if accounts[i].Priority != accounts[j].Priority {
 				return accounts[i].Priority < accounts[j].Priority
 			}
@@ -1850,7 +1853,7 @@ func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context
 		eligible := make([]Account, 0, len(accounts))
 		for i := range accounts {
 			account := accounts[i]
-			if !account.IsSchedulable() || !batchImageAccountSupportsProviderModel(providerName, &account, model) {
+			if !account.IsSchedulable() || account.IsPaidFallback() || !batchImageAccountSupportsProviderModel(providerName, &account, model) {
 				continue
 			}
 			if provider.SupportsAccount(&account) {
@@ -1862,6 +1865,9 @@ func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context
 		}
 		if len(eligible) > 0 {
 			selected := eligible[0]
+			if providerName == BatchImageProviderOpenAI {
+				selected = pickOpenAIBatchImageTopTierAccount(eligible, model)
+			}
 			return provider, &selected, nil
 		}
 	}

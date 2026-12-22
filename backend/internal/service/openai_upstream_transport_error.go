@@ -17,6 +17,9 @@ import (
 const (
 	openAITransportReachabilityCooldown = 30 * time.Second
 	openAITransportProxyAuthCooldown    = 10 * time.Minute
+
+	openAITransportReachabilityReason = GatewayFailureReason("upstream_transport_unreachable")
+	openAITransportProxyAuthReason    = GatewayFailureReason("upstream_proxy_auth_failed")
 )
 
 // openAITransportFailoverBody is the OpenAI-format error body attached to the
@@ -133,8 +136,10 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		return err
 	}
 
+	var failureReason GatewayFailureReason
 	switch classifyUpstreamTransportError(err) {
 	case upstreamTransportReachability:
+		failureReason = openAITransportReachabilityReason
 		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
 		// to come back on its own, so reachability failures only fail the attempt
 		// over instead of cooling the whole pool account down. Rejected proxy
@@ -143,12 +148,14 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 			s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
 		}
 	case upstreamTransportProxyAuth:
+		failureReason = openAITransportProxyAuthReason
 		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportProxyAuthCooldown)
 	}
 
 	return &UpstreamFailoverError{
 		StatusCode:   http.StatusBadGateway,
 		ResponseBody: openAITransportFailoverBody,
+		Reason:       failureReason,
 	}
 }
 

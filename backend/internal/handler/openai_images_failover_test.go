@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -48,6 +50,10 @@ func (r openAIImagesFailoverAccountRepo) ListSchedulableByPlatform(_ context.Con
 
 func (r openAIImagesFailoverAccountRepo) ListSchedulableUngroupedByPlatform(_ context.Context, platform string) ([]service.Account, error) {
 	return r.accountsForPlatform(platform), nil
+}
+
+func (r openAIImagesFailoverAccountRepo) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
+	return nil
 }
 
 func (r openAIImagesFailoverAccountRepo) accountsForPlatform(platform string) []service.Account {
@@ -314,6 +320,263 @@ func TestOpenAIGatewayHandlerImages_PartialStreamFailureIsNotMarkedSuccess(t *te
 
 	require.NotEmpty(t, observedLogs.FilterMessage("openai.images.forward_partial_failed").All())
 	require.Empty(t, observedLogs.FilterMessage("openai.images.request_completed").All())
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "aW1hZ2U=")
+}
+
+type openAIImagesTransportFailoverHTTPUpstream struct {
+	service.HTTPUpstream
+	mu         sync.Mutex
+	accountIDs []int64
+}
+
+func (u *openAIImagesTransportFailoverHTTPUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	u.mu.Unlock()
+	if accountID == 251 {
+		return nil, errors.New("dial tcp 127.0.0.1:443: connect: connection refused")
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{
+			"Content-Type": []string{"application/json"},
+			"X-Request-Id": []string{"req_img_transport_ok"},
+		},
+		Body: io.NopCloser(bytes.NewBufferString(`{"created":1710000010,"data":[{"b64_json":"aW1hZ2U="}]}`)),
+	}, nil
+}
+
+func TestOpenAIGatewayHandlerImages_APIKeyTransportErrorFailsOverToNextPriorityAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(45)
+	accounts := []service.Account{
+		{
+			ID:          251,
+			Name:        "free-rainflow",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{
+				"api_key":       "rf-key",
+				"base_url":      "https://chatgpt.rainflow.foo/studio/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6"},
+			},
+		},
+		{
+			ID:          267,
+			Name:        "official-api-key",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    2,
+			Credentials: map[string]any{
+				"api_key":       "sk-official",
+				"base_url":      "https://api.openai.com/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		},
+	}
+	upstream := &openAIImagesTransportFailoverHTTPUpstream{}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	gatewayService := service.NewOpenAIGatewayService(
+		openAIImagesFailoverAccountRepo{accounts: accounts},
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		cfg,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		upstream,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingService.Stop)
+	handler := NewOpenAIGatewayHandler(
+		gatewayService,
+		service.NewConcurrencyService(nil),
+		billingService,
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+		nil,
+		nil,
+		nil,
+		nil,
+		cfg,
+	)
+	handler.maxAccountSwitches = 3
+
+	body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"draw a cat"}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = req
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+		ID:      99,
+		GroupID: &groupID,
+		Group: &service.Group{
+			ID:                   groupID,
+			AllowImageGeneration: true,
+		},
+		User: &service.User{ID: 100},
+	})
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100, Concurrency: 0})
+
+	handler.Images(c)
+
+	require.Equal(t, []int64{251, 267}, upstream.accountIDs)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "aW1hZ2U=")
+}
+
+type openAIImagesTierWaterfallUpstream struct {
+	service.HTTPUpstream
+	mu         sync.Mutex
+	accountIDs []int64
+}
+
+func (u *openAIImagesTierWaterfallUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	u.mu.Unlock()
+	if accountID != 55 {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"quota exhausted"}}`)),
+		}, nil
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"created":1710000011,"data":[{"b64_json":"aW1hZ2U="}]}`)),
+	}, nil
+}
+
+func TestOpenAIGatewayHandlerImages_PrefersAPIKeyPriorityTiersBeforeOAuthSubscriptions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(6)
+	accounts := []service.Account{
+		{
+			ID:          55, // OAuth subscription with priority 1 for chat must not preempt API-Key tiers for images.
+			Name:        "oauth-sub-55",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeOAuth,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{"access_token": "tok-55"},
+		},
+		{
+			ID:          251,
+			Name:        "free-rainflow",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{
+				"api_key":       "rf-key",
+				"base_url":      "https://chatgpt.rainflow.foo/studio/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6"},
+			},
+		},
+		{
+			ID:          267,
+			Name:        "gifted-official-key",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    2,
+			Credentials: map[string]any{
+				"api_key":       "sk-official",
+				"base_url":      "https://api.openai.com/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		},
+		{
+			ID:          249,
+			Name:        "sub-relay-249",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    5,
+			Credentials: map[string]any{
+				"api_key":       "sk-sub-249",
+				"base_url":      "https://sub249.internal.example/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		},
+		{
+			ID:          67,
+			Name:        "ovooo-paid-fallback",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Extra:       map[string]any{service.PaidFallbackExtraKey: true},
+			Credentials: map[string]any{
+				"api_key":       "sk-ovooo",
+				"base_url":      "https://ovooo.example/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		},
+	}
+	upstream := &openAIImagesTierWaterfallUpstream{}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	gatewayService := service.NewOpenAIGatewayService(
+		openAIImagesFailoverAccountRepo{accounts: accounts},
+		nil, nil, nil, nil, nil, nil, cfg,
+		nil, nil, nil, nil, nil, upstream,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingService.Stop)
+	handler := NewOpenAIGatewayHandler(
+		gatewayService,
+		service.NewConcurrencyService(nil),
+		billingService,
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+		nil, nil, nil, nil, cfg,
+	)
+	handler.maxAccountSwitches = 5
+
+	body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"draw a sunset"}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = req
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+		ID:      99,
+		GroupID: &groupID,
+		Group:   &service.Group{ID: groupID, AllowImageGeneration: true},
+		User:    &service.User{ID: 100},
+	})
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100, Concurrency: 0})
+
+	handler.Images(c)
+
+	require.Equal(t, []int64{251, 267, 249, 55}, upstream.accountIDs)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "aW1hZ2U=")
 }

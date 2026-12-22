@@ -1108,3 +1108,65 @@ func TestBatchImageProviderProcessor_DirectCheckpoints_CompletesAfterAccountDele
 	require.Equal(t, BatchImageJobStatusSettling, repo.jobs[job.BatchID].Status)
 	require.Len(t, store.puts, 1)
 }
+
+func TestOpenAIImagesBatchProvider_DirectCheckpoints_PropagatesFallbackGroupID(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeOpenAIImageBatchStore()
+	cpStore := newBatchImageCheckpointMemory()
+	png := batchImageUpscaleTestPNG(16, 16)
+
+	var (
+		mu       sync.Mutex
+		groupIDs []int64
+	)
+	exec := batchImageTestExecute(func(_ context.Context, _ *Account, req OpenAIImageBatchItemRequest, before func() error) (*OpenAIImageBatchItemResult, error) {
+		if before != nil {
+			if err := before(); err != nil {
+				return nil, err
+			}
+		}
+		mu.Lock()
+		if req.GroupID != nil {
+			groupIDs = append(groupIDs, *req.GroupID)
+		} else {
+			groupIDs = append(groupIDs, 0)
+		}
+		mu.Unlock()
+		return &OpenAIImageBatchItemResult{Base64Data: base64.StdEncoding.EncodeToString(png), MimeType: "image/png"}, nil
+	})
+
+	provider := NewOpenAIImagesBatchProvider(store, exec, testOpenAIImageBatchObjectPrefix)
+	provider.checkpoints = cpStore
+	provider.config = newDirectTestConfig("")
+
+	studioGroupID := int64(45)
+	account := &Account{ID: 251, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 4}
+	job := &BatchImageJob{
+		BatchID:       "imgbatch_direct_group_id",
+		Provider:      BatchImageProviderOpenAI,
+		Model:         "gpt-image-2.6-flare",
+		ImageSize:     ImageBillingSize1K,
+		ItemCount:     2,
+		StudioGroupID: &studioGroupID,
+	}
+	input := BatchImageInput{
+		BatchID:          job.BatchID,
+		Model:            job.Model,
+		ResponseMimeType: "image/png",
+		AspectRatio:      "1:1",
+		ImageSize:        ImageBillingSize1K,
+		Items: []BatchImageInputItem{
+			{CustomID: "item-1", Prompt: "cat"},
+			{CustomID: "item-2", Prompt: "dog"},
+		},
+	}
+	accepted, err := provider.Submit(ctx, job, account, input)
+	require.NoError(t, err)
+	job.ProviderJobName = &accepted.ProviderJobName
+	job.ProviderInputRef = &accepted.ProviderInputRef
+
+	status, err := provider.Advance(ctx, job, account)
+	require.NoError(t, err)
+	require.Equal(t, BatchProviderStateSucceeded, status.InternalState)
+	require.Equal(t, []int64{45, 45}, groupIDs)
+}

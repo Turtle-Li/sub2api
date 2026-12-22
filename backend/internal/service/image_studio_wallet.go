@@ -166,6 +166,12 @@ func isImageStudioWalletAccount(account *Account) bool {
 			return true
 		}
 	}
+	// OpenAI OAuth/subscription accounts without explicit model_mapping natively
+	// support GPT Image models and can serve as the final subscription fallback
+	// tier in the Image Studio / CLI pool.
+	if account.Platform == PlatformOpenAI && account.IsOpenAIOAuthLike() && len(account.GetModelMapping()) == 0 {
+		return true
+	}
 	return false
 }
 

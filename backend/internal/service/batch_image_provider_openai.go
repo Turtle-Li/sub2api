@@ -17,6 +17,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -882,28 +883,65 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 	if !isOpenAIImageBatchMappedModel(request.Model, account.GetMappedModel(request.Model)) {
 		return nil, ErrBatchImageProviderInvalidInput
 	}
+	triedIDs := map[int64]struct{}{account.ID: {}}
 	result, recorderCode, recorderBody, err := e.executeSingleAccount(ctx, account, request, beforeUpstream)
 	if err == nil {
 		return result, nil
+	}
+	if errors.Is(err, errBatchImageOpenAIAccountBusy) {
+		// Only spill over across accounts within the same priority tier when the
+		// primary account's concurrency slots are full (beforeUpstream has not
+		// run yet). Higher-priority tiers (e.g. a free community relay) still
+		// wait rather than prematurely spending paid tiers.
+		sameTierCandidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model)
+		for i := range sameTierCandidates {
+			if ctx.Err() != nil {
+				break
+			}
+			candidate := sameTierCandidates[i]
+			if !sameOpenAIBatchImageTier(*account, candidate, request.Model) {
+				continue
+			}
+			triedIDs[candidate.ID] = struct{}{}
+			fbRes, fbCode, fbBody, fbErr := e.executeSingleAccount(ctx, &candidate, request, beforeUpstream)
+			if fbErr == nil {
+				return fbRes, nil
+			}
+			if errors.Is(fbErr, errBatchImageOpenAIAccountBusy) {
+				continue
+			}
+			recorderCode, recorderBody, err = fbCode, fbBody, fbErr
+			break
+		}
+		if errors.Is(err, errBatchImageOpenAIAccountBusy) {
+			return nil, err
+		}
 	}
 	if !isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody) {
 		return nil, err
 	}
 	// When the primary account (e.g. a daily free-quota relay like rainflow)
 	// deterministically rejects the request before producing an image (401/402/
-	// 403/429 or insufficient_balance), fail over within the same group/wallet
-	// pool to the next priority account (e.g. official OpenAI API key).
+	// 403/404/405/429, 400 model_not_found, insufficient_balance, pre-connect
+	// unreachable, or explicit unavailable/overloaded 408/502/503), fail over
+	// within the same group/wallet pool across all remaining schedulable
+	// accounts in priority order (free relay -> gifted API key -> all remaining
+	// subscription accounts), keeping paid_fallback isolated.
 	candidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model)
 	if len(candidates) == 0 {
 		return nil, err
 	}
-	const maxFallbackAttempts = 2
+	const maxFallbackAttempts = 16
 	attempted := 0
 	for i := range candidates {
 		if ctx.Err() != nil || attempted >= maxFallbackAttempts {
 			break
 		}
 		candidate := candidates[i]
+		if _, alreadyTried := triedIDs[candidate.ID]; alreadyTried {
+			continue
+		}
+		triedIDs[candidate.ID] = struct{}{}
 		fallbackRes, fbCode, fbBody, fbErr := e.executeSingleAccount(ctx, &candidate, request, nil)
 		if fbErr == nil {
 			slog.InfoContext(ctx, "batch_image.openai_account_fallback_succeeded",
@@ -972,11 +1010,77 @@ func (e *GatewayOpenAIImageBatchItemExecutor) executeSingleAccount(
 	return res, recorder.Code, respBytes, err
 }
 
+func openAIImageBodyHasResultMarker(body []byte) bool {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	return gjson.GetBytes(body, "data").Exists() ||
+		gjson.GetBytes(body, "output").Exists() ||
+		gjson.GetBytes(body, "task_id").Exists()
+}
+
+func isOpenAIImageExplicitPreExecutionRejectionBody(status int, body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 || openAIImageBodyHasResultMarker(body) {
+		return false
+	}
+	if gjson.ValidBytes(body) {
+		errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "error.type").String()))
+		if errType == "" {
+			errType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		}
+		switch errType {
+		case "rate_limit_error", "service_unavailable_error", "upstream_unavailable":
+			return true
+		}
+		errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
+		switch errCode {
+		case "rate_limit_exceeded", "slow_down", "server_is_overloaded",
+			"upstream_unavailable", "service_unavailable", "no_available_accounts",
+			"insufficient_quota", "model_not_found", "bad_gateway":
+			return true
+		}
+	}
+	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	if msg == "" && !gjson.ValidBytes(body) {
+		raw := bytes.TrimSpace(body)
+		if len(raw) > 512 {
+			raw = raw[:512]
+		}
+		msg = strings.ToLower(string(raw))
+	}
+	if msg == "" {
+		return false
+	}
+	switch status {
+	case http.StatusServiceUnavailable:
+		for _, marker := range []string{
+			"overloaded", "no available", "too many requests", "rate limit", "rate_limit",
+			"temporarily unavailable", "service unavailable", "upstream unavailable",
+			"capacity", "channel unavailable", "无可用",
+		} {
+			if strings.Contains(msg, marker) {
+				return true
+			}
+		}
+	case http.StatusRequestTimeout, http.StatusBadGateway:
+		for _, marker := range []string{
+			"throttled", "rate limit", "rate_limit", "too many requests",
+			"overloaded", "no available", "upstream unavailable", "bad gateway",
+			"temporarily unavailable", "无可用",
+		} {
+			if strings.Contains(msg, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, recorderBody []byte) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
 		return false
 	}
-	if len(recorderBody) > 0 && gjson.ValidBytes(recorderBody) && gjson.GetBytes(recorderBody, "data").Exists() {
+	if openAIImageBodyHasResultMarker(recorderBody) {
 		return false
 	}
 	var rejection *batchImageTemporarySubmitRejection
@@ -985,23 +1089,136 @@ func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, rec
 	}
 	var failover *UpstreamFailoverError
 	if errors.As(err, &failover) {
-		if len(failover.ResponseBody) > 0 && gjson.ValidBytes(failover.ResponseBody) && gjson.GetBytes(failover.ResponseBody, "data").Exists() {
+		if openAIImageBodyHasResultMarker(failover.ResponseBody) {
 			return false
+		}
+		if failover.Reason == openAITransportReachabilityReason || failover.Reason == openAITransportProxyAuthReason {
+			return true
 		}
 		if isOpenAIImagesInsufficientBalance(failover.ResponseBody) {
 			return true
 		}
 		switch failover.StatusCode {
-		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+			http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 			return true
+		case http.StatusBadRequest:
+			return isOpenAICompatibleModelNotFound400(failover.ResponseBody)
+		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable:
+			return isOpenAIImageExplicitPreExecutionRejectionBody(failover.StatusCode, failover.ResponseBody)
 		}
 		return false
 	}
 	switch recorderCode {
-	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 		return len(recorderBody) > 0
+	case http.StatusBadRequest:
+		return isOpenAICompatibleModelNotFound400(recorderBody)
 	}
 	return false
+}
+
+var (
+	openAIBatchImageSelectCursor   atomic.Uint64
+	openAIBatchImageFallbackCursor atomic.Uint64
+)
+
+func openAIBatchImageHasExplicitModelMapping(account Account, model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	mapping := account.GetModelMapping()
+	return len(mapping) > 0 && mappingSupportsRequestedModel(mapping, model)
+}
+
+func sameOpenAIBatchImageTier(a, b Account, model string) bool {
+	return (a.Type == AccountTypeAPIKey) == (b.Type == AccountTypeAPIKey) &&
+		a.Priority == b.Priority &&
+		openAIBatchImageHasExplicitModelMapping(a, model) == openAIBatchImageHasExplicitModelMapping(b, model)
+}
+
+// compareOpenAIBatchImageAccountOrder aligns batch/Studio/CLI OpenAI image
+// ordering with real-time gateway scheduling: API-Key accounts run first in
+// ascending Priority order (e.g. free community relay -> gifted API key ->
+// subscription relay API keys), followed by remaining OAuth/subscription
+// accounts in ascending Priority order.
+func compareOpenAIBatchImageAccountOrder(a, b Account, model string) int {
+	aAPIKey := a.Type == AccountTypeAPIKey
+	bAPIKey := b.Type == AccountTypeAPIKey
+	if aAPIKey != bAPIKey {
+		if aAPIKey {
+			return -1
+		}
+		return 1
+	}
+	if a.Priority != b.Priority {
+		if a.Priority < b.Priority {
+			return -1
+		}
+		return 1
+	}
+	aMapped := openAIBatchImageHasExplicitModelMapping(a, model)
+	bMapped := openAIBatchImageHasExplicitModelMapping(b, model)
+	if aMapped != bMapped {
+		if aMapped {
+			return -1
+		}
+		return 1
+	}
+	if a.ID < b.ID {
+		return -1
+	}
+	if a.ID > b.ID {
+		return 1
+	}
+	return 0
+}
+
+// pickOpenAIBatchImageTopTierAccount returns the sole highest-tier account
+// deterministically when only one exists, or round-robins across all accounts
+// sharing the top available tier (e.g. all remaining subscription accounts).
+func pickOpenAIBatchImageTopTierAccount(eligible []Account, model string) Account {
+	if len(eligible) <= 1 {
+		return eligible[0]
+	}
+	tierEnd := 1
+	for tierEnd < len(eligible) && sameOpenAIBatchImageTier(eligible[0], eligible[tierEnd], model) {
+		tierEnd++
+	}
+	if tierEnd == 1 {
+		return eligible[0]
+	}
+	idx := int((openAIBatchImageSelectCursor.Add(1) - 1) % uint64(tierEnd))
+	return eligible[idx]
+}
+
+// rotateOpenAIBatchImageAccountTiers keeps strict tier precedence while
+// distributing fallback attempts across accounts within the same tier.
+func rotateOpenAIBatchImageAccountTiers(accounts []Account, model string) {
+	if len(accounts) <= 1 {
+		return
+	}
+	cursor := openAIBatchImageFallbackCursor.Add(1) - 1
+	for start := 0; start < len(accounts); {
+		end := start + 1
+		for end < len(accounts) && sameOpenAIBatchImageTier(accounts[start], accounts[end], model) {
+			end++
+		}
+		tierLen := end - start
+		if tierLen > 1 {
+			shift := int(cursor % uint64(tierLen))
+			if shift > 0 {
+				tier := accounts[start:end]
+				rotated := make([]Account, tierLen)
+				copy(rotated, tier[shift:])
+				copy(rotated[tierLen-shift:], tier[:shift])
+				copy(tier, rotated)
+			}
+		}
+		start = end
+	}
 }
 
 func batchImageJobFallbackGroupID(job *BatchImageJob) *int64 {
@@ -1039,7 +1256,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
 		if _, dup := seen[acc.ID]; dup {
 			return
 		}
-		if !acc.IsSchedulable() || !batchImageAccountSupportsProviderModel(BatchImageProviderOpenAI, &acc, model) {
+		if !acc.IsSchedulable() || acc.IsPaidFallback() || !batchImageAccountSupportsProviderModel(BatchImageProviderOpenAI, &acc, model) {
 			return
 		}
 		seen[acc.ID] = struct{}{}
@@ -1060,20 +1277,9 @@ func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
 		}
 	}
 	slices.SortStableFunc(merged, func(a, b Account) int {
-		if a.Priority != b.Priority {
-			if a.Priority < b.Priority {
-				return -1
-			}
-			return 1
-		}
-		if a.ID < b.ID {
-			return -1
-		}
-		if a.ID > b.ID {
-			return 1
-		}
-		return 0
+		return compareOpenAIBatchImageAccountOrder(a, b, model)
 	})
+	rotateOpenAIBatchImageAccountTiers(merged, model)
 	return merged
 }
 

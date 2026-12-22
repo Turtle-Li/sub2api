@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -310,8 +312,28 @@ type rainflowTestAccountRepo struct {
 	accounts []Account
 }
 
+type busySlotStubConcurrencyCache struct {
+	ConcurrencyCache
+	busyAccountIDs map[int64]bool
+}
+
+func (c *busySlotStubConcurrencyCache) AcquireAccountSlot(_ context.Context, accountID int64, _ int, _ string) (bool, error) {
+	if c.busyAccountIDs[accountID] {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (c *busySlotStubConcurrencyCache) ReleaseAccountSlot(_ context.Context, _ int64, _ string) error {
+	return nil
+}
+
 func (r *rainflowTestAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, _ string) ([]Account, error) {
 	return append([]Account(nil), r.accounts...), nil
+}
+
+func (r *rainflowTestAccountRepo) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
+	return nil
 }
 
 func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.T) {
@@ -458,5 +480,352 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 		}, func() error { return nil })
 		require.Error(t, err)
 		require.Equal(t, 1, calls, "ambiguous 500 must never replay on another account")
+	})
+
+	t.Run("walks priority tiers free -> gifted apikey -> all remaining subscription accounts and excludes paid_fallback", func(t *testing.T) {
+		openAIBatchImageFallbackCursor.Store(0)
+		makeSub := func(id int64, host string) Account {
+			return Account{
+				ID:          id,
+				Name:        host,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Priority:    5,
+				Concurrency: 10,
+				Credentials: map[string]any{
+					"api_key":  "sk-" + host,
+					"base_url": "https://" + host + "/v1",
+					"model_mapping": map[string]any{
+						"gpt-image-2.6-flare": "gpt-image-2.6-flare",
+					},
+				},
+			}
+		}
+		sub1 := makeSub(249, "sub1.internal.example")
+		sub2 := makeSub(269, "sub2.internal.example")
+		sub3 := makeSub(270, "sub3.internal.example")
+		sub4 := makeSub(271, "sub4.internal.example")
+		sub5 := makeSub(272, "sub5.internal.example")
+		oauthSub := Account{
+			ID:          55, // Priority 1 for chat, must still run after API-Key image tiers.
+			Name:        "oauth-sub-55",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Concurrency: 5,
+			Credentials: map[string]any{"access_token": "tok-55"},
+		}
+		paidReserve := Account{
+			ID:          67,
+			Name:        "ovooo-paid-fallback",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    1, // Even with low priority number, paid_fallback must stay excluded from image pool.
+			Concurrency: 10,
+			Extra:       map[string]any{PaidFallbackExtraKey: true},
+			Credentials: map[string]any{
+				"api_key":  "sk-ovooo",
+				"base_url": "https://ovooo.example/v1",
+				"model_mapping": map[string]any{
+					"gpt-image-2.6-flare": "gpt-image-2.6-flare",
+				},
+			},
+		}
+
+		var hosts []string
+		upstream := &goodPutImageStubUpstream{
+			handler: func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				switch req.URL.Host {
+				case "chatgpt.rainflow.foo":
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Service temporarily unavailable: no available channels"}}`)),
+					}, nil
+				case "api.openai.com":
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error","message":"limit reached"}}`)),
+					}, nil
+				case "sub1.internal.example", "sub2.internal.example", "sub3.internal.example", "sub4.internal.example":
+					return &http.Response{
+						StatusCode: http.StatusForbidden,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"account quota forbidden"}}`)),
+					}, nil
+				case "sub5.internal.example":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + pngB64 + `","output_format":"png"}]}`)),
+					}, nil
+				default:
+					t.Fatalf("unexpected upstream host %q", req.URL.Host)
+					return nil, nil
+				}
+			},
+		}
+		groupID := int64(45)
+		exec := &GatewayOpenAIImageBatchItemExecutor{
+			Gateway: &OpenAIGatewayService{
+				cfg:          &config.Config{},
+				httpUpstream: upstream,
+				accountRepo:  &rainflowTestAccountRepo{accounts: []Account{paidReserve, oauthSub, sub5, sub2, official, sub4, sub1, sub3, rainflow}},
+			},
+		}
+		res, err := exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+			BatchID:     "imgbatch_rf_waterfall",
+			GroupID:     &groupID,
+			Model:       "gpt-image-2.6-flare",
+			Prompt:      "a lighthouse at dusk",
+			AspectRatio: "1:1",
+		}, func() error { return nil })
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, []string{
+			"chatgpt.rainflow.foo",
+			"api.openai.com",
+			"sub1.internal.example",
+			"sub2.internal.example",
+			"sub3.internal.example",
+			"sub4.internal.example",
+			"sub5.internal.example",
+		}, hosts)
+	})
+
+	t.Run("round-robins across all remaining subscription accounts in the same tier and spills over on same-tier concurrency full", func(t *testing.T) {
+		openAIBatchImageSelectCursor.Store(0)
+		openAIBatchImageFallbackCursor.Store(0)
+		makeSub := func(id int64, host string, conc int) Account {
+			return Account{
+				ID:          id,
+				Name:        host,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Priority:    5,
+				Concurrency: conc,
+				Credentials: map[string]any{
+					"api_key":       "sk-" + host,
+					"base_url":      "https://" + host + "/v1",
+					"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+				},
+			}
+		}
+		sub1 := makeSub(249, "sub1.example", 1)
+		sub2 := makeSub(269, "sub2.example", 1)
+		sub3 := makeSub(270, "sub3.example", 1)
+		oauthSub := Account{
+			ID: 55, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Priority: 1,
+			Credentials: map[string]any{"access_token": "tok-55"},
+		}
+		require.True(t, isImageStudioWalletAccount(&oauthSub), "unmapped OpenAI OAuth subscription account must be accepted into Studio wallet pool")
+
+		// When free/gifted tiers are unavailable, initial selection distributes across all remaining subscription accounts.
+		provider := NewOpenAIImagesBatchProvider(newFakeOpenAIImageBatchStore(), &GatewayOpenAIImageBatchItemExecutor{}, testOpenAIImageBatchObjectPrefix)
+		groupID := int64(45)
+		public := &BatchImagePublicService{
+			AccountRepo:      &rainflowTestAccountRepo{accounts: []Account{oauthSub, sub3, sub1, sub2}},
+			ProviderRegistry: NewBatchImageProviderRegistry(provider),
+		}
+		picked := make([]int64, 0, 3)
+		for range 3 {
+			_, sel, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, "", "gpt-image-2.6-flare", false)
+			require.NoError(t, err)
+			picked = append(picked, sel.ID)
+		}
+		require.Equal(t, []int64{249, 269, 270}, picked)
+
+		// When sub1's slot is full, Execute spills over to same-tier idle sub2 (running beforeUpstream once).
+		concCache := &busySlotStubConcurrencyCache{busyAccountIDs: map[int64]bool{249: true, 251: true}}
+		var hosts []string
+		upstream := &goodPutImageStubUpstream{
+			handler: func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + pngB64 + `","output_format":"png"}]}`)),
+				}, nil
+			},
+		}
+		exec := &GatewayOpenAIImageBatchItemExecutor{
+			Gateway: &OpenAIGatewayService{
+				cfg:                &config.Config{},
+				httpUpstream:       upstream,
+				accountRepo:        &rainflowTestAccountRepo{accounts: []Account{rainflow, official, sub1, sub2}},
+				concurrencyService: NewConcurrencyService(concCache),
+			},
+		}
+		beforeCalls := 0
+		res, err := exec.Execute(t.Context(), &sub1, OpenAIImageBatchItemRequest{
+			BatchID: "imgbatch_sub_busy_spillover", GroupID: &groupID, Model: "gpt-image-2.6-flare", Prompt: "cat", AspectRatio: "1:1",
+		}, func() error {
+			beforeCalls++
+			return nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 1, beforeCalls)
+		require.Equal(t, []string{"sub2.example"}, hosts)
+
+		// Higher-priority free relay (#251) being busy must NOT prematurely spill over into paid tier (#267).
+		beforeCalls = 0
+		_, err = exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+			BatchID: "imgbatch_free_busy_wait", GroupID: &groupID, Model: "gpt-image-2.6-flare", Prompt: "cat", AspectRatio: "1:1",
+		}, func() error {
+			beforeCalls++
+			return nil
+		})
+		require.ErrorIs(t, err, errBatchImageOpenAIAccountBusy)
+		require.Zero(t, beforeCalls)
+	})
+
+	t.Run("falls back on pre-connect unreachable error and 400 model_not_found, but not on ambiguous mid-request EOF", func(t *testing.T) {
+		groupID := int64(45)
+		t.Run("pre-connect connection refused", func(t *testing.T) {
+			var hosts []string
+			upstream := &goodPutImageStubUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					hosts = append(hosts, req.URL.Host)
+					if req.URL.Host == "chatgpt.rainflow.foo" {
+						return nil, errors.New("dial tcp 127.0.0.1:443: connect: connection refused")
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + pngB64 + `","output_format":"png"}]}`)),
+					}, nil
+				},
+			}
+			exec := &GatewayOpenAIImageBatchItemExecutor{
+				Gateway: &OpenAIGatewayService{
+					cfg:          &config.Config{},
+					httpUpstream: upstream,
+					accountRepo:  &rainflowTestAccountRepo{accounts: []Account{rainflow, official}},
+				},
+			}
+			res, err := exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+				BatchID:     "imgbatch_rf_unreachable",
+				GroupID:     &groupID,
+				Model:       "gpt-image-2.6-flare",
+				Prompt:      "mountain lake",
+				AspectRatio: "1:1",
+			}, func() error { return nil })
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, []string{"chatgpt.rainflow.foo", "api.openai.com"}, hosts)
+		})
+
+		t.Run("400 model_not_found", func(t *testing.T) {
+			var hosts []string
+			upstream := &goodPutImageStubUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					hosts = append(hosts, req.URL.Host)
+					if req.URL.Host == "chatgpt.rainflow.foo" {
+						return &http.Response{
+							StatusCode: http.StatusBadRequest,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"model_not_found","message":"The model does not exist"}}`)),
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + pngB64 + `","output_format":"png"}]}`)),
+					}, nil
+				},
+			}
+			exec := &GatewayOpenAIImageBatchItemExecutor{
+				Gateway: &OpenAIGatewayService{
+					cfg:          &config.Config{},
+					httpUpstream: upstream,
+					accountRepo:  &rainflowTestAccountRepo{accounts: []Account{rainflow, official}},
+				},
+			}
+			res, err := exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+				BatchID:     "imgbatch_rf_model_not_found",
+				GroupID:     &groupID,
+				Model:       "gpt-image-2.6-flare",
+				Prompt:      "mountain lake",
+				AspectRatio: "1:1",
+			}, func() error { return nil })
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, []string{"chatgpt.rainflow.foo", "api.openai.com"}, hosts)
+		})
+
+		t.Run("ambiguous mid-request EOF does not replay", func(t *testing.T) {
+			var calls int
+			upstream := &goodPutImageStubUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					calls++
+					return nil, io.ErrUnexpectedEOF
+				},
+			}
+			exec := &GatewayOpenAIImageBatchItemExecutor{
+				Gateway: &OpenAIGatewayService{
+					cfg:          &config.Config{},
+					httpUpstream: upstream,
+					accountRepo:  &rainflowTestAccountRepo{accounts: []Account{rainflow, official}},
+				},
+			}
+			_, err := exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+				BatchID:     "imgbatch_rf_eof",
+				GroupID:     &groupID,
+				Model:       "gpt-image-2.6-flare",
+				Prompt:      "mountain lake",
+				AspectRatio: "1:1",
+			}, func() error { return nil })
+			require.Error(t, err)
+			require.Equal(t, 1, calls)
+		})
+	})
+
+	t.Run("initial batch selection excludes paid_fallback and prefers explicit mapped apikey over unmapped oauth at same priority", func(t *testing.T) {
+		oauthSamePriority := Account{
+			ID:          55, // Smaller ID than #251, same priority 1, no explicit mapping.
+			Name:        "oauth-sub",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{"access_token": "tok"},
+		}
+		paidReserve := Account{
+			ID:          67,
+			Name:        "ovooo",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    0,
+			Extra:       map[string]any{PaidFallbackExtraKey: true},
+			Credentials: map[string]any{
+				"api_key":       "sk-ovooo",
+				"base_url":      "https://ovooo.example/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		}
+		provider := NewOpenAIImagesBatchProvider(newFakeOpenAIImageBatchStore(), &GatewayOpenAIImageBatchItemExecutor{}, testOpenAIImageBatchObjectPrefix)
+		groupID := int64(6)
+		public := &BatchImagePublicService{
+			AccountRepo:      &rainflowTestAccountRepo{accounts: []Account{paidReserve, oauthSamePriority, official, rainflow}},
+			ProviderRegistry: NewBatchImageProviderRegistry(provider),
+		}
+		_, selected, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, "", "gpt-image-2.6-flare", false)
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		require.Equal(t, int64(251), selected.ID)
 	})
 }
