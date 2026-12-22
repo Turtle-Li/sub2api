@@ -15,6 +15,7 @@ import (
 	"net/textproto"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,7 @@ func isOpenAIImageBatchExecution(ctx context.Context) bool {
 
 type OpenAIImageBatchItemRequest struct {
 	BatchID          string
+	GroupID          *int64
 	StateKey         string
 	CustomID         string
 	Model            string
@@ -134,6 +136,9 @@ func (p *OpenAIImagesBatchProvider) SupportsAccount(account *Account) bool {
 		if e, ok := p.executor.(*bridgeImageExecutor); ok {
 			if p.Name() == BatchImageProviderWan && isGoodPutWanImageAccount(account, GoodPutWanImageModel) {
 				return e.goodPutWanImageAvailable()
+			}
+			if isKieImageProviderAccount(p.Name(), account) {
+				return e.kieImageAvailable()
 			}
 			return e.pythonBridgeAvailable()
 		}
@@ -397,6 +402,7 @@ func (p *OpenAIImagesBatchProvider) status(ctx context.Context, job *BatchImageJ
 		request := OpenAIImageBatchItemRequest{
 			StateKey:         attemptKey + ".upstream",
 			BatchID:          batchID,
+			GroupID:          batchImageJobFallbackGroupID(job),
 			CustomID:         item.CustomID,
 			Model:            manifest.Input.Model,
 			Prompt:           item.Prompt,
@@ -873,19 +879,68 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 	if e == nil || e.Gateway == nil || account == nil {
 		return nil, errors.New("OpenAI image batch executor is not configured")
 	}
-	if !isOpenAIImageBatchModel(account.GetMappedModel(request.Model)) {
+	if !isOpenAIImageBatchMappedModel(request.Model, account.GetMappedModel(request.Model)) {
 		return nil, ErrBatchImageProviderInvalidInput
 	}
+	result, recorderCode, recorderBody, err := e.executeSingleAccount(ctx, account, request, beforeUpstream)
+	if err == nil {
+		return result, nil
+	}
+	if !isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody) {
+		return nil, err
+	}
+	// When the primary account (e.g. a daily free-quota relay like rainflow)
+	// deterministically rejects the request before producing an image (401/402/
+	// 403/429 or insufficient_balance), fail over within the same group/wallet
+	// pool to the next priority account (e.g. official OpenAI API key).
+	candidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model)
+	if len(candidates) == 0 {
+		return nil, err
+	}
+	const maxFallbackAttempts = 2
+	attempted := 0
+	for i := range candidates {
+		if ctx.Err() != nil || attempted >= maxFallbackAttempts {
+			break
+		}
+		candidate := candidates[i]
+		fallbackRes, fbCode, fbBody, fbErr := e.executeSingleAccount(ctx, &candidate, request, nil)
+		if fbErr == nil {
+			slog.InfoContext(ctx, "batch_image.openai_account_fallback_succeeded",
+				"batch_id", request.BatchID,
+				"model", request.Model,
+				"primary_account_id", account.ID,
+				"fallback_account_id", candidate.ID,
+			)
+			return fallbackRes, nil
+		}
+		if errors.Is(fbErr, errBatchImageOpenAIAccountBusy) {
+			continue
+		}
+		attempted++
+		if !isDeterministicOpenAIImageAccountRejection(fbErr, fbCode, fbBody) {
+			return nil, fbErr
+		}
+	}
+	return nil, err
+}
+
+func (e *GatewayOpenAIImageBatchItemExecutor) executeSingleAccount(
+	ctx context.Context,
+	account *Account,
+	request OpenAIImageBatchItemRequest,
+	beforeUpstream func() error,
+) (*OpenAIImageBatchItemResult, int, []byte, error) {
 	body, parsed, err := buildOpenAIImageBatchItemPayload(request, account.Type)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
 	slot, err := e.Gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
 	if slot == nil || !slot.Acquired {
-		return nil, errBatchImageOpenAIAccountBusy
+		return nil, 0, nil, errBatchImageOpenAIAccountBusy
 	}
 	if slot.ReleaseFunc != nil {
 		defer slot.ReleaseFunc()
@@ -895,24 +950,131 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 	executionCtx := withOpenAIImageBatchExecution(WithOpenAIImagesEndpoint(WithOpenAIImageGenerationIntent(ctx)))
 	httpRequest, err := http.NewRequestWithContext(executionCtx, http.MethodPost, parsed.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
 	httpRequest.Header.Set("Content-Type", parsed.ContentType)
 	ginContext.Request = httpRequest
 	if beforeUpstream != nil {
 		if err := beforeUpstream(); err != nil {
-			return nil, err
+			return nil, 0, nil, err
 		}
 	}
 
 	forwarded, err := e.Gateway.ForwardImages(executionCtx, ginContext, account, body, parsed, "")
+	respBytes := recorder.Body.Bytes()
 	if err != nil {
-		return nil, err
+		return nil, recorder.Code, respBytes, err
 	}
 	if forwarded == nil || forwarded.ImageCount < 1 || recorder.Code >= http.StatusBadRequest {
-		return nil, errors.New("OpenAI Images returned no image output")
+		return nil, recorder.Code, respBytes, errors.New("OpenAI Images returned no image output")
 	}
-	return parseOpenAIImageBatchItemResponse(recorder.Body.Bytes(), request.ResponseMimeType)
+	res, err := parseOpenAIImageBatchItemResponse(respBytes, request.ResponseMimeType)
+	return res, recorder.Code, respBytes, err
+}
+
+func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, recorderBody []byte) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
+		return false
+	}
+	if len(recorderBody) > 0 && gjson.ValidBytes(recorderBody) && gjson.GetBytes(recorderBody, "data").Exists() {
+		return false
+	}
+	var rejection *batchImageTemporarySubmitRejection
+	if errors.As(err, &rejection) {
+		return true
+	}
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) {
+		if len(failover.ResponseBody) > 0 && gjson.ValidBytes(failover.ResponseBody) && gjson.GetBytes(failover.ResponseBody, "data").Exists() {
+			return false
+		}
+		if isOpenAIImagesInsufficientBalance(failover.ResponseBody) {
+			return true
+		}
+		switch failover.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+			return true
+		}
+		return false
+	}
+	switch recorderCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+		return len(recorderBody) > 0
+	}
+	return false
+}
+
+func batchImageJobFallbackGroupID(job *BatchImageJob) *int64 {
+	if job == nil {
+		return nil
+	}
+	for _, candidate := range []*int64{job.ExecutionGroupID, job.StudioGroupID, job.EntryGroupID} {
+		if candidate != nil && *candidate > 0 {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
+	ctx context.Context,
+	groupID *int64,
+	excludeAccountID int64,
+	model string,
+) []Account {
+	if e == nil || e.Gateway == nil || e.Gateway.accountRepo == nil || groupID == nil || *groupID <= 0 {
+		return nil
+	}
+	accounts, err := e.Gateway.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, PlatformOpenAI)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(accounts)+1)
+	seen[excludeAccountID] = struct{}{}
+	merged := make([]Account, 0, len(accounts))
+	addCandidate := func(acc Account) {
+		if acc.ID <= 0 {
+			return
+		}
+		if _, dup := seen[acc.ID]; dup {
+			return
+		}
+		if !acc.IsSchedulable() || !batchImageAccountSupportsProviderModel(BatchImageProviderOpenAI, &acc, model) {
+			return
+		}
+		seen[acc.ID] = struct{}{}
+		merged = append(merged, acc)
+	}
+	for i := range accounts {
+		addCandidate(accounts[i])
+	}
+	if e.Gateway.settingService != nil {
+		if walletCfg, cfgErr := e.Gateway.settingService.ImageStudioWalletConfig(ctx); cfgErr == nil && walletCfg.GroupID == *groupID && len(walletCfg.AccountIDs) > 0 {
+			if walletAccounts, walletErr := e.Gateway.accountRepo.GetByIDs(ctx, walletCfg.AccountIDs); walletErr == nil {
+				for _, acc := range walletAccounts {
+					if acc != nil && acc.Platform == PlatformOpenAI {
+						addCandidate(*acc)
+					}
+				}
+			}
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b Account) int {
+		if a.Priority != b.Priority {
+			if a.Priority < b.Priority {
+				return -1
+			}
+			return 1
+		}
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	return merged
 }
 
 func buildOpenAIImageBatchItemPayload(request OpenAIImageBatchItemRequest, accountType string) ([]byte, *OpenAIImagesRequest, error) {

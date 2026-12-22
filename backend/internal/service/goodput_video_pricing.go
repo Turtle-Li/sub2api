@@ -36,7 +36,11 @@ func (s *OpenAIGatewayService) checkGoodPutVideoCatalogPrice(ctx context.Context
 		return paused
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK || !goodPutVideoCatalogAllows(resp.Body, model) {
+	if resp.StatusCode != http.StatusOK {
+		return paused
+	}
+	if !goodPutVideoCatalogAllows(resp.Body, model) {
+		notifyGoodPutCeilingBlocked(s.cfg, model, "GoodPut 视频实时单价超出我方安全天花板或模型已从目录变更")
 		return paused
 	}
 	return nil

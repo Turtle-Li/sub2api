@@ -130,7 +130,7 @@ func imageBridgeProviderForModel(model string) string {
 	switch model {
 	case "wan2.7-image", "wan2.7-image-pro":
 		return BatchImageProviderWan
-	case "doubao-seedream-5-0-lite-260128", "doubao-seedream-5-0-pro-260628":
+	case "doubao-seedream-5-5", "doubao-seedream-5-0-lite-260128", "doubao-seedream-5-0-pro-260628":
 		return BatchImageProviderSeedream
 	}
 	return ""

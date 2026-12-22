@@ -118,6 +118,20 @@ func TestConfig(t *testing.T) {
 			t.Fatal("partial callback settings must fail closed")
 		}
 	})
+	t.Run("price watch overrides and bounds", func(t *testing.T) {
+		t.Setenv("PRICE_WATCH_ENABLED", "false")
+		t.Setenv("GOODPUT_WATCH_INTERVAL", "15m")
+		t.Setenv("KIE_WATCH_INTERVAL", "45m")
+		t.Setenv("GOODPUT_WATCH_MODELS", "minimax/h3,wan/wan2.7-image")
+		c, err := Load(f)
+		if err != nil || c.PriceWatch.Enabled || c.PriceWatch.GoodPutInterval != 15*time.Minute || c.PriceWatch.KieInterval != 45*time.Minute || len(c.PriceWatch.GoodPutModels) != 2 {
+			t.Fatalf("unexpected pricewatch config: err=%v cfg=%+v", err, c.PriceWatch)
+		}
+		t.Setenv("GOODPUT_WATCH_INTERVAL", "10s")
+		if _, err := Load(f); err == nil {
+			t.Fatal("too-short goodput watch interval should fail")
+		}
+	})
 	if e = os.Chmod(f, 0644); e != nil {
 		t.Fatal(e)
 	}

@@ -37,7 +37,7 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('gpt-image-2.6-sunburst')
       expect(doc).toContain('gemini-3-pro-image')
       expect(doc).toContain('wan2.7-image-pro')
-      expect(doc).toContain('doubao-seedream-5-0-pro-260628')
+      expect(doc).toContain('doubao-seedream-5-5')
       expect(doc).toContain('cn:hunyuan-image-alpha')
       expect(doc).toContain('超分')
       expect(doc).toContain('API key group platform is not gemini')

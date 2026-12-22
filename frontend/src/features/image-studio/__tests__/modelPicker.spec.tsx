@@ -131,6 +131,7 @@ describe('image model selection (Liquid Glass dropdown)', () => {
     expect(modelBadge('vertex', 'gemini-3.1-pro-image')).toMatchObject({ key: 'gemini', mark: 'G', label: '3.1 Pro' })
     expect(modelBadge('gemini_api', 'gemini-3.1-flash-lite-image')).toMatchObject({ key: 'gemini', mark: 'G', label: '3.1 Lite' })
     expect(modelBadge('openai_images', 'gpt-image-2.5')).toMatchObject({ key: 'openai', mark: 'O', label: 'GPT 2.5' })
+    expect(modelBadge('seedream_images', 'doubao-seedream-5-5')).toMatchObject({ key: 'seedream', mark: 'S', label: '5.5' })
     expect(modelBadge('seedream_images', 'doubao-seedream-5-0-pro-260628')).toMatchObject({ key: 'seedream', mark: 'S', label: '5.0 Pro' })
     expect(modelBadge('wan_images', 'wan2.7-image-pro')).toMatchObject({ key: 'wan', mark: 'W', label: '2.7 Pro' })
     expect(modelBadge('muse_images', 'muse-image')).toMatchObject({ key: 'muse', mark: 'M', label: 'Muse' })

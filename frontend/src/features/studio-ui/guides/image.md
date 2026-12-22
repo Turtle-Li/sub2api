@@ -25,14 +25,14 @@
 
 ## 二、支持的生图模型（`生图` 分组）
 
-无论是单次实时接口（`/v1/images/generations`、`/v1/images/edits`）还是批量异步接口（`/v1/images/batches`），**均支持 `生图` 分组内的全部 15 个模型**。具体可用规格（1K / 2K / 4K）、画幅比例与实时单价，可通过 `GET /v1/models` 或 `GET /v1/images/batches/models` 查询：
+无论是单次实时接口（`/v1/images/generations`、`/v1/images/edits`）还是批量异步接口（`/v1/images/batches`），**均支持 `生图` 分组内的全部 14 个模型**。具体可用规格（1K / 2K / 4K）、画幅比例与实时单价，可通过 `GET /v1/models` 或 `GET /v1/images/batches/models` 查询：
 
 | 系列 | 模型 ID（精确传值） |
 | --- | --- |
 | **GPT Image** | `gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.5-flare`、`gpt-image-2` |
 | **Gemini** | `gemini-3-pro-image`、`gemini-3.1-flash-image`、`gemini-3.1-flash-lite-image`、`gemini-2.5-flash-image` |
 | **万相 Wan** | `wan2.7-image-pro`、`wan2.7-image` |
-| **即梦 Seedream** | `doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-lite-260128` |
+| **即梦 Seedream** | `doubao-seedream-5-5` |
 | **Muse / 混元** | `muse-image`、`cn:hunyuan-image-alpha` |
 
 > 提交前请先向用户确认模型、规格、张数与计价；不要根据展示名猜模型 ID，2K/4K 不可用时不要静默降级为 1K。
