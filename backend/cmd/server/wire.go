@@ -149,6 +149,12 @@ func provideCleanup(
 
 		// Phase 1: stop producers, shared background workers, and network/pubsub loops first.
 		producerSteps := []cleanupStep{
+			{"DigitalHumanJobs", func() error {
+				if openAIGateway != nil {
+					return openAIGateway.StopDigitalHumanJobs(ctx)
+				}
+				return nil
+			}},
 			{"CanvasBGM", func() error { return audioStudio.StopBGMWorker(ctx) }},
 			{"ConcurrencySlotCleanup", func() error {
 				if concurrencySvc != nil {

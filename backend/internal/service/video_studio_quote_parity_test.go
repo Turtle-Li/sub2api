@@ -42,6 +42,8 @@ func TestVideoStudioDirectoryMatchesPerJobBilling(t *testing.T) {
 							resolution := VideoBillingResolution720P
 							if IsGoodPutWanVideoModel(id) && size != "" {
 								resolution = goodPutWanVideoResolutionForModel(id, size)
+							} else if IsDigitalHumanVideoModel(id) {
+								resolution = DigitalHumanTierForSize(id, size)
 							}
 							for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
 								cost := s.calculateOpenAIVideoCost(t.Context(), id, key, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: sec, VideoResolution: resolution}, rates.expected)

@@ -1,0 +1,1102 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+const (
+	VideoLaneDigitalHuman = "digital_human"
+
+	DigitalHumanVideoCreate  GrokMediaEndpoint = "digital_human_video_create"
+	DigitalHumanVideoStatus  GrokMediaEndpoint = "digital_human_video_status"
+	DigitalHumanVideoContent GrokMediaEndpoint = "digital_human_video_content"
+
+	DigitalHumanModelLatentSyncLite   = "dh-latentsync-lite"
+	DigitalHumanModelInfiniteTalkFast = "dh-infinitetalk-fast"
+	DigitalHumanModelInfiniteTalkPro  = "dh-infinitetalk-pro"
+
+	DigitalHumanMinSeconds         = 5
+	DigitalHumanMaxSeconds         = 60
+	DigitalHumanDefaultSeconds     = 10
+	DigitalHumanUserMaxConcurrency = 3
+
+	DigitalHumanCropAvatarSquare = "avatar_square"
+	DigitalHumanCropNone         = "none"
+
+	DigitalHumanSizeOriginal    = "original"
+	DigitalHumanSizeAvatar      = "480x480"
+	DigitalHumanSizePortrait    = "448x832"
+	DigitalHumanSizeLandscape   = "832x480"
+	DigitalHumanSizeSquareHD    = "720x720"
+	DigitalHumanSizePortraitHD  = "720x1280"
+	DigitalHumanSizeLandscapeHD = "1280x720"
+
+	DigitalHumanInputPlateVideo    = "plate_video"
+	DigitalHumanInputPortraitImage = "portrait_image"
+
+	digitalHumanOutputDownloadMaxBytes = 300_000_000
+	digitalHumanInlineMediaMaxBytes    = 20 << 20
+	digitalHumanOutputFetchTimeout     = 3 * time.Minute
+	digitalHumanJobExecuteTimeout      = 32 * time.Minute
+)
+
+var (
+	ErrDigitalHumanUnavailable = errors.New("数字人服务暂未启用或算力暂不可用")
+	ErrDigitalHumanInvalid     = errors.New("数字人请求参数无效")
+	ErrDigitalHumanQuote       = errors.New("数字人报价或授权已变化，请刷新并重新确认")
+	ErrDigitalHumanInputStage  = errors.New("数字人素材上传需要私有对象存储，当前请直接传入资产 URI 或 HTTPS 素材链接")
+
+	dhPublicIDPattern = regexp.MustCompile(`^dhv_[0-9a-f]{32}$`)
+)
+
+// DigitalHumanModelSpec defines the commercial tier, framing, input modes, and
+// suggested default CNY per-second rates for a digital human video model.
+type DigitalHumanModelSpec struct {
+	ID                    string
+	Label                 string
+	Tier                  DigitalHumanTier
+	Engine                DigitalHumanEngine
+	BestFor               string
+	Tags                  []string
+	Recommended           bool
+	DisplayPriority       int
+	SupportsPlateVideo    bool
+	SupportsPortraitImage bool
+	Sizes                 []string
+	DefaultSize           string
+	CropModes             []string
+	DefaultCropMode       string
+	SizePriceCNY          map[string]float64
+	SizePriceTier         map[string]string
+	PriceTiers            []string
+}
+
+var digitalHumanModelOrder = []string{
+	DigitalHumanModelInfiniteTalkFast,
+	DigitalHumanModelInfiniteTalkPro,
+	DigitalHumanModelLatentSyncLite,
+}
+
+var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
+	DigitalHumanModelLatentSyncLite: {
+		ID:                    DigitalHumanModelLatentSyncLite,
+		Label:                 "数字人 · 极速口型档",
+		Tier:                  DigitalHumanTierA1,
+		Engine:                DigitalHumanLatentSync,
+		BestFor:               "仅重绘嘴部区域，完整保留原视频清晰度与构图，生成最快、单价最低（仅支持视频底片）",
+		Tags:                  []string{"数字人", "原片清晰度", "极速出片", "仅视频底片"},
+		Recommended:           false,
+		DisplayPriority:       82,
+		SupportsPlateVideo:    true,
+		SupportsPortraitImage: false,
+		Sizes:                 []string{DigitalHumanSizeOriginal},
+		DefaultSize:           DigitalHumanSizeOriginal,
+		CropModes:             []string{DigitalHumanCropNone},
+		DefaultCropMode:       DigitalHumanCropNone,
+		SizePriceCNY:          map[string]float64{DigitalHumanSizeOriginal: 0.12},
+		SizePriceTier:         map[string]string{DigitalHumanSizeOriginal: VideoBillingResolution480P},
+		PriceTiers:            []string{VideoBillingResolution480P},
+	},
+	DigitalHumanModelInfiniteTalkFast: {
+		ID:                    DigitalHumanModelInfiniteTalkFast,
+		Label:                 "数字人 · 灵动口播档",
+		Tier:                  DigitalHumanTierB1Fast,
+		Engine:                DigitalHumanInfiniteTalk,
+		BestFor:               "面部表情与头部自然微动、音画同步流畅；支持视频底片与单图直出，可选标清/高清与竖屏/横屏/方形画幅",
+		Tags:                  []string{"数字人", "默认推荐", "多画幅多清晰度", "底片/单图"},
+		Recommended:           true,
+		DisplayPriority:       95,
+		SupportsPlateVideo:    true,
+		SupportsPortraitImage: true,
+		Sizes: []string{
+			DigitalHumanSizeAvatar,
+			DigitalHumanSizePortrait,
+			DigitalHumanSizeLandscape,
+			DigitalHumanSizeSquareHD,
+			DigitalHumanSizePortraitHD,
+			DigitalHumanSizeLandscapeHD,
+		},
+		DefaultSize:     DigitalHumanSizeAvatar,
+		CropModes:       []string{DigitalHumanCropAvatarSquare, DigitalHumanCropNone},
+		DefaultCropMode: DigitalHumanCropAvatarSquare,
+		SizePriceCNY: map[string]float64{
+			DigitalHumanSizeAvatar:      0.18,
+			DigitalHumanSizePortrait:    0.22,
+			DigitalHumanSizeLandscape:   0.22,
+			DigitalHumanSizeSquareHD:    0.22,
+			DigitalHumanSizePortraitHD:  0.36,
+			DigitalHumanSizeLandscapeHD: 0.36,
+		},
+		SizePriceTier: map[string]string{
+			DigitalHumanSizeAvatar:      VideoBillingResolution480P,
+			DigitalHumanSizePortrait:    VideoBillingResolution720P,
+			DigitalHumanSizeLandscape:   VideoBillingResolution720P,
+			DigitalHumanSizeSquareHD:    VideoBillingResolution720P,
+			DigitalHumanSizePortraitHD:  VideoBillingResolution1080P,
+			DigitalHumanSizeLandscapeHD: VideoBillingResolution1080P,
+		},
+		PriceTiers: []string{
+			VideoBillingResolution480P,
+			VideoBillingResolution720P,
+			VideoBillingResolution1080P,
+		},
+	},
+	DigitalHumanModelInfiniteTalkPro: {
+		ID:                    DigitalHumanModelInfiniteTalkPro,
+		Label:                 "数字人 · 旗舰精修档",
+		Tier:                  DigitalHumanTierB1,
+		Engine:                DigitalHumanInfiniteTalk,
+		BestFor:               "高精度精修唇齿纹理、长段口播稳定无跳帧；支持视频底片与单图直出，可选标清/高清与竖屏/横屏/方形画幅",
+		Tags:                  []string{"数字人", "旗舰精修", "零跳帧", "多画幅多清晰度"},
+		Recommended:           false,
+		DisplayPriority:       90,
+		SupportsPlateVideo:    true,
+		SupportsPortraitImage: true,
+		Sizes: []string{
+			DigitalHumanSizeAvatar,
+			DigitalHumanSizePortrait,
+			DigitalHumanSizeLandscape,
+			DigitalHumanSizeSquareHD,
+			DigitalHumanSizePortraitHD,
+			DigitalHumanSizeLandscapeHD,
+		},
+		DefaultSize:     DigitalHumanSizeAvatar,
+		CropModes:       []string{DigitalHumanCropAvatarSquare, DigitalHumanCropNone},
+		DefaultCropMode: DigitalHumanCropAvatarSquare,
+		SizePriceCNY: map[string]float64{
+			DigitalHumanSizeAvatar:      0.24,
+			DigitalHumanSizePortrait:    0.32,
+			DigitalHumanSizeLandscape:   0.32,
+			DigitalHumanSizeSquareHD:    0.32,
+			DigitalHumanSizePortraitHD:  0.48,
+			DigitalHumanSizeLandscapeHD: 0.48,
+		},
+		SizePriceTier: map[string]string{
+			DigitalHumanSizeAvatar:      VideoBillingResolution480P,
+			DigitalHumanSizePortrait:    VideoBillingResolution720P,
+			DigitalHumanSizeLandscape:   VideoBillingResolution720P,
+			DigitalHumanSizeSquareHD:    VideoBillingResolution720P,
+			DigitalHumanSizePortraitHD:  VideoBillingResolution1080P,
+			DigitalHumanSizeLandscapeHD: VideoBillingResolution1080P,
+		},
+		PriceTiers: []string{
+			VideoBillingResolution480P,
+			VideoBillingResolution720P,
+			VideoBillingResolution1080P,
+		},
+	},
+}
+
+func IsDigitalHumanVideoModel(model string) bool {
+	_, ok := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(model))]
+	return ok
+}
+
+func DigitalHumanModelSpecFor(model string) (DigitalHumanModelSpec, bool) {
+	spec, ok := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(model))]
+	return spec, ok
+}
+
+func DigitalHumanModels() []string {
+	return slices.Clone(digitalHumanModelOrder)
+}
+
+func IsDigitalHumanVideoTaskID(id string) bool {
+	return dhPublicIDPattern.MatchString(strings.TrimSpace(id))
+}
+
+func DigitalHumanTierForSize(model, size string) string {
+	spec, ok := DigitalHumanModelSpecFor(model)
+	if !ok {
+		return VideoBillingResolution480P
+	}
+	s := strings.ToLower(strings.TrimSpace(size))
+	if s == "" {
+		s = spec.DefaultSize
+	}
+	if tier, exists := spec.SizePriceTier[s]; exists {
+		return tier
+	}
+	return VideoBillingResolution480P
+}
+
+func DigitalHumanDefaultRateForTier(model, tier string) float64 {
+	spec, ok := DigitalHumanModelSpecFor(model)
+	if !ok {
+		return 0
+	}
+	t := strings.ToLower(strings.TrimSpace(tier))
+	for size, mappedTier := range spec.SizePriceTier {
+		if mappedTier == t {
+			return spec.SizePriceCNY[size]
+		}
+	}
+	return spec.SizePriceCNY[spec.DefaultSize]
+}
+
+func IsDigitalHumanVideoGroup(group *Group) bool {
+	return group != nil && group.Platform == PlatformOpenAI && !group.IsSubscriptionType() &&
+		GroupAllowsImageGeneration(group) && group.ModelAllowlist.Enabled &&
+		onlyVideoFamily(group.ModelAllowlist.Models, VideoLaneDigitalHuman)
+}
+
+func isConfiguredDigitalHumanGroup(cfg *config.Config, group *Group) bool {
+	if cfg == nil || group == nil || !cfg.DigitalHuman.Enabled {
+		return false
+	}
+	if isConfiguredUnifiedVideoGroup(cfg, group) {
+		return true
+	}
+	if cfg.Gateway.DigitalHumanGroupID > 0 && group.ID == cfg.Gateway.DigitalHumanGroupID && isVideoStudioModelOnly(group) {
+		return true
+	}
+	return IsDigitalHumanVideoGroup(group) && group.IsExclusive
+}
+
+func (s *OpenAIGatewayService) CanSubmitDigitalHumanVideo(group *Group, model string) bool {
+	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled || !IsDigitalHumanVideoModel(model) {
+		return false
+	}
+	if group == nil || !slices.Contains(group.ModelAllowlist.Models, model) {
+		return false
+	}
+	return isConfiguredDigitalHumanGroup(s.cfg, group)
+}
+
+func (s *OpenAIGatewayService) SetDigitalHumanDispatcher(fn func() *DigitalHumanDispatcher) {
+	if s == nil {
+		return
+	}
+	s.digitalHumanDispatcherFn = fn
+}
+
+func (s *OpenAIGatewayService) digitalHumanDispatcher() *DigitalHumanDispatcher {
+	if s == nil || s.digitalHumanDispatcherFn == nil {
+		return nil
+	}
+	return s.digitalHumanDispatcherFn()
+}
+
+func (s *OpenAIGatewayService) StopDigitalHumanJobs(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.dhCloseMu.Lock()
+	s.dhClosed = true
+	s.dhCloseMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.dhWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// DigitalHumanVideoJob extends DurableVideoJob with digital human framing, provider,
+// and cost tracking fields persisted in digital_human_video_jobs.
+type DigitalHumanVideoJob struct {
+	DurableVideoJob
+	Tier             DigitalHumanTier
+	Size             string
+	CropMode         string
+	InputKind        string
+	Provider         string
+	BilledSec        float64
+	EstimatedCostUSD float64
+	MediaObjectKey   string
+	OutputURL        string // In-memory fallback only when MediaCloud archive is disabled (unit tests).
+	UpdatedAt        time.Time
+}
+
+type DigitalHumanVideoJobRepository interface {
+	ReserveDigitalHumanJob(ctx context.Context, job DigitalHumanVideoJob, publicEnabled bool) error
+	FindDigitalHumanJob(ctx context.Context, publicID string, userID, keyID, groupID int64) (*DigitalHumanVideoJob, error)
+	CompleteDigitalHumanJob(ctx context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error)
+	FailDigitalHumanJob(ctx context.Context, id, provider, externalJobID, code, message string) (bool, error)
+	ReviewDigitalHumanJob(ctx context.Context, id, provider, externalJobID, reason, code, message string) (bool, error)
+}
+
+type digitalHumanVideoLedgerProvider interface {
+	DigitalHumanVideoJobs() DigitalHumanVideoJobRepository
+}
+
+func (s *OpenAIGatewayService) digitalHumanVideoJobs() DigitalHumanVideoJobRepository {
+	if s == nil || s.usageBillingRepo == nil {
+		return nil
+	}
+	if p, ok := s.usageBillingRepo.(digitalHumanVideoLedgerProvider); ok {
+		return p.DigitalHumanVideoJobs()
+	}
+	return nil
+}
+
+// DigitalHumanVideoRequest holds a validated digital human video studio / CLI request.
+type DigitalHumanVideoRequest struct {
+	Model          string
+	Prompt         string
+	Seconds        int
+	DetectedAudioS int
+	Size           string
+	CropMode       string
+	CropYRatio     float64
+	QuoteID        string
+	InputKind      string // "plate_video" | "portrait_image"
+	VisualSource   string // HTTPS URL or data:video/... / data:image/...
+	AudioSource    string // HTTPS URL or data:audio/...
+	Media          CCMediaList
+}
+
+func (r *DigitalHumanVideoRequest) Info() GrokMediaRequestInfo {
+	return GrokMediaRequestInfo{
+		Model:           r.Model,
+		Prompt:          r.Prompt,
+		Size:            r.Size,
+		Resolution:      DigitalHumanTierForSize(r.Model, r.Size),
+		DurationSeconds: r.Seconds,
+	}
+}
+
+// NormalizeDigitalHumanFraming validates and resolves default size and crop_mode
+// for a digital human model.
+func NormalizeDigitalHumanFraming(model, size, cropMode string) (string, string, error) {
+	spec, ok := DigitalHumanModelSpecFor(model)
+	if !ok {
+		return "", "", ErrDigitalHumanInvalid
+	}
+	s := strings.ToLower(strings.TrimSpace(size))
+	cm := strings.ToLower(strings.TrimSpace(cropMode))
+	switch model {
+	case DigitalHumanModelLatentSyncLite:
+		if s == "" {
+			s = DigitalHumanSizeOriginal
+		}
+		if s != DigitalHumanSizeOriginal {
+			return "", "", errors.New("dh-latentsync-lite 保持原视频底片画幅（size 仅支持 original 或留空）")
+		}
+		if cm == "" {
+			cm = DigitalHumanCropNone
+		}
+		if cm != DigitalHumanCropNone {
+			return "", "", errors.New("dh-latentsync-lite 仅支持原画幅换口型（crop_mode 仅支持 none 或留空）")
+		}
+		return s, cm, nil
+	case DigitalHumanModelInfiniteTalkFast, DigitalHumanModelInfiniteTalkPro:
+		if s == "" {
+			if cm == DigitalHumanCropNone {
+				s = DigitalHumanSizePortrait
+			} else {
+				s = DigitalHumanSizeAvatar
+			}
+		}
+		if !slices.Contains(spec.Sizes, s) {
+			return "", "", fmt.Errorf("当前档位支持画幅：%s", strings.Join(spec.Sizes, " / "))
+		}
+		isSquare := s == DigitalHumanSizeAvatar || s == DigitalHumanSizeSquareHD
+		if cm == "" {
+			if isSquare {
+				cm = DigitalHumanCropAvatarSquare
+			} else {
+				cm = DigitalHumanCropNone
+			}
+		}
+		if !slices.Contains(spec.CropModes, cm) {
+			return "", "", errors.New("crop_mode 仅支持 avatar_square（1:1 居中裁切）或 none（原构图全画幅）")
+		}
+		if !isSquare && cm == DigitalHumanCropAvatarSquare {
+			return "", "", fmt.Errorf("%s 竖屏/横屏全画幅需搭配 crop_mode=none；人像居中裁切仅适用于 1:1 方形画幅（480x480 / 720x720）", s)
+		}
+		return s, cm, nil
+	default:
+		return "", "", ErrDigitalHumanInvalid
+	}
+}
+
+// ProbeDigitalHumanAudioSeconds decodes a data:audio/... URI, measures its duration,
+// and returns the ceiling billed seconds clamped to [5, 60] (rejecting audio > 60s).
+func ProbeDigitalHumanAudioSeconds(ctx context.Context, audioDataURL string) (int, int, error) {
+	mimeType, raw, err := decodeDigitalHumanDataURL(audioDataURL, "audio")
+	if err != nil {
+		return 0, 0, err
+	}
+	_, probe, fallbackMS := ProbeAudioMedia(ctx, raw, mimeType)
+	var durMS int64
+	if probe != nil {
+		durMS = probe.EffectiveDurationMS()
+	}
+	if durMS <= 0 && fallbackMS > 0 {
+		durMS = int64(fallbackMS)
+	}
+	if durMS <= 0 {
+		return 0, 0, nil
+	}
+	if durMS > int64(DigitalHumanMaxSeconds)*1000+250 {
+		return 0, int(durMS), fmt.Errorf("驱动音频时长 %.1f 秒超过数字人单次 %d 秒上限，请分段配音后生成", float64(durMS)/1000.0, DigitalHumanMaxSeconds)
+	}
+	billed := int(math.Ceil(float64(durMS) / 1000.0))
+	if billed < DigitalHumanMinSeconds {
+		billed = DigitalHumanMinSeconds
+	}
+	if billed > DigitalHumanMaxSeconds {
+		billed = DigitalHumanMaxSeconds
+	}
+	return billed, int(durMS), nil
+}
+
+func decodeDigitalHumanDataURL(raw, expectedPrefix string) (string, []byte, error) {
+	head, payload, ok := strings.Cut(strings.TrimSpace(raw), ",")
+	if !ok || !strings.HasPrefix(head, "data:") || !strings.HasSuffix(head, ";base64") {
+		return "", nil, errors.New("无效的内联媒体数据格式")
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64")))
+	if expectedPrefix != "" && !strings.HasPrefix(mimeType, expectedPrefix+"/") {
+		return "", nil, fmt.Errorf("媒体类型 %s 与期望类型 %s 不匹配", mimeType, expectedPrefix)
+	}
+	if len(payload) > base64.StdEncoding.EncodedLen(digitalHumanInlineMediaMaxBytes) {
+		return "", nil, errors.New("内联媒体文件超过 20 MiB 上限，请先上传至长期资产后使用 asset:// 引用")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(decoded) == 0 || len(decoded) > digitalHumanInlineMediaMaxBytes {
+		return "", nil, errors.New("内联媒体解码失败或超出体积上限")
+	}
+	return mimeType, decoded, nil
+}
+
+func validDigitalHumanSourceURL(raw, kind string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(raw, "data:") {
+		head, _, ok := strings.Cut(raw, ",")
+		if !ok || !strings.HasSuffix(head, ";base64") {
+			return false
+		}
+		mimeType := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64")))
+		return strings.HasPrefix(mimeType, kind+"/")
+	}
+	return dhMediaURL(raw)
+}
+
+// ParseDigitalHumanVideoRequest parses the normalized VideoStudio provider body
+// (or direct JSON body) for a digital human model.
+func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHumanVideoRequest, error) {
+	var raw struct {
+		Model      string      `json:"model"`
+		Prompt     string      `json:"prompt"`
+		Seconds    int         `json:"seconds"`
+		Size       string      `json:"size"`
+		CropMode   string      `json:"crop_mode"`
+		CropYRatio float64     `json:"crop_y_ratio"`
+		QuoteID    string      `json:"quote_id"`
+		Media      CCMediaList `json:"media"`
+		VideoURL   string      `json:"video_url"`
+		ImageURL   string      `json:"image_url"`
+		AudioURL   string      `json:"audio_url"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, ErrDigitalHumanInvalid
+	}
+	model := strings.ToLower(strings.TrimSpace(raw.Model))
+	spec, ok := DigitalHumanModelSpecFor(model)
+	if !ok {
+		return nil, ErrDigitalHumanInvalid
+	}
+	size, cropMode, err := NormalizeDigitalHumanFraming(model, raw.Size, raw.CropMode)
+	if err != nil {
+		return nil, err
+	}
+	if math.IsNaN(raw.CropYRatio) || raw.CropYRatio < 0 || raw.CropYRatio > 0.5 {
+		return nil, errors.New("crop_y_ratio 须在 0 到 0.5 之间")
+	}
+
+	media := slices.Clone(raw.Media)
+	if strings.TrimSpace(raw.VideoURL) != "" {
+		media = append(media, CCVideoMedia{Type: "reference_video", URL: strings.TrimSpace(raw.VideoURL)})
+	}
+	if strings.TrimSpace(raw.ImageURL) != "" {
+		media = append(media, CCVideoMedia{Type: "reference_image", URL: strings.TrimSpace(raw.ImageURL)})
+	}
+	if strings.TrimSpace(raw.AudioURL) != "" {
+		media = append(media, CCVideoMedia{Type: "reference_audio", URL: strings.TrimSpace(raw.AudioURL)})
+	}
+
+	var videos, images, audios []string
+	for _, m := range media {
+		u := strings.TrimSpace(m.URL)
+		switch m.Type {
+		case "reference_video":
+			videos = append(videos, u)
+		case "reference_image", "first_frame":
+			images = append(images, u)
+		case "reference_audio", "reference_voice":
+			audios = append(audios, u)
+		default:
+			return nil, fmt.Errorf("数字人不支持 %s 素材类型", m.Type)
+		}
+	}
+	if len(audios) != 1 {
+		return nil, errors.New("数字人口播必须提供且仅提供 1 条驱动音频（支持上传音频或引用音频资产）")
+	}
+	if !validDigitalHumanSourceURL(audios[0], "audio") {
+		return nil, errors.New("驱动音频须为有效的 HTTPS 链接或支持的音频文件（MP3/WAV/M4A/OGG/FLAC）")
+	}
+	if len(videos) > 1 || len(images) > 1 || (len(videos) == 0 && len(images) == 0) || (len(videos) > 0 && len(images) > 0) {
+		return nil, errors.New("请提供 1 段视频底片（推荐）或 1 张正面人像图（二选一，不可同时传入）")
+	}
+
+	inputKind := DigitalHumanInputPlateVideo
+	visualSource := ""
+	if len(videos) == 1 {
+		if !validDigitalHumanSourceURL(videos[0], "video") {
+			return nil, errors.New("视频底片须为有效的 HTTPS 链接或 MP4/WebM 视频文件")
+		}
+		visualSource = videos[0]
+	} else {
+		if !spec.SupportsPortraitImage {
+			return nil, errors.New("极速省钱档 dh-latentsync-lite 仅支持视频底片，不支持单张人像图；单图直出请切换至 dh-infinitetalk-fast 或 dh-infinitetalk-pro")
+		}
+		if !validDigitalHumanSourceURL(images[0], "image") {
+			return nil, errors.New("人像图须为有效的 HTTPS 链接或 PNG/JPEG/WebP 图片")
+		}
+		inputKind = DigitalHumanInputPortraitImage
+		visualSource = images[0]
+	}
+
+	seconds := raw.Seconds
+	detectedAudioS := 0
+	if strings.HasPrefix(audios[0], "data:") {
+		probedSec, _, probeErr := ProbeDigitalHumanAudioSeconds(ctx, audios[0])
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if probedSec > 0 {
+			detectedAudioS = probedSec
+			if seconds <= 0 {
+				seconds = probedSec
+			} else if probedSec > seconds {
+				return nil, fmt.Errorf("驱动音频实测向上取整为 %d 秒，超过提交时长 %d 秒，请按实测时长重新报价", probedSec, seconds)
+			}
+		}
+	}
+	if seconds < DigitalHumanMinSeconds || seconds > DigitalHumanMaxSeconds {
+		return nil, fmt.Errorf("数字人计费时长须在 %d-%d 秒之间（按驱动音频向上取整，最低 %d 秒起计）", DigitalHumanMinSeconds, DigitalHumanMaxSeconds, DigitalHumanMinSeconds)
+	}
+
+	return &DigitalHumanVideoRequest{
+		Model:          model,
+		Prompt:         strings.TrimSpace(raw.Prompt),
+		Seconds:        seconds,
+		DetectedAudioS: detectedAudioS,
+		Size:           size,
+		CropMode:       cropMode,
+		CropYRatio:     raw.CropYRatio,
+		QuoteID:        strings.TrimSpace(raw.QuoteID),
+		InputKind:      inputKind,
+		VisualSource:   visualSource,
+		AudioSource:    audios[0],
+		Media:          media,
+	}, nil
+}
+
+// DigitalHumanVideoPublic formats a DigitalHumanVideoJob into the standard video receipt JSON.
+func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
+	if j == nil {
+		return gin.H{}
+	}
+	status := j.State
+	if status == "pending" || status == "submitting" {
+		status = "in_progress"
+	}
+	out := gin.H{
+		"id":         j.PublicID,
+		"object":     "video",
+		"model":      j.Model,
+		"status":     status,
+		"created_at": j.CreatedAt.Unix(),
+		"seconds":    j.Seconds,
+		"resolution": j.Resolution,
+		"size":       j.Size,
+		"crop_mode":  j.CropMode,
+		"input_kind": j.InputKind,
+	}
+	switch status {
+	case "completed":
+		out["usage"] = gin.H{"duration_seconds": j.Seconds}
+		out["video_url"] = "/v1/videos/" + j.PublicID + "/content"
+	case "failed":
+		code := j.FailureCode
+		if code == "" {
+			code = "digital_human_failed"
+		}
+		msg := j.FailureMessage
+		if msg == "" {
+			msg = VideoFailedMessage
+		}
+		out["error"] = gin.H{"code": code, "message": msg}
+		if code == "upstream_rate_limited" || code == "submission_not_sent" || code == "503" || code == "429" || code == "DISABLED" {
+			out["retry_policy"] = "retry_after_delay"
+			out["charged"] = false
+		}
+	case "review":
+		videoReview(out)
+	}
+	return out
+}
+
+func (s *OpenAIGatewayService) FindDigitalHumanVideoJob(ctx context.Context, key *APIKey, publicID string) (*DigitalHumanVideoJob, error) {
+	repo := s.digitalHumanVideoJobs()
+	if repo == nil || key == nil || key.GroupID == nil || key.Group == nil || key.Group.ID != *key.GroupID || !IsDigitalHumanVideoTaskID(publicID) {
+		return nil, nil
+	}
+	job, err := repo.FindDigitalHumanJob(ctx, publicID, key.UserID, key.ID, *key.GroupID)
+	if err != nil || job == nil || job.PublicID != publicID || job.UserID != key.UserID || job.APIKeyID != key.ID || job.GroupID != *key.GroupID {
+		return nil, err
+	}
+	return job, nil
+}
+
+// SubmitDigitalHumanVideoJob validates authorization, pricing revision, and inputs,
+// stages inline media to private object storage with short-lived signed URLs,
+// reserves funds in digital_human_video_jobs, and dispatches asynchronously via
+// OpsService.DigitalHumanDispatcher().
+func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, key *APIKey, req *DigitalHumanVideoRequest) (*DigitalHumanVideoJob, error) {
+	repo := s.digitalHumanVideoJobs()
+	dispatcher := s.digitalHumanDispatcher()
+	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled || repo == nil || dispatcher == nil || key == nil || key.GroupID == nil || req == nil || !runtimegate.SharedWorkAllowed() {
+		return nil, ErrDigitalHumanUnavailable
+	}
+	spec, ok := DigitalHumanModelSpecFor(req.Model)
+	if !ok {
+		return nil, ErrDigitalHumanInvalid
+	}
+
+	k := *key
+	if s.channelService != nil && s.channelService.groupRepo != nil {
+		g, err := s.channelService.groupRepo.GetByIDLite(ctx, *key.GroupID)
+		if err != nil {
+			return nil, ErrDigitalHumanUnavailable
+		}
+		k.Group = g
+	}
+	if !s.CanSubmitDigitalHumanVideo(k.Group, req.Model) {
+		return nil, ErrGoodPutVideoGroup
+	}
+
+	factor, err := s.freshStudioVideoRate(ctx, &k)
+	if err != nil {
+		return nil, ErrDigitalHumanUnavailable
+	}
+	m := studioModel(req.Model)
+	m.KeyID = k.ID
+	m.GroupID = k.Group.ID
+	if !s.priceVideoStudioModel(ctx, &k, &m, factor) {
+		return nil, ErrDigitalHumanQuote
+	}
+	price, priced := m.QuoteFor(req.Size, req.Seconds)
+	if !priced {
+		return nil, ErrDigitalHumanQuote
+	}
+	studio, isStudio := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote)
+	if (isStudio || req.QuoteID != "") && req.QuoteID != "" && req.QuoteID != m.QuoteID {
+		return nil, ErrDigitalHumanQuote
+	}
+	if !acceptsStudioQuote(ctx, price, m.Currency) {
+		return nil, ErrDigitalHumanQuote
+	}
+
+	// Reference amount is the 1x base price before user/group rate multiplier.
+	tier := DigitalHumanTierForSize(req.Model, req.Size)
+	rawRate := s.resolveDigitalHumanRawRate(ctx, &k, req.Model, tier)
+	consumption := 1.0
+	if s.resolver != nil && matchGroupModelPricing(k.Group, req.Model) != nil && s.billingService != nil {
+		consumption = s.billingService.modelConsumptionMultiplier(req.Model)
+	}
+	refAmount, _ := quoteVideoTierAmount(rawRate, req.Seconds, 1.0, consumption, s.billingService.currentCurrencyPolicy(), &k)
+	if !finitePositiveVideoCost(refAmount) {
+		refAmount = price
+	}
+
+	jobID := uuid.NewString()
+	publicID := "dhv_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+
+	// Materialize signed HTTPS URLs for any inline base64 media before reserving funds,
+	// so missing object storage rejects cleanly with zero hold churn.
+	visualURL, visualStageKey, err := s.prepareDigitalHumanMediaURL(ctx, k.UserID, jobID, req.InputKind, req.VisualSource)
+	if err != nil {
+		return nil, err
+	}
+	audioURL, audioStageKey, err := s.prepareDigitalHumanMediaURL(ctx, k.UserID, jobID, "audio", req.AudioSource)
+	if err != nil {
+		if visualStageKey != "" && s.mediaCloud != nil {
+			s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), []string{visualStageKey})
+		}
+		return nil, err
+	}
+	var stagingKeys []string
+	if visualStageKey != "" {
+		stagingKeys = append(stagingKeys, visualStageKey)
+	}
+	if audioStageKey != "" {
+		stagingKeys = append(stagingKeys, audioStageKey)
+	}
+	var outputStageKey, outputPutURL string
+	if s.mediaCloud != nil {
+		if keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(ctx, k.UserID, jobID); putErr == nil && putOut != "" {
+			outputStageKey, outputPutURL = keyOut, putOut
+			stagingKeys = append(stagingKeys, keyOut)
+		}
+	}
+
+	billingUID, teamID := EffectiveCLIBillingUserID(ctx, k.UserID)
+	now := time.Now()
+	job := DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID:                jobID,
+			PublicID:          publicID,
+			Model:             req.Model,
+			Lane:              VideoLaneDigitalHuman,
+			UserID:            k.UserID,
+			BillingUserID:     billingUID,
+			TeamID:            teamID,
+			APIKeyID:          k.ID,
+			GroupID:           *k.GroupID,
+			AccountID:         0,
+			Seconds:           req.Seconds,
+			Resolution:        tier,
+			State:             "pending",
+			HoldAmount:        price,
+			ReferenceAmount:   refAmount,
+			Multiplier:        factor,
+			Currency:          m.Currency,
+			AccountRate:       1,
+			StudioGroupShared: k.ID == VideoStudioWalletSlot && studioSharedGroup(s.cfg, k.Group),
+			StudioRequestID:   studio.requestID,
+			CreatedAt:         now,
+		},
+		Tier:      spec.Tier,
+		Size:      req.Size,
+		CropMode:  req.CropMode,
+		InputKind: req.InputKind,
+		UpdatedAt: now,
+	}
+
+	publicEnabled := isConfiguredUnifiedVideoGroup(s.cfg, k.Group) ||
+		(s.cfg.Gateway.DigitalHumanGroupID > 0 && s.cfg.Gateway.DigitalHumanGroupID == k.Group.ID)
+	if err := repo.ReserveDigitalHumanJob(ctx, job, publicEnabled); err != nil {
+		if s.mediaCloud != nil && len(stagingKeys) > 0 {
+			s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), stagingKeys)
+		}
+		return nil, err
+	}
+	s.invalidateGoodPutWallet(context.WithoutCancel(ctx), job.EffectiveBillingUserID())
+
+	dhReq := DigitalHumanRequest{
+		RequestID:    job.ID,
+		Tier:         spec.Tier,
+		Engine:       spec.Engine,
+		InputKind:    req.InputKind,
+		VideoURL:     visualURL,
+		AudioURL:     audioURL,
+		OutputPutURL: outputPutURL,
+		Prompt:       req.Prompt,
+		CropMode:     req.CropMode,
+		CropYRatio:   req.CropYRatio,
+	}
+	if req.Size != "" && req.Size != DigitalHumanSizeOriginal {
+		dhReq.TargetSize = req.Size
+	}
+
+	s.dhCloseMu.Lock()
+	closed := s.dhClosed
+	if !closed {
+		s.dhWG.Add(1)
+	}
+	s.dhCloseMu.Unlock()
+	if closed {
+		_, _ = repo.FailDigitalHumanJob(context.WithoutCancel(ctx), job.ID, "", "", "service_shutting_down", "服务正在重启，未提交推理，费用已退回")
+		if s.mediaCloud != nil && len(stagingKeys) > 0 {
+			s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), stagingKeys)
+		}
+		return nil, ErrDigitalHumanUnavailable
+	}
+
+	go func() {
+		defer s.dhWG.Done()
+		s.executeDigitalHumanJob(repo, dispatcher, job, dhReq, outputStageKey, stagingKeys)
+	}()
+
+	return &job, nil
+}
+
+func (s *OpenAIGatewayService) prepareDigitalHumanMediaURL(ctx context.Context, userID int64, jobID, role, source string) (string, string, error) {
+	source = strings.TrimSpace(source)
+	if dhMediaURL(source) {
+		return source, "", nil
+	}
+	if !strings.HasPrefix(source, "data:") {
+		return "", "", ErrDigitalHumanInvalid
+	}
+	if s.mediaCloud == nil || !s.mediaCloud.DigitalAssetObjectStoreEnabled() {
+		return "", "", ErrDigitalHumanInputStage
+	}
+	expectedPrefix := "video"
+	switch role {
+	case DigitalHumanInputPortraitImage:
+		expectedPrefix = "image"
+	case "audio":
+		expectedPrefix = "audio"
+	}
+	mimeType, raw, err := decodeDigitalHumanDataURL(source, expectedPrefix)
+	if err != nil {
+		return "", "", err
+	}
+	key, signedURL, err := s.mediaCloud.StageDigitalHumanInput(ctx, userID, jobID, role, mimeType, raw)
+	if err != nil {
+		return "", "", ErrDigitalHumanInputStage
+	}
+	return signedURL, key, nil
+}
+
+func (s *OpenAIGatewayService) executeDigitalHumanJob(
+	repo DigitalHumanVideoJobRepository,
+	dispatcher *DigitalHumanDispatcher,
+	job DigitalHumanVideoJob,
+	dhReq DigitalHumanRequest,
+	outputStageKey string,
+	stagingKeys []string,
+) {
+	defer func() {
+		if s.mediaCloud != nil && len(stagingKeys) > 0 {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			s.mediaCloud.DeleteDigitalHumanStaging(cleanCtx, stagingKeys)
+			cancel()
+		}
+	}()
+
+	runCtx, cancel := context.WithTimeout(context.Background(), digitalHumanJobExecuteTimeout)
+	defer cancel()
+
+	res, err := dispatcher.Dispatch(runCtx, dhReq)
+	settleCtx, settleCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer settleCancel()
+
+	if err != nil {
+		var dhErr *DigitalHumanError
+		if errors.As(err, &dhErr) {
+			if dhErr.UncertainPaidSubmission {
+				_, _ = repo.ReviewDigitalHumanJob(
+					settleCtx, job.ID, dhErr.Provider, dhErr.ExternalJobID,
+					"dispatch_uncertain", dhErr.Code,
+					"数字人推理回执待核实，费用仍在冻结中，请勿重复提交",
+				)
+				return
+			}
+			_, _ = repo.FailDigitalHumanJob(
+				settleCtx, job.ID, dhErr.Provider, dhErr.ExternalJobID,
+				dhErr.Code, digitalHumanFailureMessage(dhErr.Code),
+			)
+			s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
+			return
+		}
+		_, _ = repo.FailDigitalHumanJob(
+			settleCtx, job.ID, "", "", "digital_human_failed", "数字人推理执行失败，已全额退还冻结金额",
+		)
+		s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
+		return
+	}
+
+	mediaObjectKey, archiveErr := s.archiveDigitalHumanResult(runCtx, job, res, outputStageKey)
+	if archiveErr != nil {
+		slog.Warn("digital human video archive failed after dispatch succeeded",
+			"job_id", job.ID, "public_id", job.PublicID, "provider", res.Provider, "error", archiveErr)
+		_, _ = repo.ReviewDigitalHumanJob(
+			settleCtx, job.ID, res.Provider, res.ExternalJobID,
+			"archive_failed", "archive_failed",
+			"数字人视频已生成，但成片归档暂未完成，费用仍在冻结中，请稍后查询或联系支持",
+		)
+		return
+	}
+
+	if applied, completeErr := repo.CompleteDigitalHumanJob(
+		settleCtx, job.ID, res.Provider, res.ExternalJobID,
+		mediaObjectKey, res.BilledSec, res.EstimatedCostUSD,
+	); completeErr != nil {
+		slog.Error("digital human job completion settlement failed",
+			"job_id", job.ID, "public_id", job.PublicID, "error", completeErr)
+	} else if applied {
+		s.invalidateGoodPutWallet(settleCtx, job.EffectiveBillingUserID())
+	}
+}
+
+func (s *OpenAIGatewayService) archiveDigitalHumanResult(
+	ctx context.Context,
+	job DigitalHumanVideoJob,
+	res *DigitalHumanResult,
+	outputStageKey string,
+) (string, error) {
+	if !s.MediaCloudArchiveEnabled() {
+		// In lightweight tests without MediaCloud, allow completion if a valid HTTPS output_url exists.
+		if res != nil && dhMediaURL(res.OutputURL) {
+			return "", nil
+		}
+		return "", ErrMediaCloudUnavailable
+	}
+	tmp, err := os.CreateTemp("", "dh-output-*.mp4")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	var (
+		written     int64
+		contentType = "video/mp4"
+	)
+
+	// Prefer reading directly from private staging object if worker uploaded via output_put_url.
+	loadedFromStage := false
+	if outputStageKey != "" && s.mediaCloud != nil {
+		if rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey); openErr == nil && size > 0 {
+			n, copyErr := io.Copy(tmp, io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
+			_ = rc.Close()
+			if copyErr == nil && n > 0 && n <= digitalHumanOutputDownloadMaxBytes {
+				written = n
+				if strings.TrimSpace(ct) != "" {
+					contentType = ct
+				}
+				loadedFromStage = true
+			}
+		}
+	}
+
+	if !loadedFromStage {
+		if res == nil || !dhMediaURL(res.OutputURL) {
+			return "", errors.New("digital human result missing valid output URL")
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout)
+		defer cancel()
+		httpReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, res.OutputURL, nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := dhClient.Do(httpReq)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("digital human output fetch returned HTTP %d", resp.StatusCode)
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		if err := tmp.Truncate(0); err != nil {
+			return "", err
+		}
+		n, err := io.Copy(tmp, io.LimitReader(resp.Body, digitalHumanOutputDownloadMaxBytes+1))
+		if err != nil || n <= 0 || n > digitalHumanOutputDownloadMaxBytes {
+			return "", errors.New("digital human output download failed or exceeded limit")
+		}
+		written = n
+		if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); strings.HasPrefix(strings.ToLower(ct), "video/") {
+			contentType = ct
+		}
+	}
+
+	studioJobID := job.StudioRequestID
+	if studioJobID == "" {
+		studioJobID = job.ID
+	}
+	studioJob := VideoStudioJob{
+		ID:      studioJobID,
+		UserID:  job.UserID,
+		KeyID:   job.APIKeyID,
+		GroupID: job.GroupID,
+		Model:   job.Model,
+		Seconds: job.Seconds,
+		Size:    job.Size,
+		Lane:    VideoLaneDigitalHuman,
+		Receipt: job.PublicID,
+	}
+	meta, err := s.mediaCloud.ArchiveVideoWithProbe(ctx, studioJob, tmp, written, contentType, nil, nil)
+	if err != nil || meta == nil {
+		if err == nil {
+			err = ErrMediaCloudUnavailable
+		}
+		return "", err
+	}
+	// Best-effort poster & duration probe using the already-downloaded file.
+	studioJob.MediaObjectKey = meta.MediaObjectKey
+	studioJob.MediaContentType = meta.MediaContentType
+	studioJob.MediaSizeBytes = meta.MediaSizeBytes
+	studioJob.MediaSHA256 = meta.MediaSHA256
+	studioJob.MediaArchivedAt = &meta.ArchivedAt
+	studioJob.MediaExpiresAt = &meta.ExpiresAt
+	s.previewCCStudioFile(ctx, studioJob, &ccVideoFile{File: tmp, size: written, contentType: contentType})
+	return meta.MediaObjectKey, nil
+}
+
+func (s *OpenAIGatewayService) resolveDigitalHumanRawRate(ctx context.Context, k *APIKey, model, tier string) float64 {
+	if k != nil && k.Group != nil {
+		if s != nil && s.resolver != nil && matchGroupModelPricing(k.Group, model) != nil {
+			if r := s.resolveOpenAIChannelPricing(ctx, model, k); r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+				if rate := resolvedRequestUnitPrice(r, CostInput{SizeTier: tier, Resolver: s.resolver}); finitePositiveVideoCost(rate) {
+					return rate
+				}
+			}
+		}
+		if v := k.Group.GetVideoPriceForModel(model, tier); v != nil && finitePositiveVideoCost(*v) {
+			return *v
+		}
+	}
+	return DigitalHumanDefaultRateForTier(model, tier)
+}
+
+func digitalHumanFailureMessage(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "DISABLED", "BUDGET_EXHAUSTED":
+		return "数字人算力当前不可用，本次未扣费，请稍后重试"
+	case "COOLDOWN", "503", "BOOT_503", "429", "UNREACHABLE":
+		return "数字人推理节点当前繁忙，已自动释放冻结金额，请稍后重试"
+	case "INVALID_INPUT", "INVALID_TIER", "INVALID_ENGINE":
+		return "数字人输入参数或素材不符合要求，未扣费"
+	case "CANCELED":
+		return "数字人任务已取消，已释放冻结金额"
+	default:
+		return "数字人视频生成失败，已自动退还冻结金额"
+	}
+}
+
+func digitalHumanSourceURLHostname(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}

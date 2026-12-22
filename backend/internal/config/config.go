@@ -115,6 +115,7 @@ type Config struct {
 	Idempotency             IdempotencyConfig             `mapstructure:"idempotency"`
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageUpscale            ImageUpscaleConfig            `mapstructure:"image_upscale"`
+	DigitalHuman            DigitalHumanConfig            `mapstructure:"digital_human"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 	UnifiedPayment          UnifiedPaymentConfig          `mapstructure:"unified_payment"`
@@ -1317,6 +1318,7 @@ type GatewayConfig struct {
 	GoodPutVideoPublicGroupID        int64              `mapstructure:"goodput_video_public_group_id"`
 	CCVideoEnabled                   bool               `mapstructure:"cc_video_enabled"`
 	CCVideoGroupID                   int64              `mapstructure:"cc_video_group_id"`
+	DigitalHumanGroupID              int64              `mapstructure:"digital_human_group_id"`
 	GoodPutVideoWanGroupID           int64              `mapstructure:"goodput_video_wan_group_id"`
 	GoodPutVideoWanEnabled           bool               `mapstructure:"goodput_video_wan_enabled"`
 	WorkBuddyVideoBaseURL            string             `mapstructure:"workbuddy_video_base_url"`
@@ -2293,6 +2295,7 @@ func loadWithOptions(allowMissingJWTSecret bool, forcedMode ProcessMode) (*Confi
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
 	}
+	cfg.DigitalHuman.loadEnv()
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
 	}
@@ -2527,6 +2530,7 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 }
 
 func setDefaults() {
+	setDigitalHumanDefaults()
 	viper.SetDefault("run_mode", RunModeStandard)
 	viper.SetDefault("process_mode", string(ProcessModeAll))
 	viper.SetDefault("server.worker_health_addr", DefaultWorkerHealthAddr)
@@ -2545,6 +2549,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.canvas_export.preset_bgm_dir", "")
 	viper.SetDefault("gateway.playground_enabled", false)
 	viper.SetDefault("gateway.video_studio_unified_group_id", 0)
+	viper.SetDefault("gateway.digital_human_group_id", 0)
 	viper.SetDefault("gateway.video_studio_muse_group_id", 0)
 	viper.SetDefault("gateway.video_studio_h3_group_id", 0)
 	viper.SetDefault("gateway.video_studio_kling_group_id", 0)
@@ -3399,6 +3404,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if err := c.DigitalHuman.Validate(); err != nil {
+		return err
+	}
 	if err := c.InternalAPI.Validate(); err != nil {
 		return err
 	}
@@ -3414,7 +3422,7 @@ func (c *Config) Validate() error {
 	if c.Gateway.OpenAIStandby.Enabled && !c.Gateway.Scheduling.DbFallbackEnabled {
 		return fmt.Errorf("gateway.openai_standby requires gateway.scheduling.db_fallback_enabled; the primary's scheduler cache is not used")
 	}
-	if c.Gateway.VideoStudioUnifiedGroupID < 0 || c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
+	if c.Gateway.VideoStudioUnifiedGroupID < 0 || c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 || c.Gateway.DigitalHumanGroupID < 0 {
 		return fmt.Errorf("video studio group IDs must be non-negative")
 	}
 	if c.Gateway.VideoStudioH3GroupID > 0 && c.Gateway.VideoStudioH3GroupID != c.Gateway.GoodPutVideoPublicGroupID {

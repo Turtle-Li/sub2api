@@ -930,6 +930,9 @@ func ProvideOpsService(
 	svc.StartNetworkBandwidthSampler()
 	svc.financeLedger = financeLedger
 	scheduleFinanceLedger(financeLedger, timingWheel)
+	if openAIGatewayService != nil {
+		openAIGatewayService.SetDigitalHumanDispatcher(svc.DigitalHumanDispatcher)
+	}
 	return svc
 }
 

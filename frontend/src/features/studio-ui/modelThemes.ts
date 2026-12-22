@@ -126,6 +126,7 @@ export function resolveImageModelTheme(provider: string, modelId = ''): ModelThe
 export function resolveVideoModelTheme(provider: string, modelId = ''): ModelThemeKey {
   const p = provider.trim().toLowerCase()
   const m = modelId.trim().toLowerCase()
+  if (p === 'digital_human' || m.startsWith('dh-')) return 'seedream'
   if (p === 'muse' || m.includes('muse')) return 'muse'
   if (p === 'kling' || m.includes('kling')) return 'kling'
   if (p === 'wan' || m.includes('wan')) return 'wan'

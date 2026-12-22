@@ -86,6 +86,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-21：`main` 本地工作区新增[数字人调度层](../features/DIGITAL_HUMAN_DISPATCH.md)，未提交、未推送、未发布；不改变下表生产状态。
+
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `t3/weighted-account-scheduling` | 隔离 T3 工作树 `sub2api-src/` | 已合入本地 `main` | 同优先级账号级无放回加权随机调度；已独立复核并合入本地 `main`，未推送、未发布 |
@@ -168,6 +170,7 @@ sub2api-src/
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
+| 数字人 A1/B1 调度 | 留 Core | 无新增表 | 独立调度器，Ops 只读快照 | [离线适配器测试](../../backend/internal/service/digital_human_adapters_test.go)，未接真实上游 | 默认关闭、未发布 | 不接管已有媒体任务、计费或交付 |
 | CC 视频交付与冻结处置（含上海直拉 & 5 通道告警） | 留 Core + 上海中转节点 | `cc_video_jobs`、`cc_video_health_signals`、`video_studio_jobs`、`ops_alert_events`、`ops_alert_deliveries` | Core 归档/结算 Worker + 上海 `sub2api-image-delivery` + CLI `v2.2.2` | [隔离 PG/Redis 测试](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[处置与验证](../features/CC_VIDEO_DELIVERY.md)、CI `#50276495410` 6/6 全绿 | ✅ **已于 2026-12-18 随 `bff8dd098a` 上线生产**（上海直拉全量开启 `ENABLED=true`，`worker→上海` 实测 `204`） | 首尾帧与参考素材互斥；禁止上游成功后自动退款；归档凭证先于扣款；5 通道飞书+邮件去重告警与脱敏中文提示 |
 | 账号调度权重 | 留 Core | `accounts.extra.scheduling_weight` | 不拆分 | [本地单测](../features/ACCOUNT_SCHEDULING_WEIGHT.md)，无迁移 | 未发布 | 不改变粘性、并发及付费池边界 |
 | **`ext_bridge` + `sub2-ext` 底座（含 `echo`）** | Phase 1a | `ext_internal_nonces`, `ext_outbox_jobs`（硅谷独占） | ✅ 已完成 | ✅ 双 PG/Redis 双进程 `-race` 零跳过 | ✅ **已切流 `ext`**（公网 `/api/v1/ext-echo/public` 200 OK） | 不适用（底座长期留存） |
@@ -191,6 +194,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- 数字人接流前另批：核对真实工作流及异步回执、调用授权与媒体所有权、持久幂等及不确定任务对账、跨实例预算。禁止将进程内估算当成账本或据此自动重放。
 
 - CC 视频交付：两条新迁移须按顺序先于新 worker；上线前另行授权验证真实 COS、上游及飞书/邮件。同步检查自定义视频 AI 指南是否仍推荐混传（内置指南已更新）。回滚前隔离旧轮询、退款和清理逻辑，核对已生成未结算冻结单，禁止旧版本接管这些任务。
 - 账号调度权重：已完成独立代码审查、后端 `-race` 测试与前端账号/i18n 复测并合入本地 `main`，暂未推送 `fork/main` 或发布。冻结词典测试与现行词典有既存差异，保持 Phase 0 基线不动。
@@ -227,6 +232,7 @@ sub2api-src/
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
+| [数字人调度与健康快照](../features/DIGITAL_HUMAN_DISPATCH.md) | 尚未上线 | `backend/internal/{config,service}/digital_human*.go`、`config/config.go`、`service/ops_dispatch_service.go` | Core（另批） |
 | CC 视频归档、冻结处置、上海直拉与 5 通道告警 | 东京 Core + 上海分发节点（`srv-image-124222154203`） | `backend/internal/{service,repository}/cc_video*`、`backend/internal/pkg/shanghaidelivery/`、`repository/ops_repo_cc_video.go`、`frontend/src/{components/admin/user,features/video-studio}/`、`cli/internal/commands/` | 东京 Core + 上海 `image-delivery` + CLI |
 | **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`**（若同步改了内部契约，再发东京 Core） |
 | **自营商城（`shop`）前端 / 支付 / 退款 / 鉴权 / 内部窄接口**：商城页面 UI、支付宝/微信/统一支付下单与回调、退款、`payment_orders`、Step-Up 合规守卫、`POST /api/v1/shop/orders`、`/internal/v1/shop/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/shop.go`、`backend/internal/handler/internal_shop_handler.go`、`backend/internal/service/payment_shop.go`、`shop_ext_*.go` | **必须发布东京 Core** |

@@ -44,7 +44,7 @@ ttapi video quote --model "$video_model" --prompt "$prompt" --seconds "$seconds"
 ttapi video generate --model "$video_model" --prompt "$prompt" --seconds "$seconds" --ref-image ./shot.png --quote-id "$pricing_revision" --out ./clip.mp4 --json
 ```
 
-仅在 `supports_audio: true` 时使用 `--audio=false`；报价与生成保持一致。独立配音、配乐见 `ttapi guide --topic canvas`。
+仅在 `supports_audio: true` 时使用 `--audio=false`；报价与生成保持一致。数字人口播对口型（`dh-latentsync-lite` / `dh-infinitetalk-fast` / `dh-infinitetalk-pro`）的 3 档选型、万能视频底片与单图直出流程见 `ttapi guide --topic digital_human`。独立配音、配乐见 `ttapi guide --topic canvas`。
 
 ```sh
 ttapi video jobs --json

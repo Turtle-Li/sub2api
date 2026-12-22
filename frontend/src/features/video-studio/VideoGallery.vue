@@ -10,7 +10,7 @@
       <button type="button" class="vs-text" :disabled="checking" @click="readTracked">{{ checking ? '查询中…' : '更新状态' }}</button>
       <button type="button" class="vs-icon" aria-label="关闭任务跟踪" @click="stopTracking"><Icon name="x" size="xs" aria-hidden="true" /></button>
     </div>
-    <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @canvas="job => emit('canvas', job)" />
+    <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" :save-asset-enabled="saveAssetEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @canvas="job => emit('canvas', job)" @save-asset="job => emit('saveAsset', job)" />
     <div class="vs-gallery-head wb-gallery-head">
       <div class="vs-title-line wb-gallery-title"><h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">我的视频</h2><span v-if="visibleJobs.length" class="vs-count wb-gallery-count">已加载 {{ visibleJobs.length }} 条</span></div>
       <div class="vs-filters" role="group" aria-label="筛选视频作品">

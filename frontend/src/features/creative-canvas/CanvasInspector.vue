@@ -186,6 +186,16 @@
         @open-batch-voiceover="ids => emit('openBatchVoiceover', ids)"
       />
 
+      <NodeDigitalHumanSection
+        v-if="boardId"
+        :board-id="boardId"
+        :node="node"
+        :resolved-input="resolvedInput"
+        :source-node="sourceNode"
+        :prepare-bind="prepareDigitalHumanBind"
+        @submitted="job => emit('digitalHumanSubmitted', job)"
+      />
+
       <div v-if="takes.length" style="display: grid; gap: 6px">
         <div class="cc-kv"><b>本分支提交记录（{{ takes.length }}）</b></div>
         <div class="cc-takes-strip">
@@ -413,6 +423,7 @@ import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
 import type { IncomingMediaEdge } from './document'
+import NodeDigitalHumanSection, { type PrepareDigitalHumanBindFn } from './NodeDigitalHumanSection.vue'
 import NodeVoiceoverSection from './NodeVoiceoverSection.vue'
 import { isUsableTake } from './upstreamAdapter'
 import type {
@@ -449,6 +460,7 @@ const props = withDefaults(defineProps<{
   takes: readonly CanvasTake[]
   durations: WorkspaceDurationStore
   directorBusy?: boolean
+  prepareDigitalHumanBind?: PrepareDigitalHumanBindFn
 }>(), {
   boardId: '',
   incomingMediaEdges: () => [],
@@ -456,6 +468,7 @@ const props = withDefaults(defineProps<{
   provenanceDetail: '无（纯文字草稿）',
   compareParentId: null,
   directorBusy: false,
+  prepareDigitalHumanBind: undefined,
 })
 
 const emit = defineEmits<{
@@ -466,6 +479,7 @@ const emit = defineEmits<{
   updateNarration: [nodeId: string, narration: string]
   setVoiceoverAudio: [nodeId: string, audioId: string | null]
   openBatchVoiceover: [shotIds: string[]]
+  digitalHumanSubmitted: [job: VideoJob]
   updateStyle: [nodeId: string, patch: { color?: CanvasNodeColor | ''; width?: number; height?: number }, shouldCommit: boolean]
   commitEdit: []
   createDraft: [sourceNodeId: string]

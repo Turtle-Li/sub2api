@@ -28,6 +28,9 @@ type VideoStudioParameters struct {
 	Audio          *bool                   `json:"audio,omitempty"`
 	Watermark      *bool                   `json:"watermark,omitempty"`
 	PromptExtend   *bool                   `json:"prompt_extend,omitempty"`
+	CropMode       string                  `json:"crop_mode,omitempty"`
+	CropYRatio     *float64                `json:"crop_y_ratio,omitempty"`
+	InputKind      string                  `json:"input_kind,omitempty"`
 }
 
 // VideoStudioJob is a private history index, not a provider job or a second billing ledger.
@@ -80,6 +83,9 @@ type VideoStudioJobError struct {
 }
 
 func (j VideoStudioJob) IsCCLane() bool { return j.Lane == VideoLaneCC || IsCCVideoTaskID(j.Receipt) }
+func (j VideoStudioJob) IsDigitalHumanLane() bool {
+	return j.Lane == VideoLaneDigitalHuman || IsDigitalHumanVideoTaskID(j.Receipt) || IsDigitalHumanVideoModel(j.Model)
+}
 
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	j.MediaArchived = false
@@ -226,7 +232,14 @@ const (
 )
 
 func ValidVideoStudioPrompt(model, prompt string) bool {
-	if !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" {
+	if !utf8.ValidString(prompt) {
+		return false
+	}
+	if IsDigitalHumanVideoModel(model) {
+		// Digital human lipsync is driven by audio; prompt is an optional style/expression hint.
+		return len(prompt) <= 2000
+	}
+	if strings.TrimSpace(prompt) == "" {
 		return false
 	}
 	if spec, ok := ccModelSpecFor(model); ok {
@@ -278,6 +291,11 @@ type VideoStudioModel struct {
 	SupportsAudio                       bool                                     `json:"supports_audio"`
 	SupportsWatermark                   bool                                     `json:"supports_watermark"`
 	SupportsPromptExtend                bool                                     `json:"supports_prompt_extend"`
+	CropModes                           []string                                 `json:"crop_modes,omitempty"`
+	DefaultCropMode                     string                                   `json:"default_crop_mode,omitempty"`
+	SupportsPlateVideo                  bool                                     `json:"supports_plate_video,omitempty"`
+	SupportsPortraitImage               bool                                     `json:"supports_portrait_image,omitempty"`
+	Recommended                         bool                                     `json:"recommended,omitempty"`
 	MaxReferences                       int                                      `json:"max_references"`
 	Quotes                              map[int]float64                          `json:"quotes"`
 	SizeQuotes                          map[string]map[int]float64               `json:"size_quotes,omitempty"`
@@ -296,6 +314,9 @@ var legacyVideoCatalogue = [...]string{
 	GoodPutWan27T2VModel,
 	GoodPutWan27I2VModel,
 	GoodPutWan27R2VModel,
+	DigitalHumanModelInfiniteTalkFast,
+	DigitalHumanModelInfiniteTalkPro,
+	DigitalHumanModelLatentSyncLite,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
@@ -380,7 +401,37 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 		m.ReferenceKinds = []string{"image"}
 		m.Sizes = []string{"1280x720", "720x1280", "720x720"}
 	default:
-		if spec, ok := goodPutWanSpec(id); ok {
+		if spec, ok := DigitalHumanModelSpecFor(id); ok {
+			m.Provider = VideoLaneDigitalHuman
+			m.Family = VideoLaneDigitalHuman
+			m.Label = spec.Label
+			m.Tags = slices.Clone(spec.Tags)
+			m.BestFor = spec.BestFor
+			m.Recommended = spec.Recommended
+			m.DisplayPriority = spec.DisplayPriority
+			m.PriceTiers = slices.Clone(spec.PriceTiers)
+			m.BillingStrategy = "per_second"
+			m.SupportsMedia = true
+			m.SupportsPlateVideo = spec.SupportsPlateVideo
+			m.SupportsPortraitImage = spec.SupportsPortraitImage
+			m.CropModes = slices.Clone(spec.CropModes)
+			m.DefaultCropMode = spec.DefaultCropMode
+			m.MinSeconds = DigitalHumanMinSeconds
+			m.MaxSeconds = DigitalHumanMaxSeconds
+			m.DefaultSeconds = DigitalHumanDefaultSeconds
+			m.Sizes = slices.Clone(spec.Sizes)
+			m.MaxReferenceVideos = 1
+			m.MaxReferenceAudios = 1
+			if spec.SupportsPortraitImage {
+				m.MaxReferenceImages = 1
+				m.ReferenceKinds = []string{"video", "image", "audio"}
+			} else {
+				m.MaxReferenceImages = 0
+				m.ReferenceKinds = []string{"video", "audio"}
+			}
+			m.MaxReferences = 2
+			m.MaxPromptChars = 2000
+		} else if spec, ok := goodPutWanSpec(id); ok {
 			m.Provider = "wan"
 			m.Label = spec.label
 			m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = spec.minSeconds, spec.maxSeconds, spec.defaultSeconds
@@ -478,6 +529,20 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 						seen[id] = true
 					}
 				}
+				continue
+			}
+			if IsDigitalHumanVideoModel(id) {
+				if !s.CanSubmitDigitalHumanVideo(g, id) {
+					continue
+				}
+				m := studioModel(id)
+				m.KeyID = k.ID
+				m.GroupID = g.ID
+				if !s.priceVideoStudioModel(ctx, k, &m, w.factor) {
+					continue
+				}
+				out = append(out, m)
+				seen[id] = true
 				continue
 			}
 			mapped := slices.ContainsFunc(accountsByGroup[g.ID], func(a VideoStudioCatalogueAccount) bool {
@@ -596,6 +661,27 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		}
 		m.Quotes = quotes
 		priceTable = []any{strategy, m.Quotes}
+	} else if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
+		m.SizeQuotes = make(map[string]map[int]float64, len(spec.Sizes))
+		for _, size := range spec.Sizes {
+			tier := DigitalHumanTierForSize(m.ID, size)
+			rate := s.resolveDigitalHumanRawRate(ctx, k, m.ID, tier)
+			if !finitePositiveVideoCost(rate) {
+				return false
+			}
+			quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
+			for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
+				amount, unit := quoteVideoTierAmount(rate, n, factor, consumption, policy, k)
+				if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
+					return false
+				}
+				m.Currency = unit
+				quotes[n] = amount
+			}
+			m.SizeQuotes[size] = quotes
+		}
+		m.Quotes = m.SizeQuotes[spec.DefaultSize]
+		priceTable = []any{spec.DefaultSize, m.SizeQuotes}
 	} else if spec, ok := goodPutWanSpec(m.ID); ok {
 		m.SizeQuotes = make(map[string]map[int]float64, len(m.Sizes))
 		for _, tier := range spec.tiers {

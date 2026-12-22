@@ -872,9 +872,10 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		})
 	}
 	model := fs.String("model", "", "Video model ID")
-	prompt := fs.String("prompt", "", "Video prompt")
-	seconds := fs.Int("seconds", 0, "Optional target duration in seconds")
-	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, omit for model default)")
+	prompt := fs.String("prompt", "", "Video prompt (optional for digital human models)")
+	seconds := fs.Int("seconds", 0, "Optional target duration in seconds (digital human: 5-60s, auto-detected from audio when omitted)")
+	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, e.g. 480x480 or 448x832 for digital human)")
+	cropMode := fs.String("crop-mode", "", "Optional digital human framing mode: avatar_square (circular PiP default) or none (full frame)")
 	videoMode := fs.String("video-mode", "", "Optional Muse reference video mode: edit (edit @Video1 without continuing) or extend (continue from @Video1 tail frame)")
 	var audioFlag optionalBoolFlag
 	fs.Var(&audioFlag, "audio", "Optional audio toggle (--audio=true or --audio=false; omit to use model default)")
@@ -928,11 +929,15 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 			return nil, errors.New("video payload must be a JSON object")
 		}
 	} else {
-		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
-			return nil, errors.New("either --file <json> or both --model and --prompt are required")
+		trimmedModel := strings.TrimSpace(*model)
+		trimmedPrompt := strings.TrimSpace(*prompt)
+		if trimmedModel == "" || (!isDigitalHumanCLIModel(trimmedModel) && trimmedPrompt == "") {
+			return nil, errors.New("either --file <json> or both --model and --prompt are required (prompt is optional for dh-* digital human models)")
 		}
-		payload["model"] = strings.TrimSpace(*model)
-		payload["prompt"] = strings.TrimSpace(*prompt)
+		payload["model"] = trimmedModel
+		if trimmedPrompt != "" || !isDigitalHumanCLIModel(trimmedModel) {
+			payload["prompt"] = trimmedPrompt
+		}
 		if *seconds < 0 {
 			return nil, errors.New("--seconds cannot be negative")
 		}
@@ -942,6 +947,19 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		if strings.TrimSpace(*size) != "" {
 			payload["size"] = strings.TrimSpace(*size)
 		}
+	}
+	if cm := strings.ToLower(strings.TrimSpace(*cropMode)); cm != "" {
+		modelName, _ := payload["model"].(string)
+		if !isDigitalHumanCLIModel(modelName) {
+			return nil, errors.New("--crop-mode is only supported for digital human models (dh-*)")
+		}
+		if cm != "avatar_square" && cm != "none" {
+			return nil, errors.New("--crop-mode must be avatar_square or none")
+		}
+		if _, exists := payload["crop_mode"]; exists {
+			return nil, errors.New("crop_mode already specified by --file")
+		}
+		payload["crop_mode"] = cm
 	}
 	if mode := strings.ToLower(strings.TrimSpace(*videoMode)); mode != "" {
 		if _, exists := payload["video_mode"]; exists {
@@ -1000,6 +1018,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		var qResp struct {
 			QuoteID         string `json:"quote_id"`
 			PricingRevision string `json:"pricing_revision"`
+			DurationSeconds int    `json:"duration_seconds"`
 			Billing         *struct {
 				Sufficient       *bool  `json:"sufficient"`
 				InsufficientCode string `json:"insufficient_code"`
@@ -1008,6 +1027,11 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		}
 		if err := json.Unmarshal(quoteRaw, &qResp); err != nil {
 			return nil, fmt.Errorf("decode video quote: %w", err)
+		}
+		if isDigitalHumanCLIModel(modelID) && qResp.DurationSeconds > 0 {
+			if _, hasSec := payload["seconds"]; !hasSec {
+				payload["seconds"] = qResp.DurationSeconds
+			}
 		}
 		if qResp.Billing != nil && qResp.Billing.Sufficient != nil && !*qResp.Billing.Sufficient {
 			code := strings.TrimSpace(qResp.Billing.InsufficientCode)

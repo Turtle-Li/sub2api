@@ -59,12 +59,14 @@ func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error 
 
 func studioMediaKind(data string) string {
 	typ, _, _ := strings.Cut(data, ",")
-	switch typ {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
 	case "data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64":
 		return "image"
-	case "data:video/mp4;base64", "data:video/webm;base64":
+	case "data:video/mp4;base64", "data:video/webm;base64", "data:video/quicktime;base64":
 		return "video"
-	case "data:audio/mpeg;base64", "data:audio/wav;base64":
+	case "data:audio/mpeg;base64", "data:audio/mp3;base64", "data:audio/wav;base64", "data:audio/x-wav;base64",
+		"data:audio/mp4;base64", "data:audio/m4a;base64", "data:audio/x-m4a;base64", "data:audio/aac;base64",
+		"data:audio/ogg;base64", "data:audio/flac;base64", "data:audio/webm;base64":
 		return "audio"
 	case "data:application/pdf;base64":
 		return "file"

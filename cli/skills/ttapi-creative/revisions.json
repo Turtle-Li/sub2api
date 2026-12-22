@@ -42,6 +42,12 @@
       "template_sha256": "f7829850c4451ae02a9d1b07d7c433692b520d45ca90e01cf88b1f34335ccf21",
       "summary": "强化 Agent 自动执行 ttapi update --json 升级引导，并将最低推荐 CLI 版本对齐至 2.2.3",
       "breaking": false
+    },
+    {
+      "revision": 8,
+      "template_sha256": "a4ea8f5f7a30e7fe478015be0942dec6105cea206cb10d88bcd70c634c291efe",
+      "summary": "新增数字人口播对口型专题指南（digital_human），覆盖三档模型选型、万能视频底片资产与单图直出调用规范",
+      "breaking": false
     }
   ]
 }

@@ -49,6 +49,10 @@ type CreativeCapabilityModel struct {
 	MaxPromptChars                      int                                  `json:"max_prompt_chars,omitempty"`
 	SupportsSeed                        bool                                 `json:"supports_seed,omitempty"`
 	ReferenceKinds                      []string                             `json:"reference_kinds,omitempty"`
+	CropModes                           []string                             `json:"crop_modes,omitempty"`
+	DefaultCropMode                     string                               `json:"default_crop_mode,omitempty"`
+	SupportsPlateVideo                  bool                                 `json:"supports_plate_video,omitempty"`
+	SupportsPortraitImage               bool                                 `json:"supports_portrait_image,omitempty"`
 	BillingStrategy                     string                               `json:"billing_strategy,omitempty"`
 	ID                                  string                               `json:"id"`
 	Sizes                               []string                             `json:"sizes,omitempty"`
@@ -95,7 +99,7 @@ type CapabilityQueryOptions struct {
 	Compact bool
 }
 
-var supportedCapabilityModules = []string{"image", "video", "audio_tts", "voice_clone", "bgm", "canvas", "director"}
+var supportedCapabilityModules = []string{"image", "video", "digital_human", "audio_tts", "voice_clone", "bgm", "canvas", "director"}
 
 // NormalizeCapabilityModules parses a comma-separated module filter query into canonical module names.
 func NormalizeCapabilityModules(raw string) ([]string, error) {
@@ -103,8 +107,8 @@ func NormalizeCapabilityModules(raw string) ([]string, error) {
 	if trimmed == "" {
 		return nil, nil
 	}
-	out := make([]string, 0, 7)
-	seen := make(map[string]struct{}, 7)
+	out := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 8)
 	for _, part := range strings.Split(trimmed, ",") {
 		tok := strings.ToLower(strings.TrimSpace(part))
 		if tok == "" {
@@ -115,6 +119,8 @@ func NormalizeCapabilityModules(raw string) ([]string, error) {
 			tok = "audio_tts"
 		case "voice":
 			tok = "voice_clone"
+		case "dh", "digital-human", "lipsync":
+			tok = "digital_human"
 		case "ai_director", "ai-director", "storyboard_director":
 			tok = "director"
 		}
@@ -159,7 +165,7 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 		return len(opts.Modules) == 0 || slices.Contains(opts.Modules, name)
 	}
 	var policy MediaStudioPolicySnapshot
-	if want("image") || want("video") || want("audio_tts") || want("voice_clone") {
+	if want("image") || want("video") || want("digital_human") || want("audio_tts") || want("voice_clone") {
 		var err error
 		policy, err = s.settings.MediaCatalogueDisplay(ctx)
 		if err != nil {
@@ -175,7 +181,7 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 		}
 		modules["image"] = image
 	}
-	if want("video") {
+	if want("video") || want("digital_human") {
 		video, err := s.videoCapabilities(ctx, u, policy.Models)
 		if err != nil {
 			return nil, err
@@ -183,7 +189,12 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 		if opts.Compact {
 			compactVideoCapabilityModule(&video)
 		}
-		modules["video"] = video
+		if want("video") {
+			modules["video"] = video
+		}
+		if want("digital_human") {
+			modules["digital_human"] = filterDigitalHumanCapabilityModule(video, s.cfg != nil && s.cfg.DigitalHuman.Enabled)
+		}
 	}
 	if want("audio_tts") || want("voice_clone") {
 		audio, voice, err := s.audioCapabilities(ctx, u, policy.Models)
@@ -290,11 +301,30 @@ func compactVideoCapabilityModule(mod *creativeMediaModule) {
 	}
 }
 
+func filterDigitalHumanCapabilityModule(video creativeMediaModule, dhEnabled bool) creativeMediaModule {
+	out := creativeMediaModule{
+		Enabled:    video.Enabled && dhEnabled,
+		Operations: slices.Clone(video.Operations),
+		Models:     []CreativeCapabilityModel{},
+	}
+	for _, m := range video.Models {
+		if IsDigitalHumanVideoModel(m.ID) {
+			out.Models = append(out.Models, m)
+			out.Delegable = out.Delegable || m.Delegable
+		}
+	}
+	out.DefaultModel = selectDefaultCapabilityModel(out.Models, digitalHumanModelOrder)
+	return out
+}
+
 func compactDurationQuotes(quotes map[int]float64, minSec, defaultSec, maxSec int) map[int]float64 {
 	if len(quotes) <= 5 {
 		return quotes
 	}
 	anchors := []int{minSec, defaultSec, 5, 10, 15, maxSec}
+	if maxSec >= 60 {
+		anchors = []int{minSec, defaultSec, 5, 10, 20, 30, maxSec}
+	}
 	out := make(map[int]float64, len(anchors))
 	for _, sec := range anchors {
 		if sec <= 0 {
@@ -402,20 +432,37 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 		maxConc := 1
 		if IsCCVideoModel(m.ID) {
 			maxConc = CCVideoUserMaxConcurrency
+		} else if IsDigitalHumanVideoModel(m.ID) {
+			maxConc = DigitalHumanUserMaxConcurrency
+		}
+		priceUnit := "per_video"
+		if IsDigitalHumanVideoModel(m.ID) {
+			priceUnit = "per_second"
 		}
 		p := CreativeCapabilityModel{
 			ID: m.ID, Label: m.Label, Sizes: m.Sizes, MaxConcurrency: maxConc, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
-			Currency: m.Currency, PriceUnit: "per_video", VideoQuotes: m.Quotes, VideoSizeQuotes: m.SizeQuotes, ReferenceVideoSizeQuotes: m.ReferenceVideoSizeQuotes, SupportsAudio: m.SupportsAudio,
+			Currency: m.Currency, PriceUnit: priceUnit, VideoQuotes: m.Quotes, VideoSizeQuotes: m.SizeQuotes, ReferenceVideoSizeQuotes: m.ReferenceVideoSizeQuotes, SupportsAudio: m.SupportsAudio,
 			MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, DurationMode: m.DurationMode,
 			SupportsFrames: m.SupportsFrames, SupportsSeed: m.SupportsSeed, ReferenceKinds: m.ReferenceKinds, BillingStrategy: m.BillingStrategy,
 			SupportsCombinedFramesAndReferences: m.SupportsCombinedFramesAndReferences, MaxPromptChars: m.MaxPromptChars,
 			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
+			CropModes: m.CropModes, DefaultCropMode: m.DefaultCropMode, SupportsPlateVideo: m.SupportsPlateVideo, SupportsPortraitImage: m.SupportsPortraitImage,
 		}
 		if m.Provider == "cc" {
 			p.Family, p.RegistryRevisionID = m.Family, m.RegistryRevisionID
 			p.Resolutions, p.Ratios, p.PriceTiers = m.Resolutions, m.Ratios, m.PriceTiers
 			p.DisplayPriority, p.SupportsMedia, p.FrameRefExclusive = m.DisplayPriority, &m.SupportsMedia, &m.FrameRefExclusive
 			p.ConcurrencyScope = "group"
+		} else if m.Provider == VideoLaneDigitalHuman {
+			p.Family = VideoLaneDigitalHuman
+			p.PriceTiers = slices.Clone(m.PriceTiers)
+			p.DisplayPriority = m.DisplayPriority
+			supportsMedia := true
+			p.SupportsMedia = &supportsMedia
+			p.ConcurrencyScope = "group"
+			p.Recommended = m.Recommended
+			p.Tags = slices.Clone(m.Tags)
+			p.BestFor = m.BestFor
 		}
 		enrichCapabilityModelGuide(MediaStudioVideo, &p)
 		out.Models = append(out.Models, p)

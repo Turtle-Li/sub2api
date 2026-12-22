@@ -176,6 +176,15 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 			}
 		}
 	case MediaStudioVideo:
+		if spec, ok := DigitalHumanModelSpecFor(id); ok {
+			g = capabilityModelGuide{
+				Label:       spec.Label,
+				Tags:        slices.Clone(spec.Tags),
+				BestFor:     spec.BestFor,
+				Recommended: spec.Recommended,
+			}
+			break
+		}
 		switch id {
 		case CCVideoModel:
 			g = capabilityModelGuide{

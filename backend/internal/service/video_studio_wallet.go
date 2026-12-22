@@ -42,7 +42,7 @@ func (s *APIKeyService) videoStudioWalletGrants(ctx context.Context, userID int6
 		if g == nil || g.ID != id || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) {
 			continue
 		}
-		videoGroup := configuredCCGroup(s.cfg, g) || isConfiguredUnifiedVideoGroup(s.cfg, g) || g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
+		videoGroup := configuredCCGroup(s.cfg, g) || isConfiguredUnifiedVideoGroup(s.cfg, g) || isConfiguredDigitalHumanGroup(s.cfg, g) || g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
 		allowed := videoGroup && studioWalletAccess(s.cfg, user, g)
 		if ccHistory[id] && g.Platform == PlatformOpenAI {
 			shared := s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups && !user.RestrictPublicGroups &&
@@ -63,6 +63,9 @@ func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 	}
 	if IsCCVideoModel(model) {
 		return s != nil && configuredCCGroup(s.cfg, g) && s.cfg.Gateway.CCVideoEnabled
+	}
+	if IsDigitalHumanVideoModel(model) {
+		return s != nil && s.CanSubmitDigitalHumanVideo(g, model)
 	}
 	if s != nil && isConfiguredUnifiedVideoGroup(s.cfg, g) {
 		if IsGoodPutWanVideoModel(model) {
@@ -108,6 +111,11 @@ func (s *OpenAIGatewayService) StudioModelGroupForRead(g *Group, model string) b
 	if s.StudioModelGroup(g, model) {
 		return true
 	}
+	if IsDigitalHumanVideoModel(model) && s != nil && g != nil &&
+		slices.Contains(g.ModelAllowlist.Models, model) &&
+		(isConfiguredUnifiedVideoGroup(s.cfg, g) || (s.cfg != nil && s.cfg.Gateway.DigitalHumanGroupID == g.ID) || IsDigitalHumanVideoGroup(g)) {
+		return true
+	}
 	return model == KlingVideoModel && s != nil && g != nil &&
 		slices.Contains(g.ModelAllowlist.Models, model) &&
 		isConfiguredKlingVideoGroup(s.cfg, g)
@@ -135,6 +143,7 @@ func studioSharedGroup(cfg *config.Config, g *Group) bool {
 		return false
 	}
 	return configuredCCGroup(cfg, g) || isConfiguredUnifiedVideoGroup(cfg, g) ||
+		(cfg.Gateway.DigitalHumanGroupID == g.ID && cfg.DigitalHuman.Enabled && isVideoStudioModelOnly(g)) ||
 		(cfg.Gateway.VideoStudioMuseGroupID == g.ID && g.IsMuseMediaOnly()) ||
 		(cfg.Gateway.VideoStudioH3GroupID == g.ID && cfg.Gateway.GoodPutVideoPublicGroupID == g.ID && IsGoodPutVideoGroup(g)) ||
 		(cfg.Gateway.VideoStudioKlingGroupID == g.ID && IsKlingVideoGroup(g) && g.IsExclusive)

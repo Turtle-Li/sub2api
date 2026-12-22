@@ -104,6 +104,7 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 			WorkBuddyVideoPreferH3:     true,
 			WorkBuddyVideoBaseURL:      "http://100.108.15.49:17863",
 		},
+		DigitalHuman: config.DigitalHumanConfig{Enabled: true},
 	}
 	require.True(t, eligibleStudioAgentChannel(cfg, "video", unified))
 	require.False(t, eligibleStudioAgentChannel(cfg, "video", &mixed))
@@ -126,7 +127,7 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 
 	adminCfg := MediaStudioVideoAdminConfig(cfg)
 	require.True(t, adminCfg.Enabled)
-	require.Len(t, adminCfg.Models, 16)
+	require.Len(t, adminCfg.Models, 19)
 	for _, m := range adminCfg.Models {
 		require.Equal(t, int64(50), m.GroupID, "model %s should point to unified group", m.ID)
 		require.True(t, m.DispatchEnabled, "model %s should be dispatch-enabled", m.ID)

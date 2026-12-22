@@ -120,6 +120,13 @@
                       {{ model.label }}
                     </h4>
                     <span
+                      v-if="model.recommended"
+                      class="inline-flex shrink-0 items-center rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-700 dark:bg-teal-500/20 dark:text-teal-200"
+                      data-testid="plaza-model-recommended-badge"
+                    >
+                      {{ t('modelPlazaMedia.badges.recommended') }}
+                    </span>
+                    <span
                       v-if="modelAvailability(model) !== 'available'"
                       class="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] font-medium"
                       :class="statusBadgeClass(model)"
@@ -130,6 +137,9 @@
                   </div>
                   <p class="mt-0.5 truncate font-mono text-[11px] text-gray-400 dark:text-zinc-500" :title="model.id">
                     {{ model.id }}
+                  </p>
+                  <p v-if="model.best_for" class="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                    {{ model.best_for }}
                   </p>
                 </div>
                 <button
@@ -200,6 +210,33 @@
                 {{ t('modelPlazaMedia.limits.duration', { min: model.limits.min_seconds, max: model.limits.max_seconds }) }}
               </span>
               <span
+                v-if="model.limits.supports_plate_video"
+                class="rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-200"
+                data-testid="plaza-limit-plate-video"
+              >
+                {{ t('modelPlazaMedia.limits.plateVideo') }}
+              </span>
+              <span
+                v-if="model.limits.supports_portrait_image"
+                class="rounded bg-sky-50 px-1.5 py-0.5 font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-200"
+                data-testid="plaza-limit-portrait-image"
+              >
+                {{ t('modelPlazaMedia.limits.portraitImage') }}
+              </span>
+              <span
+                v-else-if="model.limits.supports_plate_video && model.limits.supports_portrait_image === false"
+                class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-white/[0.06]"
+                data-testid="plaza-limit-plate-only"
+              >
+                {{ t('modelPlazaMedia.limits.plateOnly') }}
+              </span>
+              <span
+                v-if="model.limits.sizes?.length"
+                class="rounded bg-gray-100 px-1.5 py-0.5 font-mono tabular-nums dark:bg-white/[0.06]"
+              >
+                {{ t('modelPlazaMedia.limits.framingSizes', { sizes: model.limits.sizes.join(' / ') }) }}
+              </span>
+              <span
                 v-if="model.limits.max_reference_images"
                 class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-white/[0.06]"
               >
@@ -249,7 +286,7 @@ import {
 import PlazaBundleCard from './PlazaBundleCard.vue'
 import PlazaMediaPriceCell from './PlazaMediaPriceCell.vue'
 
-type MediaFilterKey = 'all' | 'chat' | 'image' | 'video' | 'tts' | 'bundle'
+type MediaFilterKey = 'all' | 'chat' | 'image' | 'video' | 'digital_human' | 'tts' | 'bundle'
 
 const props = withDefaults(
   defineProps<{
@@ -312,6 +349,7 @@ const filterChips = computed<Array<{ key: MediaFilterKey; label: string }>>(() =
   const kinds = new Set((catalog.value?.groups ?? []).map((g) => g.kind))
   if (kinds.has('image')) chips.push({ key: 'image', label: t('modelPlazaMedia.filters.image') })
   if (kinds.has('video')) chips.push({ key: 'video', label: t('modelPlazaMedia.filters.video') })
+  if (kinds.has('digital_human')) chips.push({ key: 'digital_human', label: t('modelPlazaMedia.filters.digital_human') })
   if (kinds.has('tts')) chips.push({ key: 'tts', label: t('modelPlazaMedia.filters.tts') })
   if ((catalog.value?.bundles?.length ?? 0) > 0) {
     chips.push({ key: 'bundle', label: t('modelPlazaMedia.filters.bundle') })
@@ -325,13 +363,19 @@ const showMediaGroups = computed(
     activeFilter.value === 'all' ||
     activeFilter.value === 'image' ||
     activeFilter.value === 'video' ||
+    activeFilter.value === 'digital_human' ||
     activeFilter.value === 'tts'
 )
 
 const filteredGroups = computed<MediaPlazaGroup[]>(() => {
   const q = props.search.trim().toLowerCase()
   let groups = catalog.value?.groups ?? []
-  if (activeFilter.value === 'image' || activeFilter.value === 'video' || activeFilter.value === 'tts') {
+  if (
+    activeFilter.value === 'image' ||
+    activeFilter.value === 'video' ||
+    activeFilter.value === 'digital_human' ||
+    activeFilter.value === 'tts'
+  ) {
     groups = groups.filter((g) => g.kind === activeFilter.value)
   }
   if (!q) return groups
@@ -439,6 +483,8 @@ function kindBadgeClass(kind: MediaPlazaKind): string {
       return 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
     case 'video':
       return 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
+    case 'digital_human':
+      return 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'
     default:
       return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
   }

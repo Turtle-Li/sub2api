@@ -137,11 +137,12 @@ type OpsDispatchDependencyItem struct {
 }
 
 type OpsDispatchOverview struct {
-	GeneratedAt  time.Time                    `json:"generated_at"`
-	Range        string                       `json:"range"`
-	Upscale      OpsDispatchUpscaleSection    `json:"upscale"`
-	BatchImage   OpsDispatchBatchImageSummary `json:"batch_image"`
-	Dependencies []OpsDispatchDependencyItem  `json:"dependencies"`
+	DigitalHuman *OpsDispatchDigitalHumanSection `json:"digital_human,omitempty"`
+	GeneratedAt  time.Time                       `json:"generated_at"`
+	Range        string                          `json:"range"`
+	Upscale      OpsDispatchUpscaleSection       `json:"upscale"`
+	BatchImage   OpsDispatchBatchImageSummary    `json:"batch_image"`
+	Dependencies []OpsDispatchDependencyItem     `json:"dependencies"`
 }
 
 type OpsDispatchEventsFilter struct {
@@ -165,13 +166,14 @@ type opsDispatchCachedEntry struct {
 }
 
 type opsDispatchMonitor struct {
-	client     *http.Client
-	sf         singleflight.Group
-	cacheMu    sync.RWMutex
-	cache      map[string]opsDispatchCachedEntry
-	tokenLoad  func(ctx context.Context, cfg config.ImageUpscaleConfig) ([]byte, error)
-	socketStat func(path string) (os.FileInfo, error)
-	upscalerFn func(cfg *config.Config) *ImageUpscaleService
+	digitalHuman *DigitalHumanDispatcher
+	client       *http.Client
+	sf           singleflight.Group
+	cacheMu      sync.RWMutex
+	cache        map[string]opsDispatchCachedEntry
+	tokenLoad    func(ctx context.Context, cfg config.ImageUpscaleConfig) ([]byte, error)
+	socketStat   func(path string) (os.FileInfo, error)
+	upscalerFn   func(cfg *config.Config) *ImageUpscaleService
 }
 
 func newOpsDispatchMonitor() *opsDispatchMonitor {
@@ -210,8 +212,17 @@ func (s *OpsService) getDispatchMonitor() *opsDispatchMonitor {
 		if s.dispatchMonitor == nil {
 			s.dispatchMonitor = newOpsDispatchMonitor()
 		}
+		if s.cfg != nil && s.cfg.DigitalHuman.Enabled && s.dispatchMonitor.digitalHuman == nil {
+			// Config.Load validates this configuration; fail closed for invalid manual configs.
+			s.dispatchMonitor.digitalHuman, _ = NewDigitalHumanDispatcher(s.cfg.DigitalHuman)
+		}
 	})
 	return s.dispatchMonitor
+}
+
+// DigitalHumanDispatcher returns the shared runtime used for both dispatch and observation.
+func (s *OpsService) DigitalHumanDispatcher() *DigitalHumanDispatcher {
+	return s.getDispatchMonitor().digitalHuman
 }
 
 func ParseDispatchRange(raw string) (string, time.Duration) {
@@ -336,9 +347,16 @@ func (s *OpsService) collectDispatchOverview(
 		dispatcherSnap = &snap
 	}
 
+	var human *OpsDispatchDigitalHumanSection
+	if mon.digitalHuman != nil {
+		if snap := mon.digitalHuman.Snapshot(); snap.Enabled {
+			human = &snap
+		}
+	}
 	return &OpsDispatchOverview{
-		GeneratedAt: time.Now().UTC(),
-		Range:       rangeKey,
+		DigitalHuman: human,
+		GeneratedAt:  time.Now().UTC(),
+		Range:        rangeKey,
 		Upscale: OpsDispatchUpscaleSection{
 			Mini:       miniLayer,
 			Colab:      colabLayer,

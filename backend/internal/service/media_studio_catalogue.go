@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -73,6 +74,9 @@ func videoStudioOfficialTier(model, size string) string {
 	}
 	if IsGoodPutWanVideoModel(model) {
 		return goodPutWanVideoResolutionForModel(model, size)
+	}
+	if IsDigitalHumanVideoModel(model) {
+		return DigitalHumanTierForSize(model, size)
 	}
 	switch model {
 	case GoodPutH3Model:
@@ -168,7 +172,15 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 				}
 				model.DispatchEnabled = model.GroupID > 0 && gateway.WorkBuddyVideoKlingEnabled && config.WorkBuddyVideoOrigin(gateway.WorkBuddyVideoBaseURL) != ""
 			default:
-				if _, ok := goodPutWanSpec(id); ok {
+				if spec, ok := DigitalHumanModelSpecFor(id); ok {
+					model.GroupID = gateway.DigitalHumanGroupID
+					if unified > 0 {
+						model.GroupID = unified
+					}
+					model.DispatchEnabled = cfg != nil && cfg.DigitalHuman.Enabled && model.GroupID > 0
+					model.PriceStorage = "video_model_prices"
+					model.PriceTiers = slices.Clone(spec.PriceTiers)
+				} else if _, ok := goodPutWanSpec(id); ok {
 					model.GroupID = gateway.GoodPutVideoWanGroupID
 					if unified > 0 {
 						model.GroupID = unified

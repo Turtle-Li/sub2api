@@ -9,6 +9,43 @@ export const grokVideoPriceFamilies = [
   { key: 'grok-imagine-video-1.5', label: 'grok-imagine-video-1.5' }
 ] as const
 
+export const digitalHumanVideoPriceFamilies = [
+  {
+    key: 'dh-latentsync-lite',
+    label: 'dh-latentsync-lite（数字人 · 极速口型档）',
+    defaultPrices: { '480p': 0.12 } as Record<string, number>
+  },
+  {
+    key: 'dh-infinitetalk-fast',
+    label: 'dh-infinitetalk-fast（数字人 · 灵动口播档）',
+    defaultPrices: { '480p': 0.18, '720p': 0.22, '1080p': 0.36 } as Record<string, number>
+  },
+  {
+    key: 'dh-infinitetalk-pro',
+    label: 'dh-infinitetalk-pro（数字人 · 旗舰精修档）',
+    defaultPrices: { '480p': 0.24, '720p': 0.32, '1080p': 0.48 } as Record<string, number>
+  }
+] as const
+
+const knownFamilyLabels: Readonly<Record<string, string>> = Object.fromEntries(
+  digitalHumanVideoPriceFamilies.map(({ key, label }) => [key, label])
+)
+
+export function appendDigitalHumanVideoPriceDefaults(
+  form: VideoModelPricesForm
+): VideoModelPricesForm {
+  for (const item of digitalHumanVideoPriceFamilies) {
+    const existing = form[item.key] ?? emptyTiers()
+    for (const [tier, value] of Object.entries(item.defaultPrices)) {
+      if (existing[tier] === null || existing[tier] === undefined || existing[tier] === '') {
+        existing[tier] = value
+      }
+    }
+    form[item.key] = existing
+  }
+  return form
+}
+
 export type VideoModelPrices = Record<string, Record<string, number>>
 export type VideoModelPricesForm = Record<string, Record<string, number | string | null>>
 
@@ -72,6 +109,6 @@ export function videoModelPriceFamilyRows(form: VideoModelPricesForm) {
     .map(normalizeFamily)
     .filter((family) => family && !known.has(family))
     .sort()
-    .map((key) => ({ key, label: key }))
+    .map((key) => ({ key, label: knownFamilyLabels[key] ?? key }))
   return [...grokVideoPriceFamilies, ...extra]
 }

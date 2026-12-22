@@ -61,6 +61,54 @@
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
         <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
+          <div
+            v-if="hasDigitalHumanModels"
+            class="vs-mode-tabs"
+            role="tablist"
+            aria-label="创作模式切换"
+            data-testid="vs-composer-mode-tabs"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="vs-mode-tab"
+              :aria-selected="!isDigitalHumanMode"
+              :disabled="!standardModels.length"
+              data-testid="vs-mode-tab-standard"
+              @click="switchComposerMode('standard')"
+            >
+              常规生视频
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="vs-mode-tab"
+              :aria-selected="isDigitalHumanMode"
+              data-testid="vs-mode-tab-digital-human"
+              @click="switchComposerMode('digital_human')"
+            >
+              数字人口播
+              <span class="vs-mode-tab-badge">3 档</span>
+            </button>
+          </div>
+          <DigitalHumanComposerSection
+            v-if="isDigitalHumanMode"
+            ref="digitalHumanSection"
+            :models="digitalHumanModels"
+            :selected-model="model"
+            :size="size"
+            :crop-mode="dhCropMode"
+            :seconds="seconds"
+            :prompt="prompt"
+            :disabled="busy || !!heldId"
+            :quotes-pending="quotesPending"
+            :catalog-verified="catalogVerified && enabled && !catalogError"
+            @select-model="chooseDigitalHumanModel"
+            @update-framing="onDigitalHumanFramingChange"
+            @update-seconds="onDigitalHumanSecondsChange"
+            @update-prompt="prompt = $event"
+          />
+          <template v-else>
           <div v-if="model || models.length" class="vs-field wb-field mp-picker-root">
             <span class="vs-label-row wb-label-row"><span class="wb-label">视频模型</span></span>
             <button type="button" class="vs-model-trigger mp-trigger" :data-model-theme="activeModelTheme" aria-label="选择视频模型" aria-haspopup="dialog" :aria-expanded="Boolean(picker?.isOpen)" :title="model ? modelDisplayName(model) : undefined" @click="openModelPicker">
@@ -292,6 +340,7 @@
             <p v-if="hasSeed && !seedValid" class="vs-error" role="alert">请输入 0 至 2147483647 之间的整数。</p>
             <p v-if="!advancedValid" class="vs-error" role="alert">{{ advancedError }}</p>
           </template>
+          </template>
         </fieldset>
       </div>
       <footer class="vs-submit wb-composer-foot">
@@ -316,7 +365,8 @@
           </div>
           <div v-if="model && catalogVerified && enabled && eligible && !catalogError && amount === null" class="vs-hint">当前所选尺寸或时长暂无有效报价，暂不能生成，请刷新后再确认。<button type="button" class="vs-text" :disabled="busy || loading" @click="loadModels">刷新报价</button></div>
           <p v-else class="vs-hint">{{ quotesPending ? '已按上次目录展开选择器；正在向服务端核对当前授权与最新报价。' : priceHint }}</p>
-          <button class="vs-primary" type="submit" :disabled="!canSubmit"><Icon name="play" size="sm" aria-hidden="true" />{{ phase || '确认生成视频' }}</button>
+          <p v-if="isDigitalHumanMode && !busy && !heldId && digitalHumanValidationHint" class="vs-hint">{{ digitalHumanValidationHint }}</p>
+          <button class="vs-primary" type="submit" :disabled="!canSubmit"><Icon name="play" size="sm" aria-hidden="true" />{{ phase || (isDigitalHumanMode ? '生成数字人口播' : '确认生成视频') }}</button>
         </template>
       </footer>
     </form>
@@ -331,10 +381,12 @@ import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
-import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoReferenceLimit, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import { isDigitalHumanVideoModel, isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoReferenceLimit, videoStudio, type DigitalHumanCropMode, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
+import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
+import { resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
@@ -393,6 +445,7 @@ const sheet = ref<HTMLDialogElement>()
 const heading = ref<HTMLElement>()
 const promptInput = ref<HTMLTextAreaElement>()
 const materials = ref<InstanceType<typeof VideoMaterials>>()
+const digitalHumanSection = ref<InstanceType<typeof DigitalHumanComposerSection>>()
 const picker = ref<InstanceType<typeof VideoModelPicker>>()
 const canvasActive = computed(() => props.canvasDraft.status !== 'none')
 const canvasReady = computed(() => props.canvasDraft.status === 'ready' ? props.canvasDraft : null)
@@ -429,10 +482,19 @@ const pickerQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() => 
   if (loading.value && !catalogError.value) return 'pending'
   return 'unavailable'
 })
-const pickerModels = computed<VideoModel[]>(() =>
-  pickerQuoteState.value === 'verified'
-    ? models.value
-    : models.value.map(item => ({
+const digitalHumanModels = computed<VideoModel[]>(() => sortDigitalHumanModels(models.value.filter(isDigitalHumanVideoModel)))
+const standardModels = computed<VideoModel[]>(() => models.value.filter(item => !isDigitalHumanVideoModel(item)))
+const hasDigitalHumanModels = computed(() => digitalHumanModels.value.length > 0)
+const composerMode = ref<'standard' | 'digital_human'>('standard')
+const isDigitalHumanMode = computed(() => composerMode.value === 'digital_human' && hasDigitalHumanModels.value)
+const dhCropMode = ref<DigitalHumanCropMode>('avatar_square')
+const lastStandardModelId = ref('')
+const lastDigitalHumanModelId = ref('')
+const pickerModels = computed<VideoModel[]>(() => {
+  const pool = standardModels.value
+  return pickerQuoteState.value === 'verified'
+    ? pool
+    : pool.map(item => ({
         ...item,
         quotes: {},
         size_quotes: undefined,
@@ -440,8 +502,8 @@ const pickerModels = computed<VideoModel[]>(() =>
         official_prices: undefined,
         quote_id: '',
         reference_video_quote_id: undefined,
-      })),
-)
+      }))
+})
 type OptionalBoolChoice = '' | 'true' | 'false'
 const seconds = ref(0)
 const size = ref('')
@@ -486,6 +548,9 @@ const receiptSummary = computed(() => {
 const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
+  if (isDigitalHumanVideoModel(m)) {
+    return '按驱动音频向上取整秒数计费（最低 5 秒起，上限 60 秒）；生成成功后按确认单价结算，失败自动退还冻结额度。'
+  }
   if (isCCVideoModel(m)) {
     if (isBasePlusSecondVideoModel(m)) {
       return '起步价含最短时长、超出按续秒加价（越长单秒越划算），生成成功后按提交前确认的总价结算；失败自动退还冻结。'
@@ -666,7 +731,18 @@ const h3CombinationNotice = computed(() =>
     ? '标准 H3 不能用「4 秒 + 1344 × 768 + 纯文本」生成。要保留当前画幅和纯文本，请选 5 秒或更长；要保留 4 秒，可添加首帧或参考素材，或从当前目录另选画幅。修改后请重新确认报价。'
     : '',
 )
-const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && catalogVerified.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
+const digitalHumanValidationHint = computed(() =>
+  isDigitalHumanMode.value ? (digitalHumanSection.value?.validationMessage || '') : '',
+)
+const canSubmit = computed(() => {
+  if (props.heldId || busy.value || loading.value || !catalogVerified.value || canvasBlocked.value || Boolean(insufficientBalanceNotice.value) || amount.value === null) {
+    return false
+  }
+  if (isDigitalHumanMode.value) {
+    return Boolean(model.value && isDigitalHumanVideoModel(model.value) && digitalHumanSection.value?.ready)
+  }
+  return !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || Boolean(materials.value?.ready))
+})
 
 const modelDisplayName = (m: VideoModel) => videoModelDisplayName(m)
 const activeModelTheme = computed(() =>
@@ -841,7 +917,51 @@ function choose(m: VideoModel) {
   if (m.supports_audio !== true) audioChoice.value = ''
   if (m.supports_watermark !== true) watermarkChoice.value = ''
   if (m.supports_prompt_extend !== true) promptExtendChoice.value = ''
+  if (isDigitalHumanVideoModel(m)) {
+    lastDigitalHumanModelId.value = m.id
+    dhCropMode.value = resolveDigitalHumanCropMode(m, size.value)
+  } else {
+    lastStandardModelId.value = m.id
+  }
   if (different) notice.value = ''
+}
+function chooseDigitalHumanModel(target: VideoModel) {
+  const previousSize = size.value
+  const previousCrop = dhCropMode.value
+  choose(target)
+  const preferredDefault = target.sizes?.includes('448x832')
+    ? '448x832'
+    : (target.sizes?.[0] || '')
+  const effectiveSize = previousSize && target.sizes?.includes(previousSize)
+    ? previousSize
+    : preferredDefault
+  size.value = effectiveSize
+  dhCropMode.value = resolveDigitalHumanCropMode(target, effectiveSize, previousCrop === 'avatar_square')
+}
+function onDigitalHumanFramingChange(payload: { size: string; cropMode: DigitalHumanCropMode }) {
+  size.value = payload.size
+  dhCropMode.value = payload.cropMode
+}
+function onDigitalHumanSecondsChange(nextSeconds: number) {
+  seconds.value = nextSeconds
+}
+function switchComposerMode(next: 'standard' | 'digital_human') {
+  if (next === 'digital_human') {
+    if (!digitalHumanModels.value.length) return
+    composerMode.value = 'digital_human'
+    const preferred =
+      digitalHumanModels.value.find(item => item.id === lastDigitalHumanModelId.value) ||
+      digitalHumanModels.value.find(item => item.recommended || item.id === 'dh-infinitetalk-fast') ||
+      digitalHumanModels.value[0]
+    if (preferred) chooseDigitalHumanModel(preferred)
+    return
+  }
+  if (!standardModels.value.length) return
+  composerMode.value = 'standard'
+  const preferred =
+    standardModels.value.find(item => item.id === lastStandardModelId.value) ||
+    standardModels.value[0]
+  if (preferred) choose(preferred)
 }
 function requestModel(target: VideoModel) {
   if (materials.value) {
@@ -889,8 +1009,23 @@ function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   if (result.enabled && models.value.length > 0) writeCachedVideoModels(props.userId, models.value)
   else clearCachedVideoModels(props.userId)
   emit('modelsLoaded', models.value)
-  const selected = model.value ? models.value.find(m => m.id === model.value?.id) : models.value[0]
-  if (selected) choose(selected)
+  if (!standardModels.value.length && digitalHumanModels.value.length > 0) {
+    composerMode.value = 'digital_human'
+  } else if (!digitalHumanModels.value.length && composerMode.value === 'digital_human') {
+    composerMode.value = 'standard'
+  }
+  const activePool = composerMode.value === 'digital_human' ? digitalHumanModels.value : standardModels.value
+  const selected =
+    (model.value ? activePool.find(m => m.id === model.value?.id) : undefined) ||
+    (composerMode.value === 'digital_human'
+      ? activePool.find(m => m.recommended || m.id === 'dh-infinitetalk-fast')
+      : undefined) ||
+    activePool[0] ||
+    models.value[0]
+  if (selected) {
+    if (isDigitalHumanVideoModel(selected)) chooseDigitalHumanModel(selected)
+    else choose(selected)
+  }
 }
 
 async function loadModels() {
@@ -936,7 +1071,14 @@ async function loadModels() {
 }
 
 if (initialCachedModels.length > 0) {
-  choose(initialCachedModels[0])
+  const initialStandard = initialCachedModels.find(m => !isDigitalHumanVideoModel(m))
+  const initialSelected = initialStandard || initialCachedModels[0]
+  if (isDigitalHumanVideoModel(initialSelected)) {
+    composerMode.value = 'digital_human'
+    chooseDigitalHumanModel(initialSelected)
+  } else {
+    choose(initialSelected)
+  }
   emit('modelsLoaded', initialCachedModels)
 }
 function snapshot(m: VideoModel) {
@@ -950,6 +1092,7 @@ function snapshot(m: VideoModel) {
     m.max_reference_images, m.max_reference_audios, m.max_reference_videos, m.max_prompt_chars,
     rawSeed.value, audioChoice.value, watermarkChoice.value, promptExtendChoice.value,
     nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(), museVideoMode.value,
+    composerMode.value, dhCropMode.value,
   ])
 }
 function errorInfo(error: unknown) {
@@ -957,8 +1100,13 @@ function errorInfo(error: unknown) {
   return { status: e?.status || e?.response?.status || 0, message: e?.response?.data?.message || e?.message || '', code: e?.reason || e?.code || '' }
 }
 async function submit() {
-  if (!sameOwner() || !canSubmit.value || !model.value || (supportsMaterials.value && !materials.value)) return
-  const activeCanvas = canvasReady.value && !draftCleared.value ? canvasReady.value : null
+  if (!sameOwner() || !canSubmit.value || !model.value) return
+  if (isDigitalHumanMode.value) {
+    if (!digitalHumanSection.value) return
+  } else if (supportsMaterials.value && !materials.value) {
+    return
+  }
+  const activeCanvas = !isDigitalHumanMode.value && canvasReady.value && !draftCleared.value ? canvasReady.value : null
   const seen = snapshot(model.value)
   let sentId = ''
   notice.value = ''; phase.value = '正在核对报价…'
@@ -968,6 +1116,58 @@ async function submit() {
     if (canvasBlocked.value) { notice.value = '画布草稿状态已变化，暂不能提交。'; return }
     if (availability.value || amount.value === null) {
       notice.value = availability.value ? '未提交。当前无法确认此模型的授权或报价。' : '未提交。当前所选尺寸或时长暂无有效报价，请刷新后重新确认。'
+      return
+    }
+    if (isDigitalHumanMode.value) {
+      if (snapshot(model.value) !== seen || !digitalHumanSection.value?.ready) {
+        notice.value = '报价或数字人参数已变化。请核对新设置，再次确认生成。'
+        return
+      }
+      phase.value = '正在准备底片与音频…'
+      const prepared = await digitalHumanSection.value.prepare()
+      signal.throwIfAborted()
+      const activeQuoteId = videoQuoteId(model.value, false)
+      if (!activeQuoteId) {
+        notice.value = '当前所选数字人档位暂无有效报价，请刷新后重新确认。'
+        return
+      }
+      const body: VideoSubmission = {
+        request_id: crypto.randomUUID(),
+        model: model.value.id,
+        quote_id: activeQuoteId,
+        prompt: prompt.value.trim(),
+        seconds: prepared.seconds,
+        size: prepared.size,
+        crop_mode: prepared.cropMode,
+        media: prepared.media,
+      }
+      const wireSize = new Blob([JSON.stringify(body).replace(/[<>&\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)]).size
+      if (wireSize > 24 * 1024 * 1024) {
+        notice.value = '编码后的数字人请求超过 24 MiB，建议先将较长的底片或音频存入数字资产库后引用。未提交。'
+        return
+      }
+      if (!sameOwner()) return
+      const pendingJob: VideoJob = {
+        id: body.request_id,
+        model: body.model,
+        status: 'submitting',
+        seconds: prepared.seconds,
+        size: prepared.size,
+        created_at: new Date().toISOString(),
+        parameters: {
+          material_mode: 'references',
+          reference_count: prepared.media.length,
+          reference_kinds: [prepared.inputKind, 'audio'],
+          duration_mode: videoDurationMode(model.value),
+          crop_mode: prepared.cropMode,
+          input_kind: prepared.inputKind,
+        },
+      }
+      props.reserve(body.request_id, pendingJob); sentId = body.request_id; phase.value = '正在提交…'
+      const job = await videoStudio.create(body, signal)
+      signal.throwIfAborted()
+      if (!job || job.id !== sentId) throw new Error('任务回执不匹配')
+      digitalHumanSection.value?.reset(); draftCleared.value = true; emit('accepted', job)
       return
     }
     if (h3TextSizeDurationBlocked.value) { notice.value = h3CombinationNotice.value; return }
@@ -1140,7 +1340,7 @@ function freshDraft() {
   if (props.unconfirmed || props.submitting || busy.value) return
   emit('newDraft')
   if (canvasActive.value) emit('clearCanvasDraft')
-  materials.value?.reset(); prompt.value = ''; seed.value = ''; audioChoice.value = ''; watermarkChoice.value = ''; promptExtendChoice.value = ''; nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; notice.value = ''
+  materials.value?.reset(); digitalHumanSection.value?.reset(); prompt.value = ''; seed.value = ''; audioChoice.value = ''; watermarkChoice.value = ''; promptExtendChoice.value = ''; nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; notice.value = ''
   void nextTick(() => promptInput.value?.focus())
 }
 function reuse(job: VideoJob, trigger?: HTMLElement) {
@@ -1149,7 +1349,24 @@ function reuse(job: VideoJob, trigger?: HTMLElement) {
   if (!target) { notice.value = '原模型当前不可用，未回填参数。'; return }
   if (props.heldId) emit('newDraft')
   if (canvasActive.value) emit('clearCanvasDraft')
-  materials.value?.reset(); draftCleared.value = true; choose(target)
+  materials.value?.reset(); digitalHumanSection.value?.reset(); draftCleared.value = true
+  if (isDigitalHumanVideoModel(target)) {
+    composerMode.value = 'digital_human'
+    chooseDigitalHumanModel(target)
+    if (job.size && target.sizes.includes(job.size)) {
+      size.value = job.size
+      dhCropMode.value = resolveDigitalHumanCropMode(target, job.size)
+    } else if (job.parameters?.crop_mode === 'none' || job.parameters?.crop_mode === 'avatar_square') {
+      dhCropMode.value = job.parameters.crop_mode
+    }
+    if (!isAutomatic(target) && secondsOptions(target).includes(job.seconds)) seconds.value = job.seconds
+    prompt.value = ''
+    notice.value = '已切换至数字人口播并回填原档位与画幅，请重新选取视频底片/人像图与驱动音频。'
+    open(trigger)
+    return
+  }
+  composerMode.value = 'standard'
+  choose(target)
   if (!isAutomatic(target) && secondsOptions(target).includes(job.seconds)) seconds.value = job.seconds
   nativeSize.value = target.muse_options && job.parameters?.native_size ? job.parameters.native_size : ''
   if (nativeSize.value) size.value = ''
@@ -1226,6 +1443,55 @@ defineExpose({ open, close, useExample, reuse })
 </script>
 
 <style scoped>
+.vs-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--vs-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--vs-field) 90%, transparent);
+}
+.vs-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.vs-mode-tab:hover:not(:disabled) {
+  color: var(--vs-ink);
+}
+.vs-mode-tab[aria-selected='true'] {
+  border-color: var(--vs-soft-line);
+  background: var(--vs-surface);
+  color: var(--vs-accent);
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+.vs-mode-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.vs-mode-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+  font-size: 0.65rem;
+  font-weight: 700;
+}
 .vs-price {
   flex-wrap: wrap;
 }

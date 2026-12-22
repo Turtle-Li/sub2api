@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	assetURIPrefix           = "asset://"
-	maxInlineAssetBytes      = 15 << 20 // 15 MiB inline base64 data URL cap
-	maxAssetRefsPerRequest   = 20
+	assetURIPrefix                  = "asset://"
+	maxInlineAssetBytes             = 15 << 20 // 15 MiB inline base64 data URL cap
+	maxAssetRefsPerRequest          = 20
+	resolvedAssetAudioDurationMSKey = "resolved_asset_audio_duration_ms"
 )
 
 // resolveCallerUserIDForAssets extracts the authenticated principal ID across JWT, CLI OAuth, and API Key flows.
@@ -358,53 +359,57 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	rawURI string,
 	preferredMediaKind string,
 	quoteOnly bool,
-) (string, error) {
+) (string, int, error) {
 	publicID, requestedSlot, ok := ParseDigitalAssetURI(rawURI)
 	if !ok {
-		return "", service.ErrDigitalAssetInvalid
+		return "", 0, service.ErrDigitalAssetInvalid
 	}
 	store, ok := h.repo.(service.DigitalAssetStore)
 	if !ok {
-		return "", service.ErrTeamDisabled
+		return "", 0, service.ErrTeamDisabled
 	}
 	asset, err := store.GetDigitalAssetForUser(ctx, actorUserID, publicID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	item := selectDigitalAssetItemForContext(asset.Items, requestedSlot, preferredMediaKind)
 	if item == nil || strings.TrimSpace(item.StorageKey) == "" {
-		return "", service.ErrDigitalAssetItemNotFound
+		return "", 0, service.ErrDigitalAssetItemNotFound
 	}
 	if h.mediaCloud == nil || !h.mediaCloud.DigitalAssetObjectStoreEnabled() {
-		return "", service.ErrMediaCloudUnavailable
+		return "", 0, service.ErrMediaCloudUnavailable
 	}
 	ownerID := digitalAssetOwnerID(asset)
 	if !h.mediaCloud.ValidateDigitalAssetObjectKey(item.StorageKey, asset.OwnerSpace, ownerID, asset.PublicID) {
-		return "", service.ErrDigitalAssetNotFound
+		return "", 0, service.ErrDigitalAssetNotFound
 	}
 
 	mimeType := strings.ToLower(strings.TrimSpace(item.MimeType))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
+	audioDurationMS := 0
+	if strings.HasPrefix(mimeType, "audio/") && item.DurationMS > 0 {
+		audioDurationMS = item.DurationMS
+	}
 
 	// For dry-run quote requests, avoid streaming multi-megabyte files into memory;
 	// return a signed URL if available or a tiny MIME-accurate placeholder data URL for accurate tier pricing.
 	if quoteOnly {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 5*time.Minute); err == nil && signed != "" {
-			return signed, nil
+			return signed, audioDurationMS, nil
 		}
-		return fmt.Sprintf("data:%s;base64,AA==", mimeType), nil
+		return fmt.Sprintf("data:%s;base64,AA==", mimeType), audioDurationMS, nil
 	}
 
 	// For videos (e.g., universal digital human plates), prefer short-lived signed HTTPS URLs
 	// so upstream video models fetch directly from private object storage without blowing RAM.
 	if strings.HasPrefix(mimeType, "video/") {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 15*time.Minute); err == nil && signed != "" {
-			return signed, nil
+			return signed, audioDurationMS, nil
 		}
 		if item.ByteSize > maxInlineAssetBytes {
-			return "", service.ErrDigitalAssetFileTooLarge
+			return "", 0, service.ErrDigitalAssetFileTooLarge
 		}
 	}
 
@@ -412,28 +417,28 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	// read directly from private object storage and emit standard data:<mime>;base64,... for upstream upload.
 	if item.ByteSize > maxInlineAssetBytes {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 15*time.Minute); err == nil && signed != "" {
-			return signed, nil
+			return signed, audioDurationMS, nil
 		}
-		return "", service.ErrDigitalAssetFileTooLarge
+		return "", 0, service.ErrDigitalAssetFileTooLarge
 	}
 
 	rc, _, detectedCT, err := h.mediaCloud.OpenDigitalAssetObject(ctx, item.StorageKey)
 	if err != nil {
-		return "", service.ErrDigitalAssetItemNotFound
+		return "", 0, service.ErrDigitalAssetItemNotFound
 	}
 	defer func() { _ = rc.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(rc, maxInlineAssetBytes+1))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if int64(len(data)) > maxInlineAssetBytes {
-		return "", service.ErrDigitalAssetFileTooLarge
+		return "", 0, service.ErrDigitalAssetFileTooLarge
 	}
 	if ct := strings.ToLower(strings.TrimSpace(strings.Split(detectedCT, ";")[0])); ct != "" && ct != "application/octet-stream" {
 		mimeType = ct
 	}
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), audioDurationMS, nil
 }
 
 func inferPreferredMediaKind(parentKey string, siblingType string) string {
@@ -506,6 +511,7 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 
 		quoteOnly := strings.HasSuffix(c.FullPath(), "/quote") || c.GetBool(cliQuoteOnly)
 		resolvedCount := 0
+		resolvedAudioDurMS := 0
 		cache := make(map[string]string)
 
 		var walk func(node any, parentKey, siblingType string) (any, error)
@@ -524,9 +530,12 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 				if cached, hit := cache[cacheKey]; hit {
 					return cached, nil
 				}
-				materialized, err := h.resolveAssetURIToUpstreamInput(c.Request.Context(), actor, v, prefKind, quoteOnly)
+				materialized, audioDurMS, err := h.resolveAssetURIToUpstreamInput(c.Request.Context(), actor, v, prefKind, quoteOnly)
 				if err != nil {
 					return nil, err
+				}
+				if audioDurMS > resolvedAudioDurMS {
+					resolvedAudioDurMS = audioDurMS
 				}
 				cache[cacheKey] = materialized
 				return materialized, nil
@@ -547,7 +556,7 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 					if resolvedCount > maxAssetRefsPerRequest {
 						return nil, service.ErrDigitalAssetInvalid
 					}
-					materialized, err := h.resolveAssetURIToUpstreamInput(c.Request.Context(), actor, rawData, "image", quoteOnly)
+					materialized, _, err := h.resolveAssetURIToUpstreamInput(c.Request.Context(), actor, rawData, "image", quoteOnly)
 					if err != nil {
 						return nil, err
 					}
@@ -592,6 +601,9 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 			response.InternalError(c, "Failed to encode resolved digital asset payload")
 			c.Abort()
 			return
+		}
+		if resolvedAudioDurMS > 0 {
+			c.Set(resolvedAssetAudioDurationMSKey, resolvedAudioDurMS)
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(rewritten))
 		c.Request.ContentLength = int64(len(rewritten))

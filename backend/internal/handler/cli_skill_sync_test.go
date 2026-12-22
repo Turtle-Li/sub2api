@@ -70,7 +70,7 @@ func TestCLISkillRevisionLedger(t *testing.T) {
 	require.GreaterOrEqual(t, lines, 80)
 	require.LessOrEqual(t, lines, 120)
 	require.NotContains(t, strings.ToLower(cliSkillMarkdown), "sub2")
-	require.Equal(t, []string{"director", "media", "audio", "canvas"}, cliSkillTopics)
+	require.Equal(t, []string{"director", "media", "digital_human", "audio", "canvas"}, cliSkillTopics)
 	entries, err := cliSkillTopicsFS.ReadDir("cli_skill_topics")
 	require.NoError(t, err)
 	require.Len(t, entries, len(cliSkillTopics))
@@ -130,7 +130,7 @@ func checkSkillHeaders(t *testing.T, w *httptest.ResponseRecorder, version strin
 	t.Helper()
 	require.Equal(t, "2.2.3", w.Header().Get("X-TTAPI-CLI-Latest"))
 	require.Equal(t, version, w.Header().Get("X-TTAPI-Skill-Version"))
-	require.Equal(t, "7", w.Header().Get("X-TTAPI-Skill-Revision"))
+	require.Equal(t, "8", w.Header().Get("X-TTAPI-Skill-Revision"))
 	require.Equal(t, "1", w.Header().Get("X-TTAPI-Skill-Min-Revision"))
 	require.Empty(t, w.Header().Get("X-TTAI-Skill-Version"))
 	require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
@@ -168,7 +168,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		var m cliPublicManifest
 		require.NoError(t, json.Unmarshal(manifest.Body.Bytes(), &m))
 		require.Equal(t, version, m.SkillVersion)
-		require.Equal(t, 7, m.SkillRevision)
+		require.Equal(t, 8, m.SkillRevision)
 		require.Equal(t, 1, m.SkillMinRevision)
 		require.Equal(t, latestCLISkill.Summary, m.SkillSummary)
 		require.Equal(t, cliSkillTopics, m.SkillTopics)
@@ -219,7 +219,7 @@ func TestCLISkillTopicAndConditionalGET(t *testing.T) {
 	r := skillTestRouter(t, map[string]string{service.SettingKeySiteName: "My Studio"})
 	main := skillRequest(r, "/cli/skill.md")
 	version := skillDigest(main.Body.Bytes())[:12]
-	for _, topic := range []string{"", "director", "media", "audio", "canvas"} {
+	for _, topic := range []string{"", "director", "media", "digital_human", "audio", "canvas"} {
 		t.Run("topic="+topic, func(t *testing.T) {
 			path := "/api/v1/cli/skill.md?topic=" + topic
 			w := skillRequest(r, path, `"stale,*,tag"`)

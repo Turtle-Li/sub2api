@@ -1,4 +1,4 @@
-import type { VideoDurationMode, VideoModel, VideoReferenceKind } from './api'
+import { isDigitalHumanVideoId, type VideoDurationMode, type VideoModel, type VideoReferenceKind } from './api'
 import { isCCVideoId } from './legacyCC'
 
 // Display-only catalogue metadata partitioned by authenticated user in sessionStorage.
@@ -9,7 +9,7 @@ const maxAge = 10 * 60 * 1000
 const maxBytes = 64 * 1024
 const maxModels = 32
 
-const validProviders = new Set<VideoModel['provider']>(['muse', 'h3', 'kling', 'wan', 'cc', 'goodput'])
+const validProviders = new Set<VideoModel['provider']>(['muse', 'h3', 'kling', 'wan', 'cc', 'digital_human', 'goodput'])
 const validDurationModes = new Set<VideoDurationMode>(['automatic', 'selectable'])
 const validReferenceKinds = new Set<VideoReferenceKind>(['image', 'video', 'audio', 'file'])
 
@@ -29,6 +29,11 @@ interface CachedVideoModelDisplay extends Pick<VideoModel,
   readonly supports_audio?: boolean
   readonly supports_watermark?: boolean
   readonly supports_prompt_extend?: boolean
+  readonly crop_modes?: string[]
+  readonly default_crop_mode?: string
+  readonly supports_plate_video?: boolean
+  readonly supports_portrait_image?: boolean
+  readonly recommended?: boolean
   readonly max_references: number
   readonly max_reference_images?: number
   readonly max_reference_audios?: number
@@ -62,7 +67,8 @@ export function isSupportedVideoStudioModel(
     (model.provider === 'h3' && model.id === 'minimax/h3') ||
     (model.provider === 'goodput' && isH3VideoId(model.id)) ||
     (model.provider === 'kling' && model.id === 'kling-video-v3') ||
-    (model.provider === 'wan' && isWanVideoId(model.id))
+    (model.provider === 'wan' && isWanVideoId(model.id)) ||
+    (model.provider === 'digital_human' && isDigitalHumanVideoId(model.id))
   )
 }
 
@@ -114,6 +120,11 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   if (value.supports_audio !== undefined && typeof value.supports_audio !== 'boolean') return false
   if (value.supports_watermark !== undefined && typeof value.supports_watermark !== 'boolean') return false
   if (value.supports_prompt_extend !== undefined && typeof value.supports_prompt_extend !== 'boolean') return false
+  if (value.crop_modes !== undefined && (!Array.isArray(value.crop_modes) || value.crop_modes.length > 8 || !value.crop_modes.every(s => typeof s === 'string' && s.length <= 32))) return false
+  if (value.default_crop_mode !== undefined && (typeof value.default_crop_mode !== 'string' || value.default_crop_mode.length > 32)) return false
+  if (value.supports_plate_video !== undefined && typeof value.supports_plate_video !== 'boolean') return false
+  if (value.supports_portrait_image !== undefined && typeof value.supports_portrait_image !== 'boolean') return false
+  if (value.recommended !== undefined && typeof value.recommended !== 'boolean') return false
   if (!isBoundedInt(value.max_references, 0, 64)) return false
   if (value.max_reference_images !== undefined && !isBoundedInt(value.max_reference_images, 0, 64)) return false
   if (value.max_reference_audios !== undefined && !isBoundedInt(value.max_reference_audios, 0, 64)) return false
@@ -159,6 +170,11 @@ function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDi
     ...(model.supports_audio !== undefined ? { supports_audio: model.supports_audio } : {}),
     ...(model.supports_watermark !== undefined ? { supports_watermark: model.supports_watermark } : {}),
     ...(model.supports_prompt_extend !== undefined ? { supports_prompt_extend: model.supports_prompt_extend } : {}),
+    ...(model.crop_modes ? { crop_modes: [...model.crop_modes] } : {}),
+    ...(model.default_crop_mode ? { default_crop_mode: model.default_crop_mode } : {}),
+    ...(model.supports_plate_video !== undefined ? { supports_plate_video: model.supports_plate_video } : {}),
+    ...(model.supports_portrait_image !== undefined ? { supports_portrait_image: model.supports_portrait_image } : {}),
+    ...(model.recommended !== undefined ? { recommended: model.recommended } : {}),
     max_references: model.max_references,
     ...(model.max_reference_images !== undefined ? { max_reference_images: model.max_reference_images } : {}),
     ...(model.max_reference_audios !== undefined ? { max_reference_audios: model.max_reference_audios } : {}),

@@ -428,12 +428,17 @@ export const audioStudioApi = {
     return data
   },
 
-  async fetchAssetBlobUrl(id: string, signal?: AbortSignal): Promise<string> {
+  async fetchAssetBlob(id: string, signal?: AbortSignal): Promise<Blob> {
     if (!isCanvasUuid(id)) throw new TypeError('无效的音频 ID')
     const { data: blob } = await apiClient.get<Blob>(`${base}/assets/${encodeURIComponent(id)}/content`, {
       ...sessionConfig(signal),
       responseType: 'blob',
     })
+    return blob
+  },
+
+  async fetchAssetBlobUrl(id: string, signal?: AbortSignal): Promise<string> {
+    const blob = await this.fetchAssetBlob(id, signal)
     return URL.createObjectURL(blob)
   },
 

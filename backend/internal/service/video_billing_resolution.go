@@ -50,6 +50,12 @@ func normalizeVideoBillingDurationForModel(model string, seconds int) int {
 		}
 		return min(spec.maxSeconds, max(spec.minSeconds, seconds))
 	}
+	if IsDigitalHumanVideoModel(model) {
+		if seconds <= 0 {
+			return DigitalHumanDefaultSeconds
+		}
+		return min(DigitalHumanMaxSeconds, max(DigitalHumanMinSeconds, seconds))
+	}
 	return NormalizeVideoBillingDurationSecondsOrDefault(seconds)
 }
 

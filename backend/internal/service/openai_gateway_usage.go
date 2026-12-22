@@ -1291,6 +1291,15 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		logger.LegacyPrintf("service.openai_gateway", "Calculate video channel cost failed: %v", err)
 	}
 
+	if IsDigitalHumanVideoModel(billingModel) {
+		if rate := DigitalHumanDefaultRateForTier(billingModel, resolution); finitePositiveVideoCost(rate) {
+			cost := mediaUnitCost(rate*float64(videoCount*durationSeconds), multiplier)
+			cost.BillingMode = string(BillingModeVideo)
+			s.billingService.settleCost(cost)
+			return cost
+		}
+	}
+
 	return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
 }
 

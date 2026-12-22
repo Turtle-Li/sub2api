@@ -245,7 +245,8 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 			SELECT hold_amount FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
-			UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
+			UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+			UNION ALL SELECT hold_amount FROM digital_human_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
 		WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
 		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job), job.HoldAmount).Scan(&allowance)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {

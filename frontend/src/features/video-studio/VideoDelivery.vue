@@ -33,14 +33,31 @@
     <div class="vs-delivery-body">
       <!-- Media Stage -->
       <div class="vs-delivery-stage">
-        <div v-if="stageMetaLabel" class="vs-stage-overlay-top">
-          <span class="vs-stage-meta-pill" :class="{ 'is-measured': Boolean(currentDurationLabel || currentDimensions) }">{{ stageMetaLabel }}</span>
+        <div v-if="stageMetaLabel || canToggleCirclePreview" class="vs-stage-overlay-top">
+          <span v-if="stageMetaLabel" class="vs-stage-meta-pill" :class="{ 'is-measured': Boolean(currentDurationLabel || currentDimensions) }">{{ stageMetaLabel }}</span>
+          <button
+            v-if="canToggleCirclePreview"
+            type="button"
+            class="vs-circle-preview-btn"
+            :aria-pressed="circlePreview"
+            data-testid="vs-circle-preview-toggle"
+            @click="circlePreview = !circlePreview"
+          >
+            {{ circlePreview ? '还原方形画幅' : '小圆形框预览' }}
+          </button>
         </div>
 
-        <div class="vs-stage-canvas">
+        <div class="vs-stage-canvas" :class="{ 'is-circle-pip': circlePreview && canToggleCirclePreview }">
           <!-- Loaded playable video -->
           <template v-if="url && action === 'play' && previewable && !decodeError">
-            <video ref="player" :src="url" controls playsinline preload="metadata"
+            <div v-if="circlePreview && canToggleCirclePreview" class="vs-circle-pip-stage" data-testid="vs-circle-pip-stage">
+              <div class="vs-circle-pip-frame">
+                <video ref="player" :src="url" controls playsinline preload="metadata"
+                  aria-label="生成的视频，使用播放控件开始观看" @loadedmetadata="onLoadedMetadata" @play="autoplayBlocked = false" @error="decodeError = true"></video>
+              </div>
+              <span class="vs-circle-pip-caption">圆形画中画预览（480×480 人像居中）</span>
+            </div>
+            <video v-else ref="player" :src="url" controls playsinline preload="metadata"
               aria-label="生成的视频，使用播放控件开始观看" @loadedmetadata="onLoadedMetadata" @play="autoplayBlocked = false" @error="decodeError = true"></video>
             <p v-if="autoplayBlocked" class="vs-autoplay-hint" role="status">浏览器已限制自动播放，请点击播放器开始按钮观看。</p>
           </template>
@@ -172,6 +189,14 @@
               <dt>参考视频模式</dt>
               <dd>{{ job.parameters.video_mode === 'edit' ? '编辑参考视频（不续拍）' : '接尾帧续拍' }}</dd>
             </div>
+            <div v-if="job.parameters?.input_kind">
+              <dt>数字人输入源</dt>
+              <dd>{{ job.parameters.input_kind === 'image' ? '单张正面人像图（I2V）' : '万能视频底片（V2V）' }}</dd>
+            </div>
+            <div v-if="job.parameters?.crop_mode">
+              <dt>画幅构图</dt>
+              <dd>{{ job.parameters.crop_mode === 'avatar_square' ? '1:1 人像居中裁切（适配圆形画中画）' : '全画幅原构图（无裁切）' }}</dd>
+            </div>
             <div v-if="job.parameters?.native_size">
               <dt>原生画布意图</dt>
               <dd>{{ job.parameters.native_size }}</dd>
@@ -261,6 +286,16 @@
               <Icon name="grid" size="xs" aria-hidden="true" />
               <span>加入画布</span>
             </button>
+            <button
+              v-if="canSaveAsset"
+              type="button"
+              class="vs-more-item vs-delivery-save-asset-btn"
+              role="menuitem"
+              @click="runMoreAction(saveAsAsset)"
+            >
+              <Icon name="inbox" size="xs" aria-hidden="true" />
+              <span>存为长期资产</span>
+            </button>
             <button v-if="canReleaseVideo" type="button" class="vs-more-item" role="menuitem" @click="runMoreAction(backToDetails)">
               释放视频
             </button>
@@ -270,6 +305,9 @@
           <button v-if="allowReuse" type="button" class="vs-button" @click="reuseCurrent">复用参数</button>
           <button v-if="canAddToCanvas" type="button" class="vs-button vs-delivery-canvas-btn" @click="addToCanvas">
             <Icon name="grid" size="xs" aria-hidden="true" />加入画布
+          </button>
+          <button v-if="canSaveAsset" type="button" class="vs-button vs-delivery-save-asset-btn" data-testid="vs-delivery-save-asset" @click="saveAsAsset">
+            <Icon name="inbox" size="xs" aria-hidden="true" />存为长期资产
           </button>
           <button v-if="canReleaseVideo" type="button" class="vs-text vs-delivery-release-btn" @click="backToDetails">释放视频</button>
         </template>
@@ -306,7 +344,8 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import Icon from '@/components/icons/Icon.vue'
 import GenerationWave from '@/features/studio-ui/GenerationWave.vue'
 import { formatStorageBytes } from '@/api/mediaCloud'
-import { videoModelDisplayName, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoJob, type VideoReferenceKind } from '@/features/video-studio/api'
+import { isDigitalHumanVideoId, videoModelDisplayName, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoJob, type VideoReferenceKind } from '@/features/video-studio/api'
+import { isDigitalHumanSquareSize } from './digitalHumanAudio'
 import { createWorkspaceDurationStore, durationSecondsToMs, formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from './mediaDuration'
 import type { VideoPosterCache } from './posterCache'
 import './video-delivery.css'
@@ -331,12 +370,14 @@ const props = withDefaults(defineProps<{
   jobs?: readonly VideoJob[]
   modelLabels?: Readonly<Record<string, string>>
   canvasEnabled?: boolean
+  saveAssetEnabled?: boolean
   allowReuse?: boolean
   canvasContext?: DeliveryCanvasContext | null
 }>(), {
   jobs: () => [],
   modelLabels: () => ({}),
   canvasEnabled: false,
+  saveAssetEnabled: false,
   allowReuse: true,
   canvasContext: null,
 })
@@ -346,6 +387,7 @@ const emit = defineEmits<{
   focusCard: [id: string]
   reuse: [job: VideoJob, opener?: HTMLElement]
   canvas: [job: VideoJob]
+  saveAsset: [job: VideoJob]
 }>()
 
 const states: Record<VideoJob['status'], string> = {
@@ -382,6 +424,7 @@ const decodeError = ref(false)
 const error = ref('')
 const copiedId = ref(false)
 const moreOpen = ref(false)
+const circlePreview = ref(false)
 const inspectorOpen = ref(true)
 watch(action, next => {
   if (next === 'play') inspectorOpen.value = false
@@ -411,9 +454,21 @@ let releasePoster: () => void = () => {}
 const posterUrl = computed(() => job.value ? props.cache.url(job.value.id) : '')
 const displayModelName = computed(() => job.value ? videoModelDisplayName(job.value.model, props.modelLabels) : '')
 const canAddToCanvas = computed(() => Boolean(props.canvasEnabled && job.value?.status === 'completed'))
+const canSaveAsset = computed(() => Boolean(props.saveAssetEnabled && job.value?.status === 'completed'))
 const canReleaseVideo = computed(() => Boolean(url.value && action.value === 'play'))
+const isDigitalHumanSquareJob = computed(() => Boolean(
+  job.value && (
+    job.value.parameters?.crop_mode === 'avatar_square' ||
+    (isDigitalHumanVideoId(job.value.model) && isDigitalHumanSquareSize(job.value.size || ''))
+  ),
+))
+const canToggleCirclePreview = computed(() => Boolean(
+  isDigitalHumanSquareJob.value &&
+  ((url.value && action.value === 'play' && previewable.value && !decodeError.value) ||
+    (action.value === 'details' && posterUrl.value)),
+))
 const secondaryActionCount = computed(() =>
-  (props.allowReuse ? 1 : 0) + (canAddToCanvas.value ? 1 : 0) + (canReleaseVideo.value ? 1 : 0),
+  (props.allowReuse ? 1 : 0) + (canAddToCanvas.value ? 1 : 0) + (canSaveAsset.value ? 1 : 0) + (canReleaseVideo.value ? 1 : 0),
 )
 const useMoreMenu = computed(() => (props.mobile || isNarrowViewport.value) && secondaryActionCount.value > 1)
 
@@ -760,6 +815,7 @@ function closed() {
   const trigger = opener
   clearTimeout(copyTimer)
   copiedId.value = false
+  circlePreview.value = false
   closeMoreMenu(false)
   posterDimensions.value = null
   discard()
@@ -829,6 +885,7 @@ function step(delta: -1 | 1) {
   if (!target) return
   clearTimeout(copyTimer)
   copiedId.value = false
+  circlePreview.value = false
   closeMoreMenu(false)
   posterDimensions.value = null
   discard()
@@ -863,6 +920,13 @@ function addToCanvas() {
   if (!current || current.status !== 'completed' || !props.canvasEnabled) return
   close()
   emit('canvas', current)
+}
+
+function saveAsAsset() {
+  const current = job.value
+  if (!current || current.status !== 'completed' || !props.saveAssetEnabled) return
+  close()
+  emit('saveAsset', current)
 }
 
 function triggerDownload() {
@@ -928,6 +992,7 @@ async function open(item: VideoJob, kind: 'details' | 'play' | 'download', trigg
   if (kind !== 'details' && item.status !== 'completed') return
   clearTimeout(copyTimer)
   copiedId.value = false
+  circlePreview.value = false
   closeMoreMenu(false)
   discard()
   opener = trigger

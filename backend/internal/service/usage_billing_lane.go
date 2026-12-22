@@ -144,6 +144,15 @@ func (c *UsageBillingLaneCombiner) HiAPIVideoJobs() DurableVideoJobRepository {
 	return nil
 }
 
+func (c *UsageBillingLaneCombiner) DigitalHumanVideoJobs() DigitalHumanVideoJobRepository {
+	if c != nil {
+		if provider, ok := c.repo.(digitalHumanVideoLedgerProvider); ok {
+			return provider.DigitalHumanVideoJobs()
+		}
+	}
+	return nil
+}
+
 // Stop 拒收新命令（之后的 Apply 直接调用底层仓储），并等待所有通道结算完已排队的命令。可重复调用。
 func (c *UsageBillingLaneCombiner) Stop() {
 	if c == nil {

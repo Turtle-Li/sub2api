@@ -1123,12 +1123,24 @@
             class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700"
             data-testid="create-grok-video-model-prices"
           >
-            <p class="text-sm font-medium text-gray-700 dark:text-gray-300">
-              {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
-            </p>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
-            </p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
+                </p>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                data-testid="create-append-digital-human-prices"
+                @click="appendDigitalHumanVideoPriceDefaults(createForm.video_model_prices)"
+              >
+                + 加载数字人 3 档默认价
+              </button>
+            </div>
             <div class="mt-3 space-y-3">
               <div
                 v-for="family in videoModelPriceFamilyRows(createForm.video_model_prices)"
@@ -2737,12 +2749,24 @@
             class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700"
             data-testid="edit-grok-video-model-prices"
           >
-            <p class="text-sm font-medium text-gray-700 dark:text-gray-300">
-              {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
-            </p>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
-            </p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
+                </p>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                data-testid="edit-append-digital-human-prices"
+                @click="appendDigitalHumanVideoPriceDefaults(editForm.video_model_prices)"
+              >
+                + 加载数字人 3 档默认价
+              </button>
+            </div>
             <div class="mt-3 space-y-3">
               <div
                 v-for="family in videoModelPriceFamilyRows(editForm.video_model_prices)"
@@ -4336,6 +4360,7 @@ import {
   videoPricingI18nKey,
 } from "./groupsImagePricing";
 import {
+  appendDigitalHumanVideoPriceDefaults,
   createVideoModelPricesForm,
   grokVideoPriceResolutions,
   serializeVideoModelPrices,

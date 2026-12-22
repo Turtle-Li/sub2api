@@ -103,7 +103,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 function canJumpToLeaf(slot: MediaPlazaBundleSlot): boolean {
-  if (slot.leaf_kind === 'image' || slot.leaf_kind === 'video' || slot.leaf_kind === 'tts') {
+  if (
+    slot.leaf_kind === 'image' ||
+    slot.leaf_kind === 'video' ||
+    slot.leaf_kind === 'digital_human' ||
+    slot.leaf_kind === 'tts'
+  ) {
     return props.visibleMediaGroupIds.has(slot.leaf_group_id)
   }
   if (slot.leaf_kind === 'chat') {
@@ -118,6 +123,8 @@ function capabilityLabel(capability: string): string {
       return t('modelPlazaMedia.kinds.image')
     case 'video':
       return t('modelPlazaMedia.kinds.video')
+    case 'digital_human':
+      return t('modelPlazaMedia.kinds.digital_human')
     case 'tts':
       return t('modelPlazaMedia.kinds.tts')
     case 'stt':
@@ -133,6 +140,8 @@ function capabilityBadgeClass(capability: string): string {
       return 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
     case 'video':
       return 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
+    case 'digital_human':
+      return 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'
     case 'tts':
       return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
     default:

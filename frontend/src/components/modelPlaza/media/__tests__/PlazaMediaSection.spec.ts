@@ -342,4 +342,78 @@ describe('PlazaMediaSection', () => {
     const serializedLocales = JSON.stringify({ zh: zhLocale.status, en: enLocale.status })
     expect(serializedLocales).not.toMatch(/上游|渠道|冷却|代理|upstream|relay|cooling/i)
   })
+
+  it('renders standalone digital_human filter chip, recommended badge and plate/portrait capability limits', async () => {
+    const dhCatalog: MediaPlazaCatalog = {
+      revision: 'rev-dh',
+      groups: [
+        {
+          id: 501,
+          name: '数字人 / 口播对口型',
+          description: '支持万能视频底片与单张人像图',
+          kind: 'digital_human',
+          is_exclusive: false,
+          via_bundle_only: false,
+          rate: { group: 1, user: null, media_independent: null, effective: 1 },
+          models: [
+            {
+              id: 'dh-infinitetalk-fast',
+              label: '数字人 · 灵动口播档',
+              provider: 'digital_human',
+              recommended: true,
+              best_for: '面部表情与头部自然微动，支持标清/高清多画幅与底片/单图直出',
+              pricing: {
+                mode: 'per_second',
+                currency: 'CNY',
+                tiers: [
+                  { label: '标清方形 (480×480)', price_per_second: 0.18 },
+                  { label: '标清全画幅 / 高清方形', price_per_second: 0.22 },
+                  { label: '720p 高清全画幅', price_per_second: 0.36 },
+                ],
+              },
+              limits: {
+                min_seconds: 5,
+                max_seconds: 60,
+                sizes: ['480x480', '448x832', '832x480', '720x720', '720x1280', '1280x720'],
+                supports_plate_video: true,
+                supports_portrait_image: true,
+              },
+            },
+            {
+              id: 'dh-latentsync-lite',
+              label: '数字人 · 极速口型档',
+              provider: 'digital_human',
+              pricing: {
+                mode: 'per_second',
+                currency: 'CNY',
+                tiers: [{ label: '原片无损画幅', price_per_second: 0.12 }],
+              },
+              limits: {
+                min_seconds: 5,
+                max_seconds: 60,
+                sizes: ['original'],
+                supports_plate_video: true,
+                supports_portrait_image: false,
+              },
+            },
+          ],
+        },
+      ],
+      bundles: [],
+    }
+    getModelPlazaMediaMock.mockResolvedValueOnce(dhCatalog)
+    const wrapper = mount(PlazaMediaSection)
+    await flushPromises()
+
+    const dhChip = wrapper.find('[data-testid="media-filter-digital_human"]')
+    expect(dhChip.exists()).toBe(true)
+    await dhChip.trigger('click')
+
+    const cards = wrapper.findAll('[data-testid="plaza-media-model-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].find('[data-testid="plaza-model-recommended-badge"]').exists()).toBe(true)
+    expect(cards[0].find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(true)
+    expect(cards[0].find('[data-testid="plaza-limit-portrait-image"]').exists()).toBe(true)
+    expect(cards[1].find('[data-testid="plaza-limit-plate-only"]').exists()).toBe(true)
+  })
 })

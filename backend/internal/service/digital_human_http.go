@@ -1,0 +1,255 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+)
+
+var dhClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var dhJobID = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$`)
+
+type dhAdapter struct {
+	cfg               *config.DigitalHumanConfig
+	name              string
+	enabled           bool
+	engine            DigitalHumanEngine // empty for dual-engine workers
+	timeout, cooldown time.Duration
+	run               func(*dhAdapter, context.Context, DigitalHumanRequest) (*DigitalHumanResult, error)
+}
+
+func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
+	colab := c.ColabEnabled && c.ColabBaseURL != "" && c.ColabToken != ""
+	rh := hasAnyRunningHubRoute(c)
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	providers := map[string]DigitalHumanProvider{}
+	for _, a := range []*dhAdapter{
+		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), (*dhAdapter).colab},
+		{&c, "colab_big", colab, DigitalHumanInfiniteTalk, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabBigCooldownSeconds), (*dhAdapter).colab},
+		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), (*dhAdapter).modal},
+		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), (*dhAdapter).runningHub},
+		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), (*dhAdapter).ppio},
+		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, (*dhAdapter).ai302},
+	} {
+		providers[a.name] = a
+	}
+	return providers
+}
+
+func (a *dhAdapter) Name() string  { return a.name }
+func (a *dhAdapter) Enabled() bool { return a.cfg.Enabled && a.enabled }
+func (a *dhAdapter) SupportsEngine(e DigitalHumanEngine) bool {
+	return (e == DigitalHumanLatentSync || e == DigitalHumanInfiniteTalk) && (a.engine == "" || a.engine == e)
+}
+func (a *dhAdapter) Execute(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
+	if !a.Enabled() {
+		return nil, a.refusal("DISABLED")
+	}
+	if !a.SupportsEngine(r.Engine) {
+		return nil, &DigitalHumanError{Provider: a.name, Code: "INVALID_ENGINE"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+	return a.run(a, ctx, r)
+}
+
+func (a *dhAdapter) refusal(code string) *DigitalHumanError {
+	return &DigitalHumanError{Provider: a.name, Code: code, RetryableNextProvider: true, CooldownHint: a.cooldown}
+}
+
+func (a *dhAdapter) failure(code, id string) *DigitalHumanError {
+	return &DigitalHumanError{Provider: a.name, Code: code, ExternalJobID: id, UncertainPaidSubmission: a.name != "colab_l4" && a.name != "colab_big"}
+}
+
+type dhResponse struct {
+	body         []byte
+	status       int
+	location, id string
+}
+
+// Only provider job identifiers are retained, never response messages or URLs.
+func (a *dhAdapter) safeID(raw string) string {
+	if !dhJobID.MatchString(raw) {
+		return ""
+	}
+	c := a.cfg
+	for _, secret := range []string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey} {
+		if secret != "" && strings.Contains(raw, secret) {
+			return ""
+		}
+	}
+	return raw
+}
+
+type dhIDs struct {
+	ID        string `json:"id"`
+	TaskID    string `json:"taskId"`
+	Task      string `json:"task_id"`
+	JobID     string `json:"job_id"`
+	RequestID string `json:"request_id"`
+}
+
+func (ids dhIDs) first() string {
+	for _, v := range []string{ids.TaskID, ids.Task, ids.JobID, ids.ID, ids.RequestID} {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// A nonempty acceptedID marks every subsequent call as observation only. A
+// transport error after writing a paid POST is ambiguous, even without an ID.
+func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload any, acceptedID string) (dhResponse, error) {
+	var out dhResponse
+	method := http.MethodGet
+	var reader io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return out, &DigitalHumanError{Code: "INVALID_INPUT", Provider: a.name}
+		}
+		method = http.MethodPost
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	if err != nil {
+		return out, a.failure("INVALID_ENDPOINT", acceptedID)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := dhClient.Do(req)
+	if err != nil {
+		var op *net.OpError
+		if acceptedID == "" && errors.As(err, &op) && op.Op == "dial" && ctx.Err() == nil {
+			return out, a.refusal("UNREACHABLE")
+		}
+		return out, a.failure("TRANSPORT_ERROR", acceptedID)
+	}
+	defer resp.Body.Close()
+	const limit = 1 << 20
+	out.status, out.location = resp.StatusCode, resp.Header.Get("Location")
+	out.body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(out.body) > limit {
+		return out, a.failure("INVALID_RESPONSE", acceptedID)
+	}
+	var envelope struct {
+		dhIDs
+		Data json.RawMessage `json:"data"`
+	}
+	parseErr := json.Unmarshal(out.body, &envelope)
+	raw := envelope.first()
+	if len(envelope.Data) > 0 && envelope.Data[0] == '{' {
+		var nested dhIDs
+		if e := json.Unmarshal(envelope.Data, &nested); e != nil {
+			parseErr = e
+		}
+		if nested.first() != "" {
+			raw = nested.first()
+		}
+	}
+	out.id = a.safeID(raw)
+	if acceptedID != "" {
+		out.id = acceptedID
+	}
+	if out.status < 200 || out.status >= 300 {
+		// A receipt overrides even a conflicting capacity status. A malformed
+		// structured receipt cannot safely be interpreted as a refusal either.
+		if acceptedID == "" && raw == "" && out.location == "" && (parseErr == nil || !bytes.HasPrefix(bytes.TrimSpace(out.body), []byte("{"))) {
+			switch out.status {
+			case 429:
+				return out, a.refusal("429")
+			case 503:
+				return out, a.refusal("503")
+			}
+		}
+		return out, a.failure("HTTP_ERROR", out.id)
+	}
+	if parseErr != nil || raw != "" && out.id == "" {
+		return out, a.failure("INVALID_RESPONSE", out.id)
+	}
+	return out, nil
+}
+
+func (a *dhAdapter) wait(ctx context.Context, id string, ms int) error {
+	timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return a.failure("POLL_TIMEOUT", id)
+	case <-timer.C:
+		return nil
+	}
+}
+
+func dhWorkerInput(r DigitalHumanRequest) map[string]any {
+	b := map[string]any{"engine": r.Engine, "audio_url": r.AudioURL, "video_url": r.VideoURL, "audio_guide_scale": r.AudioGuideScale, "inference_steps": r.InferenceSteps, "fps": r.FPS, "loop_video": r.LoopVideo}
+	if r.Engine == DigitalHumanInfiniteTalk {
+		b["lora"] = "lightx2v_i2v_r64"
+		b["sample_shift"] = 5.0
+		b["color_correction_strength"] = 0.0
+		b["smooth_anchor"] = true
+		b["audio_room_tone_dither"] = true
+		if r.CropMode != "" {
+			b["crop_mode"] = r.CropMode
+			if r.CropMode == "avatar_square" && r.CropYRatio > 0 {
+				b["crop_y_ratio"] = r.CropYRatio
+			}
+		}
+		if r.TargetSize != "" {
+			b["target_size"] = r.TargetSize
+		}
+	}
+	if r.RequestID != "" {
+		b["request_id"] = r.RequestID
+	}
+	if r.Prompt != "" {
+		b["prompt"] = r.Prompt
+	}
+	if r.OutputPutURL != "" {
+		b["output_put_url"] = r.OutputPutURL
+	}
+	return b
+}
+
+func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*DigitalHumanResult, error) {
+	var v struct {
+		Output   string   `json:"output_url"`
+		Duration float64  `json:"duration_sec"`
+		Bytes    int64    `json:"bytes"`
+		Infer    int64    `json:"infer_ms"`
+		Billed   *float64 `json:"billed_sec"`
+		GPU      string   `json:"gpu_name"`
+		Cold     bool     `json:"cold_start"`
+		USD      float64  `json:"estimated_cost_usd"`
+		CNY      float64  `json:"estimated_cost_cny"`
+	}
+	if json.Unmarshal(out.body, &v) != nil {
+		return nil, a.failure("INVALID_RESPONSE", out.id)
+	}
+	output := v.Output
+	if output == "" && fallbackOutputURL != "" && (v.Duration > 0 || v.Bytes > 0) {
+		output = strings.SplitN(fallbackOutputURL, "?", 2)[0]
+	}
+	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) {
+		return nil, a.failure("INVALID_RESPONSE", out.id)
+	}
+	res := &DigitalHumanResult{OutputURL: output, ExternalJobID: out.id, DurationSec: v.Duration, InferMs: v.Infer, GPUName: v.GPU, ColdStart: v.Cold, EstimatedCostUSD: v.USD, EstimatedCostCNY: v.CNY}
+	if v.Billed != nil {
+		res.BilledSec = *v.Billed
+	}
+	return res, nil
+}

@@ -15,6 +15,9 @@ func videoStudioModelFamily(model string) string {
 	if IsGoodPutWanVideoModel(normalized) {
 		return "wan"
 	}
+	if IsDigitalHumanVideoModel(normalized) {
+		return VideoLaneDigitalHuman
+	}
 	switch normalized {
 	case MuseVideoModel:
 		return "muse"

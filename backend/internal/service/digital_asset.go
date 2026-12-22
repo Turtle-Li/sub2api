@@ -148,7 +148,7 @@ func DigitalAssetTypeRegistry() []DigitalAssetTypeDescriptor {
 			Description:       "口播/主播视频底片或高精人像底片，可绑定默认声纹形成完整数字人角色包，用于视频生成与口型驱动。",
 			SupportsDirectNew: true,
 			SupportsTeamShare: true,
-			PipelineStatus:    "framework_ready",
+			PipelineStatus:    "active",
 			Slots: []DigitalAssetSlotSpec{
 				{Slot: "plate_video", Label: "底片视频", Required: false, AcceptMime: "video/*", Description: "干净背景、正脸稳定出镜的数字人驱动底片视频"},
 				{Slot: "portrait_image", Label: "人像底片图", Required: false, AcceptMime: "image/*", Description: "用于 Talking-Photo 数字人驱动的高清人像底图"},

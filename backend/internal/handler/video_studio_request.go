@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -73,6 +74,8 @@ type studioSubmission struct {
 	Audio        *bool               `json:"audio,omitempty"`
 	Watermark    *bool               `json:"watermark,omitempty"`
 	PromptExtend *bool               `json:"prompt_extend,omitempty"`
+	CropMode     string              `json:"crop_mode,omitempty"`
+	CropYRatio   *float64            `json:"crop_y_ratio,omitempty"`
 }
 
 func (q studioSubmission) parameters() *service.VideoStudioParameters {
@@ -114,8 +117,17 @@ func (q studioSubmission) parameters() *service.VideoStudioParameters {
 		Audio:          q.Audio,
 		Watermark:      q.Watermark,
 		PromptExtend:   q.PromptExtend,
+		CropMode:       q.CropMode,
+		CropYRatio:     q.CropYRatio,
 	}
-	if q.Model == service.MuseVideoModel || service.IsStudioFrameVideoModel(q.Model) {
+	if service.IsDigitalHumanVideoModel(q.Model) {
+		p.DurationMode = service.VideoStudioDurationSelectable
+		if slices.Contains(kinds, "video") {
+			p.InputKind = service.DigitalHumanInputPlateVideo
+		} else if slices.Contains(kinds, "image") || q.First != "" {
+			p.InputKind = service.DigitalHumanInputPortraitImage
+		}
+	} else if q.Model == service.MuseVideoModel || service.IsStudioFrameVideoModel(q.Model) {
 		p.DurationMode = service.VideoStudioDurationSelectable
 	}
 	return p
@@ -162,7 +174,11 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 	if q.seedanceConflict() {
 		return q, errStudioSeedanceConflict
 	}
-	if !service.IsCCVideoModel(q.Model) && (q.Media != nil || len(q.References) > service.VideoStudioMaxReferences) {
+	isDH := service.IsDigitalHumanVideoModel(q.Model)
+	if !service.IsCCVideoModel(q.Model) && !isDH && (q.Media != nil || len(q.References) > service.VideoStudioMaxReferences) {
+		return q, bad
+	}
+	if !isDH && (q.CropMode != "" || q.CropYRatio != nil) {
 		return q, bad
 	}
 	if q.Media != nil {
@@ -172,21 +188,29 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 			Last       json.RawMessage `json:"last_frame"`
 			References json.RawMessage `json:"references"`
 		}
-		if json.Unmarshal(raw, &legacy) != nil || legacy.First != nil || legacy.Last != nil || legacy.References != nil || q.Media.ValidateForModel(q.Model) != nil {
+		if json.Unmarshal(raw, &legacy) != nil || legacy.First != nil || legacy.Last != nil || legacy.References != nil {
+			return q, bad
+		}
+		if !isDH && q.Media.ValidateForModel(q.Model) != nil {
 			return q, bad
 		}
 	}
 	q.Audio, q.Watermark, q.PromptExtend = input.Audio.value, input.Watermark.value, input.PromptExtend.value
 	q.VideoMode = strings.ToLower(strings.TrimSpace(q.VideoMode))
+	q.CropMode = strings.ToLower(strings.TrimSpace(q.CropMode))
 	// Normalize an absent Muse duration before fingerprinting so legacy clients
 	// omitting seconds stay compatible while new clients can pass 4-30 seconds.
 	if input.Seconds == nil && q.Model == service.MuseVideoModel {
 		q.Seconds = service.MuseVideoDefaultSeconds
+	} else if isDH && (len(input.Seconds) == 0 || bytes.Equal(bytes.TrimSpace(input.Seconds), []byte("0"))) {
+		// Digital human requests may omit seconds when uploading/referencing audio so
+		// PrepareVideoStudioSubmit can resolve billed seconds from audio duration.
+		q.Seconds = 0
 	} else if len(input.Seconds) == 0 || json.Unmarshal(input.Seconds, &q.Seconds) != nil || q.Seconds < 1 {
 		return q, errors.New("时长字段无效：请提交正整数秒数")
 	}
 	q.Prompt = strings.TrimSpace(q.Prompt)
-	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || !service.ValidVideoStudioPrompt(q.Model, q.Prompt) || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
+	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || !service.ValidVideoStudioPrompt(q.Model, q.Prompt) || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel && !isDH) {
 		return q, errors.New("请检查模型、提示词或任务标识并刷新报价")
 	}
 	return q, nil
@@ -260,12 +284,131 @@ func formatVideoModelConstraintError(m service.VideoStudioModel, seconds int, si
 	return errors.New("此模型不支持所选时长或画幅（" + strings.Join(detail, "；") + "）")
 }
 
+func (q *studioSubmission) prepareDigitalHuman(ctx context.Context, assetAudioDurMS int, quoteOnly bool) error {
+	if !service.IsDigitalHumanVideoModel(q.Model) {
+		return nil
+	}
+	size, cropMode, err := service.NormalizeDigitalHumanFraming(q.Model, q.Size, q.CropMode)
+	if err != nil {
+		return err
+	}
+	q.Size = size
+	q.CropMode = cropMode
+	if q.CropYRatio != nil && (math.IsNaN(*q.CropYRatio) || *q.CropYRatio < 0 || *q.CropYRatio > 0.5) {
+		return errors.New("crop_y_ratio 须在 0 到 0.5 之间")
+	}
+
+	// Probe inline audio if present and non-placeholder (dry-run asset fallback uses "AA==").
+	var audioDataURL string
+	for _, m := range q.Media {
+		if (m.Type == "reference_audio" || m.Type == "reference_voice") && strings.HasPrefix(strings.TrimSpace(m.URL), "data:") {
+			audioDataURL = strings.TrimSpace(m.URL)
+			break
+		}
+	}
+	if audioDataURL == "" {
+		for _, ref := range q.References {
+			if studioMediaKind(ref) == "audio" {
+				audioDataURL = strings.TrimSpace(ref)
+				break
+			}
+		}
+	}
+	if audioDataURL != "" && !strings.HasSuffix(audioDataURL, ";base64,AA==") {
+		probedSec, _, probeErr := service.ProbeDigitalHumanAudioSeconds(ctx, audioDataURL)
+		if probeErr != nil {
+			return probeErr
+		}
+		if probedSec > 0 {
+			if q.Seconds <= 0 {
+				q.Seconds = probedSec
+			} else if probedSec > q.Seconds {
+				return fmt.Errorf("驱动音频实测向上取整为 %d 秒，超过提交时长 %d 秒，请按实测时长重新报价", probedSec, q.Seconds)
+			}
+		}
+	}
+	if q.Seconds <= 0 && assetAudioDurMS > 0 {
+		if assetAudioDurMS > service.DigitalHumanMaxSeconds*1000+250 {
+			return fmt.Errorf("驱动音频资产时长 %.1f 秒超过数字人单次 %d 秒上限，请分段配音后生成", float64(assetAudioDurMS)/1000.0, service.DigitalHumanMaxSeconds)
+		}
+		billed := int(math.Ceil(float64(assetAudioDurMS) / 1000.0))
+		if billed < service.DigitalHumanMinSeconds {
+			billed = service.DigitalHumanMinSeconds
+		}
+		q.Seconds = billed
+	}
+	if q.Seconds <= 0 {
+		if quoteOnly {
+			q.Seconds = service.DigitalHumanDefaultSeconds
+		} else {
+			return fmt.Errorf("请提供驱动音频时长（%d-%d 秒）或上传可解析时长的驱动音频文件", service.DigitalHumanMinSeconds, service.DigitalHumanMaxSeconds)
+		}
+	}
+	if q.Seconds < service.DigitalHumanMinSeconds || q.Seconds > service.DigitalHumanMaxSeconds {
+		return fmt.Errorf("数字人计费时长须在 %d-%d 秒之间（最低 %d 秒起计，上限 %d 秒）", service.DigitalHumanMinSeconds, service.DigitalHumanMaxSeconds, service.DigitalHumanMinSeconds, service.DigitalHumanMaxSeconds)
+	}
+	return nil
+}
+
 func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudioModel) ([]byte, error) {
 	if q.seedanceConflict() {
 		return nil, errStudioSeedanceConflict
 	}
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
 		return nil, formatVideoModelConstraintError(m, q.Seconds, q.Size)
+	}
+	if service.IsDigitalHumanVideoModel(q.Model) {
+		size, cropMode, err := service.NormalizeDigitalHumanFraming(q.Model, q.Size, q.CropMode)
+		if err != nil {
+			return nil, err
+		}
+		media := slices.Clone(q.Media)
+		if q.First != "" {
+			media = append(media, service.CCVideoMedia{Type: "reference_image", URL: q.First})
+		}
+		for _, v := range q.References {
+			kind := studioMediaKind(v)
+			switch kind {
+			case "video":
+				media = append(media, service.CCVideoMedia{Type: "reference_video", URL: v})
+			case "image":
+				media = append(media, service.CCVideoMedia{Type: "reference_image", URL: v})
+			case "audio":
+				media = append(media, service.CCVideoMedia{Type: "reference_audio", URL: v})
+			default:
+				return nil, errors.New("数字人素材仅支持视频底片、正面人像图或驱动音频")
+			}
+		}
+		for _, item := range media {
+			if strings.HasPrefix(item.URL, "data:image/") && !strings.HasSuffix(item.URL, ";base64,AA==") {
+				if err := validateStudioImage(ctx, item.URL); err != nil {
+					return nil, err
+				}
+			}
+		}
+		body := map[string]any{
+			"model":     q.Model,
+			"prompt":    q.Prompt,
+			"seconds":   q.Seconds,
+			"size":      size,
+			"crop_mode": cropMode,
+			"quote_id":  q.Quote,
+			"media":     media,
+		}
+		if q.CropYRatio != nil {
+			body["crop_y_ratio"] = *q.CropYRatio
+		}
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) > VideoStudioBodyLimit {
+			return nil, errors.New("数字人视频请求不能超过 24 MiB，大视频请先转存为长期资产后通过 asset:// 引用")
+		}
+		if _, err := service.ParseDigitalHumanVideoRequest(ctx, b); err != nil {
+			return nil, err
+		}
+		return b, nil
 	}
 	cc := service.IsCCVideoModel(q.Model)
 	if q.Media != nil && (!cc || q.First != "" || q.Last != "" || len(q.References) != 0) {

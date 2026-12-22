@@ -354,6 +354,7 @@
             :takes="selectedTakes"
             :durations="durations"
             :director-busy="director.isRunning.value"
+            :prepare-digital-human-bind="prepareDigitalHumanBind"
             @close="closeInspector"
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
@@ -361,6 +362,7 @@
             @update-narration="handleUpdateNarration"
             @set-voiceover-audio="handleSetVoiceoverAudio"
             @open-batch-voiceover="openBatchVoiceover"
+            @digital-human-submitted="handleDigitalHumanSubmitted"
             @update-style="handleUpdateStyle"
             @commit-edit="editor.commit()"
             @create-draft="handleCreateDraft"
@@ -1449,6 +1451,22 @@ function syncVideoJobPolling(immediateCheck = false) {
       void editor.refreshBoardSilently()
     }, POLL_INTERVAL_MS)
   }
+}
+
+async function prepareDigitalHumanBind(): Promise<{ readonly boardId: string; readonly revision: number } | null> {
+  if (!editor.board.value || editor.conflict.value) return null
+  if (editor.dirty.value || editor.saving.value || editor.saveUnconfirmed.value) {
+    const ok = await editor.save()
+    if (!ok || editor.conflict.value) return null
+  }
+  const latest = editor.board.value
+  if (!latest) return null
+  return { boardId: latest.id, revision: latest.revision }
+}
+
+function handleDigitalHumanSubmitted(_job: VideoJob) {
+  void editor.refreshBoardSilently()
+  syncVideoJobPolling(false)
 }
 
 function onDocumentVisibilityChange() {

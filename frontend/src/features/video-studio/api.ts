@@ -22,7 +22,7 @@ export interface VideoModel {
   readonly frame_ref_exclusive?: boolean
   readonly registry_revision_id?: string
   readonly label: string
-  readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'cc' | 'goodput' // 'goodput' only for the previous server version.
+  readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'cc' | 'digital_human' | 'goodput' // 'goodput' only for the previous server version.
   readonly duration_mode?: VideoDurationMode
   readonly min_seconds: number
   readonly max_seconds: number
@@ -34,6 +34,11 @@ export interface VideoModel {
   readonly supports_audio?: boolean
   readonly supports_watermark?: boolean
   readonly supports_prompt_extend?: boolean
+  readonly crop_modes?: string[]
+  readonly default_crop_mode?: string
+  readonly supports_plate_video?: boolean
+  readonly supports_portrait_image?: boolean
+  readonly recommended?: boolean
   readonly max_references: number
   readonly max_reference_images?: number
   readonly max_reference_audios?: number
@@ -69,6 +74,26 @@ export function isWanVideoId(id: string): boolean {
     id === 'wan/wan2.7-i2v' ||
     id === 'wan/wan2.7-r2v'
   )
+}
+
+export const DIGITAL_HUMAN_VIDEO_MODEL_IDS = [
+  'dh-latentsync-lite',
+  'dh-infinitetalk-fast',
+  'dh-infinitetalk-pro',
+] as const
+
+export type DigitalHumanVideoModelId = (typeof DIGITAL_HUMAN_VIDEO_MODEL_IDS)[number]
+export type DigitalHumanCropMode = 'avatar_square' | 'none'
+
+export function isDigitalHumanVideoId(id: string): boolean {
+  const normalized = id.trim().toLowerCase()
+  return (DIGITAL_HUMAN_VIDEO_MODEL_IDS as readonly string[]).includes(normalized)
+}
+
+export function isDigitalHumanVideoModel(
+  model: Pick<VideoModel, 'id' | 'provider'> | null | undefined,
+): boolean {
+  return Boolean(model && (model.provider === 'digital_human' || isDigitalHumanVideoId(model.id)))
 }
 
 export { CC_VIDEO_MODEL_IDS, isCCVideoId } from './legacyCC'
@@ -155,6 +180,9 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'seedance-2.0-mini': 'Seedance 2.0 Mini',
   'kling-4.5': '可灵 4.5',
   'kling-4.5-ref': '可灵 4.5 多图参考',
+  'dh-latentsync-lite': '数字人 · 极速口型档',
+  'dh-infinitetalk-fast': '数字人 · 灵动口播档',
+  'dh-infinitetalk-pro': '数字人 · 旗舰精修档',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */
@@ -171,6 +199,11 @@ export function videoModelDisplayName(
   return knownLabels?.[model.id]?.trim() || canonicalVideoModelLabels[model.id] || model.id
 }
 
+export interface VideoMediaInput {
+  readonly type: 'first_frame' | 'last_frame' | 'reference_image' | 'reference_video' | 'reference_audio' | 'reference_voice'
+  readonly url: string
+}
+
 export interface VideoSubmission {
   readonly request_id: string
   readonly model: string
@@ -185,11 +218,14 @@ export interface VideoSubmission {
   readonly first_frame?: string
   readonly last_frame?: string
   readonly references?: string[]
+  readonly media?: VideoMediaInput[]
   readonly native_size?: string
   readonly resolution?: string
   readonly timeout?: number
   readonly extra?: string
   readonly video_mode?: 'edit' | 'extend'
+  readonly crop_mode?: DigitalHumanCropMode
+  readonly crop_y_ratio?: number
 }
 
 export interface VideoJobParameters {
@@ -206,6 +242,9 @@ export interface VideoJobParameters {
   readonly timeout?: number
   readonly has_extra?: boolean
   readonly video_mode?: 'edit' | 'extend'
+  readonly crop_mode?: string
+  readonly crop_y_ratio?: number
+  readonly input_kind?: string
 }
 
 export interface VideoJob {
@@ -340,6 +379,13 @@ export const videoStudio = {
     if (body.first_frame !== undefined) validateVideoImage(body.first_frame)
     if (body.last_frame !== undefined) validateVideoImage(body.last_frame)
     for (const reference of body.references ?? []) validateVideoReference(reference)
+    for (const item of body.media ?? []) {
+      const url = typeof item?.url === 'string' ? item.url.trim() : ''
+      if (!url) throw new TypeError('媒体素材地址不能为空。')
+      if (!url.startsWith('asset://') && !url.startsWith('data:')) {
+        throw new TypeError('媒体素材须为长期资产引用（asset://）或本地上传数据。')
+      }
+    }
     if ((body.model === 'minimax/h3' || body.model === 'minimax/h3-fast') &&
         new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
       throw new RangeError('H3 整个请求（含 Base64 和提示词）不能超过 8 MiB。')

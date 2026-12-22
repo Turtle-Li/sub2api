@@ -498,6 +498,11 @@ type OpenAIGatewayService struct {
 	ccMarginHits     ccMarginBuffer
 	stopDurableVideo func()
 
+	digitalHumanDispatcherFn func() *DigitalHumanDispatcher
+	dhCloseMu                sync.Mutex
+	dhClosed                 bool
+	dhWG                     sync.WaitGroup
+
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
 	usageBillingRepo      UsageBillingRepository

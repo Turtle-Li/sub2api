@@ -250,6 +250,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import {
+  isDigitalHumanVideoModel,
   videoDurationMode,
   videoModelDisplayName,
   videoStudio,
@@ -458,7 +459,7 @@ async function loadModels(): Promise<void> {
       modelsError.value = '当前站点尚未开启视频工作台生成服务。'
       return
     }
-    models.value = res.items ?? []
+    models.value = (res.items ?? []).filter(m => !isDigitalHumanVideoModel(m))
     if (!models.value.length) {
       selectedModelId.value = ''
       return

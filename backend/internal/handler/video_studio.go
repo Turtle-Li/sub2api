@@ -79,7 +79,7 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 		return nil, err
 	}
 	if h.cfg != nil && h.cfg.Gateway.VideoStudioShareConfiguredGroups {
-		for _, id := range []int64{h.cfg.Gateway.VideoStudioUnifiedGroupID, h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID, h.cfg.Gateway.CCVideoGroupID} {
+		for _, id := range []int64{h.cfg.Gateway.VideoStudioUnifiedGroupID, h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID, h.cfg.Gateway.CCVideoGroupID, h.cfg.Gateway.DigitalHumanGroupID} {
 			if id > 0 && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
@@ -274,6 +274,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		studioStop(c, 400, err.Error())
 		return
 	}
+	if err := q.prepareDigitalHuman(ctx, c.GetInt(resolvedAssetAudioDurationMSKey), quoteOnly); err != nil {
+		studioStop(c, 400, err.Error())
+		return
+	}
 	fingerprint := q.fingerprint()
 	var existing service.VideoStudioJob
 	err = service.ErrVideoStudioNotFound
@@ -390,7 +394,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				if resolution == "" {
 					resolution = "default"
 				}
-				response.Success(c, gin.H{
+				quotePayload := gin.H{
 					"model":                 m.ID,
 					"resolution":            resolution,
 					"duration_seconds":      q.Seconds,
@@ -401,7 +405,15 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 					"bonus_balance_allowed": false,
 					"dry_run":               true,
 					"billing":               buildCLIQuoteBillingPayload(eval, "permanent_balance_only"),
-				})
+				}
+				if service.IsDigitalHumanVideoModel(m.ID) {
+					quotePayload["size"] = q.Size
+					quotePayload["crop_mode"] = q.CropMode
+					if params := q.parameters(); params != nil && params.InputKind != "" {
+						quotePayload["input_kind"] = params.InputKind
+					}
+				}
+				response.Success(c, quotePayload)
 				c.Abort()
 				return
 			}
@@ -424,6 +436,8 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		if service.IsCCVideoModel(q.Model) {
 			j.Lane = service.VideoLaneCC
+		} else if service.IsDigitalHumanVideoModel(q.Model) {
+			j.Lane = service.VideoLaneDigitalHuman
 		}
 		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
 		return
@@ -566,6 +580,9 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 	if service.IsCCVideoModel(job.Model) {
 		return service.IsCCVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
+	if service.IsDigitalHumanVideoModel(job.Model) {
+		return service.IsDigitalHumanVideoGroup(g) || service.IsUnifiedVideoGroup(g)
+	}
 	if job.Model == service.KlingVideoModel {
 		return service.IsKlingVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
@@ -633,15 +650,20 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	posterCtx, source := service.WatchStudioPosterSource(service.WithVideoStudioSubmission(ctx, p.job.ID, p.price, p.currency))
 	c.Request = c.Request.WithContext(posterCtx)
 	setActualUpstreamEndpoint(c, EndpointVideos)
-	ep := service.MuseVideoCreate
-	if p.job.IsCCLane() {
-		ep = service.CCVideoCreate
-	} else if service.IsGoodPutVideoModel(p.job.Model) {
-		ep = service.GoodPutVideoCreate
-	} else if p.job.Model == service.KlingVideoModel {
-		ep = service.KlingVideoCreate
+	var r studioResult
+	if p.job.IsDigitalHumanLane() {
+		r = studioJSON(c, func() { h.submitDigitalHumanVideo(c, p.body) })
+	} else {
+		ep := service.MuseVideoCreate
+		if p.job.IsCCLane() {
+			ep = service.CCVideoCreate
+		} else if service.IsGoodPutVideoModel(p.job.Model) {
+			ep = service.GoodPutVideoCreate
+		} else if p.job.Model == service.KlingVideoModel {
+			ep = service.KlingVideoCreate
+		}
+		r = studioJSON(c, func() { h.handleGrokMedia(c, ep, "") })
 	}
-	r := studioJSON(c, func() { h.handleGrokMedia(c, ep, "") })
 	receipt, state, review := studioCreateOutcome(p.job.Model, r)
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -709,6 +731,12 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 			j.Error = &service.VideoStudioJobError{Code: job.FailureCode, Message: job.FailureMessage}
 		}
 	}
+	if j.Status == "failed" && j.Receipt != "" && j.IsDigitalHumanLane() {
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		if job, err := h.gatewayService.FindDigitalHumanVideoJob(c.Request.Context(), key, j.Receipt); err == nil && job != nil && job.State == "failed" && job.FailureCode != "" {
+			j.Error = &service.VideoStudioJobError{Code: job.FailureCode, Message: job.FailureMessage}
+		}
+	}
 	if j.Receipt == "" || j.Status == "expired" || j.Status == "failed" || (j.Status == "completed" && !j.BillingReview && (j.Model != service.MuseVideoModel || j.MediaObjectKey != "")) {
 		response.Success(c, h.studioView(c, j))
 		return
@@ -725,6 +753,10 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	r := studioJSON(c, func() {
 		if j.IsCCLane() {
 			h.readCCVideo(c, j.Receipt, false)
+			return
+		}
+		if j.IsDigitalHumanLane() {
+			h.readDigitalHumanVideo(c, j.Receipt)
 			return
 		}
 		h.handleGrokMedia(c, ep, j.Receipt)
@@ -934,6 +966,11 @@ func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.Vide
 		c.DataFromReader(200, n, ct, body, map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 		return
 	}
+	if j.IsDigitalHumanLane() {
+		// Digital human outputs are archived into MediaCloudService before completion.
+		studioContentPending(c, j.ID, cli)
+		return
+	}
 	if j.Receipt == "" {
 		studioContentPending(c, j.ID, cli)
 		return
@@ -991,7 +1028,7 @@ type studioResult struct {
 }
 
 func applyCCReceiptDetail(j *service.VideoStudioJob, r studioResult) {
-	if !j.IsCCLane() {
+	if !j.IsCCLane() && !j.IsDigitalHumanLane() {
 		return
 	}
 	if j.Status == "running" {
@@ -1033,7 +1070,9 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	case service.KlingVideoModel:
 		matches = service.IsWorkBuddyVideoTaskID(id)
 	default:
-		if service.IsGoodPutWanVideoModel(model) {
+		if service.IsDigitalHumanVideoModel(model) {
+			matches = service.IsDigitalHumanVideoTaskID(id)
+		} else if service.IsGoodPutWanVideoModel(model) {
 			matches = service.IsGoodPutVideoTaskID(id)
 		} else {
 			matches = service.IsCCVideoTaskID(id)
@@ -1052,7 +1091,7 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	case "failed":
 		return "failed", false
 	case "review":
-		if service.IsWorkBuddyVideoTaskID(id) || service.IsCCVideoTaskID(id) {
+		if service.IsWorkBuddyVideoTaskID(id) || service.IsCCVideoTaskID(id) || service.IsDigitalHumanVideoTaskID(id) {
 			return "uncertain", false
 		}
 	}

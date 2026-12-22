@@ -33,11 +33,43 @@ type videoCapability struct {
 
 type videoLimits struct {
 	ccCLILimits
-	supportsMedia, requireSeconds, perKind bool
-	maxPromptChars, maxReferences          int
+	supportsMedia, requireSeconds, perKind, promptOptional bool
+	maxPromptChars, maxReferences                          int
+}
+
+func isDigitalHumanCLIModel(id string) bool {
+	switch id {
+	case "dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro":
+		return true
+	default:
+		return false
+	}
 }
 
 func legacyVideoLimits(id string) videoLimits {
+	if isDigitalHumanCLIModel(id) {
+		imgs := 1
+		if id == "dh-latentsync-lite" {
+			imgs = 0
+		}
+		return videoLimits{
+			ccCLILimits: ccCLILimits{
+				supportsFrames:   false,
+				supportsCombined: false,
+				minSeconds:       5,
+				maxSeconds:       60,
+				images:           imgs,
+				audios:           1,
+				videos:           1,
+			},
+			supportsMedia:  true,
+			requireSeconds: false,
+			perKind:        true,
+			promptOptional: true,
+			maxPromptChars: 2000,
+			maxReferences:  2,
+		}
+	}
 	limits, cc := ccCLIModelLimits[id]
 	if cc {
 		return videoLimits{ccCLILimits: limits, supportsMedia: true, requireSeconds: true, perKind: true,
@@ -82,7 +114,12 @@ func (m videoCapability) limits() videoLimits {
 	if lim.maxSeconds > 0 && lim.minSeconds > lim.maxSeconds {
 		return legacyVideoLimits(m.ID)
 	}
-	lim.requireSeconds = lim.requireSeconds || (lim.minSeconds > 0 && (m.Provider == "cc" || lim.supportsMedia))
+	if m.Provider == "digital_human" || isDigitalHumanCLIModel(m.ID) {
+		lim.supportsMedia = true
+		lim.promptOptional = true
+		lim.requireSeconds = false
+	}
+	lim.requireSeconds = lim.requireSeconds || (!lim.promptOptional && lim.minSeconds > 0 && (m.Provider == "cc" || lim.supportsMedia))
 	if m.Images != nil {
 		lim.images = *m.Images
 	}

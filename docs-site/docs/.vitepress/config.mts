@@ -127,6 +127,7 @@ export default defineConfig({
           items: [
             { text: 'Image Studio · 图像创作', link: '/studio/image-studio' },
             { text: 'Video Studio · 视频创作', link: '/studio/video-studio' },
+            { text: '数字人口播与对口型指南', link: '/studio/digital-human' },
             { text: '无限画布 · AI 导演与一键成片', link: '/studio/creative-canvas' },
             { text: '三大端到端短片实战配方', link: '/studio/workflow-recipes' },
             { text: '视觉 Prompt 与分镜实战手册', link: '/studio/prompt-playbook' },

@@ -200,6 +200,9 @@ func mediaStudioVideoOfficialTiers(model string) []string {
 		}
 		return tiers
 	}
+	if spec, ok := DigitalHumanModelSpecFor(model); ok {
+		return slices.Clone(spec.PriceTiers)
+	}
 	switch model {
 	case GoodPutH3Model:
 		return []string{mediaStudioH3OfficialTier}

@@ -234,7 +234,10 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 	}
 	if lim.maxPromptChars > 0 {
 		prompt, _ := payload["prompt"].(string)
-		if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > lim.maxPromptChars {
+		if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > lim.maxPromptChars || (!lim.promptOptional && strings.TrimSpace(prompt) == "") {
+			if lim.promptOptional {
+				return fmt.Errorf("%s prompt must be valid UTF-8 and at most %d characters", modelName, lim.maxPromptChars)
+			}
 			return fmt.Errorf("%s requires a prompt of 1–%d characters", modelName, lim.maxPromptChars)
 		}
 	}
@@ -322,12 +325,19 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 		if err := validateCCMedia(media, lim); err != nil {
 			return err
 		}
+		if isDigitalHumanCLIModel(modelName) {
+			if err := validateDigitalHumanMedia(modelName, media); err != nil {
+				return err
+			}
+		}
 	}
-	if remote && lim.supportsMedia {
+	if (remote || isDigitalHumanCLIModel(modelName)) && lim.supportsMedia {
 		delete(payload, "first_frame")
 		delete(payload, "last_frame")
 		delete(payload, "references")
-		payload["media"] = media
+		if len(media) > 0 {
+			payload["media"] = media
+		}
 	} else if len(refs) > 0 {
 		payload["references"] = materials
 	}
@@ -408,6 +418,32 @@ func validateCCMedia(media []any, lim videoLimits) error {
 	}
 	if !lim.supportsCombined && framesUsed > 0 && refsUsed > 0 {
 		return errors.New("cannot mix frames with references for this model")
+	}
+	return nil
+}
+
+func validateDigitalHumanMedia(modelName string, media []any) error {
+	var videos, images, audios int
+	for _, item := range media {
+		m, _ := item.(map[string]any)
+		role, _ := m["type"].(string)
+		switch role {
+		case "reference_video":
+			videos++
+		case "reference_image":
+			images++
+		case "reference_audio", "reference_voice":
+			audios++
+		}
+	}
+	if audios != 1 {
+		return errors.New("digital human models require exactly 1 driving audio via --ref-audio (file, asset:// URI, or HTTPS URL)")
+	}
+	if modelName == "dh-latentsync-lite" && images > 0 {
+		return errors.New("dh-latentsync-lite only supports video plates (--ref-video), not portrait images; use dh-infinitetalk-fast or dh-infinitetalk-pro for single-photo input")
+	}
+	if videos+images != 1 {
+		return errors.New("digital human models require either 1 video plate (--ref-video) or 1 portrait image (--ref-image), not both")
 	}
 	return nil
 }
@@ -505,6 +541,10 @@ func lightweightVideoQuotePayload(payload map[string]any) (map[string]any, error
 	if len(fullBytes) > 24<<20 {
 		return nil, errors.New("video payload exceeds the 24 MiB Studio request limit")
 	}
+	modelName, _ := payload["model"].(string)
+	_, hasSeconds := payload["seconds"]
+	preserveAudioForDuration := isDigitalHumanCLIModel(modelName) && !hasSeconds
+
 	out := make(map[string]any, len(payload))
 	for k, v := range payload {
 		if k == "request_id" || k == "quote_id" {
@@ -525,6 +565,10 @@ func lightweightVideoQuotePayload(payload map[string]any) (map[string]any, error
 				cloned := make([]any, len(list))
 				for i, item := range list {
 					if s, ok := item.(string); ok {
+						if preserveAudioForDuration && strings.HasPrefix(s, "data:audio/") {
+							cloned[i] = s
+							continue
+						}
 						slim, err := lightweightMediaQuoteDataURL(s)
 						if err != nil {
 							return nil, fmt.Errorf("references[%d]: %w", i, err)
@@ -542,10 +586,15 @@ func lightweightVideoQuotePayload(payload map[string]any) (map[string]any, error
 				cloned := make([]any, len(list))
 				for i, item := range list {
 					if m, ok := item.(map[string]any); ok {
+						role, _ := m["type"].(string)
 						entry := make(map[string]any, len(m))
 						for mk, mv := range m {
 							if mk == "url" {
 								if s, ok := mv.(string); ok {
+									if preserveAudioForDuration && (role == "reference_audio" || role == "reference_voice") && strings.HasPrefix(s, "data:audio/") {
+										entry[mk] = s
+										continue
+									}
 									slim, err := lightweightMediaQuoteDataURL(s)
 									if err != nil {
 										return nil, fmt.Errorf("media[%d]: %w", i, err)

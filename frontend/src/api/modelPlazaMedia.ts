@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 
-export type MediaPlazaKind = 'image' | 'video' | 'tts'
+export type MediaPlazaKind = 'image' | 'video' | 'digital_human' | 'tts'
 
 export type MediaPlazaAvailability = 'available' | 'temporarily_unavailable' | 'delisted'
 
@@ -84,6 +84,10 @@ export interface MediaPlazaLimits {
   default_seconds?: number
   resolutions?: string[]
   image_sizes?: string[]
+  sizes?: string[]
+  crop_modes?: string[]
+  supports_plate_video?: boolean
+  supports_portrait_image?: boolean
   max_reference_images?: number
   max_reference_audios?: number
   max_reference_videos?: number
@@ -104,6 +108,9 @@ export interface MediaPlazaModel {
   id: string
   label: string
   provider: string
+  recommended?: boolean
+  tags?: string[]
+  best_for?: string
   availability?: MediaPlazaAvailability
   replacement_model?: string
   delisted_at?: string
@@ -132,7 +139,7 @@ export interface MediaPlazaBundleSlot {
   pattern?: string
   leaf_group_id: number
   leaf_group_name?: string
-  leaf_kind: 'chat' | 'image' | 'video' | 'tts' | 'stt'
+  leaf_kind: 'chat' | 'image' | 'video' | 'digital_human' | 'tts' | 'stt'
   model_count: number
   model_preview: string[]
 }

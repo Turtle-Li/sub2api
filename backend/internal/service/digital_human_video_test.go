@@ -1,0 +1,712 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+// makeTestWAV constructs a valid minimal 16-bit mono 8kHz PCM WAV of exact durationSec.
+func makeTestWAV(durationSec float64) []byte {
+	const sampleRate = 8000
+	const bitsPerSample = 16
+	const channels = 1
+	numSamples := int(float64(sampleRate) * durationSec)
+	dataSize := numSamples * channels * (bitsPerSample / 8)
+	buf := bytes.NewBuffer(make([]byte, 0, 44+dataSize))
+	buf.WriteString("RIFF")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(buf, binary.LittleEndian, uint16(channels))
+	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate*channels*(bitsPerSample/8)))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(channels*(bitsPerSample/8)))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(bitsPerSample))
+	buf.WriteString("data")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(dataSize))
+	buf.Write(make([]byte, dataSize))
+	return buf.Bytes()
+}
+
+type fakeDHJobRepo struct {
+	mu          sync.Mutex
+	jobs        map[string]*DigitalHumanVideoJob
+	byPublicID  map[string]*DigitalHumanVideoJob
+	doneCh      chan string
+	failErr     error
+	failReserve error
+}
+
+func newFakeDHJobRepo() *fakeDHJobRepo {
+	return &fakeDHJobRepo{
+		jobs:       make(map[string]*DigitalHumanVideoJob),
+		byPublicID: make(map[string]*DigitalHumanVideoJob),
+		doneCh:     make(chan string, 16),
+	}
+}
+
+func (r *fakeDHJobRepo) DigitalHumanVideoJobs() DigitalHumanVideoJobRepository { return r }
+
+func (r *fakeDHJobRepo) Apply(context.Context, *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+	return &UsageBillingApplyResult{}, nil
+}
+func (r *fakeDHJobRepo) ReserveBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	return nil, nil
+}
+func (r *fakeDHJobRepo) CaptureBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	return nil, nil
+}
+func (r *fakeDHJobRepo) ReleaseBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	return nil, nil
+}
+
+func (r *fakeDHJobRepo) ReserveDigitalHumanJob(_ context.Context, job DigitalHumanVideoJob, _ bool) error {
+	if r.failReserve != nil {
+		return r.failReserve
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := job
+	r.jobs[cp.ID] = &cp
+	r.byPublicID[cp.PublicID] = &cp
+	return nil
+}
+
+func (r *fakeDHJobRepo) FindDigitalHumanJob(_ context.Context, publicID string, userID, keyID, groupID int64) (*DigitalHumanVideoJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j := r.byPublicID[publicID]
+	if j == nil || j.UserID != userID || j.APIKeyID != keyID || j.GroupID != groupID {
+		return nil, nil
+	}
+	cp := *j
+	return &cp, nil
+}
+
+func (r *fakeDHJobRepo) CompleteDigitalHumanJob(_ context.Context, id, provider, externalJobID, mediaObjectKey string, billedSec, estimatedCostUSD float64) (bool, error) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	if j != nil {
+		j.State = "completed"
+		j.Provider = provider
+		j.NativeID = externalJobID
+		j.MediaObjectKey = mediaObjectKey
+		j.BilledSec = billedSec
+		j.EstimatedCostUSD = estimatedCostUSD
+	}
+	r.mu.Unlock()
+	r.doneCh <- "completed:" + id
+	return j != nil, nil
+}
+
+func (r *fakeDHJobRepo) FailDigitalHumanJob(_ context.Context, id, provider, externalJobID, code, message string) (bool, error) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	if j != nil {
+		j.State = "failed"
+		j.Provider = provider
+		j.NativeID = externalJobID
+		j.FailureCode = code
+		j.FailureMessage = message
+	}
+	r.mu.Unlock()
+	r.doneCh <- "failed:" + id
+	return j != nil, r.failErr
+}
+
+func (r *fakeDHJobRepo) ReviewDigitalHumanJob(_ context.Context, id, provider, externalJobID, reason, code, message string) (bool, error) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	if j != nil {
+		j.State = "review"
+		j.Provider = provider
+		j.NativeID = externalJobID
+		j.ReviewReason = reason
+		j.FailureCode = code
+		j.FailureMessage = message
+	}
+	r.mu.Unlock()
+	r.doneCh <- "review:" + id
+	return j != nil, nil
+}
+
+type fakeDHObjectStore struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+	deleted []string
+}
+
+func newFakeDHObjectStore() *fakeDHObjectStore {
+	return &fakeDHObjectStore{objects: make(map[string][]byte)}
+}
+
+func (s *fakeDHObjectStore) Put(_ context.Context, key, _ string, body io.Reader, _ int64) error {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.objects[key] = b
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeDHObjectStore) Open(_ context.Context, key string) (io.ReadCloser, int64, string, error) {
+	s.mu.Lock()
+	b, ok := s.objects[key]
+	s.mu.Unlock()
+	if !ok {
+		return nil, 0, "", ErrStudioThumbnailObjectMissing
+	}
+	return io.NopCloser(bytes.NewReader(b)), int64(len(b)), "video/mp4", nil
+}
+
+func (s *fakeDHObjectStore) Delete(_ context.Context, keys []string) error {
+	s.mu.Lock()
+	for _, k := range keys {
+		delete(s.objects, k)
+		s.deleted = append(s.deleted, k)
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeDHObjectStore) PresignGet(_ context.Context, key, _ string, _ time.Duration) (string, error) {
+	return "https://signed.example.com/" + key + "?sig=1", nil
+}
+
+type dhTestMediaCloudStore struct{}
+
+func (s *dhTestMediaCloudStore) UserMediaCloudPolicy(context.Context, int64) (MediaCloudPolicy, error) {
+	return defaultMediaCloudPolicy(1), nil
+}
+func (s *dhTestMediaCloudStore) UserMediaCloudUsage(context.Context, int64, time.Time) (*UserMediaCloudUsage, error) {
+	return &UserMediaCloudUsage{}, nil
+}
+func (s *dhTestMediaCloudStore) SaveVideoStudioArchive(context.Context, VideoStudioArchiveMetadata) (bool, error) {
+	return true, nil
+}
+func (s *dhTestMediaCloudStore) ListExpiredVideoArchives(context.Context, time.Time, int) ([]MediaCloudAsset, error) {
+	return nil, nil
+}
+func (s *dhTestMediaCloudStore) MarkVideoArchiveDeleted(context.Context, int64, string, string, time.Time) error {
+	return nil
+}
+func (s *dhTestMediaCloudStore) ListOverQuotaUserIDs(context.Context, time.Time, int) ([]int64, error) {
+	return nil, nil
+}
+func (s *dhTestMediaCloudStore) ListUserEvictableMediaAssets(context.Context, int64, time.Time, time.Duration, int) ([]MediaCloudAsset, error) {
+	return nil, nil
+}
+
+func TestDigitalHumanPricingAndGroupOverride(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.DigitalHuman.Enabled = true
+	cfg.Gateway.VideoStudioEnabled = true
+	cfg.Gateway.DigitalHumanGroupID = 77
+
+	billing := NewBillingService(cfg, nil)
+	billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 6.75})
+
+	gw := &OpenAIGatewayService{
+		cfg:            cfg,
+		billingService: billing,
+	}
+
+	g := &Group{
+		ID:                   77,
+		Name:                 "数字人分组",
+		Platform:             PlatformOpenAI,
+		Status:               StatusActive,
+		SubscriptionType:     SubscriptionTypeStandard,
+		AllowImageGeneration: true,
+		RateMultiplier:       1.0,
+		ModelAllowlist: GroupModelAllowlist{
+			Enabled: true,
+			Models: []string{
+				DigitalHumanModelLatentSyncLite,
+				DigitalHumanModelInfiniteTalkFast,
+				DigitalHumanModelInfiniteTalkPro,
+			},
+		},
+	}
+	key := &APIKey{ID: VideoStudioWalletSlot, UserID: 10, GroupID: &g.ID, Group: g}
+
+	// Default suggested rates across SD square, SD full-frame and HD full-frame
+	for _, tc := range []struct {
+		model   string
+		size    string
+		seconds int
+		want    float64
+	}{
+		{DigitalHumanModelLatentSyncLite, "original", 10, 1.2},
+		{DigitalHumanModelLatentSyncLite, "original", 30, 3.6},
+		{DigitalHumanModelInfiniteTalkFast, "480x480", 10, 1.8},
+		{DigitalHumanModelInfiniteTalkFast, "448x832", 10, 2.2},
+		{DigitalHumanModelInfiniteTalkFast, "832x480", 10, 2.2},
+		{DigitalHumanModelInfiniteTalkFast, "720x1280", 10, 3.6},
+		{DigitalHumanModelInfiniteTalkPro, "480x480", 10, 2.4},
+		{DigitalHumanModelInfiniteTalkPro, "448x832", 10, 3.2},
+		{DigitalHumanModelInfiniteTalkPro, "1280x720", 10, 4.8},
+		{DigitalHumanModelInfiniteTalkPro, "448x832", 30, 9.6},
+	} {
+		m := studioModel(tc.model)
+		require.NotRegexp(t, `(?i)latentsync|infinitetalk`, m.Label, "public label must not expose underlying model names")
+		m.KeyID = key.ID
+		m.GroupID = g.ID
+		require.True(t, gw.priceVideoStudioModel(context.Background(), key, &m, 1.0), tc.model)
+		require.Equal(t, PricingCurrencyCNY, m.Currency)
+		got, ok := m.QuoteFor(tc.size, tc.seconds)
+		require.True(t, ok, tc.model)
+		require.InDelta(t, tc.want, got, 1e-6, "%s %s %ds", tc.model, tc.size, tc.seconds)
+		require.Len(t, m.QuoteID, 64)
+	}
+
+	// Admin override via video_model_prices updates quote and pricing_revision
+	mBefore := studioModel(DigitalHumanModelInfiniteTalkFast)
+	mBefore.KeyID, mBefore.GroupID = key.ID, g.ID
+	require.True(t, gw.priceVideoStudioModel(context.Background(), key, &mBefore, 1.0))
+
+	g.VideoModelPrices = map[string]map[string]float64{
+		DigitalHumanModelInfiniteTalkFast: {"480p": 0.25},
+		DigitalHumanModelInfiniteTalkPro:  {"480p": 0.40, "720p": 0.52},
+	}
+	mAfter := studioModel(DigitalHumanModelInfiniteTalkFast)
+	mAfter.KeyID, mAfter.GroupID = key.ID, g.ID
+	require.True(t, gw.priceVideoStudioModel(context.Background(), key, &mAfter, 1.0))
+	fast10, ok := mAfter.QuoteFor("480x480", 10)
+	require.True(t, ok)
+	require.InDelta(t, 2.5, fast10, 1e-6)
+	require.NotEqual(t, mBefore.QuoteID, mAfter.QuoteID)
+
+	mPro := studioModel(DigitalHumanModelInfiniteTalkPro)
+	mPro.KeyID, mPro.GroupID = key.ID, g.ID
+	require.True(t, gw.priceVideoStudioModel(context.Background(), key, &mPro, 1.0))
+	proFull10, ok := mPro.QuoteFor("448x832", 10)
+	require.True(t, ok)
+	require.InDelta(t, 5.2, proFull10, 1e-6)
+}
+
+func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
+	wav3s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(3.2))
+	wav12s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(12.1))
+	wav61s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(61.0))
+
+	// 1. Short audio (3.2s) clamps up to 5s minimum
+	req, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"media":[
+			{"type":"reference_image","url":"https://assets.example.com/portrait.png"},
+			{"type":"reference_audio","url":"`+wav3s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, 5, req.Seconds)
+	require.Equal(t, DigitalHumanInputPortraitImage, req.InputKind)
+	require.Equal(t, "480x480", req.Size)
+	require.Equal(t, "avatar_square", req.CropMode)
+
+	// 1b. Fast tier supports HD full-frame 16:9 / 9:16 with automatic crop_mode=none and 1:1 non-cropped framing
+	reqFastHD, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"size":"1280x720",
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav3s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "1280x720", reqFastHD.Size)
+	require.Equal(t, "none", reqFastHD.CropMode)
+
+	reqSquareNoCrop, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"size":"720x720",
+		"crop_mode":"none",
+		"media":[
+			{"type":"reference_image","url":"https://assets.example.com/portrait.png"},
+			{"type":"reference_audio","url":"`+wav3s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "720x720", reqSquareNoCrop.Size)
+	require.Equal(t, "none", reqSquareNoCrop.CropMode)
+
+	// 2. 12.1s audio rounds up to 13s; submitting seconds=10 is rejected (anti-arbitrage)
+	req13, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-pro",
+		"size":"448x832",
+		"crop_mode":"none",
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav12s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, 13, req13.Seconds)
+	require.Equal(t, DigitalHumanInputPlateVideo, req13.InputKind)
+	require.Equal(t, "448x832", req13.Size)
+	require.Equal(t, "none", req13.CropMode)
+
+	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-pro",
+		"seconds":10,
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav12s+`"}
+		]
+	}`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "13 秒")
+
+	// 3. >60s audio rejected
+	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav61s+`"}
+		]
+	}`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "60 秒上限")
+
+	// 4. LatentSync rejects single portrait image (video plate only)
+	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-latentsync-lite",
+		"seconds":10,
+		"media":[
+			{"type":"reference_image","url":"https://assets.example.com/portrait.png"},
+			{"type":"reference_audio","url":"https://assets.example.com/voice.mp3"}
+		]
+	}`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "仅支持视频底片")
+
+	// 5. Rejects providing both video plate and portrait image simultaneously
+	_, err = ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"seconds":10,
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_image","url":"https://assets.example.com/portrait.png"},
+			{"type":"reference_audio","url":"https://assets.example.com/voice.mp3"}
+		]
+	}`))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "二选一")
+}
+
+func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
+	// Mock HTTPS output + mock worker server (no real network/GPU).
+	outputBytes := []byte("fake-mp4-stream-payload")
+	var workerMu sync.Mutex
+	var lastWorkerReq map[string]any
+	workerMode := "ok"
+	var workerSrv *httptest.Server
+	workerSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/billing":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"month_utc":"` + time.Now().UTC().Format("2006-01") + `","spent_usd":4.59,"budget_usd":30}`))
+		case "/output.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(outputBytes)
+		case "/lipsync":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			workerMu.Lock()
+			lastWorkerReq = body
+			mode := workerMode
+			workerMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch mode {
+			case "ok":
+				_, _ = w.Write([]byte(`{"id":"modal_job_1","output_url":"` + workerSrv.URL + `/output.mp4","duration_sec":10,"billed_sec":35.0,"gpu_name":"H100"}`))
+			case "refuse":
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"busy"}`))
+			case "uncertain":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"id":"modal_job_uncertain","error":"post_crash"}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer workerSrv.Close()
+
+	origClient := dhClient
+	dhClient = workerSrv.Client()
+	defer func() { dhClient = origClient }()
+
+	dhCfg := config.DefaultDigitalHumanConfig()
+	dhCfg.Enabled = true
+	dhCfg.B1Providers = []string{"modal"}
+	dhCfg.ModalEnabled = true
+	dhCfg.ModalEndpointURL = workerSrv.URL + "/lipsync"
+	dhCfg.ModalToken = "test-modal-token"
+	dhCfg.ModalMonthlyFreeBudgetUSD = 28
+	dhCfg.ModalCooldownSeconds = 1
+
+	dispatcher, err := NewDigitalHumanDispatcher(dhCfg)
+	require.NoError(t, err)
+
+	// Verify Modal billing sync updates in-memory spend without waking GPU.
+	summary, err := dispatcher.SyncModalBilling(context.Background())
+	require.NoError(t, err)
+	require.InDelta(t, 4.59, summary.SpentUSD, 1e-6)
+	snap := dispatcher.Snapshot()
+	require.InDelta(t, 4.59, snap.ModalSpentUSD, 1e-6)
+	require.InDelta(t, 23.41, snap.ModalRemainingUSD, 1e-6)
+
+	cfg := &config.Config{}
+	cfg.DigitalHuman = dhCfg
+	cfg.Gateway.VideoStudioEnabled = true
+	cfg.Gateway.DigitalHumanGroupID = 88
+
+	billing := NewBillingService(cfg, nil)
+	billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 6.75})
+	repo := newFakeDHJobRepo()
+	objStore := newFakeDHObjectStore()
+	mcStore := &dhTestMediaCloudStore{}
+
+	gw := &OpenAIGatewayService{
+		cfg:              cfg,
+		billingService:   billing,
+		usageBillingRepo: repo,
+		mediaCloud:       NewMediaCloudService(mcStore, objStore, nil, cfg),
+	}
+	gw.SetDigitalHumanDispatcher(func() *DigitalHumanDispatcher { return dispatcher })
+	defer func() { _ = gw.StopDigitalHumanJobs(context.Background()) }()
+
+	g := &Group{
+		ID:                   88,
+		Platform:             PlatformOpenAI,
+		Status:               StatusActive,
+		SubscriptionType:     SubscriptionTypeStandard,
+		AllowImageGeneration: true,
+		RateMultiplier:       1.0,
+		ModelAllowlist: GroupModelAllowlist{
+			Enabled: true,
+			Models:  []string{DigitalHumanModelInfiniteTalkFast},
+		},
+	}
+	key := &APIKey{ID: VideoStudioWalletSlot, UserID: 42, GroupID: &g.ID, Group: g}
+
+	wav6s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(6.2))
+	req, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{
+		"model":"dh-infinitetalk-fast",
+		"media":[
+			{"type":"reference_video","url":"https://assets.example.com/plate.mp4"},
+			{"type":"reference_audio","url":"`+wav6s+`"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, 7, req.Seconds)
+
+	job, err := gw.SubmitDigitalHumanVideoJob(context.Background(), key, req)
+	require.NoError(t, err)
+	require.True(t, IsDigitalHumanVideoTaskID(job.PublicID))
+	require.Equal(t, "pending", job.State)
+	require.InDelta(t, 1.26, job.HoldAmount, 1e-6) // 7s * 0.18 CNY
+
+	select {
+	case outcome := <-repo.doneCh:
+		require.Equal(t, "completed:"+job.ID, outcome)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async digital human job completion")
+	}
+
+	finished, err := gw.FindDigitalHumanVideoJob(context.Background(), key, job.PublicID)
+	require.NoError(t, err)
+	require.NotNil(t, finished)
+	require.Equal(t, "completed", finished.State)
+	require.Equal(t, "modal", finished.Provider)
+	require.NotEmpty(t, finished.MediaObjectKey)
+
+	// Confirm staging audio object was cleaned up and worker got signed HTTPS URL + 4-step avatar_square params.
+	workerMu.Lock()
+	require.Contains(t, lastWorkerReq["audio_url"], "https://signed.example.com/digital-human-staging/")
+	require.Equal(t, "avatar_square", lastWorkerReq["crop_mode"])
+	require.Equal(t, "480x480", lastWorkerReq["target_size"])
+	require.Equal(t, float64(4), lastWorkerReq["inference_steps"])
+	workerMu.Unlock()
+	objStore.mu.Lock()
+	require.NotEmpty(t, objStore.deleted)
+	objStore.mu.Unlock()
+
+	// Explicit refusal -> fails cleanly and releases hold (refund)
+	workerMu.Lock()
+	workerMode = "refuse"
+	workerMu.Unlock()
+	jobFail, err := gw.SubmitDigitalHumanVideoJob(context.Background(), key, req)
+	require.NoError(t, err)
+	select {
+	case outcome := <-repo.doneCh:
+		require.Equal(t, "failed:"+jobFail.ID, outcome)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for failed digital human job")
+	}
+
+	// Uncertain paid submission -> enters review without auto-refund or replay
+	time.Sleep(1100 * time.Millisecond) // clear 1s test cooldown
+	workerMu.Lock()
+	workerMode = "uncertain"
+	workerMu.Unlock()
+	jobReview, err := gw.SubmitDigitalHumanVideoJob(context.Background(), key, req)
+	require.NoError(t, err)
+	select {
+	case outcome := <-repo.doneCh:
+		require.Equal(t, "review:"+jobReview.ID, outcome)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for review digital human job")
+	}
+	reviewed, err := gw.FindDigitalHumanVideoJob(context.Background(), key, jobReview.PublicID)
+	require.NoError(t, err)
+	require.Equal(t, "review", reviewed.State)
+	require.Equal(t, "dispatch_uncertain", reviewed.ReviewReason)
+
+	require.NoError(t, gw.StopDigitalHumanJobs(context.Background()))
+}
+
+type dhPlazaSettingRepo struct {
+	SettingRepository
+	values map[string]string
+}
+
+func (r *dhPlazaSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func (r *dhPlazaSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+type dhPlazaGroupRepo struct {
+	GroupRepository
+	groups map[int64]*Group
+}
+
+func (r *dhPlazaGroupRepo) GetByID(_ context.Context, id int64) (*Group, error) {
+	g, ok := r.groups[id]
+	if !ok || g == nil {
+		return nil, ErrGroupNotFound
+	}
+	cp := *g
+	return &cp, nil
+}
+
+func (r *dhPlazaGroupRepo) GetByIDLite(ctx context.Context, id int64) (*Group, error) {
+	return r.GetByID(ctx, id)
+}
+
+type dhPlazaAccountRepo struct {
+	AccountRepository
+}
+
+func (r *dhPlazaAccountRepo) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]Account, error) {
+	return nil, nil
+}
+
+func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.DigitalHuman.Enabled = true
+	cfg.Gateway.VideoStudioEnabled = true
+	cfg.Gateway.DigitalHumanGroupID = 91
+
+	settings := NewSettingService(&dhPlazaSettingRepo{
+		values: map[string]string{
+			modelPlazaMediaProjectionSetting: `{"enabled":true,"group_ids":[91],"include_published_bundles":false}`,
+		},
+	}, cfg)
+
+	billing := NewBillingService(cfg, nil)
+	billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 6.75})
+
+	g := &Group{
+		ID:                   91,
+		Name:                 "数字人 / 口播对口型",
+		Description:          "三档数字人模型矩阵",
+		Platform:             PlatformOpenAI,
+		Status:               StatusActive,
+		SubscriptionType:     SubscriptionTypeStandard,
+		AllowImageGeneration: true,
+		RateMultiplier:       1.0,
+		ModelAllowlist: GroupModelAllowlist{
+			Enabled: true,
+			Models:  DigitalHumanModels(),
+		},
+	}
+
+	gw := &OpenAIGatewayService{
+		cfg:            cfg,
+		billingService: billing,
+		accountRepo:    &dhPlazaAccountRepo{},
+	}
+
+	plaza := NewModelPlazaMediaService(&dhPlazaGroupRepo{groups: map[int64]*Group{91: g}}, settings, gw, nil, nil, nil, billing, cfg)
+	catalog, err := plaza.Project(context.Background(), nil, false, nil)
+	require.NoError(t, err)
+	require.Len(t, catalog.Groups, 1)
+	pg := catalog.Groups[0]
+	require.Equal(t, MediaPlazaKindDigitalHuman, pg.Kind)
+	require.Len(t, pg.Models, 3)
+
+	byID := map[string]MediaPlazaModel{}
+	for _, m := range pg.Models {
+		byID[m.ID] = m
+	}
+
+	fast := byID[DigitalHumanModelInfiniteTalkFast]
+	require.True(t, fast.Recommended)
+	require.NotRegexp(t, `(?i)infinitetalk|latentsync`, fast.Label)
+	require.NotNil(t, fast.Limits)
+	require.True(t, fast.Limits.SupportsPlateVideo)
+	require.True(t, fast.Limits.SupportsPortraitImage)
+	require.Equal(t, []string{"480x480", "448x832", "832x480", "720x720", "720x1280", "1280x720"}, fast.Limits.Sizes)
+	require.Len(t, fast.Pricing.Tiers, 3)
+	require.NotNil(t, fast.Example)
+	require.InDelta(t, 1.8, fast.Example.Amount, 1e-6) // 10s * 0.18 CNY
+
+	pro := byID[DigitalHumanModelInfiniteTalkPro]
+	require.NotRegexp(t, `(?i)infinitetalk|latentsync`, pro.Label)
+	require.Len(t, pro.Pricing.Tiers, 3)
+	require.InDelta(t, 0.24, *pro.Pricing.Tiers[0].PricePerSecond, 1e-6)
+	require.InDelta(t, 0.32, *pro.Pricing.Tiers[1].PricePerSecond, 1e-6)
+	require.InDelta(t, 0.48, *pro.Pricing.Tiers[2].PricePerSecond, 1e-6)
+
+	lite := byID[DigitalHumanModelLatentSyncLite]
+	require.NotRegexp(t, `(?i)infinitetalk|latentsync`, lite.Label)
+	require.NotNil(t, lite.Limits)
+	require.True(t, lite.Limits.SupportsPlateVideo)
+	require.False(t, lite.Limits.SupportsPortraitImage)
+	require.InDelta(t, 1.2, lite.Example.Amount, 1e-6) // 10s * 0.12 CNY
+
+	// Capabilities module alias normalization
+	mods, err := NormalizeCapabilityModules("video,dh")
+	require.NoError(t, err)
+	require.Equal(t, []string{"video", "digital_human"}, mods)
+}

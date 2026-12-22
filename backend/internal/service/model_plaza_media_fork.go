@@ -27,9 +27,10 @@ const (
 )
 
 const (
-	MediaPlazaKindImage = "image"
-	MediaPlazaKindVideo = "video"
-	MediaPlazaKindTTS   = "tts"
+	MediaPlazaKindImage        = "image"
+	MediaPlazaKindVideo        = "video"
+	MediaPlazaKindDigitalHuman = "digital_human"
+	MediaPlazaKindTTS          = "tts"
 
 	MediaPlazaAvailabilityAvailable              = "available"
 	MediaPlazaAvailabilityTemporarilyUnavailable = "temporarily_unavailable"
@@ -144,15 +145,19 @@ type MediaPlazaExample struct {
 }
 
 type MediaPlazaLimits struct {
-	MinSeconds         int      `json:"min_seconds,omitempty"`
-	MaxSeconds         int      `json:"max_seconds,omitempty"`
-	DefaultSeconds     int      `json:"default_seconds,omitempty"`
-	Resolutions        []string `json:"resolutions,omitempty"`
-	ImageSizes         []string `json:"image_sizes,omitempty"`
-	MaxReferenceImages int      `json:"max_reference_images,omitempty"`
-	MaxReferenceAudios int      `json:"max_reference_audios,omitempty"`
-	MaxReferenceVideos int      `json:"max_reference_videos,omitempty"`
-	CharCountingRule   string   `json:"char_counting_rule,omitempty"`
+	MinSeconds            int      `json:"min_seconds,omitempty"`
+	MaxSeconds            int      `json:"max_seconds,omitempty"`
+	DefaultSeconds        int      `json:"default_seconds,omitempty"`
+	Resolutions           []string `json:"resolutions,omitempty"`
+	Sizes                 []string `json:"sizes,omitempty"`
+	CropModes             []string `json:"crop_modes,omitempty"`
+	SupportsPlateVideo    bool     `json:"supports_plate_video,omitempty"`
+	SupportsPortraitImage bool     `json:"supports_portrait_image,omitempty"`
+	ImageSizes            []string `json:"image_sizes,omitempty"`
+	MaxReferenceImages    int      `json:"max_reference_images,omitempty"`
+	MaxReferenceAudios    int      `json:"max_reference_audios,omitempty"`
+	MaxReferenceVideos    int      `json:"max_reference_videos,omitempty"`
+	CharCountingRule      string   `json:"char_counting_rule,omitempty"`
 }
 
 type MediaPlazaOfficialPrice struct {
@@ -173,6 +178,9 @@ type MediaPlazaModel struct {
 	ID               string                    `json:"id"`
 	Label            string                    `json:"label"`
 	Provider         string                    `json:"provider"`
+	Recommended      bool                      `json:"recommended,omitempty"`
+	Tags             []string                  `json:"tags,omitempty"`
+	BestFor          string                    `json:"best_for,omitempty"`
 	Pricing          MediaPlazaPricing         `json:"pricing"`
 	Example          *MediaPlazaExample        `json:"example,omitempty"`
 	Limits           *MediaPlazaLimits         `json:"limits,omitempty"`
@@ -346,6 +354,35 @@ func (s *ModelPlazaMediaService) Project(
 		if cg == nil || cg.group == nil || len(cg.models) == 0 {
 			return
 		}
+		if cg.kind == MediaPlazaKindVideo {
+			var regular, dh []cachedMediaPlazaModel
+			for _, cm := range cg.models {
+				if IsDigitalHumanVideoModel(cm.model.ID) {
+					dh = append(dh, cm)
+				} else {
+					regular = append(regular, cm)
+				}
+			}
+			if len(dh) > 0 {
+				seen[gid] = struct{}{}
+				if len(regular) > 0 {
+					regMat := materializeMediaPlazaGroup(&cachedMediaPlazaGroup{group: cg.group, kind: MediaPlazaKindVideo, models: regular}, viaBundleOnly, userRates)
+					if len(regMat.Models) > 0 {
+						outGroups = append(outGroups, regMat)
+					}
+				}
+				dhGroupCopy := *cg.group
+				if len(regular) > 0 {
+					dhGroupCopy.Name = "数字人 / 口播对口型"
+					dhGroupCopy.Description = "支持万能视频底片（推荐）与单张正面人像图直出，按驱动音频向上取整秒数计费（5–60 秒）"
+				}
+				dhMat := materializeMediaPlazaGroup(&cachedMediaPlazaGroup{group: &dhGroupCopy, kind: MediaPlazaKindDigitalHuman, models: dh}, viaBundleOnly, userRates)
+				if len(dhMat.Models) > 0 {
+					outGroups = append(outGroups, dhMat)
+				}
+				return
+			}
+		}
 		mat := materializeMediaPlazaGroup(cg, viaBundleOnly, userRates)
 		if len(mat.Models) == 0 {
 			return
@@ -451,6 +488,9 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	if s.cfg != nil && s.cfg.Gateway.VideoStudioUnifiedGroupID > 0 {
 		addTarget(s.cfg.Gateway.VideoStudioUnifiedGroupID, MediaPlazaKindVideo)
 	}
+	if s.cfg != nil && s.cfg.DigitalHuman.Enabled && s.cfg.Gateway.DigitalHumanGroupID > 0 {
+		addTarget(s.cfg.Gateway.DigitalHumanGroupID, MediaPlazaKindDigitalHuman)
+	}
 	if audioWallet.GroupID > 0 {
 		addTarget(audioWallet.GroupID, MediaPlazaKindTTS)
 	}
@@ -482,6 +522,9 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	loadedGroups := make(map[int64]*Group, len(targetOrder))
 	revInputs := make([]any, 0, 8)
 	revInputs = append(revInputs, policy.Revision, imageWallet, audioWallet, projCfg, videoRevision)
+	if s.cfg != nil {
+		revInputs = append(revInputs, s.cfg.DigitalHuman.Enabled, s.cfg.Gateway.DigitalHumanGroupID)
+	}
 	if hasGraph {
 		revInputs = append(revInputs, graph.RevisionDigest())
 	}
@@ -564,7 +607,7 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 			var models []cachedMediaPlazaModel
 			var projErr error
 			switch kind {
-			case MediaPlazaKindVideo:
+			case MediaPlazaKindVideo, MediaPlazaKindDigitalHuman:
 				models, projErr = s.projectVideoGroupAt(sfCtx, g, policy.Models, registry, now)
 			case MediaPlazaKindImage:
 				models, projErr = s.projectImageGroup(sfCtx, g, imageWallet, policy.Models)
@@ -632,11 +675,17 @@ func inferMediaPlazaGroupKind(cfg *config.Config, g *Group, imageWallet ImageStu
 	if imageWallet.GroupID > 0 && g.ID == imageWallet.GroupID {
 		return MediaPlazaKindImage
 	}
+	if cfg != nil && g.ID > 0 && cfg.Gateway.DigitalHumanGroupID > 0 && g.ID == cfg.Gateway.DigitalHumanGroupID {
+		return MediaPlazaKindDigitalHuman
+	}
 	if cfg != nil && g.ID > 0 && (g.ID == cfg.Gateway.VideoStudioUnifiedGroupID || g.ID == cfg.Gateway.CCVideoGroupID) {
 		return MediaPlazaKindVideo
 	}
 	if audioWallet.GroupID > 0 && g.ID == audioWallet.GroupID {
 		return MediaPlazaKindTTS
+	}
+	if IsDigitalHumanVideoGroup(g) {
+		return MediaPlazaKindDigitalHuman
 	}
 	if isVideoStudioModelOnly(g) || IsUnifiedVideoGroup(g) || IsGoodPutVideoGroup(g) || IsGoodPutWanVideoGroup(g) || IsKlingVideoGroup(g) {
 		return MediaPlazaKindVideo
@@ -817,8 +866,22 @@ func plazaDelistedVideo(m VideoStudioModel, spec ccModelSpec, p MediaStudioModel
 }
 
 func plazaVideoLimits(m VideoStudioModel, resolutions []string) *MediaPlazaLimits {
-	return &MediaPlazaLimits{MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, Resolutions: resolutions,
-		MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos}
+	l := &MediaPlazaLimits{
+		MinSeconds:            m.MinSeconds,
+		MaxSeconds:            m.MaxSeconds,
+		DefaultSeconds:        m.DefaultSeconds,
+		Resolutions:           resolutions,
+		MaxReferenceImages:    m.MaxReferenceImages,
+		MaxReferenceAudios:    m.MaxReferenceAudios,
+		MaxReferenceVideos:    m.MaxReferenceVideos,
+		SupportsPlateVideo:    m.SupportsPlateVideo,
+		SupportsPortraitImage: m.SupportsPortraitImage,
+	}
+	if IsDigitalHumanVideoModel(m.ID) {
+		l.Sizes = slices.Clone(m.Sizes)
+		l.CropModes = slices.Clone(m.CropModes)
+	}
+	return l
 }
 
 func (s *ModelPlazaMediaService) buildCachedVideoModel(
@@ -1006,6 +1069,65 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 		}, true
 	}
 
+	if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
+		tiers := make([]MediaPlazaPricingTier, 0, len(spec.PriceTiers))
+		var exRawRate float64
+		exRes := spec.DefaultSize
+		dhTierLabel := func(tierKey string) string {
+			if len(spec.Sizes) == 1 && spec.Sizes[0] == DigitalHumanSizeOriginal {
+				return "原片无损画幅"
+			}
+			switch tierKey {
+			case VideoBillingResolution480P:
+				return "标清方形 (480×480)"
+			case VideoBillingResolution720P:
+				return "标清全画幅 / 高清方形"
+			case VideoBillingResolution1080P:
+				return "720p 高清全画幅"
+			default:
+				return tierKey
+			}
+		}
+		for _, tierKey := range spec.PriceTiers {
+			rawRate := s.openAIGateway.resolveDigitalHumanRawRate(ctx, key, m.ID, tierKey)
+			if !finitePositiveVideoCost(rawRate) {
+				continue
+			}
+			perSec := preRateAmount(rawRate, 1)
+			ps := perSec
+			tiers = append(tiers, MediaPlazaPricingTier{Label: dhTierLabel(tierKey), PricePerSecond: &ps})
+			if tierKey == DigitalHumanTierForSize(m.ID, spec.DefaultSize) || exRawRate == 0 {
+				exRawRate = rawRate
+				exRes = spec.DefaultSize
+			}
+		}
+		if len(tiers) == 0 || !finitePositiveVideoCost(exRawRate) {
+			return cachedMediaPlazaModel{}, false
+		}
+		return cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:          m.ID,
+				Label:       m.Label,
+				Provider:    m.Provider,
+				Recommended: spec.Recommended,
+				Tags:        slices.Clone(spec.Tags),
+				BestFor:     spec.BestFor,
+				Pricing: MediaPlazaPricing{
+					Mode:     MediaPlazaPricingModePerSecond,
+					Currency: currency,
+					Tiers:    tiers,
+				},
+				Limits:   limits,
+				Official: official,
+			},
+			videoRawRate:     exRawRate,
+			videoConsumption: consumption,
+			videoPolicy:      currencyPolicy,
+			videoExampleRes:  exRes,
+			videoExampleSecs: DigitalHumanDefaultSeconds,
+		}, true
+	}
+
 	if spec, ok := goodPutWanSpec(m.ID); ok {
 		tiers := make([]MediaPlazaPricingTier, 0, len(spec.tiers))
 		var exRawRate float64
@@ -1093,6 +1215,9 @@ func videoModelResolutions(m VideoStudioModel) []string {
 			}
 		}
 		return out
+	}
+	if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
+		return slices.Clone(spec.Sizes)
 	}
 	if spec, ok := goodPutWanSpec(m.ID); ok {
 		out := make([]string, 0, len(spec.tiers))
@@ -1414,7 +1539,7 @@ func materializeMediaPlazaGroup(cg *cachedMediaPlazaGroup, viaBundleOnly bool, u
 	rate := resolveMediaPlazaRate(g, cg.kind, userRates)
 	models := make([]MediaPlazaModel, 0, len(cg.models))
 	// L7: Video Studio hides models when effective video rate is non-positive; match Studio parity.
-	if cg.kind == MediaPlazaKindVideo && !finitePositiveVideoCost(rate.Effective) {
+	if (cg.kind == MediaPlazaKindVideo || cg.kind == MediaPlazaKindDigitalHuman) && !finitePositiveVideoCost(rate.Effective) {
 		return MediaPlazaGroup{
 			ID:            g.ID,
 			Name:          g.Name,
@@ -1464,7 +1589,7 @@ func resolveMediaPlazaRate(g *Group, kind string, userRates map[int64]float64) M
 			mediaInd = &v
 		}
 		effective = resolveImageRateMultiplier(key, base)
-	case MediaPlazaKindVideo:
+	case MediaPlazaKindVideo, MediaPlazaKindDigitalHuman:
 		if g.VideoRateIndependent {
 			v := math.Max(0, g.VideoRateMultiplier)
 			mediaInd = &v
@@ -1489,7 +1614,7 @@ func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel
 	}
 
 	switch kind {
-	case MediaPlazaKindVideo:
+	case MediaPlazaKindVideo, MediaPlazaKindDigitalHuman:
 		if out.Availability == MediaPlazaAvailabilityDelisted || out.Availability == MediaPlazaAvailabilityTemporarilyUnavailable {
 			out.Example = nil
 			return out

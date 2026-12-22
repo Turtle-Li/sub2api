@@ -153,6 +153,132 @@ func (s *MediaCloudService) digitalAssetPrefix() string {
 	return path.Join(base, "digital-assets")
 }
 
+func (s *MediaCloudService) digitalHumanStagingPrefix() string {
+	if s == nil || s.cfg == nil {
+		return "digital-human-staging"
+	}
+	base := strings.Trim(strings.TrimSpace(s.cfg.BatchImage.DeliveryCOSPrefix), "/")
+	if base == "" {
+		return "digital-human-staging"
+	}
+	return path.Join(base, "digital-human-staging")
+}
+
+// StageDigitalHumanInput uploads inline media bytes to an isolated private staging
+// prefix and mints a short-lived signed GET URL for downstream inference workers.
+func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID int64, jobID, role, contentType string, data []byte) (string, string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return "", "", ErrMediaCloudUnavailable
+	}
+	if userID <= 0 || strings.TrimSpace(jobID) == "" || len(data) == 0 {
+		return "", "", errors.New("invalid digital human staging input")
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role == "" || strings.Contains(role, "/") || strings.Contains(role, "..") {
+		return "", "", errors.New("invalid digital human staging role")
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	ext := digitalHumanMediaExt(ct)
+	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/%s_%s%s", userID, strings.TrimSpace(jobID), role, uuid.NewString(), ext))
+	if err := s.objectStore.Put(ctx, key, ct, bytes.NewReader(data), int64(len(data))); err != nil {
+		return "", "", err
+	}
+	presigner, ok := s.objectStore.(mediaCloudPresigner)
+	if !ok || presigner == nil {
+		_ = s.objectStore.Delete(ctx, []string{key})
+		return "", "", ErrMediaCloudUnavailable
+	}
+	signed, err := presigner.PresignGet(ctx, key, role+ext, 15*time.Minute)
+	if err != nil || strings.TrimSpace(signed) == "" {
+		_ = s.objectStore.Delete(ctx, []string{key})
+		return "", "", ErrMediaCloudUnavailable
+	}
+	return key, signed, nil
+}
+
+type mediaCloudPutPresigner interface {
+	PresignPut(ctx context.Context, key string, expires time.Duration) (string, error)
+}
+
+// PresignDigitalHumanOutputPut optionally mints a short-lived PUT URL so workers
+// that support direct upload can deposit MP4 output directly into private staging.
+func (s *MediaCloudService) PresignDigitalHumanOutputPut(ctx context.Context, userID int64, jobID string) (string, string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() || userID <= 0 || strings.TrimSpace(jobID) == "" {
+		return "", "", ErrMediaCloudUnavailable
+	}
+	signer, ok := s.objectStore.(mediaCloudPutPresigner)
+	if !ok || signer == nil {
+		return "", "", ErrMediaCloudUnavailable
+	}
+	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/output_%s.mp4", userID, strings.TrimSpace(jobID), uuid.NewString()))
+	putURL, err := signer.PresignPut(ctx, key, 20*time.Minute)
+	if err != nil || strings.TrimSpace(putURL) == "" {
+		return "", "", ErrMediaCloudUnavailable
+	}
+	return key, putURL, nil
+}
+
+// OpenDigitalHumanStagingObject opens a staged object under digital-human-staging/.
+func (s *MediaCloudService) OpenDigitalHumanStagingObject(ctx context.Context, key string) (io.ReadCloser, int64, string, error) {
+	if !s.DigitalAssetObjectStoreEnabled() {
+		return nil, 0, "", ErrMediaCloudUnavailable
+	}
+	prefix := s.digitalHumanStagingPrefix() + "/"
+	if !strings.HasPrefix(key, prefix) || strings.Contains(key, "..") {
+		return nil, 0, "", errors.New("invalid digital human staging key")
+	}
+	return s.objectStore.Open(ctx, key)
+}
+
+// DeleteDigitalHumanStaging removes temporary staging files after job completion.
+func (s *MediaCloudService) DeleteDigitalHumanStaging(ctx context.Context, keys []string) {
+	if !s.DigitalAssetObjectStoreEnabled() || len(keys) == 0 {
+		return
+	}
+	prefix := s.digitalHumanStagingPrefix() + "/"
+	safe := make([]string, 0, len(keys))
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if strings.HasPrefix(k, prefix) && !strings.Contains(k, "..") {
+			safe = append(safe, k)
+		}
+	}
+	if len(safe) > 0 {
+		_ = s.objectStore.Delete(ctx, safe)
+	}
+}
+
+func digitalHumanMediaExt(contentType string) string {
+	switch contentType {
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/wav", "audio/x-wav":
+		return ".wav"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac":
+		return ".m4a"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/flac":
+		return ".flac"
+	case "audio/webm":
+		return ".webm"
+	default:
+		return ".bin"
+	}
+}
+
 // DigitalAssetObjectStoreEnabled reports whether private object storage is wired
 // for uploading and reading digital asset media files.
 func (s *MediaCloudService) DigitalAssetObjectStoreEnabled() bool {
