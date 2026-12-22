@@ -16,13 +16,15 @@ vi.mock('@/api/digitalAsset', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  const urlObj = URL as unknown as Record<string, unknown>
   if (typeof URL.createObjectURL !== 'function') {
-    ;(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url')
+    urlObj.createObjectURL = vi.fn(() => 'blob:mock-url')
   }
   if (typeof URL.revokeObjectURL !== 'function') {
-    ;(URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn()
+    urlObj.revokeObjectURL = vi.fn()
   }
-  ;(globalThis as unknown as Record<string, unknown>).IntersectionObserver = class {
+  const globalObj = globalThis as unknown as Record<string, unknown>
+  globalObj.IntersectionObserver = class {
     private cb: IntersectionObserverCallback
     constructor(cb: IntersectionObserverCallback) {
       this.cb = cb

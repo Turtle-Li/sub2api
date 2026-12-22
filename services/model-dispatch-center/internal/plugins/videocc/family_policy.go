@@ -172,6 +172,10 @@ func familyDrift(old Spec) bool {
 }
 
 func needsRepair(old Spec) bool {
+	// Archived tiers still own their original metadata until approved cleanup.
+	if len(old.ArchivedResolutions) != 0 {
+		return familyDrift(old)
+	}
 	if old.Min < 1 || old.Default < 1 || len(old.Res) == 0 {
 		return false
 	}

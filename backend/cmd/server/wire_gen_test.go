@@ -53,7 +53,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	schedulerSnapshotSvc := service.NewSchedulerSnapshotService(nil, nil, nil, nil, cfg)
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 
-	cleanup := provideCleanup(
+	lifecycle := provideAppLifecycle(
 		nil, // entClient
 		nil, // redis
 		&service.OpsMetricsCollector{},
@@ -115,7 +115,9 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	)
 
 	require.NotPanics(t, func() {
-		require.NoError(t, cleanup(true))
+		lifecycle.StopBackground()
+		require.NoError(t, lifecycle.Cleanup(true))
+		require.NoError(t, provideCleanupFromLifecycle(lifecycle)(true))
 	})
 }
 

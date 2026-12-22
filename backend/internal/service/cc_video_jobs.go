@@ -42,6 +42,11 @@ func ccArchiveBackoff(attempt int) time.Duration {
 
 type CCVideoJobRepository interface {
 	DurableVideoJobRepository
+	ConsumeCCOverloadRetry(context.Context, string, int) (bool, error)
+	ScheduleCCOverloadRetry(context.Context, DurableVideoJob, time.Duration) (bool, error)
+	ClaimCCOverloadRetry(context.Context) (*DurableVideoJob, error)
+	AttachCCPendingReceipt(context.Context, DurableVideoJob, string, []byte) error
+	FinishCCFailure(context.Context, DurableVideoJob) (bool, error)
 	CCStudioJob(context.Context, int64, string) (VideoStudioJob, error)
 	SaveCCDelivery(context.Context, string, string, []byte) error
 	ReadCCDelivery(context.Context, string) ([]byte, error)
@@ -112,11 +117,13 @@ func CCVideoPublic(j *DurableVideoJob) gin.H {
 			code = "generation_failed"
 		}
 		msg := j.FailureMessage
-		if msg == "" {
+		if code == "upstream_overloaded" {
+			msg = VideoOverloadedMessage
+		} else if msg == "" {
 			msg = VideoFailedMessage
 		}
 		out["error"] = gin.H{"code": code, "message": msg}
-		if code == "upstream_rate_limited" || code == "submission_not_sent" {
+		if code == "upstream_overloaded" || code == "upstream_rate_limited" || code == "submission_not_sent" {
 			out["retry_policy"] = "retry_after_delay"
 			out["charged"] = false
 		}
@@ -231,8 +238,8 @@ func (r *registrySnapshot) canSendCC(a *Account, model string, p CCVideoPlan) bo
 	return false
 }
 
-// Only the caller that committed this reservation may enter dispatch. Neither
-// polling nor recovery contains a path back to the non-idempotent POST.
+// Only the original submitter may enter dispatch. Every additional POST needs
+// a conflict-free terminal rejection and a durable, single-use retry budget.
 func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRepository, a *Account, r *CCVideoRequest, j DurableVideoJob) (*DurableVideoJob, error) {
 	submit, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
@@ -247,10 +254,38 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	if err == nil {
 		stage = "send_upstream"
 		receipt, err = s.sendCC(submit, a, "", body)
+		for err == nil && isCCOverloadFailure(receipt) && j.OverloadRetryCount < ccOverloadMaxRetries {
+			select {
+			case <-submit.Done():
+			case <-time.After(ccOverloadRetryDelay):
+			}
+			if submit.Err() != nil || !runtimegate.SharedWorkAllowed() || !currentRegistry().canSendCC(a, j.Model, j.CCPlan) {
+				break
+			}
+			ok, consumeErr := repo.ConsumeCCOverloadRetry(submit, j.ID, j.OverloadRetryCount)
+			if consumeErr != nil || !ok {
+				break
+			}
+			j.OverloadRetryCount++
+			next, sendErr := s.sendCC(submit, a, "", body)
+			if errors.Is(sendErr, errCCNotSent) {
+				break // still have the preceding definitive overload refusal
+			}
+			receipt, err = next, sendErr
+		}
 	} else {
 		bodyErr = err
 		err = errCCNotSent
 	}
+	if err == nil && receipt.Status != "FAILED" && receipt.Status != "SUCCEEDED" && j.OverloadRetryCount < ccOverloadMaxRetries {
+		j.RetryPayload = r.ccRetryPayload()
+	}
+	return s.finishCCDispatch(ctx, repo, j, receipt, err, stage, bodyErr)
+}
+
+func (s *OpenAIGatewayService) finishCCDispatch(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, receipt ccReceipt, err error, stage string, bodyErr error) (*DurableVideoJob, error) {
+	payload := j.RetryPayload
+	j.RetryPayload = nil
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer stop()
 	if err == nil && receipt.Status != "FAILED" {
@@ -260,7 +295,7 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 				signalCCArchiveWork()
 				return &j, nil
 			}
-		} else if repo.AttachVideoReceipt(save, j.ID, j.PublicID, receipt.ID) == nil {
+		} else if repo.AttachCCPendingReceipt(save, j, receipt.ID, payload) == nil {
 			j.NativeID = receipt.ID
 			j.State = "pending"
 			return &j, nil
@@ -277,9 +312,11 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 		s.noteCCCooldown(save, j.CCPlan.UpstreamModel)
 		triggerCCVideoCatalogRefresh()
 	}
-	if receipt.RateLimited {
+	if isCCOverloadFailure(receipt) {
+		j.FailureCode, j.FailureMessage = "upstream_overloaded", VideoOverloadedMessage
+	} else if receipt.RateLimited {
 		j.FailureCode, j.FailureMessage = "upstream_rate_limited", VideoBusyMessage
-	} else if errors.Is(err, errCCNotSent) {
+	} else if errors.Is(err, errCCNotSent) && j.FailureCode == "" {
 		j.FailureCode, j.FailureMessage = "submission_not_sent", VideoPreparationMessage
 	} else if receipt.Status == "FAILED" && receipt.ChannelUnavailable {
 		j.FailureCode = "model_unavailable_upstream"
@@ -301,7 +338,13 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 		zap.String("upstream_status", receipt.Status),
 		zap.String("reason", reason),
 	)
-	applied, finishErr := repo.FinishVideoJob(save, j.ID, state)
+	var applied bool
+	var finishErr error
+	if state == "failed" {
+		applied, finishErr = repo.FinishCCFailure(save, j)
+	} else {
+		applied, finishErr = repo.FinishVideoJob(save, j.ID, state)
+	}
 	s.afterDurableVideoFinish(save, j, state, applied, finishErr)
 	if !applied || finishErr != nil {
 		state = "review"
@@ -311,12 +354,12 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	if state == "review" && applied && finishErr == nil {
 		j.FailureCode, j.FailureMessage = "outcome_unconfirmed", VideoReviewMessage
 	}
-	if j.FailureCode != "" {
+	if state == "review" && j.FailureCode != "" {
 		_ = repo.RecordCCFailureDetail(save, j.ID, j.FailureCode, j.FailureMessage)
 	}
 	j.State = state
 	if state == "failed" {
-		_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
+		_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), j)
 	}
 	return &j, nil
 }
@@ -419,6 +462,14 @@ func (s *OpenAIGatewayService) reconcileCCStatusOnly(ctx context.Context) {
 		return
 	}
 	if task.Status == "FAILED" && (j.State == "pending" || (j.State == "review" && j.NativeID != "")) {
+		if isCCOverloadFailure(task) {
+			if j.State == "pending" && s.scheduleCCOverloadRetry(ctx, repo, a, *j) {
+				return
+			}
+			j.FailureCode, j.FailureMessage = "upstream_overloaded", VideoOverloadedMessage
+		} else if task.Reason != "" {
+			j.FailureCode, j.FailureMessage = "generation_failed", task.Reason
+		}
 		logger.L().Warn("cc_video.upstream_failed",
 			zap.String("job_id", j.ID),
 			zap.String("public_id", j.PublicID),
@@ -426,10 +477,7 @@ func (s *OpenAIGatewayService) reconcileCCStatusOnly(ctx context.Context) {
 			zap.String("upstream_model", j.CCPlan.UpstreamModel),
 			zap.String("reason", task.Reason),
 		)
-		if task.Reason != "" {
-			_ = repo.RecordCCFailureDetail(ctx, j.ID, "generation_failed", task.Reason)
-		}
-		applied, finishErr := repo.FinishVideoJob(ctx, j.ID, "failed")
+		applied, finishErr := repo.FinishCCFailure(ctx, *j)
 		s.afterDurableVideoFinish(ctx, *j, "failed", applied, finishErr)
 		if applied && finishErr == nil {
 			_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), *j)
@@ -474,6 +522,23 @@ const (
 func (s *OpenAIGatewayService) startCCVideoReconciliation() func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
+	// A retry POST must not borrow a status poller's 12-second deadline.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pass, stop := context.WithTimeout(ctx, time.Minute)
+				s.reconcileCCOverloadRetry(pass)
+				stop()
+			}
+		}
+	}()
 
 	// 1. Status polling + crash-recovery settlement loop.
 	wg.Add(1)

@@ -167,7 +167,10 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 	} else {
 		status, err = provider.Get(ctx, job, account)
 	}
-	if err != nil {
+	// Gemini reports unsupported inline output to callers alongside the final
+	// status. Polling cannot turn that completed operation into a file result.
+	terminalInline := errors.Is(err, ErrBatchImageProviderInlineResultUnsupported) && status != nil && status.InternalState == BatchProviderStateFailed
+	if err != nil && !terminalInline {
 		var failure *batchImageDeliveryFailure
 		if errors.As(err, &failure) {
 			return p.retryDelivery(ctx, job, failure)

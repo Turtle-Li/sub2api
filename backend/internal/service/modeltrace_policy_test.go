@@ -74,6 +74,25 @@ func (f modelTracePolicyFixture) save(t *testing.T, detected string, at time.Tim
 	return record
 }
 
+func (f modelTracePolicyFixture) assertScheduledCycleDispatch(t *testing.T, at time.Time, wantDispatch bool, msg string) {
+	t.Helper()
+	rawExtra, err := json.Marshal(f.repo.account.Extra)
+	require.NoError(t, err)
+	f.repo.accounts = []Account{*f.repo.account}
+	readsBefore := f.repo.reads
+	f.svc.runScheduledCycleAt(context.Background(), at)
+	if wantDispatch {
+		require.Greater(t, f.repo.reads, readsBefore, msg)
+	} else {
+		require.Equal(t, readsBefore, f.repo.reads, msg)
+	}
+	// Restore account extra because this policy fixture leaves accountTestSvc nil,
+	// which causes an expected probe error record when a cycle dispatches.
+	var restored map[string]any
+	require.NoError(t, json.Unmarshal(rawExtra, &restored))
+	f.repo.account.Extra = restored
+}
+
 func TestModelTracePolicyAttribution(t *testing.T) {
 	cfg := ModelTraceGlobalConfig{AllowedDetections: defaultModelTraceAllowedDetections()}
 	for _, test := range []struct{ expected, detected, probeError, verdict string }{
@@ -502,13 +521,11 @@ func TestModelTraceSeverePausePausesMonitoringAndAutoRecoversAfterCooldown(t *te
 	require.Len(t, f.sender.messages, 1)
 	require.Contains(t, f.sender.messages[0], "lijy282189765@gmail.com（ID：55）")
 	require.Contains(t, f.sender.messages[0], "36 小时后")
+	require.Contains(t, f.sender.messages[0], "15 分钟间隔连续复核 2 次")
 
 	// Step 2: during 36h cooldown, scheduled cycle skips probing this account.
-	f.repo.accounts = []Account{*f.repo.account}
-	readsBefore := f.repo.reads
 	now = base.Add(12 * time.Hour)
-	f.svc.runScheduledCycleAt(context.Background(), now)
-	require.Equal(t, readsBefore, f.repo.reads, "monitoring must stay paused during cooldown")
+	f.assertScheduledCycleDispatch(t, now, false, "monitoring must stay paused during cooldown")
 
 	// Step 3: at 36h, inconclusive recovery probe must NOT resume account and defers retry by 1h.
 	now = base.Add(36 * time.Hour)
@@ -547,30 +564,100 @@ func TestModelTraceSeverePausePausesMonitoringAndAutoRecoversAfterCooldown(t *te
 	require.Len(t, f.sender.messages, 2)
 	require.Contains(t, f.sender.messages[1], "复检仍为严重异常")
 
-	// Step 5: cooldown elapses again and scheduled cycle actually triggers a recovery probe.
+	// Step 5: cooldown elapses again and scheduled cycle triggers initial recovery probe.
 	now = autoPause.NextProbeAt
-	f.repo.accounts = []Account{*f.repo.account}
-	readsBefore = f.repo.reads
-	f.svc.runScheduledCycleAt(context.Background(), now)
-	require.Greater(t, f.repo.reads, readsBefore, "recovery probe should run once cooldown elapses")
+	f.assertScheduledCycleDispatch(t, now, true, "recovery probe should run once cooldown elapses")
 
-	// Step 6: healthy recovery probe restores scheduling, clears auto-pause, and sends Feishu recovery notice.
-	now = now.Add(time.Minute)
-	recHealthy, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+	// Step 6: 1st healthy probe must NOT immediately resume; enters 15-minute confirmation stage (1/3).
+	t1 := now.Add(time.Minute)
+	now = t1
+	recHealthy1, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
 		Detector:          modelTraceLMDetector,
 		ExpectedModel:     "gpt-6.3-astra",
 		DetectedModel:     "gpt-6.3-astra",
 		Probability:       0.97,
 		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          t1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "match", recHealthy1.MatchStatus)
+	require.False(t, recHealthy1.AccountResumed)
+	require.Equal(t, 1, recHealthy1.RecoveryConfirmations)
+	require.Equal(t, 3, recHealthy1.RecoveryConfirmTarget)
+	require.False(t, f.repo.account.Schedulable)
+	autoPause = DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+	require.NotNil(t, autoPause)
+	require.Equal(t, 1, autoPause.RecoveryConfirmations)
+	require.Equal(t, 3, autoPause.RecoveryConfirmTarget)
+	require.Equal(t, t1.Add(15*time.Minute), autoPause.NextProbeAt)
+	require.Len(t, f.sender.messages, 2, "must not send resume notice after only 1 healthy probe")
+
+	// Step 7: rapid manual re-test before 15m elapses must NOT advance confirmation or resume.
+	now = t1.Add(5 * time.Minute)
+	recTooEarly, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.98,
+		ProbabilityStatus: "reference_calibrated",
 		TestedAt:          now,
 	})
 	require.NoError(t, err)
-	require.Equal(t, "match", recHealthy.MatchStatus)
-	require.True(t, recHealthy.AccountResumed)
+	require.False(t, recTooEarly.AccountResumed)
+	require.Equal(t, 1, recTooEarly.RecoveryConfirmations)
+	require.False(t, f.repo.account.Schedulable)
+	autoPause = DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+	require.NotNil(t, autoPause)
+	require.Equal(t, 1, autoPause.RecoveryConfirmations)
+	require.Equal(t, t1.Add(15*time.Minute), autoPause.NextProbeAt)
+
+	// Step 8: at +15m (off regular 30m cron), scheduled cycle runs 1st follow-up probe -> 2/3, still paused.
+	t2 := t1.Add(15 * time.Minute)
+	now = t2
+	f.assertScheduledCycleDispatch(t, now, true, "1st 15m follow-up probe should run on schedule")
+
+	recHealthy2, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.96,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          t2,
+	})
+	require.NoError(t, err)
+	require.False(t, recHealthy2.AccountResumed)
+	require.Equal(t, 2, recHealthy2.RecoveryConfirmations)
+	require.Equal(t, 3, recHealthy2.RecoveryConfirmTarget)
+	require.False(t, f.repo.account.Schedulable)
+	autoPause = DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+	require.NotNil(t, autoPause)
+	require.Equal(t, 2, autoPause.RecoveryConfirmations)
+	require.Equal(t, t2.Add(15*time.Minute), autoPause.NextProbeAt)
+	require.Len(t, f.sender.messages, 2)
+
+	// Step 9: at +30m (2nd 15m follow-up), scheduled cycle runs final confirmation probe -> 3/3 resumes scheduling.
+	t3 := t2.Add(15 * time.Minute)
+	now = t3
+	f.assertScheduledCycleDispatch(t, now, true, "2nd 15m follow-up probe should run on schedule")
+
+	recHealthy3, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.97,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          t3,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "match", recHealthy3.MatchStatus)
+	require.True(t, recHealthy3.AccountResumed)
+	require.Equal(t, 3, recHealthy3.RecoveryConfirmations)
+	require.Equal(t, 3, recHealthy3.RecoveryConfirmTarget)
 	require.True(t, f.repo.account.Schedulable)
 	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause)
 	require.Len(t, f.sender.messages, 3)
 	require.Contains(t, f.sender.messages[2], "指纹恢复正常（已自动放开）")
+	require.Contains(t, f.sender.messages[2], "连续 3 次复检正常")
 	require.Contains(t, f.sender.messages[2], "lijy282189765@gmail.com（ID：55）")
 }
 
@@ -595,21 +682,278 @@ func TestModelTraceMinorDriftRecoveryResumesAutoPausedAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, f.repo.account.Schedulable)
 
-	rec, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+	// Pass 1 (initial) & Pass 2 (+15m) must keep scheduling paused; Pass 3 (+30m) resumes.
+	t1 := base.Add(24 * time.Hour)
+	for step, at := range []time.Time{t1, t1.Add(15 * time.Minute), t1.Add(30 * time.Minute)} {
+		rec, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector:          modelTraceLMDetector,
+			ExpectedModel:     "gpt-6.3-astra",
+			DetectedModel:     "gpt-6.2-astra",
+			Probability:       0.91,
+			ProbabilityStatus: "reference_calibrated",
+			TestedAt:          at,
+		})
+		require.NoError(t, err)
+		require.Equal(t, modelTraceSeverityMinor, rec.MismatchSeverity)
+		if step < 2 {
+			require.False(t, rec.AccountResumed)
+			require.False(t, f.repo.account.Schedulable)
+			ap := DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+			require.NotNil(t, ap)
+			require.Equal(t, step+1, ap.RecoveryConfirmations)
+			require.Equal(t, at.Add(15*time.Minute), ap.NextProbeAt)
+			require.Len(t, f.sender.messages, 1)
+		} else {
+			require.True(t, rec.AccountResumed)
+			require.True(t, f.repo.account.Schedulable)
+			require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause)
+			require.Len(t, f.sender.messages, 2)
+			require.Contains(t, f.sender.messages[1], "指纹恢复正常（已自动放开）")
+		}
+	}
+}
+
+func TestModelTraceManualHealthyProbeEnters15MinConfirmationInsteadOfImmediateResume(t *testing.T) {
+	base := time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)
+	now := base
+	f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{
+		Enabled:                   true,
+		CronExpression:            "*/30 * * * *",
+		NotifyOnMismatch:          true,
+		PauseOnMismatch:           true,
+		AutoRecoverPausedAccount:  true,
+		AutoRecoveryCooldownHours: 24,
+	})
+	f.svc.nowFunc = func() time.Time { return now }
+	f.svc.location = time.UTC
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.3-astra"}
+
+	// Severe mismatch pauses account for 24h.
+	_, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
 		Detector:          modelTraceLMDetector,
 		ExpectedModel:     "gpt-6.3-astra",
-		DetectedModel:     "gpt-6.2-astra",
-		Probability:       0.91,
+		DetectedModel:     "gpt-5.6-luna",
+		Probability:       0.99,
 		ProbabilityStatus: "reference_calibrated",
-		TestedAt:          base.Add(24 * time.Hour),
+		TestedAt:          base,
 	})
 	require.NoError(t, err)
-	require.Equal(t, modelTraceSeverityMinor, rec.MismatchSeverity)
-	require.True(t, rec.AccountResumed)
+	require.False(t, f.repo.account.Schedulable)
+
+	// Admin runs a manual test 2h later (inside cooldown) and gets a healthy match -> must NOT resume immediately.
+	tManual := base.Add(2*time.Hour + 7*time.Minute)
+	now = tManual
+	rec1, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.98,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          tManual,
+	})
+	require.NoError(t, err)
+	require.False(t, rec1.AccountResumed)
+	require.False(t, f.repo.account.Schedulable)
+	ap := DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+	require.NotNil(t, ap)
+	require.Equal(t, 1, ap.RecoveryConfirmations)
+	require.Equal(t, tManual.Add(15*time.Minute), ap.NextProbeAt)
+
+	// 14 minutes later: scheduled cycle must NOT probe yet.
+	now = tManual.Add(14 * time.Minute)
+	f.assertScheduledCycleDispatch(t, now, false, "must not probe before 15m confirmation interval")
+
+	// 15 minutes later (minute :22, off both */30 and %10): scheduled cycle dispatches follow-up #1.
+	now = tManual.Add(15 * time.Minute)
+	f.assertScheduledCycleDispatch(t, now, true, "1st follow-up probe must run at +15m")
+	rec2, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.98,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          now,
+	})
+	require.NoError(t, err)
+	require.False(t, rec2.AccountResumed)
+	require.False(t, f.repo.account.Schedulable)
+	ap = DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+	require.NotNil(t, ap)
+	require.Equal(t, 2, ap.RecoveryConfirmations)
+	require.Equal(t, now.Add(15*time.Minute), ap.NextProbeAt)
+
+	// 30 minutes after manual pass (minute :37): scheduled cycle dispatches follow-up #2 -> resumes.
+	now = tManual.Add(30 * time.Minute)
+	f.assertScheduledCycleDispatch(t, now, true, "2nd follow-up probe must run at +30m")
+	rec3, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.98,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          now,
+	})
+	require.NoError(t, err)
+	require.True(t, rec3.AccountResumed)
 	require.True(t, f.repo.account.Schedulable)
 	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause)
-	require.Len(t, f.sender.messages, 2)
-	require.Contains(t, f.sender.messages[1], "指纹恢复正常（已自动放开）")
+}
+
+func TestModelTraceConfirmationRelapseAndInconclusiveReset(t *testing.T) {
+	base := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+
+	t.Run("severe mismatch during confirmation aborts recovery and restarts cooldown", func(t *testing.T) {
+		f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{
+			NotifyOnMismatch:            true,
+			PauseOnMismatch:             true,
+			AutoRecoverPausedAccount:    true,
+			AutoRecoveryCooldownHours:   24,
+			NotificationCooldownMinutes: 60,
+		})
+		f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.3-astra"}
+
+		_, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-5.6-luna",
+			Probability: 0.99, ProbabilityStatus: "reference_calibrated", TestedAt: base,
+		})
+		require.NoError(t, err)
+
+		// Initial healthy check enters confirmation (1/3).
+		t1 := base.Add(24 * time.Hour)
+		_, err = f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-6.3-astra",
+			Probability: 0.96, ProbabilityStatus: "reference_calibrated", TestedAt: t1,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause.RecoveryConfirmations)
+
+		// Follow-up at +15m relapses to severe mismatch -> confirmation reset, cooldown restarted, relapse alert sent.
+		t2 := t1.Add(15 * time.Minute)
+		relapse, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-5.6-luna",
+			Probability: 0.98, ProbabilityStatus: "reference_calibrated", TestedAt: t2,
+		})
+		require.NoError(t, err)
+		require.True(t, relapse.AccountPaused)
+		require.False(t, relapse.AccountResumed)
+		require.False(t, f.repo.account.Schedulable)
+		ap := DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+		require.NotNil(t, ap)
+		require.Zero(t, ap.RecoveryConfirmations)
+		require.Equal(t, 1, ap.RetryCount)
+		require.Equal(t, t2.Add(24*time.Hour), ap.NextProbeAt)
+		require.Len(t, f.sender.messages, 2)
+		require.Contains(t, f.sender.messages[1], "复检确认期再次检出严重异常")
+	})
+
+	t.Run("inconclusive error resets confirmation and retries in 1h while cancel keeps progress", func(t *testing.T) {
+		f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{
+			PauseOnMismatch:           true,
+			AutoRecoverPausedAccount:  true,
+			AutoRecoveryCooldownHours: 24,
+		})
+		f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.3-astra"}
+
+		_, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-5.6-luna",
+			Probability: 0.99, ProbabilityStatus: "reference_calibrated", TestedAt: base,
+		})
+		require.NoError(t, err)
+
+		t1 := base.Add(24 * time.Hour)
+		_, err = f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-6.3-astra",
+			Probability: 0.96, ProbabilityStatus: "reference_calibrated", TestedAt: t1,
+		})
+		require.NoError(t, err)
+
+		// Process shutdown cancellation preserves confirmation progress.
+		_, err = f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "Unknown",
+			ProbabilityStatus: modelTraceProbabilityUnavailable, Error: context.Canceled.Error(), TestedAt: t1.Add(15 * time.Minute),
+		})
+		require.NoError(t, err)
+		ap := DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+		require.Equal(t, 1, ap.RecoveryConfirmations)
+		require.Equal(t, t1.Add(15*time.Minute), ap.NextProbeAt)
+
+		// Upstream error resets confirmation and schedules a 1h retry.
+		tErr := t1.Add(16 * time.Minute)
+		_, err = f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "Unknown",
+			ProbabilityStatus: modelTraceProbabilityUnavailable, Error: "upstream 503", TestedAt: tErr,
+		})
+		require.NoError(t, err)
+		require.False(t, f.repo.account.Schedulable)
+		ap = DecodeModelTraceConfig(f.repo.account.Extra).AutoPause
+		require.Zero(t, ap.RecoveryConfirmations)
+		require.Equal(t, tErr.Add(time.Hour), ap.NextProbeAt)
+	})
+}
+
+func TestModelTraceConfirmationRequiresTriggerModelOnMultiModelAccount(t *testing.T) {
+	base := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{
+		PauseOnMismatch:           true,
+		AutoRecoverPausedAccount:  true,
+		AutoRecoveryCooldownHours: 24,
+	})
+	f.repo.account.Credentials["model_mapping"] = map[string]any{
+		"model-a": "gpt-6.3-astra",
+		"model-b": "gpt-6.2-sol",
+	}
+	f.repo.account.Extra[ModelTraceExtraKey] = &ModelTraceAccountConfig{
+		Models: map[string]*ModelTraceModelConfig{
+			"model-a": {},
+			"model-b": {},
+		},
+	}
+
+	// model-a triggers severe mismatch pause.
+	_, err := f.svc.saveProbeResult(context.Background(), 55, "model-a", &ModelTraceRecord{
+		Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-5.6-luna",
+		Probability: 0.99, ProbabilityStatus: "reference_calibrated", TestedAt: base,
+	})
+	require.NoError(t, err)
+	require.False(t, f.repo.account.Schedulable)
+
+	// model-a passes initial recovery check (1/3).
+	t1 := base.Add(24 * time.Hour)
+	_, err = f.svc.saveProbeResult(context.Background(), 55, "model-a", &ModelTraceRecord{
+		Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-6.3-astra",
+		Probability: 0.97, ProbabilityStatus: "reference_calibrated", TestedAt: t1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause.RecoveryConfirmations)
+
+	// Healthy probe on unrelated model-b after 15m must NOT advance confirmation for trigger model-a.
+	t2 := t1.Add(16 * time.Minute)
+	recOther, err := f.svc.saveProbeResult(context.Background(), 55, "model-b", &ModelTraceRecord{
+		Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.2-sol", DetectedModel: "gpt-6.2-sol",
+		Probability: 0.97, ProbabilityStatus: "reference_calibrated", TestedAt: t2,
+	})
+	require.NoError(t, err)
+	require.False(t, recOther.AccountResumed)
+	require.Zero(t, recOther.RecoveryConfirmations)
+	require.Equal(t, 1, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause.RecoveryConfirmations)
+
+	// Probe on trigger model-a advances to 2/3, then +15m resumes at 3/3.
+	recA2, err := f.svc.saveProbeResult(context.Background(), 55, "model-a", &ModelTraceRecord{
+		Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-6.3-astra",
+		Probability: 0.97, ProbabilityStatus: "reference_calibrated", TestedAt: t2,
+	})
+	require.NoError(t, err)
+	require.False(t, recA2.AccountResumed)
+	require.Equal(t, 2, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause.RecoveryConfirmations)
+
+	recA3, err := f.svc.saveProbeResult(context.Background(), 55, "model-a", &ModelTraceRecord{
+		Detector: modelTraceLMDetector, ExpectedModel: "gpt-6.3-astra", DetectedModel: "gpt-6.3-astra",
+		Probability: 0.97, ProbabilityStatus: "reference_calibrated", TestedAt: t2.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.True(t, recA3.AccountResumed)
+	require.True(t, f.repo.account.Schedulable)
+	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).AutoPause)
 }
 
 func TestModelTraceManualResumeClearsAutoPauseAndRestoresMonitoring(t *testing.T) {

@@ -98,7 +98,7 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 			j.Charged = new(bool)
 		}
 	}
-	if j.Status == "failed" && j.Error != nil && (j.Error.Code == "upstream_rate_limited" || j.Error.Code == "submission_not_sent") {
+	if j.Status == "failed" && j.Error != nil && (j.Error.Code == "upstream_overloaded" || j.Error.Code == "upstream_rate_limited" || j.Error.Code == "submission_not_sent") {
 		j.RetryPolicy = "retry_after_delay"
 		j.Charged = new(bool)
 		j.Message = j.Error.Message
@@ -329,7 +329,8 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 	if spec, ok := registry.models[id]; ok {
 		m.Label = spec.Label
 		m.Provider = "cc"
-		m.Family, m.Tags, m.BestFor, m.DisplayPriority = spec.Family, slices.Clone(spec.Tags), spec.BestFor, spec.DisplayPriority
+		m.Family, m.DisplayPriority = spec.Family, spec.DisplayPriority
+		m.Tags, m.BestFor = spec.visibleGuide()
 		m.Resolutions, m.Ratios = slices.Clone(spec.Resolutions), slices.Clone(spec.Ratios)
 		m.PriceTiers, m.BillingStrategy = spec.priceTiers(), spec.PricingMode
 		m.SupportsMedia, m.FrameRefExclusive, m.RegistryRevisionID = spec.SupportsMedia, spec.FrameRefExclusive, registry.id

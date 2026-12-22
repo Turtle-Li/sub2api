@@ -60,7 +60,7 @@ func (k *Kernel) automatic(p plugin.Proposal) bool {
 }
 
 func (k *Kernel) autoUnavailable(p plugin.Proposal) bool {
-	return p.Domain == "video.cc" && (p.Action == "delist_model" || p.Action == "upsert_model" && p.PureShrink && len(p.RetailTiers) == 0)
+	return p.Domain == "video.cc" && (p.Action == "delist_model" || p.Action == "upsert_model" && p.PureArchive && len(p.RetailTiers) == 0)
 }
 
 func (k *Kernel) events() chan struct{} {
@@ -92,7 +92,7 @@ func (k *Kernel) stop(ctx context.Context, p plugin.Proposal, from, to, why stri
 		}
 		return stopped(why)
 	}
-	if to != "retry_wait" && to != "stale" {
+	if to != "retry_wait" && to != "stale" && !(to == "withdrawn" && k.autoUnavailable(p)) {
 		k.alert(ctx, fmt.Sprintf("模型 %s：%s", p.Observations[0].Model, why))
 	}
 	return stopped(why)
@@ -111,6 +111,9 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 	if errors.As(err, &refusal) && refusal.HTTP >= 400 && refusal.HTTP < 500 && refusal.HTTP != 429 && refusal.HTTP != 408 && refusal.Reason != "VERIFY_PENDING" {
 		if refusal.Reason == "PLAN_MISMATCH" {
 			return k.stop(ctx, p, from, "stale", "审批依据已更新。")
+		}
+		if (k.autoUnavailable(p) || p.Cleanup()) && (refusal.Reason == "TIER_SHRINK_EVIDENCE_STALE" || refusal.Reason == "ARCHIVE_EVIDENCE_STALE") {
+			return k.stop(ctx, p, from, "stale", "上游缺失证据已变化，暂停本次操作。")
 		}
 		if strings.Contains(refusal.Reason, "cooldown") || refusal.Reason == "CATALOG_UNAVAILABLE" || refusal.Reason == "TIER_SHRINK_EVIDENCE_STALE" {
 			return k.stop(ctx, p, from, "retry_wait", k.planReason(p, refusal.Reason, ""))
@@ -180,6 +183,9 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		return k.stop(ctx, p, "draft", "retry_wait", "主站方案不完整或已过期。")
 	}
 	reasons := string(plugin.JSON([]any{v.Blockers, v.Errors}))
+	if (k.autoUnavailable(p) || p.Cleanup()) && (strings.Contains(reasons, "TIER_SHRINK_EVIDENCE_STALE") || strings.Contains(reasons, "ARCHIVE_EVIDENCE_STALE") || strings.Contains(reasons, "DELIST_EVIDENCE_STALE")) {
+		return k.stop(ctx, p, "draft", "stale", "上游缺失证据已变化，暂停本次操作。")
+	}
 	if strings.Contains(reasons, "DELIST_EVIDENCE_STALE") {
 		return k.failure(ctx, p, "draft", mainclient.ErrDelist)
 	}

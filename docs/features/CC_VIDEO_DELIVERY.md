@@ -51,7 +51,7 @@ go test -race -tags integration -v ./internal/repository -run 'Test(CCVideoMargi
 ## 告警与客户端重试
 
 - 先执行前向迁移 `fork_202612181500_video_incidents_and_health.sql` 与 `fork_202612182330_disable_admin_alert_emails.sql`。全部 `ops_alert_rules`、`ops_email_notification_config.alert.enabled` 与 `account_quota_notify_enabled` 关闭管理员提醒邮件；CC、GoodPut、WorkBuddy、HiAPI 和 Muse 任务事故及 CC 渠道健康仅经 `ops_alert_deliveries` 飞书投递队列在事件仍为 `firing` 异常态时发送（投递前已恢复 `resolved` 直接跳过）；按静默与事件去重。HiAPI、Muse 扫描复核及超时任务，管理员确认终态后消警。CC 新增提交待核实 `submit_review`、生成超过 30 分钟 `generation_stalled`、归档后 3 分钟未结算 `settle_stalled`。
-- 渠道健康事件按规则、类型和维度只保留一个进行中事件。模型下架、档位不可用、价格异常随目录恢复消警；连续 3 次目录同步失败告警，成功恢复。模型冷却 5 分钟，上海拒绝域名在成功或 30 分钟无新拒绝后恢复。告警只用本地模型/档位、任务标识或校验过的域名，不复制上游原文。
+- 渠道健康事件按规则、类型和维度只保留一个进行中事件。`tier_unavailable`、`model_delisted`、`model_cooldown` 仅保留目录和管理诊断，不再创建告警事件；同步时自动收口这三类旧 `firing`。价格异常随目录恢复消警；连续 3 次目录同步失败告警，成功恢复。上海拒绝域名在成功或 30 分钟无新拒绝后恢复。资金、毛利及实际交付和冻结事故不因静默停售而降级。告警只用本地模型/档位、任务标识或校验过的域名，不复制上游原文。
 - 仅明确未提交或已拒绝并解冻才提示本次未扣费、`retry_after_delay`。回执不明时费用暂冻结；成片未就绪时查询原任务。两者均 `poll_only`、`resubmit_allowed=false`，不得以超时或 429 单独推断可重发。
 
 ## 值班操作

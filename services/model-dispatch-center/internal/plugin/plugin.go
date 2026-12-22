@@ -70,19 +70,22 @@ type Evidence struct {
 }
 
 type Observation struct {
-	ShrinkRes                    string   `json:",omitempty"`
-	SnapshotHash, Issue          string   `json:",omitempty"`
-	Unavailable, NoVideo         []string `json:",omitempty"`
-	Internal                     bool     `json:",omitempty"`
-	Restore, Repair, Structural  bool     `json:",omitempty"`
-	Policy, Capability, Presence string   `json:",omitempty"`
-	SKU, Model, Tier             string
-	NewModel                     bool
-	Missing                      bool `json:",omitempty"`
-	Costs, Previous              []json.Number
-	Detail                       json.RawMessage
-	Risk                         RiskLevel
-	Lower                        bool
+	RestoreRes, CleanupKey, CleanupRes string   `json:",omitempty"`
+	RetentionDays                      int      `json:",omitempty"`
+	ArchiveSeen                        []string `json:",omitempty"`
+	ShrinkRes                          string   `json:",omitempty"`
+	SnapshotHash, Issue                string   `json:",omitempty"`
+	Unavailable, NoVideo               []string `json:",omitempty"`
+	Internal                           bool     `json:",omitempty"`
+	Restore, Repair, Structural        bool     `json:",omitempty"`
+	Policy, Capability, Presence       string   `json:",omitempty"`
+	SKU, Model, Tier                   string
+	NewModel                           bool
+	Missing                            bool `json:",omitempty"`
+	Costs, Previous                    []json.Number
+	Detail                             json.RawMessage
+	Risk                               RiskLevel
+	Lower                              bool
 }
 
 type CardRow struct {
@@ -103,7 +106,7 @@ type Proposal struct {
 	BatchID, Diff, Reason         string          `json:",omitempty"`
 	RetailTiers                   []string        `json:",omitempty"`
 	LadderTiers                   []string        `json:",omitempty"`
-	PureShrink                    bool            `json:",omitempty"`
+	PureArchive                   bool            `json:",omitempty"`
 	Required                      int             `json:",omitempty"`
 	IntentID                      int64           `json:",omitempty"`
 	Kind, StructureHash, CostHash string          `json:",omitempty"`
@@ -115,6 +118,10 @@ type Proposal struct {
 	Summary                       string
 	Video                         json.RawMessage `json:"video_payload,omitempty"`
 	LLM                           json.RawMessage `json:"llm_payload,omitempty"`
+}
+
+func (p Proposal) Cleanup() bool {
+	return p.Domain == "video.cc" && (p.Action == "cleanup_tiers" || p.Action == "archive_model")
 }
 
 func (p Proposal) Request(site string) (string, []byte, error) {

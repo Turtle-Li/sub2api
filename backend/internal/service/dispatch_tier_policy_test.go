@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,22 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDispatchLeaseBounds(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	d := &DispatchRuntime{db: db}
+	for _, ttl := range []int{0, 1, 30, 180, 600, 601} {
+		valid := ttl >= 1 && ttl <= 600
+		if valid {
+			mock.ExpectQuery("INSERT INTO dispatch_leases").WithArgs("dispatch_leader", "holder", ttl).WillReturnRows(sqlmock.NewRows([]string{"holder", "expires", "token"}).AddRow("holder", time.Now().Add(time.Duration(ttl)*time.Second), 1))
+		}
+		_, err = d.lease(t.Context(), []byte(fmt.Sprintf(`{"lease_key":"dispatch_leader","holder_id":"holder","ttl_seconds":%d}`, ttl)))
+		require.Equal(t, valid, err == nil, "ttl=%d: %v", ttl, err)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
 
 func expectLegacyLease(mock sqlmock.Sqlmock) {
 	mock.ExpectExec("LOCK TABLE dispatch_leases").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -30,6 +47,9 @@ func TestDispatchTierGuardBoundaries(t *testing.T) {
 		prev := old.models[id]
 		card := &g.Cards[0]
 		u := req.Video.Updates[0]
+		if id == CCVideoKling45RefModel {
+			u.Tiers = dispatchTiers(card, prev) // explicit manual-card writes remain protected
+		}
 		for _, owner := range []string{"", "manual"} {
 			card.ManagedBy = owner
 			var allowed dispatchPlan
@@ -70,7 +90,7 @@ func TestDispatchTierLossEvidence(t *testing.T) {
 	removed := removedTiers(old.models[id], req.Video.Model)
 	x := old.skus[id][1]
 	for _, source := range []string{"gone", "active", "pending", "known", "discovered", "conflict", "expired", "empty"} {
-		s := &ccCatalogSnapshot{SyncedAt: time.Now(), Models: map[string]ccCatalogEntry{"other": {}}, ActiveSKUs: map[string][]ccSKU{id: req.Video.SKUs}}
+		s := &ccCatalogSnapshot{SyncedAt: time.Now(), Models: map[string]ccCatalogEntry{"other": {}}, ActiveSKUs: map[string][]ccSKU{id: {req.Video.SKUs[0]}}}
 		var pending map[string]bool
 		switch source {
 		case "active":
@@ -188,9 +208,13 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 	switch id {
 	case CCVideoKling45RefModel:
 		m.Resolutions = []string{"480p"}
-		m.Tags = []string{"最高480P"}
-		skus = slices.DeleteFunc(skus, func(x ccSKU) bool { return x.Resolution == "1080p" })
-		nextPrices = map[string]float64{"480p:base": 4.4, "480p:step": .18}
+		at := time.Now().UTC()
+		m.ArchivedResolutions = map[string]time.Time{"1080p": at}
+		for i := range skus {
+			if skus[i].Resolution == "1080p" {
+				skus[i].Status, skus[i].ArchivedAt = "archived", &at
+			}
+		}
 	case CCVideoFlashModel:
 		for i, x := range skus {
 			if x.UpstreamUnit == "request" {
@@ -250,8 +274,13 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			next, err := candidateRegistry(old, req)
 			require.NoError(t, err)
 			snap := freshCCFixture(next)
+			snap.ActiveSKUs = map[string][]ccSKU{}
 			snap.Models = map[string]ccCatalogEntry{}
 			for _, x := range req.Video.SKUs {
+				if x.Status == "archived" {
+					continue
+				}
+				snap.ActiveSKUs[id] = append(snap.ActiveSKUs[id], x)
 				snap.Models[x.ID] = ccCatalogEntry{ModelPrice: x.UpstreamCost, SupportsReferenceVideo: x.Material == "all"}
 			}
 			ccVideoCatalog.Lock()
@@ -271,6 +300,9 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 				mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 				mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 				for _, x := range req.Video.SKUs {
+					if x.Status == "archived" {
+						continue
+					}
 					mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs(x.ID, x.UpstreamCost).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
 					if x.Status == "canary" {
 						mock.ExpectQuery("SELECT EXISTS.*dispatch_probe_ledger").WillReturnRows(sqlmock.NewRows([]string{"passed"}).AddRow(true))
@@ -299,7 +331,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			if id == "seedance-2.6" {
 				require.Contains(t, p.Denials, "tier_ladder_reprice_requires_l2")
 			}
-			if id != CCVideoFlashModel && id != "seedance-2.6" {
+			if id == CCVideo20Model {
 				require.Contains(t, p.Denials, "manual_card_tier_change_requires_l2")
 			}
 			mock.ExpectBegin()
@@ -311,7 +343,21 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			checks()
 			pointer := sqlmock.NewRows([]string{"id", "version"})
 			capture := tierPolicyArg(func(v driver.Value) bool { pointer.AddRow(v, 2); return true })
-			mock.ExpectExec("INSERT INTO video_model_registry_revisions").WithArgs(capture, old.id, raw(next.payload), ccHash(next.payload), next.payload.RequiredCapability, "dispatch").WillReturnResult(sqlmock.NewResult(0, 1))
+			persisted := sqlmock.NewRows([]string{"payload", "sha", "cap"})
+			capturePayload := tierPolicyArg(func(v driver.Value) bool {
+				var actual VideoModelRegistryPayload
+				s, ok := v.(string)
+				if !ok || json.Unmarshal([]byte(s), &actual) != nil || actual.Models[0].SpecSHA256 != next.models[id].SpecSHA256 {
+					return false
+				}
+				if id != CCVideoKling45RefModel && raw(actual) != raw(next.payload) {
+					return false
+				}
+				next.payload = actual
+				persisted.AddRow(v, ccHash(actual), actual.RequiredCapability)
+				return true
+			})
+			mock.ExpectExec("INSERT INTO video_model_registry_revisions").WithArgs(capture, old.id, capturePayload, tierPolicyArg(func(v driver.Value) bool { return v == ccHash(next.payload) }), next.payload.RequiredCapability, "dispatch").WillReturnResult(sqlmock.NewResult(0, 1))
 			exec("UPDATE video_model_registry_models")
 			exec("INSERT INTO video_model_registry_models")
 			exec("UPDATE video_model_registry_pointer")
@@ -344,7 +390,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			} else {
 				mock.ExpectCommit()
 				mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnRows(pointer)
-				mock.ExpectQuery("SELECT payload,sha256").WillReturnRows(sqlmock.NewRows([]string{"payload", "sha", "cap"}).AddRow(raw(next.payload), ccHash(next.payload), next.payload.RequiredCapability))
+				mock.ExpectQuery("SELECT payload,sha256").WillReturnRows(persisted)
 				mock.ExpectQuery("SELECT EXISTS.*video_model_registry_pointer").WillReturnRows(sqlmock.NewRows([]string{"matches"}).AddRow(true))
 				groups(after)
 				expectPublicationStatus(mock, publicationVerified)
@@ -363,8 +409,8 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 				} else {
 					require.Empty(t, after.card(id).ManagedBy)
 				}
-				require.Equal(t, req.Video.SKUs, currentRegistry().skus[id])
-				if id == CCVideoFlashModel {
+				require.Equal(t, next.payload.SKUs, currentRegistry().skus[id])
+				if id == CCVideoFlashModel || id == CCVideoKling45RefModel {
 					require.Equal(t, g.Cards, after.Cards)
 				} else {
 					require.Equal(t, u.Tiers, dispatchTiers(after.card(id), req.Video.Model))
@@ -407,7 +453,7 @@ func TestDispatchAutoUnavailableGate(t *testing.T) {
 		return identity, savedDispatchPlan{Proposal: req, Plan: plan}, apply
 	}
 
-	t.Run("pure_tier_shrink_allowed_with_l1_disabled", func(t *testing.T) {
+	t.Run("pure_archive_allowed_with_l1_disabled", func(t *testing.T) {
 		old, g, req := tierPolicyFixture(t, CCVideoKling45RefModel)
 		next, err := candidateRegistry(old, req)
 		require.NoError(t, err)

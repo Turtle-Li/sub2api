@@ -188,7 +188,7 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	mock.ExpectExec("INSERT INTO video_model_registry_revisions").WithArgs(
 		lifecycleArg(func(v driver.Value) bool { pointer.AddRow(v, 2); return true }), seedRevision,
 		lifecycleArg(func(v driver.Value) bool { payload = v.(string); return true }),
-		lifecycleArg(func(v driver.Value) bool { revision.AddRow(payload, v, RegistryCapability); return true }), RegistryCapability, "dispatch").WillReturnResult(sqlmock.NewResult(1, 1))
+		lifecycleArg(func(v driver.Value) bool { revision.AddRow(payload, v, 2); return true }), 2, "dispatch").WillReturnResult(sqlmock.NewResult(1, 1))
 	exec("UPDATE video_model_registry_models SET status")
 	for range compiledSeed.payload.Models {
 		exec("INSERT INTO video_model_registry_models.*replacement_model,delisted_at,plaza_notice_until")

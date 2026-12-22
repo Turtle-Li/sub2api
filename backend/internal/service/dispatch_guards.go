@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,11 +34,18 @@ func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelMode
 	if c == nil || c.ManagedBy == "dispatch" {
 		return
 	}
+	if action == "cleanup_tiers" && validArchivePrices(action, old, next, dispatchTiers(c, old), u.Tiers) {
+		// The plan independently enforces card locks and exact L2 approval.
+		return
+	}
 	structural := action == "upsert_model" && old.ID == next.ID && len(old.Resolutions) > 0 && !slices.Equal(old.Resolutions, next.Resolutions)
+	if structural && len(u.Tiers) == 0 && slices.Equal(slices.Sorted(slices.Values(old.pricedSpec().Resolutions)), slices.Sorted(slices.Values(next.pricedSpec().Resolutions))) {
+		return // Archive/restore without touching the original card.
+	}
 	if len(u.Tiers) == 0 && action != "update_price" && !structural {
 		return
 	}
-	if structural && (c.LockedUntil == nil || !time.Now().Before(*c.LockedUntil)) && retainedPricesMatch(dispatchTiers(c, old), u.Tiers, old, next) {
+	if structural && (c.LockedUntil == nil || !time.Now().Before(*c.LockedUntil)) && retainedPricesMatch(dispatchTiers(c, old), u.Tiers, old.pricedSpec(), next.pricedSpec()) {
 		p.deny("manual_card_tier_change_requires_l2")
 		return
 	}
@@ -187,14 +195,15 @@ func sameSKUSet(a, b []ccSKU) bool {
 
 // Allow unattended stop-loss only when upstream channels are confirmed unavailable:
 //  1. delist_model (live delistEvidence is already enforced in dispatchPlan)
-//  2. pure tier shrink upsert_model removing unavailable resolutions only, with zero
-//     added tiers, zero retained SKU changes, and zero retained retail price edits.
+//  2. pure tier archival: no SKU deletion, price/card writes or unrelated edits.
 func isAutoUnavailableAction(old, next *registrySnapshot, req dispatchProposal, groups map[int64]dispatchGroup) bool {
 	if req.Domain != "video.cc" || req.Video == nil || old == nil || next == nil {
 		return false
 	}
 	if req.Action == "delist_model" {
-		return true
+		return len(req.Video.SKUs) == 0 && !slices.ContainsFunc(req.Video.Updates, func(u dispatchUpdate) bool {
+			return u.Action != "remove" || len(u.Tiers) != 0 || u.CardRevision != nil || u.CardHash != ""
+		})
 	}
 	if req.Action != "upsert_model" || len(req.Video.Updates) == 0 {
 		return false
@@ -208,19 +217,31 @@ func isAutoUnavailableAction(old, next *registrySnapshot, req dispatchProposal, 
 	if len(removed) == 0 || len(nextModel.Resolutions) == 0 {
 		return false
 	}
-	for _, r := range nextModel.Resolutions {
-		if !slices.Contains(oldModel.Resolutions, r) {
+	want := oldModel
+	want.Resolutions = slices.DeleteFunc(slices.Clone(oldModel.Resolutions), func(r string) bool { return slices.Contains(removed, r) })
+	want.ArchivedResolutions = maps.Clone(oldModel.ArchivedResolutions)
+	if want.ArchivedResolutions == nil {
+		want.ArchivedResolutions = map[string]time.Time{}
+	}
+	want.SpecSHA256 = nextModel.SpecSHA256
+	expectedSKUs := slices.Clone(old.skus[oldModel.ID])
+	for _, res := range removed {
+		at, ok := nextModel.ArchivedResolutions[res]
+		if !ok || at.IsZero() {
 			return false
 		}
+		want.ArchivedResolutions[res] = at
+		for j := range expectedSKUs {
+			if expectedSKUs[j].Resolution == res {
+				expectedSKUs[j].Status, expectedSKUs[j].ArchivedAt = "archived", &at
+			}
+		}
 	}
-	expectedSKUs := slices.DeleteFunc(slices.Clone(old.skus[oldModel.ID]), func(s ccSKU) bool {
-		return slices.Contains(removed, s.Resolution)
-	})
-	if len(expectedSKUs) == 0 || !sameSKUSet(expectedSKUs, next.skus[oldModel.ID]) {
+	if ccHash(want) != ccHash(nextModel) || !sameSKUSet(expectedSKUs, next.skus[oldModel.ID]) {
 		return false
 	}
 	for _, u := range req.Video.Updates {
-		if u.Action != "keep" || len(u.Tiers) == 0 {
+		if u.Action != "keep" || len(u.Tiers) != 0 || u.CardRevision != nil || u.CardHash != "" {
 			return false
 		}
 		g, ok := groups[u.Group]
@@ -228,7 +249,7 @@ func isAutoUnavailableAction(old, next *registrySnapshot, req dispatchProposal, 
 			return false
 		}
 		c := g.card(oldModel.ID)
-		if c == nil || !retainedPricesMatch(dispatchTiers(c, oldModel), u.Tiers, oldModel, nextModel) {
+		if c == nil {
 			return false
 		}
 	}
@@ -257,6 +278,18 @@ func tierShrinkEvidence(current *registrySnapshot, model string, removed []strin
 		_, newSKU := snap.Discovered[sku.ID]
 		_, conflict := snap.Conflicts[sku.ID]
 		if known || newSKU || conflict {
+			return false
+		}
+	}
+	// A replacement channel can be discoverable before it has a registry ID.
+	// Match the same CC naming convention as the dispatch compiler.
+	for id := range snap.Discovered {
+		if discoveredInScope(id, model, removed) {
+			return false
+		}
+	}
+	for id := range snap.Conflicts {
+		if discoveredInScope(id, model, removed) {
 			return false
 		}
 	}

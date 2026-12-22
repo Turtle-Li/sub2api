@@ -2,15 +2,54 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"time"
 )
 
 type cleanupStep struct {
 	name string
 	fn   func() error
+}
+
+// newPhasedLifecycle lets background work wind down during a long handoff.
+// The join is itself a bounded phase-1 producer: a stuck worker must never
+// block HTTP shutdown or allow the settlement chain to close underneath it.
+func newPhasedLifecycle(background func(context.Context) []cleanupStep, cleanup func(context.Context, bool, cleanupStep) error) *AppLifecycle {
+	var stopOnce, cleanupOnce sync.Once
+	var stopErr, cleanupErr error
+	stop := func() {
+		stopOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			steps := background(ctx)
+			errs := make([]error, len(steps))
+			var wg sync.WaitGroup
+			for i, step := range steps {
+				wg.Go(func() {
+					if err := step.fn(); err != nil {
+						errs[i] = fmt.Errorf("%s: %w", step.name, err)
+					}
+				})
+			}
+			wg.Wait()
+			stopErr = errors.Join(errs...)
+		})
+	}
+	return &AppLifecycle{StopBackground: stop, Cleanup: func(ingressDrained bool) error {
+		cleanupOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cleanupErr = cleanup(ctx, ingressDrained, cleanupStep{"StopBackground", func() error {
+				stop()
+				return stopErr
+			}})
+		})
+		return cleanupErr
+	}}
 }
 
 // executePhasedCleanup executes the strict causal shutdown sequence under ctx:
@@ -75,11 +114,13 @@ func executePhasedCleanup(
 				doneCh <- stepResult{name: s.name, err: s.fn()}
 			}()
 		}
+		succeeded := true
 		for len(pending) > 0 {
 			select {
 			case res := <-doneCh:
 				delete(pending, res.name)
 				if res.err != nil {
+					succeeded = false
 					recordFailure(res.name, res.err)
 				} else {
 					log.Printf("[Cleanup] %s succeeded", res.name)
@@ -95,7 +136,7 @@ func executePhasedCleanup(
 				return false
 			}
 		}
-		return true
+		return succeeded
 	}
 
 	runSequentialBounded := func(steps []cleanupStep) bool {

@@ -123,7 +123,7 @@ func CORSWithDynamicOrigins(cfg config.CORSConfig, dynamicOrigins func() []strin
 			}
 			c.Writer.Header().Set("Access-Control-Allow-Headers", allowHeadersValue)
 			c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH")
-			c.Writer.Header().Set("Access-Control-Expose-Headers", "ETag, Server-Timing, WWW-Authenticate, X-Sub2-Billing-Reason, X-Sub2-Error-Code")
+			c.Writer.Header().Set("Access-Control-Expose-Headers", "ETag, Server-Timing, WWW-Authenticate, X-Sub2-Billing-Reason, X-Sub2-Error-Code, X-Sub2API-Boot-ID")
 			c.Writer.Header().Set("Access-Control-Max-Age", "86400")
 		}
 		// 处理预检请求

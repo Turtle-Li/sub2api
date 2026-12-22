@@ -41,12 +41,14 @@ type ModelTraceRecord struct {
 	Error              string                    `json:"error,omitempty"`
 	Requests           []ModelTraceRequestRecord `json:"requests,omitempty"`
 	ExpectedModel      string                    `json:"expected_model,omitempty"`
-	MatchStatus        string                    `json:"match_status,omitempty"`
-	MismatchSeverity   string                    `json:"mismatch_severity,omitempty"`
-	AccountPaused      bool                      `json:"account_paused,omitempty"`
-	AccountResumed     bool                      `json:"account_resumed,omitempty"`
-	NotificationStatus string                    `json:"notification_status,omitempty"`
-	ActionError        string                    `json:"action_error,omitempty"`
+	MatchStatus           string                    `json:"match_status,omitempty"`
+	MismatchSeverity      string                    `json:"mismatch_severity,omitempty"`
+	AccountPaused         bool                      `json:"account_paused,omitempty"`
+	AccountResumed        bool                      `json:"account_resumed,omitempty"`
+	RecoveryConfirmations int                       `json:"recovery_confirmations,omitempty"`
+	RecoveryConfirmTarget int                       `json:"recovery_confirm_target,omitempty"`
+	NotificationStatus    string                    `json:"notification_status,omitempty"`
+	ActionError           string                    `json:"action_error,omitempty"`
 }
 
 type ModelTraceRequestRecord struct {
@@ -867,7 +869,7 @@ func (s *ModelTraceService) runScheduledCycleAt(ctx context.Context, now time.Ti
 		return
 	}
 	regularDue := modelTraceScheduleDue(globalConfig.CronExpression, now)
-	recoveryCheckDue := globalConfig.AutoRecoverPausedAccount && now.Minute()%10 == 0
+	recoveryCheckDue := globalConfig.AutoRecoverPausedAccount
 	if !regularDue && !recoveryCheckDue {
 		return
 	}
@@ -884,19 +886,26 @@ func (s *ModelTraceService) runScheduledCycleAt(ctx context.Context, now time.Ti
 		return
 	}
 
-	var wg sync.WaitGroup
-	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle started: %d monitored accounts (regularDue=%v)", len(accounts), regularDue)
+	type scheduledAccount struct {
+		account Account
+		cfg     *ModelTraceAccountConfig
+	}
+	toRun := make([]scheduledAccount, 0, len(accounts))
 	for _, acc := range accounts {
 		if !modelTraceAccountSupported(&acc) {
 			continue
 		}
 		if acc.Status != StatusActive {
-			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: status=%s", acc.ID, acc.Status)
+			if regularDue {
+				logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: status=%s", acc.ID, acc.Status)
+			}
 			continue
 		}
 		cfg := DecodeModelTraceConfig(acc.Extra)
 		if cfg == nil || !cfg.IsEnabled() || len(cfg.Models) == 0 {
-			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: no monitored models", acc.ID)
+			if regularDue {
+				logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: no monitored models", acc.ID)
+			}
 			continue
 		}
 		if cfg.AutoPause.isActive() {
@@ -911,25 +920,44 @@ func (s *ModelTraceService) runScheduledCycleAt(ctx context.Context, now time.Ti
 				}
 			} else {
 				if !globalConfig.AutoRecoverPausedAccount {
-					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused by severe mismatch (auto-recovery disabled)", acc.ID)
+					if regularDue {
+						logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused by severe mismatch (auto-recovery disabled)", acc.ID)
+					}
 					continue
 				}
 				if now.Before(cfg.AutoPause.NextProbeAt) {
-					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused monitoring until %s", acc.ID, cfg.AutoPause.NextProbeAt.Format(time.RFC3339))
+					if regularDue {
+						logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused monitoring until %s", acc.ID, cfg.AutoPause.NextProbeAt.Format(time.RFC3339))
+					}
 					continue
 				}
-				logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d cooldown elapsed; starting recovery probe", acc.ID)
+				if cfg.AutoPause.isConfirmingRecovery() {
+					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d recovery confirmation due (%d/%d); starting follow-up probe",
+						acc.ID, cfg.AutoPause.RecoveryConfirmations, cfg.AutoPause.effectiveRecoveryConfirmTarget())
+				} else {
+					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d cooldown elapsed; starting recovery probe", acc.ID)
+				}
 			}
 		} else if !regularDue {
 			continue
 		}
 
+		toRun = append(toRun, scheduledAccount{account: acc, cfg: cfg})
+	}
+	if !regularDue && len(toRun) == 0 {
+		return
+	}
+
+	var wg sync.WaitGroup
+	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle started: %d/%d monitored accounts (regularDue=%v)", len(toRun), len(accounts), regularDue)
+	for _, item := range toRun {
 		wg.Add(1)
-		accCopy := acc
+		accCopy := item.account
+		cfgCopy := item.cfg
 		go func(a *Account, c *ModelTraceAccountConfig) {
 			defer wg.Done()
 			s.runAccountCycle(ctx, a, c)
-		}(&accCopy, cfg)
+		}(&accCopy, cfgCopy)
 	}
 	wg.Wait()
 	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle finished")

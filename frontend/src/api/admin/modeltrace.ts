@@ -15,6 +15,8 @@ export interface ModelTraceRecord {
   mismatch_severity?: 'minor' | 'severe'
   account_paused?: boolean
   account_resumed?: boolean
+  recovery_confirmations?: number
+  recovery_confirm_target?: number
   notification_status?: 'sent' | 'failed' | 'cooldown'
   action_error?: string
 }
@@ -28,6 +30,9 @@ export interface ModelTraceAutoPauseState {
   detected_model: string
   severity?: string
   retry_count?: number
+  recovery_confirmations?: number
+  recovery_confirm_target?: number
+  last_recovery_confirm_at?: string
 }
 
 export interface ModelTraceRequestRecord {

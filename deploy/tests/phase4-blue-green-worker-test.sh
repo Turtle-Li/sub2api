@@ -257,7 +257,7 @@ s = json.load(open(sys.argv[1]))
 assert set(s) == {"sub2api-worker", "sub2api-green"}
 w = s["sub2api-worker"]
 assert w["id"] == "1" * 64 and w["running"] and w["restart"] == sys.argv[2]
-assert w["env"] == ["DATABASE_HOST=from-slot", "APP_ENV=fixture", "SUB2API_PROCESS_MODE=worker", "SUB2API_WORKER_HEALTH_ADDR=127.0.0.1:18089"]
+assert w["env"] == ["DATABASE_HOST=from-slot", "APP_ENV=fixture", "SUB2API_NO_SUPERVISOR=1", "SUB2API_PROCESS_MODE=worker", "SUB2API_WORKER_HEALTH_ADDR=127.0.0.1:18089"]
 assert w["mounts"] == ["volume|sub2api_sub2api_data|/app/data|true"]
 assert s["sub2api-green"]["running"]
 PY

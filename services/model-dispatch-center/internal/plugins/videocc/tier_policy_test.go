@@ -124,7 +124,7 @@ func TestMixedTierPatchAndOwnerReadback(t *testing.T) {
 	p.Mode = "l2"
 	var z Payload
 	v := &Plugin{}
-	if json.Unmarshal(p.Video, &z) != nil || p.Kind != "档位调整" || v.CheckPlan(p, "1") != nil || strings.Contains(z.Model.Best, fourK) || z.Model.Best != "人工说明" || !slices.Contains(z.Model.Tags, "最高1080P") || len(z.SKUs) != 2 || len(z.Updates[0].Tiers) != 2 || !strings.Contains(p.Diff, "4K 失败全额退费提示") {
+	if json.Unmarshal(p.Video, &z) != nil || p.Kind != "档位调整" || v.CheckPlan(p, "1") != nil || strings.Contains(z.Model.Best, fourK) || z.Model.Best != "人工说明" || !slices.Contains(z.Model.Tags, "最高1080P") || len(z.SKUs) != 3 || len(z.Updates[0].Tiers) != 3 || z.Updates[0].Tiers["4k"] != "0.72" || z.Model.ArchivedResolutions["4k"].IsZero() || !strings.Contains(p.Diff, "4K 失败全额退费提示") {
 		t.Fatal(p.Summary)
 	}
 	g := b.Groups[0]

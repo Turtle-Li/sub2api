@@ -78,7 +78,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 	}
 	policy := "compiler-v3"
 	if source == "video.cc" {
-		policy += ":tier-policy"
+		policy += ":archive-policy-v1"
 	}
 	if len(opts) > 0 {
 		policy += opts[0].Policy
@@ -86,6 +86,9 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 	policy = plugin.Hash(plugin.JSON([]any{policy, snap.Catalog.PolicyRevision, window}))
 	presence := map[string][]string{}
 	for _, o := range obs {
+		if o.CleanupKey != "" {
+			continue // A retention deadline is not an upstream SKU change.
+		}
 		presence[o.Model] = append(presence[o.Model], o.SKU)
 	}
 	for id, ids := range presence {
@@ -93,12 +96,19 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 		presence[id] = []string{plugin.Hash(plugin.JSON(ids))}
 	}
 	obs = slices.Clone(obs)
+	var archiveSeen []string
+	for i := range obs {
+		archiveSeen = append(archiveSeen, obs[i].ArchiveSeen...)
+		obs[i].ArchiveSeen = nil
+	}
 	slices.SortFunc(obs, func(a, b plugin.Observation) int { return strings.Compare(a.Model+"|"+a.SKU, b.Model+"|"+b.SKU) })
 	type proof struct{ pr, ec, cap, pol, hash string }
 	proofs := make([]proof, len(obs))
 	for i := range obs {
 		obs[i].Policy = plugin.Hash([]byte(policy + obs[i].Policy))
-		obs[i].Presence = presence[obs[i].Model][0]
+		if ids := presence[obs[i].Model]; len(ids) > 0 {
+			obs[i].Presence = ids[0]
+		}
 		o := obs[i]
 		pr, ec, cap, pol := fingerprints(o)
 		proofs[i] = proof{pr, ec, cap, pol, plugin.Hash(plugin.JSON([]any{o.Model, o.Tier, pr, ec, cap, pol, o.Risk}))}
@@ -123,9 +133,17 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 		added := 0
+		var cleanups []plugin.Observation
 		models := map[string]bool{}
 		seen := map[string]bool{}
 		for i, o := range obs {
+			if o.CleanupKey != "" {
+				if source != "video.cc" || o.SKU != "cleanup:"+o.CleanupKey || o.Risk != plugin.L2 || o.RetentionDays < 7 || o.RetentionDays > 90 || o.Model == "" || o.Tier != o.Model+":cleanup:"+o.CleanupRes || o.Missing || o.ShrinkRes != "" || len(o.Costs)+len(o.Previous) != 0 {
+					return errors.New("invalid archive cleanup observation")
+				}
+				cleanups = append(cleanups, o)
+				continue
+			}
 			key := o.SKU
 			if source == "video.cc" && !o.Missing {
 				key = o.Model + "|" + o.SKU
@@ -249,6 +267,40 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			ready = append(ready, o)
 		}
 		if source == "video.cc" {
+			// An upstream reappearance restarts the absence clock, even when no
+			// restore was approved. Keep these facts across restarts and failed polls.
+			for _, key := range archiveSeen {
+				if _, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,?)", "archive-seen:"+key, now.Unix()); e != nil {
+					return e
+				}
+			}
+			// Never bundle deletion with pricing, restoration or stop-loss.
+			for _, o := range cleanups {
+				i := slices.IndexFunc(ready, func(x plugin.Observation) bool { return x.Model == o.Model })
+				if i >= 0 && ready[i].CleanupKey == "" {
+					continue
+				}
+				// A newly due sibling can sort before the in-flight cleanup. Prefer
+				// the current key, but let SyncIntents recheck its fresh evidence.
+				var skip, current bool
+				e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM meta WHERE key=? AND CAST(value AS INTEGER)>?) OR EXISTS(
+ SELECT 1 FROM meta m WHERE key=? AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.id=m.value AND p.status='pending_approval')),
+ EXISTS(SELECT 1 FROM change_intents WHERE source=? AND model=? AND state IN ('draft','planned','pending_approval')
+ AND json_extract(CAST(observations AS TEXT),'$[0].CleanupKey')=?)`,
+					"archive-seen:"+o.CleanupKey, now.Add(-time.Duration(o.RetentionDays)*24*time.Hour).Unix(), "archive-notified:"+o.CleanupKey,
+					source, o.Model, o.CleanupKey).Scan(&skip, &current)
+				if e != nil {
+					return e
+				}
+				if skip {
+					continue
+				}
+				if i < 0 {
+					ready = append(ready, o)
+				} else if current {
+					ready[i] = o
+				}
+			}
 			if e = store.ResetUnconfirmedDelistings(tx, poll); e != nil {
 				return e
 			}

@@ -59,6 +59,7 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 	m := z.Model
 	fresh := b.Model.ID == ""
 	structural := !fresh && !slices.Equal(b.Model.Res, m.Res)
+	archiveChange := len(m.ArchivedResolutions) != len(b.Model.ArchivedResolutions) || !maps.Equal(m.ArchivedResolutions, b.Model.ArchivedResolutions)
 	old := Payload{Model: b.Model, SKUs: b.SKUs}
 	for i := range p.Observations {
 		p.Observations[i].Lower = false
@@ -106,13 +107,22 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 			}
 			return policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, skuNames(z.SKUs, res))
 		}
-		added := !slices.Contains(b.Model.Res, res)
+		_, restoring := b.Model.ArchivedResolutions[res]
+		added := !restoring && !slices.Contains(b.Model.Res, res)
 		prev, had := primarySKU(tierPayload(old, res, b), res)
+		if restoring {
+			for _, s := range b.SKUs {
+				if s.ID == x.ID {
+					prev, had = s, true
+					break
+				}
+			}
+		}
 		// A new backup alone is never a signal to rewrite the retail card.
-		if !added && (!had || rat(prev.Cost).Cmp(rat(x.Cost)) == 0) {
+		if !restoring && !added && (!had || rat(prev.Cost).Cmp(rat(x.Cost)) == 0) {
 			continue
 		}
-		rising := had && rat(x.Cost).Cmp(rat(prev.Cost)) > 0
+		rising := had && rat(x.Cost).Cmp(rat(prev.Cost)) > 0 && (!restoring || materialCostChange(prev.Cost, x.Cost))
 		target, err := v.Rules.Price(x.Cost, m.Mode, res, m.Min, m.Max)
 		if err != nil {
 			return policyReason("%s 档位 SKU %s 的成本、时长或加价规则无效。", res, x.ID)
@@ -129,7 +139,7 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 				if coverage(tier, res, price, factors[u.ID]) && (!rising || atTarget) {
 					continue
 				}
-				if structural && rising {
+				if structural && rising && !restoring {
 					for j, s := range z.SKUs {
 						if s.Res != res || s.Unit != x.Unit {
 							continue
@@ -142,7 +152,7 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 					}
 					break
 				}
-				if card.Owner != "dispatch" || structural {
+				if card.Owner != "dispatch" || structural && !restoring {
 					return policyReason("分组 #%d 的 %s 档位需上调售价；人工价卡或档位调整单不能修改原价，请单独核价。", u.ID, res)
 				}
 			}
@@ -173,7 +183,7 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 	for i := range z.Updates {
 		u := &z.Updates[i]
 		card := cards[u.ID]
-		if !fresh && len(m.Res) > 1 && card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock)) {
+		if !archiveChange && !fresh && len(m.Res) > 1 && card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock)) {
 			ordered := tierOrder(nil, m.Res)
 			cur := u.Tiers
 			if len(cur) == 0 {
@@ -215,18 +225,6 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 					p.LadderTiers = append(p.LadderTiers, key)
 				}
 				p.Risk = max(p.Risk, plugin.L2)
-			}
-		}
-		if structural {
-			if len(u.Tiers) == 0 {
-				u.Tiers = tiers(card)
-			}
-			for _, r := range b.Model.Res {
-				if !slices.Contains(m.Res, r) {
-					delete(u.Tiers, r)
-					delete(u.Tiers, r+":base")
-					delete(u.Tiers, r+":step")
-				}
 			}
 		}
 		t := u.Tiers

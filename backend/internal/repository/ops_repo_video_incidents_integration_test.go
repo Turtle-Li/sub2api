@@ -11,6 +11,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCCVideoHealthAvailabilityRetired(t *testing.T) {
+	ctx := t.Context()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	rule := &service.OpsAlertRule{MetricType: service.OpsAlertMetricCCVideoHealth, Severity: "P0", Name: "CC 视频渠道健康"}
+	require.NoError(t, tx.QueryRow(`SELECT id FROM ops_alert_rules WHERE metric_type=$1`, rule.MetricType).Scan(&rule.ID))
+	dim := uuid.NewString() + ":720p"
+	for _, kind := range []string{"tier_unavailable", "model_delisted", "model_cooldown", "margin_floor_blocked", "fallback_low_margin", "price_anomaly", "shanghai_host_not_allowed", "catalog_sync_failed"} {
+		_, err = tx.Exec(`INSERT INTO cc_video_health_signals(kind,dimension) VALUES($1,$2)`, kind, dim)
+		require.NoError(t, err)
+	}
+	_, err = tx.Exec(`INSERT INTO ops_alert_events(rule_id,severity,status,title,description,metric_value,threshold_value,dimensions,fired_at,cc_video_health_key)
+ SELECT $1,'P0','firing','old','old',1,0,'{}',NOW(),kind||':'||dimension FROM cc_video_health_signals WHERE dimension=$2 AND kind IN ('tier_unavailable','model_delisted','model_cooldown')`, rule.ID, dim)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, syncCCHealth(ctx, tx, rule))
+		rows, err := tx.Query(`SELECT s.kind,e.status,e.resolved_at IS NOT NULL FROM cc_video_health_signals s JOIN ops_alert_events e ON e.cc_video_health_key=s.kind||':'||s.dimension WHERE e.rule_id=$1 AND s.dimension=$2`, rule.ID, dim)
+		require.NoError(t, err)
+		var resolved, firing []string
+		for rows.Next() {
+			var kind, status string
+			var closed bool
+			require.NoError(t, rows.Scan(&kind, &status, &closed))
+			require.Equal(t, status == "resolved", closed)
+			if closed {
+				resolved = append(resolved, kind)
+			} else {
+				require.Equal(t, "firing", status)
+				firing = append(firing, kind)
+			}
+		}
+		require.NoError(t, rows.Err())
+		require.ElementsMatch(t, []string{"tier_unavailable", "model_delisted", "model_cooldown"}, resolved)
+		require.ElementsMatch(t, []string{"margin_floor_blocked", "fallback_low_margin", "price_anomaly", "shanghai_host_not_allowed", "catalog_sync_failed"}, firing)
+	}
+}
+
 func TestCCVideoMarginHealthRollup(t *testing.T) {
 	ctx := t.Context()
 	ops := &opsRepository{db: integrationDB}

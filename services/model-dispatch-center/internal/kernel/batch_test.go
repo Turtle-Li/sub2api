@@ -105,7 +105,7 @@ func fourModels(t *testing.T) (*Kernel, *siteFixture, store.Batch) {
 		!strings.Contains(site.cardJSON, "共 3 项待审") {
 		t.Fatal(site.cardJSON, site.alerts)
 	}
-	for i, kind := range []string{"缩档", "成本更新", "扩档"} {
+	for i, kind := range []string{"档位归档", "成本更新", "扩档"} {
 		if b.Items[i].P.Kind != kind || !strings.Contains(b.Items[i].P.Diff, "💰 价格变化") {
 			t.Fatal(i, b.Items[i].P.Kind)
 		}
@@ -131,7 +131,7 @@ func TestTierBatchRebaseAll(t *testing.T) {
 		t.Fatal(site.plans)
 	}
 	for _, c := range site.group.Cards {
-		if c.Owner != "" || c.Tiers["720p"] != "0.36" || c.Model == "seedance-2.1" && len(c.Tiers) != 1 || c.Model == "seedance-2.2" && c.CardRevision != 1 || c.Model == "seedance-2.3" && c.Tiers["1080p"] != "0.54" {
+		if c.Owner != "" || c.Tiers["720p"] != "0.36" || c.Model == "seedance-2.1" && (len(c.Tiers) != 2 || c.Tiers["1080p"] != "0.54" || c.CardRevision != 1) || c.Model == "seedance-2.2" && c.CardRevision != 1 || c.Model == "seedance-2.3" && c.Tiers["1080p"] != "0.54" {
 			t.Fatal(c)
 		}
 	}
@@ -458,18 +458,14 @@ func TestAutoUnavailableMixedRound(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Two stop-loss actions executed automatically before L2 batch card;
-	// 1 consolidated auto-unavailable notice card + 1 batch approval card = 2 cards total.
+	// Only the human decisions should produce a card.
 	if site.applies != 2 || len(site.execModes) != 2 || site.execModes[0] != "auto_unavailable" || site.execModes[1] != "auto_unavailable" {
 		t.Fatalf("expected 2 auto_unavailable applies, got applies=%d modes=%v", site.applies, site.execModes)
 	}
-	if len(site.cardBodies) != 2 {
-		t.Fatalf("expected 2 cards (1 auto notice + 1 batch approval), got %d alerts=%v", len(site.cardBodies), site.alerts)
+	if len(site.cardBodies) != 1 || len(site.alerts) != 0 {
+		t.Fatalf("expected just the approval card, got %d alerts=%v", len(site.cardBodies), site.alerts)
 	}
-	noticeCard := site.cardBodies[0]
-	if !strings.Contains(noticeCard, "已自动下架失效模型/档位（共 2 项）") || !strings.Contains(noticeCard, "seedance-2.0") || !strings.Contains(noticeCard, "seedance-2.1") || strings.Contains(noticeCard, `"tag":"button"`) {
-		t.Fatalf("unexpected auto notice card: %s", noticeCard)
-	}
-	approvalCard := site.cardBodies[1]
+	approvalCard := site.cardBodies[0]
 	if !strings.Contains(approvalCard, "共 2 项待审") || !strings.Contains(approvalCard, "seedance-2.2") || !strings.Contains(approvalCard, "seedance-2.3") {
 		t.Fatalf("unexpected batch approval card: %s", approvalCard)
 	}

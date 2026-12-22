@@ -32,7 +32,7 @@ func TestCCVideoMarginHealthSQL(t *testing.T) {
 	require.NoError(t, err)
 	mock.ExpectExec(`DELETE FROM cc_video_health_signals WHERE expires_at<=NOW\(\)`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE ops_alert_events.*status='firing'.*fired_at<=NOW\(\)-INTERVAL '30 minutes'.*kind IN \('margin_floor_blocked','fallback_low_margin'\).*s.updated_at>e.fired_at AND s.expires_at>NOW\(\)`).WithArgs(4).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`INSERT INTO ops_alert_events.*CASE WHEN kind='fallback_low_margin' THEN 'P1' ELSE \$2 END.*毛利地板拦单.*兜底或低毛利.*累计命中 ',hit_count,' 次。',detail.*'incident',kind,'dimension',dimension,'hit_count',hit_count.*WHERE NOT EXISTS.*status='firing'.*ON CONFLICT DO NOTHING`).WithArgs(4, "warning", "视频").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO ops_alert_events.*CASE WHEN kind='fallback_low_margin' THEN 'P1' ELSE \$2 END.*毛利地板拦单.*兜底或低毛利.*累计命中 ',hit_count,' 次。',detail.*'incident',kind,'dimension',dimension,'hit_count',hit_count.*WHERE kind NOT IN \('tier_unavailable','model_delisted','model_cooldown'\) AND NOT EXISTS.*status='firing'.*ON CONFLICT DO NOTHING`).WithArgs(4, "warning", "视频").WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, syncCCHealth(ctx, tx, &service.OpsAlertRule{ID: 4, Severity: "warning", Name: "视频"}))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())

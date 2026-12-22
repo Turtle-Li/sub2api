@@ -89,11 +89,14 @@ func (r *opsRepository) SyncAdditionalVideoAlerts(ctx context.Context, rule *ser
 }
 
 func syncCCHealth(ctx context.Context, tx *sql.Tx, rule *service.OpsAlertRule) error {
+	// Keep availability signals for routing/admin diagnostics, not notifications.
+	const quietKinds = `('tier_unavailable','model_delisted','model_cooldown')`
 	if _, err := tx.ExecContext(ctx, `DELETE FROM cc_video_health_signals WHERE expires_at<=NOW()`); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE ops_alert_events e SET status='resolved',resolved_at=NOW() WHERE e.rule_id=$1 AND e.cc_video_health_key IS NOT NULL AND status='firing'
- AND (NOT EXISTS(SELECT 1 FROM cc_video_health_signals s WHERE s.kind||':'||s.dimension=e.cc_video_health_key)
+ AND (split_part(e.cc_video_health_key,':',1) IN `+quietKinds+`
+ OR NOT EXISTS(SELECT 1 FROM cc_video_health_signals s WHERE s.kind||':'||s.dimension=e.cc_video_health_key)
  OR (e.fired_at<=NOW()-INTERVAL '30 minutes' AND EXISTS(SELECT 1 FROM cc_video_health_signals s
  WHERE s.kind IN ('margin_floor_blocked','fallback_low_margin') AND s.kind||':'||s.dimension=e.cc_video_health_key
  AND s.updated_at>e.fired_at AND s.expires_at>NOW())))`, rule.ID); err != nil {
@@ -104,11 +107,11 @@ func syncCCHealth(ctx context.Context, tx *sql.Tx, rule *service.OpsAlertRule) e
  WHEN 'fallback_low_margin' THEN '兜底或低毛利成交' ELSE kind END),concat(CASE kind
  WHEN 'margin_floor_blocked' THEN '毛利地板拦单，未扣费：' WHEN 'fallback_low_margin' THEN '兜底或低毛利路由：'
  WHEN 'shanghai_host_not_allowed' THEN '上海拉片域名不在白名单，请核实来源：'
- WHEN 'model_cooldown' THEN '模型进入冷却：' WHEN 'tier_unavailable' THEN '分辨率档位不可用：'
- WHEN 'model_delisted' THEN '模型不可用：' WHEN 'price_anomaly' THEN '采购价格异常：'
+ WHEN 'price_anomaly' THEN '采购价格异常：'
  ELSE '目录连续同步失败：' END,dimension,CASE WHEN kind IN ('margin_floor_blocked','fallback_low_margin')
  THEN concat('，累计命中 ',hit_count,' 次。',detail) END),1,0,jsonb_build_object('platform','openai','incident',kind,'dimension',dimension,'hit_count',hit_count),NOW(),kind||':'||dimension
- FROM cc_video_health_signals WHERE NOT EXISTS(SELECT 1 FROM ops_alert_events e WHERE e.rule_id=$1 AND e.status='firing' AND e.cc_video_health_key=kind||':'||dimension)
+ FROM cc_video_health_signals WHERE kind NOT IN `+quietKinds+`
+ AND NOT EXISTS(SELECT 1 FROM ops_alert_events e WHERE e.rule_id=$1 AND e.status='firing' AND e.cc_video_health_key=kind||':'||dimension)
  ON CONFLICT DO NOTHING`, rule.ID, rule.Severity, service.OpsAlertSafeNotificationText(rule.Name, 100))
 	return err
 }

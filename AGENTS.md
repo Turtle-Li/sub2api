@@ -25,6 +25,7 @@
 
 | 触发 / 先读 | 必保合同 |
 | --- | --- |
+| v0.2.31 `UPSTREAM_V0231_20261222.md` | 仅独立 `all` 可用 Supervisor；容器摘流不改变公共健康，进程退场先停后台、排空 HTTP/WS 与同步兜底再按因果顺序结算。禁启动时跨进程清槽或叠加监控锁。 |
 | Claude web SSE / Cherry Studio：`CLAUDE_WEB_SSE_COMPAT_20261021.md` | Chat 完整帧转换、原生 `message_limit` 抑制、透传 usage drain 与 keepalive 边界。 |
 | 账号测试：`ACCOUNT_TEST_INSTRUCTIONS_20261021.md` | API Key Responses 探针不加合成 Codex instructions；ChatGPT OAuth 按规范化上游模型选择，合并保留。 |
 | v0.2.17 `UPSTREAM_V0217_20261017.md` | 吸收上游修复，保留自定义收款/重置卡履约、稳定退款引用、复核退款记账、固定出口发现。 |

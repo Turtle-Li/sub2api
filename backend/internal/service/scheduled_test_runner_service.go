@@ -105,7 +105,10 @@ func (s *ScheduledTestRunnerService) Stop() {
 func (s *ScheduledTestRunnerService) runScheduled() {
 	// Delay 10s so execution lands at ~:10 of each minute instead of :00.
 	time.Sleep(10 * time.Second)
+	s.runDuePlans()
+}
 
+func (s *ScheduledTestRunnerService) runDuePlans() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	leaseCtx, release, acquired := s.leaderLock.try(ctx)

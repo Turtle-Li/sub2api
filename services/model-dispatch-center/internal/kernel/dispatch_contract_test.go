@@ -106,9 +106,15 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.mode == "delist" && (req["action"] != "delist_model" || req["required_capability"] != float64(2) || len(z.Updates) != 1 || z.Updates[0].Allow != "remove") {
 				t.Error("not a fenced L2 delisting")
 			}
-			groups["50:"+name] = s.pointer
-			if len(z.Updates) != 1 || z.Updates[0].Revision != s.pointer || !z.Model.Frames || !z.Model.Exclusive || !z.Model.Media || z.Model.Combined {
-				t.Error("wrong plan CAS or family", name)
+			if req["action"] == "archive_model" {
+				if z.Model.Status != "archived" || len(z.Updates) != 0 || len(z.SKUs) != 0 || req["required_capability"] != float64(3) {
+					t.Error("unexpected permanent archive payload", name)
+				}
+			} else {
+				groups["50:"+name] = s.pointer
+				if len(z.Updates) != 1 || z.Updates[0].Revision != s.pointer || !z.Model.Frames || !z.Model.Exclusive || !z.Model.Media || z.Model.Combined {
+					t.Error("wrong plan CAS or family", name)
+				}
 			}
 		}
 		s.plans = append(s.plans, name+":"+rev)
@@ -161,8 +167,21 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var z videocc.Payload
 			_ = json.Unmarshal(plugin.JSON(req["video_payload"]), &z)
 			s.pointer++
-			s.group.Revision = s.pointer
 			z.Model.Hash = "approved"
+			result.Pointer = s.pointer
+			result.New = fmt.Sprintf("r%d", s.pointer)
+			result.Publication = result.New
+			if z.Model.Status == "archived" {
+				for i, m := range s.reg.Models {
+					if m.ID == z.Model.ID {
+						s.reg.Models[i] = z.Model
+					}
+				}
+				s.receipts[key] = result
+				data = result
+				break
+			}
+			s.group.Revision = s.pointer
 			if s.mode == "successor" {
 				z.Model.Frames = false
 			}
@@ -209,9 +228,6 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.group.Allow = append(s.group.Allow, z.Model.ID)
 				s.group.Cards = append(s.group.Cards, card)
 			}
-			result.Pointer = s.pointer
-			result.New = fmt.Sprintf("r%d", s.pointer)
-			result.Publication = result.New
 			result.Revisions["50:"+z.Model.ID] = s.pointer
 		}
 		s.receipts[key] = result
@@ -667,7 +683,7 @@ func TestT23DelistWithdrawnT24AlertDedup(t *testing.T) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.applies != 1 || s.rollbacks != 0 || len(s.alerts) != 3 || !strings.Contains(s.alerts[0], "撤销下架") {
+	if s.applies != 1 || s.rollbacks != 0 || len(s.alerts) != 2 || !strings.Contains(s.alerts[0], "同时缺失") || !strings.Contains(s.alerts[1], "同时缺失") {
 		t.Fatal(s.applies, s.rollbacks, s.alerts)
 	}
 }

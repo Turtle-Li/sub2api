@@ -212,6 +212,8 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	}
 	title := "💰 视频模型调价审批"
 	switch p.Action {
+	case "cleanup_tiers", "archive_model":
+		title = "⚠️ " + p.Kind
 	case "upsert_model":
 		title = "📦 模型" + p.Kind + "审批"
 	case "restore_model":
@@ -237,20 +239,23 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	if p.View != nil && p.View.GroupNote != "" {
 		meta = append(meta, p.View.GroupNote)
 	}
-	if p.Action != "delist_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
+	if p.Action != "delist_model" && p.Action != "archive_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
 		meta = append(meta, "路由与毛利底线(≥20%)通过")
 	}
 	meta = append(meta, "有效至 "+formatExpiry(v.Expires))
 	elements := append([]any{}, display...)
 	elements = append(elements, hrElement(), mdElement("<font color='grey'>"+strings.Join(meta, " · ")+"</font>"))
 	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {
-		approveLabel := "✅ 批准执行"
+		approveLabel, rejectLabel := "✅ 批准执行", "暂不处理"
+		if p.Cleanup() {
+			approveLabel, rejectLabel = "批准删除", "拒绝/继续保留"
+		}
 		if p.Action == "delist_model" {
 			approveLabel = "确认下架"
 		}
 		elements = append(elements, actionRow(
 			approveLabel, "primary", Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: "approve"},
-			"暂不处理", "danger", Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: "reject"},
+			rejectLabel, "danger", Action{Plan: v.ID, Hash: v.Hash, Revisions: string(v.Revisions), Decision: "reject"},
 		))
 	} else {
 		elements = append(elements, mdElement("<font color='grey'>（当前为仅通知模式，暂未开启卡片按钮审批）</font>"))

@@ -22,11 +22,11 @@ type DigitalHumanRequest struct {
 	RequestID        string `json:"-"`
 	Tier             DigitalHumanTier
 	Engine           DigitalHumanEngine
-	InputKind        string  // "", "plate_video" (default V2V), or "portrait_image" (single-portrait I2V)
-	VideoURL         string  `json:"-"`
-	AudioURL         string  `json:"-"`
-	OutputPutURL     string  `json:"-"`
-	Prompt           string  `json:"-"`
+	InputKind        string // "", "plate_video" (default V2V), or "portrait_image" (single-portrait I2V)
+	VideoURL         string `json:"-"`
+	AudioURL         string `json:"-"`
+	OutputPutURL     string `json:"-"`
+	Prompt           string `json:"-"`
 	AudioGuideScale  float64
 	InferenceSteps   int
 	FPS              int

@@ -93,6 +93,9 @@ func catalogAccountNames(a *Account) []string {
 			return slices.Collect(maps.Keys(mapping))
 		}
 	}
+	if a.IsSystemOneCapable() && len(a.GetConfiguredAllowedModels()) > 0 {
+		return a.GetConfiguredAllowedModels()
+	}
 	if a.IsBedrock() {
 		return slices.Collect(maps.Keys(domain.DefaultBedrockModelMapping))
 	}

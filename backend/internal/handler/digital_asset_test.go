@@ -233,9 +233,14 @@ func TestResolveAssetReferenceMiddleware_StrictAuthAndObjectStorageExpansion(t *
 
 		var got map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
-		items := got["items"].([]any)
-		refs := items[0].(map[string]any)["reference_images"].([]any)
-		ref0 := refs[0].(map[string]any)
+		items, ok := got["items"].([]any)
+		require.True(t, ok)
+		item0, ok := items[0].(map[string]any)
+		require.True(t, ok)
+		refs, ok := item0["reference_images"].([]any)
+		require.True(t, ok)
+		ref0, ok := refs[0].(map[string]any)
+		require.True(t, ok)
 		require.Equal(t, "image/png", ref0["mime_type"])
 		require.Equal(t, base64.StdEncoding.EncodeToString(pngBytes), ref0["data"])
 	})
@@ -251,8 +256,12 @@ func TestResolveAssetReferenceMiddleware_StrictAuthAndObjectStorageExpansion(t *
 
 		var got map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
-		media := got["media"].([]any)
-		urlStr := media[0].(map[string]any)["url"].(string)
+		media, ok := got["media"].([]any)
+		require.True(t, ok)
+		media0, ok := media[0].(map[string]any)
+		require.True(t, ok)
+		urlStr, ok := media0["url"].(string)
+		require.True(t, ok)
 		require.Contains(t, urlStr, "https://signed.example.test/"+vidKey)
 	})
 }

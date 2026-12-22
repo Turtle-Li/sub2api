@@ -220,6 +220,41 @@ describe('ModelTrace explicit monitoring setup', () => {
     wrapper.unmount()
   })
 
+  it('shows recovery confirmation progress badge during the 15-minute follow-up window', async () => {
+    mocks.getGlobalConfig.mockResolvedValue({ ...globalConfig, auto_recover_paused_account: true, auto_recovery_cooldown_hours: 24 })
+    mocks.listMonitors.mockResolvedValue([{
+      account_id: 242, account_name: 'confirming@example.com', platform: 'openai', type: 'oauth', schedulable: false,
+      auto_pause: {
+        active: true,
+        paused_at: '2026-12-21T09:30:00Z',
+        next_probe_at: '2026-12-22T09:45:00Z',
+        trigger_model: 'gpt-6.3-astra',
+        expected_model: 'gpt-6.3-astra',
+        detected_model: 'gpt-5.6-luna',
+        severity: 'severe',
+        recovery_confirmations: 1,
+        recovery_confirm_target: 3,
+        last_recovery_confirm_at: '2026-12-22T09:30:00Z',
+      },
+      models: {
+        'gpt-6.3-astra': {
+          latest: {
+            detected_model: 'gpt-6.3-astra', expected_model: 'gpt-6.3-astra', probability: .98,
+            tested_at: '2026-12-22T09:30:00Z', latency_ms: 110, match_status: 'match',
+            recovery_confirmations: 1, recovery_confirm_target: 3,
+          },
+        },
+      },
+    }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.modelTrace.autoPauseConfirmingBadge')
+    expect(wrapper.text()).toContain('admin.modelTrace.recoveryConfirming')
+    expect(wrapper.text()).not.toContain('admin.modelTrace.autoPauseCooldownBadge')
+    expect(wrapper.text()).not.toContain('admin.modelTrace.callsResumed')
+    wrapper.unmount()
+  })
+
   it('searches and pages through candidates without adding them until configuration is saved', async () => {
     const wrapper = mountView()
     await flushPromises()

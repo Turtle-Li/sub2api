@@ -49,7 +49,7 @@ func TestAccountTestService_APIKeyResponsesDoesNotInjectInstructions(t *testing.
 				},
 			}
 			upstream := &queuedHTTPUpstream{responses: []*http.Response{
-				newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n"),
+				newJSONResponse(http.StatusOK, successfulResponsesProbeSSE),
 			}}
 			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: &config.Config{}}
 			c, recorder := newTestContext()
@@ -103,7 +103,7 @@ func TestAccountTestService_OAuthResponsesUsesUpstreamModelInstructions(t *testi
 				},
 			}
 			upstream := &queuedHTTPUpstream{responses: []*http.Response{
-				newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n"),
+				newJSONResponse(http.StatusOK, successfulResponsesProbeSSE),
 			}}
 			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
 			c, recorder := newTestContext()

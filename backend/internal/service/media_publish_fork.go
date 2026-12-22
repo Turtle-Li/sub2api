@@ -953,8 +953,12 @@ func (s *MediaPublishService) evaluatePricingCheck(kind, model string, g *Group)
 				out.Invalid = append(out.Invalid, "card_metadata")
 				return out
 			}
+			spec, _ := ccModelSpecFor(model)
 			seen := map[string]bool{}
 			for _, iv := range card.Intervals {
+				if spec.archivedPrice(iv.TierLabel) {
+					continue
+				}
 				if seen[iv.TierLabel] {
 					out.Invalid = append(out.Invalid, "duplicate:"+iv.TierLabel)
 					continue
@@ -967,7 +971,6 @@ func (s *MediaPublishService) evaluatePricingCheck(kind, model string, g *Group)
 					out.Invalid = append(out.Invalid, iv.TierLabel)
 				}
 			}
-			spec, _ := ccModelSpecFor(model)
 			if len(out.Present) == 0 && len(spec.Resolutions) == 1 && card.PerRequestPrice != nil && finitePositiveVideoCost(*card.PerRequestPrice) {
 				out.CurrentTiers[spec.Resolutions[0]] = *card.PerRequestPrice
 				out.Present = append(out.Present, spec.Resolutions[0])
@@ -2238,6 +2241,12 @@ func applyMinimalPricingPatch(
 			return ErrMediaPublishInvalid
 		}
 		prevCard := matchGroupModelPricing(before, model)
+		spec, _ := ccModelSpecFor(model)
+		for key := range input.Tiers {
+			if spec.archivedPrice(key) {
+				return ErrMediaPublishInvalid
+			}
+		}
 		// If non-CC video currently uses USD fallback in VideoModelPrices/VideoPrice720P and the caller
 		// submits the exact same 720p USD value, keep it as no-op instead of shadowing the fallback.
 		if !isCC && prevCard == nil && reqCurrency == PricingCurrencyUSD && len(input.Tiers) == 1 {
@@ -2263,6 +2272,15 @@ func applyMinimalPricingPatch(
 			targetCurrency = reqCurrency
 		}
 		newCard := cloneOrInitModelCard(prevCard, PlatformOpenAI, model, BillingModeVideo, targetCurrency)
+		// The editing form exposes active tiers only. A manual repricing must
+		// not accidentally delete the archived prices needed for restoration.
+		if prevCard != nil {
+			for _, iv := range prevCard.Intervals {
+				if spec.archivedPrice(iv.TierLabel) {
+					intervals = append(intervals, iv)
+				}
+			}
+		}
 		newCard.Currency = targetCurrency
 		newCard.Intervals = intervals
 

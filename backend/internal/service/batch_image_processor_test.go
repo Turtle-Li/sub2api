@@ -674,6 +674,7 @@ type fakeBatchImageRepository struct {
 	counts                        map[string]BatchImageCounts
 	transitions                   map[string][]string
 	events                        map[string][]string
+	lastTransition                BatchImageTransitionOptions
 	transitionErr                 error
 	getBatchImageJobByBatchIDErr  error
 	providerSubmitErr             error
@@ -858,6 +859,7 @@ func (r *fakeBatchImageRepository) TransitionBatchImageJobStatus(_ context.Conte
 		)
 	}
 	r.transitions[batchID] = append(r.transitions[batchID], toStatus)
+	r.lastTransition = opts
 	if opts.EventType != "" {
 		r.events[batchID] = append(r.events[batchID], opts.EventType)
 	}

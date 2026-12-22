@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
@@ -159,19 +160,18 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			list = []SKU{discover(id, row)}
 		}
 		for _, x := range list {
-			if x.ID == "" || x.Status != "active" && x.Status != "canary" {
+			if x.ID == "" {
 				continue
 			}
 			m, exists := models[x.Model]
 			if exists && m.Status != "active" && m.Status != "canary" && m.Status != "delisted" {
 				continue
 			}
-			if m.Status == "delisted" && !known {
-				continue
-			}
 			present[x.Model] = true // Conflict is not evidence of absence.
 			presentTier[x.Model+":"+x.Res] = true
-			if conflicts[id] {
+			at, retired := m.ArchivedResolutions[x.Res]
+			restoreTier := retired && x.Status == "archived" && x.ArchivedAt != nil && x.ArchivedAt.Equal(at)
+			if conflicts[id] || m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && x.Status != "active" && x.Status != "canary" {
 				continue
 			}
 			o := plugin.Observation{Model: x.Model, SKU: id, Tier: x.Model + ":" + x.Res, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
@@ -184,6 +184,13 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				o.Previous = []N{x.Cost}
 				o.Structural = x.Material != "" && x.Material != material
 				o.Repair = m.Status != "delisted" && needsRepair(m)
+				if restoreTier {
+					o.RestoreRes, o.Structural, o.Risk = x.Res, true, plugin.L2
+					if material != x.Material {
+						o.Risk = plugin.L3
+						o.Issue = "归档通道素材能力变化，需人工核实。"
+					}
+				}
 			}
 			x.Cost, x.Material = row.cost, material
 			family, _, _ := strings.Cut(x.Model, "-")
@@ -204,14 +211,28 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		}
 	}
 	if len(out) > 0 {
+		var seen []string
+		observeArchive := func(m Spec, res string, at time.Time, back bool) {
+			if back {
+				seen = append(seen, archiveKey(m.ID, res, at))
+			} else if !at.IsZero() && time.Since(at) >= time.Duration(v.retention())*24*time.Hour {
+				out = append(out, v.cleanupObservation(m, res, at))
+			}
+		}
 		for _, id := range slices.Sorted(maps.Keys(models)) {
 			m := models[id]
+			if m.Status == "delisted" && m.DelistedAt != nil {
+				observeArchive(m, "", *m.DelistedAt, present[id])
+			}
 			if m.Status != "active" && m.Status != "canary" {
 				continue
 			}
 			if !present[id] {
 				out = append(out, plugin.Observation{SKU: "missing:" + id, Model: id, Tier: id + ":delist", Missing: true, Risk: plugin.L2, Capability: m.Hash})
 				continue
+			}
+			for _, res := range slices.Sorted(maps.Keys(m.ArchivedResolutions)) {
+				observeArchive(m, res, m.ArchivedResolutions[res], presentTier[id+":"+res])
 			}
 			for _, res := range m.Res {
 				tier := id + ":" + res
@@ -223,6 +244,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				out = append(out, plugin.Observation{SKU: "missing_tier:" + tier, Model: id, Tier: tier, ShrinkRes: res, Risk: plugin.L2, Capability: m.Hash})
 			}
 		}
+		out[0].ArchiveSeen = seen // consumed only by Observe, never a pricing input
 	}
 	// Only policy affecting this model contributes. A sibling publication
 	// advances the group CAS too, but must not reset the next model's clock.
@@ -250,6 +272,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	unavailable := map[string][]string{}
 	noVideos := map[string][]string{}
 	for _, o := range out {
+		if o.CleanupKey != "" {
+			continue // Local deadlines must not change a sibling's evidence.
+		}
 		facts[o.Model] = append(facts[o.Model], []any{o.SKU, o.Costs, o.Capability, o.Policy, o.Risk, o.Missing})
 	}
 	for _, x := range reg.SKUs {
@@ -261,10 +286,11 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		}
 	}
 	hashes := map[string]string{}
-	for id, rows := range facts {
-		hashes[id] = plugin.Hash(plugin.JSON(rows))
+	// The policy map also covers delisted models with only a cleanup observation.
+	for id := range policies {
 		slices.Sort(unavailable[id])
 		slices.Sort(noVideos[id])
+		hashes[id] = plugin.Hash(plugin.JSON([]any{facts[id], policies[id], unavailable[id], noVideos[id]}))
 	}
 	for i, o := range out {
 		out[i].SnapshotHash = hashes[o.Model]

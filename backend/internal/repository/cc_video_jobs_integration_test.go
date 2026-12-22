@@ -163,24 +163,128 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.NoError(t, err)
 		exec(`UPDATE groups SET is_exclusive=false,allow_image_generation=true,rate_multiplier=1,video_rate_independent=false,models_list_config='{"enabled":true,"models":["seedance-2.5","muse-video","seedance-2.6"]}',model_pricing=$1::jsonb WHERE id=$2`, string(b), g.ID)
 	}
+	price4K := 0.63
+	g.ModelPricing[0].Intervals = append(g.ModelPricing[0].Intervals, service.PricingInterval{TierLabel: "4k", PerRequestPrice: &price4K})
 	setPrice(0.30)
 	accounts, err := videoCatalogueAccounts(ctx, integrationDB, []int64{g.ID}, false)
 	require.NoError(t, err)
 	require.Len(t, accounts[g.ID], 1)
 	require.Empty(t, accounts[g.ID][0].GetCredential("api_key"))
-	wallet := func(b, f float64) {
+	checkWallet := func(t *testing.T, b, f float64) {
 		t.Helper()
 		var balance, frozen float64
 		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance,frozen_balance FROM users WHERE id=$1", user.ID).Scan(&balance, &frozen))
 		require.InDelta(t, b, balance, 1e-8)
 		require.InDelta(t, f, frozen, 1e-8)
 	}
-	makeJob := func() service.DurableVideoJob {
+	makeJobForSize := func(t *testing.T, size string) service.DurableVideoJob {
 		t.Helper()
-		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, "832x480", 10, true, 1, accounts[g.ID])
+		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, size, 10, true, 1, accounts[g.ID])
 		require.True(t, ok)
 		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: plan.Seconds, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
 	}
+	t.Run("4k reservation and release", func(t *testing.T) {
+		j := makeJobForSize(t, "3840x2160")
+		require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+		var resolution string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolution FROM cc_video_jobs WHERE id=$1`, j.ID).Scan(&resolution))
+		require.Equal(t, "4k", resolution)
+		checkWallet(t, 13.70, 6.30)
+		applied, err := repo.FinishVideoJob(ctx, j.ID, "failed")
+		require.NoError(t, err)
+		require.True(t, applied)
+		checkWallet(t, 20, 0)
+	})
+	t.Run("overload retry owns one dispatch and one hold", func(t *testing.T) {
+		j := makeJobForSize(t, "832x480")
+		payload := []byte(`{"prompt":"waves"}`)
+		require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+		require.NoError(t, repo.AttachCCPendingReceipt(ctx, j, "retry-first", payload))
+		j.State, j.NativeID = "pending", "retry-first"
+		for attempt := 1; attempt <= 2; attempt++ {
+			ok, err := repo.ScheduleCCOverloadRetry(ctx, j, 5*time.Second)
+			require.NoError(t, err)
+			require.True(t, ok)
+			ok, err = repo.ScheduleCCOverloadRetry(ctx, j, 5*time.Second)
+			require.NoError(t, err)
+			require.False(t, ok)
+			early, err := repo.ClaimCCOverloadRetry(ctx)
+			require.NoError(t, err)
+			require.Nil(t, early)
+			exec(`UPDATE cc_video_jobs SET next_poll_at=NOW()-INTERVAL '1 second' WHERE id=$1`, j.ID)
+			poll, err := repo.ClaimVideoJob(ctx)
+			require.NoError(t, err)
+			require.Nil(t, poll, "ordinary poll must not quarantine a scheduled retry")
+			claimed, err := repo.ClaimCCOverloadRetry(ctx)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			require.Equal(t, j.ID, claimed.ID)
+			require.Equal(t, "submitting", claimed.State)
+			require.Empty(t, claimed.NativeID)
+			require.Empty(t, claimed.ReviewReason)
+			require.Equal(t, attempt, claimed.OverloadRetryCount)
+			require.Equal(t, payload, claimed.RetryPayload)
+			other, err := repo.ClaimCCOverloadRetry(ctx)
+			require.NoError(t, err)
+			require.Nil(t, other)
+			ok, err = repo.FinishCCFailure(ctx, j)
+			require.NoError(t, err)
+			require.False(t, ok, "stale poll cannot refund a new dispatch")
+			checkWallet(t, 17, 3)
+			j = *claimed
+			native := "retry-" + uuid.NewString()
+			require.NoError(t, repo.AttachCCPendingReceipt(ctx, j, native, payload))
+			j.State, j.NativeID = "pending", native
+		}
+		var cleared bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT retry_payload IS NULL FROM cc_video_jobs WHERE id=$1`, j.ID).Scan(&cleared))
+		require.True(t, cleared)
+		ok, err := repo.ScheduleCCOverloadRetry(ctx, j, 5*time.Second)
+		require.NoError(t, err)
+		require.False(t, ok)
+		j.FailureCode, j.FailureMessage = "upstream_overloaded", service.VideoOverloadedMessage
+		ok, err = repo.FinishCCFailure(ctx, j)
+		require.NoError(t, err)
+		require.True(t, ok)
+		ok, err = repo.FinishCCFailure(ctx, j)
+		require.NoError(t, err)
+		require.False(t, ok)
+		checkWallet(t, 20, 0)
+	})
+	t.Run("retry input expires and is erased at settlement", func(t *testing.T) {
+		for _, expire := range []bool{false, true} {
+			j := makeJobForSize(t, "832x480")
+			require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+			ok, err := repo.ConsumeCCOverloadRetry(ctx, j.ID, 0)
+			require.NoError(t, err)
+			require.True(t, ok)
+			ok, err = repo.ConsumeCCOverloadRetry(ctx, j.ID, 0)
+			require.NoError(t, err)
+			require.False(t, ok)
+			j.OverloadRetryCount = 1
+			require.NoError(t, repo.AttachCCPendingReceipt(ctx, j, "retry-"+uuid.NewString(), []byte(`{"prompt":"waves"}`)))
+			checkCleared := func(want bool) {
+				t.Helper()
+				var cleared bool
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT retry_payload IS NULL FROM cc_video_jobs WHERE id=$1`, j.ID).Scan(&cleared))
+				require.Equal(t, want, cleared)
+			}
+			checkCleared(false)
+			if expire {
+				exec(`UPDATE cc_video_jobs SET created_at=NOW()-INTERVAL '31 minutes' WHERE id=$1`, j.ID)
+				_, err := repo.ClaimCCCleanup(ctx)
+				require.NoError(t, err)
+				checkCleared(true)
+			}
+			ok, err = repo.FinishVideoJob(ctx, j.ID, "failed")
+			require.NoError(t, err)
+			require.True(t, ok)
+			checkCleared(true)
+			checkWallet(t, 20, 0)
+		}
+	})
+	wallet := func(b, f float64) { t.Helper(); checkWallet(t, b, f) }
+	makeJob := func() service.DurableVideoJob { return makeJobForSize(t, "832x480") }
 	studio := &apiKeyRepository{sql: integrationDB}
 	makeStudio := func() service.DurableVideoJob {
 		j := makeJob()
@@ -195,6 +299,27 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.Equal(t, service.VideoLaneCC, pending.Lane)
 		return j
 	}
+	t.Run("overload refund reaches studio snapshot", func(t *testing.T) {
+		j := makeStudio()
+		require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+		require.NoError(t, repo.AttachCCPendingReceipt(ctx, j, "retry-studio", []byte(`{"prompt":"waves"}`)))
+		j.State, j.NativeID = "pending", "retry-studio"
+		j.FailureCode, j.FailureMessage = "upstream_overloaded", service.VideoOverloadedMessage
+		ok, err := repo.FinishCCFailure(ctx, j)
+		require.NoError(t, err)
+		require.True(t, ok)
+		checkWallet(t, 20, 0)
+		read, err := studio.FindVideoStudioJob(ctx, j.UserID, j.StudioRequestID)
+		require.NoError(t, err)
+		view := read.Visible(time.Now())
+		require.Equal(t, "failed", view.Status)
+		require.NotNil(t, view.Error)
+		require.Equal(t, "upstream_overloaded", view.Error.Code)
+		require.Equal(t, service.VideoOverloadedMessage, view.Message)
+		require.Equal(t, "retry_after_delay", view.RetryPolicy)
+		require.NotNil(t, view.Charged)
+		require.False(t, *view.Charged)
+	})
 	for _, makeReservation := range []func() service.DurableVideoJob{makeJob, makeStudio} {
 		var held []string
 		for range 5 {

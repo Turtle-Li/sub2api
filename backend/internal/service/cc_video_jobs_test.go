@@ -95,7 +95,51 @@ type ccTestLedger struct {
 	reservations, finishes int
 	refunded               float64
 	failReceipt            bool
+	retryDue               time.Time
 	data                   []byte
+}
+
+func (r *ccTestLedger) ConsumeCCOverloadRetry(_ context.Context, id string, count int) (bool, error) {
+	if r.job.ID != id || r.job.State != "submitting" || r.job.OverloadRetryCount != count || count >= 2 {
+		return false, nil
+	}
+	r.job.OverloadRetryCount++
+	return true, nil
+}
+func (r *ccTestLedger) ScheduleCCOverloadRetry(_ context.Context, j DurableVideoJob, delay time.Duration) (bool, error) {
+	if r.job.ID != j.ID || r.job.State != j.State || r.job.NativeID != j.NativeID || r.job.ReviewReason != "" || r.job.OverloadRetryCount != j.OverloadRetryCount || j.OverloadRetryCount >= 2 || len(r.job.RetryPayload) == 0 {
+		return false, nil
+	}
+	r.job.OverloadRetryCount++
+	r.job.NativeID, r.job.State, r.job.ReviewReason = "", "submitting", "overload_retry"
+	r.retryDue = time.Now().Add(delay)
+	return true, nil
+}
+func (r *ccTestLedger) ClaimCCOverloadRetry(context.Context) (*DurableVideoJob, error) {
+	if r.job.State != "submitting" || r.job.ReviewReason != "overload_retry" || time.Now().Before(r.retryDue) {
+		return nil, nil
+	}
+	r.job.ReviewReason = ""
+	j := r.job
+	return &j, nil
+}
+func (r *ccTestLedger) AttachCCPendingReceipt(ctx context.Context, j DurableVideoJob, native string, payload []byte) error {
+	if err := r.AttachVideoReceipt(ctx, j.ID, j.PublicID, native); err != nil {
+		return err
+	}
+	if j.OverloadRetryCount < 2 {
+		r.job.RetryPayload = payload
+	} else {
+		r.job.RetryPayload = nil
+	}
+	return nil
+}
+func (r *ccTestLedger) FinishCCFailure(ctx context.Context, j DurableVideoJob) (bool, error) {
+	if r.job.NativeID != j.NativeID || r.job.State != j.State || r.job.OverloadRetryCount != j.OverloadRetryCount {
+		return false, nil
+	}
+	r.job.FailureCode, r.job.FailureMessage = j.FailureCode, j.FailureMessage
+	return r.FinishVideoJob(ctx, j.ID, "failed")
 }
 
 func (r *ccTestLedger) CCVideoJobs() CCVideoJobRepository { return r }
@@ -132,6 +176,7 @@ func (r *ccTestLedger) MarkCCUpstreamSucceeded(_ context.Context, id string, end
 		return false, nil
 	}
 	r.job.DeliveryPhase, r.job.ArchiveDeadlineAt = "archiving", &end
+	r.job.RetryPayload = nil
 	return true, nil
 }
 func (r *ccTestLedger) ClaimCCArchiveJob(_ context.Context, token string, _ time.Duration) (*DurableVideoJob, error) {
@@ -184,6 +229,7 @@ func (r *ccTestLedger) ParkCCDelivery(ctx context.Context, id, token, code, msg 
 }
 func (r *ccTestLedger) FinishVideoJob(_ context.Context, _, state string) (bool, error) {
 	r.finishes++
+	r.job.RetryPayload = nil
 	r.job.State = state
 	if state == "failed" {
 		r.refunded += r.job.HoldAmount
@@ -1104,4 +1150,25 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	s.reconcileCCSettle(ctx)
 	s.reconcileCCCleanup(ctx)
 	s.reconcileCCStatusOnly(ctx)
+}
+
+func TestCCVideoHistoricalReadAfterPermanentArchive(t *testing.T) {
+	prior := activeRegistry.Swap(permanentModelArchive(t))
+	defer activeRegistry.Store(prior)
+	r := &ccTestLedger{job: DurableVideoJob{ID: "job", Model: CCVideoModel, PublicID: "ccv_0123456789abcdef0123456789abcdef", State: "completed", UserID: 7, GroupID: 23, APIKeyID: 9, CCDeliveryType: "video/mp4", CreatedAt: time.Now()}, data: []byte("0000ftypisomcompleted")}
+	gw := ccTestGateway(r, goodPutReconcileTransport{})
+	key := &APIKey{ID: 9, UserID: 7, GroupID: &r.job.GroupID, Group: &Group{ID: 23}}
+	job, err := gw.FindCCVideoJob(t.Context(), key, r.job.PublicID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	body, _, _, err := gw.OpenCCVideo(t.Context(), job)
+	require.NoError(t, err)
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, r.data, data)
+	key.UserID++
+	job, err = gw.FindCCVideoJob(t.Context(), key, r.job.PublicID)
+	require.NoError(t, err)
+	require.Nil(t, job)
 }

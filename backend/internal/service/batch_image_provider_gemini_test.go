@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -246,6 +249,44 @@ func TestGeminiProvider_GetMapsStates(t *testing.T) {
 	}
 }
 
+func TestGeminiProvider_SubmitAlreadyDone(t *testing.T) {
+	var op GeminiBatchJob
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"batches/job","done":true,"response":{"responsesFile":"files/ready"}}`), &op))
+	provider := NewGeminiAPIBatchImageProvider(&fakeGeminiBatchClient{created: &op})
+	got, err := provider.Submit(t.Context(), nil, geminiAPIKeyAccount("fixture"), validGeminiBatchInput())
+	require.NoError(t, err)
+	require.Equal(t, "files/ready", got.ProviderOutputRef)
+	require.Equal(t, "DONE", got.RawState)
+}
+
+func TestGeminiProvider_OfficialAccountsOnly(t *testing.T) {
+	client := &fakeGeminiBatchClient{}
+	p := NewGeminiAPIBatchImageProvider(client)
+	for _, base := range []string{"", "https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/"} {
+		a := geminiAPIKeyAccount("fixture")
+		a.Credentials["base_url"] = base
+		require.True(t, p.SupportsAccount(a))
+	}
+	for _, base := range []string{"https://relay.example", "https://generativelanguage.googleapis.com.example", "https://generativelanguage.googleapis.com@relay.example", "http://generativelanguage.googleapis.com", "not a URL"} {
+		a := geminiAPIKeyAccount("fixture")
+		a.Credentials["base_url"] = base
+		require.False(t, p.SupportsAccount(a))
+	}
+	a := geminiAPIKeyAccount("fixture")
+	a.Extra = map[string]any{"base_url": "https://relay.example"}
+	require.False(t, p.SupportsAccount(a))
+	job := jobWithProviderName("batches/job")
+	_, err := p.Submit(t.Context(), job, a, validGeminiBatchInput())
+	require.ErrorIs(t, err, ErrBatchImageProviderUnsupportedAccount)
+	_, err = p.Get(t.Context(), job, a)
+	require.ErrorIs(t, err, ErrBatchImageProviderUnsupportedAccount)
+	require.ErrorIs(t, p.Cancel(t.Context(), job, a), ErrBatchImageProviderUnsupportedAccount)
+	_, _, err = p.OpenResult(t.Context(), job, a)
+	require.ErrorIs(t, err, ErrBatchImageProviderUnsupportedAccount)
+	require.ErrorIs(t, p.Cleanup(t.Context(), job, a, CleanupTargetAll), ErrBatchImageProviderUnsupportedAccount)
+	require.Empty(t, client.calls)
+}
+
 func TestGeminiProvider_GetExtractsResponsesFileReference(t *testing.T) {
 	provider := NewGeminiAPIBatchImageProvider(&fakeGeminiBatchClient{
 		got: &GeminiBatchJob{
@@ -259,6 +300,218 @@ func TestGeminiProvider_GetExtractsResponsesFileReference(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, BatchProviderStateSucceeded, got.InternalState)
 	require.Equal(t, "files/responses-jsonl", got.ProviderOutputRef)
+}
+
+func TestGeminiProvider_DeveloperOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, raw string
+		state           BatchProviderInternalState
+		ref, code       string
+	}{
+		{"pending", `{"metadata":{"state":"BATCH_STATE_PENDING"}}`, "BATCH_STATE_PENDING", BatchProviderStateQueued, "", ""},
+		{"queued", `{"state":"BATCH_STATE_QUEUED"}`, "BATCH_STATE_QUEUED", BatchProviderStateQueued, "", ""},
+		{"running", `{"done":false,"metadata":{"state":"BATCH_STATE_RUNNING"}}`, "BATCH_STATE_RUNNING", BatchProviderStateRunning, "", ""},
+		{"succeeded", `{"done":true,"metadata":{"state":"BATCH_STATE_SUCCEEDED","output":{"responsesFile":"files/out"}}}`, "BATCH_STATE_SUCCEEDED", BatchProviderStateSucceeded, "files/out", ""},
+		{"response", `{"metadata":{"state":"JOB_STATE_SUCCEEDED"},"response":{"responsesFile":"files/out"}}`, "JOB_STATE_SUCCEEDED", BatchProviderStateSucceeded, "files/out", ""},
+		{"failed", `{"done":true,"metadata":{"state":"BATCH_STATE_FAILED"},"error":{"code":13,"message":"internal"}}`, "BATCH_STATE_FAILED", BatchProviderStateFailed, "", "13"},
+		{"metadata error", `{"metadata":{"state":"BATCH_STATE_FAILED","error":{"code":"BAD_REQUEST"}}}`, "BATCH_STATE_FAILED", BatchProviderStateFailed, "", "BAD_REQUEST"},
+		{"cancelled", `{"done":true,"metadata":{"state":"BATCH_STATE_CANCELLED"}}`, "BATCH_STATE_CANCELLED", BatchProviderStateCancelled, "", "GEMINI_BATCH_CANCELLED"},
+		{"expired", `{"metadata":{"state":"BATCH_STATE_EXPIRED"}}`, "BATCH_STATE_EXPIRED", BatchProviderStateExpired, "", "GEMINI_BATCH_EXPIRED"},
+		{"done error wins", `{"done":true,"metadata":{"error":{"code":3}},"response":{"responsesFile":"files/out"}}`, "DONE", BatchProviderStateFailed, "", "3"},
+		{"done response", `{"done":true,"response":{"responses_file":"files/out"}}`, "DONE", BatchProviderStateSucceeded, "files/out", ""},
+		{"done metadata", `{"done":true,"metadata":{"output":{"responses_file":"files/out"}}}`, "DONE", BatchProviderStateSucceeded, "files/out", ""},
+		{"done empty", `{"done":true}`, "DONE", BatchProviderStateFailed, "", "GEMINI_RESULT_FILE_MISSING"},
+		{"empty error", `{"done":true,"error":{},"response":{"responsesFile":"files/out"}}`, "DONE", BatchProviderStateSucceeded, "files/out", ""},
+		{"ok error", `{"done":true,"error":{"code":0,"status":"OK"},"metadata":{"error":{"code":" 0 ","status":" ok "},"output":{"responsesFile":"files/out"}}}`, "DONE", BatchProviderStateSucceeded, "files/out", ""},
+		{"empty top real metadata error", `{"done":true,"error":{},"metadata":{"error":{"status":"INVALID_ARGUMENT"}}}`, "DONE", BatchProviderStateFailed, "", "INVALID_ARGUMENT"},
+		{"message alone", `{"done":true,"error":{"message":"invalid"}}`, "DONE", BatchProviderStateFailed, "", "GEMINI_BATCH_FAILED"},
+		{"done stale state", `{"done":true,"metadata":{"state":"BATCH_STATE_RUNNING"},"response":{"responsesFile":"files/out"}}`, "BATCH_STATE_RUNNING", BatchProviderStateSucceeded, "files/out", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var job GeminiBatchJob
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &job))
+			provider := NewGeminiAPIBatchImageProvider(&fakeGeminiBatchClient{got: &job})
+			got, err := provider.Get(t.Context(), jobWithProviderName("batches/job"), geminiAPIKeyAccount("fixture"))
+			require.NoError(t, err)
+			require.Equal(t, tc.raw, got.RawState)
+			require.Equal(t, tc.state, got.InternalState)
+			require.Equal(t, tc.state != BatchProviderStateRunning && tc.state != BatchProviderStateQueued, got.Done)
+			require.Equal(t, tc.ref, got.ProviderOutputRef)
+			require.Equal(t, tc.code, got.ErrorCode)
+		})
+	}
+}
+
+func TestGeminiProvider_InlineOperationTerminates(t *testing.T) {
+	for _, body := range []string{
+		`{"done":true,"response":{"inlinedResponses":{"inlinedResponses":[{"response":{}}]}}}`,
+		`{"done":true,"metadata":{"output":{"inlined_responses":[{"response":{}}]}}}`,
+		`{"metadata":{"state":"BATCH_STATE_SUCCEEDED","output":{"inlinedResponses":{"inlinedResponses":[]}}}}`,
+	} {
+		var op GeminiBatchJob
+		require.NoError(t, json.Unmarshal([]byte(body), &op))
+		provider := NewGeminiAPIBatchImageProvider(&fakeGeminiBatchClient{got: &op})
+		account := geminiAPIKeyAccount("fixture")
+		job := jobWithProviderName("batches/job")
+		_, err := provider.Get(t.Context(), job, account)
+		require.ErrorIs(t, err, ErrBatchImageProviderInlineResultUnsupported)
+		repo := newFakeBatchImageRepository()
+		id := int64(1)
+		job.BatchID, job.Status, job.Provider, job.AccountID = "imgbatch_inline", BatchImageJobStatusRunning, provider.Name(), &id
+		repo.jobs[job.BatchID] = job
+		processor := newTestBatchImageProcessor(repo, provider)
+		processor.AccountResolver = &fakeBatchImageAccountResolver{account: account}
+		result, err := processor.Process(t.Context(), job.BatchID)
+		require.NoError(t, err)
+		require.True(t, result.Terminal)
+		require.Equal(t, BatchImageJobStatusFailed, job.Status)
+		require.Equal(t, ErrBatchImageProviderInlineResultUnsupported.Reason, batchImageDerefString(job.LastErrorCode))
+	}
+}
+
+func TestGeminiProvider_OperationDownloadAndIndex(t *testing.T) {
+	var polls, deletes atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != "fixture" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "POST /upload/v1beta/files?uploadType=multipart":
+			_, _ = io.WriteString(w, `{"file":{"name":"files/in"}}`)
+		case "POST /v1beta/models/gemini-3.1-flash-image:batchGenerateContent":
+			_, _ = io.WriteString(w, `{"name":"batches/job","metadata":{"state":"BATCH_STATE_PENDING"}}`)
+		case "GET /v1beta/batches/job":
+			if polls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"name":"batches/job","metadata":{"state":"BATCH_STATE_RUNNING"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"name":"batches/job","done":true,"metadata":{"state":"BATCH_STATE_SUCCEEDED"},"response":{"@type":"type.googleapis.com/google.ai.generativelanguage.v1beta.GenerateContentBatchOutput","responsesFile":"files/out"}}`)
+		case "GET /v1beta/files/out":
+			_, _ = io.WriteString(w, `{"name":"files/out"}`)
+		case "GET /download/v1beta/files/out:download?alt=media":
+			_, _ = io.WriteString(w, `{"key":"img_001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+batchImageTestData+`"}}]}}]}}
+{"key":"img_002","error":{"code":3,"message":"invalid argument"}}
+{"key":"img_003","status":{"code":13,"message":"internal"}}`)
+		case "DELETE /v1beta/files/in", "DELETE /v1beta/files/out":
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected Gemini path: %s", r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewGeminiBatchHTTPClient(server.URL, server.Client())
+	provider := NewGeminiAPIBatchImageProvider(client)
+	account := geminiAPIKeyAccount("fixture")
+	require.True(t, provider.SupportsAccount(account))
+	input := validGeminiBatchInput()
+	input.Items = []BatchImageInputItem{{CustomID: "img_001", Prompt: "one"}, {CustomID: "img_002", Prompt: "two"}, {CustomID: "img_003", Prompt: "three"}}
+	submitted, err := provider.Submit(t.Context(), nil, account, input)
+	require.NoError(t, err)
+	require.Equal(t, "BATCH_STATE_PENDING", submitted.RawState)
+
+	job := testSettlingBatchImageJob(input.BatchID)
+	job.Status, job.Model, job.SuccessCount, job.FailCount = BatchImageJobStatusSubmitted, input.Model, 0, 0
+	job.ProviderJobName, job.ProviderInputRef, job.ProviderOutputRef = &submitted.ProviderJobName, &submitted.ProviderInputRef, nil
+	account.ID = *job.AccountID
+	repo := newFakeBatchImageRepository()
+	repo.jobs[job.BatchID] = job
+	processor := newTestBatchImageProcessor(repo, provider)
+	processor.AccountResolver = &fakeBatchImageAccountResolver{account: account}
+	result, err := processor.Process(t.Context(), job.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, defaultGeminiBatchRequeueAfter, result.RequeueAfter)
+	require.Equal(t, BatchImageJobStatusRunning, job.Status)
+	require.Equal(t, "provider_status_checked", repo.lastTransition.EventType)
+	require.Equal(t, map[string]any{"provider_state": "BATCH_STATE_RUNNING"}, repo.lastTransition.EventPayload)
+	_, err = processor.Process(t.Context(), job.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, BatchImageJobStatusSettling, job.Status)
+	require.Equal(t, "files/out", batchImageDerefString(job.ProviderOutputRef))
+	require.Equal(t, BatchImageCounts{SuccessCount: 1, FailCount: 2}, repo.counts[job.BatchID])
+	items := repo.items[job.BatchID]
+	require.Len(t, items, 3)
+	require.Equal(t, BatchImageItemStatusSuccess, items[0].Status)
+	require.Equal(t, "INVALID_ARGUMENT", batchImageDerefString(items[1].ErrorCode))
+	require.Equal(t, "PROVIDER_ITEM_FAILED", batchImageDerefString(items[2].ErrorCode))
+	require.Equal(t, "internal", batchImageDerefString(items[2].ErrorMessage))
+
+	billing := &fakeBatchImageBillingRepo{}
+	settlement := BatchImageSettlementService{Repo: repo, BillingRepo: billing, Pricing: &fakeBatchImagePricingResolver{unitPrice: 0.25}}
+	settled, err := settlement.Settle(t.Context(), job.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, 0.25, settled.ActualCost)
+	require.Equal(t, BatchImageJobStatusCompleted, job.Status)
+	require.Len(t, billing.captures, 1)
+	require.Equal(t, 1, billing.captures[0].AccountRequestCount)
+	require.NoError(t, provider.Cleanup(t.Context(), job, account, CleanupTargetAll))
+	require.EqualValues(t, 2, deletes.Load())
+}
+
+func TestGeminiDownloadLongBatchFileAndCleanup(t *testing.T) {
+	const name = "files/batch-123456789012345678901234567890123456"
+	require.Len(t, strings.TrimPrefix(name, "files/"), 42)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != "fixture" {
+			w.WriteHeader(401)
+			return
+		}
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /download/v1beta/" + name + ":download?alt=media":
+			_, _ = io.WriteString(w, "result")
+		case "DELETE /v1beta/" + name:
+			w.WriteHeader(400)
+		case "DELETE /v1beta/files/in":
+			w.WriteHeader(404)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	p := NewGeminiAPIBatchImageProvider(NewGeminiBatchHTTPClient(server.URL, server.Client()))
+	a := geminiAPIKeyAccount("fixture")
+	j := &BatchImageJob{ProviderInputRef: batchImageStringPtr("files/in"), ProviderOutputRef: batchImageStringPtr("/" + name)}
+	body, _, err := p.OpenResult(t.Context(), j, a)
+	require.NoError(t, err)
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, "result", string(data))
+	require.NoError(t, p.Cleanup(t.Context(), j, a, CleanupTargetAll))
+	for _, code := range []int{400, 404, 401, 403, 429, 500} {
+		p := NewGeminiAPIBatchImageProvider(&fakeGeminiBatchClient{deleteErr: &GeminiAPIError{StatusCode: code}})
+		require.Equal(t, code == 404, p.Cleanup(t.Context(), j, a, CleanupTargetInput) == nil, "input %d", code)
+		require.Equal(t, code == 404 || code == 400, p.Cleanup(t.Context(), j, a, CleanupTargetOutput) == nil, "output %d", code)
+	}
+}
+
+func TestGeminiDownloadMetadataHostValidation(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1beta/files/safe":
+			_ = json.NewEncoder(w).Encode(map[string]string{"download_url": "https://" + r.Host + "/result"})
+		case "/result":
+			_, _ = io.WriteString(w, "result")
+		case "/v1beta/files/unsafe":
+			_, _ = io.WriteString(w, `{"downloadUri":"https://googleapis.com.example.invalid/file"}`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewGeminiBatchHTTPClient(server.URL, server.Client())
+	body, _, err := client.DownloadFile(t.Context(), "fixture", "files/safe")
+	require.NoError(t, err)
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, "result", string(data))
+	_, _, err = client.DownloadFile(t.Context(), "fixture", "files/unsafe")
+	require.ErrorContains(t, err, "host is not allowed")
 }
 
 func TestGeminiProvider_GetRejectsInlineResultShape(t *testing.T) {

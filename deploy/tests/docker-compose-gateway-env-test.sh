@@ -4,6 +4,11 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo_root"
 
+if [ "$(grep '^[[:space:]]*- SUB2API_NO_SUPERVISOR=' deploy/docker-compose.yml)" != '      - SUB2API_NO_SUPERVISOR=1' ]; then
+  echo 'Production Compose must disable the process supervisor exactly once' >&2
+  exit 1
+fi
+
 gateway_variables=$(mktemp "${TMPDIR:-/tmp}/sub2api-gateway-env.XXXXXX")
 cleanup() {
   rm -f "$gateway_variables"

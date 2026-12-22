@@ -228,7 +228,7 @@ func TestDispatchPublicationQueries(t *testing.T) {
 			if status == "recover" {
 				expectDispatchIdentity(mock, seedRevision, 2)
 				raw, _ := json.Marshal(compiledSeed.payload)
-				mock.ExpectQuery("SELECT payload,sha256").WillReturnRows(sqlmock.NewRows([]string{"payload", "sha", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), RegistryCapability))
+				mock.ExpectQuery("SELECT payload,sha256").WillReturnRows(sqlmock.NewRows([]string{"payload", "sha", "cap"}).AddRow(raw, ccHash(compiledSeed.payload), compiledSeed.payload.RequiredCapability))
 				status = publicationVerified
 			} else {
 				expectDispatchIdentity(mock, seedRevision, 3)
@@ -346,7 +346,7 @@ func TestDispatchLLMApprovedWriteAndReadback(t *testing.T) {
 	mock.ExpectQuery("SELECT request_hash,response_json").WillReturnRows(sqlmock.NewRows([]string{"hash", "response"}))
 	seed, err := json.Marshal(compiledSeed.payload)
 	require.NoError(t, err)
-	mock.ExpectQuery("SELECT payload,sha256").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(seed, ccHash(compiledSeed.payload), RegistryCapability))
+	mock.ExpectQuery("SELECT payload,sha256").WithArgs(seedRevision).WillReturnRows(sqlmock.NewRows([]string{"payload", "hash", "cap"}).AddRow(seed, ccHash(compiledSeed.payload), compiledSeed.payload.RequiredCapability))
 	mock.ExpectQuery("SELECT response_json FROM dispatch_idempotency").WithArgs("plan").WillReturnRows(sqlmock.NewRows([]string{"plan"}).AddRow(saved))
 	mock.ExpectQuery("SELECT g.id,g.name.*FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("worker", "worker", "v2", RegistryCapability, time.Now()))

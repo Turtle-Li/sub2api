@@ -72,7 +72,8 @@ func runningHubLiveConfigFromEnv(t *testing.T) config.DigitalHumanConfig {
 
 // TestRunningHubLiveAccountProbe performs a ZERO-COST connectivity & balance probe.
 // Run manually:
-//   DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... go test -tags=manual -v -run TestRunningHubLiveAccountProbe ./internal/service
+//
+//	DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... go test -tags=manual -v -run TestRunningHubLiveAccountProbe ./internal/service
 func TestRunningHubLiveAccountProbe(t *testing.T) {
 	c := runningHubLiveConfigFromEnv(t)
 	d, err := NewDigitalHumanDispatcher(c)

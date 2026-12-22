@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 )
@@ -501,6 +502,44 @@ func TestCCVideoTrackableReceipts(t *testing.T) {
 	} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "native")
 		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+}
+
+func TestCCVideoSubmitDiagnostic(t *testing.T) {
+	private := "prompt=private-input https://private.example/media Bearer fixture-123"
+	err := fmt.Errorf("%s: %w", private, &pq.Error{
+		Code: "23514", Constraint: "cc_video_jobs_resolution_check", Message: private, Detail: private,
+	})
+	got := CCVideoSubmitDiagnostic(err)
+	require.Contains(t, got, "23514")
+	require.Contains(t, got, "cc_video_jobs_resolution_check")
+	require.Equal(t, errCCNotSent.Error(), CCVideoSubmitDiagnostic(fmt.Errorf("%s: %w", private, errCCNotSent)))
+	for _, diagnostic := range []string{got, CCVideoSubmitDiagnostic(fmt.Errorf("%s", private))} {
+		for _, secret := range []string{"private", "fixture-123", "Bearer", "https://"} {
+			require.NotContains(t, diagnostic, secret)
+		}
+	}
+}
+
+func TestCCVideoOverloadClassification(t *testing.T) {
+	for _, text := range []string{"The requested model is temporarily overloaded.", "overload", "Too Many Requests", "rate limit exceeded", "rate_limit_exceeded", "model is busy", "temporarily busy", "at capacity", "insufficient capacity"} {
+		require.True(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: text}), text)
+	}
+	for _, text := range []string{"invalid parameter: capacity", "capacity parameter is required", "input length exceeds capacity", "content policy: model is busy", "unsafe content", "channel unavailable: overloaded", "model not found", "timeout", "capacity_limit_invalid", "insufficient quota"} {
+		require.False(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: text, RateLimited: true}), text)
+	}
+	require.False(t, isCCOverloadFailure(ccReceipt{Status: "FAILED", Reason: "overloaded", ChannelUnavailable: true}))
+	for _, raw := range []string{`{"status":"FAILED","reason":"temporarily busy"}`, `{"status":"FAILED","error":{"code":"MODEL_OVERLOADED"}}`} {
+		r, err := decodeCCReceiptBytes([]byte(raw), "old")
+		require.NoError(t, err)
+		require.True(t, isCCOverloadFailure(r), raw)
+	}
+	_, err := decodeCCReceiptBytes([]byte(`{"status":"FAILED","reason":"overloaded but already accepted"}`), "old")
+	require.ErrorIs(t, err, errCCUnconfirmed)
+	for _, raw := range []string{`{"status":"TIMEOUT: overload"}`, `{"status":"CANCELLED: overload"}`, `{"status":"FAILED: overload","error":{"code":"CONTENT_POLICY"}}`} {
+		r, err := decodeCCReceiptBytes([]byte(raw), "old")
+		require.NoError(t, err)
+		require.False(t, isCCOverloadFailure(r), raw)
 	}
 }
 

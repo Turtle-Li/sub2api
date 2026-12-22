@@ -34,9 +34,10 @@ func TestProvideForkWorkersPhases(t *testing.T) {
 		return result
 	}
 	require.Equal(t, []string{"SubscriptionCacheInvalidationWorker", "ProxyTimezoneBackfillService", "MediaCloudService",
-		"ModelTraceService", "PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
+		"PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
 		"TeamBudgetAlertWorker", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
 		"ChannelMonitorV3GroupProber", "VoiceUpstreamReaper", "RewardsServiceLoops"}, names(forkext.StageParallel))
+	require.Equal(t, []string{"ModelTraceService"}, names(forkext.StagePostIngress))
 	require.Equal(t, []string{"MediaActivityRecorder", "RewardsCardDropSink"}, names(forkext.StagePreInfra))
 }
 

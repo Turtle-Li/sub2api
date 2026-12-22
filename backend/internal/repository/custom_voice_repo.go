@@ -34,6 +34,7 @@ const userCustomVoiceColumns = `id, public_id, user_id, team_id, created_by_user
 //  2. team-owned voices of active teams the caller belongs to,
 //  3. personal voices explicitly shared to an active team via digital_asset_shares
 //     while BOTH the caller and the voice owner remain active members of that team.
+//
 // Any user outside those boundaries is strictly denied.
 const userVisibleVoicePredicate = `(user_id = $1 OR (team_id IS NOT NULL AND EXISTS (
 	SELECT 1 FROM team_members tm

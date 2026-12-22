@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -151,10 +152,22 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	}
 	old, exists := current.models[m.ID]
 	p := current.payload
-	p.RequiredCapability = max(b.Required, p.RequiredCapability)
+	// Recompute the payload minimum after removing the last v3 archive. The
+	// operation itself still goes through the existing current/required gate.
+	p.RequiredCapability = min(2, max(b.Required, p.RequiredCapability))
 	p.Models = slices.Clone(p.Models)
 	p.SKUs = slices.Clone(p.SKUs)
 	switch b.Action {
+	case "archive_model":
+		if old.Status != "delisted" || old.DelistedAt == nil || time.Since(*old.DelistedAt) < minimumArchiveAge || len(v.SKUs) != 0 || len(v.Updates) != 0 {
+			return nil, invalidDispatch()
+		}
+		m = old
+		m.Status, m.PlazaNoticeUntil, m.ReplacementModel = "archived", nil, ""
+	case "cleanup_tiers":
+		if !exists || !old.orderable() || len(v.SKUs) == 0 {
+			return nil, invalidDispatch()
+		}
 	case "delist_model", "restore_model":
 		if !exists || len(v.SKUs) > 0 || b.Action == "delist_model" && !old.orderable() || b.Action == "restore_model" && old.Status != "delisted" {
 			return nil, invalidDispatch()
@@ -195,7 +208,7 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			return nil, invalidDispatch()
 		}
 	case "upsert_model":
-		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || !m.orderable() || old.Status == "delisted" {
+		if m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" || !m.orderable() || old.Status == "delisted" || old.Status == "archived" {
 			return nil, invalidDispatch()
 		}
 		if len(m.Resolutions) == 0 || exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin) {
@@ -203,6 +216,7 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		}
 		if exists && !slices.Equal(old.Resolutions, m.Resolutions) {
 			base := m
+			base.ArchivedResolutions = old.ArchivedResolutions
 			base.Resolutions, base.Label, base.Tags, base.BestFor, base.DisplayPriority, base.SpecSHA256 = old.Resolutions, old.Label, old.Tags, old.BestFor, old.DisplayPriority, old.SpecSHA256
 			if ccHash(base) != ccHash(old) {
 				return nil, invalidDispatch()
@@ -210,6 +224,15 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		}
 	default:
 		return nil, invalidDispatch()
+	}
+	skus := slices.Clone(v.SKUs)
+	if b.Action == "upsert_model" || b.Action == "update_price" || b.Action == "cleanup_tiers" {
+		if len(skus) == 0 {
+			skus = slices.Clone(current.skus[m.ID])
+		}
+		if err := validateTierLifecycle(old, current.skus[m.ID], &m, skus, b.Action, time.Now().UTC()); err != nil {
+			return nil, err
+		}
 	}
 	if exists {
 		for j, x := range p.Models {
@@ -222,7 +245,7 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	}
 	if len(v.SKUs) > 0 {
 		p.SKUs = slices.DeleteFunc(p.SKUs, func(s ccSKU) bool { return s.LogicalModel == m.ID })
-		for _, s := range v.SKUs {
+		for _, s := range skus {
 			if s.LogicalModel != m.ID {
 				return nil, invalidDispatch()
 			}
@@ -268,7 +291,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	v := b.Video
 	m := r.models[v.Model.ID]
-	p.Gate = gateFor(all, r.payload.RequiredCapability)
+	p.Gate = gateFor(all, max(max(b.Required, current.payload.RequiredCapability), r.payload.RequiredCapability))
 	if !p.Gate.OK && !slices.Contains(p.Blockers, "CAPABILITY_GATE_BLOCKED") {
 		p.block("CAPABILITY_GATE_BLOCKED")
 	}
@@ -302,9 +325,18 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	if !v.Dry {
 		p.deny("dry_run_not_requested")
 	}
+	if archiveCleanup(b.Action) {
+		p.deny("archive_cleanup_requires_l2")
+		if b.Requested != "l2" || !v.Dry {
+			p.block("APPROVAL_REQUIRED")
+		}
+		if !cleanupEvidence(current, m, b.Action) {
+			p.block("ARCHIVE_EVIDENCE_STALE")
+		}
+	}
 	if b.Action == "delist_model" {
 		p.deny("delist_requires_l2")
-	} else if len(v.Updates) == 0 && b.Action != "restore_model" {
+	} else if len(v.Updates) == 0 && b.Action != "restore_model" && b.Action != "archive_model" {
 		p.block("missing_group_updates")
 	}
 	if b.Action == "restore_model" {
@@ -355,7 +387,10 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		}
 	}
 	for _, g := range groups {
-		if b.Action == "delist_model" && !g.Managed {
+		if b.Action == "cleanup_tiers" && g.card(m.ID) != nil && !slices.Contains(g.Allow.Models, m.ID) {
+			p.block("unreviewed_group_impact")
+		}
+		if b.Action == "archive_model" || b.Action == "delist_model" && !g.Managed {
 			continue
 		}
 		if !slices.Contains(g.Allow.Models, m.ID) {
@@ -364,7 +399,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if m.Status == "canary" && !g.Canary {
 			p.block("canary_group_required")
 		}
-		if (!m.orderable() || b.Action == "upsert_model") && !slices.ContainsFunc(v.Updates, func(u dispatchUpdate) bool {
+		if (!m.orderable() || b.Action == "upsert_model" || b.Action == "cleanup_tiers") && !slices.ContainsFunc(v.Updates, func(u dispatchUpdate) bool {
 			return u.Group == g.ID && (b.Action != "delist_model" || u.Action == "remove")
 		}) {
 			p.block("unreviewed_group_impact")
@@ -423,6 +458,9 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			p.block("canary_group_required")
 		}
 		c := g.card(m.ID)
+		if b.Action == "cleanup_tiers" && (!g.Managed || u.Action != "keep" || c == nil) || !validArchivePrices(b.Action, old, m, dispatchTiers(c, old), u.Tiers) {
+			p.block("invalid_archive_price_change")
+		}
 		p.checkCard(b.Action, u, c, old, m)
 		if c != nil {
 			if b.Action != "delist_model" && !slices.Equal(c.Models, []string{m.ID}) {
@@ -504,12 +542,13 @@ func legacyNVOnlyTier(current *registrySnapshot, modelID, res string) bool {
 		return false
 	}
 	old, ok := current.models[modelID]
-	if !ok || old.MaxReferenceVideos <= 0 || !slices.Contains(old.Resolutions, res) {
+	_, retired := old.ArchivedResolutions[res]
+	if !ok || old.MaxReferenceVideos <= 0 || !slices.Contains(old.Resolutions, res) && !retired {
 		return false
 	}
 	found := false
 	for _, x := range current.skus[modelID] {
-		if x.Resolution != res || x.Status != "active" && x.Status != "canary" {
+		if x.Resolution != res || x.Status != "active" && x.Status != "canary" && (!retired || x.Status != "archived") {
 			continue
 		}
 		if x.Material != "nv" {
@@ -521,6 +560,10 @@ func legacyNVOnlyTier(current *registrySnapshot, modelID, res string) bool {
 }
 
 func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
+	if len(m.ArchivedResolutions) > 0 {
+		prices = maps.Clone(prices)
+		maps.DeleteFunc(prices, func(k string, _ float64) bool { return m.archivedPrice(k) })
+	}
 	expected := len(m.Resolutions)
 	if m.PricingMode == "base_plus_second" {
 		expected *= 2

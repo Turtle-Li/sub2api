@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
@@ -22,6 +23,28 @@ func (k *Kernel) applyLocked(ctx context.Context, p plugin.Proposal, v plugin.Pl
 	defer cancel()
 	if a == nil && !k.automatic(p) {
 		return k.DB.Move(p.ID, state, "expired")
+	}
+	// Batch items have just been re-fetched and re-planned by executeItem.
+	if p.Cleanup() && p.BatchID == "" {
+		src := k.Sources[p.Domain]
+		if a == nil || a.Channel != "feishu" || a.Who == "" || a.ID == "" || src == nil || src.CheckPlan(p, v.Factor) != nil {
+			return k.stop(ctx, p, state, "stale", "清理审批依据无效。")
+		}
+		c, err := k.Main.GetCatalog(ctx, "")
+		if err != nil {
+			return k.failure(ctx, p, state, err)
+		}
+		snap, err := src.Fetch(ctx, c)
+		if err != nil {
+			return k.stop(ctx, p, state, "stale", "清理前无法核实上游状态。")
+		}
+		obs, err := src.Normalize(snap)
+		o := p.Observations[0]
+		if err != nil || o.SnapshotHash == "" || !slices.ContainsFunc(obs, func(n plugin.Observation) bool {
+			return n.Model == o.Model && n.CleanupKey == o.CleanupKey && n.SnapshotHash == o.SnapshotHash && n.RetentionDays == o.RetentionDays
+		}) {
+			return k.stop(ctx, p, state, "stale", "上游已恢复或归档证据变化，已取消清理。")
+		}
 	}
 	if e := k.DB.BeginApply(p, state); e != nil {
 		if errors.Is(e, store.Conflict) {
@@ -186,8 +209,7 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 		if p.BatchID != "" {
 			return nil
 		}
-		if col := collection(ctx); col != nil && k.autoUnavailable(p) {
-			col.AutoExecuted = append(col.AutoExecuted, p)
+		if k.autoUnavailable(p) {
 			return nil
 		}
 		kind := p.Kind

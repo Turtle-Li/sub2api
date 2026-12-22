@@ -12,6 +12,10 @@ import (
 // immutable caching without relying on a reverse proxy to classify paths.
 const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 
+// missingAssetCacheControl prevents browsers and CDNs from caching a 404 for a
+// missing file under assets/ during a blue-green or process-level version switch.
+const missingAssetCacheControl = "no-store"
+
 // Unhashed public media/icon assets (e.g. default SVG favicon or legacy public
 // media URLs) can safely be cached at the browser and CDN edge (such as
 // Cloudflare orange-cloud) with a 24h freshness window + 7d SWR revalidation.

@@ -15,13 +15,13 @@ import (
 
 // Credentials are process-only injections, never config-file or JSON fields.
 type DigitalHumanConfig struct {
-	Enabled                bool     `mapstructure:"enabled"`
-	A1Providers            []string `mapstructure:"a1_providers"`
-	B1Providers            []string `mapstructure:"b1_providers"`
-	DefaultAudioGuideScale     float64  `mapstructure:"default_audio_guide_scale"`
-	DefaultInferenceSteps      int      `mapstructure:"default_inference_steps"`
-	DefaultFastInferenceSteps  int      `mapstructure:"default_fast_inference_steps"`
-	DefaultFPS                 int      `mapstructure:"default_fps"`
+	Enabled                   bool     `mapstructure:"enabled"`
+	A1Providers               []string `mapstructure:"a1_providers"`
+	B1Providers               []string `mapstructure:"b1_providers"`
+	DefaultAudioGuideScale    float64  `mapstructure:"default_audio_guide_scale"`
+	DefaultInferenceSteps     int      `mapstructure:"default_inference_steps"`
+	DefaultFastInferenceSteps int      `mapstructure:"default_fast_inference_steps"`
+	DefaultFPS                int      `mapstructure:"default_fps"`
 
 	ColabEnabled               bool   `mapstructure:"colab_enabled"`
 	ColabBaseURL               string `mapstructure:"colab_base_url"`
@@ -40,39 +40,39 @@ type DigitalHumanConfig struct {
 	ModalTimeoutSeconds       int     `mapstructure:"modal_timeout_seconds"`
 	ModalCooldownSeconds      int     `mapstructure:"modal_cooldown_seconds"`
 
-	RunningHubEnabled             bool   `mapstructure:"runninghub_enabled"`
-	RunningHubBaseURL             string `mapstructure:"runninghub_base_url"`
-	RunningHubAPIKey              string `mapstructure:"-" json:"-" yaml:"-"`
-	RunningHubAPIMode             string `mapstructure:"runninghub_api_mode"`
-	RunningHubTargetType          string `mapstructure:"runninghub_target_type"`
-	RunningHubUploadMedia         bool   `mapstructure:"runninghub_upload_media"`
-	RunningHubWorkflowID          string `mapstructure:"runninghub_workflow_id"`
-	RunningHubFastWorkflowID      string `mapstructure:"runninghub_fast_workflow_id"`
-	RunningHubImageWorkflowID     string `mapstructure:"runninghub_image_workflow_id"`
-	RunningHubFastImageWorkflowID string `mapstructure:"runninghub_fast_image_workflow_id"`
-	RunningHubA1WorkflowID        string `mapstructure:"runninghub_a1_workflow_id"`
-	RunningHubInstanceType        string `mapstructure:"runninghub_instance_type"`
-	RunningHubVideoNodeID         string `mapstructure:"runninghub_video_node_id"`
-	RunningHubImageNodeID         string `mapstructure:"runninghub_image_node_id"`
-	RunningHubAudioNodeID         string `mapstructure:"runninghub_audio_node_id"`
-	RunningHubImageAudioNodeID    string `mapstructure:"runninghub_image_audio_node_id"`
-	RunningHubPromptNodeID        string `mapstructure:"runninghub_prompt_node_id"`
-	RunningHubImagePromptNodeID   string `mapstructure:"runninghub_image_prompt_node_id"`
-	RunningHubWidthNodeID         string `mapstructure:"runninghub_width_node_id"`
-	RunningHubHeightNodeID        string `mapstructure:"runninghub_height_node_id"`
-	RunningHubImageWidthNodeID    string `mapstructure:"runninghub_image_width_node_id"`
-	RunningHubImageHeightNodeID   string `mapstructure:"runninghub_image_height_node_id"`
+	RunningHubEnabled               bool   `mapstructure:"runninghub_enabled"`
+	RunningHubBaseURL               string `mapstructure:"runninghub_base_url"`
+	RunningHubAPIKey                string `mapstructure:"-" json:"-" yaml:"-"`
+	RunningHubAPIMode               string `mapstructure:"runninghub_api_mode"`
+	RunningHubTargetType            string `mapstructure:"runninghub_target_type"`
+	RunningHubUploadMedia           bool   `mapstructure:"runninghub_upload_media"`
+	RunningHubWorkflowID            string `mapstructure:"runninghub_workflow_id"`
+	RunningHubFastWorkflowID        string `mapstructure:"runninghub_fast_workflow_id"`
+	RunningHubImageWorkflowID       string `mapstructure:"runninghub_image_workflow_id"`
+	RunningHubFastImageWorkflowID   string `mapstructure:"runninghub_fast_image_workflow_id"`
+	RunningHubA1WorkflowID          string `mapstructure:"runninghub_a1_workflow_id"`
+	RunningHubInstanceType          string `mapstructure:"runninghub_instance_type"`
+	RunningHubVideoNodeID           string `mapstructure:"runninghub_video_node_id"`
+	RunningHubImageNodeID           string `mapstructure:"runninghub_image_node_id"`
+	RunningHubAudioNodeID           string `mapstructure:"runninghub_audio_node_id"`
+	RunningHubImageAudioNodeID      string `mapstructure:"runninghub_image_audio_node_id"`
+	RunningHubPromptNodeID          string `mapstructure:"runninghub_prompt_node_id"`
+	RunningHubImagePromptNodeID     string `mapstructure:"runninghub_image_prompt_node_id"`
+	RunningHubWidthNodeID           string `mapstructure:"runninghub_width_node_id"`
+	RunningHubHeightNodeID          string `mapstructure:"runninghub_height_node_id"`
+	RunningHubImageWidthNodeID      string `mapstructure:"runninghub_image_width_node_id"`
+	RunningHubImageHeightNodeID     string `mapstructure:"runninghub_image_height_node_id"`
 	RunningHubStepsNodeID           string `mapstructure:"runninghub_steps_node_id"`
 	RunningHubImageStepsNodeID      string `mapstructure:"runninghub_image_steps_node_id"`
 	RunningHubCropModeNodeID        string `mapstructure:"runninghub_crop_mode_node_id"`
 	RunningHubAudioScaleNodeID      string `mapstructure:"runninghub_audio_scale_node_id"`
 	RunningHubImageAudioScaleNodeID string `mapstructure:"runninghub_image_audio_scale_node_id"`
-	RunningHubFPSNodeID           string `mapstructure:"runninghub_fps_node_id"`
-	RunningHubA1VideoNodeID       string `mapstructure:"runninghub_a1_video_node_id"`
-	RunningHubA1AudioNodeID       string `mapstructure:"runninghub_a1_audio_node_id"`
-	RunningHubPollIntervalMillis  int    `mapstructure:"runninghub_poll_interval_millis"`
-	RunningHubTimeoutSeconds      int    `mapstructure:"runninghub_timeout_seconds"`
-	RunningHubCooldownSeconds     int    `mapstructure:"runninghub_cooldown_seconds"`
+	RunningHubFPSNodeID             string `mapstructure:"runninghub_fps_node_id"`
+	RunningHubA1VideoNodeID         string `mapstructure:"runninghub_a1_video_node_id"`
+	RunningHubA1AudioNodeID         string `mapstructure:"runninghub_a1_audio_node_id"`
+	RunningHubPollIntervalMillis    int    `mapstructure:"runninghub_poll_interval_millis"`
+	RunningHubTimeoutSeconds        int    `mapstructure:"runninghub_timeout_seconds"`
+	RunningHubCooldownSeconds       int    `mapstructure:"runninghub_cooldown_seconds"`
 
 	PPIOEnabled         bool   `mapstructure:"ppio_enabled"`
 	PPIOEndpointURL     string `mapstructure:"ppio_endpoint_url" json:"-"`

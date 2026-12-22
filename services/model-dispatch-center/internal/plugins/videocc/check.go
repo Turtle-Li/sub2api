@@ -85,10 +85,10 @@ func window(x SKU, p Price, f N) string {
 
 // Only a previously approved, live nv-only tier can inherit this exception.
 func tierPayload(p Payload, res string, old baseline) Payload {
-	if p.Model.Videos > 0 && old.Model.ID == p.Model.ID && old.Model.Videos > 0 && slices.Contains(old.Model.Res, res) {
+	if p.Model.Videos > 0 && old.Model.ID == p.Model.ID && old.Model.Videos > 0 && (slices.Contains(old.Model.Res, res) || !old.Model.ArchivedResolutions[res].IsZero()) {
 		nv := false
 		for _, x := range old.SKUs {
-			if x.Model != p.Model.ID || x.Res != res || !live(x) {
+			if x.Model != p.Model.ID || x.Res != res || !live(x) && !(x.Status == "archived" && x.ArchivedAt != nil && old.Model.ArchivedResolutions[res].Equal(*x.ArchivedAt)) {
 				continue
 			}
 			if x.Material != "nv" {
@@ -146,11 +146,14 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(plan.Revisions, &rev) != nil {
 		return false
 	}
+	if p.Action == "archive_model" {
+		return plan.Risk == "L2" && !plan.Eligible && len(v.Updates) == 0 && rev.Groups != nil && len(rev.Groups) == 0
+	}
 	if p.Action == "delist_model" {
 		if !validDelist(p, v) || plan.Risk != "L2" || plan.Eligible || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
 			return false
 		}
-	} else if (p.Action == "restore_model" || p.Action == "upsert_model") && (plan.Risk != "L2" || plan.Eligible) {
+	} else if (p.Action == "restore_model" || p.Action == "upsert_model" || p.Cleanup()) && (plan.Risk != "L2" || plan.Eligible) {
 		return false
 	} else if len(v.Updates) > 0 && (json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0) {
 		return false
@@ -212,17 +215,54 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 	if p.Action != "upsert_model" && p.Action != "update_price" {
 		return true
 	}
-	if len(v.Model.Res) == 0 || slices.ContainsFunc(v.SKUs, func(x SKU) bool { return !slices.Contains(v.Model.Res, x.Res) }) {
+	if len(v.Model.Res) == 0 || slices.ContainsFunc(v.SKUs, func(x SKU) bool {
+		if at, ok := v.Model.ArchivedResolutions[x.Res]; ok {
+			return at.IsZero() || slices.Contains(v.Model.Res, x.Res) || x.Status != "archived" || x.ArchivedAt == nil || !at.Equal(*x.ArchivedAt)
+		}
+		return !slices.Contains(v.Model.Res, x.Res) || x.ArchivedAt != nil
+	}) {
 		return false
+	}
+	for r, at := range b.Model.ArchivedResolutions {
+		if next, ok := v.Model.ArchivedResolutions[r]; ok {
+			if !at.Equal(next) {
+				return false
+			}
+			continue
+		}
+		if !slices.Contains(v.Model.Res, r) || !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return o.RestoreRes == r && o.Model == v.Model.ID }) {
+			return false
+		}
+	}
+	for _, s := range b.SKUs {
+		_, was := b.Model.ArchivedResolutions[s.Res]
+		at, now := v.Model.ArchivedResolutions[s.Res]
+		if !now && !was {
+			continue
+		}
+		if now {
+			s.Status, s.ArchivedAt = "archived", &at
+		} else {
+			s.Status, s.ArchivedAt = "active", nil
+		}
+		if !slices.ContainsFunc(v.SKUs, func(x SKU) bool {
+			want := s
+			if was && !now {
+				want.Cost = x.Cost
+			}
+			return reflect.DeepEqual(x, want)
+		}) {
+			return false
+		}
 	}
 	structural := b.Model.ID != "" && !slices.Equal(b.Model.Res, v.Model.Res)
 	if structural && (p.Action != "upsert_model" || p.Risk != plugin.L2 || p.Mode != "" && p.Mode != "l2") {
 		return false
 	}
 	for _, r := range b.Model.Res {
-		if !slices.Contains(v.Model.Res, r) && !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool {
+		if !slices.Contains(v.Model.Res, r) && (v.Model.ArchivedResolutions[r].IsZero() || !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool {
 			return o.ShrinkRes == r && o.Model == v.Model.ID && o.Risk == plugin.L2
-		}) {
+		})) {
 			return false
 		}
 	}
@@ -238,7 +278,9 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 			return false
 		}
 		if len(u.Tiers) == 0 {
-			if structural || p.Action == "update_price" {
+			if p.Action == "update_price" || structural && slices.ContainsFunc(v.Model.Res, func(r string) bool {
+				return !slices.Contains(b.Model.Res, r) && b.Model.ArchivedResolutions[r].IsZero()
+			}) {
 				return false
 			}
 			continue
@@ -250,7 +292,7 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 		for k, price := range old {
 			r, _, _ := strings.Cut(k, ":")
 			if !slices.Contains(v.Model.Res, r) {
-				if _, ok := u.Tiers[k]; ok {
+				if v.Model.ArchivedResolutions[r].IsZero() || u.Tiers[k] != price {
 					return false
 				}
 				continue
@@ -262,7 +304,7 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 				}
 				continue
 			}
-			if structural && cmp != 0 {
+			if structural && cmp != 0 && (b.Model.ArchivedResolutions[r].IsZero() || card.Owner != "dispatch") {
 				return false
 			}
 		}
@@ -270,7 +312,7 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 	return true
 }
 
-func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
+func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 	var v Payload
 	if p.Action == "delist_model" {
 		if json.Unmarshal(p.Video, &v) != nil || !validDelist(p, v) {
@@ -279,12 +321,21 @@ func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		return nil
 	}
 	bad := errors.New("主渠道加价地板或价卡保护校验失败")
-	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && p.Action != "restore_model" {
+	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && p.Action != "restore_model" && p.Action != "archive_model" {
 		return bad
 	}
 	var before baseline
 	if json.Unmarshal(p.Before, &before) != nil || !validTierPatch(p, v, before) {
 		return bad
+	}
+	if p.Cleanup() {
+		if p.Mode != "l2" || p.Risk != plugin.L2 || p.PureArchive || len(p.Observations) != 1 {
+			return bad
+		}
+		want, err := src.cleanup(p.Observations[0], before)
+		if err != nil || p.Action != want.Action || !reflect.DeepEqual(p.Video, want.Video) {
+			return bad
+		}
 	}
 	if p.Action == "restore_model" {
 		if p.Mode != "l2" || p.Risk != plugin.L2 || len(v.SKUs) != 0 || !v.Dry {
@@ -300,7 +351,7 @@ func (*Plugin) CheckPlan(p plugin.Proposal, f N) error {
 			card, _ := originalCard(before, u.ID)
 			u.Tiers = tiers(card)
 		}
-		expected := len(v.Model.Res)
+		expected := len(v.Model.Res) + len(v.Model.ArchivedResolutions)
 		if v.Model.Mode == "base_plus_second" {
 			expected *= 2
 		}
@@ -329,7 +380,7 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 		want.Status = "delisted"
 		want.ReplacementModel = v.ReplacementModel
 		skus = b.SKUs
-	} else if p.Action == "restore_model" {
+	} else if p.Action == "restore_model" || p.Action == "archive_model" {
 		skus = b.SKUs
 	} else if len(v.Updates) == 0 {
 		return false
@@ -343,6 +394,23 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 			return false
 		}
 		found = true
+		// Only newly archived tiers receive a server-assigned timestamp. Keep
+		// pre-existing timestamps bound and require every SKU to agree with Core.
+		for r := range want.ArchivedResolutions {
+			if _, existed := b.Model.ArchivedResolutions[r]; existed {
+				continue
+			}
+			at := got.ArchivedResolutions[r]
+			if at.IsZero() || !slices.Contains(b.Model.Res, r) {
+				return false
+			}
+			want.ArchivedResolutions[r] = at
+			for i, x := range skus {
+				if x.Res == r {
+					skus[i].ArchivedAt = &at
+				}
+			}
+		}
 		if p.Action == "delist_model" {
 			got.DelistedAt = nil
 			got.PlazaNoticeUntil = nil

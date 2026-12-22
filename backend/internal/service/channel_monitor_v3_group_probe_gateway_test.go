@@ -73,11 +73,8 @@ func TestChannelMonitorV3ProbeOpenAIProviderForwarding(t *testing.T) {
 			require.Nil(t, result.CacheReadTokens, "compatibility responses cannot prove native cache presence")
 			require.Len(t, upstream.requests, 1)
 			require.Equal(t, "none", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
-			if oauth {
-				require.False(t, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Exists(), "native Codex protocol strips unsupported limits; do not claim a hard OAuth token ceiling")
-			} else {
-				require.EqualValues(t, 16, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
-			}
+			// Both protocols send the initial budget. OAuth may drop it on explicit rejection only.
+			require.EqualValues(t, 16, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
 		})
 	}
 }

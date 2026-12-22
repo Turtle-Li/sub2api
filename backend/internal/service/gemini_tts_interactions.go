@@ -496,14 +496,6 @@ func TranslateOpenAISpeechToGeminiInteraction(req OpenAISpeechRequest, upstreamM
 }
 
 // buildGeminiAIStudioInteractionsURL 构造 AI Studio /v1beta/interactions 上游地址。
-func buildGeminiAIStudioInteractionsURL(baseURL string) (string, error) {
-	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if trimmedBase == "" {
-		return "", errors.New("gemini base url is required")
-	}
-	return trimmedBase + "/v1beta/interactions", nil
-}
-
 // ForwardInteraction 将请求转发至 Google AI Studio POST /v1beta/interactions。
 // passthroughToClient=true 时直接把上游 JSON 响应写回客户端（原生入口）；
 // passthroughToClient=false 时把响应体与解出的 WAV 交由调用方转换为二进制音频输出（OpenAI 兼容入口）。

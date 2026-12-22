@@ -22,7 +22,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 	"net/http"
-	"time"
 )
 
 import (
@@ -383,7 +382,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	availableChannelHandler := handler.NewAvailableChannelHandler(channelService, apiKeyService, settingService)
 	modelPlazaHandler := handler.NewModelPlazaHandler(modelPlazaService, apiKeyService, settingService, channelMonitorV3Service)
 	imageTaskStore := repository.NewImageTaskStore(redisClient)
-	imageTaskService := service.ProvideImageTaskService(imageTaskStore, imageStorageSettingService)
+	imageTaskService := service.ProvideImageTaskService(imageTaskStore, imageStorageSettingService, cfg)
 	asyncImageHandler := handler.NewAsyncImageHandler(imageTaskService, openAIGatewayHandler)
 	batchImageDownloadLimiter := repository.NewBatchImageDownloadLimiter(redisClient, cfg)
 	batchImageDownloadService := service.ProvideBatchImageDownloadService(batchImageRepository, accountRepository, batchImageDownloadLimiter, batchImageDeliveryObjectStore, cfg, leaderLockCache, db)
@@ -462,7 +461,8 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher, leaderLockCache, db)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(cfg, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService)
+	appLifecycle := provideAppLifecycle(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService)
+	v := provideCleanupFromLifecycle(appLifecycle)
 	application := &Application{
 		Dispatch:      dispatchRuntime,
 		Server:        httpServer,
@@ -470,6 +470,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 		OpenAIHandler: openAIGatewayHandler,
 		PromptAudit:   promptService,
 		PluginManager: pluginManager,
+		Lifecycle:     appLifecycle,
 		Cleanup:       v,
 	}
 	return application, nil
@@ -526,6 +527,14 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 
 // wire.go:
 
+type AppLifecycle struct {
+	// StopBackground stops periodic schedulers and queue consumers immediately when
+	// a retiring worker begins draining, while keeping request-serving dependencies
+	// (DB, Redis, usage/billing worker pools, audit sinks) alive until all streams end.
+	StopBackground func()
+	Cleanup        func(ingressDrained bool) error
+}
+
 type Application struct {
 	Dispatch      *service.DispatchRuntime
 	Server        *http.Server
@@ -533,6 +542,7 @@ type Application struct {
 	OpenAIHandler *handler.OpenAIGatewayHandler
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
+	Lifecycle     *AppLifecycle
 	Cleanup       func(ingressDrained bool) error
 }
 
@@ -554,7 +564,11 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 	}
 }
 
-func provideCleanup(
+func provideCleanupFromLifecycle(lifecycle *AppLifecycle) func(bool) error {
+	return lifecycle.Cleanup
+}
+
+func provideAppLifecycle(
 	entClient *ent.Client,
 	rdb *redis.Client,
 	opsMetricsCollector *service.OpsMetricsCollector,
@@ -613,12 +627,15 @@ func provideCleanup(
 	deferredSvc *service.DeferredService,
 	timingWheel *service.TimingWheelService,
 	audioStudio *service.AudioStudioService,
-) func(ingressDrained bool) error {
-	return func(ingressDrained bool) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		producerSteps := []cleanupStep{
+) *AppLifecycle {
+	return newPhasedLifecycle(func(ctx context.Context) []cleanupStep {
+		backgroundSteps := []cleanupStep{
+			{"DigitalHumanJobs", func() error {
+				if openAIGateway != nil {
+					return openAIGateway.StopDigitalHumanJobs(ctx)
+				}
+				return nil
+			}},
 			{"CanvasBGM", func() error { return audioStudio.StopBGMWorker(ctx) }},
 			{"ConcurrencySlotCleanup", func() error {
 				if concurrencySvc != nil {
@@ -626,51 +643,9 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"UserMessageQueueService", func() error {
-				if userMsgQueue != nil {
-					userMsgQueue.Stop()
-				}
-				return nil
-			}},
-			{"DigestSessionStore", func() error {
-				if digestSessions != nil {
-					digestSessions.Close()
-				}
-				return nil
-			}},
-			{"PluginManager", func() error {
-				if pluginManager != nil {
-					pluginManager.Stop()
-				}
-				return nil
-			}},
 			{"OpenAIQuotaAutoResetService", func() error {
 				if openAIAutoReset != nil {
 					openAIAutoReset.Stop()
-				}
-				return nil
-			}},
-			{"AuthCacheInvalidationWorker", func() error {
-				if authCacheInvalidationWorker != nil {
-					authCacheInvalidationWorker.Stop()
-				}
-				return nil
-			}},
-			{"AuthCacheInvalidationSubscriber", func() error {
-				if apiKeyService != nil {
-					apiKeyService.StopAuthCacheInvalidationSubscriber()
-				}
-				return nil
-			}},
-			{"OpsRuntimeSettingsRefresh", func() error {
-				if opsService != nil {
-					opsService.StopRuntimeSettingsRefresh()
-				}
-				return nil
-			}},
-			{"PromptAuditService", func() error {
-				if promptAudit != nil {
-					return promptAudit.Shutdown(ctx)
 				}
 				return nil
 			}},
@@ -698,18 +673,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"OpsMetricsCollector", func() error {
-				if opsMetricsCollector != nil {
-					opsMetricsCollector.Stop()
-				}
-				return nil
-			}},
-			{"SchedulerSnapshotService", func() error {
-				if schedulerSnapshot != nil {
-					schedulerSnapshot.Stop()
-				}
-				return nil
-			}},
 			{"UsageCleanupService", func() error {
 				if usageCleanup != nil {
 					usageCleanup.Stop()
@@ -722,12 +685,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"GeminiCachedContentService", func() error {
-				if geminiCachedContent != nil {
-					geminiCachedContent.Stop()
-				}
-				return nil
-			}},
 			{"BatchImageCleanupService", func() error {
 				if batchImageCleanup != nil {
 					batchImageCleanup.Stop()
@@ -737,12 +694,6 @@ func provideCleanup(
 			{"BatchImageWorkerRuntime", func() error {
 				if batchImageWorker != nil {
 					batchImageWorker.Stop()
-				}
-				return nil
-			}},
-			{"TokenRefreshService", func() error {
-				if tokenRefresh != nil {
-					tokenRefresh.Stop()
 				}
 				return nil
 			}},
@@ -779,54 +730,6 @@ func provideCleanup(
 			{"SubscriptionExpiryService", func() error {
 				if subscriptionExpiry != nil {
 					subscriptionExpiry.Stop()
-				}
-				return nil
-			}},
-			{"SubscriptionService", func() error {
-				if subscriptionService != nil {
-					subscriptionService.Stop()
-				}
-				return nil
-			}},
-			{"PricingService", func() error {
-				if pricing != nil {
-					pricing.Stop()
-				}
-				return nil
-			}},
-			{"OAuthService", func() error {
-				if oauth != nil {
-					oauth.Stop()
-				}
-				return nil
-			}},
-			{"OpenAIOAuthService", func() error {
-				if openaiOAuth != nil {
-					openaiOAuth.Stop()
-				}
-				return nil
-			}},
-			{"GeminiOAuthService", func() error {
-				if geminiOAuth != nil {
-					geminiOAuth.Stop()
-				}
-				return nil
-			}},
-			{"AntigravityOAuthService", func() error {
-				if antigravityOAuth != nil {
-					antigravityOAuth.Stop()
-				}
-				return nil
-			}},
-			{"GrokOAuthService", func() error {
-				if grokOAuth != nil {
-					grokOAuth.Stop()
-				}
-				return nil
-			}},
-			{"OpenAIWSPool", func() error {
-				if openAIGateway != nil {
-					openAIGateway.CloseOpenAIWSPool()
 				}
 				return nil
 			}},
@@ -879,10 +782,133 @@ func provideCleanup(
 				return nil
 			}},
 		}
-
 		for _, step := range forkWorkers.Steps(forkext.StageParallel) {
-			s := step
-			producerSteps = append(producerSteps, cleanupStep{s.Name, func() error { return s.Fn(ctx) }})
+			backgroundSteps = append(backgroundSteps, cleanupStep{step.Name, func() error { return step.Fn(ctx) }})
+		}
+		return backgroundSteps
+	}, func(ctx context.Context, ingressDrained bool, joinBackground cleanupStep) error {
+
+		producerSteps := []cleanupStep{joinBackground}
+		if ingressDrained {
+			for _, step := range forkWorkers.Steps(forkext.StagePostIngress) {
+				producerSteps = append(producerSteps, cleanupStep{step.Name, func() error { return step.Fn(ctx) }})
+			}
+			producerSteps = append(producerSteps, []cleanupStep{
+				{"UserMessageQueueService", func() error {
+					if userMsgQueue != nil {
+						userMsgQueue.Stop()
+					}
+					return nil
+				}},
+				{"DigestSessionStore", func() error {
+					if digestSessions != nil {
+						digestSessions.Close()
+					}
+					return nil
+				}},
+				{"PluginManager", func() error {
+					if pluginManager != nil {
+						pluginManager.Stop()
+					}
+					return nil
+				}},
+				{"AuthCacheInvalidationWorker", func() error {
+					if authCacheInvalidationWorker != nil {
+						authCacheInvalidationWorker.Stop()
+					}
+					return nil
+				}},
+				{"AuthCacheInvalidationSubscriber", func() error {
+					if apiKeyService != nil {
+						apiKeyService.StopAuthCacheInvalidationSubscriber()
+					}
+					return nil
+				}},
+				{"OpsRuntimeSettingsRefresh", func() error {
+					if opsService != nil {
+						opsService.StopRuntimeSettingsRefresh()
+					}
+					return nil
+				}},
+				{"PromptAuditService", func() error {
+					if promptAudit != nil {
+						return promptAudit.Shutdown(ctx)
+					}
+					return nil
+				}},
+				{"OpsMetricsCollector", func() error {
+					if opsMetricsCollector != nil {
+						opsMetricsCollector.Stop()
+					}
+					return nil
+				}},
+				{"SchedulerSnapshotService", func() error {
+					if schedulerSnapshot != nil {
+						schedulerSnapshot.Stop()
+					}
+					return nil
+				}},
+				{"GeminiCachedContentService", func() error {
+					if geminiCachedContent != nil {
+						geminiCachedContent.Stop()
+					}
+					return nil
+				}},
+				{"TokenRefreshService", func() error {
+					if tokenRefresh != nil {
+						tokenRefresh.Stop()
+					}
+					return nil
+				}},
+				{"SubscriptionService", func() error {
+					if subscriptionService != nil {
+						subscriptionService.Stop()
+					}
+					return nil
+				}},
+				{"PricingService", func() error {
+					if pricing != nil {
+						pricing.Stop()
+					}
+					return nil
+				}},
+				{"OAuthService", func() error {
+					if oauth != nil {
+						oauth.Stop()
+					}
+					return nil
+				}},
+				{"OpenAIOAuthService", func() error {
+					if openaiOAuth != nil {
+						openaiOAuth.Stop()
+					}
+					return nil
+				}},
+				{"GeminiOAuthService", func() error {
+					if geminiOAuth != nil {
+						geminiOAuth.Stop()
+					}
+					return nil
+				}},
+				{"AntigravityOAuthService", func() error {
+					if antigravityOAuth != nil {
+						antigravityOAuth.Stop()
+					}
+					return nil
+				}},
+				{"GrokOAuthService", func() error {
+					if grokOAuth != nil {
+						grokOAuth.Stop()
+					}
+					return nil
+				}},
+				{"OpenAIWSPool", func() error {
+					if openAIGateway != nil {
+						openAIGateway.CloseOpenAIWSPool()
+					}
+					return nil
+				}},
+			}...)
 		}
 
 		usageConsumerSteps := []cleanupStep{
@@ -979,5 +1005,5 @@ func provideCleanup(
 		)
 
 		return executePhasedCleanup(ctx, ingressDrained, producerSteps, usageConsumerSteps, flushSteps, infraSteps)
-	}
+	})
 }

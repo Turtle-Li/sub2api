@@ -77,12 +77,12 @@ func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDisp
 	if b.Force {
 		return invalidDispatch()
 	}
-	for _, code := range []string{"DELIST_EVIDENCE_STALE", "TIER_SHRINK_EVIDENCE_STALE", "MANUAL_OWNED_CARD", "MANUAL_CARD_MISMATCH", "price_change_cooldown", "price_decrease_cooldown"} {
+	for _, code := range []string{"DELIST_EVIDENCE_STALE", "TIER_SHRINK_EVIDENCE_STALE", "ARCHIVE_EVIDENCE_STALE", "MANUAL_OWNED_CARD", "MANUAL_CARD_MISMATCH", "price_change_cooldown", "price_decrease_cooldown"} {
 		if slices.Contains(live.Blockers, code) || slices.Contains(p.Blockers, code) {
 			return reject(409, code)
 		}
 	}
-	if req.Action == "adopt_manual_card" && (req.Requested != "l2" || b.Execution != "l2_approved") {
+	if (req.Action == "adopt_manual_card" || archiveCleanup(req.Action)) && (req.Requested != "l2" || b.Execution != "l2_approved") {
 		return reject(403, "APPROVAL_REQUIRED")
 	}
 	if live.SpecHash != p.SpecHash {
@@ -426,6 +426,9 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	}
 	if saved.Proposal.Action == "delist_model" && !delistEvidence(old, b.Video.Model.ID) {
 		return nil, reject(409, "DELIST_EVIDENCE_STALE")
+	}
+	if archiveCleanup(saved.Proposal.Action) && !cleanupEvidence(old, next.models[b.Video.Model.ID], saved.Proposal.Action) {
+		return nil, reject(409, "ARCHIVE_EVIDENCE_STALE")
 	}
 	if saved.Proposal.Action == "upsert_model" && b.Video != nil {
 		id := b.Video.Model.ID

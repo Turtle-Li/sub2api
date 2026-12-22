@@ -293,7 +293,16 @@ func videoReservationBindingGroup(job service.DurableVideoJob) int64 {
 }
 
 func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, nativeID string) error {
+	return r.attachVideoReceipt(ctx, id, publicID, nativeID, nil, 0)
+}
+
+func (r videoJobLedger) AttachCCPendingReceipt(ctx context.Context, j service.DurableVideoJob, nativeID string, payload []byte) error {
+	return r.attachVideoReceipt(ctx, j.ID, j.PublicID, nativeID, payload, j.OverloadRetryCount)
+}
+
+func (r videoJobLedger) attachVideoReceipt(ctx context.Context, id, publicID, nativeID string, payload []byte, attempt int) error {
 	var attached string
+	args := []any{id, publicID, nativeID}
 	query := `UPDATE ` + string(r.table) + ` SET public_id=$2,native_id=$3,
  state=CASE WHEN native_id IS NULL THEN 'pending' ELSE state END, next_poll_at=CASE WHEN native_id IS NULL THEN NOW() ELSE next_poll_at END
  WHERE id=$1 AND ((native_id IS NULL AND state IN ('submitting','review')) OR (public_id=$2 AND native_id=$3))`
@@ -303,12 +312,15 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
 		// exact same (public_id, native_id) was already persisted.
 		query = `UPDATE cc_video_jobs
  SET native_id=$3,
+	 retry_payload=CASE WHEN native_id IS NOT NULL THEN retry_payload
+	                    WHEN state='submitting' AND overload_retry_count<2 AND created_at>clock_timestamp()-INTERVAL '30 minutes' THEN $4::bytea END,
      state=CASE WHEN native_id IS NULL THEN 'pending' ELSE state END,
      review_reason=CASE WHEN native_id IS NULL THEN '' ELSE review_reason END,
      next_poll_at=CASE WHEN native_id IS NULL THEN clock_timestamp()+INTERVAL '20 seconds' ELSE next_poll_at END
- WHERE id=$1 AND public_id=$2
+ WHERE id=$1 AND public_id=$2 AND overload_retry_count=$5 AND review_reason<>'overload_retry'
    AND ((native_id IS NULL AND (state='submitting' OR (state='review' AND review_reason='submission_unconfirmed')))
         OR native_id=$3)`
+		args = append(args, payload, attempt)
 	}
 	if r.table == hiAPIVideoTable {
 		query += " RETURNING id"
@@ -317,16 +329,19 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
  UPDATE video_studio_jobs j SET receipt=b.public_id,state=CASE WHEN j.state IN ('submitting','uncertain') THEN 'queued' ELSE j.state END FROM bound b
  WHERE j.id=b.studio_request_id AND j.user_id=b.user_id AND j.group_id=b.group_id AND j.api_key_id=0 AND j.model=b.model AND (j.receipt IS NULL OR j.receipt=b.public_id)) SELECT id FROM bound`
 	}
-	return r.db.QueryRowContext(ctx, query, id, publicID, nativeID).Scan(&attached)
+	return r.db.QueryRowContext(ctx, query, args...).Scan(&attached)
 }
 
 const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,''),user_id,COALESCE(billing_user_id,user_id),team_id,api_key_id,group_id,account_id,
 	model,seconds,hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,account_quota_daily,
 	account_quota_weekly,account_request_count,created_at,resolution,state,entry_group_id`
 
+const ccJobColumns = durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),origin,review_reason,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class='av',input_count,COALESCE(delivery_type,''),COALESCE(delivery_object_key,''),COALESCE(delivery_phase,''),upstream_succeeded_at,archive_deadline_at,archive_attempts,COALESCE(archive_lease_token,''),COALESCE(failure_code,''),COALESCE(failure_message,''),archived_at,registry_revision,spec_snapshot,overload_retry_count`
+
 func (r videoJobLedger) jobColumns() string {
 	if r.table == ccVideoTable {
-		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),origin,review_reason,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class='av',input_count,COALESCE(delivery_type,''),COALESCE(delivery_object_key,''),COALESCE(delivery_phase,''),upstream_succeeded_at,archive_deadline_at,archive_attempts,COALESCE(archive_lease_token,''),COALESCE(failure_code,''),COALESCE(failure_message,''),archived_at,registry_revision,spec_snapshot`
+		// The short-lived prompt is only read by generation workers.
+		return ccJobColumns + `,NULL::bytea`
 	}
 	if r.table == goodPutVideoTable {
 		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),content_failure_at IS NOT NULL,COALESCE(studio_request_id::text,''),'',review_reason`
@@ -348,6 +363,7 @@ func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) 
 	p := &job.CCPlan
 	if r.table == ccVideoTable {
 		cols = append(cols, &p.UpstreamModel, &p.BillingUnit, &p.BillingQuantity, &p.UnitPrice, &job.CCQuoteID, &p.RouteRevision, &p.PriceRevision, &p.Ratio, &p.HasReferenceVideo, &job.CCInputCount, &job.CCDeliveryType, &job.CCDeliveryObjectKey, &job.DeliveryPhase, &job.UpstreamSucceededAt, &job.ArchiveDeadlineAt, &job.ArchiveAttempts, &job.ArchiveLeaseToken, &job.FailureCode, &job.FailureMessage, &job.ArchivedAt, &job.RegistryRevision, &job.SpecSnapshot)
+		cols = append(cols, &job.OverloadRetryCount, &job.RetryPayload)
 	}
 	err := row.Scan(cols...)
 	if r.table == ccVideoTable {
@@ -421,11 +437,17 @@ func (r videoJobLedger) FinishVideoJob(ctx context.Context, id, state string) (b
 }
 
 func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, billedSeconds int) (bool, error) {
-	return r.transitionVideoJob(ctx, id, state, billedSeconds, false)
+	return r.transitionVideoJob(ctx, id, state, billedSeconds, false, nil)
+}
+
+// Fence failure/refund by the observed generation. A stale poll losing the
+// scheduling CAS must never release a hold now backing a different POST.
+func (r videoJobLedger) FinishCCFailure(ctx context.Context, j service.DurableVideoJob) (bool, error) {
+	return r.transitionVideoJob(ctx, j.ID, "failed", 0, false, &j)
 }
 
 func (r videoJobLedger) ReleaseWorkBuddyVideoForFallback(ctx context.Context, id string) (bool, error) {
-	return r.transitionVideoJob(ctx, id, "failed", 0, true)
+	return r.transitionVideoJob(ctx, id, "failed", 0, true, nil)
 }
 
 func (r videoJobLedger) CompleteWorkBuddyVideoJob(ctx context.Context, id string, billedSeconds int) (bool, error) {
@@ -436,7 +458,7 @@ func (r videoJobLedger) ReviewWorkBuddyVideoJob(ctx context.Context, id, reason 
 	return r.reviewMeteredVideoJob(ctx, id, reason)
 }
 
-func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string, billedSeconds int, forFallback bool) (bool, error) {
+func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string, billedSeconds int, forFallback bool, ccFailure *service.DurableVideoJob) (bool, error) {
 	if state != "completed" && state != "failed" && state != "review" {
 		return false, errors.New("invalid video settlement state")
 	}
@@ -454,19 +476,26 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 	if r.table == ccVideoTable {
 		switch state {
 		case "review":
-			query = `UPDATE cc_video_jobs SET state=$2,review_reason=CASE WHEN native_id IS NULL THEN 'submission_unconfirmed' ELSE 'receipt_unconfirmed' END,next_poll_at=CASE WHEN native_id IS NOT NULL THEN clock_timestamp()+INTERVAL '5 minutes' ELSE next_poll_at END WHERE id=$1 AND state IN ('submitting','pending') AND delivery_phase=''`
+			query = `UPDATE cc_video_jobs SET state=$2,retry_payload=NULL,review_reason=CASE WHEN native_id IS NULL THEN 'submission_unconfirmed' ELSE 'receipt_unconfirmed' END,next_poll_at=CASE WHEN native_id IS NOT NULL THEN clock_timestamp()+INTERVAL '5 minutes' ELSE next_poll_at END WHERE id=$1 AND state IN ('submitting','pending') AND delivery_phase='' AND review_reason<>'overload_retry'`
 		case "completed":
 			// Financial invariant: a CC video reservation may only settle into
 			// 'completed' (capturing frozen funds) once a durable deliverable
 			// archive has been persisted and verified in PostgreSQL.
 			query = `UPDATE cc_video_jobs
- SET state=$2, archive_lease_token='', archive_lease_until=NULL
+ SET state=$2, retry_payload=NULL, archive_lease_token='', archive_lease_until=NULL
  WHERE id=$1
    AND (state='pending' OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') ))
    AND ` + ccDeliveryProofSQL
 		default: // failed
-			query = `UPDATE cc_video_jobs
- SET state=$2 WHERE id=$1 AND upstream_succeeded_at IS NULL AND delivery_phase='' AND (state='pending' OR (state='submitting' AND $2='failed') OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at > NOW()-INTERVAL '24 hours'))`
+			query = `UPDATE cc_video_jobs SET state=$2, retry_payload=NULL`
+			if ccFailure != nil {
+				query += `, failure_code=$3, failure_message=$4`
+				args = append(args, ccFailure.FailureCode, ccFailure.FailureMessage, ccFailure.State, ccFailure.NativeID, ccFailure.OverloadRetryCount)
+			}
+			query += ` WHERE id=$1 AND upstream_succeeded_at IS NULL AND delivery_phase='' AND review_reason<>'overload_retry' AND (state='pending' OR (state='submitting' AND $2='failed') OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at > NOW()-INTERVAL '24 hours'))`
+			if ccFailure != nil {
+				query += ` AND state=$5 AND COALESCE(native_id,'')=$6 AND overload_retry_count=$7`
+			}
 		}
 	}
 	if r.table == goodPutVideoTable {
@@ -525,6 +554,7 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 			st := service.MediaActivityStatusSucceeded
 			refund := service.MediaActivityRefundNone
 			errCode := ""
+			errDetail := ""
 			var charged *float64
 			switch state {
 			case "completed":
@@ -537,6 +567,9 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 				st = service.MediaActivityStatusFailed
 				refund = service.MediaActivityRefundFull
 				errCode = "JOB_FAILED"
+				if r.table == ccVideoTable && job.FailureCode == "upstream_overloaded" {
+					errCode, errDetail, charged = job.FailureCode, service.VideoOverloadedMessage, new(float64)
+				}
 			case "review":
 				st = service.MediaActivityStatusReview
 				errCode = "BILLING_REVIEW"
@@ -549,6 +582,7 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 				CreatedHint:   job.CreatedAt,
 				Status:        st,
 				ErrorCode:     errCode,
+				ErrorDetail:   errDetail,
 				ChargedAmount: charged,
 				Currency:      job.Currency,
 				RefundState:   refund,

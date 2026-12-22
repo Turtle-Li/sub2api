@@ -122,7 +122,7 @@ func TestKlingMissing1080(t *testing.T) {
 	o.Price = 1.5
 	p := replay(t, b, o)[0]
 	var z Payload
-	if p.Risk != plugin.L2 || p.Kind != "缩档" || json.Unmarshal(p.Video, &z) != nil || (&Plugin{}).CheckPlan(p, "1") != nil || len(z.SKUs) != 1 || !slices.Equal(z.Model.Res, []string{"480p"}) || !slices.Contains(z.Model.Tags, "最高480P") || len(z.Updates[0].Tiers) != 2 || z.Updates[0].Tiers["480p:base"] != "4.40" || z.Updates[0].Tiers["480p:step"] != "0.18" || !strings.Contains(p.Summary, "➖ 去掉了什么") || !strings.Contains(p.Summary, "移除档位价卡") || !strings.Contains(p.Summary, "cc-kling-4.5-t-1080") {
+	if p.Risk != plugin.L2 || p.PureArchive || p.Kind != "档位归档" || json.Unmarshal(p.Video, &z) != nil || (&Plugin{}).CheckPlan(p, "1") != nil || len(z.SKUs) != 2 || !slices.Equal(z.Model.Res, []string{"480p"}) || z.Model.ArchivedResolutions["1080p"].IsZero() || len(z.Updates[0].Tiers) != 0 || !strings.Contains(p.Summary, "保留原价卡") || !strings.Contains(p.Summary, "cc-kling-4.5-t-1080") {
 		t.Fatal(p.Summary)
 	}
 }

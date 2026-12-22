@@ -9,6 +9,7 @@ import (
 )
 
 func TestConfig(t *testing.T) {
+	t.Setenv("VIDEO_ARCHIVE_RETENTION_DAYS", "")
 	t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "")
 	t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "")
 	for k, v := range map[string]string{"MAIN_SITE_BASE_URL": "https://site.example", "DISPATCH_API_KEY": "adm_sc_" + strings.Repeat("x", 20), "DISPATCH_HMAC_SECRET": strings.Repeat("x", 32), "FEISHU_SIGNING_SECRET": strings.Repeat("y", 32), "FEISHU_APP_VERIFICATION_TOKEN": "faketoken", "FEISHU_WEBHOOK_URL": "https://notify.example/hook", "FEISHU_APPROVER_ALLOWLIST": "ou_test", "AI_ANALYZER_BASE_URL": "https://site.example/v1", "AI_ANALYZER_USER_API_KEY": "sk-" + strings.Repeat("x", 20), "AI_ANALYZER_MODEL": "m", "EXECUTION_MODE": "", "HTTP_LISTEN_ADDR": "127.0.0.1:9876", "SQLITE_PATH": filepath.Join(t.TempDir(), "db"), "LEASE_TTL_SECONDS": ""} {
@@ -19,17 +20,31 @@ func TestConfig(t *testing.T) {
 		t.Fatal(e)
 	}
 	c, e := Load(f)
-	if e != nil || c.Mode != "l2" || c.TTL != 30*time.Second || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 {
+	if e != nil || c.Mode != "l2" || c.TTL != 180*time.Second || c.TTL/3 != time.Minute || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 || c.VideoArchiveRetentionDays != 7 {
 		t.Fatal(e)
 	}
+	t.Run("lease bounds", func(t *testing.T) {
+		for _, ttl := range []string{"30", "180", "600", "601", "5"} {
+			t.Setenv("LEASE_TTL_SECONDS", ttl)
+			if _, err := Load(f); (err != nil) != (ttl == "601" || ttl == "5") {
+				t.Fatal(ttl, err)
+			}
+		}
+	})
 	t.Run("video lifecycle", func(t *testing.T) {
+		for _, n := range []string{"7", "90"} {
+			t.Setenv("VIDEO_ARCHIVE_RETENTION_DAYS", n)
+			if _, err := Load(f); err != nil {
+				t.Fatal(err)
+			}
+		}
 		t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "1")
 		t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "0")
 		c, err := Load(f)
 		if err != nil || c.VideoDelistConfirmHours != 1 || c.VideoDelistNoticeDays != 0 {
 			t.Fatal("explicit zero", err)
 		}
-		for key, bad := range map[string][]string{"DISPATCH_VIDEO_DELIST_CONFIRM_HOURS": {"0", "-1", "1.5", "999999999"}, "DISPATCH_VIDEO_DELIST_NOTICE_DAYS": {"-1", "91", "bad"}} {
+		for key, bad := range map[string][]string{"VIDEO_ARCHIVE_RETENTION_DAYS": {"-1", "0", "1", "6", "91", "bad"}, "DISPATCH_VIDEO_DELIST_CONFIRM_HOURS": {"0", "-1", "1.5", "999999999"}, "DISPATCH_VIDEO_DELIST_NOTICE_DAYS": {"-1", "91", "bad"}} {
 			for _, v := range bad {
 				t.Run(key+v, func(t *testing.T) {
 					t.Setenv(key, v)

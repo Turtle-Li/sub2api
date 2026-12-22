@@ -291,11 +291,14 @@ func TestCCVideoCatalogTimers(t *testing.T) {
 		refresh <- struct{}{}
 		check(4*time.Second, 2)
 		check(time.Second, 3)
-		check(59*time.Second, 3)
+		check(299*time.Second, 3)
 		check(time.Second, 4)
+		check(10*time.Second, 4)
+		refresh <- struct{}{}
+		check(0, 5)
 		cancel()
 		synctest.Wait()
-		check(5*time.Minute, 4)
+		check(5*time.Minute, 5)
 	})
 }
 

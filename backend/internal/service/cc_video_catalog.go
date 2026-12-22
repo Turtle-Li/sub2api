@@ -216,6 +216,9 @@ func parseCCVideoPricingResponse(r io.Reader) (*ccCatalogSnapshot, error) {
 		active := make([]ccSKU, 0, len(baseline))
 		var removed []string
 		for _, sku := range baseline {
+			if sku.Status == "archived" {
+				continue
+			}
 			entry, online := snapshot.Models[sku.ID]
 			if !online {
 				removed = append(removed, sku.ID)
@@ -564,7 +567,7 @@ func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client
 			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "consecutive_failures", failures)
 		}
 		if loaded {
-			timer.Reset(time.Minute)
+			timer.Reset(5 * time.Minute)
 		} else {
 			timer.Reset(30 * time.Second)
 		}
@@ -615,6 +618,9 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 	}
 	out.Currency = PricingCurrencyCNY
 	for i, sku := range out.SKUs {
+		if sku.Status == "archived" {
+			continue
+		}
 		if snap != nil {
 			if snap.state(sku.ID) == "conflicting" {
 				out.CatalogState = "conflicting"
