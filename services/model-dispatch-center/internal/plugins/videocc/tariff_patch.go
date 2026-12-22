@@ -174,10 +174,15 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		}
 	}
 
-	// Pre-compute deterministic baselines and decide which resolutions require pricing updates.
+	// Pre-compute deterministic baselines and decide which (group, resolution) pairs require pricing updates.
+	type groupTierKey struct {
+		group int64
+		res   string
+	}
 	baselines := map[string]Price{}
-	repriceNeeded := map[string]bool{}
-	repriceReason := map[string]string{}
+	repriceNeeded := map[groupTierKey]bool{}
+	repriceReason := map[groupTierKey]string{}
+	resNeedsAdvisor := map[string]bool{}
 	allowedModes := map[string][]string{}
 	var allGroupCurrents []map[string]Price
 	for _, u := range z.Updates {
@@ -243,11 +248,13 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 
 		for i := range z.Updates {
 			u := &z.Updates[i]
+			gt := groupTierKey{group: u.ID, res: res}
 			card := cards[u.ID]
 			cur := priceAt(tiers(card), m, res)
 			if added {
-				repriceNeeded[res] = true
-				repriceReason[res] = "new_tier"
+				repriceNeeded[gt] = true
+				repriceReason[gt] = "new_tier"
+				resNeedsAdvisor[res] = true
 				continue
 			}
 			if !cur.Valid() {
@@ -265,11 +272,12 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				if card.Owner != "dispatch" {
 					return "", policyReason("分组 #%d 的 %s 档位需调整售价以满足 30%% 地板或按次退化；人工价卡不允许自动修改，请单独核价。", u.ID, res)
 				}
-				repriceNeeded[res] = true
+				repriceNeeded[gt] = true
+				resNeedsAdvisor[res] = true
 				if needDegradeReprice {
-					repriceReason[res] = "degraded_to_request"
+					repriceReason[gt] = "degraded_to_request"
 				} else {
-					repriceReason[res] = "floor_guard"
+					repriceReason[gt] = "floor_guard"
 				}
 				continue
 			}
@@ -292,16 +300,18 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 					if card.Owner != "dispatch" {
 						return "", policyReason("分组 #%d 的 %s 档位需上调售价；人工价卡不允许自动修改，请单独核价。", u.ID, res)
 					}
-					repriceNeeded[res] = true
-					repriceReason[res] = "cost_rise"
+					repriceNeeded[gt] = true
+					repriceReason[gt] = "cost_rise"
+					resNeedsAdvisor[res] = true
 				}
 				continue
 			}
 			// Break old "raise-only" lock: allow L2 repricing on dispatch-managed cards when
 			// existing or post-drop tariff exceeds overprice guardrails or requires hybrid ramp shift.
 			if card.Owner == "dispatch" && !structural && (needHybridShift || overpriced) {
-				repriceNeeded[res] = true
-				repriceReason[res] = "overprice_or_drop"
+				repriceNeeded[gt] = true
+				repriceReason[gt] = "overprice_or_drop"
+				resNeedsAdvisor[res] = true
 			}
 		}
 	}
@@ -312,7 +322,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 	chosenTargets := maps.Clone(baselines)
 	var advisorTiers []string
 	for _, res := range tierOrder(nil, m.Res) {
-		if repriceNeeded[res] {
+		if resNeedsAdvisor[res] {
 			advisorTiers = append(advisorTiers, res)
 		}
 	}
@@ -336,36 +346,41 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		}
 	}
 
-	// Apply chosen targets to each eligible group update.
+	// Apply chosen targets only to the specific (group, resolution) pairs that triggered repricing.
 	for _, res := range m.Res {
-		if !repriceNeeded[res] {
+		if !resNeedsAdvisor[res] {
 			continue
 		}
 		target := chosenTargets[res]
 		tier := tierPayload(*z, res, b)
 		_, restoring := b.Model.ArchivedResolutions[res]
 		added := !restoring && !slices.Contains(b.Model.Res, res)
-		reasonTag := repriceReason[res]
 
 		for i := range z.Updates {
 			u := &z.Updates[i]
+			gt := groupTierKey{group: u.ID, res: res}
+			if !repriceNeeded[gt] {
+				continue
+			}
+			reasonTag := repriceReason[gt]
 			card := cards[u.ID]
 			cur := priceAt(tiers(card), m, res)
 			if !added {
 				if card.Owner != "dispatch" {
 					continue
 				}
+				gTarget := target
 				// Re-check per-group factor floor in case group has a lower factor than baseline.
-				if !coverageAt(tier, res, target, factors[u.ID], floor) {
-					gTarget, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID])
+				if !coverageAt(tier, res, gTarget, factors[u.ID], floor) {
+					gtPrice, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID])
 					if gErr != nil {
 						return "", policyReason("分组 #%d 的 %s 档位无法在倍率 %s 下生成合规价格。", u.ID, res, factors[u.ID])
 					}
-					target = gTarget
+					gTarget = gtPrice
 				}
 				// For pure cost rise without shape change or drop, never lower one component to raise another.
-				nextP := target
-				if reasonTag == "cost_rise" && cur.Shape() == target.Shape() && target.HasRamp() && !target.IsHybrid() {
+				nextP := gTarget
+				if reasonTag == "cost_rise" && cur.Shape() == gTarget.Shape() && gTarget.HasRamp() && !gTarget.IsHybrid() {
 					if rat(cur.Base).Cmp(rat(nextP.Base)) > 0 {
 						nextP.Base = cur.Base
 					}
@@ -399,8 +414,8 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				}
 				gTarget := target
 				if !coverageAt(tier, res, gTarget, factors[u.ID], floor) {
-					if gt, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID]); gErr == nil {
-						gTarget = gt
+					if gtPrice, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID]); gErr == nil {
+						gTarget = gtPrice
 					}
 				}
 				writeTierPrice(u.Tiers, res, gTarget)
@@ -472,9 +487,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			for idx := 0; idx < len(ordered)-1; idx++ {
 				lowRes, highRes := ordered[idx], ordered[idx+1]
 				touched := fresh ||
-					repriceNeeded[lowRes] || repriceNeeded[highRes] ||
+					repriceNeeded[groupTierKey{group: u.ID, res: lowRes}] || repriceNeeded[groupTierKey{group: u.ID, res: highRes}] ||
 					!slices.Contains(b.Model.Res, lowRes) || !slices.Contains(b.Model.Res, highRes) ||
-					slices.Contains(p.RetailTiers, m.ID+":"+lowRes) || slices.Contains(p.RetailTiers, m.ID+":"+highRes)
+					(len(u.Tiers) > 0 && (slices.Contains(p.RetailTiers, m.ID+":"+lowRes) || slices.Contains(p.RetailTiers, m.ID+":"+highRes)))
 				if !touched {
 					continue
 				}

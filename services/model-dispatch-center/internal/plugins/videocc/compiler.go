@@ -136,8 +136,9 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		old := &payload.SKUs[idx]
 		if o.RestoreRes != "" {
 			at, ok := m.ArchivedResolutions[o.RestoreRes]
-			if !ok || old.Res != o.RestoreRes || old.Status != "archived" || old.ArchivedAt == nil || !at.Equal(*old.ArchivedAt) || old.Material != d.SKU.Material {
-				return p, policyReason("归档档位与恢复依据不一致。")
+			if !ok || old.Res != o.RestoreRes || old.Status != "archived" || old.ArchivedAt == nil || !at.Equal(*old.ArchivedAt) || old.Material != d.SKU.Material ||
+				(d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min && (old.Min != d.SKU.Min || old.Max != d.SKU.Max)) {
+				return p, policyReason("归档档位与恢复依据（素材或时长范围）不一致。")
 			}
 			if !slices.Contains(restored, old.Res) {
 				restored = append(restored, old.Res)
@@ -328,6 +329,17 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	advisorNote, e := v.tariffs(ctx, &p, &payload, b)
 	if e != nil {
 		return p, e
+	}
+	if slices.ContainsFunc(payload.SKUs, func(x SKU) bool { return x.Status == "disabled" }) {
+		p.Required = max(p.Required, 4)
+	}
+	for _, u := range payload.Updates {
+		for _, res := range m.Res {
+			pr := priceAt(u.Tiers, m, res)
+			if pr.IsHybrid() || (pr.HasPerSec() && !pr.HasRamp() && m.Mode == "base_plus_second") {
+				p.Required = max(p.Required, 4)
+			}
+		}
 	}
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
 	if !fresh && len(removed) > 0 && len(restored)+len(additions)+len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "档位归档" && p.Risk == plugin.L2 {

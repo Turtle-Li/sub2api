@@ -89,8 +89,9 @@ function priceInterval(tier: string, amount: number, sortOrder: number): Pricing
 
 function ccEffectiveTiers(
   baseTiers: readonly string[],
-  intervals: readonly PricingInterval[],
+  card: ChannelModelPricing,
 ): readonly string[] {
+  const intervals = card.intervals ?? []
   const resolutions: string[] = []
   const pushRes = (res: string) => {
     if (res && !resolutions.includes(res)) resolutions.push(res)
@@ -106,10 +107,16 @@ function ccEffectiveTiers(
       .filter(i => validTierKey(i.tier_label) && i.per_request_price != null && isPrice(i.per_request_price))
       .map(i => i.tier_label),
   )
+  const legacyPerSecRes = new Set(
+    intervals
+      .filter(i => (i.tier_label.endsWith(':nv:second') || i.tier_label.endsWith(':all:second')) && i.per_request_price != null && isPrice(i.per_request_price))
+      .map(i => i.tier_label.split(':')[0]),
+  )
+  const singleResLegacyScalar = resolutions.length === 1 && intervals.length === 0 && card.per_request_price != null && isPrice(card.per_request_price)
   const out: string[] = []
   for (const res of resolutions) {
     const baseHasRamp = baseTiers.includes(`${res}:base`) || baseTiers.includes(`${res}:step`)
-    const cardHasPerSec = existingKeys.has(res)
+    const cardHasPerSec = existingKeys.has(res) || legacyPerSecRes.has(res) || singleResLegacyScalar
     const cardHasRamp = existingKeys.has(`${res}:base`) || existingKeys.has(`${res}:step`)
     if (cardHasPerSec && cardHasRamp) {
       // Existing hybrid ramp card: expose all three keys.
@@ -118,7 +125,7 @@ function ccEffectiveTiers(
       // Existing per-request ramp card (including single-tier degradation on per_second models).
       out.push(`${res}:base`, `${res}:step`)
     } else if (cardHasPerSec) {
-      // Existing per-second card (including single-tier per-second override on base_plus_second models).
+      // Existing per-second card (including single-tier legacy scalar or :nv/:all:second on base_plus_second models).
       out.push(res)
     } else if (baseHasRamp) {
       out.push(`${res}:base`, `${res}:step`)
@@ -138,8 +145,8 @@ export function readMediaGroupPrice(group: PriceGroup, input: MediaPriceTarget):
   const origEarly = isCCVideoEarly
     ? cardsEarly.find(card => card.models.some(name => normalizeModel(name) === idEarly))
     : undefined
-  const resolvedTiers = isCCVideoEarly && origEarly?.intervals?.length
-    ? ccEffectiveTiers(baseTiers, origEarly.intervals)
+  const resolvedTiers = isCCVideoEarly && origEarly
+    ? ccEffectiveTiers(baseTiers, origEarly)
     : baseTiers
   const target = { ...input, tiers: resolvedTiers }
   if (target.groupId <= 0 || group.id !== target.groupId || !group.updated_at || !target.tiers.length) {

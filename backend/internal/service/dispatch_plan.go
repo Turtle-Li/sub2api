@@ -254,6 +254,14 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		}
 	}
 	p.RequiredCapability = requiredRegistryCapability(p)
+	for _, u := range v.Updates {
+		for _, res := range m.Resolutions {
+			hasSec, hasBS, ok := validCCTierTariffKeys(u.Tiers, res)
+			if ok && (hasSec && hasBS || (hasSec && !hasBS && m.PricingMode == "base_plus_second")) {
+				p.RequiredCapability = max(4, p.RequiredCapability)
+			}
+		}
+	}
 	return compileRegistry(uuid.NewString(), current.version+1, p)
 }
 
@@ -493,7 +501,8 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if u.Action == "remove" || u.Action == "keep" && !slices.Contains(g.Allow.Models, m.ID) {
 			p.block("invalid_allowlist_action")
 		}
-		prices := dispatchTiers(c, old)
+		oldPriced := old.pricedSpec()
+		prices := dispatchTiers(c, oldPriced)
 		if len(u.Tiers) == 0 && (b.Action == "restore_model" || b.Action == "adopt_manual_card" || b.Action == "upsert_model") {
 			u.Tiers = prices
 		}
@@ -505,9 +514,10 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		oldTariff := ccTariff{model: m.ID, spec: old, userPrices: prices, factor: 1}
 		newTariff := ccTariff{model: m.ID, spec: m, userPrices: u.Tiers, factor: 1}
 		// Unify price-change and decrease cooldown checks at the (group, model, resolution)
-		// level across all three tariff shapes, querying historical key variants for compatibility.
+		// level across all three tariff shapes, covering archive-restored tiers and
+		// implicit ramp shifts caused by MinSeconds changes.
 		for _, res := range m.Resolutions {
-			if !slices.Contains(old.Resolutions, res) {
+			if !slices.Contains(oldPriced.Resolutions, res) {
 				continue
 			}
 			oldHasSec, oldHasBS, oldValid := validCCTierTariffKeys(prices, res)
@@ -519,14 +529,17 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			keysChanged := shapeChanged ||
 				(oldHasSec && prices[res] != u.Tiers[res]) ||
 				(oldHasBS && (prices[res+":base"] != u.Tiers[res+":base"] || prices[res+":step"] != u.Tiers[res+":step"]))
-			if !keysChanged {
+			rampShift := (oldHasBS || newHasBS) && old.MinSeconds != m.MinSeconds
+			if !keysChanged && !rampShift {
 				continue
 			}
 			if shapeChanged {
 				p.deny("tariff_shape_change_requires_l2")
 			}
 			var anyLower, anyHigher bool
-			for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
+			loSec := max(old.MinSeconds, m.MinSeconds)
+			hiSec := min(old.MaxSeconds, m.MaxSeconds)
+			for sec := loSec; sec <= hiSec; sec++ {
 				_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
 				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, false)
 				if ok1 && ok2 {
@@ -547,6 +560,9 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 						anyHigher = true
 					}
 				}
+			}
+			if !keysChanged && !anyLower && !anyHigher {
+				continue
 			}
 			ladderOnly := !shapeChanged && !anyHigher && anyLower && func() bool {
 				for _, tk := range []string{res, res + ":base", res + ":step"} {

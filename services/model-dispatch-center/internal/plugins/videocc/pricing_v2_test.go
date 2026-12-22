@@ -532,4 +532,90 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 			t.Fatalf("expected L2 repricing downward for overpriced static tariff, got %+v", z.Updates)
 		}
 	})
+
+	t.Run("third_review_P1-03_archive_restore_duration_drift_quarantines_to_L3", func(t *testing.T) {
+		at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		b := legacy("seedance-2.5", "per_second", 0, map[string]N{"480p": "0.33", "720p:base": "7.60", "720p:step": "0.12"}, "480p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 30, 5
+		b.Model.ArchivedResolutions = map[string]time.Time{"720p": at}
+		o480 := channel(&b, "cc-sd2.5-480", "480p", "all", "second", "0.18")
+		o720Req := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 30
+			if b.SKUs[i].Res == "720p" {
+				b.SKUs[i].Status = "archived"
+				b.SKUs[i].ArchivedAt = &at
+			}
+		}
+		// Returning per-request SKU now enforces "最低10秒" (10-30s instead of 5-30s).
+		o720Req.Description = "最低10秒，按次计费"
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{o480, o720Req}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		var drifted plugin.Observation
+		for _, o := range obs {
+			if o.SKU == "cc-sd2.5-t-720" {
+				drifted = o
+			}
+		}
+		if drifted.Risk != plugin.L3 || !strings.Contains(drifted.Issue, "时长范围变化") {
+			t.Fatalf("expected L3 observation on restore duration drift, got %+v", drifted)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("expected single L3 quarantine proposal, err=%v len=%d", err, len(props))
+		}
+		if props[0].Risk != plugin.L3 || props[0].Action != "" || !strings.Contains(props[0].Reason, "时长范围变化") {
+			t.Fatalf("expected L3 duration-drift quarantine proposal, got %+v", props[0])
+		}
+	})
+
+	t.Run("third_review_P2-01_per_group_overprice_does_not_reprice_healthy_or_locked_sibling_group", func(t *testing.T) {
+		b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.60"}, "720p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 15, 5
+		o720 := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.20")
+		b.SKUs[0].Min, b.SKUs[0].Max = 5, 15
+		// Group 50 is overpriced (0.60 vs 0.20 => +200% > +150%); Group 51 is healthy (0.30 => +50%) AND locked.
+		lockUntil := time.Now().UTC().Add(24 * time.Hour)
+		b.Groups = append(b.Groups, Group{
+			ID: 51, Revision: 1, Managed: true, Allow: []string{b.Model.ID}, Factor: "1",
+			Cards: []Card{{Owner: "dispatch", Model: b.Model.ID, Revision: 1, CardRevision: 1, Currency: "CNY", Mode: b.Model.Mode, Lock: &lockUntil, Tiers: map[string]N{"720p": "0.30"}}},
+		})
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{o720}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		var z Payload
+		if err := json.Unmarshal(props[0].Video, &z); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(z.Updates) != 2 {
+			t.Fatalf("expected 2 group updates, got %d", len(z.Updates))
+		}
+		if z.Updates[0].Tiers["720p"] != "0.36" {
+			t.Fatalf("expected overpriced group 50 repriced to 0.36, got %v", z.Updates[0].Tiers)
+		}
+		if len(z.Updates[1].Tiers) != 0 {
+			t.Fatalf("expected healthy locked group 51 left untouched, got %v", z.Updates[1].Tiers)
+		}
+	})
 }

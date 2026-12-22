@@ -34,6 +34,15 @@ func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelMode
 	if c == nil || c.ManagedBy == "dispatch" {
 		return
 	}
+	if old.ID == next.ID && old.MinSeconds != next.MinSeconds {
+		before := dispatchTiers(c, old.pricedSpec())
+		for _, res := range old.pricedSpec().Resolutions {
+			if _, hasBS, ok := validCCTierTariffKeys(before, res); ok && hasBS {
+				p.block("MANUAL_OWNED_CARD")
+				return
+			}
+		}
+	}
 	if action == "cleanup_tiers" && validArchivePrices(action, old, next, dispatchTiers(c, old), u.Tiers) {
 		// The plan independently enforces card locks and exact L2 approval.
 		return

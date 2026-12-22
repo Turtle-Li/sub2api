@@ -178,6 +178,37 @@ describe('media group price changes', () => {
       expect.objectContaining({ tier_label: '720p', per_request_price: 0.58 }),
     ])
 
+    // Single-tier legacy scalar per_request_price and :nv:second cards on base_plus_second models (P2-02)
+    const legacyScalarCard: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.0-fast'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: 0.45,
+      intervals: [],
+    }
+    const legacyScalarCfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacyScalarCard] }, baseStepTarget))
+    expect(legacyScalarCfg.values).toEqual({ '720p': 0.45 })
+    expect(legacyScalarCfg.buildUpdate({ '720p': 0.52 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [expect.objectContaining({ tier_label: '720p', per_request_price: 0.52 })],
+    }))
+
+    const legacyNvSecondCard: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.0-fast'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: null,
+      intervals: [{ ...interval, tier_label: '720p:nv:second', per_request_price: 0.45 }],
+    }
+    const legacyNvCfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacyNvSecondCard] }, baseStepTarget))
+    expect(legacyNvCfg.values).toEqual({ '720p': 0.45 })
+    expect(legacyNvCfg.buildUpdate({ '720p': 0.5 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [expect.objectContaining({ tier_label: '720p', per_request_price: 0.5 })],
+    }))
+
     // Kling 4.5 and Kling 4.5 Ref default to CNY, block USD cards, and persist 480p/1080p tiers cleanly
     const kling45Target: MediaPriceTarget = {
       id: 'kling-4.5',

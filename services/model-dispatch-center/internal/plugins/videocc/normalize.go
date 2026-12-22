@@ -210,6 +210,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					if material != x.Material {
 						o.Risk = plugin.L3
 						o.Issue = "归档通道素材能力变化，需人工核实。"
+					} else if skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max) {
+						o.Risk = plugin.L3
+						o.Issue = fmt.Sprintf("归档通道时长范围变化（%d–%d 秒 → %d–%d 秒），需人工核实。", x.Min, x.Max, skuMin, skuMax)
 					}
 				}
 			}
