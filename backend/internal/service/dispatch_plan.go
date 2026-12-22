@@ -588,7 +588,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 					}
 				}
 			}
-			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
+			if !shapeChanged && !anyLower && !anyHigher && (!keysChanged || oldHasLegacySec) {
 				continue
 			}
 			if c != nil && c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) && !slices.Contains(p.Blockers, "card_locked") {

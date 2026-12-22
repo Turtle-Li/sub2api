@@ -38,8 +38,8 @@ func TestVideoStudioArchiveAndIndependentProbeBackfillSQL(t *testing.T) {
 	now := time.Now().UTC()
 
 	mcRepo := &mediaCloudRepository{db: db}
-	mock.ExpectExec(`UPDATE video_studio_jobs\s+SET media_object_key = \$3,\s+media_content_type = \$4,\s+media_size_bytes = \$5,\s+poster_object_key = NULLIF\(\$6, ''\),\s+media_archived_at = \$7,\s+media_expires_at = \$8,\s+media_sha256 = NULLIF\(\$9, ''\),\s+media_probe = \$10::jsonb,\s+actual_duration_ms = \$11\s+WHERE user_id = \$1 AND id = \$2\s+AND media_object_key IS NULL`).
-		WithArgs(int64(7), "vid-uuid", "cos/v.mp4", "video/mp4", int64(5000), "", now, now.Add(time.Hour), sha, string(probeJSON), int64(10200)).
+	mock.ExpectExec(`UPDATE video_studio_jobs\s+SET media_object_key = \$3,\s+media_content_type = \$4,\s+media_size_bytes = \$5,\s+poster_object_key = NULLIF\(\$6, ''\),\s+media_archived_at = \$7,\s+media_expires_at = \$8,\s+media_sha256 = NULLIF\(\$9, ''\),\s+media_probe = \$10::jsonb,\s+actual_duration_ms = \$11\s+WHERE user_id = \$1 AND id = \$2\s+AND \(\$12='' OR receipt=\$12\) AND media_object_key IS NULL`).
+		WithArgs(int64(7), "vid-uuid", "cos/v.mp4", "video/mp4", int64(5000), "", now, now.Add(time.Hour), sha, string(probeJSON), int64(10200), "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	saved, err := mcRepo.SaveVideoStudioArchive(t.Context(), service.VideoStudioArchiveMetadata{
@@ -58,8 +58,8 @@ func TestVideoStudioArchiveAndIndependentProbeBackfillSQL(t *testing.T) {
 
 	// When archive CAS wins without a measured probe, BOTH media_probe and actual_duration_ms
 	// are cleared to NULL so stale pre-archive duration cannot stay attached to the new object.
-	mock.ExpectExec(`UPDATE video_studio_jobs\s+SET media_object_key = \$3,[\s\S]*media_probe = \$10::jsonb,\s+actual_duration_ms = \$11\s+WHERE user_id = \$1 AND id = \$2\s+AND media_object_key IS NULL`).
-		WithArgs(int64(7), "vid-uuid-2", "cos/v2.mp4", "video/mp4", int64(4000), "", now, now.Add(time.Hour), sha, nil, nil).
+	mock.ExpectExec(`UPDATE video_studio_jobs\s+SET media_object_key = \$3,[\s\S]*media_probe = \$10::jsonb,\s+actual_duration_ms = \$11\s+WHERE user_id = \$1 AND id = \$2\s+AND \(\$12='' OR receipt=\$12\) AND media_object_key IS NULL`).
+		WithArgs(int64(7), "vid-uuid-2", "cos/v2.mp4", "video/mp4", int64(4000), "", now, now.Add(time.Hour), sha, nil, nil, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	savedNoProbe, err := mcRepo.SaveVideoStudioArchive(t.Context(), service.VideoStudioArchiveMetadata{
 		UserID:           7,

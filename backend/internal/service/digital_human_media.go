@@ -60,6 +60,8 @@ func validateDHDuration(duration float64, declared int) error {
 	return nil
 }
 
+var dhPrepareMaster = (*OpenAIGatewayService).prepareDHMaster
+
 // Measure decoded samples, not an untrusted remote container duration. Cap
 // decoding just beyond the tolerance so a very long input cannot fill disk.
 func (s *OpenAIGatewayService) prepareDHMaster(ctx context.Context, req DigitalHumanRequest, dir string, seconds int) (string, float64, error) {

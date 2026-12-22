@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -532,6 +535,33 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	dhClient = workerSrv.Client()
 	origFetch := dhMediaFetch
 	dhMediaFetch = dhClient.Do
+	origPrepareMaster := dhPrepareMaster
+	if _, lookErr := exec.LookPath("ffmpeg"); lookErr != nil {
+		dhPrepareMaster = func(s *OpenAIGatewayService, ctx context.Context, req DigitalHumanRequest, dir string, seconds int) (string, float64, error) {
+			rawPath := filepath.Join(dir, "master_audio.wav")
+			if err := s.fetchDHMedia(ctx, req.audioStageKey, req.AudioURL, rawPath, dhStitchMaxAudioBytes); err != nil {
+				return "", 0, err
+			}
+			rawBytes, err := os.ReadFile(rawPath)
+			if err != nil {
+				return "", 0, err
+			}
+			_, probe, fallbackMS := ProbeAudioMedia(ctx, rawBytes, "audio/wav")
+			var durMS int64
+			if probe != nil {
+				durMS = probe.EffectiveDurationMS()
+			}
+			if durMS <= 0 && fallbackMS > 0 {
+				durMS = int64(fallbackMS)
+			}
+			durSec := float64(durMS) / 1000.0
+			if err := validateDHDuration(durSec, seconds); err != nil {
+				return "", 0, err
+			}
+			return rawPath, durSec, nil
+		}
+	}
+	defer func() { dhPrepareMaster = origPrepareMaster }()
 	defer func() { dhMediaFetch = origFetch }()
 	defer func() { dhClient = origClient }()
 

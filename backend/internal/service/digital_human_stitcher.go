@@ -464,7 +464,7 @@ func prepareContinuousPlateVideo(ctx context.Context, ffmpegBin, ffprobeBin, src
 	end := int(math.Round(probe.Duration*float64(fps))) - 1
 	if end > 1 {
 		var list strings.Builder
-		list.WriteString("file 'plate_norm.mp4'\n")
+		_, _ = list.WriteString("file 'plate_norm.mp4'\n")
 		// Seek on the CFR frame grid, excluding duplicate turnaround frames.
 		chunkFrames := min(3*fps, max(1, (150<<20)/(probe.Width*probe.Height*2)))
 		for end > 1 {

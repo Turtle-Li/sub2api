@@ -919,7 +919,7 @@ func (a *dhAdapter) queryRunningHubV2Once(ctx context.Context, taskID string) (*
 	if qCode == 1006 && len(payload.Results) == 0 && (payload.Status == "" || isRunningHubTerminalFailureStatus(payload.Status)) && (!rhHasError(payload.ErrorCode) || payload.ErrorCode == "1006") {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateFailed, ErrorCode: strconv.Itoa(qCode)}, nil
 	}
-	if qCode != 0 || rhHasError(payload.ErrorCode) && !(payload.ErrorCode == "1006" && isRunningHubTerminalFailureStatus(payload.Status)) {
+	if qCode != 0 || (rhHasError(payload.ErrorCode) && (payload.ErrorCode != "1006" || !isRunningHubTerminalFailureStatus(payload.Status))) {
 		return rhUnknown(taskID), nil
 	}
 	status := strings.ToUpper(strings.TrimSpace(payload.Status))
@@ -986,7 +986,7 @@ func (a *dhAdapter) queryRunningHubV1Once(ctx context.Context, taskID string) (*
 	if (status.Code == 804 || status.Code == 813) && (status.Data == "" || strings.EqualFold(status.Data, "running") || strings.EqualFold(status.Data, "queued")) {
 		return &RunningHubTaskSnapshot{TaskID: taskID, State: RunningHubTaskStateRunning}, nil
 	}
-	if len(status.Results) > 0 || (status.Status != "" && !strings.EqualFold(status.Status, status.Data)) || rhHasError(status.ErrorCode) && !(status.ErrorCode == "1006" && isRunningHubTerminalFailureStatus(status.Data)) {
+	if len(status.Results) > 0 || (status.Status != "" && !strings.EqualFold(status.Status, status.Data)) || (rhHasError(status.ErrorCode) && (status.ErrorCode != "1006" || !isRunningHubTerminalFailureStatus(status.Data))) {
 		return rhUnknown(taskID), nil
 	}
 	if status.Code == 1006 && (status.Data == "" || isRunningHubTerminalFailureStatus(status.Data)) {

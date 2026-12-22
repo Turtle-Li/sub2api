@@ -771,7 +771,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Contains(t, p.Blockers, "price_decrease_cooldown")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -944,7 +945,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(wireJSON))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.True(t, p.Dry, "blockers=%v errors=%v", p.Blockers, p.Errors)
 		require.Equal(t, "L2", p.Risk)
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -1020,7 +1022,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Contains(t, p.Blockers, "price_decrease_cooldown")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -1096,7 +1099,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Contains(t, p.Blockers, "price_decrease_cooldown")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -1129,7 +1133,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res2, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(manualReq)))
 		require.NoError(t, err)
-		p2 := res2.(dispatchPlan)
+		p2, ok := res2.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p2.Dry)
 		require.Contains(t, p2.Blockers, "MANUAL_OWNED_CARD")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -1191,7 +1196,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(hybridReq)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Equal(t, 4, p.Gate.Required)
 		require.Contains(t, p.Blockers, "CAPABILITY_GATE_BLOCKED")
@@ -1303,7 +1309,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Contains(t, p.Blockers, "price_decrease_cooldown")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -1380,7 +1387,8 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 
 		res, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 		require.NoError(t, err)
-		p := res.(dispatchPlan)
+		p, ok := res.(dispatchPlan)
+		require.True(t, ok)
 		require.False(t, p.Dry)
 		require.Contains(t, p.Blockers, "card_locked")
 		require.NoError(t, mock.ExpectationsWereMet())

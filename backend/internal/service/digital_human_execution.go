@@ -94,7 +94,7 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 		return
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	master, duration, err := s.prepareDHMaster(ctx, req, dir, job.Seconds)
+	master, duration, err := dhPrepareMaster(s, ctx, req, dir, job.Seconds)
 	if err != nil {
 		fail(err)
 		return

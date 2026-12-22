@@ -81,7 +81,7 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 					}
 				}
 			}
-			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
+			if !shapeChanged && !anyLower && !anyHigher && (!keysChanged || oldHasLegacySec) {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, modelID, res, anyLower); err != nil {
