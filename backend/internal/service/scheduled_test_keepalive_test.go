@@ -252,7 +252,7 @@ func TestScheduledTestRunner_KeepAliveUsesNativeAccountProbe(t *testing.T) {
 				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: true},
 			}
 			accountRepo := &openAIAccountTestRepo{mockAccountRepoForGemini: mockAccountRepoForGemini{accountsByID: map[int64]*Account{account.ID: account}}}
-			body := "data: {\"type\":\"response.completed\"}\n\n"
+			body := successfulResponsesProbeSSE
 			if status != http.StatusOK {
 				body = `{"error":{"message":"upstream rejected probe"}}`
 			}

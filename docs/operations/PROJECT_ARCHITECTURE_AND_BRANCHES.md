@@ -86,7 +86,7 @@ sub2api-src/
 ## 三、Git 远程、活跃工作树与分支拓扑
 
 ### 3.1 Remotes
-- 本地集成候选：[v0.2.31 合并契约](UPSTREAM_V0231_20261222.md)（`eb78a33700`，基线 `fork/main` `eae98320db`）。以下历史发布记录不是本次上线状态。
+- 本地集成候选：[v0.2.31 合并契约](UPSTREAM_V0231_20261222.md)（`eb78a33700`，含主线程 P1/P2 停机边界加固）+ `v0.2.32`（`998890b2d8`，基线 `fork/main` `eae98320db`）。
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.30` @ `bbdd6de938` 并于 2026-12-18 发布上线，见 [v0.2.30 合并契约](UPSTREAM_V0230_20261218.md)；前序 `v0.2.29` @ `b0d9717614` 见 [v0.2.29 合并契约](UPSTREAM_V0229_20261212.md)）
 - `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 线上版本为 `c31ffbeab4` / `v0.2.30`，运行 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
@@ -95,7 +95,7 @@ sub2api-src/
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
-| `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 双父 `eae98320db` + `eb78a33700` | 本地合并 v0.2.31；未推送、未部署，不改主工作树。 |
+| `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 依次双父合并 `v0.2.31`（`99e844eea9`）+ `v0.2.32`（`998890b2d8`） | 合并上游 v0.2.31（含蓝绿隔离与防丢账加固）与 v0.2.32，待推送 `fork/main` 并触发 CI/蓝绿发布。 |
 | `t3/dispatch-archive-and-throttle` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `b6e5950bd2` + 本台账 | 基于 `ede6296c27`，CC 可用性告警降噪、轮询降频、可逆档位归档与飞书 L2 清理；Core 已独立复核，中心二轮返修待复核及隔离 PostgreSQL 验证，未推送、未发布 |
 | `t3/fix-video-gemini-batch-billing` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `81cfe27a32` + 本台账 | 基于 `dd75903c9d`，修复 4K 预留、官方 Gemini Batch、CLI 视频活动记录和 CC 过载重试；待复核与隔离 PG 验证，未推送、未发布 |
 | `t3/weighted-account-scheduling` | 隔离 T3 工作树 `sub2api-src/` | 已合入本地 `main` | 同优先级账号级无放回加权随机调度；已独立复核并合入本地 `main`，未推送、未发布 |
