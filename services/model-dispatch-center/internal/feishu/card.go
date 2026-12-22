@@ -240,7 +240,7 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 		meta = append(meta, p.View.GroupNote)
 	}
 	if p.Action != "delist_model" && p.Action != "archive_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
-		meta = append(meta, "路由与毛利底线(≥20%)通过")
+		meta = append(meta, "路由与毛利底线(≥30%)通过")
 	}
 	meta = append(meta, "有效至 "+formatExpiry(v.Expires))
 	elements := append([]any{}, display...)

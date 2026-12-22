@@ -1214,12 +1214,12 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	}
 	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
-	billSeconds := float64(durationSeconds)
+	billedSeconds := float64(durationSeconds)
 	if IsDigitalHumanVideoModel(billingModel) {
-		threshold, mult := digitalHumanLongClipParams(s.cfg)
-		billSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, threshold, mult)
+		longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+		billedSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, longThreshold, longMult)
 	}
-	videoUnits := float64(videoCount) * billSeconds
+	videoUnits := float64(videoCount) * billedSeconds
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if billingModel == MuseVideoModel && resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
 		gid := apiKey.Group.ID
@@ -1262,13 +1262,13 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	}
 	groupConfig := videoPriceConfigFromAPIKey(apiKey)
 	if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-		return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+		return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 	}
 	if refreshed := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey); refreshed != apiKey {
 		apiKey = refreshed
 		groupConfig = videoPriceConfigFromAPIKey(apiKey)
 		if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-			return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+			return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 		}
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel &&
@@ -1308,7 +1308,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		}
 	}
 
-	return s.billingService.CalculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+	return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)
 }
 
 func (s *OpenAIGatewayService) apiKeyWithFreshGroupMediaPricing(ctx context.Context, apiKey *APIKey) *APIKey {

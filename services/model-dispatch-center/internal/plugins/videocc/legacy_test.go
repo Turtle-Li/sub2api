@@ -145,7 +145,7 @@ func TestSeedance20LostAllAndExpansion(t *testing.T) {
 		t.Fatal(p.Summary)
 	}
 	tiers := z.Updates[0].Tiers
-	if tiers["480p:base"] != "2.30" || tiers["480p:step"] != "0.38" || tiers["720p:base"] != "4.200000" || tiers["720p:step"] != "0.15" || !strings.Contains(p.Summary, "新增分辨率：480p") || !strings.Contains(p.Summary, "人工价卡保留原价") {
+	if tiers["480p:base"] != "2.70" || tiers["480p:step"] != "0.05" || tiers["720p:base"] != "4.200000" || tiers["720p:step"] != "0.15" || !strings.Contains(p.Summary, "新增分辨率：480p") || !strings.Contains(p.Summary, "人工价卡保留原价") {
 		t.Fatal(tiers, p.Summary)
 	}
 	add.Unit = "minute"

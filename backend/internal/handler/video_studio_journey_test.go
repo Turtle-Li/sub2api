@@ -185,8 +185,8 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			k.User.Balance = 100
 			p480, p720 := 0.36, 0.55
 			if model == service.CCVideoPortraitModel {
-				// This model's reference-video path only offers the ¥4.20 flat SKU.
-				p720 = 1.05
+				// This model's reference-video path only offers the ¥4.20 flat SKU (30% floor => ¥5.46 / 5s = ¥1.092/s).
+				p720 = 1.15
 			}
 			k.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{model}, Platform: service.PlatformOpenAI, BillingMode: service.BillingModeVideo, Currency: "CNY", Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &p480}, {TierLabel: "720p", PerRequestPrice: &p720}}}}
 			cli := &ccJourneyCLI{user: k.User}
@@ -283,7 +283,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				require.Empty(t, repo.rows)
 				require.Zero(t, inputs.puts.Load())
 				require.Zero(t, upstream.calls)
-				p720 = 1.05
+				p720 = 1.15
 			}
 			for _, q.Seconds = range []int{4, 31} {
 				run("POST", "video/jobs/quote", q, 400)

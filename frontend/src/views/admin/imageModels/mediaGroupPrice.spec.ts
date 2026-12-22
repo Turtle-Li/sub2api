@@ -145,7 +145,7 @@ describe('media group price changes', () => {
       ],
     }))
 
-    // Base+step Seedance 2.0 tiers preserve paired labels while retiring legacy per-second entries.
+    // Fresh base+step Seedance 2.0 tiers default to base+step; existing per-second cards on base_plus_second models stay editable without dropping the live key (P2-03).
     const baseStepTarget: MediaPriceTarget = {
       id: 'seedance-2.0-fast',
       kind: 'video',
@@ -153,7 +153,17 @@ describe('media group price changes', () => {
       storage: 'model_pricing',
       tiers: ['720p:base', '720p:step'],
     }
-    const legacy20Card: ChannelModelPricing = {
+    const freshBaseStep = editable(readMediaGroupPrice(emptyGroup, baseStepTarget))
+    expect(freshBaseStep.values).toEqual({ '720p:base': null, '720p:step': null })
+    const savedBaseStep = freshBaseStep.buildUpdate({ '720p:base': 2.8, '720p:step': 0.2 })
+    expect(savedBaseStep?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [
+        expect.objectContaining({ tier_label: '720p:base', per_request_price: 2.8 }),
+        expect.objectContaining({ tier_label: '720p:step', per_request_price: 0.2 }),
+      ],
+    }))
+    const perSecOnBaseStepModel: ChannelModelPricing = {
       ...card,
       models: ['seedance-2.0-fast'],
       billing_mode: 'video',
@@ -162,15 +172,41 @@ describe('media group price changes', () => {
         { ...interval, tier_label: '720p', per_request_price: 0.52 },
       ],
     }
-    const baseStepConfig = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacy20Card] }, baseStepTarget))
-    expect(baseStepConfig.values).toEqual({ '720p:base': null, '720p:step': null })
-    const savedBaseStep = baseStepConfig.buildUpdate({ '720p:base': 2.8, '720p:step': 0.2 })
-    expect(savedBaseStep?.model_pricing?.[0]).toEqual(expect.objectContaining({
+    const reverseCfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [perSecOnBaseStepModel] }, baseStepTarget))
+    expect(reverseCfg.values).toEqual({ '720p': 0.52 })
+    expect(reverseCfg.buildUpdate({ '720p': 0.58 })?.model_pricing?.[0]?.intervals).toEqual([
+      expect.objectContaining({ tier_label: '720p', per_request_price: 0.58 }),
+    ])
+
+    // Single-tier legacy scalar per_request_price and :nv:second cards on base_plus_second models (P2-02)
+    const legacyScalarCard: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.0-fast'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: 0.45,
+      intervals: [],
+    }
+    const legacyScalarCfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacyScalarCard] }, baseStepTarget))
+    expect(legacyScalarCfg.values).toEqual({ '720p': 0.45 })
+    expect(legacyScalarCfg.buildUpdate({ '720p': 0.52 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
       per_request_price: null,
-      intervals: [
-        expect.objectContaining({ tier_label: '720p:base', per_request_price: 2.8 }),
-        expect.objectContaining({ tier_label: '720p:step', per_request_price: 0.2 }),
-      ],
+      intervals: [expect.objectContaining({ tier_label: '720p', per_request_price: 0.52 })],
+    }))
+
+    const legacyNvSecondCard: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.0-fast'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: null,
+      intervals: [{ ...interval, tier_label: '720p:nv:second', per_request_price: 0.45 }],
+    }
+    const legacyNvCfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacyNvSecondCard] }, baseStepTarget))
+    expect(legacyNvCfg.values).toEqual({ '720p': 0.45 })
+    expect(legacyNvCfg.buildUpdate({ '720p': 0.5 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [expect.objectContaining({ tier_label: '720p', per_request_price: 0.5 })],
     }))
 
     // Kling 4.5 and Kling 4.5 Ref default to CNY, block USD cards, and persist 480p/1080p tiers cleanly
@@ -272,5 +308,47 @@ describe('media group price changes', () => {
         }),
       ],
     })
+  })
+
+  it('preserves hybrid ramp (per_sec + base + step) and single-tier degraded ramp keys on CC video cards', () => {
+    const emptyGroup = { id: 50, platform: 'openai', updated_at: timestamp, model_pricing: [] as ChannelModelPricing[] }
+    const hybridCard: ChannelModelPricing = {
+      ...card,
+      models: ['kling-4.5'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: null,
+      intervals: [
+        { ...interval, tier_label: '480p:base', per_request_price: 5.3 },
+        { ...interval, tier_label: '480p:step', per_request_price: 0.06 },
+        { ...interval, tier_label: '1080p', per_request_price: 0.81 },
+        { ...interval, tier_label: '1080p:base', per_request_price: 8.3 },
+        { ...interval, tier_label: '1080p:step', per_request_price: 0.09 },
+      ],
+    }
+    const target: MediaPriceTarget = {
+      kind: 'video',
+      id: 'kling-4.5',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p', '1080p'],
+      pricing_mode: 'per_second',
+    }
+    const cfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [hybridCard] }, target))
+    expect(cfg.values).toEqual({
+      '480p:base': 5.3,
+      '480p:step': 0.06,
+      '1080p': 0.81,
+      '1080p:base': 8.3,
+      '1080p:step': 0.09,
+    })
+    const updated = cfg.buildUpdate({ '1080p:step': 0.1 })
+    expect(updated?.model_pricing?.[0]?.intervals.map(i => [i.tier_label, i.per_request_price])).toEqual([
+      ['480p:base', 5.3],
+      ['480p:step', 0.06],
+      ['1080p', 0.81],
+      ['1080p:base', 8.3],
+      ['1080p:step', 0.1],
+    ])
   })
 })

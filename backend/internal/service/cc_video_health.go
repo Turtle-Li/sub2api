@@ -166,8 +166,32 @@ func ccPriceAnomaly(sku ccSKU, base float64) bool {
 	return (base > 0 && math.Abs(sku.UpstreamCost-base)/base >= 0.5) || (sku.BaselineCostMin > 0 && sku.UpstreamCost < sku.BaselineCostMin) || (sku.BaselineCostMax > 0 && sku.UpstreamCost > sku.BaselineCostMax)
 }
 
-func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
+// ccPriceAnomalyClearedByRegistry reports whether an explicitly approved registry
+// SKU baseline update supersedes a previously recorded price_anomaly alert base.
+// Unapproved spikes or unchanged registry baselines continue to stay quarantined.
+func ccPriceAnomalyClearedByRegistry(regSKU ccSKU, liveCost, oldAlertBase float64) bool {
+	if !finitePositiveVideoCost(liveCost) || !finitePositiveVideoCost(regSKU.UpstreamCost) {
+		return false
+	}
+	if regSKU.BaselineCostMin <= 0 || regSKU.BaselineCostMax < regSKU.BaselineCostMin {
+		return false
+	}
+	// Must represent an explicit baseline/cost update away from the old quarantined base
+	// that closely matches the live upstream cost (<5% drift), never an unapproved price jump.
+	if oldAlertBase > 0 && math.Abs(regSKU.UpstreamCost-oldAlertBase) < 1e-9 {
+		return false
+	}
+	if math.Abs(liveCost-regSKU.UpstreamCost)/regSKU.UpstreamCost >= 0.05 {
+		return false
+	}
+	probe := regSKU
+	probe.UpstreamCost = liveCost
+	return !ccPriceAnomaly(probe, regSKU.UpstreamCost)
+}
+
+func ccPriceAlertsForRegistry(reg *registrySnapshot, prev, next *ccCatalogSnapshot) map[string]float64 {
 	baseline := make(map[string]float64)
+	prevAlerts := make(map[string]float64)
 	if prev != nil {
 		for _, list := range prev.ActiveSKUs {
 			for _, sku := range list {
@@ -176,23 +200,52 @@ func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
 		}
 		for id, cost := range prev.priceAlerts {
 			baseline[id] = cost
+			prevAlerts[id] = cost
 		}
 	}
 	alerts := make(map[string]float64)
-	for model, list := range currentRegistry().skus {
+	for model, list := range reg.skus {
 		for _, local := range list {
 			base := baseline[local.ID]
 			if base == 0 {
 				base = local.UpstreamCost
 			}
 			for _, sku := range next.ActiveSKUs[model] {
-				if local.ID == sku.ID && ccPriceAnomaly(sku, base) {
+				if local.ID != sku.ID {
+					continue
+				}
+				// Apply the registry's latest baseline window when re-evaluating.
+				eval := sku
+				eval.BaselineCostMin = local.BaselineCostMin
+				eval.BaselineCostMax = local.BaselineCostMax
+				if oldBase, hadAlert := prevAlerts[local.ID]; hadAlert && ccPriceAnomalyClearedByRegistry(local, eval.UpstreamCost, oldBase) {
+					base = local.UpstreamCost
+				}
+				if ccPriceAnomaly(eval, base) {
 					alerts[local.ID] = base
 				}
 			}
 		}
 	}
 	return alerts
+}
+
+func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
+	return ccPriceAlertsForRegistry(currentRegistry(), prev, next)
+}
+
+func recomputeCCPriceAlertsForRegistry(reg *registrySnapshot) {
+	if reg == nil {
+		return
+	}
+	ccVideoCatalog.Lock()
+	defer ccVideoCatalog.Unlock()
+	if ccVideoCatalog.snapshot == nil || len(ccVideoCatalog.snapshot.priceAlerts) == 0 {
+		return
+	}
+	cloned := *ccVideoCatalog.snapshot
+	cloned.priceAlerts = ccPriceAlertsForRegistry(reg, ccVideoCatalog.snapshot, &cloned)
+	ccVideoCatalog.snapshot = &cloned
 }
 
 // Dimension values always come from local model definitions, not remote text.

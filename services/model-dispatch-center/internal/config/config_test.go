@@ -76,6 +76,27 @@ func TestConfig(t *testing.T) {
 			t.Fatal("explicitly allowlisted analyzer host should be allowed", err)
 		}
 	})
+	t.Run("gpt-6.3-astra advisor and 30pct floor rules", func(t *testing.T) {
+		t.Setenv("AI_ANALYZER_MODEL", "gpt-6.3-astra")
+		t.Setenv("AI_ANALYZER_REASONING_EFFORT", "medium")
+		t.Setenv("AI_PRICING_ADVISOR_ENABLED", "true")
+		t.Setenv("VIDEO_FLOOR_MARKUP", "0.30")
+		t.Setenv("VIDEO_DEFAULT_MARKUP", "0.80")
+		t.Setenv("VIDEO_MAX_DURATION_MARKUP", "1.50")
+		c, err := Load(f)
+		if err != nil || c.Analyzer.ReasoningEffort != "medium" || !c.Analyzer.PricingAdvisorEnabled || c.Rules.Floor() != "0.30" {
+			t.Fatalf("expected valid astra/floor config, got err=%v cfg=%+v", err, c)
+		}
+		t.Setenv("VIDEO_FLOOR_MARKUP", "0.20")
+		if _, err := Load(f); err == nil {
+			t.Fatal("VIDEO_FLOOR_MARKUP below 0.30 must fail closed")
+		}
+		t.Setenv("VIDEO_FLOOR_MARKUP", "0.30")
+		t.Setenv("AI_ANALYZER_REASONING_EFFORT", "invalid")
+		if _, err := Load(f); err == nil {
+			t.Fatal("invalid reasoning effort must fail closed")
+		}
+	})
 	t.Run("feishu native app direct mode", func(t *testing.T) {
 		t.Setenv("FEISHU_WEBHOOK_URL", "")
 		t.Setenv("FEISHU_APP_ID", "cli_test12345")

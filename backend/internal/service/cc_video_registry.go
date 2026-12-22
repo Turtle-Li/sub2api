@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const RegistryCapability = 3
+const RegistryCapability = 4
 const seedRevision = "11754b45-3773-4b3d-a816-bd7fe0391dbf"
 
 type ccQuoteBinding struct {
@@ -291,15 +291,17 @@ func requiredRegistryCapability(p VideoModelRegistryPayload) int {
 	required := p.RequiredCapability
 	for _, m := range p.Models {
 		if len(m.ArchivedResolutions) > 0 {
-			return max(3, required)
+			required = max(3, required)
 		}
 		if slices.Contains(m.Resolutions, "4k") || m.Status == "delisted" || m.DelistedAt != nil || m.PlazaNoticeUntil != nil || m.ReplacementModel != "" {
 			required = max(2, required)
 		}
 	}
 	for _, s := range p.SKUs {
-		if s.Status == "archived" || s.ArchivedAt != nil {
-			return max(3, required)
+		if s.Status == "disabled" {
+			required = max(4, required)
+		} else if s.Status == "archived" || s.ArchivedAt != nil {
+			required = max(3, required)
 		}
 	}
 	return required
@@ -336,7 +338,7 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 		if !ok || !dispatchID.MatchString(s.ID) || !validTier || !subset(s.Ratios, m.Ratios) ||
 			(s.Material != "all" && s.Material != "nv") || (s.UpstreamUnit != "second" && s.UpstreamUnit != "request") || s.BillingGranularity != "per_"+s.UpstreamUnit ||
 			!finitePositiveVideoCost(s.UpstreamCost) || s.MinSeconds < m.MinSeconds || s.MaxSeconds > m.MaxSeconds || s.MinSeconds > s.MaxSeconds ||
-			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
+			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "disabled", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
 			slices.ContainsFunc(r.skus[m.ID], func(x ccSKU) bool { return x.ID == s.ID }) {
 			return nil, errors.New("unsupported sku: " + s.ID)
 		}
@@ -396,4 +398,5 @@ func installRegistry(r *registrySnapshot) {
 		registryCache.entries = registryCache.entries[:32:32]
 	}
 	activeRegistry.Store(r)
+	recomputeCCPriceAlertsForRegistry(r)
 }

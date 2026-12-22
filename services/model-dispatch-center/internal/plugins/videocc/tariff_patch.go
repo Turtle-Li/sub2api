@@ -1,6 +1,7 @@
 package videocc
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -23,44 +24,119 @@ func tiers(c Card) map[string]N {
 	}
 	return t
 }
+
 func priceAt(t map[string]N, m Spec, res string) Price {
-	if m.Mode == "base_plus_second" {
-		return Price{t[res+":base"], t[res+":step"], m.Min}
+	return Price{
+		PerSec: t[res],
+		Base:   t[res+":base"],
+		Step:   t[res+":step"],
+		Min:    m.Min,
 	}
-	return Price{Base: t[res], Min: m.Min}
 }
 
-func priceNotBelow(low, high Price, m Spec) bool {
-	if m.Mode == "base_plus_second" {
-		return rat(low.Base).Cmp(rat(high.Base)) >= 0 || rat(low.At(m.Max)).Cmp(rat(high.At(m.Max))) >= 0
+func writeTierPrice(t map[string]N, res string, p Price) {
+	delete(t, res)
+	delete(t, res+":base")
+	delete(t, res+":step")
+	if p.HasPerSec() {
+		t[res] = p.PerSec
 	}
-	return rat(low.Base).Cmp(rat(high.Base)) >= 0
+	if p.HasRamp() {
+		t[res+":base"] = p.Base
+		t[res+":step"] = p.Step
+	}
+}
+
+// priceNotBelow checks every second in [Min, Max] so hybrid crossover curves
+// can never invert adjacent resolution tiers in the middle of the range.
+func priceNotBelow(low, high Price, m Spec) bool {
+	if !low.Valid() || !high.Valid() {
+		return false
+	}
+	for s := m.Min; s <= m.Max; s++ {
+		if rat(low.At(s)).Cmp(rat(high.At(s))) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// priceStrictlyAbove reports whether a lower resolution costs strictly more than
+// a higher resolution at any second in [Min, Max].
+func priceStrictlyAbove(low, high Price, m Spec) bool {
+	if !low.Valid() || !high.Valid() {
+		return false
+	}
+	for s := m.Min; s <= m.Max; s++ {
+		if rat(low.At(s)).Cmp(rat(high.At(s))) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func strictlyLower(next, prev Price, m Spec) bool {
-	if m.Mode == "base_plus_second" {
-		bCmp := rat(next.Base).Cmp(rat(prev.Base))
-		sCmp := rat(next.Step).Cmp(rat(prev.Step))
-		return bCmp <= 0 && sCmp <= 0 && (bCmp < 0 || sCmp < 0)
+	if !next.Valid() || !prev.Valid() {
+		return false
 	}
-	return rat(next.Base).Cmp(rat(prev.Base)) < 0
+	anyLess := false
+	for s := m.Min; s <= m.Max; s++ {
+		cmp := rat(next.At(s)).Cmp(rat(prev.At(s)))
+		if cmp > 0 {
+			return false
+		}
+		if cmp < 0 {
+			anyLess = true
+		}
+	}
+	return anyLess
 }
 
 func materialCostChange(old, next N) bool {
 	return rat(next).Cmp(mul(rat(old), rat("1.05"))) >= 0 || rat(next).Cmp(mul(rat(old), rat("0.95"))) <= 0
 }
+
 func appliesTo(g Group, m Spec, fresh bool) bool {
 	return g.Managed && (m.Status != "canary" || g.Canary) && (fresh && g.Canary || !fresh && slices.Contains(g.Allow, m.ID))
 }
 
-// Evaluate all groups before changing the shared cost. Only a rise requiring
-// a separate retail adjustment is deferred during a structural publication.
-func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
+func deterministicTierTarget(rules Rules, tier Payload, res string, factor N) (Price, error) {
+	m := tier.Model
+	sup := analyzeTierSupply(tier, res)
+	if !sup.AnyFull {
+		return Price{}, fmt.Errorf("no full coverage for %s", res)
+	}
+	var secCost, reqCost N
+	if sup.SecFull {
+		secCost = sup.WorstSec.Cost
+	}
+	if sup.ReqFull {
+		reqCost = sup.WorstReq.Cost
+	}
+	if secCost == "" && reqCost == "" {
+		// Mixed partial windows (e.g. per-second covers 10-45s, per-request covers 5-9s):
+		// fall back to worst per-second/request cost across the entire range.
+		var worstCost = rat("0")
+		for s := m.Min; s <= m.Max; s++ {
+			if c, ok := worstCellCheapestCost(tier, res, s); ok && c.Cmp(worstCost) > 0 {
+				worstCost = c
+			}
+		}
+		reqCost = N(worstCost.FloatString(6))
+	}
+	return rules.PriceTier(secCost, reqCost, reqCost, factor, res, m.Min, m.Max)
+}
+
+// Evaluate all groups before changing the shared cost. Supports pure per-second,
+// pure per-request (base+step), hybrid ramp (no flat cap), L2 price drops, and
+// optional GPT-6.3-Astra pricing strategy advisor guarded by deterministic big.Rat checks.
+func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b baseline) (string, error) {
 	m := z.Model
 	fresh := b.Model.ID == ""
 	structural := !fresh && !slices.Equal(b.Model.Res, m.Res)
 	archiveChange := len(m.ArchivedResolutions) != len(b.Model.ArchivedResolutions) || !maps.Equal(m.ArchivedResolutions, b.Model.ArchivedResolutions)
 	old := Payload{Model: b.Model, SKUs: b.SKUs}
+	floor := v.Rules.Floor()
 	for i := range p.Observations {
 		p.Observations[i].Lower = false
 	}
@@ -69,7 +145,7 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 			continue
 		}
 		if len(g.Cards) > 1 || !fresh && len(g.Cards) != 1 {
-			return policyReason("分组 #%d 需要唯一价卡，当前有 %d 张。", g.ID, len(g.Cards))
+			return "", policyReason("分组 #%d 需要唯一价卡，当前有 %d 张。", g.ID, len(g.Cards))
 		}
 		if fresh && len(g.Cards) > 0 {
 			continue
@@ -81,35 +157,78 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 		z.Updates = append(z.Updates, u)
 	}
 	if len(z.Updates) == 0 {
-		return policyReason("无可写受管分组，请检查 %d 个分组的白名单和灰度权限。", len(b.Groups))
+		return "", policyReason("无可写受管分组，请检查 %d 个分组的白名单和灰度权限。", len(b.Groups))
 	}
 	cards := map[int64]Card{}
 	factors := map[int64]N{}
+	minFactor := N("1")
 	for _, g := range b.Groups {
 		if len(g.Cards) == 1 {
 			cards[g.ID] = g.Cards[0]
 		}
 		factors[g.ID] = g.Factor
 	}
+	for _, u := range z.Updates {
+		if plugin.Positive(factors[u.ID]) && rat(factors[u.ID]).Cmp(rat(minFactor)) < 0 {
+			minFactor = factors[u.ID]
+		}
+	}
+
+	// Pre-compute deterministic baselines and decide which (group, resolution) pairs require pricing updates.
+	type groupTierKey struct {
+		group int64
+		res   string
+	}
+	baselines := map[string]Price{}
+	repriceNeeded := map[groupTierKey]bool{}
+	repriceReason := map[groupTierKey]string{}
+	resNeedsAdvisor := map[string]bool{}
+	allowedModes := map[string][]string{}
+	var allGroupCurrents []map[string]Price
+	for _, u := range z.Updates {
+		tu := tiers(cards[u.ID])
+		curMap := map[string]Price{}
+		for _, res := range m.Res {
+			curMap[res] = priceAt(tu, m, res)
+		}
+		allGroupCurrents = append(allGroupCurrents, curMap)
+	}
+
 	for _, res := range m.Res {
 		tier := tierPayload(*z, res, b)
-		x, ok := primarySKU(tier, res)
-		if !ok {
+		sup := analyzeTierSupply(tier, res)
+		if !sup.AnyFull {
 			if e := upstreamCoverage(*z, b, p.Observations); e != nil {
-				return e
+				return "", e
 			}
 			if m.Videos > 0 {
 				nvTier := tier
 				nvTier.Model.Videos = 0
 				if nvSKU, hasNV := primarySKU(nvTier, res); hasNV {
-					return policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频，按次备渠道在短时长下无法覆盖毛利底线），已暂停自动更新。", res, nvSKU.ID)
+					return "", policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频），已暂停自动更新。", res, nvSKU.ID)
 				}
 			}
-			return policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, skuNames(z.SKUs, res))
+			return "", policyReason("%s 档位缺少覆盖 %d–%d 秒及画幅 %v 的主渠道，候选 %s。", res, m.Min, m.Max, m.Ratios, skuNames(z.SKUs, res))
 		}
+		target, err := deterministicTierTarget(v.Rules, tier, res, minFactor)
+		if err != nil {
+			return "", policyReason("%s 档位 SKU %s 的成本、时长或加价规则无效。", res, sup.BestRep.ID)
+		}
+		if !sup.SecFull && sup.ReqFull {
+			// Per-request-only or degraded-to-request tiers must stay base_plus_second (P2-02).
+			allowedModes[res] = []string{"base_plus_second"}
+		} else if sup.SecFull && !sup.ReqFull {
+			allowedModes[res] = []string{"per_second"}
+		} else {
+			allowedModes[res] = []string{"per_second", "base_plus_second", "hybrid_ramp"}
+		}
+		baselines[res] = target
+
 		_, restoring := b.Model.ArchivedResolutions[res]
 		added := !restoring && !slices.Contains(b.Model.Res, res)
-		prev, had := primarySKU(tierPayload(old, res, b), res)
+		oldTier := tierPayload(old, res, b)
+		prev, had := primarySKU(oldTier, res)
+		x := sup.BestRep
 		if restoring {
 			for _, s := range b.SKUs {
 				if s.ID == x.ID {
@@ -118,61 +237,188 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 				}
 			}
 		}
-		// A new backup alone is never a signal to rewrite the retail card.
-		if !restoring && !added && (!had || rat(prev.Cost).Cmp(rat(x.Cost)) == 0) {
-			continue
-		}
-		rising := had && rat(x.Cost).Cmp(rat(prev.Cost)) > 0 && (!restoring || materialCostChange(prev.Cost, x.Cost))
-		target, err := v.Rules.Price(x.Cost, m.Mode, res, m.Min, m.Max)
-		if err != nil {
-			return policyReason("%s 档位 SKU %s 的成本、时长或加价规则无效。", res, x.ID)
-		}
+		hadLiveSecBefore := slices.ContainsFunc(b.SKUs, func(s SKU) bool {
+			return s.Res == res && s.Unit == "second" && (live(s) || (restoring && s.Status == "archived"))
+		})
+		hasLiveSecNow := slices.ContainsFunc(z.SKUs, func(s SKU) bool {
+			return s.Res == res && s.Unit == "second" && live(s)
+		})
+		degradedToReq := !added && hadLiveSecBefore && !hasLiveSecNow && sup.ReqFull
+		rising := had && prev.Unit == x.Unit && rat(x.Cost).Cmp(rat(prev.Cost)) > 0 && (!restoring || materialCostChange(prev.Cost, x.Cost))
+
 		for i := range z.Updates {
 			u := &z.Updates[i]
+			gt := groupTierKey{group: u.ID, res: res}
 			card := cards[u.ID]
-			price := priceAt(tiers(card), m, res)
-			if !added {
-				if !plugin.Positive(price.Base) || m.Mode == "base_plus_second" && !plugin.Positive(price.Step) {
-					return policyReason("分组 #%d 的 %s 档位原售价无效，无法安全改价。", u.ID, res)
-				}
-				atTarget := rat(price.Base).Cmp(rat(target.Base)) >= 0 && (target.Step == "" || rat(price.Step).Cmp(rat(target.Step)) >= 0)
-				if coverage(tier, res, price, factors[u.ID]) && (!rising || atTarget) {
+			cur := priceAt(tiers(card), m, res)
+			if added {
+				repriceNeeded[gt] = true
+				repriceReason[gt] = "new_tier"
+				resNeedsAdvisor[res] = true
+				continue
+			}
+			if !cur.Valid() {
+				return "", policyReason("分组 #%d 的 %s 档位原售价无效，无法安全改价。", u.ID, res)
+			}
+			floorOK := coverageAt(tier, res, cur, factors[u.ID], floor)
+			overpriced := isTierOverpriced(tier, res, cur, v.Rules)
+			needHybridShift := sup.SecFull && sup.ReqFull && target.IsHybrid() && cur.Shape() == "per_second" && overpriced
+			needDegradeReprice := degradedToReq && cur.Shape() != "base_plus_second"
+			if !floorOK || needDegradeReprice {
+				if structural && rising && !restoring && !needDegradeReprice {
+					// Defer rising cost on unrelated tier during structural expansion.
 					continue
 				}
-				if structural && rising && !restoring {
-					for j, s := range z.SKUs {
-						if s.Res != res || s.Unit != x.Unit {
-							continue
-						}
-						for _, prior := range b.SKUs {
-							if prior.ID == s.ID && rat(prior.Cost).Cmp(rat(s.Cost)) < 0 {
-								z.SKUs[j].Cost = prior.Cost
+				if card.Owner != "dispatch" {
+					return "", policyReason("分组 #%d 的 %s 档位需调整售价以满足 30%% 地板或按次退化；人工价卡不允许自动修改，请单独核价。", u.ID, res)
+				}
+				repriceNeeded[gt] = true
+				resNeedsAdvisor[res] = true
+				if needDegradeReprice {
+					repriceReason[gt] = "degraded_to_request"
+				} else {
+					repriceReason[gt] = "floor_guard"
+				}
+				continue
+			}
+			if rising {
+				atTarget := rat(cur.At(m.Min)).Cmp(rat(target.At(m.Min))) >= 0 && rat(cur.At(m.Max)).Cmp(rat(target.At(m.Max))) >= 0
+				if !atTarget {
+					if structural && !restoring {
+						for j, s := range z.SKUs {
+							if s.Res != res || s.Unit != x.Unit {
+								continue
+							}
+							for _, prior := range b.SKUs {
+								if prior.ID == s.ID && rat(prior.Cost).Cmp(rat(s.Cost)) < 0 {
+									z.SKUs[j].Cost = prior.Cost
+								}
 							}
 						}
+						break
 					}
-					break
+					if card.Owner != "dispatch" {
+						return "", policyReason("分组 #%d 的 %s 档位需上调售价；人工价卡不允许自动修改，请单独核价。", u.ID, res)
+					}
+					repriceNeeded[gt] = true
+					repriceReason[gt] = "cost_rise"
+					resNeedsAdvisor[res] = true
 				}
-				if card.Owner != "dispatch" || structural && !restoring {
-					return policyReason("分组 #%d 的 %s 档位需上调售价；人工价卡或档位调整单不能修改原价，请单独核价。", u.ID, res)
-				}
+				continue
 			}
-			if len(u.Tiers) == 0 {
-				u.Tiers = tiers(card)
+			// Break old "raise-only" lock: allow L2 repricing on dispatch-managed cards when
+			// existing or post-drop tariff exceeds overprice guardrails or requires hybrid ramp shift.
+			if card.Owner == "dispatch" && !structural && (needHybridShift || overpriced) {
+				repriceNeeded[gt] = true
+				repriceReason[gt] = "overprice_or_drop"
+				resNeedsAdvisor[res] = true
 			}
-			// Never reduce one component of a base/step pair to raise the other.
-			if target.Step != "" {
-				if !added && rat(price.Base).Cmp(rat(target.Base)) > 0 {
-					u.Tiers[res+":base"] = price.Base
-				} else {
-					u.Tiers[res+":base"] = target.Base
+		}
+	}
+
+	// Optional high-intelligence pricing strategy advisor (e.g. gpt-6.3-astra medium),
+	// strictly validated by deterministic big.Rat floor, monotonicity and ladder guardrails.
+	var advisorNote string
+	chosenTargets := maps.Clone(baselines)
+	var advisorTiers []string
+	for _, res := range tierOrder(nil, m.Res) {
+		if resNeedsAdvisor[res] {
+			advisorTiers = append(advisorTiers, res)
+		}
+	}
+	if len(advisorTiers) > 0 && v.AI.PricingAdvisorEnabled && v.AI.Base != "" && v.AI.Model != "" {
+		advice, err := v.AI.advisePricing(ctx, *z, b, minFactor, v.Rules, advisorTiers, allowedModes, allGroupCurrents, baselines)
+		if err == nil {
+			for res, ap := range advice.Prices {
+				chosenTargets[res] = ap
+			}
+			effortTag := ""
+			if advice.Effort != "" && advice.Effort != "none" {
+				effortTag = "/" + advice.Effort
+			}
+			if advice.Summary != "" {
+				advisorNote = fmt.Sprintf("**AI定价策略（%s%s）**：%s", advice.Model, effortTag, advice.Summary)
+			} else {
+				advisorNote = fmt.Sprintf("**AI定价策略（%s%s）**：已通过 30%% 硬地板与阶梯校验并采纳建议售价", advice.Model, effortTag)
+			}
+		} else {
+			advisorNote = fmt.Sprintf("**定价回退提示**：AI 策略顾问未采纳（%s），已自动采用确定性 30%% 地板基线公式", short(err.Error()))
+		}
+	}
+
+	// Apply chosen targets only to the specific (group, resolution) pairs that triggered repricing.
+	for _, res := range m.Res {
+		if !resNeedsAdvisor[res] {
+			continue
+		}
+		target := chosenTargets[res]
+		tier := tierPayload(*z, res, b)
+		_, restoring := b.Model.ArchivedResolutions[res]
+		added := !restoring && !slices.Contains(b.Model.Res, res)
+
+		for i := range z.Updates {
+			u := &z.Updates[i]
+			gt := groupTierKey{group: u.ID, res: res}
+			if !repriceNeeded[gt] {
+				continue
+			}
+			reasonTag := repriceReason[gt]
+			card := cards[u.ID]
+			cur := priceAt(tiers(card), m, res)
+			if !added {
+				if card.Owner != "dispatch" {
+					continue
 				}
-				if !added && rat(price.Step).Cmp(rat(target.Step)) > 0 {
-					u.Tiers[res+":step"] = price.Step
-				} else {
-					u.Tiers[res+":step"] = target.Step
+				gTarget := target
+				// Re-check per-group factor floor in case group has a lower factor than baseline.
+				if !coverageAt(tier, res, gTarget, factors[u.ID], floor) {
+					gtPrice, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID])
+					if gErr != nil {
+						return "", policyReason("分组 #%d 的 %s 档位无法在倍率 %s 下生成合规价格。", u.ID, res, factors[u.ID])
+					}
+					gTarget = gtPrice
+				}
+				// For pure cost rise without shape change or drop, never lower one component to raise another.
+				nextP := gTarget
+				if reasonTag == "cost_rise" && cur.Shape() == gTarget.Shape() && gTarget.HasRamp() && !gTarget.IsHybrid() {
+					if rat(cur.Base).Cmp(rat(nextP.Base)) > 0 {
+						nextP.Base = cur.Base
+					}
+					if rat(cur.Step).Cmp(rat(nextP.Step)) > 0 {
+						nextP.Step = cur.Step
+					}
+				}
+				if pricesEqual(cur, nextP) {
+					continue
+				}
+				if len(u.Tiers) == 0 {
+					u.Tiers = tiers(card)
+				}
+				writeTierPrice(u.Tiers, res, nextP)
+				shapeChanged := cur.Shape() != nextP.Shape()
+				dropped := anySecondLower(nextP, cur, m)
+				if shapeChanged || dropped {
+					p.Risk = max(p.Risk, plugin.L2)
+				}
+				if dropped {
+					tierKey := m.ID + ":" + res
+					for k := range p.Observations {
+						if p.Observations[k].Tier == tierKey {
+							p.Observations[k].Lower = true
+						}
+					}
 				}
 			} else {
-				u.Tiers[res] = target.Base
+				if len(u.Tiers) == 0 {
+					u.Tiers = tiers(card)
+				}
+				gTarget := target
+				if !coverageAt(tier, res, gTarget, factors[u.ID], floor) {
+					if gtPrice, gErr := deterministicTierTarget(v.Rules, tier, res, factors[u.ID]); gErr == nil {
+						gTarget = gtPrice
+					}
+				}
+				writeTierPrice(u.Tiers, res, gTarget)
 			}
 			key := m.ID + ":" + res
 			if !slices.Contains(p.RetailTiers, key) {
@@ -180,6 +426,8 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 			}
 		}
 	}
+
+	// Preserve ladder monotonicity when adding higher tiers (lower tier cannot exceed higher tier).
 	for i := range z.Updates {
 		u := &z.Updates[i]
 		card := cards[u.ID]
@@ -195,27 +443,18 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 					continue
 				}
 				lowP, highP := priceAt(cur, m, lowRes), priceAt(cur, m, highRes)
-				if !plugin.Positive(lowP.Base) || !plugin.Positive(highP.Base) || !priceNotBelow(lowP, highP, m) {
+				if !lowP.Valid() || !highP.Valid() || !priceNotBelow(lowP, highP, m) {
 					continue
 				}
 				lowTier := tierPayload(*z, lowRes, b)
-				lowSKU, ok := primarySKU(lowTier, lowRes)
-				if !ok {
-					continue
-				}
-				targetLow, err := v.Rules.Price(lowSKU.Cost, m.Mode, lowRes, m.Min, m.Max)
-				if err != nil || !strictlyLower(targetLow, lowP, m) || priceNotBelow(targetLow, highP, m) || !coverage(lowTier, lowRes, targetLow, factors[u.ID]) {
+				targetLow, err := deterministicTierTarget(v.Rules, lowTier, lowRes, factors[u.ID])
+				if err != nil || !strictlyLower(targetLow, lowP, m) || priceNotBelow(targetLow, highP, m) || !coverageAt(lowTier, lowRes, targetLow, factors[u.ID], floor) {
 					continue
 				}
 				if len(u.Tiers) == 0 {
 					u.Tiers = tiers(card)
 				}
-				if targetLow.Step != "" {
-					u.Tiers[lowRes+":base"] = targetLow.Base
-					u.Tiers[lowRes+":step"] = targetLow.Step
-				} else {
-					u.Tiers[lowRes] = targetLow.Base
-				}
+				writeTierPrice(u.Tiers, lowRes, targetLow)
 				cur = u.Tiers
 				key := m.ID + ":" + lowRes
 				if !slices.Contains(p.RetailTiers, key) {
@@ -224,6 +463,11 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 				if !slices.Contains(p.LadderTiers, key) {
 					p.LadderTiers = append(p.LadderTiers, key)
 				}
+				for k := range p.Observations {
+					if p.Observations[k].Tier == key {
+						p.Observations[k].Lower = true
+					}
+				}
 				p.Risk = max(p.Risk, plugin.L2)
 			}
 		}
@@ -231,12 +475,33 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 		if len(t) == 0 {
 			t = tiers(card)
 		} else if card.Lock != nil && time.Now().Before(*card.Lock) {
-			return policyReason("分组 #%d 的价卡锁定至 %s，禁止修改价格或档位。", u.ID, card.Lock.Format(time.RFC3339))
+			return "", policyReason("分组 #%d 的价卡锁定至 %s，禁止修改价格或档位。", u.ID, card.Lock.Format(time.RFC3339))
 		}
-		if !check(*z, Update{Tiers: t}, factors[u.ID], b) {
-			p.Reason = fmt.Sprintf("分组 #%d 最低倍率 %s 下，档位 %v 的 %d–%d 秒报价未覆盖成本 × 1.20。", u.ID, factors[u.ID], m.Res, m.Min, m.Max)
+		if !checkWithFloor(*z, Update{Tiers: t}, factors[u.ID], floor, b) {
+			p.Reason = fmt.Sprintf("分组 #%d 最低倍率 %s 下，档位 %v 的 %d–%d 秒报价未覆盖成本 × %s。", u.ID, factors[u.ID], m.Res, m.Min, m.Max, addRat(rat("1"), rat(floor)).FloatString(2))
 			p.Kind = "财务隔离"
 			p.Risk = plugin.L3
+		}
+		if len(m.Res) > 1 && p.Risk < plugin.L3 && (fresh || card.Owner == "dispatch") {
+			ordered := tierOrder(nil, m.Res)
+			for idx := 0; idx < len(ordered)-1; idx++ {
+				lowRes, highRes := ordered[idx], ordered[idx+1]
+				touched := fresh ||
+					repriceNeeded[groupTierKey{group: u.ID, res: lowRes}] || repriceNeeded[groupTierKey{group: u.ID, res: highRes}] ||
+					!slices.Contains(b.Model.Res, lowRes) || !slices.Contains(b.Model.Res, highRes) ||
+					(len(u.Tiers) > 0 && (slices.Contains(p.RetailTiers, m.ID+":"+lowRes) || slices.Contains(p.RetailTiers, m.ID+":"+highRes)))
+				if !touched {
+					continue
+				}
+				lowP, highP := priceAt(t, m, lowRes), priceAt(t, m, highRes)
+				inverted := (fresh && priceNotBelow(lowP, highP, m)) || (!fresh && priceStrictlyAbove(lowP, highP, m))
+				if lowP.Valid() && highP.Valid() && inverted {
+					p.Reason = fmt.Sprintf("分组 #%d 的 %s 与 %s 档位在 %d–%d 秒区间存在分辨率倒挂（低档售价高于高档），已隔离待人工核价。", u.ID, lowRes, highRes, m.Min, m.Max)
+					p.Kind = "阶梯倒挂隔离"
+					p.Risk = plugin.L3
+					break
+				}
+			}
 		}
 	}
 	if p.Action == "update_price" && slices.ContainsFunc(z.Updates, func(u Update) bool { return len(u.Tiers) == 0 }) {
@@ -246,8 +511,9 @@ func (v *Plugin) tariffs(p *plugin.Proposal, z *Payload, b baseline) error {
 			p.Kind = "成本更新"
 		}
 	}
-	return nil
+	return advisorNote, nil
 }
+
 func savings(alt, primary SKU, p Price, f N) string {
 	end := min(alt.Max, primary.Max, 120)
 	for s := max(alt.Min, primary.Min, p.Min); s <= end; s++ {

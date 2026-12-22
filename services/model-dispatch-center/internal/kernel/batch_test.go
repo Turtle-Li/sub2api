@@ -336,7 +336,7 @@ func TestBatchReplanNilNormalizedSummary(t *testing.T) {
 	}
 }
 
-func TestLadderCutBypassesLocalCooldown(t *testing.T) {
+func TestLadderCutRespectsLocalCooldown(t *testing.T) {
 	site := newSite(t, "")
 	m := site.reg.Models[0] // seedance-2.6
 	m.Res = []string{"720p"}
@@ -348,23 +348,27 @@ func TestLadderCutBypassesLocalCooldown(t *testing.T) {
 	site.group.Cards = []videocc.Card{{Model: m.ID, Revision: 1, CardRevision: 1, Owner: "dispatch", Currency: "CNY", Mode: m.Mode, Tiers: map[string]videocc.N{"720p": "0.54"}}}
 	k := site.kernel(filepath.Join(t.TempDir(), "db"))
 	ctx := t.Context()
-	// Seed a recent 1h-old local cooldown record on seedance-2.6:720p (simulating initial creation).
+	// Seed a recent 1h-old local cooldown record on seedance-2.6:720p.
 	if _, e := k.DB.Exec(`INSERT INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,last_change,last_drop) VALUES('video.cc','seedance-2.6|cc-sd2.6-720','seedance-2.6:720p','',0,0,0,unixepoch()-3600,unixepoch()-3600)`); e != nil {
 		t.Fatal(e)
 	}
-	// Normal non-ladder price cut must still be blocked by local 7d cooldown.
-	normalCut := plugin.Proposal{
-		ID: "prop_cut", Domain: "video.cc", Action: "update_price", Mode: "l2", Risk: plugin.L2,
-		RetailTiers: []string{"seedance-2.6:720p"},
+	// Both normal cuts and ladder cuts must be blocked by local 7d cooldown.
+	ladderCut := plugin.Proposal{
+		ID: "prop_ladder_blocked", Domain: "video.cc", Action: "upsert_model", Mode: "l2", Risk: plugin.L2,
+		RetailTiers: []string{"seedance-2.6:1080p", "seedance-2.6:720p"},
+		LadderTiers: []string{"seedance-2.6:720p"},
 		Observations: []plugin.Observation{{
-			Model: "seedance-2.6", SKU: "cc-sd2.6-720", Tier: "seedance-2.6:720p",
-			Costs: []videocc.N{"0.25"}, Previous: []videocc.N{"0.30"}, Lower: true,
+			Model: "seedance-2.6", SKU: "cc-sd2.6-1080", Tier: "seedance-2.6:1080p",
+			Costs: []videocc.N{"0.30"},
 		}},
 	}
-	if e := k.DB.Draft(normalCut, time.Now().UTC()); !errors.Is(e, store.Conflict) {
-		t.Fatalf("expected cooldown conflict for non-ladder cut, got %v", e)
+	if e := k.DB.Draft(ladderCut, time.Now().UTC()); !errors.Is(e, store.Conflict) {
+		t.Fatalf("expected cooldown conflict for ladder cut, got %v", e)
 	}
-	// Expansion with 720p ladder step-down (0.54 -> 0.45) must bypass local cooldown.
+	// Clear cooldown and verify ladder step-down publishes normally and records last_drop on Verified.
+	if _, e := k.DB.Exec(`UPDATE sku_stability_state SET last_change=0,last_drop=0 WHERE source='video.cc' AND tier='seedance-2.6:720p'`); e != nil {
+		t.Fatal(e)
+	}
 	feed := string(plugin.JSON(map[string]any{"success": true, "data": []any{
 		map[string]any{"model_name": "cc-sd2.6-720", "model_price": 0.25, "enable_groups": []string{"default"}},
 		map[string]any{"model_name": "cc-sd2.6-1080", "model_price": 0.30, "enable_groups": []string{"default"}},
@@ -390,7 +394,36 @@ func TestLadderCutBypassesLocalCooldown(t *testing.T) {
 		t.Fatal(e)
 	}
 	if site.cards != 1 || !strings.Contains(site.cardJSON, "¥0.45/秒") {
-		t.Fatalf("expected ladder step-down card bypassing local cooldown, cards=%d alerts=%v json=%s", site.cards, site.alerts, site.cardJSON)
+		t.Fatalf("expected ladder step-down card once cooldown expired, cards=%d alerts=%v json=%s", site.cards, site.alerts, site.cardJSON)
+	}
+	// Verify Verified() records last_drop for LadderTiers even when only the new tier is in Observations.
+	db2, err := store.Open(filepath.Join(t.TempDir(), "ladder_verify.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	now := time.Now().UTC()
+	ladderCut.ID = "prop_ladder_verify"
+	if e := db2.Draft(ladderCut, now); e != nil {
+		t.Fatalf("draft after clear: %v", e)
+	}
+	if e := db2.Planned(ladderCut.ID, plugin.Plan{ID: "plan_ladder_verify", Expires: now.Add(time.Hour)}); e != nil {
+		t.Fatalf("planned: %v", e)
+	}
+	if e := db2.Move(ladderCut.ID, "planned", "applied"); e != nil {
+		t.Fatalf("move applied: %v", e)
+	}
+	if e := db2.Verified(ladderCut, "rev-2", now); e != nil {
+		t.Fatalf("verified: %v", e)
+	}
+	var lastDrop int64
+	if e := db2.QueryRow(`SELECT max(last_drop) FROM sku_stability_state WHERE source='video.cc' AND tier='seedance-2.6:720p'`).Scan(&lastDrop); e != nil || lastDrop < now.Unix()-5 {
+		t.Fatalf("expected ladder cut last_drop recorded, err=%v lastDrop=%d", e, lastDrop)
+	}
+	// A subsequent ladder cut must now be blocked again by the newly recorded 7d cooldown.
+	ladderCut.ID = "prop_ladder_blocked_again"
+	if e := db2.Draft(ladderCut, now.Add(time.Minute)); !errors.Is(e, store.Conflict) {
+		t.Fatalf("expected second ladder cut blocked by recorded cooldown, got %v", e)
 	}
 }
 

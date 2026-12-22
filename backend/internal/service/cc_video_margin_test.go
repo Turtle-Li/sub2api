@@ -21,29 +21,32 @@ func TestCCVideoMarginExactFloorAndRevision(t *testing.T) {
 		ok          bool
 	}{
 		{10000, 12000, .20, true}, {10000, 11999, .20, false}, {5, 6, .20, true}, {6, 7, .20, false},
+		{10000, 13000, .30, true}, {10000, 12999, .30, false}, {10, 13, .30, true}, {11, 14, .30, false},
 		{7_500_000_000_000_000_000, 9_000_000_000_000_000_000, .2, true},
-		{math.MaxInt64, math.MaxInt64, .2, false}, {100, 140, .4, true}, {100, 139, .4, false},
+		{7_000_000_000_000_000_000, 9_100_000_000_000_000_000, .3, true},
+		{math.MaxInt64, math.MaxInt64, .3, false}, {100, 140, .4, true}, {100, 139, .4, false},
+		{100, 150, .5, true}, {100, 149, .5, false}, {3, 5, .5, true}, {3, 4, .5, false},
 		{100, 107, .07, true}, {100, 106, .07, false}, {100, 100, 0, true}, {100, 100, -1, false},
-		{100, 120, math.NaN(), false}, {0, 10, .2, false}, {10, 0, .2, false},
+		{100, 120, math.NaN(), false}, {0, 10, .3, false}, {10, 0, .3, false},
 	} {
 		require.Equal(t, tc.ok, meetsCCMarginFloor(tc.cost, tc.final, tc.markup), tc)
 	}
-	m, g := ccMarkupAndGrossMargin(100, 120)
-	require.Equal(t, .2, m)
-	require.InDelta(t, 1.0/6, g, 1e-12)
+	m, g := ccMarkupAndGrossMargin(100, 130)
+	require.Equal(t, .3, m)
+	require.InDelta(t, 3.0/13, g, 1e-12)
 	k, accounts := ccTestCard(CCVideoModel)
 	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .40
 	table := ccPriceTable(k.Group, CCVideoModel, 1, accounts)
-	require.Equal(t, ccHash([]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "floor-markup-20pct-v1", .20, currentRegistry().id}), table.priceRevision)
-	for _, v := range []any{[]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "v2", .2}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, CCVideoMarginFloorVersion, .21}} {
+	require.Equal(t, ccHash([]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "floor-markup-30pct-v1", .30, currentRegistry().id}), table.priceRevision)
+	for _, v := range []any{[]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "v2", .3}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, CCVideoMarginFloorVersion, .31}} {
 		require.NotEqual(t, ccHash(v), table.priceRevision)
 	}
 	require.False(t, table.resolveWithDecision("1280x720", 5, false).FallbackLowMargin)
-	low := ccPriceTable(k.Group, CCVideoModel, .65, accounts).resolveWithDecision("1280x720", 5, false)
+	low := ccPriceTable(k.Group, CCVideoModel, .71, accounts).resolveWithDecision("1280x720", 5, false)
 	require.True(t, low.BlockedByMarginFloor)
-	require.Equal(t, int64(130000000), low.FinalUnits)
+	require.Equal(t, int64(142000000), low.FinalUnits)
 	require.Equal(t, "cc-sd2.5-720", low.WorstBlockedSKU.ID)
-	near := ccPriceTable(k.Group, CCVideoModel, .66, accounts).resolveWithDecision("1280x720", 5, false)
+	near := ccPriceTable(k.Group, CCVideoModel, .72, accounts).resolveWithDecision("1280x720", 5, false)
 	require.True(t, near.OK && near.FallbackLowMargin)
 	require.Equal(t, near.PrimarySKUID, near.Plan.UpstreamModel)
 	require.False(t, ccPriceTable(k.Group, CCVideoModel, 1, nil).resolveWithDecision("1280x720", 5, false).BlockedByMarginFloor)
@@ -84,11 +87,11 @@ func TestCCVideoMarginCooldownSubmitAndFeishu(t *testing.T) {
 		require.Empty(t, ledger.hits)
 		for sec := 5; sec <= 30; sec++ {
 			d := table.resolveWithDecision("1280x720", sec, false)
-			require.Equal(t, sec >= 13, d.OK)
-			require.Equal(t, sec < 13, d.BlockedByMarginFloor)
+			require.Equal(t, sec >= 14, d.OK)
+			require.Equal(t, sec < 14, d.BlockedByMarginFloor)
 			_, quoted := card.SizeQuotes["1280x720"][sec]
 			require.Equal(t, d.OK, quoted)
-			if sec < 13 {
+			if sec < 14 {
 				require.Equal(t, "cc-sd2.5-t-720", d.WorstBlockedSKU.ID)
 				require.EqualValues(t, 420000000, d.BlockedUpCostUnits)
 				_, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Model: CCVideoModel, Size: "1280x720", Seconds: sec, Prompt: "private-user-prompt"})
@@ -107,25 +110,25 @@ func TestCCVideoMarginCooldownSubmitAndFeishu(t *testing.T) {
 		require.EqualValues(t, 1, blocked.HitCount)
 		require.Equal(t, "seedance-2.5/720p/cc-sd2.5-t-720", blocked.Dimension)
 		require.Contains(t, blocked.Detail, "售价 ¥2.00000000")
-		job, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Model: CCVideoModel, Size: "1280x720", Seconds: 13, Prompt: "private-user-prompt", QuoteID: card.QuoteID})
+		job, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Model: CCVideoModel, Size: "1280x720", Seconds: 14, Prompt: "private-user-prompt", QuoteID: card.QuoteID})
 		require.NoError(t, err)
-		require.Equal(t, 5.2, job.HoldAmount)
+		require.Equal(t, 5.6, job.HoldAmount)
 		require.Equal(t, 1, posts)
 		require.Equal(t, 1, ledger.reservations)
 		synctest.Wait()
 		require.Len(t, ledger.hits, 1)
 		hit := <-ledger.hits
 		require.Equal(t, "fallback_low_margin", hit.Kind)
-		require.Contains(t, hit.Detail, "markup 23.81%")
-		require.Contains(t, hit.Detail, "gross_margin 19.23%")
+		require.Contains(t, hit.Detail, "markup 33.33%")
+		require.Contains(t, hit.Detail, "gross_margin 25.00%")
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
 		require.Len(t, ledger.hits, 1)
 		batch := <-ledger.hits
-		require.EqualValues(t, 7, batch.HitCount)
-		require.Contains(t, batch.Detail, "12s")
-		text := buildOpsAlertFeishuText(&OpsAlertRule{MetricType: OpsAlertMetricCCVideoHealth, Name: "CC 视频渠道健康"}, &OpsAlertEvent{Title: "毛利地板拦单", Description: batch.Dimension + "，累计命中 8 次。" + batch.Detail})
-		for _, part := range []string{"毛利地板拦单", "累计命中 8 次", "12s", "售价 ¥4.80000000", "上游成本 ¥4.20000000", "markup 14.29%", "gross_margin 12.50%", "主 SKU cc-sd2.5-720", "当前 SKU cc-sd2.5-t-720", "+20% / 16.67%"} {
+		require.EqualValues(t, 8, batch.HitCount)
+		require.Contains(t, batch.Detail, "13s")
+		text := buildOpsAlertFeishuText(&OpsAlertRule{MetricType: OpsAlertMetricCCVideoHealth, Name: "CC 视频渠道健康"}, &OpsAlertEvent{Title: "毛利地板拦单", Description: batch.Dimension + "，累计命中 9 次。" + batch.Detail})
+		for _, part := range []string{"毛利地板拦单", "累计命中 9 次", "13s", "售价 ¥5.20000000", "上游成本 ¥4.20000000", "markup 23.81%", "gross_margin 19.23%", "主 SKU cc-sd2.5-720", "当前 SKU cc-sd2.5-t-720", "+30% / 23.08%"} {
 			require.Contains(t, text, part)
 		}
 		for _, secret := range []string{"private-user-prompt", "dummy", "https://", "Bearer"} {
@@ -182,10 +185,10 @@ func TestCCVideoMarginPublishWindows(t *testing.T) {
 		require.Equal(t, rate, w.Rate)
 		require.Equal(t, "cc-sd2.5-t-720", w.SKU)
 		require.False(t, w.AlwaysBlocked)
-		require.Equal(t, 13, w.MinProfitableSeconds)
+		require.Equal(t, 14, w.MinProfitableSeconds)
 		require.Equal(t, 30, w.MaxProfitableSeconds)
 	}
-	price = .26
+	price = .28
 	c = check(nil, nil)
 	require.Equal(t, "blocker", c.Status)
 	require.Equal(t, "cc-sd2.5-720", c.Worst.PrimarySKU)
@@ -206,8 +209,64 @@ func TestCCVideoMarginPublishWindows(t *testing.T) {
 	k.Group.ModelPricing[0].Intervals = []PricingInterval{{TierLabel: "720p:base", PerRequestPrice: &base}, {TierLabel: "720p:step", PerRequestPrice: &step}}
 	c = check(nil, nil)
 	require.Equal(t, "blocker", c.Status)
-	require.Equal(t, 30, c.Worst.Seconds)
+	require.Equal(t, 20, c.Worst.Seconds)
 	require.True(t, c.FallbackWindows[0].AlwaysBlocked)
+}
+
+func TestCCVideoHybridRampAndMixedTierPricing(t *testing.T) {
+	resetCCVideoCatalogForTest(t)
+	k, accounts := ccTestCard(CCVideoModel)
+	// Mixed per-resolution tariff on seedance-2.5:
+	// - 480p: hybrid per-second (0.33/s) + gentle ramp (base 8.00, step 0.13)
+	// - 720p: pure per-request base+step (base 7.60, step 0.12)
+	sec480, base480, step480 := 0.33, 8.00, 0.13
+	base720, step720 := 7.60, 0.12
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "480p", PerRequestPrice: &sec480},
+		{TierLabel: "480p:base", PerRequestPrice: &base480},
+		{TierLabel: "480p:step", PerRequestPrice: &step480},
+		{TierLabel: "720p:base", PerRequestPrice: &base720},
+		{TierLabel: "720p:step", PerRequestPrice: &step720},
+	}
+	// Verify 720p pure base+step (5s..30s) strictly monotonic and uncapped.
+	p5, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 5, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "request", p5.BillingUnit)
+	require.InDelta(t, 7.60, p5.FinalAmount, 1e-8)
+
+	p15, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 15, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "request", p15.BillingUnit)
+	require.InDelta(t, 8.80, p15.FinalAmount, 1e-8)
+
+	p30, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 30, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "request", p30.BillingUnit)
+	require.InDelta(t, 10.60, p30.FinalAmount, 1e-8)
+
+	// Verify hybrid ramp on portrait 720p (0.56/s + base 7.60, step 0.12):
+	// 5s..15s follows per-second; 16s..30s transitions seamlessly onto gentle uncapped ramp.
+	kp, ap := ccTestCard(CCVideoPortraitModel)
+	secP, baseP, stepP := 0.56, 7.60, 0.12
+	kp.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "720p", PerRequestPrice: &secP},
+		{TierLabel: "720p:base", PerRequestPrice: &baseP},
+		{TierLabel: "720p:step", PerRequestPrice: &stepP},
+	}
+	var prev float64
+	for sec := 5; sec <= 30; sec++ {
+		p, ok := ResolveCCVideoPlan(kp.Group, CCVideoPortraitModel, "1280x720", sec, false, 1, ap)
+		require.True(t, ok, "sec=%d", sec)
+		require.Greater(t, p.FinalAmount, prev, "must stay strictly monotonic and uncapped at sec=%d", sec)
+		prev = p.FinalAmount
+		if sec <= 15 {
+			require.Equal(t, "second", p.BillingUnit, "sec=%d", sec)
+			require.InDelta(t, 0.56*float64(sec), p.FinalAmount, 1e-8)
+		} else {
+			require.Equal(t, "request", p.BillingUnit, "sec=%d", sec)
+			require.InDelta(t, 7.60+0.12*float64(sec-5), p.FinalAmount, 1e-8)
+		}
+	}
 }
 
 func TestCCVideoMarginLivePriceDriftAndDispatchFailureAndRetry(t *testing.T) {
@@ -235,9 +294,10 @@ func TestCCVideoMarginLivePriceDriftAndDispatchFailureAndRetry(t *testing.T) {
 	require.Equal(t, "cc-sd2.5-720", live.PrimarySKUID)
 	require.False(t, live.FallbackLowMargin)
 
-	// Cooling down the live primary SKU still flags the real fallback route at 13s.
+	// Cooling down the live primary SKU still flags the real fallback route at 14s
+	// (0.40 * 14 = 5.60 vs 4.20 -> +33.3% markup: clears the 30% floor, triggers 50% warning).
 	markCCUpstreamModelCooldown("cc-sd2.5-720", 5*time.Minute)
-	fb := ccPriceTable(k.Group, CCVideoModel, 1, accounts).resolveWithDecision("1280x720", 13, false)
+	fb := ccPriceTable(k.Group, CCVideoModel, 1, accounts).resolveWithDecision("1280x720", 14, false)
 	require.True(t, fb.OK)
 	require.Equal(t, "cc-sd2.5-t-720", fb.Plan.UpstreamModel)
 	require.Equal(t, "cc-sd2.5-720", fb.PrimarySKUID)
@@ -255,7 +315,7 @@ func TestCCVideoMarginLivePriceDriftAndDispatchFailureAndRetry(t *testing.T) {
 		}})
 		gw.usageBillingRepo = ledger
 		card := ccPriceTable(k.Group, CCVideoModel, 1, accounts).catalogue(k)
-		job, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Model: CCVideoModel, Size: "1280x720", Seconds: 13, Prompt: "test", QuoteID: card.QuoteID})
+		job, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Model: CCVideoModel, Size: "1280x720", Seconds: 14, Prompt: "test", QuoteID: card.QuoteID})
 		require.NoError(t, err)
 		require.Equal(t, "failed", job.State)
 		synctest.Wait()

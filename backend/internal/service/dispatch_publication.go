@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
-func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old ccModelSpec, before, after map[int64]dispatchGroup) error {
+func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old, nextModel ccModelSpec, before, after map[int64]dispatchGroup) error {
 	prev, err := json.Marshal(before)
 	if err != nil {
 		return err
@@ -19,13 +20,71 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 	if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_publications(revision_id,prior_groups,result_groups) VALUES($1,$2::jsonb,$3::jsonb)`, revision, string(prev), string(next)); err != nil {
 		return err
 	}
+	modelID := nextModel.ID
+	if modelID == "" && v != nil {
+		modelID = v.Model.ID
+	}
+	oldPriced := old.pricedSpec()
 	for _, u := range v.Updates {
-		original := dispatchTiers(before[u.Group].card(v.Model.ID), old)
-		for tier, price := range u.Tiers {
-			if original[tier] <= 0 || original[tier] == price {
+		original := dispatchTiers(before[u.Group].card(modelID), oldPriced)
+		updated := dispatchTiers(after[u.Group].card(modelID), nextModel)
+		if len(updated) == 0 {
+			updated = u.Tiers
+		}
+		oldTariff := ccTariff{model: modelID, spec: old, userPrices: original, factor: 1}
+		newTariff := ccTariff{model: modelID, spec: nextModel, userPrices: updated, factor: 1}
+		// Record every resolution price change (including archive-restored tiers and
+		// implicit ramp changes from MinSeconds updates) under the canonical resolution tier key.
+		for _, res := range nextModel.Resolutions {
+			if !slices.Contains(oldPriced.Resolutions, res) {
 				continue
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, v.Model.ID, tier, price < original[tier]); err != nil {
+			oldSec, oldBS, oldOK := validCCTierTariffKeys(original, res)
+			oldHasLegacySec := !oldSec && (oldTariff.userSecondPrice(res, false) > 0 || oldTariff.userSecondPrice(res, true) > 0)
+			if oldHasLegacySec {
+				oldSec = true
+				oldOK = true
+			}
+			newSec, newBS, newOK := validCCTierTariffKeys(updated, res)
+			if !oldOK || !newOK {
+				continue
+			}
+			shapeChanged := oldSec != newSec || oldBS != newBS
+			keysChanged := shapeChanged || oldHasLegacySec ||
+				(oldSec && original[res] != updated[res]) ||
+				(oldBS && (original[res+":base"] != updated[res+":base"] || original[res+":step"] != updated[res+":step"]))
+			rampShift := (oldBS || newBS) && old.MinSeconds != nextModel.MinSeconds
+			if !keysChanged && !rampShift {
+				continue
+			}
+			var anyLower, anyHigher bool
+			loSec := max(old.MinSeconds, nextModel.MinSeconds)
+			hiSec := min(old.MaxSeconds, nextModel.MaxSeconds)
+			for _, hasVideo := range []bool{false, true} {
+				for sec := loSec; sec <= hiSec; sec++ {
+					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, hasVideo)
+					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, nextModel.MinSeconds, hasVideo)
+					if ok1 && ok2 {
+						if newU < oldU {
+							anyLower = true
+						} else if newU > oldU {
+							anyHigher = true
+						}
+					}
+				}
+			}
+			if !anyLower && !shapeChanged && !oldHasLegacySec {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if original[tk] > 0 && updated[tk] > 0 && updated[tk] < original[tk] {
+						anyLower = true
+						break
+					}
+				}
+			}
+			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, modelID, res, anyLower); err != nil {
 				return err
 			}
 		}

@@ -9,7 +9,16 @@ import (
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
 
+const (
+	DefaultFloorMarkup            N = "0.30"
+	DefaultBaseMarkup             N = "0.80"
+	DefaultMaxDurMarkup           N = "1.50"
+	DefaultOverpricePerSecMarkup  N = "1.50"
+	DefaultOverpriceRequestMarkup N = "2.20"
+)
+
 type N = json.Number
+
 type Rule struct {
 	From       N      `json:"min_cost"`
 	To         N      `json:"max_cost"`
@@ -20,11 +29,22 @@ type Rule struct {
 }
 
 type Rules struct {
-	Lambda N
-	Bands  []Rule
+	Lambda                 N
+	FloorMarkup            N
+	DefaultMarkup          N
+	MaxDurationMarkup      N
+	OverpricePerSecMarkup  N
+	OverpriceRequestMarkup N
+	Bands                  []Rule
 }
 
+// Price represents a single resolution tier's tariff in one of three valid shapes:
+//   - per_second:       PerSec > 0, Base == "", Step == ""
+//   - base_plus_second: PerSec == "", Base > 0, Step > 0
+//   - hybrid_ramp:      PerSec > 0, Base > 0, Step > 0, Step < PerSec
+//     charged at min(PerSec*s, Base + (s-Min)*Step) — monotonically increasing, never flat-capped.
 type Price struct {
+	PerSec     N
 	Base, Step N
 	Min        int
 }
@@ -32,6 +52,20 @@ type Price struct {
 var rat = plugin.Rat
 
 func mul(a, b *big.Rat) *big.Rat { return new(big.Rat).Mul(a, b) }
+
+func addRat(a, b *big.Rat) *big.Rat { return new(big.Rat).Add(a, b) }
+
+func subRat(a, b *big.Rat) *big.Rat { return new(big.Rat).Sub(a, b) }
+
+func divRat(a, b *big.Rat) *big.Rat { return new(big.Rat).Quo(a, b) }
+
+func maxRat(a, b *big.Rat) *big.Rat {
+	if a.Cmp(b) >= 0 {
+		return new(big.Rat).Set(a)
+	}
+	return new(big.Rat).Set(b)
+}
+
 func ceil(v *big.Rat, scale int64) N {
 	r := mul(v, big.NewRat(scale, 1))
 	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
@@ -41,12 +75,67 @@ func ceil(v *big.Rat, scale int64) N {
 	return N(new(big.Rat).SetFrac(q, big.NewInt(scale)).FloatString(2))
 }
 
+func (r Rules) Floor() N {
+	if r.FloorMarkup != "" {
+		return r.FloorMarkup
+	}
+	return DefaultFloorMarkup
+}
+
+func (r Rules) Default() N {
+	if r.DefaultMarkup != "" {
+		return r.DefaultMarkup
+	}
+	return DefaultBaseMarkup
+}
+
+func (r Rules) MaxDur() N {
+	if r.MaxDurationMarkup != "" {
+		return r.MaxDurationMarkup
+	}
+	return DefaultMaxDurMarkup
+}
+
+func (r Rules) OverpricePerSec() N {
+	if r.OverpricePerSecMarkup != "" {
+		return r.OverpricePerSecMarkup
+	}
+	return DefaultOverpricePerSecMarkup
+}
+
+func (r Rules) OverpriceRequest() N {
+	if r.OverpriceRequestMarkup != "" {
+		return r.OverpriceRequestMarkup
+	}
+	return DefaultOverpriceRequestMarkup
+}
+
 func (r Rules) Validate() error {
 	if r.Lambda != "" && (rat(r.Lambda).Cmp(rat("0.5")) < 0 || rat(r.Lambda).Cmp(rat("1")) > 0) {
 		return errors.New("lambda outside [0.5,1]")
 	}
+	floor := r.Floor()
+	if !plugin.Positive(floor) || rat(floor).Cmp(rat(DefaultFloorMarkup)) < 0 || rat(floor).Cmp(rat("2.00")) > 0 {
+		return errors.New("floor markup must be within [0.30, 2.00]")
+	}
+	def := r.Default()
+	if !plugin.Positive(def) || rat(def).Cmp(rat(floor)) < 0 || rat(def).Cmp(rat("3.00")) > 0 {
+		return errors.New("default markup outside valid range")
+	}
+	maxDur := r.MaxDur()
+	if !plugin.Positive(maxDur) || rat(maxDur).Cmp(rat(def)) < 0 || rat(maxDur).Cmp(rat("5.00")) > 0 {
+		return errors.New("max duration markup outside valid range")
+	}
+	overSec := r.OverpricePerSec()
+	if !plugin.Positive(overSec) || rat(overSec).Cmp(rat(def)) < 0 || rat(overSec).Cmp(rat("5.00")) > 0 {
+		return errors.New("overprice per-second markup outside valid range")
+	}
+	overReq := r.OverpriceRequest()
+	if !plugin.Positive(overReq) || rat(overReq).Cmp(rat(maxDur)) < 0 || rat(overReq).Cmp(rat("8.00")) > 0 {
+		return errors.New("overprice request markup outside valid range")
+	}
 	for _, b := range r.Bands {
-		if rat(b.Markup).Cmp(rat("0.20")) < 0 ||
+		if rat(b.Markup).Cmp(rat(floor)) < 0 ||
 			b.Min < 0 ||
 			b.Max < 0 ||
 			b.Max > 0 && b.Max < b.Min ||
@@ -63,20 +152,11 @@ func ledgerPrecision(cost N) bool {
 	return len(strings.TrimRight(frac, "0")) <= 8
 }
 
-func (r Rules) Price(cost N, mode, res string, minSec, maxSec int) (Price, error) {
-	if err := r.Validate(); err != nil {
-		return Price{}, err
-	}
-	if !plugin.Positive(cost) || !ledgerPrecision(cost) || minSec < 1 || maxSec < minSec || maxSec > 120 || mode != "per_second" && mode != "base_plus_second" {
-		return Price{}, errors.New("invalid pricing inputs")
-	}
-	// A tier is fixed over the entire duration interval: use the highest applicable markup.
-	m := new(big.Rat)
+func (r Rules) resolvedMarkup(cost N, res string, minSec, maxSec int) *big.Rat {
+	floor := rat(r.Floor())
+	m := new(big.Rat).Set(floor)
 	for s := minSec; s <= maxSec; s++ {
-		rate := N("0.80")
-		if mode == "base_plus_second" {
-			rate = "0.50"
-		}
+		rate := r.Default()
 		for _, b := range r.Bands {
 			if b.Resolution != "" && b.Resolution != res ||
 				s < b.Min ||
@@ -88,31 +168,195 @@ func (r Rules) Price(cost N, mode, res string, minSec, maxSec int) (Price, error
 			rate = b.Markup
 			break
 		}
-		if rat(rate).Cmp(m) > 0 {
-			m = rat(rate)
+		if rv := rat(rate); rv.Cmp(m) > 0 {
+			m = rv
 		}
 	}
-	x := mul(rat(cost), m.Add(m, rat("1")))
-	p := Price{Min: minSec, Base: ceil(x, 100)}
-	if mode == "base_plus_second" {
-		l := r.Lambda
-		if l == "" {
-			l = "0.65"
-		}
-		p.Base = ceil(x, 10)
-		p.Step = ceil(mul(mul(rat(l), rat(p.Base)), big.NewRat(1, int64(minSec))), 100)
+	return m
+}
+
+// PriceTier computes the deterministic baseline tariff for a resolution tier given
+// available per-second cost and/or per-request cost under minimum effective factor.
+//   - Per-second only: pure per_second at max(1+defaultMarkup, (1+floor)/factor).
+//   - Per-request only: base_plus_second with span-normalized ramp step.
+//   - Both (hybrid): per_second up to crossover, then gentle monotonic ramp with no flat cap.
+func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, minSec, maxSec int) (Price, error) {
+	if err := r.Validate(); err != nil {
+		return Price{}, err
 	}
-	return p, nil
+	if minSec < 1 || maxSec < minSec || maxSec > 120 {
+		return Price{}, errors.New("invalid duration bounds")
+	}
+	hasSec := plugin.Positive(secCost)
+	hasReq := plugin.Positive(reqCost)
+	if !hasSec && !hasReq {
+		return Price{}, errors.New("missing cost input")
+	}
+	if hasSec && !ledgerPrecision(secCost) || hasReq && !ledgerPrecision(reqCost) {
+		return Price{}, errors.New("invalid cost precision")
+	}
+	if hasReq {
+		if !plugin.Positive(worstReqCost) {
+			worstReqCost = reqCost
+		}
+		if !ledgerPrecision(worstReqCost) {
+			return Price{}, errors.New("invalid worst request cost precision")
+		}
+		if rat(worstReqCost).Cmp(rat(reqCost)) < 0 {
+			worstReqCost = reqCost
+		}
+	}
+	if !plugin.Positive(factor) {
+		factor = "1"
+	}
+	floorMult := addRat(rat("1"), rat(r.Floor()))
+	floorDivFactor := divRat(floorMult, rat(factor))
+
+	calcPerSec := func(c N) N {
+		baseM := r.resolvedMarkup(c, res, minSec, maxSec)
+		mult := maxRat(addRat(rat("1"), baseM), floorDivFactor)
+		return ceil(mul(rat(c), mult), 100)
+	}
+	calcRamp := func(c, worstC N) (N, N) {
+		baseM := r.resolvedMarkup(c, res, minSec, maxSec)
+		maxM := maxRat(rat(r.MaxDur()), baseM)
+		baseRaw := maxRat(mul(rat(c), addRat(rat("1"), baseM)), mul(rat(worstC), floorDivFactor))
+		base := ceil(baseRaw, 10)
+		step := N("0.05")
+		if span := maxSec - minSec; span > 0 {
+			spread := subRat(maxM, baseM)
+			if spread.Cmp(rat("0.30")) < 0 {
+				spread = rat("0.30")
+			}
+			stepRaw := divRat(mul(spread, rat(c)), big.NewRat(int64(span), 1))
+			step = ceil(stepRaw, 100)
+			if rat(step).Cmp(rat("0.05")) < 0 {
+				step = "0.05"
+			}
+		}
+		return base, step
+	}
+
+	if hasSec && !hasReq {
+		return Price{PerSec: calcPerSec(secCost), Min: minSec}, nil
+	}
+	if !hasSec && hasReq {
+		base, step := calcRamp(reqCost, worstReqCost)
+		return Price{Base: base, Step: step, Min: minSec}, nil
+	}
+	// Hybrid: both full-range per-second and per-request SKUs exist.
+	perSec := calcPerSec(secCost)
+	base, step := calcRamp(reqCost, worstReqCost)
+	// Ensure ramp slope is strictly gentler than per-second rate so crossover is unique and monotonic.
+	if rat(step).Cmp(rat(perSec)) >= 0 {
+		adjusted := subRat(rat(perSec), rat("0.01"))
+		if adjusted.Sign() <= 0 {
+			return Price{PerSec: perSec, Min: minSec}, nil
+		}
+		step = N(adjusted.FloatString(2))
+	}
+	l1Min := mul(rat(perSec), big.NewRat(int64(minSec), 1))
+	l2Min := rat(base)
+	if l2Min.Cmp(l1Min) <= 0 {
+		// Even at minimum duration the ramp curve is cheaper/equal: pure base_plus_second is cleaner.
+		return Price{Base: base, Step: step, Min: minSec}, nil
+	}
+	l1Max := mul(rat(perSec), big.NewRat(int64(maxSec), 1))
+	l2Max := addRat(rat(base), mul(rat(step), big.NewRat(int64(maxSec-minSec), 1)))
+	if l2Max.Cmp(l1Max) < 0 {
+		return Price{PerSec: perSec, Base: base, Step: step, Min: minSec}, nil
+	}
+	return Price{PerSec: perSec, Min: minSec}, nil
+}
+
+// Price preserves backwards compatibility for single-mode callers.
+func (r Rules) Price(cost N, mode, res string, minSec, maxSec int) (Price, error) {
+	switch mode {
+	case "per_second":
+		return r.PriceTier(cost, "", "", "1", res, minSec, maxSec)
+	case "base_plus_second":
+		return r.PriceTier("", cost, cost, "1", res, minSec, maxSec)
+	default:
+		return Price{}, errors.New("invalid pricing mode")
+	}
+}
+
+func (p Price) HasPerSec() bool { return plugin.Positive(p.PerSec) }
+func (p Price) HasRamp() bool   { return plugin.Positive(p.Base) && plugin.Positive(p.Step) }
+func (p Price) IsHybrid() bool  { return p.HasPerSec() && p.HasRamp() }
+
+func (p Price) Shape() string {
+	switch {
+	case p.IsHybrid():
+		return "hybrid_ramp"
+	case p.HasRamp():
+		return "base_plus_second"
+	case p.HasPerSec():
+		return "per_second"
+	default:
+		return ""
+	}
+}
+
+func (p Price) Valid() bool {
+	if p.HasPerSec() && p.HasRamp() {
+		return rat(p.Step).Cmp(rat(p.PerSec)) < 0
+	}
+	if p.HasPerSec() {
+		return p.Base == "" && p.Step == ""
+	}
+	if p.HasRamp() {
+		return p.PerSec == ""
+	}
+	return false
+}
+
+func (p Price) Anchor() N {
+	if p.HasPerSec() {
+		return p.PerSec
+	}
+	return p.Base
 }
 
 func (p Price) At(s int) N {
-	v := rat(p.Base)
-	if p.Step == "" {
-		return N(mul(v, big.NewRat(int64(s), 1)).FloatString(8))
+	if s < p.Min && p.Min > 0 {
+		s = p.Min
 	}
-	return N(v.Add(v, mul(rat(p.Step), big.NewRat(int64(s-p.Min), 1))).FloatString(8))
+	var l1, l2 *big.Rat
+	if p.HasPerSec() {
+		l1 = mul(rat(p.PerSec), big.NewRat(int64(s), 1))
+	}
+	if p.HasRamp() {
+		extra := max(0, s-p.Min)
+		l2 = addRat(rat(p.Base), mul(rat(p.Step), big.NewRat(int64(extra), 1)))
+	}
+	switch {
+	case l1 != nil && l2 != nil:
+		if l2.Cmp(l1) < 0 {
+			return N(l2.FloatString(8))
+		}
+		return N(l1.FloatString(8))
+	case l2 != nil:
+		return N(l2.FloatString(8))
+	case l1 != nil:
+		return N(l1.FloatString(8))
+	default:
+		return "0"
+	}
 }
 
+// Floor enforces the default 30% minimum cost markup floor (gross margin >= 23.08%).
 func Floor(sale, cost, factor N) bool {
-	return plugin.Positive(cost) && mul(rat(sale), rat(factor)).Cmp(mul(rat(cost), rat("1.20"))) >= 0
+	return FloorAt(sale, cost, factor, DefaultFloorMarkup)
+}
+
+func FloorAt(sale, cost, factor, floorMarkup N) bool {
+	if !plugin.Positive(cost) || !plugin.Positive(sale) || !plugin.Positive(factor) {
+		return false
+	}
+	if !plugin.Positive(floorMarkup) || rat(floorMarkup).Cmp(rat(DefaultFloorMarkup)) < 0 {
+		floorMarkup = DefaultFloorMarkup
+	}
+	mult := addRat(rat("1"), rat(floorMarkup))
+	return mul(rat(sale), rat(factor)).Cmp(mul(rat(cost), mult)) >= 0
 }

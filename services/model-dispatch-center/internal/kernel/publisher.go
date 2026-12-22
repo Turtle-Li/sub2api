@@ -205,7 +205,7 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		}
 	}
 	if err := src.CheckPlan(p, v.Factor); err != nil {
-		return k.stop(ctx, p, "draft", "quarantined_financial", fmt.Sprintf("%s 价卡未通过 %s 倍率下的 20%% 加价地板或授权校验。", p.Observations[0].Tier, v.Factor))
+		return k.stop(ctx, p, "draft", "quarantined_financial", fmt.Sprintf("%s 价卡未通过 %s 倍率下的 30%% 加价地板或授权校验。", p.Observations[0].Tier, v.Factor))
 	}
 	if validator, ok := src.(interface {
 		ValidateRevisions(plugin.Proposal, plugin.Plan) bool

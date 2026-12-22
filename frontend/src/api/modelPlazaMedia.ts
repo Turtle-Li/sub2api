@@ -40,13 +40,25 @@ export interface MediaPlazaPerSecondPricing {
   long_clip_surcharge_multiplier?: number
   mode: 'per_second'
   currency: string
-  tiers: Array<{ label: string; price_per_second: number }>
+  tiers: Array<{
+    label: string
+    price_per_second?: number
+    base_seconds?: number
+    base_price?: number
+    step_price?: number
+  }>
 }
 
 export interface MediaPlazaBasePlusSecondPricing {
   mode: 'base_plus_second'
   currency: string
-  tiers: Array<{ label: string; base_seconds: number; base_price: number; step_price: number }>
+  tiers: Array<{
+    label: string
+    price_per_second?: number
+    base_seconds?: number
+    base_price?: number
+    step_price?: number
+  }>
 }
 
 export interface MediaPlazaPerVideoPricing {

@@ -23,7 +23,7 @@ type Plugin struct {
 
 func (*Plugin) Domain() string { return "video.cc" }
 func (v *Plugin) PolicyHash() string {
-	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.Names}))
+	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.AI.ReasoningEffort, v.AI.PricingAdvisorEnabled, v.Names}))
 }
 func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel {
 	if p.Action != "update_price" {
@@ -46,9 +46,10 @@ var Names = regexp.MustCompile(`^cc-(sd|kling-?)[0-9]+(\.[0-9]+)?(-[a-z0-9]+)*-(
 var suffix = regexp.MustCompile(`-(480|720|1080|2160|4k)p?$`)
 
 type detail struct {
-	SKU         SKU
-	Description string
-	Family      string
+	SKU          SKU
+	Description  string
+	Descriptions []string `json:",omitempty"`
+	Family       string
 }
 
 type Card struct {

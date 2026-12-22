@@ -102,7 +102,7 @@ func (s *Service) BatchCard(b store.Batch) map[string]any {
 		parts = append(parts, attentionElements(b.Attention)...)
 	}
 	if count > 0 {
-		parts = append(parts, hrElement(), mdElement("<font color='grey'>路由与毛利底线(≥20%)已预检 · 有效至 "+formatExpiry(b.Expires)+"（北京时间）</font>"))
+		parts = append(parts, hrElement(), mdElement("<font color='grey'>路由与毛利底线(≥30%)已预检 · 有效至 "+formatExpiry(b.Expires)+"（北京时间）</font>"))
 		if !hasCleanup {
 			buttons("", "✅ 全部通过剩余项", "全部跳过", "all")
 		}

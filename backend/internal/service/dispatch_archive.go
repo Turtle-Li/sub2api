@@ -80,7 +80,7 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 	for _, s := range before {
 		switch {
 		case slices.Contains(removed, s.Resolution):
-			if s.Status != "active" && s.Status != "canary" {
+			if s.Status != "active" && s.Status != "canary" && s.Status != "disabled" {
 				return invalidDispatch()
 			}
 			at := m.ArchivedResolutions[s.Resolution]
@@ -104,8 +104,18 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 			continue
 		}
 		if !cleanup && slices.Contains(ended, want.Resolution) {
-			// Cost changes are audited by the L2 plan against live routes and tariffs.
+			// Cost and verified baseline bounds updates are audited by the L2 plan against live routes and tariffs.
 			want.UpstreamCost = s.UpstreamCost
+			if s.BaselineCostMin > 0 && s.BaselineCostMax >= s.BaselineCostMin &&
+				s.UpstreamCost >= s.BaselineCostMin && s.UpstreamCost <= s.BaselineCostMax {
+				want.BaselineCostMin = s.BaselineCostMin
+				want.BaselineCostMax = s.BaselineCostMax
+			}
+			// Allow a per-second SKU that remains missing upstream during archive restoration
+			// to be restored directly as disabled, provided the resolution keeps at least one active SKU.
+			if s.Status == "disabled" && want.UpstreamUnit == "second" && s.ArchivedAt == nil {
+				want.Status = "disabled"
+			}
 		}
 		if ccHash(want) != ccHash(s) {
 			return invalidDispatch()
@@ -117,6 +127,15 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 	}
 	if len(expected) != 0 {
 		return invalidDispatch()
+	}
+	if !cleanup {
+		for _, res := range ended {
+			if !slices.ContainsFunc(skus, func(s ccSKU) bool {
+				return s.Resolution == res && (s.Status == "active" || s.Status == "canary")
+			}) {
+				return invalidDispatch()
+			}
+		}
 	}
 	for _, res := range removed {
 		m.ArchivedResolutions[res] = now

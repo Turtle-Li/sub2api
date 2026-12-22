@@ -34,6 +34,15 @@ func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelMode
 	if c == nil || c.ManagedBy == "dispatch" {
 		return
 	}
+	if old.ID == next.ID && old.MinSeconds != next.MinSeconds {
+		before := dispatchTiers(c, old.pricedSpec())
+		for _, res := range old.pricedSpec().Resolutions {
+			if _, hasBS, ok := validCCTierTariffKeys(before, res); ok && hasBS {
+				p.block("MANUAL_OWNED_CARD")
+				return
+			}
+		}
+	}
 	if action == "cleanup_tiers" && validArchivePrices(action, old, next, dispatchTiers(c, old), u.Tiers) {
 		// The plan independently enforces card locks and exact L2 approval.
 		return
@@ -53,20 +62,41 @@ func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelMode
 }
 
 func retainedPricesMatch(before, after map[string]float64, old, next ccModelSpec) bool {
-	suffixes := []string{""}
-	if old.PricingMode == "base_plus_second" {
-		suffixes = []string{":base", ":step"}
+	for k := range before {
+		res, suffix, hasSuffix := strings.Cut(k, ":")
+		if !slices.Contains(old.Resolutions, res) || (hasSuffix && suffix != "base" && suffix != "step") {
+			return false
+		}
 	}
-	if len(after) != len(next.Resolutions)*len(suffixes) || len(before) != len(old.Resolutions)*len(suffixes) {
-		return false
+	for k := range after {
+		res, suffix, hasSuffix := strings.Cut(k, ":")
+		if !slices.Contains(next.Resolutions, res) || (hasSuffix && suffix != "base" && suffix != "step") {
+			return false
+		}
 	}
 	for _, res := range old.Resolutions {
-		for _, suffix := range suffixes {
+		if _, _, ok := validCCTierTariffKeys(before, res); !ok {
+			return false
+		}
+		retained := slices.Contains(next.Resolutions, res)
+		for _, suffix := range []string{"", ":base", ":step"} {
 			key := res + suffix
-			v, ok := after[key]
-			if !finitePositiveVideoCost(before[key]) || ok != slices.Contains(next.Resolutions, res) || ok && v != before[key] {
+			bv, bOK := before[key]
+			av, aOK := after[key]
+			if !retained {
+				if aOK {
+					return false
+				}
+				continue
+			}
+			if bOK != aOK || (bOK && av != bv) {
 				return false
 			}
+		}
+	}
+	for _, res := range next.Resolutions {
+		if _, _, ok := validCCTierTariffKeys(after, res); !ok {
+			return false
 		}
 	}
 	return true

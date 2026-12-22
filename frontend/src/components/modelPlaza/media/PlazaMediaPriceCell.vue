@@ -23,10 +23,24 @@
         <span
           v-for="tier in pricing.tiers"
           :key="tier.label"
-          class="inline-flex items-center gap-1 rounded-lg border border-gray-200/80 bg-gray-50/90 px-2.5 py-1 font-mono text-xs tabular-nums text-gray-900 dark:border-white/[0.08] dark:bg-black/30 dark:text-zinc-100"
+          class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-gray-200/80 bg-gray-50/90 px-2.5 py-1 font-mono text-xs tabular-nums text-gray-900 dark:border-white/[0.08] dark:bg-black/30 dark:text-zinc-100"
         >
           <span class="font-sans text-[11px] font-medium text-gray-500 dark:text-zinc-400">{{ tier.label }}</span>
-          <span class="font-semibold">{{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}</span>
+          <template v-if="tier.price_per_second != null && tier.base_price != null && tier.step_price != null">
+            <span class="font-semibold">{{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}</span>
+            <span class="font-sans text-[10.5px] text-emerald-700 dark:text-emerald-300">
+              · {{ t('modelPlazaMedia.pricing.hybridRampSuffix', { base: formatMoney(tier.base_price, pricing.currency), step: formatMoney(tier.step_price, pricing.currency) }) }}
+            </span>
+          </template>
+          <template v-else-if="tier.price_per_second != null">
+            <span class="font-semibold">{{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}</span>
+          </template>
+          <template v-else-if="tier.base_price != null && tier.step_price != null">
+            <span class="font-semibold">
+              {{ t('modelPlazaMedia.pricing.basePlusPrefix', { seconds: tier.base_seconds ?? 4 }) }}
+              {{ formatMoney(tier.base_price, pricing.currency) }} + {{ formatMoney(tier.step_price, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}
+            </span>
+          </template>
         </span>
         <small v-if="pricing.long_clip_threshold_seconds && pricing.long_clip_surcharge_multiplier" class="basis-full text-gray-500 dark:text-zinc-400">
           {{ t('modelPlazaMedia.pricing.longClip', { seconds: pricing.long_clip_threshold_seconds, multiplier: pricing.long_clip_surcharge_multiplier }) }}
@@ -43,9 +57,12 @@
           class="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-gray-200/80 bg-gray-50/90 px-2.5 py-1 font-mono text-xs tabular-nums text-gray-900 dark:border-white/[0.08] dark:bg-black/30 dark:text-zinc-100"
         >
           <span class="font-sans text-[11px] font-medium text-gray-500 dark:text-zinc-400">{{ tier.label }}</span>
-          <span class="font-semibold">
-            {{ t('modelPlazaMedia.pricing.basePlusPrefix', { seconds: tier.base_seconds }) }}
+          <span v-if="tier.base_price != null && tier.step_price != null" class="font-semibold">
+            {{ t('modelPlazaMedia.pricing.basePlusPrefix', { seconds: tier.base_seconds ?? 4 }) }}
             {{ formatMoney(tier.base_price, pricing.currency) }} + {{ formatMoney(tier.step_price, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}
+          </span>
+          <span v-else-if="tier.price_per_second != null" class="font-semibold">
+            {{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}
           </span>
         </div>
       </div>

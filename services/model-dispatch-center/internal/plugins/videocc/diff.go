@@ -65,15 +65,15 @@ func upstreamCoverage(z Payload, b baseline, obs []plugin.Observation) error {
 		if !all && tierPayload(z, r, b).Model.Videos > 0 {
 			return policyReason("%s 档位缺少支持参考视频(all)的通道（当前声明最多 %d 段参考视频，但上游候选均为 0 视频）；原通道 %s 缺失或已不支持参考视频，需确认是否调整模型视频参考上限或补充支持视频的通道。%s", r, m.Videos, skuNames(slices.DeleteFunc(slices.Clone(b.SKUs), func(x SKU) bool { return x.Material != "all" }), r), suffix)
 		}
-		if _, ok := primarySKU(tierPayload(available, r, b), r); !ok {
+		if !analyzeTierSupply(tierPayload(available, r, b), r).AnyFull {
 			if m.Videos > 0 {
 				nvTier := tierPayload(available, r, b)
 				nvTier.Model.Videos = 0
 				if nvSKU, hasNV := primarySKU(nvTier, r); hasNV {
-					return policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频，按次备渠道在短时长下无法覆盖毛利底线），已暂停自动更新。%s", r, nvSKU.ID, suffix)
+					return policyReason("%s 档位缺少支持参考视频的主渠道（当前主渠道 %s 仅支持无参考视频），已暂停自动更新。%s", r, nvSKU.ID, suffix)
 				}
 			}
-			return policyReason("%s 档位上游主渠道 %s 未覆盖 %d–%d 秒及画幅 %v（计费模式 %s，缺失或不支持视频：%v）。%s", r, skuNames(available.SKUs, r), m.Min, m.Max, m.Ratios, m.Mode, append(slices.Clone(obs[0].Unavailable), obs[0].NoVideo...), suffix)
+			return policyReason("%s 档位上游通道 %s 未覆盖 %d–%d 秒及画幅 %v（计费模式 %s，缺失或不支持视频：%v）。%s", r, skuNames(available.SKUs, r), m.Min, m.Max, m.Ratios, m.Mode, append(slices.Clone(obs[0].Unavailable), obs[0].NoVideo...), suffix)
 		}
 	}
 	return nil
@@ -101,10 +101,16 @@ func delta(a, b N) string {
 }
 
 func sale(p Price) string {
-	if p.Step != "" {
+	switch p.Shape() {
+	case "hybrid_ramp":
+		return fmt.Sprintf("%s/秒，长片缓坡 %s（含 %d 秒）+ 续秒 %s", money(p.PerSec), money(p.Base), p.Min, money(p.Step))
+	case "base_plus_second":
 		return fmt.Sprintf("起步 %s（含 %d 秒）+ 续秒 %s", money(p.Base), p.Min, money(p.Step))
+	case "per_second":
+		return money(p.PerSec) + "/秒"
+	default:
+		return "—"
 	}
-	return money(p.Base) + "/秒"
 }
 
 type details struct{ added, removed, prices, other []string }
@@ -225,15 +231,15 @@ func (d *details) retail(b baseline, z Payload) {
 		}
 		for _, r := range m.Res {
 			x, y := priceAt(old, b.Model, r), priceAt(next, m, r)
-			if !plugin.Positive(y.Base) {
+			if !y.Valid() {
 				continue
 			}
 			line := fmt.Sprintf("分组 #%d · %s ", u.ID, r)
 			switch {
-			case !plugin.Positive(x.Base):
+			case !x.Valid():
 				line += "新增档位售价：" + sale(y)
 			case sale(x) != sale(y):
-				line += "售价：" + sale(x) + " → " + sale(y) + delta(x.Base, y.Base)
+				line += "售价：" + sale(x) + " → " + sale(y) + delta(x.Anchor(), y.Anchor())
 				if step := delta(x.Step, y.Step); step != "" {
 					line += "，续秒" + step
 				}
@@ -260,10 +266,16 @@ func (d *details) retail(b baseline, z Payload) {
 }
 
 func saleCompact(p Price) string {
-	if p.Step != "" {
+	switch p.Shape() {
+	case "hybrid_ramp":
+		return fmt.Sprintf("%s/s·缓坡%s+%s/s", money(p.PerSec), money(p.Base), strings.TrimPrefix(money(p.Step), "¥"))
+	case "base_plus_second":
 		return fmt.Sprintf("%s+%s/s", money(p.Base), strings.TrimPrefix(money(p.Step), "¥"))
+	case "per_second":
+		return money(p.PerSec) + "/秒"
+	default:
+		return "—"
 	}
-	return money(p.Base) + "/秒"
 }
 
 func tierOrder(a, b []string) []string {
@@ -335,7 +347,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 					costStr = money(curPrimary.Cost) + unitLabel(curPrimary.Unit)
 				}
 				afterStr := "—"
-				if plugin.Positive(y.Base) {
+				if y.Valid() {
 					afterStr = "**" + saleCompact(y) + "**"
 				}
 				view.Rows = append(view.Rows, plugin.CardRow{
@@ -346,7 +358,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 				})
 			case inOld && !inNew:
 				beforeStr := "—"
-				if plugin.Positive(x.Base) {
+				if x.Valid() {
 					beforeStr = saleCompact(x)
 				}
 				view.Rows = append(view.Rows, plugin.CardRow{
@@ -357,21 +369,21 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 				})
 			default:
 				beforeStr := "—"
-				if plugin.Positive(x.Base) {
+				if x.Valid() {
 					beforeStr = saleCompact(x)
 				}
 				afterStr := "不变"
 				if exists && card.Owner != "dispatch" {
 					afterStr = "不变(人工)"
 				}
-				if plugin.Positive(y.Base) && sale(x) != sale(y) {
+				if y.Valid() && sale(x) != sale(y) {
 					if strictlyLower(y, x, m) {
 						afterStr = fmt.Sprintf("<font color='green'>**%s**</font>", saleCompact(y))
 						prefix := r
 						if multiGroup {
 							prefix = fmt.Sprintf("#%d %s", u.ID, r)
 						}
-						ladderNotes = append(ladderNotes, fmt.Sprintf("%s %s → **%s**%s（避免与高分辨率档位同价）", prefix, saleCompact(x), saleCompact(y), delta(x.Base, y.Base)))
+						ladderNotes = append(ladderNotes, fmt.Sprintf("%s %s → **%s**%s", prefix, saleCompact(x), saleCompact(y), delta(x.Anchor(), y.Anchor())))
 					} else {
 						afterStr = fmt.Sprintf("<font color='orange'>**%s**</font>", saleCompact(y))
 					}
@@ -385,7 +397,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 						} else {
 							costStr = fmt.Sprintf("%s → <font color='orange'>**%s%s**</font>", money(prevPrimary.Cost), money(curPrimary.Cost), uLbl)
 						}
-						if plugin.Positive(f) && plugin.Positive(x.Base) && sale(x) == sale(y) {
+						if plugin.Positive(f) && x.Valid() && sale(x) == sale(y) {
 							mBefore := marginAtMin(x, prevPrimary, f)
 							mAfter := marginAtMin(y, curPrimary, f)
 							if mBefore != mAfter {
@@ -412,7 +424,7 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 		for idx := 0; idx+1 < len(ordered); idx++ {
 			lo, hi := ordered[idx], ordered[idx+1]
 			lp, hp := priceAt(nextTiers, m, lo), priceAt(nextTiers, m, hi)
-			if plugin.Positive(lp.Base) && plugin.Positive(hp.Base) && priceNotBelow(lp, hp, m) {
+			if lp.Valid() && hp.Valid() && priceNotBelow(lp, hp, m) {
 				prefix := lo
 				if multiGroup {
 					prefix = fmt.Sprintf("#%d %s", u.ID, lo)

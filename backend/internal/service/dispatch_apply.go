@@ -377,7 +377,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		}
 		if op == "apply" {
 			res.Publication = next.id
-			if err = recordPublication(ctx, tx, next.id, b.Video, old.models[b.Video.Model.ID], before, after); err != nil {
+			if err = recordPublication(ctx, tx, next.id, b.Video, old.models[b.Video.Model.ID], next.models[b.Video.Model.ID], before, after); err != nil {
 				return nil, err
 			}
 		}

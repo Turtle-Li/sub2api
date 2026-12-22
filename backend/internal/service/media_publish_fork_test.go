@@ -1021,4 +1021,168 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, plan.Blockers, "POLICY_LIMIT_EXCEEDED")
 	})
+
+	// Fifth/Sixth Codex review P1-01: manual media publish & admin group update cannot introduce
+	// v4 hybrid tariffs (standard or legacy :nv/:av/:all:second + ramp) before registry reaches v4.
+	t.Run("V4_hybrid_tariff_blocked_until_registry_v4_and_kept_across_dispatch_updates", func(t *testing.T) {
+		original := currentRegistry()
+		t.Cleanup(func() { installRegistry(original) })
+
+		v2Payload := original.payload
+		v2Payload.RequiredCapability = 2
+		v2Reg, err := compileRegistry("media-publish-v2", 1, v2Payload)
+		require.NoError(t, err)
+		installRegistry(v2Reg)
+
+		h := newPublishHarness(t)
+		hybridReq := MediaPublishPlanRequest{
+			Kind:    "video",
+			Model:   CCVideoKling45Model,
+			GroupID: 50,
+			Phase:   MediaPublishPhaseStage,
+			Pricing: &MediaPublishPricingInput{
+				Currency: PricingCurrencyCNY,
+				Tiers: map[string]float64{
+					"480p":       0.45,
+					"480p:base":  5.30,
+					"480p:step":  0.06,
+					"1080p":      1.25,
+					"1080p:base": 8.30,
+					"1080p:step": 0.09,
+				},
+			},
+			Upstream: &MediaPublishUpstreamInput{
+				AccountIDs: []int64{262},
+				Mode:       MediaPublishUpstreamSyncExplicit,
+			},
+		}
+		planV2, err := h.svc.Plan(t.Context(), hybridReq)
+		require.NoError(t, err)
+		require.Contains(t, planV2.Blockers, "CAPABILITY_GATE_BLOCKED")
+		_, err = h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+			MediaPublishPlanRequest: hybridReq,
+			PlanID:                  planV2.PlanID,
+			Confirm:                 true,
+		})
+		require.Error(t, err)
+		require.Equal(t, 0, h.repo.applyCount)
+
+		// All three legacy per-second suffixes paired with base+step must hit CAPABILITY_GATE_BLOCKED
+		// in both Plan and Apply under v2.
+		for _, legacyKey := range []string{"480p:nv:second", "480p:av:second", "480p:all:second"} {
+			legacyReq := hybridReq
+			legacyReq.Pricing = &MediaPublishPricingInput{
+				Currency: PricingCurrencyCNY,
+				Tiers: map[string]float64{
+					legacyKey:   0.45,
+					"480p:base": 5.30,
+					"480p:step": 0.06,
+					"1080p":     1.25,
+				},
+			}
+			legacyPlan, err := h.svc.Plan(t.Context(), legacyReq)
+			require.NoError(t, err)
+			require.Contains(t, legacyPlan.Blockers, "CAPABILITY_GATE_BLOCKED", "legacy key %s must require v4", legacyKey)
+			_, err = h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+				MediaPublishPlanRequest: legacyReq,
+				PlanID:                  legacyPlan.PlanID,
+				Confirm:                 true,
+			})
+			require.Error(t, err, "legacy key %s Apply must be rejected under v2", legacyKey)
+			require.Equal(t, 0, h.repo.applyCount)
+		}
+
+		// Plain admin group pricing update path must reject all runtime-active v4 tariffs under v2
+		// (including sub-cent step=0.005, zero standard key + legacy second key, and wildcard match)
+		// with 409 CAPABILITY_GATE_BLOCKED, while NOT blocking unrelated non-video wildcard cards.
+		assertCapBlocked := func(name string, cards []ChannelModelPricing) {
+			t.Helper()
+			_, err := normalizeGroupModelPricing(PlatformOpenAI, cards)
+			require.Error(t, err, "%s must be blocked under v2", name)
+			var appErr *infraerrors.ApplicationError
+			require.ErrorAs(t, err, &appErr, "%s must return ApplicationError", name)
+			require.Equal(t, int32(http.StatusConflict), appErr.Code, "%s status", name)
+			require.Equal(t, "CAPABILITY_GATE_BLOCKED", appErr.Reason, "%s reason", name)
+		}
+		v4Card := []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p:nv:second", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}}
+		assertCapBlocked("legacy_nv_second_hybrid", v4Card)
+		assertCapBlocked("sub_cent_step_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.005)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		assertCapBlocked("zero_std_key_with_legacy_second_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0)},
+				{TierLabel: "480p:nv:second", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		assertCapBlocked("wildcard_cny_video_hybrid", []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"kling-4.5*"}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}})
+		// Non-video wildcard per_request card must NOT be falsely blocked by CC video v4 gate (P2-01).
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"*"}, BillingMode: BillingModePerRequest, Currency: PricingCurrencyCNY,
+			PerRequestPrice: ptrF64(1.0),
+		}})
+		require.NoError(t, err)
+
+		// Once the active registry has persisted v4 capability, Plan has zero blockers and Apply commits cleanly.
+		v4Payload := original.payload
+		v4Payload.RequiredCapability = 4
+		v4Reg, err := compileRegistry("media-publish-v4", 2, v4Payload)
+		require.NoError(t, err)
+		installRegistry(v4Reg)
+
+		planV4, err := h.svc.Plan(t.Context(), hybridReq)
+		require.NoError(t, err)
+		require.Empty(t, planV4.Blockers, "unexpected blockers under v4: %v", planV4.Blockers)
+		applyRes, err := h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+			MediaPublishPlanRequest: hybridReq,
+			PlanID:                  planV4.PlanID,
+			Confirm:                 true,
+		})
+		require.NoError(t, err)
+		require.True(t, applyRes.Applied)
+		require.Equal(t, 1, h.repo.applyCount)
+		// Plain admin group pricing update also passes under v4.
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, v4Card)
+		require.NoError(t, err)
+
+		// Subsequent unrelated dispatch cost update must preserve capability v4.
+		otherModel := v4Reg.models[CCVideoModel]
+		otherSKUs := slices.Clone(v4Reg.skus[CCVideoModel])
+		nextReg, err := candidateRegistry(v4Reg, dispatchProposal{
+			Domain: "video.cc", Site: "site", Proposal: "unrelated-cost", Action: "upsert_model", Requested: "l2", Required: 2,
+			Video: &dispatchVideo{
+				Model:   otherModel,
+				SKUs:    otherSKUs,
+				Updates: []dispatchUpdate{{Group: 50, Expected: 1, Owner: "dispatch", Action: "keep"}},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 4, nextReg.payload.RequiredCapability)
+	})
 }

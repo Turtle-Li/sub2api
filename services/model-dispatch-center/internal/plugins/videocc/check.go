@@ -20,8 +20,17 @@ func (x SKU) at(s int) N {
 	return x.Cost
 }
 
-func primarySKU(p Payload, res string) (SKU, bool) {
-	var candidates []SKU
+type tierSupply struct {
+	SecFull  bool
+	WorstSec SKU
+	ReqFull  bool
+	WorstReq SKU
+	AnyFull  bool
+	BestRep  SKU // representative SKU (prefer full-coverage per-second, then full-coverage per-request)
+}
+
+func tierSKUCandidates(p Payload, res, unitFilter string) []SKU {
+	var out []SKU
 	for _, x := range p.SKUs {
 		if x.Model != p.Model.ID || x.Res != res ||
 			x.Status != "active" && x.Status != "canary" ||
@@ -30,41 +39,171 @@ func primarySKU(p Payload, res string) (SKU, bool) {
 			x.Material != "all" && !(x.Material == "nv" && p.Model.Videos == 0) {
 			continue
 		}
-		if p.Model.Mode == "per_second" && x.Unit != "second" || p.Model.Mode == "base_plus_second" && x.Unit != "request" {
+		if unitFilter != "" && x.Unit != unitFilter {
 			continue
 		}
-		candidates = append(candidates, x)
+		out = append(out, x)
 	}
-	// A tier can be served by disjoint duration or ratio ranges. Use the
-	// most expensive of each cell's cheapest primary, never a flat-fee fallback.
-	if p.Model.Min < 1 || p.Model.Max > 120 || p.Model.Min > p.Model.Max {
-		return SKU{}, false
-	}
-	slices.SortFunc(candidates, func(a, b SKU) int {
+	slices.SortFunc(out, func(a, b SKU) int {
 		if n := rat(a.Cost).Cmp(rat(b.Cost)); n != 0 {
 			return n
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	return out
+}
+
+func worstFullCoverageSKU(p Payload, candidates []SKU) (SKU, bool) {
+	if p.Model.Min < 1 || p.Model.Max > 120 || p.Model.Min > p.Model.Max || len(candidates) == 0 {
+		return SKU{}, false
+	}
 	ratios := p.Model.Ratios
 	if len(ratios) == 0 {
 		ratios = []string{""}
 	}
-	var best SKU
+	var worst SKU
 	for _, r := range ratios {
 		for s := p.Model.Min; s <= p.Model.Max; s++ {
-			i := slices.IndexFunc(candidates, func(x SKU) bool {
-				return x.Min <= s && s <= x.Max && (len(x.Ratios) == 0 || slices.Contains(x.Ratios, r))
-			})
-			if i < 0 {
+			var best SKU
+			var bestCost *big.Rat
+			for _, x := range candidates {
+				if x.Min <= s && s <= x.Max && (len(x.Ratios) == 0 || slices.Contains(x.Ratios, r)) {
+					c := rat(x.at(s))
+					if bestCost == nil || c.Cmp(bestCost) < 0 {
+						best = x
+						bestCost = c
+					}
+				}
+			}
+			if best.ID == "" {
 				return SKU{}, false
 			}
-			if best.ID == "" || rat(candidates[i].Cost).Cmp(rat(best.Cost)) > 0 {
-				best = candidates[i]
+			if worst.ID == "" || rat(best.Cost).Cmp(rat(worst.Cost)) > 0 {
+				worst = best
 			}
 		}
 	}
-	return best, best.ID != ""
+	return worst, worst.ID != ""
+}
+
+// analyzeTierSupply inspects all active/canary SKUs for a resolution tier across
+// every (ratio, video, second) cell, returning per-second coverage, per-request
+// coverage, and combined coverage.
+func analyzeTierSupply(p Payload, res string) tierSupply {
+	m := p.Model
+	if m.Min < 1 || m.Max > 120 || m.Min > m.Max {
+		return tierSupply{}
+	}
+	secCands := tierSKUCandidates(p, res, "second")
+	reqCands := tierSKUCandidates(p, res, "request")
+	allCands := tierSKUCandidates(p, res, "")
+
+	var s tierSupply
+	s.WorstSec, s.SecFull = worstFullCoverageSKU(p, secCands)
+	s.WorstReq, s.ReqFull = worstFullCoverageSKU(p, reqCands)
+	if s.SecFull || s.ReqFull {
+		s.AnyFull = true
+	} else {
+		_, s.AnyFull = worstFullCoverageSKU(p, allCands)
+	}
+	switch {
+	case s.SecFull && m.Mode == "per_second":
+		s.BestRep = s.WorstSec
+	case s.ReqFull && m.Mode == "base_plus_second":
+		s.BestRep = s.WorstReq
+	case s.SecFull:
+		s.BestRep = s.WorstSec
+	case s.ReqFull:
+		s.BestRep = s.WorstReq
+	case s.AnyFull && len(allCands) > 0:
+		s.BestRep = allCands[0]
+	}
+	return s
+}
+
+func primarySKU(p Payload, res string) (SKU, bool) {
+	sup := analyzeTierSupply(p, res)
+	if sup.BestRep.ID != "" {
+		return sup.BestRep, true
+	}
+	return SKU{}, false
+}
+
+// worstCellCheapestCost returns the maximum (across ratios and video material modes)
+// of the cheapest available SKU cost at duration s.
+func worstCellCheapestCost(p Payload, res string, s int) (*big.Rat, bool) {
+	m := p.Model
+	ratios := m.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
+	}
+	var worst *big.Rat
+	for _, r := range ratios {
+		for _, video := range []bool{false, true} {
+			if video && m.Videos == 0 {
+				continue
+			}
+			var best *big.Rat
+			for _, x := range p.SKUs {
+				if x.Model != m.ID || x.Res != res ||
+					!(x.Material == "all" || !video && x.Material == "nv") ||
+					(x.Status != "active" && x.Status != "canary") ||
+					!plugin.Positive(x.Cost) || !ledgerPrecision(x.Cost) ||
+					(len(x.Ratios) > 0 && !slices.Contains(x.Ratios, r)) ||
+					s < x.Min || s > x.Max {
+					continue
+				}
+				c := rat(x.at(s))
+				if best == nil || c.Cmp(best) < 0 {
+					best = c
+				}
+			}
+			if best == nil {
+				return nil, false
+			}
+			if worst == nil || best.Cmp(worst) > 0 {
+				worst = best
+			}
+		}
+	}
+	return worst, worst != nil
+}
+
+// isTierOverpriced reports whether a tier's current retail tariff exceeds the
+// configured overpricing thresholds against live optimal upstream costs.
+func isTierOverpriced(p Payload, res string, price Price, rules Rules) bool {
+	m := p.Model
+	if !price.Valid() || m.Min < 1 || m.Max < m.Min {
+		return false
+	}
+	sup := analyzeTierSupply(p, res)
+	if !sup.AnyFull {
+		return false
+	}
+	if price.Shape() == "per_second" && !sup.ReqFull {
+		limit := addRat(rat("1"), rat(rules.OverpricePerSec()))
+		if c, ok := worstCellCheapestCost(p, res, m.Min); ok && c.Sign() > 0 {
+			sale := rat(price.At(m.Min))
+			return sale.Cmp(mul(c, limit)) > 0
+		}
+		return false
+	}
+	reqLimit := addRat(rat("1"), rat(rules.OverpriceRequest()))
+	secLimit := addRat(rat("1"), rat(rules.OverpricePerSec()))
+	for s := m.Min; s <= m.Max; s++ {
+		c, ok := worstCellCheapestCost(p, res, s)
+		if !ok || c.Sign() <= 0 {
+			continue
+		}
+		sale := rat(price.At(s))
+		if sale.Cmp(mul(c, reqLimit)) > 0 {
+			return true
+		}
+		if price.Shape() == "per_second" && sup.SecFull && s == m.Min && sale.Cmp(mul(c, secLimit)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func window(x SKU, p Price, f N) string {
@@ -102,10 +241,42 @@ func tierPayload(p Payload, res string, old baseline) Payload {
 	}
 	return p
 }
+
 func live(x SKU) bool {
 	return (x.Status == "active" || x.Status == "canary") && plugin.Positive(x.Cost) && ledgerPrecision(x.Cost)
 }
+
+func validTierKeysMap(t map[string]N, m Spec) bool {
+	allowed := map[string]bool{}
+	for _, r := range m.Res {
+		allowed[r] = true
+	}
+	for r := range m.ArchivedResolutions {
+		allowed[r] = true
+	}
+	for k, v := range t {
+		r, suf, has := strings.Cut(k, ":")
+		if !allowed[r] || !plugin.Positive(v) {
+			return false
+		}
+		if has && suf != "base" && suf != "step" {
+			return false
+		}
+	}
+	for r := range allowed {
+		p := priceAt(t, m, r)
+		if !p.Valid() {
+			return false
+		}
+	}
+	return true
+}
+
 func check(p Payload, u Update, f N, previous ...baseline) bool {
+	return checkWithFloor(p, u, f, DefaultFloorMarkup, previous...)
+}
+
+func checkWithFloor(p Payload, u Update, f, floorMarkup N, previous ...baseline) bool {
 	var old baseline
 	if len(previous) > 0 {
 		old = previous[0]
@@ -114,19 +285,19 @@ func check(p Payload, u Update, f N, previous ...baseline) bool {
 	if m.Min < 1 || m.Max < m.Min || m.Max > 120 || len(m.Res) == 0 || !plugin.Positive(f) {
 		return false
 	}
+	if m.Mode != "per_second" && m.Mode != "base_plus_second" {
+		return false
+	}
+	if !validTierKeysMap(u.Tiers, m) {
+		return false
+	}
 	for _, res := range m.Res {
-		price := Price{Base: u.Tiers[res], Min: m.Min}
-		if m.Mode == "base_plus_second" {
-			price.Base = u.Tiers[res+":base"]
-			price.Step = u.Tiers[res+":step"]
-			if !plugin.Positive(price.Step) {
-				return false
-			}
-		} else if m.Mode != "per_second" {
+		price := priceAt(u.Tiers, m, res)
+		if !price.Valid() {
 			return false
 		}
 		tier := tierPayload(p, res, old)
-		if _, ok := primarySKU(tier, res); !ok || !coverage(tier, res, price, f) {
+		if !analyzeTierSupply(tier, res).AnyFull || !coverageAt(tier, res, price, f, floorMarkup) {
 			return false
 		}
 	}
@@ -181,29 +352,19 @@ func originalCard(b baseline, group int64) (Card, bool) {
 	return Card{}, false
 }
 
-func isLadderDrop(old, next Spec, before, after map[string]N, key string) bool {
-	hasAdded := false
-	for _, r := range next.Res {
-		if !slices.Contains(old.Res, r) {
-			hasAdded = true
-			break
-		}
-	}
-	if !hasAdded || !plugin.Positive(before[key]) || !plugin.Positive(after[key]) || rat(after[key]).Cmp(rat(before[key])) >= 0 {
+func pricesEqual(a, b Price) bool {
+	return a.Shape() == b.Shape() &&
+		rat(a.PerSec).Cmp(rat(b.PerSec)) == 0 &&
+		rat(a.Base).Cmp(rat(b.Base)) == 0 &&
+		rat(a.Step).Cmp(rat(b.Step)) == 0
+}
+
+func anySecondLower(next, prev Price, m Spec) bool {
+	if !next.Valid() || !prev.Valid() {
 		return false
 	}
-	res, suffix, hasSuffix := strings.Cut(key, ":")
-	if hasSuffix {
-		suffix = ":" + suffix
-	}
-	ordered := tierOrder(nil, next.Res)
-	lowIdx := slices.Index(ordered, res)
-	if lowIdx < 0 {
-		return false
-	}
-	for hiIdx := lowIdx + 1; hiIdx < len(ordered); hiIdx++ {
-		hiVal := after[ordered[hiIdx]+suffix]
-		if plugin.Positive(hiVal) && rat(before[key]).Cmp(rat(hiVal)) >= 0 && rat(after[key]).Cmp(rat(hiVal)) < 0 {
+	for s := m.Min; s <= m.Max; s++ {
+		if rat(next.At(s)).Cmp(rat(prev.At(s))) < 0 {
 			return true
 		}
 	}
@@ -249,6 +410,13 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 			want := s
 			if was && !now {
 				want.Cost = x.Cost
+				want.Low = x.Low
+				want.High = x.High
+				if x.Status == "disabled" && want.Unit == "second" &&
+					slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return slices.Contains(o.Unavailable, want.ID) }) &&
+					slices.ContainsFunc(v.SKUs, func(other SKU) bool { return other.Res == want.Res && live(other) }) {
+					want.Status = "disabled"
+				}
 			}
 			return reflect.DeepEqual(x, want)
 		}) {
@@ -289,23 +457,41 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 			return false
 		}
 		old := tiers(card)
+		// Every archived resolution must retain exact prices unchanged.
 		for k, price := range old {
 			r, _, _ := strings.Cut(k, ":")
 			if !slices.Contains(v.Model.Res, r) {
 				if v.Model.ArchivedResolutions[r].IsZero() || u.Tiers[k] != price {
 					return false
 				}
+			}
+		}
+		// Active resolutions: manual cards may never change existing active tiers;
+		// dispatch-owned cards may adjust prices (including L2 price drops and tier shape changes)
+		// provided any decrease or shape change requires L2 approval.
+		for _, r := range b.Model.Res {
+			if !slices.Contains(v.Model.Res, r) {
 				continue
 			}
-			cmp := rat(u.Tiers[k]).Cmp(rat(price))
-			if cmp < 0 {
-				if card.Owner != "dispatch" || !structural || !isLadderDrop(b.Model, v.Model, old, u.Tiers, k) {
+			prevP := priceAt(old, b.Model, r)
+			nextP := priceAt(u.Tiers, v.Model, r)
+			if pricesEqual(prevP, nextP) {
+				continue
+			}
+			if card.Owner != "dispatch" {
+				return false
+			}
+			shapeChanged := prevP.Shape() != nextP.Shape()
+			lower := anySecondLower(nextP, prevP, v.Model)
+			if (shapeChanged || lower) && (p.Risk < plugin.L2 || p.Mode == "l1") {
+				return false
+			}
+			if structural && !lower && !shapeChanged && b.Model.ArchivedResolutions[r].IsZero() {
+				// Pure structural expansion/shrink should not silently raise unrelated tiers
+				// unless the tier is being restored or adjusted under L2.
+				if p.Risk < plugin.L2 {
 					return false
 				}
-				continue
-			}
-			if structural && cmp != 0 && (b.Model.ArchivedResolutions[r].IsZero() || card.Owner != "dispatch") {
-				return false
 			}
 		}
 	}
@@ -343,6 +529,13 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		}
 		v.SKUs = before.SKUs
 	}
+	floor := src.Rules.Floor()
+	groupFactors := map[int64]N{}
+	for _, g := range before.Groups {
+		if plugin.Positive(g.Factor) {
+			groupFactors[g.ID] = g.Factor
+		}
+	}
 	for _, u := range v.Updates {
 		if p.Action == "restore_model" && (u.Allow != "add" || len(u.Tiers) > 0) {
 			return bad
@@ -351,11 +544,16 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 			card, _ := originalCard(before, u.ID)
 			u.Tiers = tiers(card)
 		}
-		expected := len(v.Model.Res) + len(v.Model.ArchivedResolutions)
-		if v.Model.Mode == "base_plus_second" {
-			expected *= 2
+		gf := f
+		if own, ok := groupFactors[u.ID]; ok {
+			// Use each group's own effective factor when present (P2-04), but never looser than Core's f for single-group cards.
+			if len(v.Updates) == 1 && rat(f).Cmp(rat(own)) < 0 {
+				gf = f
+			} else {
+				gf = own
+			}
 		}
-		if len(u.Tiers) != expected || !check(v, u, f, before) {
+		if !checkWithFloor(v, u, gf, floor, before) {
 			return bad
 		}
 	}
@@ -525,8 +723,16 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 	return true
 }
 
-// Require an affordable offer for every advertised combination, not merely a SKU per tier.
+// Require an affordable offer (per-second or per-request) for every advertised
+// combination, matching Core's per-second optimal SKU margin audit.
 func coverage(p Payload, res string, price Price, f N) bool {
+	return coverageAt(p, res, price, f, DefaultFloorMarkup)
+}
+
+func coverageAt(p Payload, res string, price Price, f, floorMarkup N) bool {
+	if !price.Valid() {
+		return false
+	}
 	m := p.Model
 	ratios := m.Ratios
 	if len(ratios) == 0 {
@@ -539,7 +745,12 @@ func coverage(p Payload, res string, price Price, f N) bool {
 			}
 			for s := m.Min; s <= m.Max; s++ {
 				if !slices.ContainsFunc(p.SKUs, func(x SKU) bool {
-					return x.Model == m.ID && x.Res == res && (x.Material == "all" || !video && x.Material == "nv") && (x.Status == "active" || x.Status == "canary") && (len(x.Ratios) == 0 || slices.Contains(x.Ratios, r)) && s >= x.Min && s <= x.Max && (x.Unit == "request" && m.Mode == "base_plus_second" || x.Unit == "second" && m.Mode == "per_second") && Floor(price.At(s), x.at(s), f)
+					return x.Model == m.ID && x.Res == res &&
+						(x.Material == "all" || !video && x.Material == "nv") &&
+						(x.Status == "active" || x.Status == "canary") &&
+						(len(x.Ratios) == 0 || slices.Contains(x.Ratios, r)) &&
+						s >= x.Min && s <= x.Max &&
+						FloorAt(price.At(s), x.at(s), f, floorMarkup)
 				}) {
 					return false
 				}

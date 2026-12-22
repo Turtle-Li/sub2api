@@ -87,9 +87,68 @@ function priceInterval(tier: string, amount: number, sortOrder: number): Pricing
   }
 }
 
+function ccEffectiveTiers(
+  baseTiers: readonly string[],
+  card: ChannelModelPricing,
+): readonly string[] {
+  const intervals = card.intervals ?? []
+  const resolutions: string[] = []
+  const pushRes = (res: string) => {
+    if (res && !resolutions.includes(res)) resolutions.push(res)
+  }
+  for (const t of baseTiers) pushRes(t.replace(/:(base|step)$/, ''))
+  const validTierKey = (label: string) => {
+    const parts = label.split(':')
+    if (parts.length === 1) return Boolean(parts[0])
+    return parts.length === 2 && (parts[1] === 'base' || parts[1] === 'step')
+  }
+  const existingKeys = new Set(
+    intervals
+      .filter(i => validTierKey(i.tier_label) && i.per_request_price != null && isPrice(i.per_request_price))
+      .map(i => i.tier_label),
+  )
+  const legacyPerSecRes = new Set(
+    intervals
+      .filter(i => (i.tier_label.endsWith(':nv:second') || i.tier_label.endsWith(':all:second')) && i.per_request_price != null && isPrice(i.per_request_price))
+      .map(i => i.tier_label.split(':')[0]),
+  )
+  const singleResLegacyScalar = resolutions.length === 1 && intervals.length === 0 && card.per_request_price != null && isPrice(card.per_request_price)
+  const out: string[] = []
+  for (const res of resolutions) {
+    const baseHasRamp = baseTiers.includes(`${res}:base`) || baseTiers.includes(`${res}:step`)
+    const cardHasPerSec = existingKeys.has(res) || legacyPerSecRes.has(res) || singleResLegacyScalar
+    const cardHasRamp = existingKeys.has(`${res}:base`) || existingKeys.has(`${res}:step`)
+    if (cardHasPerSec && cardHasRamp) {
+      // Existing hybrid ramp card: expose all three keys.
+      out.push(res, `${res}:base`, `${res}:step`)
+    } else if (cardHasRamp) {
+      // Existing per-request ramp card (including single-tier degradation on per_second models).
+      out.push(`${res}:base`, `${res}:step`)
+    } else if (cardHasPerSec) {
+      // Existing per-second card (including single-tier legacy scalar or :nv/:all:second on base_plus_second models).
+      out.push(res)
+    } else if (baseHasRamp) {
+      out.push(`${res}:base`, `${res}:step`)
+    } else {
+      out.push(res)
+    }
+  }
+  return out
+}
+
 /** Read and update only the bound group's precise billing fields. Never use fallback rates as authored amounts. */
 export function readMediaGroupPrice(group: PriceGroup, input: MediaPriceTarget): MediaGroupPrice {
-  const target = { ...input, tiers: priceTargetTiers(input) }
+  const baseTiers = priceTargetTiers(input)
+  const isCCVideoEarly = isCCVideoTarget(input)
+  const cardsEarly = group.model_pricing ?? []
+  const idEarly = normalizeModel(input.id)
+  const origEarly = isCCVideoEarly
+    ? cardsEarly.find(card => card.models.some(name => normalizeModel(name) === idEarly))
+    : undefined
+  const resolvedTiers = isCCVideoEarly && origEarly
+    ? ccEffectiveTiers(baseTiers, origEarly)
+    : baseTiers
+  const target = { ...input, tiers: resolvedTiers }
   if (target.groupId <= 0 || group.id !== target.groupId || !group.updated_at || !target.tiers.length) {
     return { editable: false, reason: '未取得固定分组或可编辑档位，无法保存本站价。' }
   }

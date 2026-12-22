@@ -161,17 +161,25 @@ func TestT06T10InternalAndManual(t *testing.T) {
 		b, c := approved()
 		b.Groups[0].Cards[0].Owner = owner
 		p, z := candidate(t, b, c, "cc-sd2.6-t-720", "4")
-		if p.Kind != "路由更新" || z.Model.Mode != "per_second" || len(z.Updates) != 1 || len(z.Updates[0].Tiers) > 0 || z.Updates[0].Allow != "keep" || strings.Contains(string(p.Video), "expected_card") || (&Plugin{}).CheckPlan(p, "1") != nil {
+		if p.Kind != "路由更新" || z.Model.Mode != "per_second" || len(z.Updates) != 1 || z.Updates[0].Allow != "keep" || strings.Contains(string(p.Video), "expected_card") || (&Plugin{}).CheckPlan(p, "1") != nil {
 			t.Fatal(string(p.Video))
 		}
-		if !strings.Contains(p.Summary, "8–30s") || !strings.Contains(p.Summary, "14–30s") {
-			t.Fatal(p.Summary)
+		if owner == "manual" {
+			if len(z.Updates[0].Tiers) > 0 || !strings.Contains(p.Summary, "8–30s") || !strings.Contains(p.Summary, "14–30s") {
+				t.Fatal(p.Summary)
+			}
+		} else {
+			// Dispatch-managed card was 0.6789/s (¥20.37 at 30s vs ¥4.00 backup -> +409% overpriced):
+			// upgrades under L2 to a compliant hybrid ramp without flat cap.
+			if p.Risk != plugin.L2 || z.Updates[0].Tiers["720p"] != "0.54" || z.Updates[0].Tiers["720p:base"] != "7.20" || z.Updates[0].Tiers["720p:step"] != "0.11" {
+				t.Fatalf("expected L2 hybrid ramp repricing on overpriced dispatch card, got risk=%v tiers=%v", p.Risk, z.Updates[0].Tiers)
+			}
 		}
-		if !coverage(z, "720p", Price{Base: "0.68", Min: 4}, "1") {
+		if !coverage(z, "720p", Price{PerSec: "0.68", Min: 4}, "1") {
 			t.Fatal("nv not usable")
 		}
 		z.Model.Videos = 1
-		if coverage(z, "720p", Price{Base: "0.68", Min: 4}, "1") {
+		if coverage(z, "720p", Price{PerSec: "0.68", Min: 4}, "1") {
 			t.Fatal("missing video coverage")
 		}
 	}
@@ -379,8 +387,13 @@ func TestT30StableDigestsAndRepair(t *testing.T) {
 
 func TestT30SameInputSamePayloadAndSummary(t *testing.T) {
 	b, c := approved()
-	rows := []offer{{Name: "cc-sd2.6-1080", Price: 0.4, Groups: []string{"default"}}, {Name: "cc-sd2.6-4k", Price: 0.5, Groups: []string{"default"}}, {Name: "cc-sd2.6-t-720", Price: 4, Groups: []string{"default"}}}
-	rows = append(rows, rows[0])
+	rows := []offer{
+		{Name: "cc-sd2.6-720", Price: 0.3, Groups: []string{"default"}},
+		{Name: "cc-sd2.6-1080", Price: 0.4, Groups: []string{"default"}},
+		{Name: "cc-sd2.6-4k", Price: 0.5, Groups: []string{"default"}},
+		{Name: "cc-sd2.6-t-720", Price: 4, Groups: []string{"default"}},
+	}
+	rows = append(rows, rows[1])
 	s := plugin.UpstreamSnapshot{Catalog: plugin.MainCatalog{Registry: plugin.JSON(Registry{[]Spec{b.Model}, b.SKUs}), Groups: plugin.JSON(b.Groups)}}
 	v := &Plugin{}
 	var canonical string
@@ -388,7 +401,7 @@ func TestT30SameInputSamePayloadAndSummary(t *testing.T) {
 		rand.Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })
 		s.Raw = plugin.JSON(map[string]any{"data": rows, "success": true})
 		obs, err := v.Normalize(s)
-		if err != nil || len(obs) != 3 {
+		if err != nil || len(obs) != 4 {
 			t.Fatal(err, obs)
 		}
 		p, err := v.compile(t.Context(), obs, nil, b, c)

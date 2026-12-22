@@ -83,8 +83,8 @@
     "origins": ["https://api.meaicc.com"],
     "min_seconds_bound": 1,
     "max_seconds_bound": 120,
-    "margin_floor_markup": 0.20,
-    "margin_floor_version": "floor-markup-20pct-v1"
+    "margin_floor_markup": 0.30,
+    "margin_floor_version": "floor-markup-30pct-v1"
   },
   "llm": {
     "l1_allowed": false,
@@ -225,8 +225,8 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
   "dry_run_ok": true,
   "dry_run_errors": [],
   "margin_summary": {
-    "floor_markup_rate": 0.20,
-    "floor_gross_margin": 0.1667,
+    "floor_markup_rate": 0.30,
+    "floor_gross_margin": 0.2308,
     "primary_checks": [
       {"resolution": "720p", "has_video": false, "primary_sku": "cc-sd2.5-720", "user_price": 0.40, "upstream_cost": 0.22, "markup_rate": 0.8182, "gross_margin": 0.45, "min_factor_markup_rate": 0.5455, "ok": true}
     ],
@@ -324,7 +324,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 
 - 仅已满足 CC 专用能力与源站限制的账号可配置 `credentials.cc_sku_policy`，例如 `{"mode":"registry_managed","allowed_families":["seedance"],"allowed_adapters":["cc_seedance_v1"],"denied_skus":["cc-example"],"policy_revision":1}`。默认 `exact` 保留原行为（映射非空须有完全相等的 SKU → SKU，无通配或改写；未配置或空映射仍限 CC 专用账号）。`registry_managed` 免枚举，不免当前/候选注册表、协议、家族、源站、状态与分组校验。两模式均先拒绝黑名单，非空家族和适配器列表均须命中；未知模式拒绝。`policy_revision` 可选非负 int64。
 - 只取成功目录中包含 `default` 的行，`model_price × group_ratio.default` 十进制乘法四舍五入至 6 位，倍率缺失按 1，非法倍率拒绝；描述含独立的 `0视频`（可有空格）标为 `nv`，否则 `all`。同 SKU 同成本同材质合并，不一致隔离该 SKU。`catalog_state` 的目录状态 `fresh / uninitialized / stale`，SKU 还可为 `conflicting`。默认 TTL 30 分钟，冷启动或过期时拒绝新付费提交及预约（503），冲突 SKU 不可用；健康备选可用。不以静态成本兜底，不影响旧任务轮询、归档、下载、结算。
-- 能力 v3：按完整候选 payload 推导最低 `required_capability`（4k 或整模型下架字段至少 2，含 `archived_resolutions`、`archived_at` 或归档 SKU 时至少 3），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
+- 能力 v4：按完整候选 payload 及分组价卡语义推导最低 `required_capability`（4k 或整模型下架字段至少 2；含 `archived_resolutions`、`archived_at` 或归档 SKU 至少 3；含 `disabled` 退化按秒 SKU、三键混合缓坡 `{res, res:base, res:step}` 或默认 `base_plus_second` 下的单档按秒覆盖至少 4），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断；一旦生产注册表进入 v4（存在在售 v4 分组价卡语义），后续修订持续保留 v4 能力下限直至所有旧版本节点排空。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
 - `(group_id, model_id, tier)` 滚动 24h 内再次改价 `price_change_cooldown`，7 天内再次降价 `price_decrease_cooldown`，两者均为 Plan/Apply 硬阻断，不因 L2 跳过。
 
 ### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）
@@ -448,14 +448,19 @@ type DomainPlugin interface {
 }
 ```
 
-### 4.2 确定性视频定价规则（零 AI 算数，负责人已拍板）
-- **按秒计费（`pricing_mode = "per_second"`）**：
-  - 默认加价率：`markup_rate = 0.80`（即 `成本 × 1.80`，向上取整到分 `ceil_0.01`，对应会计毛利率 `44.44%`；不翻倍）
-  - 支持梯度规则按成本区间/分辨率/时长覆盖 `markup_rate`
-- **纯按次 `base+step`（`pricing_mode = "base_plus_second"`）**：
-  - 默认 `base` 加价率：`markup_rate = 0.50`（即 `B = ceil_0.10(成本 × 1.50)`，向上取整到角）
-  - `step = ceil_0.01(λ * B / Smin)`，默认 `λ = 0.65`（可配置 `λ ∈ [0.5, 1.0]`），强制 `step >= 0.01`
-- **底线校验**：在 `min_effective_factor` 下，主 SKU 必须满足运行时地板 `+20% markup`（`gross_margin >= 16.67%`），否则不允许提交发布。
+### 4.2 视频定价策略引擎（确定性基线 + GPT-6.3-Astra 策略顾问 + 30% 硬地板护栏）
+- **单分辨率三态定价（零新增 SQL 迁移，复用 `res` / `res:base` / `res:step` 三键）**：
+  - **纯按秒（`{res}`）**：`per_sec = ceil_0.01(max(1.80, 1.30 / f_min) * c_s)`，用户按 `per_sec * t` 线性计费（常规加价约 `+80%`）。
+  - **纯按次缓坡（`{res:base, res:step}`）**：`base = ceil_0.10(max(1.80 * C_req, 1.30 / f_min * C_max))`，`step = max(0.05, ceil_0.01(0.70 * C_req / (Smax - Smin)))`，按时长跨度均摊，杜绝 45s 长片步进失真。
+  - **混合缓坡（`{res, res:base, res:step}`，强制 `step < per_sec`）**：用户价取 `min(per_sec * t, base + (t - Smin) * step)`。短/中时长按秒计费（+80%），过拐点后无缝切入单调缓坡递增（**不设硬封顶**，时长越长利润越高，同时杜绝长片极端虚高）。
+- **高推理模型策略顾问 + 数学护栏**：
+  - 调度中心默认支持接入主站 `gpt-6.3-astra`（`AI_ANALYZER_REASONING_EFFORT=medium`、`AI_PRICING_ADVISOR_ENABLED=true`）结合各秒成本曲线优化报价并输出中文策略说明；
+  - 所有 AI 建议必须通过 Go `big.Rat` 确定性护栏校验（最低倍率全秒数全画幅全素材 ≥30% 地板、严格单调、混合 `step < per_sec`、分辨率阶梯不倒挂、无离谱高价）；任一项不通过或模型不可用时自动安全回退确定性基线公式。
+- **底线校验**：在 `min_effective_factor` 下，逐秒最优覆盖 SKU 必须满足运行时硬地板 **`+30% markup`**（`gross_margin >= 23.08%`），否则不允许提交发布。
+- **按秒退化、大降价解封与打破只涨不降**：
+  - 某活跃档位所有按秒 SKU 缺失、仅剩按次 SKU 时，稳定确认（≥6 次且 ≥1h）后标记缺失按秒 SKU 为 `disabled` 并将该档位走 L2 切为纯按次 `base+step`；
+  - 既有 SKU 经 1h 稳定确认发生大幅降价越出原 `[baseline_cost_min, baseline_cost_max]` 时，在 L2 提案中同步刷新基线窗口并解析描述中的 SKU 时长下限（如「最低10秒」），解除 Core `price_anomaly` 隔离；
+  - 当成本明显下降或现行售价相对最优成本超过虚高线（按秒 `>150%`、按次/混合任意时长 `>220%`）时，允许托管价卡走 L2 降价/切混合缓坡审批（仍受 7 天降价冷却保护，绝不触碰人工价卡）。
 - **防震荡与防污染**：
   - 批量熔断：单次 Diff 新增 `>3 SKU` 或 `>1 逻辑模型` → 整上游冻结 L2
   - 稳定窗口：新增 SKU、通道能力变更及规格修复须 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
@@ -464,7 +469,7 @@ type DomainPlugin interface {
 
 ### 4.3 既有档位的采购成本、结构和审批（双端一致）
 
-**成本与售价分开决策。** `video.cc` 的成本降幅不等于零售降幅。每个分组按最低有效倍率、可售时长和画幅检查原价。成本下降且原价满足 §4.2 地板时维持原价；原价失守才按规则修正。成本上升时，原价达到规则目标且通过地板也不改价；否则上调至目标，起步和续秒两项均不因重算而下调。若修正后仍不满足地板，禁止发布。按秒模型的按次备选只参与择优，不单独定零售价。
+**成本与售价分开决策，兼顾 30% 硬地板与防虚高。** `video.cc` 的成本变动不直接等同于零售变动。每个分组按最低有效倍率、可售时长和画幅检查原价：若原价跌破 30% 硬地板、按秒通道下架退化为纯按次，或因成本大幅下降/混合按次选项出现导致现价超过虚高阈值（按秒 `>150%`、按次/混合任意时长 `>220%`），受管 `dispatch` 价卡走 L2 审批核价（降价与形态切换仍受 7 天降价冷却与人工卡只读保护）；否则在原价已处于合理盈利走廊时只同步采购成本，不频繁震荡零售价。若修正后仍不满足地板，禁止发布。
 
 - 纯成本更新：`action=upsert_model`、`kind=成本更新`、L2，提交包含新采购价的完整 `skus`，各组 `tiers={}`，不标记 `Lower` 或 `RetailTiers`。分组 CAS 递增，价卡内容、卡版本和归属不动，不写 `dispatch_price_changes`，不计入零售冷却。实际售价变动仍由调度中心建单和主站 Plan/Apply 共同检查冷却。
 - 结构变化使用 `upsert_model`，仅纯档位归档可走 `auto_unavailable`，扩档、恢复和混合变更须 L2。新增档按规则定价，归档时保留原 SKU 和原价键，纯归档各组 `keep` 且 `tiers={}`，不改价卡版本或归属。老档降本或无需调价的涨本随单写入；需要提价的老档涨本留待独立调价单。主站始终按实时成本复核路由和地板，不能靠延后更新绕过。最高分辨率标签重算，移除 4K 时清除自动附加的退费提示，保留人工说明。
@@ -478,7 +483,7 @@ type DomainPlugin interface {
 **可逆归档与人工清理（能力 v3，无新增 SQL 迁移）。**
 
 - 归档分辨率从 `resolutions` 移入 `archived_resolutions`（分辨率 → UTC 时间），对应 SKU 改为 `status=archived`，`archived_at` 与档位一致。Core 为新增归档统一赋时，拒绝篡改旧时钟。字段均可省略；完整 revision 摘要绑定时间，`spec_sha256` 保留归档集合及状态但排除动态时间。原分组价卡保留，报价、下单、可售目录过滤归档档位；管理诊断与控制面仍能读到归档事实。
-- 对原 SKU 的恢复观测不按新档定价。持续回归满 1 小时且至少 6 次采样后走 L2，移回 `resolutions`，原 SKU 恢复 `active` 并清除时间。原价安全且成本无显著变化时不改价；否则按原规则核价、校验覆盖与 20% 加价地板，禁止接管人工卡。
+- 对原 SKU 的恢复观测不按新档定价。持续回归满 1 小时且至少 6 次采样后走 L2，移回 `resolutions`，原 SKU 恢复 `active` 并清除时间。原价安全且成本无显著变化时不改价；否则按原规则核价、校验覆盖与 30% 加价地板，禁止接管人工卡。
 - `VIDEO_ARCHIVE_RETENTION_DAYS=7`（默认 7 天，仅接受 7–90 的整数，越界拒绝启动；Core 硬下限 7 天）。按模型、档位、归档时间标识同一次清理；上游再现会重算缺失期。到期仅发一次飞书确认，拒绝、失效、未批或证据变化均保留。单卡及批卡逐项重取目录再执行；Core Plan、Apply 锁内和提交前再次核验，冲突、重新发现通道或证据过期以 `ARCHIVE_EVIDENCE_STALE` 拒绝。要求 `requested_mode=l2`、`execution_mode=l2_approved`、`approval_ref.channel=feishu` 及有效人员、动作和时间，禁止整批批准删除。
 - 到期产生的 `cleanup:<key>` 是本地审批候选，不计入同模型的 SKU 集合指纹或上游事实。`SnapshotHash` 绑定非清理观测、分组策略及排序后的不可用和无视频通道清单；仅有整模型清理的 `delisted` 模型也有非空摘要。同模型普通变更优先，清理按档位串行；后到期档位不打断稳定计数或挤掉仍符合条件的在途清理。每轮均用新观测复核，真实上游或策略变化仍使旧证据失效。
 - `cleanup_tiers` 仅为仍在售模型清除到期档位、对应 SKU 及对应 `res` 或 `res:base`、`res:step` 价键，保留其他价键和原归属。`archive_model` 仅将到期 `delisted` 模型转为 `archived`，撤下公示，不带 SKU 或分组更新，保留模型行、价卡、SKU 和历史任务。历史读路径继续执行所有权校验和原下载有效期。
@@ -539,4 +544,4 @@ type DomainPlugin interface {
 - **双人工操作入口**：
   - 入口 1：飞书交互审批卡片处理恢复和到期清理，拒绝则保留当前状态；
   - 入口 2：管理后台「媒体模型目录 → 启停与原价」抽屉（随时手动改自动/已下架/立即隐藏、修改推荐替代模型与公示截止日期）。
-- **默认放权**：服务启动默认全量 **L2 模式**（所有常规提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，4 小时过期，审批回调强验签名+审批人白名单+改价不得破 +20% 地板；视频整模型下架与纯档位归档走受限 `auto_unavailable` 静默止损）。
+- **默认放权**：服务启动默认全量 **L2 模式**（所有常规提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，4 小时过期，审批回调强验签名+审批人白名单+改价不得破 +30% 地板；视频整模型下架与纯档位归档走受限 `auto_unavailable` 静默止损）。

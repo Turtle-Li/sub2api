@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,9 +153,14 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	}
 	old, exists := current.models[m.ID]
 	p := current.payload
-	// Recompute the payload minimum after removing the last v3 archive. The
-	// operation itself still goes through the existing current/required gate.
-	p.RequiredCapability = min(2, max(b.Required, p.RequiredCapability))
+	// Recompute the payload minimum after removing the last v3 archive, while
+	// preserving v4 once any live v4 tariff semantics are active (group-level
+	// hybrid/reverse cards live outside the registry payload).
+	if current.payload.RequiredCapability >= 4 || b.Required >= 4 {
+		p.RequiredCapability = 4
+	} else {
+		p.RequiredCapability = min(2, max(b.Required, p.RequiredCapability))
+	}
 	p.Models = slices.Clone(p.Models)
 	p.SKUs = slices.Clone(p.SKUs)
 	switch b.Action {
@@ -253,13 +259,39 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		}
 	}
 	p.RequiredCapability = requiredRegistryCapability(p)
+	for _, u := range v.Updates {
+		if ccTariffRequiresV4(m, u.Tiers) {
+			p.RequiredCapability = max(4, p.RequiredCapability)
+		}
+	}
 	return compileRegistry(uuid.NewString(), current.version+1, p)
+}
+
+// ccTariffRequiresV4 reports whether a CC video group tariff uses v4-only
+// billing semantics (3-key hybrid ramp including legacy per-second keys or
+// sub-cent runtime ramp steps, or single-tier per-second override on a
+// base_plus_second model) that older v3 binaries would price differently.
+func ccTariffRequiresV4(m ccModelSpec, tiers map[string]float64) bool {
+	t := ccTariff{model: m.ID, spec: m, userPrices: tiers, factor: 1}
+	for _, res := range m.Resolutions {
+		basePrice, basePresent := tiers[res+":base"]
+		stepPrice, stepPresent := tiers[res+":step"]
+		hasBS := basePresent && stepPresent && finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice)
+		hasAnySec := t.userSecondPrice(res, false) > 0 || t.userSecondPrice(res, true) > 0
+		if hasAnySec && hasBS {
+			return true
+		}
+		if hasAnySec && !hasBS && m.PricingMode == "base_plus_second" {
+			return true
+		}
+	}
+	return false
 }
 
 // Plan and Apply share the exact same validator, including the existing media
 // publisher's fixed-point margin audit; no client-provided risk decision is trusted.
 func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i dispatchIdentity, current *registrySnapshot, b dispatchProposal, groups map[int64]dispatchGroup) (dispatchPlan, *registrySnapshot, error) {
-	p := dispatchPlan{Site: i.Site, Domain: b.Domain, Risk: "L2", Factor: 1, Denials: []string{}, Errors: []string{}, Blockers: []string{}, Warnings: []string{}, Revisions: dispatchRevisions{ID: i.Revision, Version: i.Version, Groups: map[string]int64{}}, Margin: dispatchMap{"floor_markup_rate": CCVideoMinMarkupFloor, "floor_gross_margin": .1667, "primary_checks": []dispatchMap{}, "fallback_windows": []dispatchMap{}}}
+	p := dispatchPlan{Site: i.Site, Domain: b.Domain, Risk: "L2", Factor: 1, Denials: []string{}, Errors: []string{}, Blockers: []string{}, Warnings: []string{}, Revisions: dispatchRevisions{ID: i.Revision, Version: i.Version, Groups: map[string]int64{}}, Margin: dispatchMap{"floor_markup_rate": CCVideoMinMarkupFloor, "floor_gross_margin": .2308, "primary_checks": []dispatchMap{}, "fallback_windows": []dispatchMap{}}}
 	p.Revisions.Media.RegistryRevision = i.Revision
 	all, err := processes(ctx, q)
 	if err != nil {
@@ -492,32 +524,108 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if u.Action == "remove" || u.Action == "keep" && !slices.Contains(g.Allow.Models, m.ID) {
 			p.block("invalid_allowlist_action")
 		}
-		prices := dispatchTiers(c, old)
+		oldPriced := old.pricedSpec()
+		prices := dispatchTiers(c, oldPriced)
 		if len(u.Tiers) == 0 && (b.Action == "restore_model" || b.Action == "adopt_manual_card" || b.Action == "upsert_model") {
 			u.Tiers = prices
 		}
-		for k, v := range u.Tiers {
+		for _, v := range u.Tiers {
 			if !finitePositiveVideoCost(v) || v > 1e6 {
 				p.block("invalid_price")
 			}
-			if prices[k] > 0 && v != prices[k] {
-				if isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, k) {
-					p.deny("tier_ladder_reprice_requires_l2")
-				} else {
-					var recentChange, recentCut bool
-					if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
-						return p, nil, err
+		}
+		oldTariff := ccTariff{model: m.ID, spec: old, userPrices: prices, factor: 1}
+		newTariff := ccTariff{model: m.ID, spec: m, userPrices: u.Tiers, factor: 1}
+		// Unify price-change and decrease cooldown checks at the (group, model, resolution)
+		// level across all three tariff shapes, covering archive-restored tiers and
+		// implicit ramp shifts caused by MinSeconds changes.
+		for _, res := range m.Resolutions {
+			if !slices.Contains(oldPriced.Resolutions, res) {
+				continue
+			}
+			oldHasSec, oldHasBS, oldValid := validCCTierTariffKeys(prices, res)
+			oldHasLegacySec := !oldHasSec && (oldTariff.userSecondPrice(res, false) > 0 || oldTariff.userSecondPrice(res, true) > 0)
+			if oldHasLegacySec {
+				oldHasSec = true
+				oldValid = true
+			}
+			newHasSec, newHasBS, newValid := validCCTierTariffKeys(u.Tiers, res)
+			if !oldValid || !newValid {
+				continue
+			}
+			shapeChanged := oldHasSec != newHasSec || oldHasBS != newHasBS
+			keysChanged := shapeChanged || oldHasLegacySec ||
+				(oldHasSec && prices[res] != u.Tiers[res]) ||
+				(oldHasBS && (prices[res+":base"] != u.Tiers[res+":base"] || prices[res+":step"] != u.Tiers[res+":step"]))
+			rampShift := (oldHasBS || newHasBS) && old.MinSeconds != m.MinSeconds
+			if !keysChanged && !rampShift {
+				continue
+			}
+			var anyLower, anyHigher bool
+			loSec := max(old.MinSeconds, m.MinSeconds)
+			hiSec := min(old.MaxSeconds, m.MaxSeconds)
+			for _, hasVideo := range []bool{false, true} {
+				for sec := loSec; sec <= hiSec; sec++ {
+					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, hasVideo)
+					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, hasVideo)
+					if ok1 && ok2 {
+						if newU < oldU {
+							anyLower = true
+						} else if newU > oldU {
+							anyHigher = true
+						}
 					}
-					p.checkCooldown(recentChange, recentCut, v < prices[k])
-					if b.Action == "update_price" && v < prices[k]*1.05 {
+				}
+			}
+			// Also detect component-level decrease when shape is unchanged (e.g. lowering step while raising base).
+			if !shapeChanged && !oldHasLegacySec {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] < prices[tk] {
+						anyLower = true
+					}
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] > prices[tk] {
+						anyHigher = true
+					}
+				}
+			}
+			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
+				continue
+			}
+			if c != nil && c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) && !slices.Contains(p.Blockers, "card_locked") {
+				p.block("card_locked")
+			}
+			if shapeChanged {
+				p.deny("tariff_shape_change_requires_l2")
+			}
+			ladderOnly := !shapeChanged && !oldHasLegacySec && !anyHigher && anyLower && func() bool {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] {
+						if !isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, tk) {
+							return false
+						}
+					}
+				}
+				return true
+			}()
+			if ladderOnly {
+				p.deny("tier_ladder_reprice_requires_l2")
+			}
+			var recentChange, recentCut bool
+			if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5,$6,$7,$8) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step", res+":nv:second", res+":all:second", res+":av:second").Scan(&recentChange, &recentCut); err != nil {
+				return p, nil, err
+			}
+			p.checkCooldown(recentChange, recentCut, anyLower)
+			if !ladderOnly && !shapeChanged && b.Action == "update_price" && anyHigher && !anyLower {
+				for _, tk := range []string{res, res + ":base", res + ":step"} {
+					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] && u.Tiers[tk] < prices[tk]*1.05 {
 						p.deny("price_hysteresis")
 					}
 				}
 			}
-			if v < prices[k] {
+			if anyLower {
 				p.deny("price_decrease_requires_l2")
 			}
-			if v > prices[k] {
+			if anyHigher {
 				raised = true
 				if b.Action != "update_price" {
 					p.deny("price_change_requires_l2")
@@ -564,19 +672,18 @@ func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelS
 		prices = maps.Clone(prices)
 		maps.DeleteFunc(prices, func(k string, _ float64) bool { return m.archivedPrice(k) })
 	}
-	expected := len(m.Resolutions)
-	if m.PricingMode == "base_plus_second" {
-		expected *= 2
-	}
-	if len(prices) != expected {
-		p.failDry("incomplete_tariff")
-		return
+	for k := range prices {
+		res, suffix, hasSuffix := strings.Cut(k, ":")
+		if !slices.Contains(m.Resolutions, res) || (hasSuffix && suffix != "base" && suffix != "step") {
+			p.failDry("incomplete_tariff")
+			return
+		}
 	}
 	t := ccTariff{model: m.ID, spec: m, userPrices: prices, factor: factor}
 	var check MediaPublishMarginCheck
 	var deficit big.Rat
 	for _, res := range m.Resolutions {
-		if m.PricingMode == "base_plus_second" && (prices[res+":base"] <= 0 || prices[res+":step"] < .01) || m.PricingMode == "per_second" && prices[res] <= 0 {
+		if _, _, valid := validCCTierTariffKeys(prices, res); !valid {
 			p.failDry("incomplete_tariff")
 			continue
 		}
@@ -601,6 +708,11 @@ func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelS
 			check.auditCCTier(t, m, res, video, candidates, true, &deficit)
 			primary := candidates[0]
 			cost := primary.costUnits(m.MinSeconds)
+			for _, c := range candidates[1:] {
+				if u := c.costUnits(m.MinSeconds); u > 0 && (cost <= 0 || u < cost) {
+					primary, cost = c, u
+				}
+			}
 			_, _, _, amt, units, ok := t.resolveUserCharge(res, m.MinSeconds, m.MinSeconds, video)
 			if !ok || cost <= 0 {
 				p.failDry("invalid_primary:" + res)
@@ -609,10 +721,7 @@ func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelS
 			markup, _ := ccMarkupAndGrossMargin(cost, units)
 			price := amt / factor
 			up := float64(cost) / 1e8
-			target := .8
-			if m.PricingMode == "base_plus_second" {
-				target = .5
-			}
+			const target = 0.80
 			if price+1e-9 < up*(1+target) {
 				p.deny("below_target_markup")
 			}
@@ -621,12 +730,19 @@ func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelS
 			for _, ratio := range m.Ratios {
 				for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
 					_, _, _, charged, total, valid := t.resolveUserCharge(res, sec, m.MinSeconds, video)
-					if c := primary.costUnits(sec); c > 0 && charged/factor+1e-9 < float64(c)/1e8*(1+target) {
+					var bestCost int64
+					for _, x := range candidates {
+						if !x.matchesCanvas(res, ratio, video) {
+							continue
+						}
+						if c := x.costUnits(sec); c > 0 && (bestCost == 0 || c < bestCost) {
+							bestCost = c
+						}
+					}
+					if bestCost > 0 && charged/factor+1e-9 < float64(bestCost)/1e8*(1+target) {
 						p.deny("below_target_markup")
 					}
-					if !valid || !slices.ContainsFunc(candidates, func(x ccSKU) bool {
-						return x.matchesCanvas(res, ratio, video) && meetsCCMarginFloor(x.costUnits(sec), total, CCVideoMinMarkupFloor)
-					}) {
+					if !valid || bestCost <= 0 || !meetsCCMarginFloor(bestCost, total, CCVideoMinMarkupFloor) {
 						p.failDry(fmt.Sprintf("no_profitable_route:%s:%s:%d", res, ratio, sec))
 						break
 					}
