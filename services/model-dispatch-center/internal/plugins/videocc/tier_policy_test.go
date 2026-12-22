@@ -168,6 +168,8 @@ func TestConflictIsNotTierLoss(t *testing.T) {
 }
 
 func TestPortraitNVPrimaryDiagnostic(t *testing.T) {
+	// Dispatch-managed card: 720p has nv per-second + all per-request; upgrading to per-tier base+step
+	// safely covers reference-video requests at >=30% floor under L2 approval.
 	b := legacy("seedance-2.5-portrait", "per_second", 10, map[string]N{"480p": "0.34", "720p": "0.56"}, "480p", "720p")
 	o480 := channel(&b, "sd-2.5-d2", "480p", "nv", "second", "0.25")
 	o480Req := channel(&b, "cc-sd2.5-t-480", "480p", "nv", "request", "4.40")
@@ -175,7 +177,14 @@ func TestPortraitNVPrimaryDiagnostic(t *testing.T) {
 	o720Req := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
 	o480Req.Description = "原生真人，5-30s，480p，30图10音频10视频"
 	p := replay(t, b, o480, o480Req, o720, o720Req)[0]
-	if p.Risk != plugin.L3 || !strings.Contains(p.Reason, "缺少支持参考视频的主渠道") || !strings.Contains(p.Reason, "sd-2.5-d3") {
-		t.Fatalf("expected clear NV primary diagnostic, got risk=%v reason=%q", p.Risk, p.Reason)
+	var z Payload
+	if p.Risk != plugin.L2 || json.Unmarshal(p.Video, &z) != nil || !plugin.Positive(z.Updates[0].Tiers["720p:base"]) || !plugin.Positive(z.Updates[0].Tiers["720p:step"]) || (&Plugin{}).CheckPlan(p, "1") != nil {
+		t.Fatalf("expected L2 per-tier ramp rescue for dispatch-managed 720p, got risk=%v reason=%q summary=%s", p.Risk, p.Reason, p.Summary)
+	}
+	// Manual card cannot be reshaped automatically: must stay blocked at L3 with clear diagnostic.
+	b.Groups[0].Cards[0].Owner = "manual"
+	pManual := replay(t, b, o480, o480Req, o720, o720Req)[0]
+	if pManual.Risk != plugin.L3 || !strings.Contains(pManual.Reason, "人工价卡") {
+		t.Fatalf("expected L3 manual guard, got risk=%v reason=%q", pManual.Risk, pManual.Reason)
 	}
 }

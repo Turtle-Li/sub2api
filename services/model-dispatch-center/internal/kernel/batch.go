@@ -57,7 +57,7 @@ func (k *Kernel) planReason(p plugin.Proposal, codes, revision string) string {
 		{"card_locked", "目标价卡已锁定，请核对人工定价保护期。"},
 		{"manual", "人工价卡未经接管授权，禁止覆盖。"},
 		{"daily_limit", "今日新增模型已达 2 项上限。"},
-		{"floor", "主站加价未达到采购成本的 20% 地板。"},
+		{"floor", "主站加价未达到采购成本的 30% 地板。"},
 		{"negative_margin", "主站预检发现负毛利。"},
 		{"CATALOG_UNAVAILABLE", "主站上游目录暂不可用，等待新快照。"},
 		{"route_temporarily", "主站路由暂不可用，稍后重新预检。"},

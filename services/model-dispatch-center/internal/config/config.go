@@ -98,7 +98,28 @@ func Load(path string) (c Config, err error) {
 		c.Mode = "l2"
 	}
 	c.Proxy = get("OUTBOUND_HTTP_PROXY")
-	c.Analyzer = videocc.Analyzer{Base: strings.TrimRight(get("AI_ANALYZER_BASE_URL"), "/"), Key: get("AI_ANALYZER_USER_API_KEY"), Model: get("AI_ANALYZER_MODEL")}
+	c.Analyzer = videocc.Analyzer{
+		Base:                  strings.TrimRight(get("AI_ANALYZER_BASE_URL"), "/"),
+		Key:                   get("AI_ANALYZER_USER_API_KEY"),
+		Model:                 get("AI_ANALYZER_MODEL"),
+		ReasoningEffort:       "medium",
+		PricingAdvisorEnabled: true,
+	}
+	if v := strings.ToLower(get("AI_ANALYZER_REASONING_EFFORT")); v != "" {
+		switch v {
+		case "none", "low", "medium", "high", "xhigh":
+			c.Analyzer.ReasoningEffort = v
+		default:
+			return c, errors.New("invalid AI_ANALYZER_REASONING_EFFORT")
+		}
+	}
+	if v := get("AI_PRICING_ADVISOR_ENABLED"); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return c, errors.New("invalid AI_PRICING_ADVISOR_ENABLED")
+		}
+		c.Analyzer.PricingAdvisorEnabled = b
+	}
 	c.Token = get("FEISHU_APP_VERIFICATION_TOKEN")
 	c.Signing = get("FEISHU_SIGNING_SECRET")
 	c.Webhook = get("FEISHU_WEBHOOK_URL")
@@ -250,6 +271,11 @@ func Load(path string) (c Config, err error) {
 		}
 	}
 	c.Rules.Lambda = videocc.N(get("VIDEO_STEP_LAMBDA"))
+	c.Rules.FloorMarkup = videocc.N(get("VIDEO_FLOOR_MARKUP"))
+	c.Rules.DefaultMarkup = videocc.N(get("VIDEO_DEFAULT_MARKUP"))
+	c.Rules.MaxDurationMarkup = videocc.N(get("VIDEO_MAX_DURATION_MARKUP"))
+	c.Rules.OverpricePerSecMarkup = videocc.N(get("VIDEO_OVERPRICE_PER_SECOND_MARKUP"))
+	c.Rules.OverpriceRequestMarkup = videocc.N(get("VIDEO_OVERPRICE_REQUEST_MARKUP"))
 	if v := get("VIDEO_PRICE_BANDS"); v != "" && plugin.Strict([]byte(v), &c.Rules.Bands) != nil {
 		return c, errors.New("invalid pricing rules")
 	}

@@ -904,36 +904,37 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	if IsCCVideoModel(m.ID) {
 		tariff := ccPriceTable(g, m.ID, 1, accounts)
 		spec, _ := ccModelSpecFor(m.ID)
-		basePlus := m.BillingStrategy == "base_plus_second"
 		tiers := make([]MediaPlazaPricingTier, 0, len(resolutions))
+		sawPerSec, sawBasePlus := false, false
 		for _, res := range resolutions {
-			if basePlus {
-				bp := tariff.userPrices[res+":base"]
-				sp := tariff.userPrices[res+":step"]
-				if finitePositiveVideoCost(bp) && finitePositiveVideoCost(sp) {
-					minSec := spec.MinSeconds
-					bpVal, spVal := bp, sp
-					tiers = append(tiers, MediaPlazaPricingTier{
-						Label:       res,
-						BaseSeconds: &minSec,
-						BasePrice:   &bpVal,
-						StepPrice:   &spVal,
-					})
-				}
-			} else {
-				perSec := tariff.userSecondPrice(res, false)
-				if finitePositiveVideoCost(perSec) {
-					psVal := perSec
-					tiers = append(tiers, MediaPlazaPricingTier{
-						Label:          res,
-						PricePerSecond: &psVal,
-					})
-				}
+			tier := MediaPlazaPricingTier{Label: res}
+			bp := tariff.userPrices[res+":base"]
+			sp := tariff.userPrices[res+":step"]
+			perSec := tariff.userSecondPrice(res, false)
+			hasBase := finitePositiveVideoCost(bp) && finitePositiveVideoCost(sp)
+			hasSec := finitePositiveVideoCost(perSec)
+			if !hasBase && !hasSec {
+				continue
 			}
+			if hasSec {
+				psVal := perSec
+				tier.PricePerSecond = &psVal
+				sawPerSec = true
+			}
+			if hasBase {
+				minSec := spec.MinSeconds
+				bpVal, spVal := bp, sp
+				tier.BaseSeconds = &minSec
+				tier.BasePrice = &bpVal
+				tier.StepPrice = &spVal
+				sawBasePlus = true
+			}
+			tiers = append(tiers, tier)
 		}
 		if len(tiers) == 0 {
 			return cachedMediaPlazaModel{}, false
 		}
+		basePlus := sawBasePlus && !sawPerSec
 		mode := MediaPlazaPricingModePerSecond
 		if basePlus {
 			mode = MediaPlazaPricingModeBasePlusSecond
@@ -968,12 +969,9 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 			videoBaseSeconds:  spec.MinSeconds,
 			videoExampleRes:   exRes,
 			videoExampleSecs:  exSecs,
-		}
-		if basePlus {
-			cm.videoBasePrice = tariff.userPrices[exRes+":base"]
-			cm.videoStepPrice = tariff.userPrices[exRes+":step"]
-		} else {
-			cm.videoPerSecond = tariff.userSecondPrice(exRes, false)
+			videoBasePrice:    tariff.userPrices[exRes+":base"],
+			videoStepPrice:    tariff.userPrices[exRes+":step"],
+			videoPerSecond:    tariff.userSecondPrice(exRes, false),
 		}
 		return cm, true
 	}
@@ -1623,16 +1621,16 @@ func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel
 		if cm.videoPerRequest {
 			amount = QuantizeUsageBillingAmount(cm.videoPerRequestPreRate * effective)
 		} else if cm.videoIsCC {
-			if cm.videoBasePlusStep {
-				extra := cm.videoExampleSecs - cm.videoBaseSeconds
-				if extra < 0 {
-					extra = 0
-				}
-				_, refAmount := ccBasePlusStepReference(cm.videoBasePrice, cm.videoStepPrice, extra)
-				_, amount = ccAmount(refAmount, 1, effective)
-			} else {
-				_, amount = ccAmount(cm.videoPerSecond, cm.videoExampleSecs, effective)
+			prices := map[string]float64{}
+			if finitePositiveVideoCost(cm.videoPerSecond) {
+				prices[cm.videoExampleRes] = cm.videoPerSecond
 			}
+			if finitePositiveVideoCost(cm.videoBasePrice) && finitePositiveVideoCost(cm.videoStepPrice) {
+				prices[cm.videoExampleRes+":base"] = cm.videoBasePrice
+				prices[cm.videoExampleRes+":step"] = cm.videoStepPrice
+			}
+			t := ccTariff{factor: effective, userPrices: prices}
+			_, _, _, amount, _, _ = t.resolveUserCharge(cm.videoExampleRes, cm.videoExampleSecs, cm.videoBaseSeconds, false)
 		} else {
 			key := &APIKey{Group: g, GroupID: &g.ID}
 			amount, _ = quoteVideoTierAmount(cm.videoRawRate, cm.videoExampleSecs, effective, cm.videoConsumption, cm.videoPolicy, key)

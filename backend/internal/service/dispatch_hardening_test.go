@@ -129,7 +129,9 @@ func TestDispatchManualAdoptionAndCooldown(t *testing.T) {
 func TestDispatchProcurementAndDelistingEvidence(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	k, a := ccTestCard(CCVideoModel)
-	plan := CCVideoPlan{UpstreamModel: "cc-sd2.5-720", Resolution: "720p", Ratio: "16:9", Seconds: 5, FinalAmount: 1.4, SpecSHA256: compiledSeed.models[CCVideoModel].SpecSHA256}
+	blockedPlan := CCVideoPlan{UpstreamModel: "cc-sd2.5-720", Resolution: "720p", Ratio: "16:9", Seconds: 5, FinalAmount: 1.4, SpecSHA256: compiledSeed.models[CCVideoModel].SpecSHA256}
+	require.False(t, compiledSeed.canSendCC(ccTestAccount(), CCVideoModel, blockedPlan))
+	plan := CCVideoPlan{UpstreamModel: "cc-sd2.5-720", Resolution: "720p", Ratio: "16:9", Seconds: 5, FinalAmount: 1.45, SpecSHA256: compiledSeed.models[CCVideoModel].SpecSHA256}
 	require.True(t, compiledSeed.canSendCC(ccTestAccount(), CCVideoModel, plan))
 	for _, snap := range []*ccCatalogSnapshot{nil, {SyncedAt: time.Now().Add(-ccCatalogTTL), ActiveSKUs: compiledSeed.skus}} {
 		ccVideoCatalog.Lock()

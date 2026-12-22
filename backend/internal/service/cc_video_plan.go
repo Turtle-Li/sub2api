@@ -31,9 +31,9 @@ const (
 	// submit multiple Seedance / Kling 4.5 shots concurrently while keeping
 	// per-job wallet holds isolated and bounded.
 	CCVideoUserMaxConcurrency = 5
-	CCVideoMinMarkupFloor     = 0.20 // cost markup, equivalent to 1/6 gross margin
-	CCVideoFallbackWarnMarkup = 0.40
-	CCVideoMarginFloorVersion = "floor-markup-20pct-v1"
+	CCVideoMinMarkupFloor     = 0.30 // cost markup, equivalent to 3/13 (~23.08%) gross margin
+	CCVideoFallbackWarnMarkup = 0.50
+	CCVideoMarginFloorVersion = "floor-markup-30pct-v1"
 )
 
 var ErrCCQuoteChanged = errors.New("视频报价或通道已变化，本次未扣费，请刷新后重新确认")
@@ -593,32 +593,103 @@ func ccBasePlusStepReference(basePrice, stepPrice float64, extraSeconds int) (in
 	return ccRoundLedgerUnits(total)
 }
 
+// validCCTierTariffKeys validates the configured price keys for a single active
+// resolution tier. Each resolution supports three mutually well-defined shapes:
+//   1. Pure per-second: only "<res>" (> 0)
+//   2. Pure base+step: only "<res>:base" (> 0) and "<res>:step" (>= 0.01)
+//   3. Hybrid per-second + ramp: "<res>" (> 0), "<res>:base" (> 0), and
+//      "<res>:step" (>= 0.01 and < "<res>"), charged as min(per_sec*t, base+(t-min)*step).
+func validCCTierTariffKeys(prices map[string]float64, res string) (hasSec, hasBaseStep, valid bool) {
+	sec, secPresent := prices[res]
+	base, basePresent := prices[res+":base"]
+	step, stepPresent := prices[res+":step"]
+	if basePresent != stepPresent {
+		return false, false, false
+	}
+	if secPresent && !finitePositiveVideoCost(sec) {
+		return false, false, false
+	}
+	if basePresent && (!finitePositiveVideoCost(base) || !finitePositiveVideoCost(step) || step < 0.01) {
+		return false, false, false
+	}
+	if secPresent && basePresent && step >= sec {
+		return false, false, false
+	}
+	if !secPresent && !basePresent {
+		return false, false, false
+	}
+	return secPresent, basePresent, true
+}
+
 func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVideo bool) (billingUnit string, billingQty int, unitPrice, finalAmount float64, finalUnits int64, ok bool) {
-	basePrice := t.userPrices[res+":base"]
-	stepPrice := t.userPrices[res+":step"]
-	if finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice) {
+	basePrice, basePresent := t.userPrices[res+":base"]
+	stepPrice, stepPresent := t.userPrices[res+":step"]
+	if basePresent != stepPresent {
+		// Fail closed if only one half of a base+step pair is present.
+		return "", 0, 0, 0, 0, false
+	}
+	var (
+		haveBase    bool
+		refAmount   float64
+		baseAmt     float64
+		baseUnits   int64
+	)
+	if basePresent && finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice) {
 		extra := seconds - minSeconds
 		if extra < 0 {
 			return "", 0, 0, 0, 0, false
 		}
-		refUnits, refAmount := ccBasePlusStepReference(basePrice, stepPrice, extra)
+		var refUnits int64
+		refUnits, refAmount = ccBasePlusStepReference(basePrice, stepPrice, extra)
 		if refUnits == 0 || !finitePositiveVideoCost(t.factor) {
 			return "", 0, 0, 0, 0, false
 		}
-		finalUnits, finalAmt := ccRoundLedgerUnits(new(big.Rat).Mul(big.NewRat(refUnits, 1), ccDecimal(t.factor)))
-		if finalUnits == 0 {
+		baseUnits, baseAmt = ccRoundLedgerUnits(new(big.Rat).Mul(big.NewRat(refUnits, 1), ccDecimal(t.factor)))
+		if baseUnits == 0 {
 			return "", 0, 0, 0, 0, false
 		}
-		return "request", 1, refAmount, finalAmt, finalUnits, true
-	}
-	// If only one half of a base+step pair is present without a legacy per-second
-	// fallback, fail closed rather than silently charging an unintended curve.
-	perSec := t.userSecondPrice(res, hasVideo)
-	userUnits, finalAmt := ccAmount(perSec, seconds, t.factor)
-	if userUnits == 0 {
+		haveBase = true
+	} else if basePresent {
 		return "", 0, 0, 0, 0, false
 	}
-	return "second", seconds, perSec, finalAmt, userUnits, true
+
+	perSec := t.userSecondPrice(res, hasVideo)
+	var (
+		haveSec  bool
+		secAmt   float64
+		secUnits int64
+	)
+	if finitePositiveVideoCost(perSec) {
+		secUnits, secAmt = ccAmount(perSec, seconds, t.factor)
+		if secUnits > 0 {
+			haveSec = true
+		}
+	}
+
+	// For pure per-request models (base_plus_second), base+step always supersedes
+	// any legacy per-second interval retained during migration.
+	if haveBase && t.spec.PricingMode == "base_plus_second" {
+		return "request", 1, refAmount, baseAmt, baseUnits, true
+	}
+	// Hybrid tier: charge min(per_second_line, base_plus_ramp_line), strictly
+	// monotonic and uncapped so longer videos remain profitable without extreme spikes.
+	if haveSec && haveBase {
+		if stepPrice < perSec && secUnits <= baseUnits {
+			return "second", seconds, perSec, secAmt, secUnits, true
+		}
+		if stepPrice < perSec {
+			return "request", 1, refAmount, baseAmt, baseUnits, true
+		}
+		// If step >= perSec (legacy leftover), prefer base+step safely.
+		return "request", 1, refAmount, baseAmt, baseUnits, true
+	}
+	if haveBase {
+		return "request", 1, refAmount, baseAmt, baseUnits, true
+	}
+	if haveSec {
+		return "second", seconds, perSec, secAmt, secUnits, true
+	}
+	return "", 0, 0, 0, 0, false
 }
 
 func ResolveCCVideoPlan(g *Group, model, size string, seconds int, hasVideo bool, factor float64, accounts []VideoStudioCatalogueAccount) (CCVideoPlan, bool) {
@@ -678,11 +749,15 @@ func meetsCCMarginFloor(upCostUnits, finalUnits int64, minMarkup float64) bool {
 		return false
 	}
 	// Compare the surplus to the cost without rounding a fractional ledger unit.
-	if minMarkup == 0.20 {
+	switch minMarkup {
+	case 0.20:
 		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= (upCostUnits-1)/5+1
-	}
-	if minMarkup == 0.40 {
+	case 0.30:
+		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= upCostUnits/10*3+(upCostUnits%10*3+9)/10
+	case 0.40:
 		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= upCostUnits/5*2+(upCostUnits%5*2+4)/5
+	case 0.50:
+		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= (upCostUnits+1)/2
 	}
 	m := ccDecimal(minMarkup)
 	return m != nil && big.NewRat(finalUnits-upCostUnits, upCostUnits).Cmp(m) >= 0

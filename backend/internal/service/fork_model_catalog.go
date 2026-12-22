@@ -1091,30 +1091,43 @@ func effectiveVideoTiers(g *Group, cm *cachedMediaPlazaModel, effectiveRate floa
 	out := make([]PublicVideoPriceTier, 0, len(rawTiers))
 	for _, t := range rawTiers {
 		tier := PublicVideoPriceTier{Label: t.Label}
+		if cm.videoIsCC {
+			populated := false
+			if t.PricePerSecond != nil {
+				_, ps := ccAmount(*t.PricePerSecond, 1, effectiveRate)
+				tier.PricePerSecond = &ps
+				populated = true
+			}
+			if t.BasePrice != nil && t.StepPrice != nil {
+				_, bp := ccAmount(*t.BasePrice, 1, effectiveRate)
+				_, sp := ccAmount(*t.StepPrice, 1, effectiveRate)
+				if t.BaseSeconds != nil {
+					bs := *t.BaseSeconds
+					tier.BaseSeconds = &bs
+				}
+				tier.BasePrice = &bp
+				tier.StepPrice = &sp
+				populated = true
+			}
+			if !populated {
+				continue
+			}
+			out = append(out, tier)
+			continue
+		}
 		switch cm.model.Pricing.Mode {
 		case MediaPlazaPricingModePerSecond:
 			if t.PricePerSecond == nil {
 				continue
 			}
-			var ps float64
-			if cm.videoIsCC {
-				_, ps = ccAmount(*t.PricePerSecond, 1, effectiveRate)
-			} else {
-				ps = QuantizeUsageBillingAmount(*t.PricePerSecond * effectiveRate)
-			}
+			ps := QuantizeUsageBillingAmount(*t.PricePerSecond * effectiveRate)
 			tier.PricePerSecond = &ps
 		case MediaPlazaPricingModeBasePlusSecond:
 			if t.BasePrice == nil || t.StepPrice == nil {
 				continue
 			}
-			var bp, sp float64
-			if cm.videoIsCC {
-				_, bp = ccAmount(*t.BasePrice, 1, effectiveRate)
-				_, sp = ccAmount(*t.StepPrice, 1, effectiveRate)
-			} else {
-				bp = QuantizeUsageBillingAmount(*t.BasePrice * effectiveRate)
-				sp = QuantizeUsageBillingAmount(*t.StepPrice * effectiveRate)
-			}
+			bp := QuantizeUsageBillingAmount(*t.BasePrice * effectiveRate)
+			sp := QuantizeUsageBillingAmount(*t.StepPrice * effectiveRate)
 			if t.BaseSeconds != nil {
 				bs := *t.BaseSeconds
 				tier.BaseSeconds = &bs

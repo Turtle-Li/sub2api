@@ -119,15 +119,27 @@ export function estimateVideoTierCost(
   seconds: number
 ): number | null {
   if (!tier) return null
-  if (mode === 'per_second' && tier.price_per_second != null) {
-    return Math.round(tier.price_per_second * Math.max(1, seconds) * 1e6) / 1e6
+  if (mode === 'per_video' && tier.price_per_video != null) {
+    return tier.price_per_video
   }
-  if (mode === 'base_plus_second' && tier.base_price != null && tier.step_price != null) {
+  const hasPerSec = tier.price_per_second != null && tier.price_per_second > 0
+  const hasRamp = tier.base_price != null && tier.base_price > 0 && tier.step_price != null && tier.step_price > 0
+  if (hasPerSec && hasRamp) {
+    const perSecTotal = tier.price_per_second! * Math.max(1, seconds)
     const baseSec = tier.base_seconds ?? 4
     const extra = Math.max(0, seconds - baseSec)
-    return Math.round((tier.base_price + extra * tier.step_price) * 1e6) / 1e6
+    const rampTotal = tier.base_price! + extra * tier.step_price!
+    return Math.round(Math.min(perSecTotal, rampTotal) * 1e6) / 1e6
   }
-  if (mode === 'per_video' && tier.price_per_video != null) {
+  if (hasRamp) {
+    const baseSec = tier.base_seconds ?? 4
+    const extra = Math.max(0, seconds - baseSec)
+    return Math.round((tier.base_price! + extra * tier.step_price!) * 1e6) / 1e6
+  }
+  if (hasPerSec) {
+    return Math.round(tier.price_per_second! * Math.max(1, seconds) * 1e6) / 1e6
+  }
+  if (tier.price_per_video != null) {
     return tier.price_per_video
   }
   return null

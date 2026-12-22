@@ -42,6 +42,7 @@ export default {
     per10KCharsUnit: '/10k chars',
     perMillionCharsUnit: '/1M chars',
     basePlusPrefix: 'Base {seconds}s',
+    hybridRampSuffix: 'Long-clip {base} + {step}/s',
     exampleLabel: 'Est. Charge',
     exampleVideo: '{resolution} · {seconds}s',
     exampleImage: '{size} · {count} img',

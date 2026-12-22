@@ -273,4 +273,46 @@ describe('media group price changes', () => {
       ],
     })
   })
+
+  it('preserves hybrid ramp (per_sec + base + step) and single-tier degraded ramp keys on CC video cards', () => {
+    const emptyGroup = { id: 50, platform: 'openai', updated_at: timestamp, model_pricing: [] as ChannelModelPricing[] }
+    const hybridCard: ChannelModelPricing = {
+      ...card,
+      models: ['kling-4.5'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: null,
+      intervals: [
+        { ...interval, tier_label: '480p:base', per_request_price: 5.3 },
+        { ...interval, tier_label: '480p:step', per_request_price: 0.06 },
+        { ...interval, tier_label: '1080p', per_request_price: 0.81 },
+        { ...interval, tier_label: '1080p:base', per_request_price: 8.3 },
+        { ...interval, tier_label: '1080p:step', per_request_price: 0.09 },
+      ],
+    }
+    const target: MediaPriceTarget = {
+      kind: 'video',
+      id: 'kling-4.5',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p', '1080p'],
+      pricing_mode: 'per_second',
+    }
+    const cfg = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [hybridCard] }, target))
+    expect(cfg.values).toEqual({
+      '480p:base': 5.3,
+      '480p:step': 0.06,
+      '1080p': 0.81,
+      '1080p:base': 8.3,
+      '1080p:step': 0.09,
+    })
+    const updated = cfg.buildUpdate({ '1080p:step': 0.1 })
+    expect(updated?.model_pricing?.[0]?.intervals.map(i => [i.tier_label, i.per_request_price])).toEqual([
+      ['480p:base', 5.3],
+      ['480p:step', 0.06],
+      ['1080p', 0.81],
+      ['1080p:base', 8.3],
+      ['1080p:step', 0.1],
+    ])
+  })
 })

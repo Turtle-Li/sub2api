@@ -104,6 +104,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	payload := Payload{Dry: true, SKUs: slices.Clone(b.SKUs)}
 	var text, summary strings.Builder
 	var additions []SKU
+	addDesc := map[string]string{}
 	var removed []string
 	var restored []string
 	for _, o := range list {
@@ -129,6 +130,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 				return p, policyReason("%s 已登记的 SKU %s 不再存在于主站注册表。", o.Tier, o.SKU)
 			}
 			additions = append(additions, d.SKU)
+			addDesc[d.SKU.ID] = d.Description
 			continue
 		}
 		old := &payload.SKUs[idx]
@@ -147,8 +149,18 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		// A metadata repair cannot bypass the five-percent pricing gate.
 		if !o.Repair || materialCostChange(old.Cost, d.SKU.Cost) {
 			old.Cost = d.SKU.Cost
+			// If a confirmed price drop/update moves cost outside the legacy baseline window,
+			// refresh [baseline_cost_min, baseline_cost_max] under L2 so Core lifts price_anomaly quarantine.
+			if plugin.Positive(old.Low) && rat(old.Cost).Cmp(rat(old.Low)) < 0 || plugin.Positive(old.High) && rat(old.Cost).Cmp(rat(old.High)) > 0 {
+				old.Low = ceil(mul(rat(old.Cost), rat("0.5")), 100)
+				old.High = ceil(mul(rat(old.Cost), rat("2")), 100)
+			}
 		}
 		old.Material = d.SKU.Material
+		if d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min {
+			old.Min = d.SKU.Min
+			old.Max = d.SKU.Max
+		}
 	}
 	if fresh {
 		family, _, _ := strings.Cut(id, "-")
@@ -237,12 +249,45 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			if !slices.Contains(c.Video.Materials, x.Material) || x.Unit != "request" && x.Unit != "second" {
 				return p, policyReason("%s 档位 SKU %s 的素材 %q 或计费单位 %q 不受支持。", x.Res, x.ID, x.Material, short(x.Unit))
 			}
-			x.Min = m.Min
-			x.Max = m.Max
+			skuMin, skuMax := parseSKUDurationBounds(addDesc[x.ID], m.Min, m.Max)
+			x.Min = skuMin
+			x.Max = skuMax
 			x.Granularity = "per_" + x.Unit
 			x.Low = ceil(mul(rat(x.Cost), rat("0.5")), 100)
 			x.High = ceil(mul(rat(x.Cost), rat("2")), 100)
 			payload.SKUs = append(payload.SKUs, x)
+		}
+	}
+	// If an active resolution lost all per-second SKUs upstream (recorded in Unavailable)
+	// while retaining full-coverage per-request SKU(s), mark the missing per-second SKU(s)
+	// disabled under L2 so the tier cleanly degrades to per-request base+step pricing.
+	if !fresh && len(list) > 0 && len(list[0].Unavailable) > 0 {
+		for _, res := range m.Res {
+			hasLiveSec := false
+			hasMissingSec := false
+			hasLiveReq := false
+			for _, x := range payload.SKUs {
+				if x.Res != res || !live(x) {
+					continue
+				}
+				missing := slices.Contains(list[0].Unavailable, x.ID)
+				if x.Unit == "second" {
+					if missing {
+						hasMissingSec = true
+					} else {
+						hasLiveSec = true
+					}
+				} else if x.Unit == "request" && !missing {
+					hasLiveReq = true
+				}
+			}
+			if hasMissingSec && !hasLiveSec && hasLiveReq {
+				for i, x := range payload.SKUs {
+					if x.Res == res && x.Unit == "second" && live(x) && slices.Contains(list[0].Unavailable, x.ID) {
+						payload.SKUs[i].Status = "disabled"
+					}
+				}
+			}
 		}
 	}
 	if !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res) {
@@ -279,7 +324,8 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	if len(m.ArchivedResolutions)+len(restored) > 0 {
 		p.Required = 3
 	}
-	if e := v.tariffs(&p, &payload, b); e != nil {
+	advisorNote, e := v.tariffs(ctx, &p, &payload, b)
+	if e != nil {
 		return p, e
 	}
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
@@ -294,6 +340,9 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	p.Video = plugin.JSON(payload)
 	p.Diff = diff(b, payload)
 	p.View = cardView(b, payload)
+	if advisorNote != "" {
+		p.View.Notes = append(p.View.Notes, advisorNote)
+	}
 	if note := strings.TrimSpace(summary.String()); note != "" {
 		p.View.Notes = append(p.View.Notes, "**提示**："+strings.ReplaceAll(note, "\n", " "))
 	}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 )
 
 func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *dispatchVideo, old ccModelSpec, before, after map[int64]dispatchGroup) error {
@@ -21,8 +23,34 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 	}
 	for _, u := range v.Updates {
 		original := dispatchTiers(before[u.Group].card(v.Model.ID), old)
+		oldTariff := ccTariff{model: v.Model.ID, spec: old, userPrices: original, factor: 1}
+		newTariff := ccTariff{model: v.Model.ID, spec: v.Model, userPrices: u.Tiers, factor: 1}
+		shapeChangedRes := map[string]bool{}
+		for _, res := range v.Model.Resolutions {
+			if !slices.Contains(old.Resolutions, res) {
+				continue
+			}
+			oldSec, oldBS, oldOK := validCCTierTariffKeys(original, res)
+			newSec, newBS, newOK := validCCTierTariffKeys(u.Tiers, res)
+			if oldOK && newOK && (oldSec != newSec || oldBS != newBS) {
+				shapeChangedRes[res] = true
+				anyLower := false
+				for sec := v.Model.MinSeconds; sec <= v.Model.MaxSeconds; sec++ {
+					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
+					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, v.Model.MinSeconds, false)
+					if ok1 && ok2 && newU < oldU {
+						anyLower = true
+						break
+					}
+				}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, v.Model.ID, res, anyLower); err != nil {
+					return err
+				}
+			}
+		}
 		for tier, price := range u.Tiers {
-			if original[tier] <= 0 || original[tier] == price {
+			resKey, _, _ := strings.Cut(tier, ":")
+			if shapeChangedRes[resKey] || original[tier] <= 0 || original[tier] == price {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, v.Model.ID, tier, price < original[tier]); err != nil {

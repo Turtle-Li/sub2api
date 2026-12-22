@@ -16,19 +16,22 @@ import (
 func TestBandsAndFallback(t *testing.T) {
 	r := Rules{Bands: []Rule{{From: "0.2", To: "0.3", Resolution: "720p", Min: 10, Markup: "1.10"}}}
 	p, e := r.Price("0.20", "per_second", "720p", 5, 15)
-	if e != nil || p.Base != "0.42" {
+	if e != nil || p.PerSec != "0.42" {
 		t.Fatal(p, e)
 	}
 	p, e = r.Price("0.20", "per_second", "480p", 5, 15)
-	if e != nil || p.Base != "0.36" {
+	if e != nil || p.PerSec != "0.36" {
 		t.Fatal(p, e)
 	}
-	p = Price{Base: "0.40", Min: 5}
-	if w := window(SKU{Unit: "request", Min: 5, Max: 30, Cost: "4.20"}, p, "0.85"); w != "15–30s" {
+	p = Price{PerSec: "0.40", Min: 5}
+	if w := window(SKU{Unit: "request", Min: 5, Max: 30, Cost: "4.20"}, p, "0.85"); w != "17–30s" {
 		t.Fatal(w)
 	}
 	if (Rules{Lambda: "1.01"}).Validate() == nil || (Rules{Lambda: "0.49"}).Validate() == nil {
 		t.Fatal("lambda")
+	}
+	if (Rules{FloorMarkup: "0.25"}).Validate() == nil {
+		t.Fatal("floor below 30% must be rejected")
 	}
 	if !strings.Contains(plugin.Example("0.36", "0.2"), "80.00% · 会计毛利率 gross_margin 44.44%") {
 		t.Fatal("conversion")
@@ -215,10 +218,10 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 	if p26.Updates[0].Tiers["720p"] != "0.54" || p26.Updates[0].Revision != 1 {
 		t.Fatalf("seedance-2.6 720p want 0.54 rev=1, got %s rev=%d", p26.Updates[0].Tiers["720p"], p26.Updates[0].Revision)
 	}
-	if p26f.Updates[0].Tiers["720p"] != "0.29" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
-		t.Fatalf("seedance-2.6-flash want 0.29 with 2 SKUs rev=1, got tier=%s skus=%d rev=%d", p26f.Updates[0].Tiers["720p"], len(p26f.SKUs), p26f.Updates[0].Revision)
+	if p26f.Updates[0].Tiers["720p"] != "0.29" || p26f.Updates[0].Tiers["720p:base"] != "5.30" || p26f.Updates[0].Tiers["720p:step"] != "0.08" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
+		t.Fatalf("seedance-2.6-flash want hybrid ramp 0.29 / 5.30+0.08 with 2 SKUs rev=1, got tiers=%v skus=%d rev=%d", p26f.Updates[0].Tiers, len(p26f.SKUs), p26f.Updates[0].Revision)
 	}
-	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "cc-sd2.6-flash-t-720 采购成本：¥2.90/次") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "12–30s 内均满足毛利地板") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "19–30s 更省钱") {
+	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "cc-sd2.6-flash-t-720 采购成本：¥2.90/次") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "13–30s 内均满足毛利地板") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "19–30s 更省钱") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "长片缓坡") {
 		t.Fatalf("unexpected flash summary: %s", byModel["seedance-2.6-flash"].Summary)
 	}
 

@@ -111,11 +111,23 @@
                 {{ tier.label === 'default' ? 'Standard' : tier.label }}
               </span>
               <span class="font-mono font-semibold tabular-nums text-gray-950 dark:text-white">
-                <template v-if="model.pricing_mode === 'per_second' && tier.price_per_second != null">
+                <template v-if="tier.price_per_second != null && tier.base_price != null && tier.step_price != null">
+                  {{ formatCatalogMoney(tier.price_per_second, model.currency)
+                  }}<span class="font-sans text-[11px] font-normal text-gray-400 dark:text-zinc-500">{{ t('modelCatalog.video.perSecond') }}</span>
+                  <span class="ml-1.5 font-sans text-[10.5px] font-normal text-emerald-700 dark:text-emerald-300">
+                    ({{
+                      t('modelCatalog.video.hybridRampHint', {
+                        base: formatCatalogMoney(tier.base_price, model.currency),
+                        step: formatCatalogMoney(tier.step_price, model.currency),
+                      })
+                    }})
+                  </span>
+                </template>
+                <template v-else-if="tier.price_per_second != null">
                   {{ formatCatalogMoney(tier.price_per_second, model.currency)
                   }}<span class="font-sans text-[11px] font-normal text-gray-400 dark:text-zinc-500">{{ t('modelCatalog.video.perSecond') }}</span>
                 </template>
-                <template v-else-if="model.pricing_mode === 'base_plus_second' && tier.base_price != null && tier.step_price != null">
+                <template v-else-if="tier.base_price != null && tier.step_price != null">
                   {{
                     t('modelCatalog.video.basePlusFormula', {
                       seconds: tier.base_seconds ?? model.min_seconds ?? 4,

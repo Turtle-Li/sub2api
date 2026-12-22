@@ -110,7 +110,7 @@ func TestCCVideoLiveRoutingAndPerSecondUserPrice(t *testing.T) {
 		{CCVideoKling45Model, "832x480", 19, false, "cc-kling-4.5-t-480", .29, 5.51},
 		{CCVideoKling45Model, "1920x1080", 10, false, "cc-kling-4.5-1080", .81, 8.1},
 		{CCVideoKling45Model, "1920x1080", 11, false, "cc-kling-4.5-t-1080", .81, 8.91},
-		{CCVideoKling45RefModel, "1920x1080", 7, false, "cc-kling-4.5-t-1080", .81, 5.67},
+		{CCVideoKling45RefModel, "1920x1080", 8, false, "cc-kling-4.5-t-1080", .81, 6.48},
 	} {
 		k, accounts := ccTestCard(tc.model)
 		p, ok := ResolveCCVideoPlan(k.Group, tc.model, tc.size, tc.seconds, tc.video, 1, accounts)

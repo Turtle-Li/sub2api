@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import zhCatalog from '@/i18n/locales/zh/fork/modelCatalog'
 import ModelCatalogContent from '../ModelCatalogContent.vue'
 import type { PublicModelCatalog } from '../api'
+import { estimateVideoTierCost } from '../vendors'
 
 function makeSampleCatalog(): PublicModelCatalog {
   return {
@@ -292,6 +293,13 @@ describe('ModelCatalogContent', () => {
     // Verify base_plus_second model renders base + step pricing formula
     expect(wrapper.text()).toContain('可灵 4.5 多图参考')
     expect(wrapper.find('[data-testid="video-estimated-cost-kling-4.5-ref"]').text()).toContain('¥3.00')
+
+    // Verify hybrid ramp estimator takes min(perSec*s, base+(s-min)*step) with no flat cap
+    const hybridTier = { label: '1080p', price_per_second: 0.81, base_seconds: 5, base_price: 8.3, step_price: 0.09 }
+    expect(estimateVideoTierCost('per_second', hybridTier, 5)).toBe(4.05)
+    expect(estimateVideoTierCost('per_second', hybridTier, 10)).toBe(8.1)
+    expect(estimateVideoTierCost('per_second', hybridTier, 20)).toBe(9.65)
+    expect(estimateVideoTierCost('per_second', hybridTier, 45)).toBe(11.9)
   })
 
   it('renders TTS per-10k pricing, voice clone banner, and BGM track + spare-pool pricing', async () => {

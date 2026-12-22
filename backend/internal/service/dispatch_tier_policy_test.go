@@ -197,7 +197,7 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 		prices = map[string]float64{"480p:base": 4.4, "480p:step": .18, "1080p:base": 7, "1080p:step": .3}
 	}
 	if id == CCVideo20Model {
-		prices = map[string]float64{"720p:base": 4.20, "720p:step": .15}
+		prices = map[string]float64{"720p:base": 5.10, "720p:step": .18}
 	}
 	old, err := compileRegistry("policy-"+t.Name(), 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 1, Models: []ccModelSpec{m}, SKUs: skus})
 	require.NoError(t, err)
@@ -233,7 +233,7 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 		x.BaselineCostMax = 3
 		x.Status = "canary"
 		skus = append(skus, x)
-		nextPrices = map[string]float64{"480p:base": 2.30, "480p:step": .38, "720p:base": 4.20, "720p:step": .15}
+		nextPrices = map[string]float64{"480p:base": 2.70, "480p:step": .10, "720p:base": 5.10, "720p:step": .18}
 	case "seedance-2.6":
 		g.Cards[0].ManagedBy = "dispatch"
 		m.Resolutions = []string{"720p", "1080p", "4k"}

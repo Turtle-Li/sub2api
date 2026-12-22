@@ -205,21 +205,25 @@ describe('admin media site-price editor', () => {
 
     expect(wrapper.text()).toContain('720P · 起步价（含最短 4 秒）')
     expect(wrapper.text()).toContain('720P · 续秒加价（第 5 秒起每秒）')
-    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('推荐起步 ¥2.80（含 4s）+ 续秒 ¥0.20/s → 15s 合计 ¥5.00')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('推荐起步 ¥3.70（含 4s）+ 续秒 ¥0.11/s → 15s 合计 ¥4.91')
 
     // Filling only base without step blocks save with paired validation error
-    await wrapper.get('input[data-tier="720p:base"]').setValue('2.80')
+    await wrapper.get('input[data-tier="720p:base"]').setValue('3.70')
     expect(wrapper.text()).toContain('起步价与续秒加价须成对配置')
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
 
     // One-click apply fills both recommended base and step and shows positive margins
     await wrapper.get('[data-testid="apply-cc-suggested-prices"]').trigger('click')
-    expect((wrapper.get('input[data-tier="720p:base"]').element as HTMLInputElement).value).toBe('2.80')
-    expect((wrapper.get('input[data-tier="720p:step"]').element as HTMLInputElement).value).toBe('0.20')
+    expect((wrapper.get('input[data-tier="720p:base"]').element as HTMLInputElement).value).toBe('3.70')
+    expect((wrapper.get('input[data-tier="720p:step"]').element as HTMLInputElement).value).toBe('0.11')
     const preview = wrapper.get('[data-testid="cc-profit-preview"]').text()
-    expect(preview).toContain('用户实付 4s ¥2.80 · 10s ¥4.00 · 15s ¥5.00')
-    expect(preview).toContain('常规毛利 ¥1.20 → ¥3.40')
+    expect(preview).toContain('用户实付 4s ¥3.70 · 10s ¥4.36 · 15s ¥4.91')
+    expect(preview).toContain('常规毛利 ¥2.10 → ¥3.31')
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    // Setting base below 30% hard floor against worst cost (2.8 * 1.3 = 3.64) shows 30% floor warning
+    await wrapper.get('input[data-tier="720p:base"]').setValue('3.00')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('低于 30% 防倒挂硬地板')
 
     // Setting base below upstream per-request cost shows loss warning
     await wrapper.get('input[data-tier="720p:base"]').setValue('1.20')
@@ -296,15 +300,70 @@ describe('admin media site-price editor', () => {
     })
     await flushPromises()
     await w2.get('[data-testid="apply-cc-suggested-prices"]').trigger('click')
-    expect((w2.get('input[data-tier="480p:base"]').element as HTMLInputElement).value).toBe('4.40')
-    expect((w2.get('input[data-tier="480p:step"]').element as HTMLInputElement).value).toBe('0.18')
-    expect((w2.get('input[data-tier="1080p:base"]').element as HTMLInputElement).value).toBe('6.90')
-    expect((w2.get('input[data-tier="1080p:step"]').element as HTMLInputElement).value).toBe('0.30')
+    expect((w2.get('input[data-tier="480p:base"]').element as HTMLInputElement).value).toBe('5.30')
+    expect((w2.get('input[data-tier="480p:step"]').element as HTMLInputElement).value).toBe('0.05')
+    expect((w2.get('input[data-tier="1080p:base"]').element as HTMLInputElement).value).toBe('8.30')
+    expect((w2.get('input[data-tier="1080p:step"]').element as HTMLInputElement).value).toBe('0.08')
     const p2 = w2.get('[data-testid="cc-profit-preview"]').text()
     expect(p2).toContain('480P')
     expect(p2).toContain('1080P')
-    expect(p2).toContain('45s ¥11.78')
-    expect(p2).toContain('45s ¥19.20')
+    expect(p2).toContain('45s ¥7.35')
+    expect(p2).toContain('45s ¥11.58')
     w2.unmount()
+  })
+
+  it('supports hybrid ramp editing and monotonic profit preview when a tier has per-second + base + step keys', async () => {
+    const hybridCard: ChannelModelPricing = {
+      platform: 'openai',
+      models: ['kling-4.5'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      managed_by: 'dispatch',
+      input_price: null,
+      output_price: null,
+      cache_write_price: null,
+      cache_read_price: null,
+      image_input_price: null,
+      image_output_price: null,
+      per_request_price: null,
+      time_pricing: null,
+      intervals: [
+        { min_tokens: 0, max_tokens: null, tier_label: '1080p', sort_order: 0, per_request_price: 0.81, input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, input_multiplier: null, output_multiplier: null, cache_write_multiplier: null, cache_read_multiplier: null },
+        { min_tokens: 0, max_tokens: null, tier_label: '1080p:base', sort_order: 1, per_request_price: 8.3, input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, input_multiplier: null, output_multiplier: null, cache_write_multiplier: null, cache_read_multiplier: null },
+        { min_tokens: 0, max_tokens: null, tier_label: '1080p:step', sort_order: 2, per_request_price: 0.09, input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, input_multiplier: null, output_multiplier: null, cache_write_multiplier: null, cache_read_multiplier: null },
+      ],
+    }
+    vi.mocked(getById).mockResolvedValueOnce({
+      id: 50,
+      platform: 'openai',
+      name: '生视频',
+      model_pricing: [hybridCard],
+      updated_at: first,
+    } as unknown as AdminGroup)
+
+    const hybridTarget: MediaPriceTarget = {
+      id: 'kling-4.5',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['1080p'],
+      upstreamRouting: {
+        live: true,
+        pricing_model: 'per_second',
+        min_seconds: 5,
+        max_seconds: 45,
+        tiers: {
+          '1080p': { per_second_cost: 0.45, per_request_cost: 4.6, active_sku_count: 2 },
+        },
+      },
+    }
+    const wrapper = mount(MediaModelPriceEditor, { props: { label: '可灵 4.5', target: hybridTarget } })
+    await flushPromises()
+    expect((wrapper.get('input[data-tier="1080p"]').element as HTMLInputElement).value).toBe('0.81')
+    expect((wrapper.get('input[data-tier="1080p:base"]').element as HTMLInputElement).value).toBe('8.3')
+    expect((wrapper.get('input[data-tier="1080p:step"]').element as HTMLInputElement).value).toBe('0.09')
+    const preview = wrapper.get('[data-testid="cc-profit-preview"]').text()
+    expect(preview).toContain('混合缓坡实付 5s ¥4.05 · 20s ¥9.65 · 45s ¥11.90')
+    wrapper.unmount()
   })
 })

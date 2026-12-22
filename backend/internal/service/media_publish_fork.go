@@ -977,22 +977,25 @@ func (s *MediaPublishService) evaluatePricingCheck(kind, model string, g *Group)
 			}
 			slices.Sort(out.Present)
 
-			if CCVideoUsesBasePlusStep(model) {
-				for _, res := range spec.Resolutions {
-					bp, hasBase := out.CurrentTiers[res+":base"]
-					sp, hasStep := out.CurrentTiers[res+":step"]
-					if hasBase != hasStep {
-						out.Invalid = append(out.Invalid, res+":unpaired_base_step")
-					} else if !hasBase || !finitePositiveVideoCost(bp) || !finitePositiveVideoCost(sp) {
-						out.Invalid = append(out.Invalid, res+":missing_base_step")
-					}
+			for _, res := range spec.Resolutions {
+				_, hasBase := out.CurrentTiers[res+":base"]
+				_, hasStep := out.CurrentTiers[res+":step"]
+				if hasBase != hasStep {
+					out.Invalid = append(out.Invalid, res+":unpaired_base_step")
+					continue
 				}
-			} else {
-				for _, res := range spec.Resolutions {
-					t := ccTariff{model: model, factor: 1, userPrices: out.CurrentTiers}
-					if !finitePositiveVideoCost(t.userSecondPrice(res, false)) {
-						out.Invalid = append(out.Invalid, res+":missing")
-					}
+				if _, _, ok := validCCTierTariffKeys(out.CurrentTiers, res); ok {
+					continue
+				}
+				// Allow legacy per-second tier keys (e.g. "720p:nv:second") during migration.
+				t := ccTariff{model: model, factor: 1, userPrices: out.CurrentTiers}
+				if !hasBase && finitePositiveVideoCost(t.userSecondPrice(res, false)) {
+					continue
+				}
+				if CCVideoUsesBasePlusStep(model) {
+					out.Invalid = append(out.Invalid, res+":missing_base_step")
+				} else {
+					out.Invalid = append(out.Invalid, res+":missing")
 				}
 			}
 			tariff := ccPriceTable(g, model, 1, nil)
@@ -1446,8 +1449,10 @@ func (s *MediaPublishService) evaluateMarginCheck(
 	return check
 }
 
-// Audit the per-second primary even when a flat offer becomes cheaper for a
-// long shot. Fallback windows are reported only at the lowest effective rate.
+// Audit every duration against the cheapest active candidate SKU covering that
+// second (matching runtime least-cost routing for pure per-second, pure
+// per-request, and hybrid per-second+ramp tiers). Fallback windows are reported
+// at the lowest effective rate.
 func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, res string, video bool, skus []ccSKU, reportWindows bool, worstDeficit *big.Rat) {
 	var candidates []ccSKU
 	for _, sku := range skus {
@@ -1467,7 +1472,6 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 		}
 		return cmp.Compare(a.UpstreamCost, b.UpstreamCost)
 	})
-	primary := candidates[0]
 	var windows []MediaPublishFallbackWindow
 	if reportWindows {
 		for _, sku := range candidates[1:] {
@@ -1481,16 +1485,23 @@ func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, 
 			continue // Missing tariffs are handled by the pricing checks.
 		}
 		priced = true
-		cost := primary.costUnits(sec)
-		if !meetsCCMarginFloor(cost, units, CCVideoMinMarkupFloor) {
-			deficit := new(big.Rat).Mul(big.NewRat(cost, 1), ccDecimal(CCVideoMinMarkupFloor))
-			deficit.Add(deficit, big.NewRat(cost-units, 1))
+		bestSKU := candidates[0]
+		bestCost := bestSKU.costUnits(sec)
+		for _, sku := range candidates[1:] {
+			c := sku.costUnits(sec)
+			if c > 0 && (bestCost <= 0 || c < bestCost) {
+				bestSKU, bestCost = sku, c
+			}
+		}
+		if !meetsCCMarginFloor(bestCost, units, CCVideoMinMarkupFloor) {
+			deficit := new(big.Rat).Mul(big.NewRat(bestCost, 1), ccDecimal(CCVideoMinMarkupFloor))
+			deficit.Add(deficit, big.NewRat(bestCost-units, 1))
 			if check.Worst == nil || deficit.Cmp(worstDeficit) > 0 {
 				worstDeficit.Set(deficit)
-				markup, gross := ccMarkupAndGrossMargin(cost, units)
+				markup, gross := ccMarkupAndGrossMargin(bestCost, units)
 				check.Status = "blocker"
 				check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: sec, Rate: t.factor,
-					User: amt, UpstreamMax: float64(cost) / 1e8, HasVideo: video, PrimarySKU: primary.ID,
+					User: amt, UpstreamMax: float64(bestCost) / 1e8, HasVideo: video, PrimarySKU: bestSKU.ID,
 					ActualMarkup: markup, ActualGrossMargin: gross}
 			}
 		}

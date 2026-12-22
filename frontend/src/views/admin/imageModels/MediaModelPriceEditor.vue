@@ -188,16 +188,19 @@ function roundUpTenth(value: number): number {
   return Math.ceil(value * 10 - 1e-9) / 10
 }
 
-function recommendedBaseAndStep(res: string, up: CCUpstreamCostTier): { base: number; step: number } {
+const CC_MIN_MARKUP_FLOOR = 0.3
+
+function recommendedBaseAndStep(
+  up: CCUpstreamCostTier,
+  minSeconds: number,
+  maxSeconds: number,
+): { base: number; step: number } {
   const req = up.perRequestCost ?? 0
   const ref = up.refVideoRequestCost ?? req
   const worst = Math.max(req, ref, up.maxRequestCost ?? req)
-  const base = roundUpTenth(Math.max(req * 1.5, ref * 1.2, worst))
-  const step = res === '1080p'
-    ? 0.3
-    : res === '480p'
-      ? (req >= 2.0 ? 0.18 : 0.12)
-      : (req >= 2.5 ? 0.15 : req >= 1.5 ? 0.2 : 0.15)
+  const base = roundUpTenth(Math.max(req * 1.8, worst * (1 + CC_MIN_MARKUP_FLOOR)))
+  const span = Math.max(1, maxSeconds - minSeconds)
+  const step = Math.max(0.05, roundUpCent((0.7 * req) / span))
   return { base, step }
 }
 
@@ -209,11 +212,19 @@ const ccSuggestedDrafts = computed<Record<string, number>>(() => {
   for (const res of resolutions) {
     const up = spec.tiers[res]
     if (!up || up.activeSkuCount === 0) continue
-    if (tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`) && up.perRequestCost !== undefined) {
-      const rec = recommendedBaseAndStep(res, up)
+    const hasPerSecField = tiers.value.includes(res)
+    const hasRampFields = tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`)
+    if (hasPerSecField && hasRampFields && up.perSecondCost !== undefined && up.perRequestCost !== undefined) {
+      const perSec = roundUpCent(up.perSecondCost * 1.8)
+      const rec = recommendedBaseAndStep(up, spec.minSeconds, spec.maxSeconds)
+      out[res] = perSec
+      out[`${res}:base`] = rec.base
+      out[`${res}:step`] = Math.min(rec.step, Math.max(0.01, Number((perSec - 0.01).toFixed(2))))
+    } else if (hasRampFields && up.perRequestCost !== undefined) {
+      const rec = recommendedBaseAndStep(up, spec.minSeconds, spec.maxSeconds)
       out[`${res}:base`] = rec.base
       out[`${res}:step`] = rec.step
-    } else if (tiers.value.includes(res) && up.perSecondCost !== undefined) {
+    } else if (hasPerSecField && up.perSecondCost !== undefined) {
       out[res] = roundUpCent(up.perSecondCost * 1.8)
     }
   }
@@ -236,6 +247,7 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
   return resolutions
     .map((res) => {
       const up = spec.tiers[res]
+      const usesPerSec = tiers.value.includes(res)
       const usesPair = tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`)
       if (!up || (up.activeSkuCount !== 0 && up.perRequestCost === undefined && (usesPair || up.perSecondCost === undefined))) {
         return { key: res, label: res.toUpperCase(), routing: '暂无实时成本', summary: '无法估算该档位的毛利。' }
@@ -249,10 +261,56 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
           warning: '该清晰度暂无可用上游通道，请联系渠道确认上架状态。',
         }
       }
+      if (usesPerSec && usesPair && up.perSecondCost !== undefined && up.perRequestCost !== undefined) {
+        const recPerSec = roundUpCent(up.perSecondCost * 1.8)
+        const recRamp = recommendedBaseAndStep(up, spec.minSeconds, spec.maxSeconds)
+        const recStep = Math.min(recRamp.step, Math.max(0.01, Number((recPerSec - 0.01).toFixed(2))))
+        const routing = `内部调度：混合缓坡（按秒 ${symbol}${formatPreviewPrice(up.perSecondCost)}/s + 按次 ${symbol}${formatPreviewPrice(up.perRequestCost)}/次）`
+        const suggestedPrice = `推荐混合缓坡：${symbol}${formatPreviewPrice(recPerSec)}/s，长片 ${symbol}${formatPreviewPrice(recRamp.base)} + ${symbol}${formatPreviewPrice(recStep)}/s`
+        const perSecInput = parsePositivePrice(draftInputs.value[res] ?? '')
+        const baseInput = parsePositivePrice(draftInputs.value[`${res}:base`] ?? '')
+        const stepInput = parsePositivePrice(draftInputs.value[`${res}:step`] ?? '')
+        if (perSecInput === null || baseInput === null || stepInput === null) {
+          return { key: res, label: res.toUpperCase(), routing, suggestedPrice, summary: '混合缓坡须同时填写按秒单价、起步价与续秒加价。' }
+        }
+        const priceAt = (sec: number) => Math.min(perSecInput * sec, baseInput + Math.max(0, sec - spec.minSeconds) * stepInput)
+        const costAt = (sec: number) => Math.min(up.perSecondCost! * sec, up.perRequestCost!)
+        const midSec = Math.min(spec.maxSeconds, Math.max(spec.minSeconds, 20))
+        const minRev = priceAt(spec.minSeconds)
+        const midRev = priceAt(midSec)
+        const maxRev = priceAt(spec.maxSeconds)
+        const minCost = costAt(spec.minSeconds)
+        const maxCost = costAt(spec.maxSeconds)
+        let warning: string | undefined
+        if (stepInput >= perSecInput) {
+          warning = `续秒加价 ${symbol}${formatPreviewPrice(stepInput)} 必须严格低于按秒单价 ${symbol}${formatPreviewPrice(perSecInput)}。`
+        } else {
+          for (let s = spec.minSeconds; s <= spec.maxSeconds; s++) {
+            const rev = priceAt(s)
+            const c = costAt(s)
+            if (rev < c) {
+              warning = `${s}s 售价 ${symbol}${formatPreviewPrice(rev)} 低于上游成本 ${symbol}${formatPreviewPrice(c)}，存在倒挂亏损。`
+              break
+            }
+            if (rev < c * (1 + CC_MIN_MARKUP_FLOOR)) {
+              warning = `${s}s 售价 ${symbol}${formatPreviewPrice(rev)} 低于 30% 防倒挂硬地板（成本 ${symbol}${formatPreviewPrice(c)}）。`
+              break
+            }
+          }
+        }
+        return {
+          key: res,
+          label: res.toUpperCase(),
+          routing,
+          suggestedPrice,
+          summary: `混合缓坡实付 ${spec.minSeconds}s ${symbol}${formatPreviewPrice(minRev)} · ${midSec}s ${symbol}${formatPreviewPrice(midRev)} · ${spec.maxSeconds}s ${symbol}${formatPreviewPrice(maxRev)} · 毛利 ${symbol}${formatPreviewPrice(minRev - minCost)} → ${symbol}${formatPreviewPrice(maxRev - maxCost)}`,
+          warning,
+        }
+      }
       if (usesPair && up.perRequestCost !== undefined) {
         const reqCost = up.perRequestCost
         const worstCost = Math.max(reqCost, up.refVideoRequestCost ?? reqCost, up.maxRequestCost ?? reqCost)
-        const rec = recommendedBaseAndStep(res, up)
+        const rec = recommendedBaseAndStep(up, spec.minSeconds, spec.maxSeconds)
         const routing = worstCost > reqCost
           ? `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 按次（常规 ${symbol}${formatPreviewPrice(reqCost)}，含参考视频/全画幅最高 ${symbol}${formatPreviewPrice(worstCost)}）`
           : `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 统一按次（${symbol}${formatPreviewPrice(reqCost)}/次）`
@@ -285,6 +343,8 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
           warning = `${spec.minSeconds}s 起步价 ${symbol}${formatPreviewPrice(baseInput)} 低于上游按次成本 ${symbol}${formatPreviewPrice(reqCost)}，短时长会亏损（建议 ≥ ${symbol}${formatPreviewPrice(rec.base)}）`
         } else if (baseInput < worstCost) {
           warning = `含参考视频/非核心画幅最高成本为 ${symbol}${formatPreviewPrice(worstCost)}，当前 ${spec.minSeconds}s 起步价 ${symbol}${formatPreviewPrice(baseInput)} 在该场景会微亏（建议 ≥ ${symbol}${formatPreviewPrice(worstCost)}）`
+        } else if (baseInput < worstCost * (1 + CC_MIN_MARKUP_FLOOR)) {
+          warning = `${spec.minSeconds}s 起步价 ${symbol}${formatPreviewPrice(baseInput)} 低于 30% 防倒挂硬地板（最坏成本 ${symbol}${formatPreviewPrice(worstCost)}，建议 ≥ ${symbol}${formatPreviewPrice(roundUpTenth(worstCost * (1 + CC_MIN_MARKUP_FLOOR)))}）`
         }
         return {
           key: res,
@@ -340,8 +400,10 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
       const minProfit = minRev - minCost
       const maxProfit = maxRev - maxCost
       const warning = minProfit < 0
-        ? `${spec.minSeconds}s 售价 ${symbol}${formatPreviewPrice(minRev)} 低于上游成本 ${symbol}${formatPreviewPrice(minCost)}（建议 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven))}/s）`
-        : undefined
+        ? `${spec.minSeconds}s 售价 ${symbol}${formatPreviewPrice(minRev)} 低于上游成本 ${symbol}${formatPreviewPrice(minCost)}（建议 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven * (1 + CC_MIN_MARKUP_FLOOR)))}/s）`
+        : minRev < minCost * (1 + CC_MIN_MARKUP_FLOOR)
+          ? `${spec.minSeconds}s 售价 ${symbol}${formatPreviewPrice(minRev)} 低于 30% 防倒挂硬地板（上游成本 ${symbol}${formatPreviewPrice(minCost)}，建议 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven * (1 + CC_MIN_MARKUP_FLOOR)))}/s）`
+          : undefined
       return {
         key: res,
         label: res.toUpperCase(),
@@ -426,6 +488,12 @@ const tierValidationErrors = computed<Record<string, string>>(() => {
         errors[stepKey] = '起步价与续秒加价须成对配置。'
       } else if (!baseFilled && stepFilled && !errors[baseKey]) {
         errors[baseKey] = '起步价与续秒加价须成对配置。'
+      } else if (baseFilled && stepFilled && tiers.value.includes(res)) {
+        const perSecVal = parsePositivePrice(draftInputs.value[res] ?? '')
+        const stepVal = parsePositivePrice(draftInputs.value[stepKey] ?? '')
+        if (perSecVal !== null && stepVal !== null && stepVal >= perSecVal && !errors[stepKey]) {
+          errors[stepKey] = '混合缓坡模式下，续秒加价必须严格低于按秒单价。'
+        }
       }
     }
   }

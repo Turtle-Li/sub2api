@@ -161,17 +161,25 @@ func TestT06T10InternalAndManual(t *testing.T) {
 		b, c := approved()
 		b.Groups[0].Cards[0].Owner = owner
 		p, z := candidate(t, b, c, "cc-sd2.6-t-720", "4")
-		if p.Kind != "路由更新" || z.Model.Mode != "per_second" || len(z.Updates) != 1 || len(z.Updates[0].Tiers) > 0 || z.Updates[0].Allow != "keep" || strings.Contains(string(p.Video), "expected_card") || (&Plugin{}).CheckPlan(p, "1") != nil {
+		if p.Kind != "路由更新" || z.Model.Mode != "per_second" || len(z.Updates) != 1 || z.Updates[0].Allow != "keep" || strings.Contains(string(p.Video), "expected_card") || (&Plugin{}).CheckPlan(p, "1") != nil {
 			t.Fatal(string(p.Video))
 		}
-		if !strings.Contains(p.Summary, "8–30s") || !strings.Contains(p.Summary, "14–30s") {
-			t.Fatal(p.Summary)
+		if owner == "manual" {
+			if len(z.Updates[0].Tiers) > 0 || !strings.Contains(p.Summary, "8–30s") || !strings.Contains(p.Summary, "14–30s") {
+				t.Fatal(p.Summary)
+			}
+		} else {
+			// Dispatch-managed card was 0.6789/s (¥20.37 at 30s vs ¥4.00 backup -> +409% overpriced):
+			// upgrades under L2 to a compliant hybrid ramp without flat cap.
+			if p.Risk != plugin.L2 || z.Updates[0].Tiers["720p"] != "0.54" || z.Updates[0].Tiers["720p:base"] != "7.20" || z.Updates[0].Tiers["720p:step"] != "0.11" {
+				t.Fatalf("expected L2 hybrid ramp repricing on overpriced dispatch card, got risk=%v tiers=%v", p.Risk, z.Updates[0].Tiers)
+			}
 		}
-		if !coverage(z, "720p", Price{Base: "0.68", Min: 4}, "1") {
+		if !coverage(z, "720p", Price{PerSec: "0.68", Min: 4}, "1") {
 			t.Fatal("nv not usable")
 		}
 		z.Model.Videos = 1
-		if coverage(z, "720p", Price{Base: "0.68", Min: 4}, "1") {
+		if coverage(z, "720p", Price{PerSec: "0.68", Min: 4}, "1") {
 			t.Fatal("missing video coverage")
 		}
 	}

@@ -23,7 +23,7 @@ type Plugin struct {
 
 func (*Plugin) Domain() string { return "video.cc" }
 func (v *Plugin) PolicyHash() string {
-	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.Names}))
+	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.AI.ReasoningEffort, v.AI.PricingAdvisorEnabled, v.Names}))
 }
 func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel {
 	if p.Action != "update_price" {

@@ -1,0 +1,360 @@
+package videocc
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+func TestPriceTierHybridRampAndNoFlatCap(t *testing.T) {
+	rules := Rules{}
+
+	// Case 1: Kling 4.5 1080p hybrid (0.45/s + 4.60/req, 5-45s)
+	// Expected: 0.81/s up to crossover, then gentle monotonic ramp 8.30 + 0.09/s (never flat-capped).
+	p, err := rules.PriceTier("0.45", "4.60", "4.60", "1", "1080p", 5, 45)
+	if err != nil {
+		t.Fatalf("PriceTier hybrid: %v", err)
+	}
+	if p.Shape() != "hybrid_ramp" || p.PerSec != "0.81" || p.Base != "8.30" || p.Step != "0.09" {
+		t.Fatalf("unexpected hybrid price: %+v", p)
+	}
+	// Verify key durations: 5s=4.05, 10s=8.10, 11s=8.84 (ramp), 20s=9.65 (vs old 16.20!), 45s=11.90 (monotonic!)
+	wantAt := map[int]string{5: "4.05", 10: "8.10", 11: "8.84", 20: "9.65", 45: "11.90"}
+	for sec, want := range wantAt {
+		got := rat(p.At(sec)).FloatString(2)
+		if got != want {
+			t.Fatalf("at %ds want %s got %s", sec, want, got)
+		}
+	}
+	// Strictly monotonically increasing across all seconds (no flat cap).
+	prev := rat(p.At(5))
+	for s := 6; s <= 45; s++ {
+		cur := rat(p.At(s))
+		if cur.Cmp(prev) <= 0 {
+			t.Fatalf("non-monotonic at %ds: %s <= %s", s, cur.FloatString(2), prev.FloatString(2))
+		}
+		prev = cur
+	}
+
+	// Case 2: Seedance 2.5 720p per-request only (4.20/req, 4-15s)
+	pSD, err := rules.PriceTier("", "4.20", "4.20", "1", "720p", 4, 15)
+	if err != nil {
+		t.Fatalf("PriceTier per-request: %v", err)
+	}
+	if pSD.Shape() != "base_plus_second" || pSD.Base != "7.60" || pSD.Step != "0.27" {
+		t.Fatalf("unexpected sd2.5 ramp: %+v", pSD)
+	}
+	// 15s = 7.60 + 11 * 0.27 = 10.57 (vs old ¥6.00!)
+	if got := rat(pSD.At(15)).FloatString(2); got != "10.57" {
+		t.Fatalf("sd2.5 15s want 10.57 got %s", got)
+	}
+
+	// Case 3: Kling 4.5 480p per-request only (2.90/req, 5-45s) — span normalized step prevents ¥53 explosion.
+	pK480, err := rules.PriceTier("", "2.90", "2.90", "1", "480p", 5, 45)
+	if err != nil {
+		t.Fatalf("PriceTier kling 480p: %v", err)
+	}
+	if pK480.Shape() != "base_plus_second" || pK480.Base != "5.30" || pK480.Step != "0.06" {
+		t.Fatalf("unexpected kling 480p ramp: %+v", pK480)
+	}
+	if got := rat(pK480.At(45)).FloatString(2); got != "7.70" {
+		t.Fatalf("kling 480p 45s want 7.70 got %s", got)
+	}
+}
+
+func TestPerSecondDegradationToPerRequest(t *testing.T) {
+	// Seedance 2.5 720p originally has cc-sd2.5-720 (0.22/s) + cc-sd2.5-t-720 (4.20/req), retail card 720p=0.40/s.
+	// Upstream delists cc-sd2.5-720 leaving only cc-sd2.5-t-720.
+	b := legacy("seedance-2.5", "per_second", 0, map[string]N{"720p": "0.40"}, "720p")
+	b.Model.Min, b.Model.Max, b.Model.Default = 4, 15, 5
+	channel(&b, "cc-sd2.5-720", "720p", "all", "second", "0.22")
+	oReq := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+	// Fix SKU min/max to match model 4-15s.
+	for i := range b.SKUs {
+		b.SKUs[i].Min, b.SKUs[i].Max = 4, 15
+	}
+	props := replay(t, b, oReq)
+	if len(props) != 1 {
+		t.Fatalf("expected 1 proposal, got %d", len(props))
+	}
+	p := props[0]
+	var z Payload
+	if err := json.Unmarshal(p.Video, &z); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if p.Risk != plugin.L2 || p.Action != "upsert_model" {
+		t.Fatalf("expected L2 upsert_model, got risk=%v action=%s reason=%s", p.Risk, p.Action, p.Reason)
+	}
+	// Missing per-second SKU must be marked disabled; tier tariff switched cleanly to base+step (7.60 + 0.27/s).
+	var disabledFound bool
+	for _, s := range z.SKUs {
+		if s.ID == "cc-sd2.5-720" && s.Status == "disabled" {
+			disabledFound = true
+		}
+	}
+	if !disabledFound {
+		t.Fatalf("expected cc-sd2.5-720 to be disabled, got SKUs=%+v", z.SKUs)
+	}
+	gotTiers := z.Updates[0].Tiers
+	if gotTiers["720p"] != "" || gotTiers["720p:base"] != "7.60" || gotTiers["720p:step"] != "0.27" {
+		t.Fatalf("expected 720p degraded to base=7.60 step=0.27, got %v", gotTiers)
+	}
+	if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
+		t.Fatalf("CheckPlan failed: %v", err)
+	}
+}
+
+func TestLargePriceDropRefreshesBaselineAndBreaksRaiseOnly(t *testing.T) {
+	// Kling 4.5 1080p drops from 0.45/s to 0.20/s (full 5-45s), retail card still 0.81/s (+305% overpriced > 120%).
+	b := legacy("kling-4.5", "per_second", 0, map[string]N{"1080p": "0.81"}, "1080p")
+	b.Model.Family = "kling"
+	b.Model.Adapter = "cc_kling_v1"
+	b.Model.Min, b.Model.Max, b.Model.Default = 5, 45, 5
+	oSec := channel(&b, "cc-kling-4.5-1080", "1080p", "all", "second", "0.45")
+	oReq := channel(&b, "cc-kling-4.5-t-1080", "1080p", "all", "request", "4.60")
+	for i := range b.SKUs {
+		b.SKUs[i].Min, b.SKUs[i].Max = 5, 45
+		if b.SKUs[i].ID == "cc-kling-4.5-1080" {
+			b.SKUs[i].Low, b.SKUs[i].High = "0.23", "0.90"
+		} else {
+			b.SKUs[i].Low, b.SKUs[i].High = "2.30", "9.20"
+		}
+	}
+	oSec.Price = 0.20
+
+	props := replay(t, b, oSec, oReq)
+	if len(props) != 1 {
+		t.Fatalf("expected 1 proposal, got %d", len(props))
+	}
+	p := props[0]
+	var z Payload
+	if err := json.Unmarshal(p.Video, &z); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if p.Risk != plugin.L2 {
+		t.Fatalf("price drop must require L2, got %v", p.Risk)
+	}
+	// Baseline cost window refreshed from [0.23, 0.90] to [0.10, 0.40] so Core lifts price_anomaly quarantine.
+	var secSKU SKU
+	for _, s := range z.SKUs {
+		if s.ID == "cc-kling-4.5-1080" {
+			secSKU = s
+		}
+	}
+	if secSKU.Low != "0.10" || secSKU.High != "0.40" {
+		t.Fatalf("expected refreshed baseline [0.10, 0.40], got [%s, %s]", secSKU.Low, secSKU.High)
+	}
+	// Retail price drops to hybrid ramp: 0.36/s + 8.30 + 0.09/s.
+	gotTiers := z.Updates[0].Tiers
+	if gotTiers["1080p"] != "0.36" || gotTiers["1080p:base"] != "8.30" || gotTiers["1080p:step"] != "0.09" {
+		t.Fatalf("expected hybrid ramp 0.36 / 8.30+0.09, got %v", gotTiers)
+	}
+	if !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return o.Lower }) {
+		t.Fatalf("expected Lower=true on price drop for 7-day drop cooldown")
+	}
+	if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
+		t.Fatalf("CheckPlan failed: %v", err)
+	}
+}
+
+func TestSKUMinSecondsDescriptionParsingPreventsShortClipLoss(t *testing.T) {
+	lo, hi := parseSKUDurationBounds("可灵 4.5 1080P 按秒计费，时长 10-45s，最低10秒", 5, 45)
+	if lo != 10 || hi != 45 {
+		t.Fatalf("want 10-45, got %d-%d", lo, hi)
+	}
+	// When cc-kling-4.5-1080 is min 10s (0.20/s) and cc-kling-4.5-t-1080 covers 5-45s (4.60/req),
+	// 5-9s can only route via 4.60/req; pricing must NOT sell 5s at 5*0.36=1.80 (huge loss!).
+	b := legacy("kling-4.5", "per_second", 0, map[string]N{"1080p": "0.81"}, "1080p")
+	b.Model.Family = "kling"
+	b.Model.Adapter = "cc_kling_v1"
+	b.Model.Min, b.Model.Max, b.Model.Default = 5, 45, 5
+	oSec := channel(&b, "cc-kling-4.5-1080", "1080p", "all", "second", "0.45")
+	oReq := channel(&b, "cc-kling-4.5-t-1080", "1080p", "all", "request", "4.60")
+	for i := range b.SKUs {
+		b.SKUs[i].Min, b.SKUs[i].Max = 5, 45
+		if b.SKUs[i].ID == "cc-kling-4.5-1080" {
+			b.SKUs[i].Low, b.SKUs[i].High = "0.23", "0.90"
+		} else {
+			b.SKUs[i].Low, b.SKUs[i].High = "2.30", "9.20"
+		}
+	}
+	oSec.Price = 0.20
+	oSec.Description = "可灵 4.5 1080P，最低10秒，按秒计费"
+
+	p := replay(t, b, oSec, oReq)[0]
+	var z Payload
+	if err := json.Unmarshal(p.Video, &z); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	var foundMin int
+	for _, s := range z.SKUs {
+		if s.ID == "cc-kling-4.5-1080" {
+			foundMin = s.Min
+		}
+	}
+	if foundMin != 10 {
+		t.Fatalf("expected parsed SKU.Min=10, got %d", foundMin)
+	}
+	// Because 5-9s has cost 4.60, 5s retail price must clear 4.60 * 1.30 = 5.98!
+	gotPrice := priceAt(z.Updates[0].Tiers, z.Model, "1080p")
+	if !Floor(gotPrice.At(5), "4.60", "1") {
+		t.Fatalf("5s price %s violates 30%% floor against 4.60 cost", gotPrice.At(5))
+	}
+	if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
+		t.Fatalf("CheckPlan failed: %v", err)
+	}
+}
+
+func TestGPT63AstraPricingAdvisorAcceptAndGuardrailFallback(t *testing.T) {
+	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"video_cc": map[string]any{
+					"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1"},
+					"origins":           []string{origin},
+					"resolutions":       []string{"480p", "720p", "1080p", "4k"},
+					"ratios":            []string{"16:9", "9:16", "1:1"},
+					"materials":         []string{"all", "nv"},
+					"min_seconds_bound": 1,
+					"max_seconds_bound": 120,
+				},
+			},
+		})
+	}))
+	defer mainSrv.Close()
+
+	runCase := func(t *testing.T, aiReply pricingAdvisorResponse) (plugin.Proposal, Payload, string, string) {
+		t.Helper()
+		var gotModel, gotEffort string
+		aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Model           string `json:"model"`
+				ReasoningEffort string `json:"reasoning_effort"`
+				ResponseFormat  struct {
+					Type string `json:"type"`
+				} `json:"response_format"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode ai req: %v", err)
+			}
+			gotModel = req.Model
+			gotEffort = req.ReasoningEffort
+			if req.ResponseFormat.Type != "json_schema" {
+				t.Errorf("expected json_schema strict format for gpt-6.3-astra, got %q", req.ResponseFormat.Type)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message": map[string]string{"content": string(plugin.JSON(aiReply))},
+				}},
+			})
+		}))
+		defer aiSrv.Close()
+
+		b := legacy("kling-4.5", "per_second", 0, map[string]N{"1080p": "0.81"}, "1080p")
+		b.Model.Family = "kling"
+		b.Model.Adapter = "cc_kling_v1"
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 45, 5
+		oSec := channel(&b, "cc-kling-4.5-1080", "1080p", "all", "second", "0.45")
+		oReq := channel(&b, "cc-kling-4.5-t-1080", "1080p", "all", "request", "4.60")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 45
+		}
+		oSec.Price = 0.25 // drop triggers repricing
+
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		plg := &Plugin{
+			Main: mainclient.New(mainSrv.URL, "adm_sc_1234567890", strings.Repeat("s", 32), "site", 60, nil),
+			AI: Analyzer{
+				Base:                  aiSrv.URL + "/v1",
+				Key:                   "sk-test-astra",
+				Model:                 "gpt-6.3-astra",
+				ReasoningEffort:       "medium",
+				PricingAdvisorEnabled: true,
+				HTTP:                  aiSrv.Client(),
+			},
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{oSec, oReq}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 {
+			t.Fatalf("propose: err=%v len=%d", err, len(props))
+		}
+		var z Payload
+		if err := json.Unmarshal(props[0].Video, &z); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		return props[0], z, gotModel, gotEffort
+	}
+
+	t.Run("accepts compliant gpt-6.3-astra medium strategy", func(t *testing.T) {
+		p, z, model, effort := runCase(t, pricingAdvisorResponse{
+			Summary: "短片按秒+92%赚足利润，长片过拐点走缓坡递增避免虚高",
+			Tiers: []pricingTierOutput{{
+				Resolution: "1080p",
+				Mode:       "hybrid_ramp",
+				PerSec:     "0.48",
+				Base:       "8.50",
+				Step:       "0.10",
+				Rationale:  "5-17s 按秒 0.48/s (+92%)，18-45s 缓坡增至 12.50 元 (+172%)",
+			}},
+		})
+		if model != "gpt-6.3-astra" || effort != "medium" {
+			t.Fatalf("expected gpt-6.3-astra/medium, got %s/%s", model, effort)
+		}
+		got := z.Updates[0].Tiers
+		if got["1080p"] != "0.48" || got["1080p:base"] != "8.50" || got["1080p:step"] != "0.10" {
+			t.Fatalf("expected AI advised prices adopted, got %v", got)
+		}
+		if p.View == nil || !slices.ContainsFunc(p.View.Notes, func(s string) bool {
+			return strings.Contains(s, "gpt-6.3-astra/medium") && strings.Contains(s, "短片按秒+92%")
+		}) {
+			t.Fatalf("expected AI rationale note in card view, got %+v", p.View)
+		}
+		if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
+			t.Fatalf("CheckPlan failed: %v", err)
+		}
+	})
+
+	t.Run("rejects sub-30pct floor AI suggestion and safely falls back to baseline", func(t *testing.T) {
+		p, z, _, _ := runCase(t, pricingAdvisorResponse{
+			Summary: "低价促销",
+			Tiers: []pricingTierOutput{{
+				Resolution: "1080p",
+				Mode:       "per_second",
+				PerSec:     "0.30", // 0.30 / 0.25 = +20% < 30% hard floor!
+				Base:       "",
+				Step:       "",
+				Rationale:  "20% markup",
+			}},
+		})
+		// Must fall back to deterministic baseline: 0.25*1.8=0.45/s + 8.30 + 0.09/s.
+		got := z.Updates[0].Tiers
+		if got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.09" {
+			t.Fatalf("expected deterministic fallback 0.45 / 8.30+0.09, got %v", got)
+		}
+		if p.View == nil || !slices.ContainsFunc(p.View.Notes, func(s string) bool {
+			return strings.Contains(s, "定价回退提示")
+		}) {
+			t.Fatalf("expected fallback note in card view, got %+v", p.View)
+		}
+		if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
+			t.Fatalf("CheckPlan failed: %v", err)
+		}
+	})
+}

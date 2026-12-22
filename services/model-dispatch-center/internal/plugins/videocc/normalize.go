@@ -133,6 +133,8 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	conflicts := map[string]bool{}
 	present := map[string]bool{}
 	presentTier := map[string]bool{}
+	presentSecTier := map[string]bool{}
+	presentReqTier := map[string]bool{}
 	for _, raw := range feed.Data {
 		id := strings.TrimSpace(raw.Name)
 		if id == "" || len(owners[id]) == 0 && (len(id) > 128 || !names.MatchString(id)) {
@@ -168,21 +170,40 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				continue
 			}
 			present[x.Model] = true // Conflict is not evidence of absence.
-			presentTier[x.Model+":"+x.Res] = true
+			tierKey := x.Model + ":" + x.Res
+			presentTier[tierKey] = true
+			if x.Unit == "second" {
+				presentSecTier[tierKey] = true
+			} else if x.Unit == "request" {
+				presentReqTier[tierKey] = true
+			}
 			at, retired := m.ArchivedResolutions[x.Res]
 			restoreTier := retired && x.Status == "archived" && x.ArchivedAt != nil && x.ArchivedAt.Equal(at)
 			if conflicts[id] || m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && x.Status != "active" && x.Status != "canary" {
 				continue
 			}
-			o := plugin.Observation{Model: x.Model, SKU: id, Tier: x.Model + ":" + x.Res, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
+			o := plugin.Observation{Model: x.Model, SKU: id, Tier: tierKey, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
 			o.Internal = exists && slices.Contains(m.Res, x.Res) && m.Mode == "per_second" && x.Unit == "request"
 			material := row.material
 			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
 				material = x.Material
 			}
+			skuMin, skuMax := x.Min, x.Max
+			if exists && m.Min > 0 && m.Max >= m.Min {
+				parsedMin, parsedMax := parseSKUDurationBounds(row.Description, m.Min, m.Max)
+				if known {
+					if parsedMin != m.Min || parsedMax != m.Max {
+						skuMin, skuMax = parsedMin, parsedMax
+					} else if x.Min == 0 || x.Max == 0 {
+						skuMin, skuMax = m.Min, m.Max
+					}
+				} else {
+					skuMin, skuMax = parsedMin, parsedMax
+				}
+			}
 			if known {
 				o.Previous = []N{x.Cost}
-				o.Structural = x.Material != "" && x.Material != material
+				o.Structural = x.Material != "" && x.Material != material || (skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max))
 				o.Repair = m.Status != "delisted" && needsRepair(m)
 				if restoreTier {
 					o.RestoreRes, o.Structural, o.Risk = x.Res, true, plugin.L2
@@ -192,7 +213,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					}
 				}
 			}
-			x.Cost, x.Material = row.cost, material
+			x.Cost, x.Material, x.Min, x.Max = row.cost, material, skuMin, skuMax
 			family, _, _ := strings.Cut(x.Model, "-")
 			if exists {
 				family = m.Family
@@ -208,6 +229,96 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			x.Cost = ""
 			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, m}))
 			out = append(out, o)
+		}
+	}
+	// Detect per-second tier degradation to per-request-only (e.g. cc-sd2.5-720 delisted leaving only cc-sd2.5-t-720),
+	// floor violations, or severe hybrid-overprice distortion on dispatch-managed cards.
+	if len(out) > 0 {
+		degradedTier := map[string]bool{}
+		for _, id := range slices.Sorted(maps.Keys(models)) {
+			m := models[id]
+			if m.Status != "active" && m.Status != "canary" {
+				continue
+			}
+			for _, res := range m.Res {
+				tierKey := id + ":" + res
+				if presentSecTier[tierKey] || !presentReqTier[tierKey] {
+					continue
+				}
+				hadActiveSec := slices.ContainsFunc(reg.SKUs, func(x SKU) bool {
+					return x.Model == id && x.Res == res && x.Unit == "second" && (x.Status == "active" || x.Status == "canary") && !conflicts[x.ID]
+				})
+				if hadActiveSec {
+					degradedTier[tierKey] = true
+				}
+			}
+		}
+		// Check whether any dispatch-managed active tier violates the 30% floor or has severe hybrid overpricing (> overpriceRequest).
+		needsRepriceTier := map[string]bool{}
+		floor := v.Rules.Floor()
+		for _, id := range slices.Sorted(maps.Keys(models)) {
+			m := models[id]
+			if m.Status != "active" && m.Status != "canary" {
+				continue
+			}
+			base := modelBase(reg, groups, id)
+			// Build live SKU snapshot for this model using current upstream offers.
+			livePayload := Payload{Model: m}
+			for _, x := range base.SKUs {
+				if !live(x) {
+					continue
+				}
+				row, ok := physical[x.ID]
+				if !ok || conflicts[x.ID] {
+					continue
+				}
+				x.Cost = row.cost
+				if parsedMin, parsedMax := parseSKUDurationBounds(row.Description, m.Min, m.Max); parsedMin != m.Min || parsedMax != m.Max {
+					x.Min, x.Max = parsedMin, parsedMax
+				}
+				livePayload.SKUs = append(livePayload.SKUs, x)
+			}
+			if len(livePayload.SKUs) == 0 {
+				continue
+			}
+			for _, g := range base.Groups {
+				if !appliesTo(g, m, false) || len(g.Cards) != 1 {
+					continue
+				}
+				card := g.Cards[0]
+				if card.Owner != "dispatch" || (card.Lock != nil && time.Now().Before(*card.Lock)) {
+					continue
+				}
+				tmap := tiers(card)
+				for _, res := range m.Res {
+					tierKey := id + ":" + res
+					curPrice := priceAt(tmap, m, res)
+					tp := tierPayload(livePayload, res, base)
+					if !curPrice.Valid() || !coverageAt(tp, res, curPrice, g.Factor, floor) {
+						needsRepriceTier[tierKey] = true
+						continue
+					}
+					if presentSecTier[tierKey] && presentReqTier[tierKey] && curPrice.Shape() == "per_second" {
+						if isTierOverpriced(tp, res, curPrice, v.Rules) {
+							needsRepriceTier[tierKey] = true
+						}
+					}
+				}
+			}
+		}
+		for i := range out {
+			tierKey := out[i].Tier
+			if degradedTier[tierKey] {
+				out[i].Internal = false
+				out[i].Structural = true
+				out[i].Risk = max(out[i].Risk, plugin.L2)
+				out[i].Capability = plugin.Hash(plugin.JSON([]any{out[i].Capability, "per_second_degraded"}))
+			} else if needsRepriceTier[tierKey] && !out[i].NewModel && !out[i].Restore {
+				out[i].Internal = false
+				out[i].Structural = true
+				out[i].Risk = max(out[i].Risk, plugin.L2)
+				out[i].Capability = plugin.Hash(plugin.JSON([]any{out[i].Capability, "tariff_reprice_needed", v.Rules.Floor(), v.Rules.OverpriceRequest()}))
+			}
 		}
 	}
 	if len(out) > 0 {
