@@ -120,13 +120,29 @@ func TestConfig(t *testing.T) {
 	})
 	t.Run("price watch overrides and bounds", func(t *testing.T) {
 		t.Setenv("PRICE_WATCH_ENABLED", "false")
+		t.Setenv("KIE_WATCH_ENABLED", "false")
+		t.Setenv("KIE_HTTP_PROXY", "http://127.0.0.1:18921")
 		t.Setenv("GOODPUT_WATCH_INTERVAL", "15m")
 		t.Setenv("KIE_WATCH_INTERVAL", "45m")
 		t.Setenv("GOODPUT_WATCH_MODELS", "minimax/h3,wan/wan2.7-image")
 		c, err := Load(f)
-		if err != nil || c.PriceWatch.Enabled || c.PriceWatch.GoodPutInterval != 15*time.Minute || c.PriceWatch.KieInterval != 45*time.Minute || len(c.PriceWatch.GoodPutModels) != 2 {
+		if err != nil || c.PriceWatch.Enabled || !c.PriceWatch.KieDisabled || c.PriceWatch.KieProxy != "http://127.0.0.1:18921" || c.PriceWatch.GoodPutInterval != 15*time.Minute || c.PriceWatch.KieInterval != 45*time.Minute || len(c.PriceWatch.GoodPutModels) != 2 {
 			t.Fatalf("unexpected pricewatch config: err=%v cfg=%+v", err, c.PriceWatch)
 		}
+		t.Setenv("KIE_HTTP_PROXY", "socks5://127.0.0.1:18921")
+		if _, err := Load(f); err == nil {
+			t.Fatal("non-http KIE_HTTP_PROXY should fail")
+		}
+		t.Setenv("KIE_HTTP_PROXY", "http://127.0.0.1:18921/path")
+		if _, err := Load(f); err == nil {
+			t.Fatal("KIE_HTTP_PROXY with path should fail")
+		}
+		t.Setenv("KIE_HTTP_PROXY", "http://127.0.0.1:18921")
+		t.Setenv("KIE_WATCH_ENABLED", "notabool")
+		if _, err := Load(f); err == nil {
+			t.Fatal("invalid KIE_WATCH_ENABLED should fail")
+		}
+		t.Setenv("KIE_WATCH_ENABLED", "true")
 		t.Setenv("GOODPUT_WATCH_INTERVAL", "10s")
 		if _, err := Load(f); err == nil {
 			t.Fatal("too-short goodput watch interval should fail")

@@ -86,9 +86,11 @@ type Config struct {
 	GoodPutCatalogURL string
 	GoodPutInterval   time.Duration
 	GoodPutModels     []string
+	KieDisabled       bool
 	KiePricingURL     string
 	KieDetailBaseURL  string
 	KieInterval       time.Duration
+	KieProxy          string
 }
 
 func (c Config) normalized() Config {
@@ -115,11 +117,12 @@ func (c Config) normalized() Config {
 }
 
 type Watcher struct {
-	HTTP   *http.Client
-	Store  Store
-	Notify Notifier
-	Config Config
-	Now    func() time.Time
+	HTTP    *http.Client
+	KieHTTP *http.Client
+	Store   Store
+	Notify  Notifier
+	Config  Config
+	Now     func() time.Time
 
 	mu              sync.Mutex
 	goodPutFailures int
@@ -141,6 +144,13 @@ func New(httpClient *http.Client, st Store, notify Notifier, cfg Config) *Watche
 	}
 }
 
+func (w *Watcher) kieClient() *http.Client {
+	if w != nil && w.KieHTTP != nil {
+		return w.KieHTTP
+	}
+	return w.HTTP
+}
+
 func (w *Watcher) now() time.Time {
 	if w != nil && w.Now != nil {
 		return w.Now()
@@ -155,15 +165,18 @@ func (w *Watcher) Run(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		w.runLoop(ctx, "goodput", w.Config.GoodPutInterval, w.CheckGoodPutOnce)
 	}()
-	go func() {
-		defer wg.Done()
-		w.runLoop(ctx, "kie", w.Config.KieInterval, w.CheckKieOnce)
-	}()
+	if !w.Config.KieDisabled {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.runLoop(ctx, "kie", w.Config.KieInterval, w.CheckKieOnce)
+		}()
+	}
 	wg.Wait()
 }
 
@@ -449,7 +462,8 @@ var (
 )
 
 func (w *Watcher) CheckKieOnce(ctx context.Context) error {
-	pricingHTML, err := w.fetchURL(ctx, w.Config.KiePricingURL, "text/html")
+	client := w.kieClient()
+	pricingHTML, err := w.fetchURLWithClient(ctx, client, w.Config.KiePricingURL, "text/html")
 	if err != nil {
 		w.recordFailure(ctx, "Kie.ai 上游价目", &w.kieFailures, &w.kieDownSent, err)
 		return err
@@ -459,7 +473,7 @@ func (w *Watcher) CheckKieOnce(ctx context.Context) error {
 		if _, loaded := detailPages[target.PagePath]; loaded {
 			continue
 		}
-		pageHTML, pageErr := w.fetchURL(ctx, w.Config.KieDetailBaseURL+target.PagePath, "text/html")
+		pageHTML, pageErr := w.fetchURLWithClient(ctx, client, w.Config.KieDetailBaseURL+target.PagePath, "text/html")
 		if pageErr != nil {
 			w.recordFailure(ctx, "Kie.ai 上游价目", &w.kieFailures, &w.kieDownSent, pageErr)
 			return pageErr
@@ -688,6 +702,13 @@ func diffKieSnapshots(prev, curr KieSnapshot) ([]string, bool) {
 // --- Common Helpers ---
 
 func (w *Watcher) fetchURL(ctx context.Context, rawURL, accept string) ([]byte, error) {
+	return w.fetchURLWithClient(ctx, w.HTTP, rawURL, accept)
+}
+
+func (w *Watcher) fetchURLWithClient(ctx context.Context, client *http.Client, rawURL, accept string) ([]byte, error) {
+	if client == nil {
+		client = w.HTTP
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
@@ -698,7 +719,7 @@ func (w *Watcher) fetchURL(ctx context.Context, rawURL, accept string) ([]byte, 
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	resp, err := w.HTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

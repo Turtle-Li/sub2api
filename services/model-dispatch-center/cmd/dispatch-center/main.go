@@ -112,6 +112,9 @@ func run(c config.Config) error {
 	wg.Go(func() { k.Run(ctx, c.Poll) })
 	if c.PriceWatch.Enabled {
 		pw := pricewatch.New(public, db, fs, c.PriceWatch)
+		if c.PriceWatch.KieProxy != "" {
+			pw.KieHTTP = mainclient.HTTP(c.PriceWatch.KieProxy)
+		}
 		wg.Go(func() { pw.Run(ctx) })
 	}
 	if c.FeishuLongConn {

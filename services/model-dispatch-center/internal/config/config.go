@@ -303,6 +303,13 @@ func Load(path string) (c Config, err error) {
 		}
 		c.PriceWatch.GoodPutModels = models
 	}
+	if v := get("KIE_WATCH_ENABLED"); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return c, errors.New("invalid KIE_WATCH_ENABLED")
+		}
+		c.PriceWatch.KieDisabled = !b
+	}
 	if v := get("KIE_PRICING_URL"); v != "" {
 		if _, ok := endpoint(v); !ok {
 			return c, errors.New("invalid KIE_PRICING_URL")
@@ -321,6 +328,13 @@ func Load(path string) (c Config, err error) {
 			return c, errors.New("invalid KIE_WATCH_INTERVAL")
 		}
 		c.PriceWatch.KieInterval = d
+	}
+	if v := get("KIE_HTTP_PROXY"); v != "" {
+		p, perr := url.Parse(v)
+		if perr != nil || p.Hostname() == "" || p.Scheme != "http" && p.Scheme != "https" || p.RawQuery != "" || p.Fragment != "" || p.Path != "" {
+			return c, errors.New("invalid KIE_HTTP_PROXY")
+		}
+		c.PriceWatch.KieProxy = v
 	}
 	for k := range m {
 		if !strings.HasPrefix(k, "LITESTREAM_") {

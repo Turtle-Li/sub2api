@@ -250,6 +250,112 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestKieUsesDedicatedHTTPClientAndCanBeDisabled(t *testing.T) {
+	var mu sync.Mutex
+	var defaultHits, kieHits int
+
+	wrapNext := func(inner string) string {
+		return `<html><body><script id="__NEXT_DATA__" type="application/json">` + inner + `</script></body></html>`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/goodput":
+			_, _ = w.Write([]byte(`{"models":[{"public_model":"minimax/h3","price":{"mode":"meter","currency":"CNY","meter_prices":[{"meter":"video_seconds","unit":"second","pricing_mode":"meter_discount","price_per_unit":"0.09","list_price_per_unit":"0.5","discount_ratio":"0.18"}]}}]}`))
+		case "/pricing":
+			_, _ = w.Write([]byte(wrapNext(`{"props":{"pageProps":{"pricingIndex":{"rows":[
+				{"name":"seedream 5.5","href":"/seedream-5-5","fromUsd":"0.0072","fromCredits":"1.44","unit":"per image","variants":12},
+				{"name":"wan 2.7 image","href":"/wan-2-7-image","fromUsd":"0.024","fromCredits":"4.8","unit":"per image","variants":1},
+				{"name":"wan 2.7 image pro","href":"/wan-2-7-image","fromUsd":"0.06","fromCredits":"12","unit":"per image","variants":1},
+				{"name":"Suno","href":"/music-api","fromUsd":"0.002","fromCredits":"0.4","unit":"per request","variants":29}
+			]}}}}`)))
+		case "/seedream-5-5":
+			_, _ = w.Write([]byte(wrapNext(`{"props":{"pageProps":{"pageData":{"groupData":[
+				{"userPath":"seedream","path":"5-5-text-to-image","pricingDesc":"3.6 credits ($0.018)"},
+				{"userPath":"seedream","path":"5-5-image-to-image","pricingDesc":"6.3 credits ($0.0315)"}
+			]}}}}`)))
+		case "/wan-2-7-image":
+			_, _ = w.Write([]byte(wrapNext(`{"props":{"pageProps":{"pageData":{"groupData":[
+				{"userPath":"wan","path":"2-7-image","pricingDesc":"4.8 credits ($0.024)"},
+				{"userPath":"wan","path":"2-7-image-pro","pricingDesc":"12 credits ($0.06)"}
+			]}}}}`)))
+		case "/music-api":
+			_, _ = w.Write([]byte(wrapNext(`{"props":{"pageProps":{"pageData":{"groupData":[
+				{"userPath":"ai-music-api","path":"generate","pricingDesc":"12 credits ($0.06)"}
+			]}}}}`)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	baseRT := srv.Client().Transport
+	defaultClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defaultHits++
+		mu.Unlock()
+		return baseRT.RoundTrip(r)
+	})}
+	kieClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		kieHits++
+		mu.Unlock()
+		return baseRT.RoundTrip(r)
+	})}
+
+	st := &memStore{}
+	nt := &memNotifier{}
+	w := New(defaultClient, st, nt, Config{
+		Enabled:           true,
+		GoodPutCatalogURL: srv.URL + "/goodput",
+		GoodPutModels:     []string{"minimax/h3"},
+		KiePricingURL:     srv.URL + "/pricing",
+		KieDetailBaseURL:  srv.URL,
+	})
+	w.KieHTTP = kieClient
+
+	if err := w.CheckGoodPutOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.CheckKieOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotDefault, gotKie := defaultHits, kieHits
+	mu.Unlock()
+	if gotDefault != 1 || gotKie != 4 {
+		t.Fatalf("expected GoodPut on default client (1) and Kie on dedicated client (4), got default=%d kie=%d", gotDefault, gotKie)
+	}
+
+	// Verify KieDisabled skips the Kie loop in Run().
+	mu.Lock()
+	defaultHits, kieHits = 0, 0
+	mu.Unlock()
+	w2 := New(defaultClient, &memStore{}, nt, Config{
+		Enabled:           true,
+		GoodPutCatalogURL: srv.URL + "/goodput",
+		GoodPutInterval:   time.Hour,
+		GoodPutModels:     []string{"minimax/h3"},
+		KieDisabled:       true,
+		KiePricingURL:     srv.URL + "/pricing",
+		KieDetailBaseURL:  srv.URL,
+		KieInterval:       time.Hour,
+	})
+	w2.KieHTTP = kieClient
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	w2.Run(ctx)
+	mu.Lock()
+	gotDefault, gotKie = defaultHits, kieHits
+	mu.Unlock()
+	if gotDefault != 1 || gotKie != 0 {
+		t.Fatalf("expected KieDisabled Run to poll GoodPut once and skip Kie, got default=%d kie=%d", gotDefault, gotKie)
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexString(s, sub) >= 0)
 }
