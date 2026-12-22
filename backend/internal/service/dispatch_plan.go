@@ -153,9 +153,14 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 	}
 	old, exists := current.models[m.ID]
 	p := current.payload
-	// Recompute the payload minimum after removing the last v3 archive. The
-	// operation itself still goes through the existing current/required gate.
-	p.RequiredCapability = min(2, max(b.Required, p.RequiredCapability))
+	// Recompute the payload minimum after removing the last v3 archive, while
+	// preserving v4 once any live v4 tariff semantics are active (group-level
+	// hybrid/reverse cards live outside the registry payload).
+	if current.payload.RequiredCapability >= 4 || b.Required >= 4 {
+		p.RequiredCapability = 4
+	} else {
+		p.RequiredCapability = min(2, max(b.Required, p.RequiredCapability))
+	}
 	p.Models = slices.Clone(p.Models)
 	p.SKUs = slices.Clone(p.SKUs)
 	switch b.Action {
@@ -521,37 +526,41 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 				continue
 			}
 			oldHasSec, oldHasBS, oldValid := validCCTierTariffKeys(prices, res)
+			oldHasLegacySec := !oldHasSec && (oldTariff.userSecondPrice(res, false) > 0 || oldTariff.userSecondPrice(res, true) > 0)
+			if oldHasLegacySec {
+				oldHasSec = true
+				oldValid = true
+			}
 			newHasSec, newHasBS, newValid := validCCTierTariffKeys(u.Tiers, res)
 			if !oldValid || !newValid {
 				continue
 			}
 			shapeChanged := oldHasSec != newHasSec || oldHasBS != newHasBS
-			keysChanged := shapeChanged ||
+			keysChanged := shapeChanged || oldHasLegacySec ||
 				(oldHasSec && prices[res] != u.Tiers[res]) ||
 				(oldHasBS && (prices[res+":base"] != u.Tiers[res+":base"] || prices[res+":step"] != u.Tiers[res+":step"]))
 			rampShift := (oldHasBS || newHasBS) && old.MinSeconds != m.MinSeconds
 			if !keysChanged && !rampShift {
 				continue
 			}
-			if shapeChanged {
-				p.deny("tariff_shape_change_requires_l2")
-			}
 			var anyLower, anyHigher bool
 			loSec := max(old.MinSeconds, m.MinSeconds)
 			hiSec := min(old.MaxSeconds, m.MaxSeconds)
-			for sec := loSec; sec <= hiSec; sec++ {
-				_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
-				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, false)
-				if ok1 && ok2 {
-					if newU < oldU {
-						anyLower = true
-					} else if newU > oldU {
-						anyHigher = true
+			for _, hasVideo := range []bool{false, true} {
+				for sec := loSec; sec <= hiSec; sec++ {
+					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, hasVideo)
+					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, m.MinSeconds, hasVideo)
+					if ok1 && ok2 {
+						if newU < oldU {
+							anyLower = true
+						} else if newU > oldU {
+							anyHigher = true
+						}
 					}
 				}
 			}
 			// Also detect component-level decrease when shape is unchanged (e.g. lowering step while raising base).
-			if !shapeChanged {
+			if !shapeChanged && !oldHasLegacySec {
 				for _, tk := range []string{res, res + ":base", res + ":step"} {
 					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] < prices[tk] {
 						anyLower = true
@@ -561,10 +570,16 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 					}
 				}
 			}
-			if !keysChanged && !anyLower && !anyHigher {
+			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
 				continue
 			}
-			ladderOnly := !shapeChanged && !anyHigher && anyLower && func() bool {
+			if c != nil && c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) && !slices.Contains(p.Blockers, "card_locked") {
+				p.block("card_locked")
+			}
+			if shapeChanged {
+				p.deny("tariff_shape_change_requires_l2")
+			}
+			ladderOnly := !shapeChanged && !oldHasLegacySec && !anyHigher && anyLower && func() bool {
 				for _, tk := range []string{res, res + ":base", res + ":step"} {
 					if prices[tk] > 0 && u.Tiers[tk] > 0 && u.Tiers[tk] != prices[tk] {
 						if !isTierLadderCorrection(b.Action, old, m, prices, u.Tiers, tk) {
@@ -578,7 +593,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 				p.deny("tier_ladder_reprice_requires_l2")
 			}
 			var recentChange, recentCut bool
-			if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step").Scan(&recentChange, &recentCut); err != nil {
+			if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier IN ($3,$4,$5,$6,$7,$8) AND created_at>now()-interval '7 days'`, g.ID, m.ID, res, res+":base", res+":step", res+":nv:second", res+":all:second", res+":av:second").Scan(&recentChange, &recentCut); err != nil {
 				return p, nil, err
 			}
 			p.checkCooldown(recentChange, recentCut, anyLower)

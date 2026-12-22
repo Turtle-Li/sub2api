@@ -324,7 +324,7 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 
 - 仅已满足 CC 专用能力与源站限制的账号可配置 `credentials.cc_sku_policy`，例如 `{"mode":"registry_managed","allowed_families":["seedance"],"allowed_adapters":["cc_seedance_v1"],"denied_skus":["cc-example"],"policy_revision":1}`。默认 `exact` 保留原行为（映射非空须有完全相等的 SKU → SKU，无通配或改写；未配置或空映射仍限 CC 专用账号）。`registry_managed` 免枚举，不免当前/候选注册表、协议、家族、源站、状态与分组校验。两模式均先拒绝黑名单，非空家族和适配器列表均须命中；未知模式拒绝。`policy_revision` 可选非负 int64。
 - 只取成功目录中包含 `default` 的行，`model_price × group_ratio.default` 十进制乘法四舍五入至 6 位，倍率缺失按 1，非法倍率拒绝；描述含独立的 `0视频`（可有空格）标为 `nv`，否则 `all`。同 SKU 同成本同材质合并，不一致隔离该 SKU。`catalog_state` 的目录状态 `fresh / uninitialized / stale`，SKU 还可为 `conflicting`。默认 TTL 30 分钟，冷启动或过期时拒绝新付费提交及预约（503），冲突 SKU 不可用；健康备选可用。不以静态成本兜底，不影响旧任务轮询、归档、下载、结算。
-- 能力 v3：按完整候选 payload 推导最低 `required_capability`（4k 或整模型下架字段至少 2，含 `archived_resolutions`、`archived_at` 或归档 SKU 时至少 3），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
+- 能力 v4：按完整候选 payload 及分组价卡语义推导最低 `required_capability`（4k 或整模型下架字段至少 2；含 `archived_resolutions`、`archived_at` 或归档 SKU 至少 3；含 `disabled` 退化按秒 SKU、三键混合缓坡 `{res, res:base, res:step}` 或默认 `base_plus_second` 下的单档按秒覆盖至少 4），客户端不能降级，任一活跃 gateway/worker 版本不足即阻断；一旦生产注册表进入 v4（存在在售 v4 分组价卡语义），后续修订持续保留 v4 能力下限直至所有旧版本节点排空。历史 seed 与其它 revision 同样从不可变数据库 payload 读取。Seedance v1 必须支持帧和媒体、帧与参考互斥，禁止组合；Kling 维持帧版与多图参考版分离。所有 active/canary SKU 的分辨率必须由模型声明，减少已有档位必须额外通过 §4.3 的缺失证据双检。
 - `(group_id, model_id, tier)` 滚动 24h 内再次改价 `price_change_cooldown`，7 天内再次降价 `price_decrease_cooldown`，两者均为 Plan/Apply 硬阻断，不因 L2 跳过。
 
 ### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）

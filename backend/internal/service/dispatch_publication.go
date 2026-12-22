@@ -40,12 +40,17 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 				continue
 			}
 			oldSec, oldBS, oldOK := validCCTierTariffKeys(original, res)
+			oldHasLegacySec := !oldSec && (oldTariff.userSecondPrice(res, false) > 0 || oldTariff.userSecondPrice(res, true) > 0)
+			if oldHasLegacySec {
+				oldSec = true
+				oldOK = true
+			}
 			newSec, newBS, newOK := validCCTierTariffKeys(updated, res)
 			if !oldOK || !newOK {
 				continue
 			}
 			shapeChanged := oldSec != newSec || oldBS != newBS
-			keysChanged := shapeChanged ||
+			keysChanged := shapeChanged || oldHasLegacySec ||
 				(oldSec && original[res] != updated[res]) ||
 				(oldBS && (original[res+":base"] != updated[res+":base"] || original[res+":step"] != updated[res+":step"]))
 			rampShift := (oldBS || newBS) && old.MinSeconds != nextModel.MinSeconds
@@ -55,18 +60,20 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 			var anyLower, anyHigher bool
 			loSec := max(old.MinSeconds, nextModel.MinSeconds)
 			hiSec := min(old.MaxSeconds, nextModel.MaxSeconds)
-			for sec := loSec; sec <= hiSec; sec++ {
-				_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, false)
-				_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, nextModel.MinSeconds, false)
-				if ok1 && ok2 {
-					if newU < oldU {
-						anyLower = true
-					} else if newU > oldU {
-						anyHigher = true
+			for _, hasVideo := range []bool{false, true} {
+				for sec := loSec; sec <= hiSec; sec++ {
+					_, _, _, _, oldU, ok1 := oldTariff.resolveUserCharge(res, sec, old.MinSeconds, hasVideo)
+					_, _, _, _, newU, ok2 := newTariff.resolveUserCharge(res, sec, nextModel.MinSeconds, hasVideo)
+					if ok1 && ok2 {
+						if newU < oldU {
+							anyLower = true
+						} else if newU > oldU {
+							anyHigher = true
+						}
 					}
 				}
 			}
-			if !anyLower && !shapeChanged {
+			if !anyLower && !shapeChanged && !oldHasLegacySec {
 				for _, tk := range []string{res, res + ":base", res + ":step"} {
 					if original[tk] > 0 && updated[tk] > 0 && updated[tk] < original[tk] {
 						anyLower = true
@@ -74,7 +81,7 @@ func recordPublication(ctx context.Context, tx *sql.Tx, revision string, v *disp
 					}
 				}
 			}
-			if !keysChanged && !anyLower && !anyHigher {
+			if !shapeChanged && !anyLower && !anyHigher && !(keysChanged && !oldHasLegacySec) {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO dispatch_price_changes(revision_id,group_id,model_id,tier,decrease) VALUES($1,$2,$3,$4,$5)`, revision, u.Group, modelID, res, anyLower); err != nil {

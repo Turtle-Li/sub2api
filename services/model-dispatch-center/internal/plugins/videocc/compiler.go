@@ -251,7 +251,10 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			if !slices.Contains(c.Video.Materials, x.Material) || x.Unit != "request" && x.Unit != "second" {
 				return p, policyReason("%s 档位 SKU %s 的素材 %q 或计费单位 %q 不受支持。", x.Res, x.ID, x.Material, short(x.Unit))
 			}
-			skuMin, skuMax := parseSKUDurationBounds(addDesc[x.ID], m.Min, m.Max)
+			skuMin, skuMax, durationOK := parseSKUDurationBounds(addDesc[x.ID], m.Min, m.Max)
+			if !durationOK {
+				return p, policyReason("%s 档位 SKU %s 的上游时长限制与模型区间（%d–%d 秒）无交集。", x.Res, x.ID, m.Min, m.Max)
+			}
 			x.Min = skuMin
 			x.Max = skuMax
 			x.Granularity = "per_" + x.Unit

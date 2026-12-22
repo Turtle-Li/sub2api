@@ -94,20 +94,21 @@ var (
 )
 
 // parseSKUDurationBounds extracts SKU-specific duration constraints (e.g. "最低10秒",
-// "时长 10-45s") from an upstream SKU description. It only tightens bounds within
-// [modelMin, modelMax] so a single SKU note can never over-advertise beyond the model spec.
-func parseSKUDurationBounds(desc string, modelMin, modelMax int) (int, int) {
-	lo, hi := modelMin, modelMax
-	if lo < 1 || hi < lo {
-		return lo, hi
+// "时长 10-45s") from an upstream SKU description and intersects them with [modelMin, modelMax].
+// It returns ok=false when an explicit upstream duration constraint has zero overlap with
+// the model's orderable duration window so the caller can quarantine rather than silently fall back.
+func parseSKUDurationBounds(desc string, modelMin, modelMax int) (int, int, bool) {
+	if modelMin < 1 || modelMax < modelMin {
+		return modelMin, modelMax, true
 	}
+	lo, hi := modelMin, modelMax
 	if m := skuRangeSecondsRE.FindStringSubmatch(desc); len(m) == 3 {
 		if a, e1 := strconv.Atoi(m[1]); e1 == nil {
 			if b, e2 := strconv.Atoi(m[2]); e2 == nil && a >= 1 && b >= a {
-				if a > lo && a <= hi {
+				if a > lo {
 					lo = a
 				}
-				if b < hi && b >= lo {
+				if b < hi {
 					hi = b
 				}
 			}
@@ -118,16 +119,23 @@ func parseSKUDurationBounds(desc string, modelMin, modelMax int) (int, int) {
 		if raw == "" {
 			raw = m[2]
 		}
-		if a, err := strconv.Atoi(raw); err == nil && a > lo && a <= hi {
-			lo = a
+		if a, err := strconv.Atoi(raw); err == nil && a >= 1 {
+			if a > lo {
+				lo = a
+			}
 		}
 	}
 	if m := skuMaxSecondsRE.FindStringSubmatch(desc); len(m) == 2 {
-		if b, err := strconv.Atoi(m[1]); err == nil && b < hi && b >= lo {
-			hi = b
+		if b, err := strconv.Atoi(m[1]); err == nil && b >= 1 {
+			if b < hi {
+				hi = b
+			}
 		}
 	}
-	return lo, hi
+	if lo > hi {
+		return 0, 0, false
+	}
+	return lo, hi, true
 }
 
 func unfamiliar(text string) bool {

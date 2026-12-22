@@ -166,9 +166,9 @@ func TestLargePriceDropRefreshesBaselineAndBreaksRaiseOnly(t *testing.T) {
 }
 
 func TestSKUMinSecondsDescriptionParsingPreventsShortClipLoss(t *testing.T) {
-	lo, hi := parseSKUDurationBounds("可灵 4.5 1080P 按秒计费，时长 10-45s，最低10秒", 5, 45)
-	if lo != 10 || hi != 45 {
-		t.Fatalf("want 10-45, got %d-%d", lo, hi)
+	lo, hi, ok := parseSKUDurationBounds("可灵 4.5 1080P 按秒计费，时长 10-45s，最低10秒", 5, 45)
+	if !ok || lo != 10 || hi != 45 {
+		t.Fatalf("want 10-45 ok=true, got %d-%d ok=%v", lo, hi, ok)
 	}
 	// When cc-kling-4.5-1080 is min 10s (0.20/s) and cc-kling-4.5-t-1080 covers 5-45s (4.60/req),
 	// 5-9s can only route via 4.60/req; pricing must NOT sell 5s at 5*0.36=1.80 (huge loss!).
@@ -616,6 +616,53 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 		}
 		if len(z.Updates[1].Tiers) != 0 {
 			t.Fatalf("expected healthy locked group 51 left untouched, got %v", z.Updates[1].Tiers)
+		}
+	})
+
+	t.Run("fourth_review_P1-04_disjoint_sku_duration_bounds_quarantined_to_L3", func(t *testing.T) {
+		for _, desc := range []string{"最低45秒", "最多3秒", "支持 40-60 秒"} {
+			if lo, hi, ok := parseSKUDurationBounds(desc, 5, 30); ok {
+				t.Fatalf("expected disjoint duration %q to return ok=false, got %d-%d", desc, lo, hi)
+			}
+		}
+		at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		b := legacy("seedance-2.5", "per_second", 0, map[string]N{"480p": "0.33", "720p:base": "7.60", "720p:step": "0.12"}, "480p")
+		b.Model.Min, b.Model.Max, b.Model.Default = 5, 30, 5
+		b.Model.ArchivedResolutions = map[string]time.Time{"720p": at}
+		o480 := channel(&b, "cc-sd2.5-480", "480p", "all", "second", "0.18")
+		o720Req := channel(&b, "cc-sd2.5-t-720", "720p", "all", "request", "4.20")
+		for i := range b.SKUs {
+			b.SKUs[i].Min, b.SKUs[i].Max = 5, 30
+			if b.SKUs[i].Res == "720p" {
+				b.SKUs[i].Status = "archived"
+				b.SKUs[i].ArchivedAt = &at
+			}
+		}
+		// Returning SKU requires "最低45秒" (disjoint from 5-30s model window).
+		o720Req.Description = "最低45秒，按次计费"
+		cat := plugin.MainCatalog{
+			Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:   plugin.JSON(b.Groups),
+		}
+		obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+			Raw:     plugin.JSON(map[string]any{"success": true, "data": []offer{o480, o720Req}}),
+			Catalog: cat,
+		})
+		if err != nil {
+			t.Fatalf("normalize: %v", err)
+		}
+		var disjoint plugin.Observation
+		for _, o := range obs {
+			if o.SKU == "cc-sd2.5-t-720" {
+				disjoint = o
+			}
+		}
+		if disjoint.Risk != plugin.L3 || !strings.Contains(disjoint.Issue, "无交集") {
+			t.Fatalf("expected L3 disjoint duration issue, got %+v", disjoint)
+		}
+		props, err := plg.Propose(context.Background(), obs, cat)
+		if err != nil || len(props) != 1 || props[0].Risk != plugin.L3 || props[0].Action != "" {
+			t.Fatalf("expected L3 quarantine proposal on disjoint restore, err=%v props=%+v", err, props)
 		}
 	})
 }

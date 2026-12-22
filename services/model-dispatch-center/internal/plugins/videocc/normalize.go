@@ -188,33 +188,43 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
 				material = x.Material
 			}
-			skuMin, skuMax := x.Min, x.Max
+			skuMin, skuMax, durationOK := x.Min, x.Max, true
 			if exists && m.Min > 0 && m.Max >= m.Min {
-				parsedMin, parsedMax := parseSKUDurationBounds(row.Description, m.Min, m.Max)
-				if known {
-					if parsedMin != m.Min || parsedMax != m.Max {
+				parsedMin, parsedMax, ok := parseSKUDurationBounds(row.Description, m.Min, m.Max)
+				durationOK = ok
+				if ok {
+					if known {
+						if parsedMin != m.Min || parsedMax != m.Max {
+							skuMin, skuMax = parsedMin, parsedMax
+						} else if x.Min == 0 || x.Max == 0 {
+							skuMin, skuMax = m.Min, m.Max
+						}
+					} else {
 						skuMin, skuMax = parsedMin, parsedMax
-					} else if x.Min == 0 || x.Max == 0 {
-						skuMin, skuMax = m.Min, m.Max
 					}
-				} else {
-					skuMin, skuMax = parsedMin, parsedMax
 				}
 			}
 			if known {
 				o.Previous = []N{x.Cost}
-				o.Structural = x.Material != "" && x.Material != material || (skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max))
+				o.Structural = x.Material != "" && x.Material != material || !durationOK || (skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max))
 				o.Repair = m.Status != "delisted" && needsRepair(m)
 				if restoreTier {
 					o.RestoreRes, o.Structural, o.Risk = x.Res, true, plugin.L2
 					if material != x.Material {
 						o.Risk = plugin.L3
 						o.Issue = "归档通道素材能力变化，需人工核实。"
+					} else if !durationOK {
+						o.Risk = plugin.L3
+						o.Issue = fmt.Sprintf("归档通道时长限制与模型区间（%d–%d 秒）无交集，需人工核实。", m.Min, m.Max)
 					} else if skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max) {
 						o.Risk = plugin.L3
 						o.Issue = fmt.Sprintf("归档通道时长范围变化（%d–%d 秒 → %d–%d 秒），需人工核实。", x.Min, x.Max, skuMin, skuMax)
 					}
 				}
+			}
+			if !durationOK && o.Risk < plugin.L3 {
+				o.Risk = plugin.L3
+				o.Issue = fmt.Sprintf("%s 档位 SKU %s 的上游时长限制与模型区间（%d–%d 秒）无有效交集，需人工核实。", x.Res, id, m.Min, m.Max)
 			}
 			x.Cost, x.Material, x.Min, x.Max = row.cost, material, skuMin, skuMax
 			family, _, _ := strings.Cut(x.Model, "-")
@@ -276,7 +286,11 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				x.Cost = row.cost
-				if parsedMin, parsedMax := parseSKUDurationBounds(row.Description, m.Min, m.Max); parsedMin != m.Min || parsedMax != m.Max {
+				parsedMin, parsedMax, durationOK := parseSKUDurationBounds(row.Description, m.Min, m.Max)
+				if !durationOK {
+					continue
+				}
+				if parsedMin != m.Min || parsedMax != m.Max {
 					x.Min, x.Max = parsedMin, parsedMax
 				}
 				livePayload.SKUs = append(livePayload.SKUs, x)
