@@ -1283,6 +1283,28 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 	if err := validatePricingEntries(out); err != nil {
 		return nil, err
 	}
+	if reg := currentRegistry(); reg != nil && reg.payload.RequiredCapability < 4 {
+		for _, entry := range out {
+			for _, spec := range reg.models {
+				matched := false
+				for _, pat := range entry.Models {
+					if strings.EqualFold(pat, spec.ID) || (strings.HasSuffix(pat, "*") && strings.HasPrefix(strings.ToLower(spec.ID), strings.ToLower(strings.TrimSuffix(pat, "*")))) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				if ccTariffRequiresV4(spec, dispatchTiers(&entry, spec)) {
+					return nil, infraerrors.Conflict(
+						"CAPABILITY_GATE_BLOCKED",
+						fmt.Sprintf("model %s requires active registry capability >= 4 for v4 tariff semantics", spec.ID),
+					)
+				}
+			}
+		}
+	}
 	return out, nil
 }
 

@@ -156,8 +156,11 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		}
 		physical[id] = r
 	}
+	mergedDescriptions := map[string][]string{}
 	for id, row := range physical {
-		row.Description = mergeSKUDescriptions(descriptions[id])
+		descList := uniqueNonEmptyDescriptions(descriptions[id])
+		mergedDescriptions[id] = descList
+		row.Description = mergeSKUDescriptions(descList)
 		physical[id] = row
 	}
 	var out []plugin.Observation
@@ -196,7 +199,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			skuMin, skuMax, durationOK := x.Min, x.Max, true
 			if exists && m.Min > 0 && m.Max >= m.Min {
-				parsedMin, parsedMax, ok := parseMergedSKUDurationBounds(strings.Split(row.Description, "\n"), m.Min, m.Max)
+				parsedMin, parsedMax, ok := parseMergedSKUDurationBounds(mergedDescriptions[id], m.Min, m.Max)
 				durationOK = ok
 				if ok {
 					if known {
@@ -244,7 +247,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					o.Issue = fmt.Sprintf("%s 档位 SKU %s 出现未支持的参数或素材角色，请核对协议。", x.Res, id)
 				}
 			}
-			o.Detail = plugin.JSON(detail{x, row.Description, family})
+			o.Detail = plugin.JSON(detail{SKU: x, Description: row.Description, Descriptions: mergedDescriptions[id], Family: family})
 			x.Cost = ""
 			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, m}))
 			out = append(out, o)
@@ -292,7 +295,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				x.Cost = row.cost
-				parsedMin, parsedMax, durationOK := parseMergedSKUDurationBounds(strings.Split(row.Description, "\n"), m.Min, m.Max)
+				parsedMin, parsedMax, durationOK := parseMergedSKUDurationBounds(mergedDescriptions[x.ID], m.Min, m.Max)
 				if !durationOK {
 					continue
 				}

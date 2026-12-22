@@ -1022,7 +1022,8 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 		require.Contains(t, plan.Blockers, "POLICY_LIMIT_EXCEEDED")
 	})
 
-	// Fifth Codex review P1-01: manual media publish cannot introduce v4 hybrid tariff before registry reaches v4.
+	// Fifth/Sixth Codex review P1-01: manual media publish & admin group update cannot introduce
+	// v4 hybrid tariffs (standard or legacy :nv/:av/:all:second + ramp) before registry reaches v4.
 	t.Run("V4_hybrid_tariff_blocked_until_registry_v4_and_kept_across_dispatch_updates", func(t *testing.T) {
 		original := currentRegistry()
 		t.Cleanup(func() { installRegistry(original) })
@@ -1042,20 +1043,61 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 			Pricing: &MediaPublishPricingInput{
 				Currency: PricingCurrencyCNY,
 				Tiers: map[string]float64{
-					"480p":       0.29,
+					"480p":       0.45,
 					"480p:base":  5.30,
 					"480p:step":  0.06,
-					"1080p":      0.45,
+					"1080p":      1.25,
 					"1080p:base": 8.30,
 					"1080p:step": 0.09,
 				},
+			},
+			Upstream: &MediaPublishUpstreamInput{
+				AccountIDs: []int64{262},
+				Mode:       MediaPublishUpstreamSyncExplicit,
 			},
 		}
 		planV2, err := h.svc.Plan(t.Context(), hybridReq)
 		require.NoError(t, err)
 		require.Contains(t, planV2.Blockers, "CAPABILITY_GATE_BLOCKED")
+		_, err = h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+			MediaPublishPlanRequest: hybridReq,
+			PlanID:                  planV2.PlanID,
+			Confirm:                 true,
+		})
+		require.Error(t, err)
+		require.Equal(t, 0, h.repo.applyCount)
 
-		// Once the active registry has persisted v4 capability, manual hybrid publish is permitted.
+		// All three legacy per-second suffixes paired with base+step must also hit CAPABILITY_GATE_BLOCKED under v2.
+		for _, legacyKey := range []string{"480p:nv:second", "480p:av:second", "480p:all:second"} {
+			legacyReq := hybridReq
+			legacyReq.Pricing = &MediaPublishPricingInput{
+				Currency: PricingCurrencyCNY,
+				Tiers: map[string]float64{
+					legacyKey:   0.45,
+					"480p:base": 5.30,
+					"480p:step": 0.06,
+					"1080p":     1.25,
+				},
+			}
+			legacyPlan, err := h.svc.Plan(t.Context(), legacyReq)
+			require.NoError(t, err)
+			require.Contains(t, legacyPlan.Blockers, "CAPABILITY_GATE_BLOCKED", "legacy key %s must require v4", legacyKey)
+		}
+
+		// Plain admin group pricing update path must also reject v4 tariffs before registry v4.
+		v4Card := []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{CCVideoKling45Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
+			Intervals: []PricingInterval{
+				{TierLabel: "480p:nv:second", PerRequestPrice: ptrF64(0.45)},
+				{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.30)},
+				{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.06)},
+				{TierLabel: "1080p", PerRequestPrice: ptrF64(1.25)},
+			},
+		}}
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, v4Card)
+		require.Error(t, err)
+
+		// Once the active registry has persisted v4 capability, Plan has zero blockers and Apply commits cleanly.
 		v4Payload := original.payload
 		v4Payload.RequiredCapability = 4
 		v4Reg, err := compileRegistry("media-publish-v4", 2, v4Payload)
@@ -1064,7 +1106,18 @@ func TestMediaPublish_Round2ReviewRegressions(t *testing.T) {
 
 		planV4, err := h.svc.Plan(t.Context(), hybridReq)
 		require.NoError(t, err)
-		require.NotContains(t, planV4.Blockers, "CAPABILITY_GATE_BLOCKED")
+		require.Empty(t, planV4.Blockers, "unexpected blockers under v4: %v", planV4.Blockers)
+		applyRes, err := h.svc.Apply(t.Context(), MediaPublishApplyRequest{
+			MediaPublishPlanRequest: hybridReq,
+			PlanID:                  planV4.PlanID,
+			Confirm:                 true,
+		})
+		require.NoError(t, err)
+		require.True(t, applyRes.Applied)
+		require.Equal(t, 1, h.repo.applyCount)
+		// Plain admin group pricing update also passes under v4.
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, v4Card)
+		require.NoError(t, err)
 
 		// Subsequent unrelated dispatch cost update must preserve capability v4.
 		otherModel := v4Reg.models[CCVideoModel]

@@ -750,5 +750,36 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 				t.Fatalf("%s: expected L3 quarantine proposal on disjoint new SKU, err=%v props=%+v", name, err, props)
 			}
 		}
+
+		// 3) Single-offer and duplicate-offer descriptions containing literal internal newlines (e.g. "最低\n45秒")
+		// must preserve regex matching across newlines instead of breaking on "\n" splitting.
+		multilineDisjoint := o720Empty
+		multilineDisjoint.Description = "最低\n45秒，按次计费"
+		for name, rows := range map[string][]offer{
+			"single_multiline_restore":  {o480, multilineDisjoint},
+			"dup_multiline_empty_first": {o480, o720Empty, multilineDisjoint},
+			"dup_multiline_first":       {o480, multilineDisjoint, o720Empty},
+		} {
+			obs, err := plg.Normalize(plugin.UpstreamSnapshot{
+				Raw:     plugin.JSON(map[string]any{"success": true, "data": rows}),
+				Catalog: cat,
+			})
+			if err != nil {
+				t.Fatalf("%s normalize: %v", name, err)
+			}
+			var got plugin.Observation
+			for _, o := range obs {
+				if o.SKU == "cc-sd2.5-t-720" {
+					got = o
+				}
+			}
+			if got.Risk != plugin.L3 || !strings.Contains(got.Issue, "交集") {
+				t.Fatalf("%s: expected L3 disjoint multiline observation, got %+v", name, got)
+			}
+			props, err := plg.Propose(context.Background(), obs, cat)
+			if err != nil || len(props) != 1 || props[0].Risk != plugin.L3 || props[0].Action != "" {
+				t.Fatalf("%s: expected L3 quarantine proposal on multiline description, err=%v props=%+v", name, err, props)
+			}
+		}
 	})
 }

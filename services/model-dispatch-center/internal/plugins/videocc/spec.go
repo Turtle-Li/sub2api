@@ -159,10 +159,9 @@ func parseMergedSKUDurationBounds(descs []string, modelMin, modelMax int) (int, 
 	return lo, hi, true
 }
 
-// mergeSKUDescriptions produces a deterministic, order-independent description string
-// retaining every distinct non-empty upstream description for a physical SKU so duplicate
-// offers cannot drop duration or parameter constraints via lexicographic deduplication.
-func mergeSKUDescriptions(descs []string) string {
+// uniqueNonEmptyDescriptions returns a deterministic, order-independent slice
+// of distinct non-empty upstream descriptions without altering internal newlines.
+func uniqueNonEmptyDescriptions(descs []string) []string {
 	nonEmpty := make([]string, 0, len(descs))
 	for _, d := range descs {
 		if strings.TrimSpace(d) != "" {
@@ -170,10 +169,21 @@ func mergeSKUDescriptions(descs []string) string {
 		}
 	}
 	if len(nonEmpty) == 0 {
-		return ""
+		return nil
 	}
 	slices.Sort(nonEmpty)
-	nonEmpty = slices.Compact(nonEmpty)
+	return slices.Compact(nonEmpty)
+}
+
+// mergeSKUDescriptions produces a deterministic, order-independent display string
+// retaining every distinct non-empty upstream description for audit/summary use.
+// Callers must parse duration constraints from uniqueNonEmptyDescriptions, not by
+// splitting this display string on newlines.
+func mergeSKUDescriptions(descs []string) string {
+	nonEmpty := uniqueNonEmptyDescriptions(descs)
+	if len(nonEmpty) == 0 {
+		return ""
+	}
 	return strings.Join(nonEmpty, "\n")
 }
 

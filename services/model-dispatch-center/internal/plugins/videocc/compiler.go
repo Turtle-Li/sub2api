@@ -104,7 +104,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	payload := Payload{Dry: true, SKUs: slices.Clone(b.SKUs)}
 	var text, summary strings.Builder
 	var additions []SKU
-	addDesc := map[string]string{}
+	addDescs := map[string][]string{}
 	var removed []string
 	var restored []string
 	for _, o := range list {
@@ -130,7 +130,11 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 				return p, policyReason("%s 已登记的 SKU %s 不再存在于主站注册表。", o.Tier, o.SKU)
 			}
 			additions = append(additions, d.SKU)
-			addDesc[d.SKU.ID] = d.Description
+			descs := d.Descriptions
+			if len(descs) == 0 && d.Description != "" {
+				descs = []string{d.Description}
+			}
+			addDescs[d.SKU.ID] = descs
 			continue
 		}
 		old := &payload.SKUs[idx]
@@ -251,7 +255,7 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			if !slices.Contains(c.Video.Materials, x.Material) || x.Unit != "request" && x.Unit != "second" {
 				return p, policyReason("%s 档位 SKU %s 的素材 %q 或计费单位 %q 不受支持。", x.Res, x.ID, x.Material, short(x.Unit))
 			}
-			skuMin, skuMax, durationOK := parseMergedSKUDurationBounds(strings.Split(addDesc[x.ID], "\n"), m.Min, m.Max)
+			skuMin, skuMax, durationOK := parseMergedSKUDurationBounds(addDescs[x.ID], m.Min, m.Max)
 			if !durationOK {
 				return p, policyReason("%s 档位 SKU %s 的上游时长限制与模型区间（%d–%d 秒）无交集。", x.Res, x.ID, m.Min, m.Max)
 			}
