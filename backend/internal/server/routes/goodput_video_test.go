@@ -18,7 +18,7 @@ func TestGoodPutVideoDispatchKeepsPublicSubmissionsClosed(t *testing.T) {
 	}{
 		{"exclusive H3", allowlistGroup(service.PlatformOpenAI, true, service.GoodPutH3FastModel), http.StatusBadRequest},
 		{"public H3", allowlistGroup(service.PlatformOpenAI, true, service.GoodPutH3FastModel), http.StatusForbidden},
-		{"mixed group", allowlistGroup(service.PlatformOpenAI, true, service.GoodPutH3FastModel, service.MuseVideoModel), http.StatusNotFound},
+		{"mixed group", allowlistGroup(service.PlatformOpenAI, true, service.GoodPutH3FastModel, service.MuseVideoModel), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.group.IsExclusive = tc.name != "public H3"
@@ -31,6 +31,9 @@ func TestGoodPutVideoDispatchKeepsPublicSubmissionsClosed(t *testing.T) {
 				require.Equal(t, tc.status, w.Code, w.Body.String())
 				if tc.name == "public H3" {
 					require.Contains(t, w.Body.String(), "goodput_video_group_not_enabled")
+				}
+				if tc.name == "mixed group" {
+					require.Contains(t, w.Body.String(), "unsupported_video_lane")
 				}
 			}
 		})

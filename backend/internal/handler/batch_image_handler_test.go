@@ -152,6 +152,8 @@ func TestBatchImageHandler_ItemContentURL(t *testing.T) {
 		signedURL: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/hero.png?X-Amz-Signature=sig",
 	}
 	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryCOSBucket:          "image-1309919944",
+		DeliveryCOSEndpoint:        "https://cos.ap-shanghai.myqcloud.com",
 		DeliveryEnabled:            true,
 		DeliveryDownloadTTLSeconds: 600,
 		DeliveryCOSPrefix:          "sub2-batch-image/prod/",

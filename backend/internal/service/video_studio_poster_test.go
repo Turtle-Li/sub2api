@@ -172,6 +172,7 @@ func TestPresignArchivedVideoStudioContentAndCCVideoURL(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.BatchImage.DeliveryCOSPrefix = "sub2-batch-image/prod/"
 	cfg.BatchImage.DeliveryCOSBucket = "image-1309919944"
+	cfg.BatchImage.DeliveryCDNBaseURL = "https://img.totools.cn"
 	cfg.BatchImage.DeliveryCOSEndpoint = "https://cos.ap-shanghai.myqcloud.com"
 
 	t.Run("signs trusted domestic CDN URL and clamps TTL", func(t *testing.T) {

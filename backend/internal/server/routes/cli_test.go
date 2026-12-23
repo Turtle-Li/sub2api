@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +34,8 @@ func TestCLIReadRouteScopeMatrix(t *testing.T) {
 	a := &cliTestAuthenticator{}
 	g := r.Group("/cli/v1", middleware.CLIOAuthAuth(a))
 	registerCLIReadRoutes(g, h, nil, nil, nil, cfg)
-	require.Len(t, r.Routes(), 21)
+	require.Len(t, r.Routes(), 22)
+	require.True(t, slices.ContainsFunc(r.Routes(), func(route gin.RouteInfo) bool { return route.Path == "/cli/v1/video/models" }))
 	for _, route := range r.Routes() {
 		require.Equal(t, "GET", route.Method)
 		path := strings.NewReplacer(":id", "test", ":custom_id", "1", ":voice_id", "1").Replace(route.Path)

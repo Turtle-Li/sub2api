@@ -109,7 +109,9 @@ func TestCLIVideoStudioContent_EmitsSHA256On302AndDirectArchive(t *testing.T) {
 		signedURL: "https://img.totools.cn/sub2-batch-image/prod/video-studio/u10/" + jobID + "/video.mp4?sign=ok",
 		payload:   payload,
 	}
-	mc := service.NewMediaCloudService(&videoDirectTestMediaStore{}, objStore, nil, &config.Config{})
+	mc := service.NewMediaCloudService(&videoDirectTestMediaStore{}, objStore, nil, &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryCOSBucket: "test-media", DeliveryCOSEndpoint: "https://cos.ap-beijing.myqcloud.com", DeliveryCDNBaseURL: "https://img.totools.cn",
+	}})
 	gw := &service.OpenAIGatewayService{}
 	gw.SetMediaCloud(mc)
 	h := &OpenAIGatewayHandler{gatewayService: gw}

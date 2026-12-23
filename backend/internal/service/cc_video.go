@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -31,7 +32,8 @@ const CCVideoCreate GrokMediaEndpoint = "cc_video_create"
 var (
 	ccNativeID            = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	ccPublicID            = regexp.MustCompile(`^ccv_[a-f0-9]{32}$`)
-	ErrCCInputUnavailable = errors.New("暂时无法保存视频参考素材，本次未扣费，请稍后重试")
+	ErrCCInputUnavailable = errors.New("视频参考素材需要私有 COS 存储，当前仅支持纯文本生成")
+	ErrCCInputUpload      = errors.New("视频参考素材上传暂时失败或超时，本次未扣费，请稍后重试")
 	errCCInvalid          = errors.New("视频参数无效，请检查模型、时长、画幅和参考素材")
 	errCCUnconfirmed      = errors.New("CC video outcome unconfirmed; do not resubmit")
 	errCCNotSent          = errors.New("CC video not dispatched")
@@ -177,8 +179,11 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 		if !strings.HasPrefix(m.URL, "data:") {
 			continue
 		}
-		if store == nil || len(uploads) >= len(keys) {
-			return nil, fmt.Errorf("%w: store unavailable", ErrCCInputUnavailable)
+		if store == nil {
+			return nil, ErrCCInputUnavailable
+		}
+		if len(uploads) >= len(keys) {
+			return nil, errCCInvalid
 		}
 		typ, b, err := decodeCCMedia(m.URL)
 		if err != nil {
@@ -199,12 +204,15 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 			workers = len(uploads)
 		}
 		sem := make(chan struct{}, workers)
-		var (
-			wg       sync.WaitGroup
-			errOnce  sync.Once
-			firstErr error
-			signed   = make([]string, len(uploads))
-		)
+		var wg sync.WaitGroup
+		var errOnce sync.Once
+		signed := make([]string, len(uploads))
+		fail := func(stage string, err error) {
+			errOnce.Do(func() {
+				slog.Warn("cc_video.input_stage_failed", "stage", stage, "job_id", j.ID, "err", CCVideoSubmitDiagnostic(err))
+				cancel()
+			})
+		}
 		for idx, item := range uploads {
 			wg.Add(1)
 			go func(idx int, item uploadJob) {
@@ -219,26 +227,21 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 					return
 				}
 				if err := store.Put(uploadCtx, item.key, item.typ, bytes.NewReader(item.data), int64(len(item.data))); err != nil {
-					errOnce.Do(func() {
-						firstErr = fmt.Errorf("%w: put failed (%v)", ErrCCInputUnavailable, err)
-						cancel()
-					})
+					fail("put", err)
 					return
 				}
 				urlStr, err := store.PresignGet(uploadCtx, item.key, "", time.Hour)
 				if err != nil || !strings.HasPrefix(urlStr, "https://") {
-					errOnce.Do(func() {
-						firstErr = fmt.Errorf("%w: presign failed (%v)", ErrCCInputUnavailable, err)
-						cancel()
-					})
+					fail("presign", err)
 					return
 				}
 				signed[idx] = urlStr
 			}(idx, item)
 		}
 		wg.Wait()
-		if firstErr != nil {
-			return nil, firstErr
+		if uploadCtx.Err() != nil {
+			fail("upload", uploadCtx.Err())
+			return nil, ErrCCInputUpload
 		}
 		for idx, item := range uploads {
 			media[item.mediaIdx].URL = signed[idx]

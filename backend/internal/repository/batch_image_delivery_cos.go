@@ -252,17 +252,18 @@ func loadBatchImageCOSVaultCredentials(
 	defer clear(body)
 	var envelope struct {
 		Data struct {
-			Data map[string]string `json:"data"`
+			Data map[string]json.RawMessage `json:"data"`
 		} `json:"data"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&envelope); err != nil || decoder.Decode(&struct{}{}) != io.EOF || len(envelope.Data.Data) != 2 {
+	if err := decoder.Decode(&envelope); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return nil, errors.New("COS Vault agent payload invalid")
 	}
-	accessKeyID, accessExists := envelope.Data.Data[batchImageCOSVaultAccessKeyField]
-	secretAccessKey, secretExists := envelope.Data.Data[batchImageCOSVaultSecretKeyField]
-	if !accessExists || !secretExists || !validBatchImageCOSVaultValue(accessKeyID, 256) || !validBatchImageCOSVaultValue(secretAccessKey, 512) {
+	var accessKeyID, secretAccessKey string
+	if json.Unmarshal(envelope.Data.Data[batchImageCOSVaultAccessKeyField], &accessKeyID) != nil ||
+		json.Unmarshal(envelope.Data.Data[batchImageCOSVaultSecretKeyField], &secretAccessKey) != nil ||
+		!validBatchImageCOSVaultValue(accessKeyID, 256) || !validBatchImageCOSVaultValue(secretAccessKey, 512) {
 		return nil, errors.New("COS Vault agent fields invalid")
 	}
 	return &batchImageCOSVaultCredentials{

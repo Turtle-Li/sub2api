@@ -340,8 +340,14 @@ func TestGatewayRoutesNonGrokVideosAreRejectedAtPlatformGate(t *testing.T) {
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
-		require.Equal(t, http.StatusNotFound, w.Code, "method=%s path=%s", tc.method, tc.path)
-		require.Contains(t, w.Body.String(), "Videos API is not supported for this platform")
+		wantStatus := http.StatusNotFound
+		wantMessage := "Videos API is not supported for this platform"
+		if tc.method == http.MethodPost && !strings.Contains(tc.path, "/edits") && !strings.Contains(tc.path, "/extensions") {
+			wantStatus = http.StatusBadRequest
+			wantMessage = "unsupported_video_lane"
+		}
+		require.Equal(t, wantStatus, w.Code, "method=%s path=%s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), wantMessage)
 	}
 }
 

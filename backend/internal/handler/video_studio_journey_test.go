@@ -112,12 +112,13 @@ func (*ccJourneyLedger) ReadCCDelivery(context.Context, string) ([]byte, error) 
 
 type ccJourneyInputs struct {
 	service.BatchImageUpscaleObjectStore
-	puts atomic.Int64
+	puts   atomic.Int64
+	putErr error
 }
 
 func (s *ccJourneyInputs) Put(_ context.Context, _ string, _ string, _ io.Reader, _ int64) error {
 	s.puts.Add(1)
-	return nil
+	return s.putErr
 }
 func (*ccJourneyInputs) PresignGet(context.Context, string, string, time.Duration) (string, error) {
 	return "https://cos.example.org/private.mp4?sig=test", nil
@@ -140,10 +141,42 @@ func (ccJourneySettings) GetMultiple(context.Context, []string) (map[string]stri
 }
 
 func (s *ccJourneyCLI) Authenticate(context.Context, string) (*service.CLIPrincipal, error) {
-	return &service.CLIPrincipal{User: s.user, Grant: &service.CLIOAuthGrant{ID: "test", Resource: service.CLIResource, Scopes: []string{useraccess.AccountRead, useraccess.VideoCreate}}}, nil
+	return &service.CLIPrincipal{User: s.user, Grant: &service.CLIOAuthGrant{ID: "test", Resource: service.CLIResource, Scopes: []string{useraccess.AccountRead, useraccess.VideoRead, useraccess.VideoCreate}}}, nil
 }
 func (s *ccJourneyCLI) CanFundCLI(_ context.Context, id int64, amount float64, bonus bool) (bool, error) {
 	return id == s.user.ID && amount <= s.user.Balance && !bonus, nil
+}
+
+func TestCLIDigitalHumanModelLimits(t *testing.T) {
+	h, _, _, _ := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, service.GoodPutH3Model)
+	h.cfg.DigitalHuman.Enabled = true
+	k, _, _, _ := studioJourney(t, h, service.DigitalHumanModelLatentSyncLite)
+	k.Group.AllowImageGeneration = true
+	k.Group.ModelAllowlist.Models = service.DigitalHumanModels()
+	h.cfg.Gateway.DigitalHumanGroupID = k.Group.ID
+	r := gin.New()
+	r.GET("/video/models", middleware.CLIOAuthAuth(&ccJourneyCLI{user: k.User}), middleware.RequireCLIScope(useraccess.VideoRead), h.VideoStudioModels)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/video/models", nil)
+	req.Header.Set("Authorization", "Bearer s2cli_at_test")
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var response struct {
+		Data struct {
+			Items []service.VideoStudioModel `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Len(t, response.Data.Items, len(service.DigitalHumanModels()))
+	for _, m := range response.Data.Items {
+		spec, ok := service.DigitalHumanModelSpecFor(m.ID)
+		require.True(t, ok)
+		require.Equal(t, service.VideoLaneDigitalHuman, m.Provider)
+		require.True(t, m.SupportsMedia)
+		require.Equal(t, spec.SupportsPortraitImage, m.MaxReferenceImages == 1)
+		require.Equal(t, service.DigitalHumanMaxSeconds, m.MaxSeconds)
+		require.Equal(t, 2, m.MaxReferences)
+	}
 }
 
 func TestCCVideoCLIJourney(t *testing.T) {
@@ -195,6 +228,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			r := gin.New()
 			g := r.Group("/api/v1/cli/v1", middleware.CLIOAuthAuth(cli), CLIMediaActivityMiddleware())
 			g.GET("/capabilities", middleware.RequireCLIScope(useraccess.AccountRead), caps.Capabilities)
+			g.GET("/video/models", middleware.RequireCLIScope(useraccess.VideoRead), MediaStudioPolicyRoutes(settings), h.VideoStudioModels)
 			g.GET("/me", middleware.RequireCLIScope(useraccess.AccountRead), caps.Me)
 			for _, path := range []string{"/video/jobs/quote", "/video/jobs"} {
 				g.POST(path, middleware.RequireCLIScope(useraccess.VideoCreate), middleware.RequestBodyLimit(VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(512<<20)), CLIPaidGate(cli, "video:create", strings.HasSuffix(path, "/quote")), MediaStudioPolicyRoutes(settings), h.PrepareVideoStudioSubmit, h.VideoStudioBind(func(*gin.Context) { t.Fatal("unexpected bearer fallback") }), middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), CLIDispatch(h.VideoStudioSubmit))
@@ -234,6 +268,14 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			models := data["modules"].(map[string]any)["video"].(map[string]any)["models"].([]any)
 			require.Len(t, models, 1)
 			card := models[0].(map[string]any)
+			items := run("GET", "video/models", studioSubmission{}, 200)["items"].([]any)
+			require.Len(t, items, 1)
+			limits := items[0].(map[string]any)
+			for _, field := range []string{"id", "provider", "min_seconds", "max_seconds", "max_prompt_chars", "supports_media", "supports_frames", "frame_ref_exclusive", "supports_combined_frames_and_references", "max_reference_images", "max_reference_videos", "max_reference_audios", "max_references"} {
+				require.Contains(t, limits, field)
+				require.Equal(t, card[field], limits[field], field)
+			}
+			require.NotContains(t, limits, "quote_id")
 			require.Equal(t, false, card["supports_combined_frames_and_references"])
 			require.Contains(t, card["best_for"], "首尾帧与参考素材互斥")
 			for _, mixed := range []studioSubmission{
@@ -397,6 +439,19 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			require.Equal(t, 2, ledger.job.CCInputCount)
 			require.False(t, ledger.job.CCPlan.HasReferenceVideo)
 			require.Equal(t, int64(7), inputs.puts.Load())
+			inputs.putErr = errors.New("https://secret.example.com/media?signature=hidden")
+			legacy.ID = uuid.NewString()
+			b, err = json.Marshal(legacy)
+			require.NoError(t, err)
+			before := upstream.calls
+			w = studio("POST", "jobs", b)
+			require.Equal(t, 503, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), `"reason":"video_input_upload_failed"`)
+			require.Contains(t, w.Body.String(), `"charged":false`)
+			require.Contains(t, w.Body.String(), `"retry_policy":"retry_after_delay"`)
+			require.NotContains(t, w.Body.String(), "secret.example.com")
+			require.Equal(t, before, upstream.calls)
+			inputs.putErr = nil
 			for _, tc := range []struct {
 				err    error
 				status int

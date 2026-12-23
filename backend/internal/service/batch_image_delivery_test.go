@@ -759,6 +759,8 @@ func TestPresignItemContentCoversDirectPolicyTTLAndRateLimit(t *testing.T) {
 	extPNG := "png"
 	owner := BatchImageOwner{UserID: 77, APIKeyID: apiKeyID}
 	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryCOSBucket:          "image-1309919944",
+		DeliveryCOSEndpoint:        "https://cos.ap-shanghai.myqcloud.com",
 		DeliveryEnabled:            true,
 		DeliveryDownloadTTLSeconds: 600,
 		DeliveryCOSPrefix:          "sub2-batch-image/prod/",
@@ -1070,6 +1072,7 @@ func TestPresignItemContentRechecksDeadlineAfterSharedLimiter(t *testing.T) {
 				}}
 				svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Limiter: limiter,
 					Config: &config.Config{BatchImage: config.BatchImageConfig{
+						DeliveryCOSBucket: "image-1309919944", DeliveryCOSEndpoint: "https://cos.ap-shanghai.myqcloud.com",
 						DeliveryEnabled: true, DeliveryCOSPrefix: "sub2-batch-image/prod/",
 					}},
 				}

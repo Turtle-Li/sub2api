@@ -52,6 +52,8 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 		return nil, err
 	}
 	var agent *service.APIKey
+	// GET exposes only catalogue metadata, just like /capabilities. Paid
+	// preparation separately requires a delegable group, never a panel grant.
 	if p := middleware.GetCLIPrincipal(c); p != nil && c.Request.Method == http.MethodPost {
 		models, err := h.gatewayService.CLIVideoDirectory(ctx, store, p.User)
 		return policy.VideoCatalogue(models), err
@@ -122,7 +124,27 @@ func (h *OpenAIGatewayHandler) VideoStudioModels(c *gin.Context) {
 			return
 		}
 	}
+	if middleware.GetCLIPrincipal(c) != nil {
+		// CLI caches only validation limits, never quotes or pricing grids.
+		limits := make([]gin.H, 0, len(items))
+		for _, m := range items {
+			limits = append(limits, cliVideoLimits(m))
+		}
+		response.Success(c, gin.H{"enabled": enabled, "items": limits})
+		return
+	}
 	response.Success(c, gin.H{"enabled": enabled, "items": items})
+}
+
+func cliVideoLimits(m service.VideoStudioModel) gin.H {
+	return gin.H{
+		"id": m.ID, "provider": m.Provider, "min_seconds": m.MinSeconds, "max_seconds": m.MaxSeconds,
+		"supports_media": m.SupportsMedia, "supports_frames": m.SupportsFrames,
+		"supports_combined_frames_and_references": m.SupportsCombinedFramesAndReferences,
+		"supports_combined":                       m.SupportsCombinedFramesAndReferences, "frame_ref_exclusive": m.FrameRefExclusive,
+		"max_reference_images": m.MaxReferenceImages, "max_reference_audios": m.MaxReferenceAudios,
+		"max_reference_videos": m.MaxReferenceVideos, "max_references": m.MaxReferences, "max_prompt_chars": m.MaxPromptChars,
+	}
 }
 func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 	store, user := h.studioAccess(c)
@@ -620,6 +642,48 @@ func (h *OpenAIGatewayHandler) VideoStudioJobReader() CLIVideoJobReader {
 	return h.apiKeyService.VideoStudioStore()
 }
 
+func UnsupportedVideoLane(c *gin.Context) {
+	videoError(c, http.StatusBadRequest, "unsupported_video_lane", "不支持该视频模型或通道，请刷新模型列表")
+	c.Abort()
+}
+
+func studioCreateEndpoint(j service.VideoStudioJob) (service.GrokMediaEndpoint, bool) {
+	switch {
+	case j.Lane == service.VideoLaneDigitalHuman && service.IsDigitalHumanVideoModel(j.Model):
+		return "", true // Digital human has its own dispatcher.
+	case j.Lane == service.VideoLaneCC && service.IsCCVideoModel(j.Model):
+		return service.CCVideoCreate, true
+	case j.Lane != "":
+		return "", false
+	case service.IsGoodPutVideoModel(j.Model):
+		return service.GoodPutVideoCreate, true
+	case j.Model == service.KlingVideoModel:
+		return service.KlingVideoCreate, true
+	case j.Model == service.MuseVideoModel:
+		return service.MuseVideoCreate, true
+	default:
+		return "", false
+	}
+}
+
+// Only the legacy providers use the generic status/content handler. Match
+// both the stored model and the receipt, not just a default provider.
+func studioReadEndpoints(j service.VideoStudioJob) (service.GrokMediaEndpoint, service.GrokMediaEndpoint) {
+	if j.Lane != "" {
+		return "", ""
+	}
+	switch {
+	case service.IsWorkBuddyVideoTaskID(j.Receipt) && (j.Model == service.KlingVideoModel || j.Model == service.GoodPutH3Model):
+		return service.WorkBuddyVideoStatus, service.WorkBuddyVideoContent
+	case service.IsGoodPutVideoTaskID(j.Receipt) && service.IsGoodPutVideoModel(j.Model):
+		return service.GoodPutVideoStatus, service.GoodPutVideoContent
+	case service.IsMuseVideoTaskID(j.Receipt) && j.Model == service.MuseVideoModel:
+		return service.MuseVideoStatus, service.MuseVideoContent
+	default:
+		return "", ""
+	}
+}
+
 func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	p, ok := studioAuthorized(c)
 	if !ok {
@@ -629,6 +693,11 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	ctx := c.Request.Context()
 	if p.duplicate {
 		response.Success(c, h.studioView(c, p.job))
+		return
+	}
+	ep, supported := studioCreateEndpoint(p.job)
+	if !supported {
+		UnsupportedVideoLane(c)
 		return
 	}
 	claimed, err := store.ClaimVideoStudioJob(ctx, p.job)
@@ -651,16 +720,8 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	setActualUpstreamEndpoint(c, EndpointVideos)
 	var r studioResult
 	if p.job.IsDigitalHumanLane() {
-		r = studioJSON(c, func() { h.submitDigitalHumanVideo(c, p.body) })
+		r = studioJSON(c, func() { h.DigitalHumanVideoGeneration(c, p.body) })
 	} else {
-		ep := service.MuseVideoCreate
-		if p.job.IsCCLane() {
-			ep = service.CCVideoCreate
-		} else if service.IsGoodPutVideoModel(p.job.Model) {
-			ep = service.GoodPutVideoCreate
-		} else if p.job.Model == service.KlingVideoModel {
-			ep = service.KlingVideoCreate
-		}
 		r = studioJSON(c, func() { h.handleGrokMedia(c, ep, "") })
 	}
 	receipt, state, review := studioCreateOutcome(p.job.Model, r)
@@ -683,31 +744,48 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 429, ccVideoLimitMessage)
 			return
 		}
-		if code := r.errorKind(); code == "video_unavailable" || code == "video_input_upload_failed" || code == "rate_limit_error" || strings.HasSuffix(code, "_video_no_eligible_account") || code == "video_no_eligible_account" {
+		if code := r.errorKind(); code == "video_unavailable" || code == "video_input_upload_failed" || code == "video_catalog_unavailable" || code == "rate_limit_error" || strings.HasSuffix(code, "_video_no_eligible_account") || code == "video_no_eligible_account" {
 			msg := service.VideoUnavailableMessage
-			if code == "rate_limit_error" {
+			switch code {
+			case "rate_limit_error":
 				msg = service.VideoBusyMessage
-			} else if code == "video_input_upload_failed" {
-				msg = service.ErrDigitalHumanInputUpload.Error()
+			case "video_input_upload_failed":
+				msg = service.ErrCCInputUpload.Error()
+				if p.job.IsDigitalHumanLane() {
+					msg = service.ErrDigitalHumanInputUpload.Error()
+				}
+			case "video_catalog_unavailable":
+				msg = service.ErrCCCatalogUnavailable.Error()
+			case "video_unavailable":
+				if r.payload.Error.Message == service.ErrDigitalHumanUnavailable.Error() {
+					msg = r.payload.Error.Message
+				}
 			}
 			c.AbortWithStatusJSON(r.status, gin.H{"code": r.status, "reason": code, "message": msg, "retry_policy": "retry_after_delay", "charged": false})
 			return
 		}
-		studioStop(c, r.status, studioFailureMessage(r.status, r.errorKind()))
+		studioStop(c, r.status, studioFailureMessage(r))
 		return
 	}
 	applyCCReceiptDetail(&j, r)
 	h.gatewayService.CaptureVideoStudioMedia(ctx, &j, source, store)
 	response.Accepted(c, h.studioView(c, j))
 }
-func studioFailureMessage(status int, code string) string {
+func studioFailureMessage(r studioResult) string {
+	// Pass through only reviewed local messages. Arbitrary upstream error
+	// strings can contain prompts, credentials or private object URLs.
+	switch msg := r.payload.Error.Message; msg {
+	case service.ErrCCFramesAndReferencesConflict.Error(), service.ErrDigitalHumanInputStage.Error(), service.ErrDigitalHumanInvalid.Error(), service.VideoPreparationMessage, service.VideoPriceMessage:
+		return msg
+	}
+	status, code := r.status, r.errorKind()
 	switch {
 	case code == "video_tier_temporarily_unavailable":
 		return service.ErrCCMarginFloorBlocked.Error()
 	case code == "studio_quote_changed" || code == "video_quote_changed":
 		return "报价已变化，请刷新模型后重新确认"
 	case code == "video_input_unavailable":
-		return "视频参考素材需要私有 COS 存储，当前仅支持纯文本生成"
+		return service.ErrCCInputUnavailable.Error()
 	case code == "goodput_video_price_unavailable" || code == "muse_video_price_unavailable" || code == "video_price_unavailable":
 		return "通道暂时无法确认视频价格，未向渠道生成视频"
 	case status == 429:
@@ -744,11 +822,10 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	}
 	posterCtx, source := service.WatchStudioPosterSource(c.Request.Context())
 	c.Request = c.Request.WithContext(posterCtx)
-	ep := service.MuseVideoStatus
-	if service.IsWorkBuddyVideoTaskID(j.Receipt) {
-		ep = service.WorkBuddyVideoStatus
-	} else if service.IsGoodPutVideoModel(j.Model) {
-		ep = service.GoodPutVideoStatus
+	ep, _ := studioReadEndpoints(j)
+	if ep == "" && !j.IsCCLane() && !j.IsDigitalHumanLane() {
+		UnsupportedVideoLane(c)
+		return
 	}
 	setActualUpstreamEndpoint(c, EndpointVideos)
 	r := studioJSON(c, func() {
@@ -806,6 +883,10 @@ func videoStudioCredentialExpiry(c *gin.Context, j service.VideoStudioJob) *time
 	return expiry
 }
 
+func studioContentGone(j service.VideoStudioJob) bool {
+	return j.Status == "expired" || (j.Status == "failed" && (j.IsCCLane() || j.IsDigitalHumanLane()))
+}
+
 func (h *OpenAIGatewayHandler) VideoStudioContentURL(c *gin.Context) {
 	p, ok := studioAuthorized(c)
 	if !ok {
@@ -813,8 +894,8 @@ func (h *OpenAIGatewayHandler) VideoStudioContentURL(c *gin.Context) {
 	}
 	now := time.Now()
 	j := p.job.Visible(now)
-	if j.Status == "expired" {
-		studioStop(c, 410, "视频已过期")
+	if studioContentGone(j) {
+		studioStop(c, 410, "视频已过期或任务已失败")
 		return
 	}
 	if j.Status != "completed" {
@@ -843,8 +924,8 @@ func (h *OpenAIGatewayHandler) CLIVideoStudioContent(c *gin.Context) {
 	}
 	now := time.Now()
 	j := p.job.Visible(now)
-	if j.Status == "expired" {
-		studioStop(c, 410, "视频已过期")
+	if studioContentGone(j) {
+		studioStop(c, 410, "视频已过期或任务已失败")
 		return
 	}
 	if j.Status != "completed" {
@@ -903,8 +984,8 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 }
 
 func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.VideoStudioJob, cli bool) {
-	if j.Status == "expired" {
-		studioStop(c, 410, "视频已过期")
+	if studioContentGone(j) {
+		studioStop(c, 410, "视频已过期或任务已失败")
 		return
 	}
 	if j.Status != "completed" {
@@ -938,8 +1019,12 @@ func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.Vide
 			c.DataFromReader(http.StatusOK, size, contentType, reader, headers)
 			return
 		}
-		if !errors.Is(err, service.ErrStudioThumbnailObjectMissing) {
+		if !videoObjectMissing(err) {
 			studioStop(c, 503, "视频暂时无法读取")
+			return
+		}
+		if j.IsCCLane() || j.IsDigitalHumanLane() {
+			studioStop(c, 410, "视频已过期或已删除")
 			return
 		}
 		// Archived object was removed externally; only fall back to upstream if still inside its window.
@@ -958,9 +1043,20 @@ func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.Vide
 			studioStop(c, 503, "视频暂时无法读取")
 			return
 		}
+		if job != nil && job.CCDeliveryType == "studio" && j.MediaObjectKey == "" {
+			studioStop(c, 410, "视频已过期或已删除")
+			return
+		}
 		body, n, ct, err := h.gatewayService.OpenCCVideo(c.Request.Context(), job)
 		if err != nil {
-			studioContentPending(c, j.ID, cli)
+			switch {
+			case errors.Is(err, service.ErrVideoContentPending):
+				studioContentPending(c, j.ID, cli)
+			case videoObjectMissing(err):
+				studioStop(c, 410, "视频已过期或已删除")
+			default:
+				studioStop(c, 503, "视频暂时无法读取")
+			}
 			return
 		}
 		defer func() { _ = body.Close() }()
@@ -969,18 +1065,21 @@ func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.Vide
 	}
 	if j.IsDigitalHumanLane() {
 		// Digital human outputs are archived into MediaCloudService before completion.
-		studioContentPending(c, j.ID, cli)
+		if j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
+			studioStop(c, 410, "视频已过期或已删除")
+		} else {
+			studioStop(c, 503, "视频暂时无法读取")
+		}
 		return
 	}
 	if j.Receipt == "" {
 		studioContentPending(c, j.ID, cli)
 		return
 	}
-	ep := service.MuseVideoContent
-	if service.IsWorkBuddyVideoTaskID(j.Receipt) {
-		ep = service.WorkBuddyVideoContent
-	} else if service.IsGoodPutVideoModel(j.Model) {
-		ep = service.GoodPutVideoContent
+	_, ep := studioReadEndpoints(j)
+	if ep == "" {
+		UnsupportedVideoLane(c)
+		return
 	}
 	setActualUpstreamEndpoint(c, EndpointVideos)
 	h.handleGrokMedia(c, ep, j.Receipt)
@@ -1112,6 +1211,11 @@ func studioCreateOutcome(model string, r studioResult) (string, string, bool) {
 	// These errors are issued locally before the generation POST. Never infer
 	// rejection from a generic upstream 5xx, malformed receipt, or timeout.
 	switch r.errorKind() {
+	case "video_input_upload_failed", "video_input_unavailable", "video_catalog_unavailable":
+		if service.IsCCVideoModel(model) && service.IsCCVideoTaskID(r.payload.ID) {
+			return r.payload.ID, "failed", false
+		}
+		return "", "failed", false
 	case "video_tier_temporarily_unavailable":
 		return "", "failed", false
 	case "studio_wallet_unavailable", "goodput_video_price_unavailable", "goodput_video_unavailable", "goodput_video_no_eligible_account", "muse_video_price_unavailable", "muse_video_no_eligible_account", "video_price_unavailable", "video_unavailable", "video_no_eligible_account":

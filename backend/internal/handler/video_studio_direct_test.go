@@ -28,6 +28,7 @@ type videoDirectTestMediaStore struct {
 type videoDirectTestObjectStore struct {
 	signedURL  string
 	presignErr error
+	openErr    error
 	openCalls  int
 	payload    []byte
 }
@@ -38,6 +39,9 @@ func (s *videoDirectTestObjectStore) Put(context.Context, string, string, io.Rea
 
 func (s *videoDirectTestObjectStore) Open(context.Context, string) (io.ReadCloser, int64, string, error) {
 	s.openCalls++
+	if s.openErr != nil {
+		return nil, 0, "", s.openErr
+	}
 	data := s.payload
 	if len(data) == 0 {
 		data = []byte("ARCHIVED-MP4-BYTES")
@@ -82,6 +86,85 @@ func (l *videoDirectCCLedger) ReadCCDelivery(context.Context, string) ([]byte, e
 	return nil, errors.New("inline delivery unavailable")
 }
 
+type dhContentLedger struct {
+	service.UsageBillingRepository
+	service.DigitalHumanVideoJobRepository
+	job service.DigitalHumanVideoJob
+}
+
+func (l *dhContentLedger) DigitalHumanVideoJobs() service.DigitalHumanVideoJobRepository { return l }
+func (l *dhContentLedger) FindDigitalHumanJob(context.Context, string, int64, int64, int64) (*service.DigitalHumanVideoJob, error) {
+	return &l.job, nil
+}
+
+type dhBoundArchive struct {
+	*studioJourneyRepo
+	service.VideoStudioBoundLister
+	row service.VideoStudioJob
+}
+
+func (s *dhBoundArchive) FindBoundVideoStudioJob(_ context.Context, user, key, group int64, id string) (service.VideoStudioJob, error) {
+	if s.row.ID != id || s.row.UserID != user || s.row.KeyID != key || s.row.GroupID != group {
+		return service.VideoStudioJob{}, service.ErrVideoStudioNotFound
+	}
+	return s.row, nil
+}
+
+func TestDigitalHumanBoundContent(t *testing.T) {
+	cfg := &config.Config{}
+	const publicID = "dhv_0123456789abcdef0123456789abcdef"
+	groupID := int64(7)
+	key := &service.APIKey{ID: 8, UserID: 9, GroupID: &groupID, Group: &service.Group{ID: groupID}}
+	ledger := &dhContentLedger{job: service.DigitalHumanVideoJob{DurableVideoJob: service.DurableVideoJob{ID: uuid.NewString(), PublicID: publicID, UserID: key.UserID, APIKeyID: key.ID, GroupID: groupID, State: "pending", Model: service.DigitalHumanModelInfiniteTalkFast}, MediaObjectKey: "test/archive.mp4"}}
+	store := &dhBoundArchive{studioJourneyRepo: &studioJourneyRepo{}, row: service.VideoStudioJob{ID: ledger.job.ID, UserID: key.UserID, KeyID: key.ID, GroupID: groupID, Receipt: publicID, Model: ledger.job.Model, Status: "completed", MediaObjectKey: ledger.job.MediaObjectKey}}
+	gw := service.NewOpenAIGatewayService(nil, nil, ledger, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(gw.CloseOpenAIWSPool)
+	obj := &videoDirectTestObjectStore{}
+	gw.SetMediaCloud(service.NewMediaCloudService(&videoDirectTestMediaStore{}, obj, nil, cfg))
+	h := &OpenAIGatewayHandler{gatewayService: gw, apiKeyService: service.NewAPIKeyService(store, nil, nil, nil, nil, nil, cfg)}
+	get := func(studio bool, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/v1/videos/"+publicID+"/content", nil)
+		c.Params = gin.Params{{Key: "request_id", Value: publicID}}
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+		if studio {
+			h.videoStudioContent(c, store.row.Visible(time.Now()), false)
+		} else {
+			h.DigitalHumanVideoContent(c)
+		}
+		require.Equal(t, status, w.Code, w.Body.String())
+		if status == 200 {
+			require.Equal(t, "ARCHIVED-MP4-BYTES", w.Body.String())
+		}
+	}
+	get(false, 409)
+	store.row.Status = "failed"
+	get(true, 410)
+	store.row.Status = "completed"
+	ledger.job.State = "completed"
+	key.ID++
+	get(false, 404)
+	key.ID--
+	require.Zero(t, obj.openCalls)
+	for _, studio := range []bool{false, true} {
+		get(studio, 200)
+		obj.openErr = context.DeadlineExceeded
+		get(studio, 503)
+		obj.openErr = service.ErrStudioThumbnailObjectMissing
+		get(studio, 410)
+		obj.openErr = nil
+		past := time.Now().Add(-time.Hour)
+		store.row.MediaExpiresAt = &past
+		get(studio, 410)
+		store.row.MediaExpiresAt = nil
+		store.row.MediaObjectKey = ""
+		get(studio, 410)
+		store.row.MediaObjectKey = ledger.job.MediaObjectKey
+	}
+}
+
 func TestVideoStudioDirectContentURLAndCLIRedirect(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h, _, _, _ := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, service.GoodPutH3Model)
@@ -89,6 +172,7 @@ func TestVideoStudioDirectContentURLAndCLIRedirect(t *testing.T) {
 
 	h.cfg.BatchImage.DeliveryCOSPrefix = "sub2-batch-image/prod/"
 	h.cfg.BatchImage.DeliveryCOSBucket = "image-1309919944"
+	h.cfg.BatchImage.DeliveryCDNBaseURL = "https://img.totools.cn"
 	h.cfg.BatchImage.DeliveryCOSEndpoint = "https://cos.ap-shanghai.myqcloud.com"
 
 	objStore := &videoDirectTestObjectStore{
@@ -229,6 +313,7 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 	}
 	cfg.BatchImage.DeliveryCOSPrefix = "sub2-batch-image/prod/"
 	cfg.BatchImage.DeliveryCOSBucket = "image-1309919944"
+	cfg.BatchImage.DeliveryCDNBaseURL = "https://img.totools.cn"
 	cfg.BatchImage.DeliveryCOSEndpoint = "https://cos.ap-shanghai.myqcloud.com"
 
 	objStore := &videoDirectTestObjectStore{
@@ -288,7 +373,7 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "CC-DIRECT-STREAM-MP4", w.Body.String())
 	require.Equal(t, 1, objStore.openCalls)
-	for _, state := range []string{"pending", "review", "failed"} {
+	for _, state := range []string{"pending", "review"} {
 		ledger.ccJob.State, ledger.ccJob.DeliveryPhase = state, "archived"
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/videos/"+ccPublicID+"/content?redirect=1", nil))
@@ -299,6 +384,20 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 		require.Equal(t, 1, objStore.openCalls)
 	}
 
+	for _, tc := range []struct {
+		state  string
+		err    error
+		status int
+	}{
+		{"failed", nil, 410}, {"completed", service.ErrStudioThumbnailObjectMissing, 410}, {"completed", context.DeadlineExceeded, 503},
+	} {
+		objStore.openErr, ledger.ccJob.State = tc.err, tc.state
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/videos/"+ccPublicID+"/content", nil))
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+		require.Empty(t, w.Header().Get("Retry-After"))
+	}
+	objStore.openErr = nil
 	ledger.ccJob.State = "review"
 	ledger.ccJob.ReviewReason = "archive_stalled"
 	ledger.ccJob.DeliveryPhase = "delivery_failed"
@@ -380,5 +479,11 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 		w = request()
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.Equal(t, ledger.inline, w.Body.Bytes())
+		ledger.ccJob.CCDeliveryType = "studio"
+		require.Equal(t, 410, request().Code)
+		ledger.ccJob.CCDeliveryType = "video/mp4"
+		done.Status = "failed"
+		repo.rows[jid] = done
+		require.Equal(t, 410, request().Code)
 	}
 }

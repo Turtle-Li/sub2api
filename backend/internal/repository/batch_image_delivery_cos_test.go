@@ -383,6 +383,25 @@ func TestBatchImageCOSVaultCredentialsFailClosed(t *testing.T) {
 	}
 }
 
+func TestBatchImageCOSVaultCredentialsAllowMetadata(t *testing.T) {
+	cfg := testBatchImageCOSConfig("https://cos.ap-beijing.myqcloud.com")
+	for _, secret := range []string{`"test-secret"`, `""`, `null`, `123`, `" trailing "`} {
+		client := &http.Client{Transport: newInProcessTransport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"data":{"data":{"access_key_id":"test-access","secret_access_key":`+secret+`,"owner":"test","version":2}}}`)
+		}), nil)}
+		b := cfg.BatchImage
+		store, err := loadBatchImageCOSVaultCredentials(t.Context(), b.DeliveryCOSVaultAgentSocket, b.DeliveryCOSAccessKeyVaultRef, b.DeliveryCOSSecretAccessKeyVaultRef, client)
+		if secret == `"test-secret"` {
+			require.NoError(t, err)
+			require.NotNil(t, store)
+			store.clear()
+		} else {
+			require.Error(t, err)
+			require.Nil(t, store)
+		}
+	}
+}
+
 func TestBatchImageCOSVaultCredentialsRejectIncompletePayload(t *testing.T) {
 	cfg := testBatchImageCOSConfig("https://cos.ap-shanghai.myqcloud.com")
 	client := &http.Client{Transport: newInProcessTransport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

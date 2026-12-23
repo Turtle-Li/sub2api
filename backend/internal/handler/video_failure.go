@@ -26,6 +26,10 @@ func museVideoInputMessage(err error) string {
 
 // Read failures never authorize another paid submission, even on HTTP 429.
 func videoError(c *gin.Context, status int, code, message string) {
+	videoErrorWithReceipt(c, status, code, message, nil)
+}
+
+func videoErrorWithReceipt(c *gin.Context, status int, code, message string, job *service.DurableVideoJob) {
 	if c.Request.Method == http.MethodPost && code == "rate_limit_error" {
 		message = service.VideoBusyMessage
 	}
@@ -33,10 +37,13 @@ func videoError(c *gin.Context, status int, code, message string) {
 		message = service.VideoPollMessage
 	}
 	out := gin.H{"error": gin.H{"type": code, "code": code, "message": message}}
+	if job != nil && job.State == "failed" {
+		out["id"] = job.PublicID
+	}
 	switch {
 	case c.Request.Method != http.MethodPost || strings.Contains(code, "unconfirmed") || strings.Contains(code, "uncertain") || strings.HasSuffix(code, "receipt_unavailable") || code == "video_not_ready" || strings.Contains(message, "切勿重复") || message == service.VideoPollMessage:
 		out["retry_policy"], out["resubmit_allowed"] = "poll_only", false
-	case message == service.VideoBusyMessage || message == service.VideoUnavailableMessage || message == service.VideoPriceMessage || message == service.VideoPreparationMessage:
+	case code == "video_input_upload_failed" || code == "video_catalog_unavailable" || message == service.VideoBusyMessage || message == service.VideoUnavailableMessage || message == service.VideoPriceMessage || message == service.VideoPreparationMessage:
 		out["retry_policy"], out["charged"] = "retry_after_delay", false
 	}
 	c.JSON(status, out)

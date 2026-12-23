@@ -107,6 +107,40 @@ func TestDigitalHumanReceiptStateMapping(t *testing.T) {
 	require.Equal(t, "uncertain", state)
 }
 
+func TestStudioVideoLaneSelectionAndRejection(t *testing.T) {
+	muse := service.VideoStudioJob{Model: service.MuseVideoModel, Receipt: "muse_task_0123456789abcdef0123"}
+	ep, ok := studioCreateEndpoint(muse)
+	require.True(t, ok)
+	require.Equal(t, service.MuseVideoCreate, ep)
+	status, content := studioReadEndpoints(muse)
+	require.Equal(t, service.MuseVideoStatus, status)
+	require.Equal(t, service.MuseVideoContent, content)
+	for _, job := range []service.VideoStudioJob{{Model: "unknown", Receipt: muse.Receipt}, {Model: muse.Model, Lane: "future", Receipt: muse.Receipt}} {
+		_, ok := studioCreateEndpoint(job)
+		require.False(t, ok)
+		status, content := studioReadEndpoints(job)
+		require.Empty(t, status)
+		require.Empty(t, content)
+	}
+	var result studioResult
+	result.status = 503
+	result.payload.ID = "ccv_0123456789abcdef0123456789abcdef"
+	for _, code := range []string{"video_input_upload_failed", "video_catalog_unavailable"} {
+		result.payload.Error.Type = code
+		id, state, review := studioCreateOutcome(service.CCVideoModel, result)
+		require.Equal(t, result.payload.ID, id)
+		require.Equal(t, "failed", state)
+		require.False(t, review)
+	}
+	result.payload.Error.Type = "upstream_error"
+	_, state, _ := studioCreateOutcome(service.CCVideoModel, result)
+	require.Equal(t, "uncertain", state)
+	result.payload.Error.Message = service.ErrDigitalHumanInputStage.Error()
+	require.Equal(t, result.payload.Error.Message, studioFailureMessage(result))
+	result.payload.Error.Message = "https://private.invalid/?token=secret"
+	require.NotContains(t, studioFailureMessage(result), "secret")
+}
+
 func TestDigitalHumanVideoPublicHandlerQuotePayload(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{}

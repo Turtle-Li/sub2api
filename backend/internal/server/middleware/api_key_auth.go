@@ -479,7 +479,7 @@ func isBoundOpenAIVideoTaskRead(c *gin.Context, key *service.APIKey) bool {
 		(c.Request.Method == http.MethodPost && path == "/api/v1/video-studio/jobs") {
 		// Set only by a server-side owner lookup. An identical POST returning an existing
 		// receipt is a read; a new POST (including a different ID) never sets this key.
-		return key.ID > 0 && c.GetInt64(VideoStudioBoundReadKey) == key.ID && (c.GetBool(VideoStudioBoundCCRead) || key.Group.IsMuseMediaOnly() || service.IsGoodPutVideoGroup(key.Group) || service.IsKlingVideoGroup(key.Group) || service.IsCCVideoGroup(key.Group) || service.IsUnifiedVideoGroup(key.Group))
+		return key.ID > 0 && c.GetInt64(VideoStudioBoundReadKey) == key.ID && (c.GetBool(VideoStudioBoundCCRead) || key.Group.IsMuseMediaOnly() || service.IsGoodPutVideoGroup(key.Group) || service.IsKlingVideoGroup(key.Group) || service.IsCCVideoGroup(key.Group) || service.IsDigitalHumanVideoGroup(key.Group) || service.IsUnifiedVideoGroup(key.Group))
 	}
 	if c.Request.Method != http.MethodGet {
 		return false
@@ -492,6 +492,7 @@ func isBoundOpenAIVideoTaskRead(c *gin.Context, key *service.APIKey) bool {
 		id := c.Param("request_id")
 		unified := service.IsUnifiedVideoGroup(key.Group)
 		return service.IsCCVideoTaskID(id) || service.IsMuseVideoTaskID(id) || ((service.IsGoodPutVideoGroup(key.Group) || unified) && service.IsGoodPutVideoTaskID(id)) ||
+			((service.IsDigitalHumanVideoGroup(key.Group) || unified) && service.IsDigitalHumanVideoTaskID(id)) ||
 			((service.IsGoodPutVideoGroup(key.Group) || service.IsKlingVideoGroup(key.Group) || unified) && service.IsWorkBuddyVideoTaskID(id)) ||
 			(service.IsHiAPIVideoGroup(key.Group) && service.IsHiAPIVideoTaskID(id))
 	default:

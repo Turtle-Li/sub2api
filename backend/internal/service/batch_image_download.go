@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/shanghaidelivery"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
@@ -37,8 +38,6 @@ const (
 	batchImageArchiveMetaCacheTTL           = 5 * time.Minute
 	batchImageArchiveMetaCacheMaxEntries    = 512
 	batchImageDirectContentMaxTTL           = 2 * time.Minute
-	batchImageBrowserDirectCOSHost          = "image-1309919944.cos.ap-shanghai.myqcloud.com"
-	batchImageBrowserDirectCDNHost          = "img.totools.cn"
 	batchImagePresignRateLimitWindow        = time.Minute
 	batchImagePresignRateLimitMaxPerUser    = 60
 	batchImagePresignRateLimiterMaxUsers    = 4096
@@ -56,42 +55,47 @@ type BatchImagePresignRateLimiter interface {
 	AllowPresign(ctx context.Context, userID string, maxPerWindow int, window time.Duration) (bool, error)
 }
 
-func isBrowserDirectImageURLAllowed(rawURL string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	if parsed.Scheme != "https" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery == "" {
-		return false
-	}
-	return parsed.Host == batchImageBrowserDirectCOSHost || parsed.Host == batchImageBrowserDirectCDNHost
+type browserDirectHosts struct{ cos, cdn string }
+
+func (hosts browserDirectHosts) allows(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.User == nil && u.RawQuery != "" &&
+		!strings.Contains(raw, "#") && u.Host != "" && (u.Host == hosts.cos || u.Host == hosts.cdn)
 }
 
-func isBrowserDirectCOSConfigIncompatible(cfg *config.Config) bool {
-	if cfg == nil {
-		return true
+func browserDirectOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || strings.ContainsAny(raw, "?#%") ||
+		(u.Path != "" && u.Path != "/") || !shanghaidelivery.ValidFetchHost(u.Host) {
+		return ""
 	}
-	if cfg.BatchImage.DeliveryCOSForcePathStyle {
-		return true
+	switch u.Host[strings.LastIndexByte(u.Host, '.')+1:] {
+	case "internal", "localhost", "local", "lan", "home", "arpa", "corp", "intranet", "localdomain":
+		return ""
 	}
-	bucket := strings.TrimSpace(cfg.BatchImage.DeliveryCOSBucket)
-	endpoint := strings.TrimSpace(cfg.BatchImage.DeliveryCOSEndpoint)
-	if bucket == "" && endpoint == "" {
-		return false
-	}
-	if bucket != "" && bucket != "image-1309919944" {
-		return true
-	}
-	if endpoint != "" {
-		parsed, err := url.Parse(endpoint)
-		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return true
-		}
-		if parsed.Host != "cos.ap-shanghai.myqcloud.com" && parsed.Host != batchImageBrowserDirectCOSHost {
-			return true
+	for _, suffix := range []string{".ts.net", ".internal", ".localhost", ".local", ".lan", ".home", ".arpa", ".corp", ".intranet", ".localdomain"} {
+		if strings.HasSuffix(u.Host, suffix) {
+			return ""
 		}
 	}
-	return false
+	return u.Host
+}
+
+func configuredBrowserDirectHosts(cfg *config.Config) browserDirectHosts {
+	if cfg == nil || cfg.BatchImage.DeliveryCOSForcePathStyle {
+		return browserDirectHosts{}
+	}
+	b := cfg.BatchImage
+	bucket := strings.TrimSpace(b.DeliveryCOSBucket)
+	endpoint := browserDirectOrigin(b.DeliveryCOSEndpoint)
+	if endpoint == "" || !shanghaidelivery.ValidFetchHost(bucket+"."+endpoint) {
+		return browserDirectHosts{}
+	}
+	if !strings.HasPrefix(endpoint, bucket+".") {
+		endpoint = bucket + "." + endpoint
+	}
+	return browserDirectHosts{cos: endpoint, cdn: browserDirectOrigin(b.DeliveryCDNBaseURL)}
 }
 
 type BatchImageDownloadPermit interface {
@@ -345,7 +349,8 @@ func (s *BatchImageDownloadService) PresignItemContent(
 	if s.DeliveryStore == nil || s.Config == nil {
 		return nil, ErrBatchImageDeliveryNotConfigured
 	}
-	if isBrowserDirectCOSConfigIncompatible(s.Config) {
+	hosts := configuredBrowserDirectHosts(s.Config)
+	if hosts.cos == "" {
 		return &BatchImageContentURL{Direct: false}, nil
 	}
 	allowed := s.allowPresign(ctx, owner.UserID)
@@ -385,7 +390,7 @@ func (s *BatchImageDownloadService) PresignItemContent(
 	if signErr != nil || strings.TrimSpace(signed) == "" {
 		return nil, ErrBatchImageDownloadFailed
 	}
-	if !isBrowserDirectImageURLAllowed(signed) {
+	if !hosts.allows(signed) {
 		return &BatchImageContentURL{Direct: false}, nil
 	}
 	return &BatchImageContentURL{

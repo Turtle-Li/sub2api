@@ -372,7 +372,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 					require.Empty(t, repo.data)
 					repo.job.CreatedAt = time.Now().Add(-25 * time.Hour)
 					_, _, _, err = gw.OpenCCVideo(ctx, &repo.job)
-					require.ErrorIs(t, err, ErrMediaCloudUnavailable)
+					require.ErrorIs(t, err, ErrStudioThumbnailObjectMissing)
 				}
 			} else {
 				require.Zero(t, downloads)
@@ -698,7 +698,13 @@ func TestCCVideoInputBridgeAndCleanup(t *testing.T) {
 	req.QuoteID = table.ReferenceVideoQuoteID
 	for _, cos.failSign = range []bool{true, false} {
 		job, err := gw.SubmitCCVideoJob(ctx, k, req)
-		require.NoError(t, err)
+		if cos.failSign {
+			require.ErrorIs(t, err, ErrCCInputUpload)
+			require.Zero(t, posts)
+			require.Equal(t, job.HoldAmount, ledger.refunded)
+		} else {
+			require.NoError(t, err)
+		}
 		require.Equal(t, 1, job.CCInputCount)
 		require.Equal(t, "failed", job.State)
 		require.Equal(t, cos.puts, cos.deleted)
@@ -707,6 +713,47 @@ func TestCCVideoInputBridgeAndCleanup(t *testing.T) {
 	}
 	require.Len(t, cos.puts, 2)
 	require.Equal(t, 1, posts)
+}
+
+func TestCCVideoStageFailuresNeverReachProvider(t *testing.T) {
+	r := CCVideoRequest{Media: CCMediaList{{Type: "reference_audio", URL: "data:audio/wav;base64,UklGRjAwMDBXQVZF"}}}
+	j := DurableVideoJob{ID: "job", CCInputCount: 1}
+	store := &ccMemoryStore{requiredPrefix: "forbidden/"}
+	for _, canceled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if canceled {
+			cancel()
+		}
+		body, err := r.body(ctx, j, store, "media")
+		cancel()
+		require.Nil(t, body)
+		require.ErrorIs(t, err, ErrCCInputUpload)
+		require.NotContains(t, err.Error(), "prefix")
+	}
+	// A lost release CAS is not proof of refund and must never allow retry.
+	ledger := &ccTestLedger{job: DurableVideoJob{State: "other"}}
+	gw := ccTestGateway(ledger, goodPutReconcileTransport{})
+	job, err := gw.finishCCDispatch(t.Context(), ledger, j, ccReceipt{}, errCCNotSent, "prepare_body", ErrCCInputUpload)
+	require.NoError(t, err)
+	require.Equal(t, "review", job.State)
+	require.Zero(t, ledger.refunded)
+}
+
+func TestOpenCCVideoClassifiesArchiveState(t *testing.T) {
+	gw := ccTestGateway(&ccTestLedger{}, goodPutReconcileTransport{})
+	j := &DurableVideoJob{PublicID: "ccv_0123456789abcdef0123456789abcdef", CreatedAt: time.Now(), State: "pending"}
+	for _, tc := range []struct {
+		state, delivery string
+		want            error
+	}{
+		{"pending", "", ErrVideoContentPending}, {"completed", "", ErrVideoContentPending},
+		{"failed", "", ErrStudioThumbnailObjectMissing}, {"completed", "video/mp4", ErrStudioThumbnailObjectMissing},
+		{"completed", "cos", ErrMediaCloudUnavailable},
+	} {
+		j.State, j.CCDeliveryType = tc.state, tc.delivery
+		_, _, _, err := gw.OpenCCVideo(t.Context(), j)
+		require.ErrorIs(t, err, tc.want)
+	}
 }
 
 func TestCCVideoObjectKeysRespectDeliveryCOSPrefix(t *testing.T) {

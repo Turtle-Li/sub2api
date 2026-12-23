@@ -25,6 +25,8 @@ func GatewayGroupModelAllowlist() gin.HandlerFunc {
 			switch {
 			case service.IsCCVideoGroup(key.Group):
 				model = "CC Video"
+			case service.IsDigitalHumanVideoGroup(key.Group):
+				model = "Digital human"
 			case service.IsKlingVideoGroup(key.Group):
 				model = "Kling 3.0"
 			case service.IsGoodPutWanVideoGroup(key.Group):

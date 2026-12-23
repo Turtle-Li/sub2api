@@ -189,28 +189,6 @@ func RegisterGatewayRoutes(
 				h.OpenAIGateway.CCVideoGeneration(c)
 				return
 			}
-			if service.IsUnifiedVideoGroup(key.Group) {
-				body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
-				if err != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Failed to read request body"}})
-					return
-				}
-				requestmodel.ResetRequestBody(c.Request, body)
-				model := strings.TrimSpace(requestmodel.FromBody(c.GetHeader("Content-Type"), body))
-				switch {
-				case service.IsCCVideoModel(model):
-					h.OpenAIGateway.CCVideoGeneration(c)
-				case model == service.KlingVideoModel:
-					h.OpenAIGateway.KlingVideoGeneration(c)
-				case service.IsGoodPutVideoModel(model):
-					h.OpenAIGateway.GoodPutVideoGeneration(c)
-				case model == service.MuseVideoModel:
-					h.OpenAIGateway.MuseVideoGeneration(c)
-				default:
-					c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Unsupported video model for this group"}})
-				}
-				return
-			}
 			if service.IsKlingVideoGroup(key.Group) {
 				h.OpenAIGateway.KlingVideoGeneration(c)
 				return
@@ -223,7 +201,29 @@ func RegisterGatewayRoutes(
 				h.OpenAIGateway.GoodPutVideoGeneration(c)
 				return
 			}
-			h.OpenAIGateway.MuseVideoGeneration(c)
+			body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Failed to read request body"}})
+				return
+			}
+			requestmodel.ResetRequestBody(c.Request, body)
+			model := strings.TrimSpace(requestmodel.FromBody(c.GetHeader("Content-Type"), body))
+			unified := service.IsUnifiedVideoGroup(key.Group)
+			switch {
+			case service.IsDigitalHumanVideoModel(model) && (unified || service.IsDigitalHumanVideoGroup(key.Group)):
+				h.OpenAIGateway.DigitalHumanVideoGeneration(c, body)
+			case unified && service.IsCCVideoModel(model):
+				h.OpenAIGateway.CCVideoGeneration(c)
+			case unified && model == service.KlingVideoModel:
+				h.OpenAIGateway.KlingVideoGeneration(c)
+			case unified && service.IsGoodPutVideoModel(model):
+				h.OpenAIGateway.GoodPutVideoGeneration(c)
+			case model == service.MuseVideoModel || (model == "" && key.Group.IsMuseMediaOnly() && groupExplicitlyAllowsMuse(key.Group, service.MuseVideoModel)):
+				// Native Muse requests may omit model on a dedicated Muse key.
+				h.OpenAIGateway.MuseVideoGeneration(c)
+			default:
+				handler.UnsupportedVideoLane(c)
+			}
 			return
 		}
 		// Video status/content lookups below already allow Composite groups; keep
@@ -242,6 +242,10 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoStatusHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsDigitalHumanVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.DigitalHumanVideoStatus(c)
+			return
+		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsWorkBuddyVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.WorkBuddyVideoStatus(c)
 			return
@@ -278,6 +282,10 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoContentHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsDigitalHumanVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.DigitalHumanVideoContent(c)
+			return
+		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsWorkBuddyVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.WorkBuddyVideoContent(c)
 			return

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -360,6 +361,11 @@ func (s *OpenAIGatewayService) finishCCDispatch(ctx context.Context, repo CCVide
 	j.State = state
 	if state == "failed" {
 		_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), j)
+		// Only a confirmed release may advertise a retry. Keep the receipt
+		// already bound to the Studio row by the settlement transaction.
+		if errors.Is(bodyErr, ErrCCInputUpload) || errors.Is(bodyErr, ErrCCCatalogUnavailable) || errors.Is(bodyErr, ErrCCInputUnavailable) {
+			return &j, bodyErr
+		}
 	}
 	return &j, nil
 }
@@ -1056,18 +1062,37 @@ func (j *DurableVideoJob) ccDeliveryExpiry() time.Time {
 	return j.CreatedAt.Add(24 * time.Hour)
 }
 
+var ErrVideoContentPending = errors.New("video archive pending")
+
 func (s *OpenAIGatewayService) OpenCCVideo(ctx context.Context, j *DurableVideoJob) (io.ReadCloser, int64, string, error) {
-	if j == nil || j.State != "completed" || !IsCCVideoTaskID(j.PublicID) || !time.Now().Before(j.ccDeliveryExpiry()) {
-		return nil, 0, "", ErrMediaCloudUnavailable
+	if j == nil || !IsCCVideoTaskID(j.PublicID) || j.State == "failed" || j.State == "expired" {
+		return nil, 0, "", ErrStudioThumbnailObjectMissing
+	}
+	if j.State != "completed" {
+		return nil, 0, "", ErrVideoContentPending
+	}
+	if !time.Now().Before(j.ccDeliveryExpiry()) {
+		return nil, 0, "", ErrStudioThumbnailObjectMissing
+	}
+	if j.CCDeliveryType == "" && j.ArchivedAt == nil {
+		return nil, 0, "", ErrVideoContentPending
 	}
 	if j.CCDeliveryType == "cos" && s.MediaCloudArchiveEnabled() {
 		return s.mediaCloud.OpenArchivedVideo(ctx, ccDeliveryObjectKey(s.ccObjectPrefix(), *j))
 	}
 	if strings.HasPrefix(j.CCDeliveryType, "video/") {
-		b, err := s.ccVideoJobs().ReadCCDelivery(ctx, j.ID)
-		if err == nil && len(b) > 0 {
-			return io.NopCloser(bytes.NewReader(b)), int64(len(b)), j.CCDeliveryType, nil
+		repo := s.ccVideoJobs()
+		if repo == nil {
+			return nil, 0, "", ErrMediaCloudUnavailable
 		}
+		b, err := repo.ReadCCDelivery(ctx, j.ID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && len(b) == 0) {
+			return nil, 0, "", ErrStudioThumbnailObjectMissing
+		}
+		if err != nil {
+			return nil, 0, "", err
+		}
+		return io.NopCloser(bytes.NewReader(b)), int64(len(b)), j.CCDeliveryType, nil
 	}
 	return nil, 0, "", ErrMediaCloudUnavailable
 }

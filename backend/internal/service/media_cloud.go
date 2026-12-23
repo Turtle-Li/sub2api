@@ -504,7 +504,10 @@ func (s *MediaCloudService) GetUserUsage(ctx context.Context, userID int64) (*Us
 	usage.QuotaMB = policy.QuotaMB
 	usage.QuotaBytes = policy.QuotaBytes
 	usage.RetentionDays = policy.RetentionDays
-	usage.UsedBytes = usage.ImageBytes + usage.VideoBytes
+	// The repository total also includes personal digital assets.
+	if usage.UsedBytes == 0 {
+		usage.UsedBytes = usage.ImageBytes + usage.VideoBytes
+	}
 	usage.ArchiveEnabled = s.ArchiveEnabled()
 	return usage, nil
 }
@@ -661,7 +664,8 @@ func (s *MediaCloudService) PresignArchivedVideo(ctx context.Context, objectKey,
 	if !s.ArchiveEnabled() || strings.TrimSpace(objectKey) == "" || ttl < time.Second {
 		return "", ErrMediaCloudUnavailable
 	}
-	if s.cfg != nil && isBrowserDirectCOSConfigIncompatible(s.cfg) {
+	hosts := configuredBrowserDirectHosts(s.cfg)
+	if hosts.cos == "" {
 		return "", ErrMediaCloudUnavailable
 	}
 	presigner, ok := s.objectStore.(mediaCloudPresigner)
@@ -669,7 +673,7 @@ func (s *MediaCloudService) PresignArchivedVideo(ctx context.Context, objectKey,
 		return "", ErrMediaCloudUnavailable
 	}
 	signed, err := presigner.PresignGet(ctx, objectKey, filename, ttl)
-	if err != nil || !isBrowserDirectImageURLAllowed(signed) {
+	if err != nil || !hosts.allows(signed) {
 		return "", ErrMediaCloudUnavailable
 	}
 	return signed, nil

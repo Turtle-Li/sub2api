@@ -12,12 +12,20 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/shanghaidelivery"
 )
+
+// Only public virtual-hosted storage origins, never arbitrary relay destinations.
+var storageHost = regexp.MustCompile(`^[a-z0-9.-]+\.(cos\.[a-z]{2}-[a-z0-9-]+\.myqcloud\.com|s3([.-][a-z]{2}(-gov)?-[a-z]+-[0-9]+)?\.amazonaws\.com(\.cn)?)$`)
+
+func validCOSHost(host string) bool {
+	return shanghaidelivery.ValidFetchHost(host) && storageHost.MatchString(host) && !strings.Contains(host, "-internal")
+}
 
 func main() {
 	listen, err := netip.ParseAddr(os.Getenv("IMAGE_DELIVERY_LOCAL_TAILNET_IP"))
@@ -38,7 +46,7 @@ func main() {
 	}
 	host := os.Getenv("IMAGE_DELIVERY_COS_HOST")
 	prefix := os.Getenv("IMAGE_DELIVERY_COS_PREFIX")
-	if !strings.HasSuffix(host, ".cos.ap-shanghai.myqcloud.com") || strings.ContainsAny(host, "/:@?#%") ||
+	if !validCOSHost(host) ||
 		prefix == "" || strings.HasPrefix(prefix, "/") || prefix == "." || strings.Contains(prefix, "..") || prefix != path.Clean(prefix) {
 		log.Fatal("invalid Shanghai COS host or prefix")
 	}

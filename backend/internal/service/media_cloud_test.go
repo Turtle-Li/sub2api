@@ -96,6 +96,14 @@ func (s *fakeMediaCloudStore) UserMediaCloudUsage(_ context.Context, _ int64, _ 
 	return &u, nil
 }
 
+func TestMediaCloudUsagePreservesPersonalDigitalAssets(t *testing.T) {
+	store := &fakeMediaCloudStore{usage: UserMediaCloudUsage{ImageBytes: 10, VideoBytes: 20, UsedBytes: 47}}
+	svc := NewMediaCloudService(store, nil, nil, nil)
+	usage, err := svc.GetUserUsage(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(47), usage.UsedBytes)
+}
+
 func (s *fakeMediaCloudStore) SaveVideoStudioArchive(_ context.Context, meta VideoStudioArchiveMetadata) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

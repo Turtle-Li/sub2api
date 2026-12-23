@@ -41,7 +41,7 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 	job, err := h.gatewayService.SubmitCCVideoJob(c.Request.Context(), key, r)
 	switch {
 	case errors.Is(err, service.ErrCCCatalogUnavailable):
-		videoError(c, 503, "video_catalog_unavailable", err.Error())
+		videoErrorWithReceipt(c, 503, "video_catalog_unavailable", service.ErrCCCatalogUnavailable.Error(), job)
 	case errors.Is(err, service.ErrCCFramesAndReferencesConflict):
 		videoError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	case errors.Is(err, service.ErrCCQuoteChanged):
@@ -49,7 +49,9 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 	case errors.Is(err, service.ErrCCMarginFloorBlocked):
 		videoError(c, http.StatusServiceUnavailable, "video_tier_temporarily_unavailable", err.Error())
 	case errors.Is(err, service.ErrCCInputUnavailable):
-		videoError(c, 422, "video_input_unavailable", err.Error())
+		videoErrorWithReceipt(c, 422, "video_input_unavailable", service.ErrCCInputUnavailable.Error(), job)
+	case errors.Is(err, service.ErrCCInputUpload):
+		videoErrorWithReceipt(c, 503, "video_input_upload_failed", service.ErrCCInputUpload.Error(), job)
 	case errors.Is(err, service.ErrGoodPutVideoFunds):
 		videoError(c, 402, "insufficient_balance", "余额不足，本次未提交")
 	case errors.Is(err, service.ErrGoodPutVideoLimit):
@@ -127,12 +129,27 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 	}
 	body, n, ct, err := h.gatewayService.OpenCCVideo(ctx, job)
 	if err != nil {
-		c.Header("Retry-After", "5")
-		videoError(c, 409, "video_not_ready", "视频正在归档，请稍后重试下载，请勿重复生成")
+		videoContentError(c, err)
 		return
 	}
 	defer func() { _ = body.Close() }()
 	c.DataFromReader(200, n, ct, body, map[string]string{"X-Content-Type-Options": "nosniff"})
+}
+
+func videoContentError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrVideoContentPending):
+		c.Header("Retry-After", "5")
+		videoError(c, 409, "video_not_ready", "视频正在归档，请稍后重试下载，请勿重复生成")
+	case videoObjectMissing(err):
+		videoError(c, 410, "video_content_gone", "视频已过期或已删除")
+	default:
+		videoError(c, 503, "video_unavailable", service.VideoPollMessage)
+	}
+}
+
+func videoObjectMissing(err error) bool {
+	return errors.Is(err, service.ErrStudioThumbnailObjectMissing) || errors.Is(err, service.ErrBatchImageDeliveryObjectMissing)
 }
 
 func videoDeliveryDelayed(c *gin.Context, id string) {

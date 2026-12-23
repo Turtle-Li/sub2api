@@ -173,6 +173,7 @@ func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *se
 	i.GET("/:id/items/:custom_id/thumbnail", b.ItemThumbnail)
 	i.GET("/:id/download", b.Download)
 	gateway := h.OpenAIGateway
+	g.GET("/video/models", middleware.RequireCLIScope(useraccess.VideoRead), handler.MediaStudioPolicyRoutes(settings), gateway.VideoStudioModels)
 	video := g.Group("/video/jobs", middleware.RequireCLIScope(useraccess.VideoRead))
 	video.GET("", gateway.VideoStudioList)
 	job := video.Group("/:id", gateway.PrepareVideoStudioRead, gateway.VideoStudioBind(middleware.OwnedSessionKeyAuth(keys, subs, cfg, handler.VideoStudioKeyID)), middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter))
