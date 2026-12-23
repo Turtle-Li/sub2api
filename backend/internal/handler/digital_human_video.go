@@ -96,7 +96,7 @@ func (h *OpenAIGatewayHandler) DigitalHumanVideoContent(c *gin.Context) {
 		videoContentError(c, err)
 		return
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	c.DataFromReader(http.StatusOK, n, firstNonEmpty(ct, "video/mp4"), reader, map[string]string{"X-Content-Type-Options": "nosniff"})
 }
 
