@@ -272,9 +272,16 @@ func TestRelayObjectRejectsBadPrefixMIMEAndForeignHost(t *testing.T) {
 		status int
 	}{
 		{
-			name:   "unknown prefix forbidden on object endpoint",
-			key:    "studio/prod/other/job/00.png",
-			url:    "https://cos.example.com/studio/prod/other/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			name:   "outside prefix forbidden on object endpoint",
+			key:    "other/job/00.png",
+			url:    "https://cos.example.com/other/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			mime:   "image/png",
+			status: http.StatusBadRequest,
+		},
+		{
+			name:   "sibling prefix forbidden on object endpoint",
+			key:    "studio/prod-other/job/00.png",
+			url:    "https://cos.example.com/studio/prod-other/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
 			mime:   "image/png",
 			status: http.StatusBadRequest,
 		},
@@ -286,10 +293,17 @@ func TestRelayObjectRejectsBadPrefixMIMEAndForeignHost(t *testing.T) {
 			status: http.StatusBadRequest,
 		},
 		{
-			name:   "disallowed mime rejected",
+			name:   "malformed mime rejected",
 			key:    "studio/prod/cc-private/inputs/j1/0",
 			url:    "https://cos.example.com/studio/prod/cc-private/inputs/j1/0?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
-			mime:   "application/octet-stream",
+			mime:   "not-a-mime",
+			status: http.StatusUnsupportedMediaType,
+		},
+		{
+			name:   "empty mime rejected",
+			key:    "studio/prod/cc-private/inputs/j1/0",
+			url:    "https://cos.example.com/studio/prod/cc-private/inputs/j1/0?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			mime:   "",
 			status: http.StatusUnsupportedMediaType,
 		},
 		{
@@ -322,16 +336,20 @@ func TestAllowedObjectKeySubprefixes(t *testing.T) {
 		"studio/prod/canvas-bgm-spare/tech-launch/take.mp3",
 		"studio/prod/canvas-exports/1/export.mp4",
 		"studio/prod/upscaled/job/00.png",
+		"studio/prod/digital-human-staging/u89/job-1/plate_video_abc.mp4",
+		"studio/prod/digital-assets/personal/u89/asset-1/main.mp4",
+		"studio/prod/future-lane/any-object.bin",
 	} {
 		if !AllowedObjectKey("studio/prod", key) {
 			t.Fatalf("expected %q to be allowed", key)
 		}
 	}
 	for _, key := range []string{
-		"studio/prod/other/job/00.png",
+		"studio/prod",
+		"studio/prod/",
+		"studio/prod-other/job/00.png",
 		"../upscaled/job/00.png",
 		"other/upscaled/job/00.png",
-		"studio/prod/upscaled-other/job/00.png",
 		"studio/prod/upscaled/../other/job/00.png",
 		"/studio/prod/upscaled/job/00.png",
 		" studio/prod/upscaled/job/00.png",
@@ -344,6 +362,28 @@ func TestAllowedObjectKeySubprefixes(t *testing.T) {
 	} {
 		if AllowedObjectKey("studio/prod", key) {
 			t.Fatalf("expected %q to be rejected", key)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"video/mp4", "video/mp4", true},
+		{"Audio/M4A; charset=utf-8", "audio/m4a", true},
+		{"audio/x-m4a", "audio/x-m4a", true},
+		{"application/pdf", "application/pdf", true},
+		{"application/octet-stream", "application/octet-stream", true},
+		{"", "", false},
+		{"not-a-mime", "", false},
+		{"video/", "", false},
+		{"/mp4", "", false},
+		{"video/mp4\r\nX-Injected: 1", "", false},
+	} {
+		got, ok := AllowedObjectMIME(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("AllowedObjectMIME(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
 		}
 	}
 

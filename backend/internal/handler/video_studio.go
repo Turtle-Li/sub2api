@@ -683,10 +683,12 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 429, ccVideoLimitMessage)
 			return
 		}
-		if code := r.errorKind(); code == "video_unavailable" || code == "rate_limit_error" || strings.HasSuffix(code, "_video_no_eligible_account") || code == "video_no_eligible_account" {
+		if code := r.errorKind(); code == "video_unavailable" || code == "video_input_upload_failed" || code == "rate_limit_error" || strings.HasSuffix(code, "_video_no_eligible_account") || code == "video_no_eligible_account" {
 			msg := service.VideoUnavailableMessage
 			if code == "rate_limit_error" {
 				msg = service.VideoBusyMessage
+			} else if code == "video_input_upload_failed" {
+				msg = service.ErrDigitalHumanInputUpload.Error()
 			}
 			c.AbortWithStatusJSON(r.status, gin.H{"code": r.status, "reason": code, "message": msg, "retry_policy": "retry_after_delay", "charged": false})
 			return

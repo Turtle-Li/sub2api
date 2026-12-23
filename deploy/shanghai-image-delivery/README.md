@@ -77,8 +77,7 @@ if a host list is present. The controller cannot change these settings.
    Budget: 240 s total, 45 s idle, 300,000,000 bytes per file, three concurrent
    fetches, 1 GiB video and 2 GiB combined spool. Keep `MemoryMax=256M`.
 2. Only after the receipt does AWS issue 180 s PUT and HEAD signatures for
-   the same private `video-studio/` or `cc-private/` key under the configured
-   prefix. `POST /v1/fetch-objects/{id}/publish` accepts `put_url` and `head_url`.
+   the same private object key under the configured prefix. `POST /v1/fetch-objects/{id}/publish` accepts `put_url` and `head_url`.
    HEAD reconciles an existing object; only a 404 permits a single no-overwrite
    PUT with Content-MD5 and SHA-256 metadata. HEAD must match size, type and
    digest, including after a lost acknowledgement. Publishing is bounded to 180 s.

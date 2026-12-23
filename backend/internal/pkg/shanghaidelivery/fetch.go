@@ -294,11 +294,7 @@ func videoContainer(head [12]byte) string {
 }
 
 func AllowedFetchObjectKey(prefix, key string) bool {
-	if !AllowedObjectKey(prefix, key) {
-		return false
-	}
-	rel := strings.TrimPrefix(key, strings.Trim(prefix, "/")+"/")
-	return strings.HasPrefix(rel, "video-studio/") || strings.HasPrefix(rel, "cc-private/")
+	return AllowedObjectKey(prefix, key)
 }
 
 func (s *Server) fetchDestination(raw, id string) (*url.URL, bool) {

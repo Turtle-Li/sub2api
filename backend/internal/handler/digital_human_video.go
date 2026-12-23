@@ -28,6 +28,8 @@ func (h *OpenAIGatewayHandler) submitDigitalHumanVideo(c *gin.Context, rawBody [
 		videoError(c, http.StatusConflict, "video_quote_changed", err.Error())
 	case errors.Is(err, service.ErrDigitalHumanInputStage):
 		videoError(c, http.StatusUnprocessableEntity, "video_input_unavailable", err.Error())
+	case errors.Is(err, service.ErrDigitalHumanInputUpload):
+		videoError(c, http.StatusServiceUnavailable, "video_input_upload_failed", err.Error())
 	case errors.Is(err, service.ErrGoodPutVideoGroup):
 		videoError(c, http.StatusForbidden, "video_group_not_enabled", err.Error())
 	case errors.Is(err, service.ErrGoodPutVideoFunds):

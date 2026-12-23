@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -64,6 +65,7 @@ var (
 	ErrDigitalHumanInvalid     = errors.New("数字人请求参数无效")
 	ErrDigitalHumanQuote       = errors.New("数字人报价或授权已变化，请刷新并重新确认")
 	ErrDigitalHumanInputStage  = errors.New("数字人素材上传需要私有对象存储，当前请直接传入资产 URI 或 HTTPS 素材链接")
+	ErrDigitalHumanInputUpload = errors.New("视频或音频素材上传暂时失败或超时，本次未扣费，请稍后重试")
 
 	dhPublicIDPattern = regexp.MustCompile(`^dhv_[0-9a-f]{32}$`)
 )
@@ -983,7 +985,15 @@ func (s *OpenAIGatewayService) prepareDigitalHumanMediaURL(ctx context.Context, 
 	}
 	key, signedURL, err := s.mediaCloud.StageDigitalHumanInput(ctx, userID, jobID, role, mimeType, raw)
 	if err != nil {
-		return "", "", ErrDigitalHumanInputStage
+		slog.Warn("digital_human.input_stage_failed",
+			"user_id", userID,
+			"job_id", jobID,
+			"role", role,
+			"mime_type", mimeType,
+			"size_bytes", len(raw),
+			"error", err,
+		)
+		return "", "", ErrDigitalHumanInputUpload
 	}
 	return signedURL, key, nil
 }

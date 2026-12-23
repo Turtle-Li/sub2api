@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -219,6 +220,7 @@ type fakeDHObjectStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	deleted []string
+	putErr  error
 }
 
 func newFakeDHObjectStore() *fakeDHObjectStore {
@@ -226,6 +228,9 @@ func newFakeDHObjectStore() *fakeDHObjectStore {
 }
 
 func (s *fakeDHObjectStore) Put(_ context.Context, key, _ string, body io.Reader, _ int64) error {
+	if s.putErr != nil {
+		return s.putErr
+	}
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -819,4 +824,23 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 	mods, err := NormalizeCapabilityModules("video,dh")
 	require.NoError(t, err)
 	require.Equal(t, []string{"video", "digital_human"}, mods)
+}
+
+func TestPrepareDigitalHumanMediaURLDistinguishesUnconfiguredFromUploadFailure(t *testing.T) {
+	inlineVideo := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("0000ftypisom"))
+
+	// Unconfigured object storage -> ErrDigitalHumanInputStage (422)
+	gwNoStore := &OpenAIGatewayService{}
+	_, _, err := gwNoStore.prepareDigitalHumanMediaURL(context.Background(), 89, "job-1", DigitalHumanInputPlateVideo, inlineVideo)
+	require.ErrorIs(t, err, ErrDigitalHumanInputStage)
+
+	// Configured object storage that fails/times out on Put -> ErrDigitalHumanInputUpload (503)
+	failingStore := newFakeDHObjectStore()
+	failingStore.putErr = errors.New("put COS delivery object failed (category=timeout)")
+	gwFailing := &OpenAIGatewayService{
+		mediaCloud: NewMediaCloudService(&dhTestMediaCloudStore{}, failingStore, nil, &config.Config{}),
+	}
+	_, _, err = gwFailing.prepareDigitalHumanMediaURL(context.Background(), 89, "job-1", DigitalHumanInputPlateVideo, inlineVideo)
+	require.ErrorIs(t, err, ErrDigitalHumanInputUpload)
+	require.NotErrorIs(t, err, ErrDigitalHumanInputStage)
 }

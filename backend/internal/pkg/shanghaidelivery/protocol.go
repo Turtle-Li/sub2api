@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"mime"
 	"net/netip"
 	"net/url"
 	"path"
@@ -61,25 +62,23 @@ type ObjectReceipt struct {
 	MD5Base64   string `json:"md5_base64"`
 }
 
+// AllowedObjectMIME validates and normalizes a Content-Type header to a
+// canonical lowercase "type/subtype" without imposing a static media allowlist.
 func AllowedObjectMIME(raw string) (string, bool) {
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
-	switch ct {
-	case "video/mp4", "video/webm", "video/quicktime", "video/3gpp",
-		"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm",
-		"image/png", "image/jpeg", "image/webp":
-		return ct, true
-	default:
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 128 || strings.ContainsAny(raw, "\r\n\x00") {
 		return "", false
 	}
-}
-
-var allowedObjectSubprefixes = []string{
-	"upscaled/",
-	"video-studio/",
-	"cc-private/",
-	"canvas-audio/",
-	"canvas-bgm-spare/",
-	"canvas-exports/",
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return "", false
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	typ, sub, ok := strings.Cut(mediaType, "/")
+	if !ok || typ == "" || sub == "" || strings.Contains(sub, "/") {
+		return "", false
+	}
+	return mediaType, true
 }
 
 func validObjectSegment(seg string) bool {
@@ -97,8 +96,9 @@ func validObjectSegment(seg string) bool {
 }
 
 // AllowedObjectKey reports whether raw key is a canonical relative object key
-// falling strictly under one of the controlled media subprefixes permitted on
-// the /v1/objects/{id} relay endpoint.
+// strictly scoped under objectPrefix (when configured) without path traversal
+// or unsafe characters. No static subprefix allowlist is enforced so new media
+// lanes work automatically through the private Shanghai relay.
 func AllowedObjectKey(objectPrefix, key string) bool {
 	if key == "" || strings.TrimSpace(key) != key || strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
 		return false
@@ -112,16 +112,11 @@ func AllowedObjectKey(objectPrefix, key string) bool {
 		}
 	}
 	prefix := strings.Trim(strings.TrimSpace(objectPrefix), "/")
-	for _, sub := range allowedObjectSubprefixes {
-		want := sub
-		if prefix != "" {
-			want = prefix + "/" + sub
-		}
-		if strings.HasPrefix(key, want) && len(key) > len(want) {
-			return true
-		}
+	if prefix == "" {
+		return true
 	}
-	return false
+	want := prefix + "/"
+	return strings.HasPrefix(key, want) && len(key) > len(want)
 }
 
 func validID(id string) bool {

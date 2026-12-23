@@ -126,7 +126,9 @@ func TestShanghaiFetchPublishReconcileAndExpire(t *testing.T) {
 	for _, bad := range []string{signed + "0", signed + "#f", strings.Replace(signed, "cos.test", "evil.test", 1), strings.Replace(signed, "movie", "other", 1), strings.Replace(signed, "movie", "%6dovie", 1)} {
 		call(t, h, "POST", endpoint+"/publish", jsonBytes(t, Publish{signed, bad}), 400)
 	}
-	require.False(t, AllowedFetchObjectKey("root", "root/upscaled/a.mp4"))
+	require.True(t, AllowedFetchObjectKey("root", "root/digital-human-staging/u89/a.mp4"))
+	require.False(t, AllowedFetchObjectKey("root", "other/video-studio/a.mp4"))
+	require.False(t, AllowedFetchObjectKey("root", "root/../other/a.mp4"))
 	publish := jsonBytes(t, Publish{signed, signed})
 	digest = "wrong"
 	call(t, h, "POST", endpoint+"/publish", publish, 502)

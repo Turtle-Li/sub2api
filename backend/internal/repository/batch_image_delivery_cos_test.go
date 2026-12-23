@@ -680,10 +680,16 @@ func TestBatchImageCOSPutUsesShanghaiRelayForVideoAndCCKeys(t *testing.T) {
 	require.Contains(t, lastPutHeader, "/"+imageKey)
 	require.Equal(t, otherBody, lastRelayBody)
 
-	// Non-media-relay objects stay on direct COS path.
-	otherKey := "sub2-batch-image/prod/other/job-3/00.png"
-	require.NoError(t, store.Put(t.Context(), otherKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
-	require.Equal(t, int32(6), relayHits.Load())
+	// Any new subprefix under deliveryPrefix (e.g. digital-human-staging) uses Shanghai relay automatically.
+	dhKey := "sub2-batch-image/prod/digital-human-staging/u89/job-4/plate.mp4"
+	require.NoError(t, store.Put(t.Context(), dhKey, "video/mp4", bytes.NewReader(otherBody), int64(len(otherBody))))
+	require.Equal(t, int32(7), relayHits.Load())
+	require.Equal(t, int32(0), directHits.Load())
+
+	// Objects outside deliveryPrefix stay on direct COS path.
+	outsideKey := "other-prefix/job-3/00.png"
+	require.NoError(t, store.Put(t.Context(), outsideKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
+	require.Equal(t, int32(7), relayHits.Load())
 	require.Equal(t, int32(1), directHits.Load())
 }
 
@@ -783,4 +789,28 @@ func TestCCVideoLargeUploadBypassesShanghaiAndUsesMultipart(t *testing.T) {
 	require.NoError(t, store.Put(t.Context(), key, "video/mp4", f, size))
 	require.Greater(t, parts.Load(), int64(1))
 	require.Equal(t, size, bytesSent.Load())
+}
+
+func TestShanghaiRelayAcceptsAnySubprefixAndValidMIMEUnderDeliveryPrefix(t *testing.T) {
+	store := &batchImageCOSDeliveryStore{
+		deliveryPrefix:   "sub2-batch-image/prod",
+		shanghaiRelayURL: "http://100.70.222.94:18486",
+		shanghaiHTTP:     &http.Client{},
+	}
+	for _, tc := range []struct {
+		key  string
+		mime string
+		want bool
+	}{
+		{"sub2-batch-image/prod/digital-human-staging/u89/job-1/plate_video.mp4", "video/mp4", true},
+		{"sub2-batch-image/prod/digital-human-staging/u89/job-1/audio.m4a", "audio/m4a", true},
+		{"sub2-batch-image/prod/digital-assets/personal/u89/a1/main.mp4", "video/mp4", true},
+		{"sub2-batch-image/prod/future-lane/doc.pdf", "application/pdf", true},
+		{"other-prefix/digital-human-staging/u89/job-1/plate_video.mp4", "video/mp4", false},
+		{"sub2-batch-image/prod/../escape/file.mp4", "video/mp4", false},
+		{"sub2-batch-image/prod/digital-human-staging/u89/job-1/plate_video.mp4", "not-a-mime", false},
+	} {
+		_, got := store.shouldUseShanghaiRelay(tc.key, tc.mime, 1024)
+		require.Equal(t, tc.want, got, "key=%s mime=%s", tc.key, tc.mime)
+	}
 }
