@@ -320,6 +320,23 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 	if p.Action == "archive_model" {
 		return plan.Risk == "L2" && !plan.Eligible && len(v.Updates) == 0 && rev.Groups != nil && len(rev.Groups) == 0
 	}
+	if p.Action == "adopt_manual_card" {
+		if plan.Risk != "L2" || plan.Eligible || len(v.SKUs) != 0 || !v.Dry || len(v.Updates) == 0 || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
+			return false
+		}
+		seen := map[int64]bool{}
+		for _, u := range v.Updates {
+			if seen[u.ID] || u.Allow != "keep" || len(u.Tiers) != 0 || u.Owner != "dispatch" || u.CardRevision == nil || u.CardHash == "" {
+				return false
+			}
+			seen[u.ID] = true
+			n, ok := rev.Groups[fmt.Sprintf("%d:%s", u.ID, v.Model.ID)]
+			if !ok || n != u.Revision {
+				return false
+			}
+		}
+		return true
+	}
 	if p.Action == "delist_model" {
 		if !validDelist(p, v) || plan.Risk != "L2" || plan.Eligible || rev.Groups == nil || len(rev.Groups) != len(v.Updates) {
 			return false
@@ -369,6 +386,54 @@ func anySecondLower(next, prev Price, m Spec) bool {
 		}
 	}
 	return false
+}
+
+func tierHasArchiveEvidence(b baseline, next Spec, obs []plugin.Observation, res string) bool {
+	if slices.ContainsFunc(obs, func(o plugin.Observation) bool {
+		return o.ShrinkRes == res && o.Model == next.ID && o.Risk == plugin.L2
+	}) {
+		return true
+	}
+	if len(obs) == 0 || next.Videos <= 0 {
+		return false
+	}
+	// NV-loss archival requires that this tier historically had at least one live
+	// `all` SKU (never archive a legacy nv-only tier as "nv loss"), that no live
+	// `all` SKU remains upstream, and that every still-present formerly-`all` SKU
+	// has a stability-confirmed `nv` observation in obs (not just a 1-poll flag).
+	var hadLiveAll, confirmedNV bool
+	for _, x := range b.SKUs {
+		if x.Model != next.ID || x.Res != res || !live(x) {
+			continue
+		}
+		if x.Material == "all" {
+			hadLiveAll = true
+		}
+		if slices.Contains(obs[0].Unavailable, x.ID) {
+			continue
+		}
+		mat := x.Material
+		if slices.Contains(obs[0].NoVideo, x.ID) {
+			mat = "nv"
+		}
+		if mat == "all" {
+			return false
+		}
+		if x.Material == "all" {
+			okObs := slices.ContainsFunc(obs, func(o plugin.Observation) bool {
+				if o.SKU != x.ID || o.Model != next.ID {
+					return false
+				}
+				var d detail
+				return json.Unmarshal(o.Detail, &d) == nil && d.SKU.Material == "nv"
+			})
+			if !okObs {
+				return false
+			}
+			confirmedNV = true
+		}
+	}
+	return hadLiveAll && confirmedNV
 }
 
 // Recheck the frozen proposal, including cards created before a policy upgrade.
@@ -428,9 +493,7 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 		return false
 	}
 	for _, r := range b.Model.Res {
-		if !slices.Contains(v.Model.Res, r) && (v.Model.ArchivedResolutions[r].IsZero() || !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool {
-			return o.ShrinkRes == r && o.Model == v.Model.ID && o.Risk == plugin.L2
-		})) {
+		if !slices.Contains(v.Model.Res, r) && (v.Model.ArchivedResolutions[r].IsZero() || !tierHasArchiveEvidence(b, v.Model, p.Observations, r)) {
 			return false
 		}
 	}
@@ -523,6 +586,32 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 			return bad
 		}
 	}
+	if p.Action == "adopt_manual_card" {
+		if p.Mode != "l2" || p.Risk != plugin.L2 || len(v.SKUs) != 0 || !v.Dry || len(v.Updates) == 0 {
+			return bad
+		}
+		seen := map[int64]bool{}
+		now := time.Now()
+		for _, u := range v.Updates {
+			if seen[u.ID] {
+				return bad
+			}
+			seen[u.ID] = true
+			gIdx := slices.IndexFunc(before.Groups, func(g Group) bool { return g.ID == u.ID })
+			if gIdx < 0 {
+				return bad
+			}
+			g := before.Groups[gIdx]
+			if !g.Managed || (g.Enabled != nil && !*g.Enabled) || !slices.Contains(g.Allow, v.Model.ID) || len(g.Cards) != 1 {
+				return bad
+			}
+			card := g.Cards[0]
+			if card.Owner == "dispatch" || card.Currency != "CNY" || (card.Lock != nil && now.Before(*card.Lock)) || u.Allow != "keep" || len(u.Tiers) != 0 || u.Owner != "dispatch" || u.CardRevision == nil || *u.CardRevision != card.CardRevision || u.CardHash == "" || u.CardHash != card.Hash {
+				return bad
+			}
+		}
+		return nil
+	}
 	if p.Action == "restore_model" {
 		if p.Mode != "l2" || p.Risk != plugin.L2 || len(v.SKUs) != 0 || !v.Dry {
 			return bad
@@ -578,7 +667,7 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 		want.Status = "delisted"
 		want.ReplacementModel = v.ReplacementModel
 		skus = b.SKUs
-	} else if p.Action == "restore_model" || p.Action == "archive_model" {
+	} else if p.Action == "restore_model" || p.Action == "archive_model" || p.Action == "adopt_manual_card" {
 		skus = b.SKUs
 	} else if len(v.Updates) == 0 {
 		return false
@@ -693,7 +782,17 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 			}
 			for n, c := range cards {
 				old := b.Groups[j].Cards[n]
-				c.Revision = old.Revision
+				if p.Action == "adopt_manual_card" {
+					if c.Owner != "dispatch" || c.Revision != rev || c.CardRevision != rev || c.Hash == "" || c.Hash == old.Hash {
+						return false
+					}
+					old.Owner = "dispatch"
+					old.Revision = rev
+					old.CardRevision = rev
+					old.Hash = c.Hash
+				} else {
+					c.Revision = old.Revision
+				}
 				if !reflect.DeepEqual(c, old) {
 					return false
 				}

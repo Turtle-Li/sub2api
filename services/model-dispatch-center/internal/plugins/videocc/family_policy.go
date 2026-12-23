@@ -24,7 +24,7 @@ func short(x string) string {
 	return x
 }
 
-var identity = regexp.MustCompile(`^(seedance|kling)-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
+var identity = regexp.MustCompile(`^(seedance|kling|happywan)-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
 
 func variant(id string) string {
 	p := identity.FindStringSubmatch(id)
@@ -34,6 +34,35 @@ func variant(id string) string {
 	return p[3]
 }
 func adapter(family string) string { return "cc_" + family + "_v1" }
+
+func builtinFamilyTemplate(family string) (Spec, bool) {
+	if family != "happywan" {
+		return Spec{}, false
+	}
+	return Spec{
+		ID:        "happywan-1.0",
+		Family:    "happywan",
+		Adapter:   adapter(family),
+		Origin:    origin,
+		Status:    "active",
+		Mode:      "per_second",
+		Priority:  26,
+		Min:       4,
+		Max:       45,
+		Default:   5,
+		Res:       []string{"480p", "720p", "1080p"},
+		Ratios:    []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+		Frames:    true,
+		Combined:  false,
+		Media:     true,
+		Images:    50,
+		Audios:    10,
+		Videos:    10,
+		Prompt:    15000,
+		Exclusive: true,
+	}, true
+}
+
 func templateFor(id, family string, models []Spec) (Spec, bool) {
 	pick := func(wantVariant string, allowSameVersion bool) (Spec, bool) {
 		var best Spec
@@ -56,9 +85,11 @@ func templateFor(id, family string, models []Spec) (Spec, bool) {
 	}
 	// First-time variants (e.g. seedance-2.6-jm) inherit protocol bounds from the same-family base model.
 	if v := variant(id); v != "" && v != "?" && v != "ref" {
-		return pick("", true)
+		if best, ok := pick("", true); ok {
+			return best, true
+		}
 	}
-	return Spec{}, false
+	return builtinFamilyTemplate(family)
 }
 
 func enforceFamily(m *Spec) error {
@@ -71,6 +102,10 @@ func enforceFamily(m *Spec) error {
 	m.Exclusive = true
 	switch m.Family {
 	case "seedance":
+	case "happywan":
+		m.Images = min(m.Images, 50)
+		m.Audios = min(m.Audios, 10)
+		m.Videos = min(m.Videos, 10)
 	case "kling":
 		m.Videos = 0
 		m.Audios = 0
@@ -119,15 +154,22 @@ func metadata(m *Spec) {
 		return
 	}
 	family := "Seedance"
-	if m.Family == "kling" {
+	switch m.Family {
+	case "kling":
 		family = "可灵"
+	case "happywan":
+		family = "HappyWan"
 	}
-	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast", "jm": "即梦版"}[parts[3]]
+	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast", "jm": "即梦版", "prime": "Prime"}[parts[3]]
 	if name == "" {
 		name = parts[3]
 	}
 	if m.Label == "" || m.Label == m.ID {
-		m.Label = strings.TrimSpace(family + " " + parts[2] + " " + name)
+		ver := parts[2]
+		if m.Family == "happywan" && ver == "1.0" {
+			ver = ""
+		}
+		m.Label = strings.Join(slices.DeleteFunc([]string{family, ver, name}, func(s string) bool { return s == "" }), " ")
 	}
 	tags := []string{}
 	for _, t := range m.Tags {
@@ -156,9 +198,13 @@ func metadata(m *Spec) {
 		m.Best = strings.TrimSpace(strings.ReplaceAll(m.Best, fourK, ""))
 	}
 	if m.Best == "" {
-		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制", "jm": "即梦稳定渠道创作"}[parts[3]]
+		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制", "jm": "即梦稳定渠道创作", "prime": "高速全模态电影级视频创作"}[parts[3]]
 		if use == "" {
-			use = "视频创作"
+			if m.Family == "happywan" {
+				use = "长时长音画同步全模态视频创作"
+			} else {
+				use = "视频创作"
+			}
 		}
 		m.Best = fmt.Sprintf("适合%s，可生成 %d–%d 秒视频。", use, m.Min, m.Max)
 	}

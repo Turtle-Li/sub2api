@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"regexp"
 	"slices"
@@ -18,14 +19,25 @@ import (
 var noVideo = regexp.MustCompile(`(?:^|[^\d])0\s*视频`)
 
 type offer struct {
-	Name        string   `json:"model_name"`
-	Price       float64  `json:"model_price"`
-	Groups      []string `json:"enable_groups"`
-	Description string   `json:"description"`
-	Unit        string   `json:"upstream_unit"`
-	Billing     string   `json:"billing_granularity"`
-	cost        N
-	material    string
+	Name             string   `json:"model_name"`
+	Price            float64  `json:"model_price"`
+	Groups           []string `json:"enable_groups"`
+	Description      string   `json:"description"`
+	Unit             string   `json:"upstream_unit"`
+	Billing          string   `json:"billing_granularity"`
+	PerSecondBilling *bool    `json:"per_second_billing,omitempty"`
+	cost             N
+	material         string
+}
+
+func (o offer) perSecondUnit() string {
+	if o.PerSecondBilling == nil {
+		return ""
+	}
+	if *o.PerSecondBilling {
+		return "second"
+	}
+	return "request"
 }
 
 // Match NormalizeCCOffer: decimalize the shortest round-trip representation
@@ -70,15 +82,54 @@ func discover(id string, row offer) SKU {
 	if strings.HasPrefix(stem, "cc-kling") {
 		model = "kling-" + strings.TrimPrefix(strings.TrimPrefix(stem, "cc-kling"), "-")
 	}
-	unit := row.Unit
-	if unit == "" {
-		unit = strings.TrimPrefix(row.Billing, "per_")
+	if stem == "happywan" || stem == "cc-happywan" || strings.HasPrefix(stem, "happywan-") || strings.HasPrefix(stem, "cc-happywan-") {
+		rest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(stem, "cc-"), "happywan"), "-")
+		switch {
+		case rest == "":
+			model = "happywan-1.0"
+		case rest[0] >= '0' && rest[0] <= '9':
+			model = "happywan-" + rest
+		default:
+			model = "happywan-1.0-" + rest
+		}
+	}
+	psUnit := row.perSecondUnit()
+	descReq := strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次")
+	descSec := strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒")
+	unit := strings.ToLower(strings.TrimSpace(row.Unit))
+	if unit != "" && unit != "second" && unit != "request" {
+		unit = ""
+	}
+	billingUnit := ""
+	if b := strings.ToLower(strings.TrimSpace(row.Billing)); b != "" {
+		switch b {
+		case "per_second":
+			billingUnit = "second"
+		case "per_request":
+			billingUnit = "request"
+		default:
+			return SKU{ID: id, Model: model, Res: res, Unit: "", Status: "canary", Ratios: []string{}}
+		}
+	}
+	if row.Unit != "" && unit == "" {
+		return SKU{ID: id, Model: model, Res: res, Unit: "", Status: "canary", Ratios: []string{}}
 	}
 	if unit == "" {
+		unit = billingUnit
+	}
+	if unit == "" {
+		unit = psUnit
+	}
+	isHappyWan := strings.HasPrefix(model, "happywan-")
+	if unit == "" && !isHappyWan {
+		// HappyWan intentionally NEVER guesses billing unit from -t suffix or description;
+		// it requires explicit structured unit evidence (per_second_billing / upstream_unit / billing_granularity).
 		switch {
-		case fixed || model == "seedance-2.0" || strings.HasPrefix(model, "seedance-2.0-") || strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次"):
+		case descReq && descSec || (fixed && descSec):
+			unit = ""
+		case fixed || model == "seedance-2.0" || strings.HasPrefix(model, "seedance-2.0-") || descReq:
 			unit = "request"
-		case strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒"):
+		case descSec:
 			unit = "second"
 		case strings.HasPrefix(model, "kling-") && variant(model) == "":
 			unit = "second"
@@ -89,7 +140,7 @@ func discover(id string, row offer) SKU {
 			unit = "second"
 		}
 	}
-	if row.Billing != "" && row.Billing != "per_"+unit || fixed && unit != "request" {
+	if billingUnit != "" && billingUnit != unit || psUnit != "" && psUnit != unit || fixed && unit != "request" || (unit == "request" && descSec) || (unit == "second" && descReq) {
 		unit = ""
 	}
 	return SKU{ID: id, Model: model, Res: res, Unit: unit, Status: "canary", Ratios: []string{}}
@@ -98,8 +149,8 @@ func discover(id string, row offer) SKU {
 func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, error) {
 	var feed struct {
 		Success    bool
-		GroupRatio map[string]float64 `json:"group_ratio"`
-		Data       []offer
+		GroupRatio json.RawMessage `json:"group_ratio"`
+		Data       []json.RawMessage
 	}
 	var reg Registry
 	var groups []Group
@@ -110,12 +161,29 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	if s.Catalog.CatalogState != "" && s.Catalog.CatalogState != "fresh" || json.Unmarshal(s.Raw, &feed) != nil || !feed.Success || len(feed.Data) == 0 || json.Unmarshal(s.Catalog.Registry, &reg) != nil {
 		return nil, errors.New("无有效视频目录")
 	}
-	ratio, ok := feed.GroupRatio["default"]
-	if !ok {
-		ratio = 1
-	}
-	if ratio <= 0 {
-		return nil, errors.New("默认采购倍率无效")
+	ratio := 1.0
+	if trimmedGR := strings.TrimSpace(string(feed.GroupRatio)); trimmedGR != "" {
+		var groupRatios map[string]json.RawMessage
+		if trimmedGR == "null" || json.Unmarshal(feed.GroupRatio, &groupRatios) != nil {
+			return nil, errors.New("默认采购倍率无效")
+		}
+		if rawDefault, ok := groupRatios["default"]; ok {
+			trimmedDef := strings.TrimSpace(string(rawDefault))
+			var parsed float64
+			if trimmedDef == "" || trimmedDef == "null" || json.Unmarshal(rawDefault, &parsed) != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed <= 0 {
+				return nil, errors.New("默认采购倍率无效")
+			}
+			ratio = parsed
+		}
+		for grp, rawVal := range groupRatios {
+			if grp == "default" {
+				continue
+			}
+			var ignored float64
+			if json.Unmarshal(rawVal, &ignored) != nil {
+				return nil, errors.New("无有效视频目录")
+			}
+		}
 	}
 	owners := map[string][]SKU{}
 	models := map[string]Spec{}
@@ -132,11 +200,29 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	physical := map[string]offer{}
 	descriptions := map[string][]string{}
 	conflicts := map[string]bool{}
+	conflictIssue := map[string]string{}
 	present := map[string]bool{}
 	presentTier := map[string]bool{}
 	presentSecTier := map[string]bool{}
 	presentReqTier := map[string]bool{}
-	for _, raw := range feed.Data {
+	for _, rawMsg := range feed.Data {
+		var raw offer
+		if err := json.Unmarshal(rawMsg, &raw); err != nil {
+			var head struct {
+				Name string `json:"model_name"`
+			}
+			if json.Unmarshal(rawMsg, &head) == nil {
+				id := strings.TrimSpace(head.Name)
+				if id != "" && (len(owners[id]) > 0 || (len(id) <= 128 && names.MatchString(id))) {
+					conflicts[id] = true
+					conflictIssue[id] = fmt.Sprintf("SKU %s 在上游目录中存在非法字段类型，已阻断自动处理。", id)
+					if _, exists := physical[id]; !exists {
+						physical[id] = offer{Name: id}
+					}
+				}
+			}
+			continue
+		}
 		id := strings.TrimSpace(raw.Name)
 		if id == "" || len(owners[id]) == 0 && (len(id) > 128 || !names.MatchString(id)) {
 			continue
@@ -146,9 +232,10 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			continue
 		}
 		descriptions[id] = append(descriptions[id], r.Description)
-		if prev, exists := physical[id]; exists {
-			if prev.cost != r.cost || prev.material != r.material || prev.Unit != r.Unit || prev.Billing != r.Billing {
+		if prev, exists := physical[id]; exists && prev.cost != "" {
+			if prev.cost != r.cost || prev.material != r.material || prev.Unit != r.Unit || prev.Billing != r.Billing || prev.perSecondUnit() != r.perSecondUnit() {
 				conflicts[id] = true
+				conflictIssue[id] = fmt.Sprintf("SKU %s 在上游目录中出现重复报价或字段冲突，已阻断自动处理。", id)
 			}
 			if string(plugin.JSON(prev)) < string(plugin.JSON(r)) {
 				continue
@@ -163,6 +250,31 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		row.Description = mergeSKUDescriptions(descList)
 		physical[id] = row
 	}
+	// Tier-level aggregation for archived resolutions: when a model requires
+	// reference videos and an archived tier historically carried at least one
+	// archived `all` SKU, the entire archived tier (including sibling `nv` SKUs)
+	// must stay quietly archived until at least one archived SKU on that tier
+	// regains `all` support upstream.
+	archivedTierRequiresAll := map[string]bool{}
+	archivedTierHasLiveAll := map[string]bool{}
+	for _, x := range reg.SKUs {
+		m, exists := models[x.Model]
+		if !exists || m.Videos <= 0 {
+			continue
+		}
+		at, retired := m.ArchivedResolutions[x.Res]
+		if !retired || x.Status != "archived" || x.ArchivedAt == nil || !x.ArchivedAt.Equal(at) {
+			continue
+		}
+		tierKey := x.Model + ":" + x.Res
+		if x.Material == "all" {
+			archivedTierRequiresAll[tierKey] = true
+		}
+		if row, ok := physical[x.ID]; ok && !conflicts[x.ID] && row.material == "all" {
+			archivedTierHasLiveAll[tierKey] = true
+		}
+	}
+	rawL3Issue := map[string]string{}
 	var out []plugin.Observation
 	for _, id := range slices.Sorted(maps.Keys(physical)) {
 		row := physical[id]
@@ -188,13 +300,33 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			at, retired := m.ArchivedResolutions[x.Res]
 			restoreTier := retired && x.Status == "archived" && x.ArchivedAt != nil && x.ArchivedAt.Equal(at)
-			if conflicts[id] || m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && x.Status != "active" && x.Status != "canary" {
+			if restoreTier && archivedTierRequiresAll[tierKey] && !archivedTierHasLiveAll[tierKey] {
+				// Keep the entire archived tier (including sibling `nv` SKUs) quietly
+				// archived until `all` capability actually returns on this tier.
+				continue
+			}
+			if conflicts[id] {
+				// Record model-level raw L3 conflict without emitting a phantom row
+				// or marking the SKU as ordinarily Unavailable.
+				if m.Status != "delisted" && (!retired || restoreTier) && (restoreTier || x.Status == "active" || x.Status == "canary") {
+					if _, has := rawL3Issue[x.Model]; !has {
+						issue := conflictIssue[id]
+						if issue == "" {
+							issue = fmt.Sprintf("%s 档位 SKU %s 在上游目录存在重复报价或字段冲突，已阻断。", x.Res, id)
+						}
+						rawL3Issue[x.Model] = issue
+					}
+				}
+				continue
+			}
+			if m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && x.Status != "active" && x.Status != "canary" {
 				continue
 			}
 			o := plugin.Observation{Model: x.Model, SKU: id, Tier: tierKey, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
 			o.Internal = exists && slices.Contains(m.Res, x.Res) && m.Mode == "per_second" && x.Unit == "request"
 			material := row.material
-			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) {
+			psUnit := row.perSecondUnit()
+			if known && exists && m.Videos == 0 && (x.Material == "all" || x.Material == "nv") && (row.Unit == "" || row.Unit == x.Unit) && (row.Billing == "" || row.Billing == "per_"+x.Unit) && (psUnit == "" || psUnit == x.Unit) {
 				material = x.Material
 			}
 			skuMin, skuMax, durationOK := x.Min, x.Max, true
@@ -240,16 +372,23 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			if exists {
 				family = m.Family
 			}
-			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit) {
+			descReq := strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次")
+			descSec := strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒")
+			missingHappyWanUnit := known && family == "happywan" && row.Unit == "" && row.Billing == "" && psUnit == ""
+			descUnitConflict := known && ((x.Unit == "request" && descSec) || (x.Unit == "second" && descReq))
+			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || missingHappyWanUnit || descUnitConflict || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit || psUnit != "" && x.Unit != psUnit) {
 				o.Risk = plugin.L3
 				o.Issue = fmt.Sprintf("%s 档位 SKU %s 未标明按秒还是按次或字段冲突（单价 %s，上游 %q / %q），请核实。", x.Res, id, money(row.cost), short(row.Unit), short(row.Billing))
+				if missingHappyWanUnit {
+					o.Issue = fmt.Sprintf("%s 档位 HappyWan SKU %s 缺少结构化计费单位字段（per_second_billing / upstream_unit / billing_granularity），已阻断。", x.Res, id)
+				}
 				if unfamiliar(row.Description) {
 					o.Issue = fmt.Sprintf("%s 档位 SKU %s 出现未支持的参数或素材角色，请核对协议。", x.Res, id)
 				}
 			}
 			o.Detail = plugin.JSON(detail{SKU: x, Description: row.Description, Descriptions: mergedDescriptions[id], Family: family})
 			x.Cost = ""
-			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, m}))
+			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, psUnit, m}))
 			out = append(out, o)
 		}
 	}
@@ -295,6 +434,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				x.Cost = row.cost
+				if m.Videos > 0 && row.material == "nv" {
+					x.Material = "nv"
+				}
 				parsedMin, parsedMax, durationOK := parseMergedSKUDurationBounds(mergedDescriptions[x.ID], m.Min, m.Max)
 				if !durationOK {
 					continue
@@ -312,7 +454,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				card := g.Cards[0]
-				if card.Owner != "dispatch" || (card.Lock != nil && time.Now().Before(*card.Lock)) {
+				if card.Lock != nil && time.Now().Before(*card.Lock) {
 					continue
 				}
 				tmap := tiers(card)
@@ -324,7 +466,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 						needsRepriceTier[tierKey] = true
 						continue
 					}
-					if isTierOverpriced(tp, res, curPrice, v.Rules) {
+					if card.Owner == "dispatch" && isTierOverpriced(tp, res, curPrice, v.Rules) {
 						needsRepriceTier[tierKey] = true
 					}
 				}
@@ -337,7 +479,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				out[i].Structural = true
 				out[i].Risk = max(out[i].Risk, plugin.L2)
 				out[i].Capability = plugin.Hash(plugin.JSON([]any{out[i].Capability, "per_second_degraded"}))
-			} else if needsRepriceTier[tierKey] && !out[i].NewModel && !out[i].Restore {
+			} else if needsRepriceTier[tierKey] && !out[i].NewModel && !out[i].Restore && out[i].RestoreRes == "" {
 				out[i].Internal = false
 				out[i].Structural = true
 				out[i].Risk = max(out[i].Risk, plugin.L2)
@@ -402,7 +544,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		out[i].Policy = policies[o.Model]
 	}
 	// Stability gates may select just one changed SKU. Preserve the full model's
-	// evidence so an absent registered channel cannot silently cover a hole.
+	// evidence (including any raw L3 risk on sibling SKUs) so an absent channel
+	// cannot silently cover a hole and an unstabilized L3 anomaly cannot be
+	// bypassed by AI remediation on another SKU of the same model.
 	facts := map[string][]any{}
 	unavailable := map[string][]string{}
 	noVideos := map[string][]string{}
@@ -410,12 +554,29 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 		if o.CleanupKey != "" {
 			continue // Local deadlines must not change a sibling's evidence.
 		}
+		if o.Risk >= plugin.L3 {
+			if _, exists := rawL3Issue[o.Model]; !exists {
+				msg := o.Issue
+				if msg == "" {
+					msg = fmt.Sprintf("同模型通道 %s 触发 L3 异常，已阻断自动自愈。", o.SKU)
+				}
+				rawL3Issue[o.Model] = msg
+			}
+		}
 		facts[o.Model] = append(facts[o.Model], []any{o.SKU, o.Costs, o.Capability, o.Policy, o.Risk, o.Missing})
 	}
 	for _, x := range reg.SKUs {
 		row, ok := physical[x.ID]
-		if !ok || conflicts[x.ID] {
+		if !ok {
 			unavailable[x.Model] = append(unavailable[x.Model], x.ID)
+		} else if conflicts[x.ID] {
+			if _, exists := rawL3Issue[x.Model]; !exists {
+				msg := conflictIssue[x.ID]
+				if msg == "" {
+					msg = fmt.Sprintf("%s 档位 SKU %s 存在上游报价或字段冲突，已阻断。", x.Res, x.ID)
+				}
+				rawL3Issue[x.Model] = msg
+			}
 		} else if x.Material == "all" && models[x.Model].Videos > 0 && row.material == "nv" {
 			noVideos[x.Model] = append(noVideos[x.Model], x.ID)
 		}
@@ -425,12 +586,16 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 	for id := range policies {
 		slices.Sort(unavailable[id])
 		slices.Sort(noVideos[id])
-		hashes[id] = plugin.Hash(plugin.JSON([]any{facts[id], policies[id], unavailable[id], noVideos[id]}))
+		hashes[id] = plugin.Hash(plugin.JSON([]any{facts[id], policies[id], unavailable[id], noVideos[id], rawL3Issue[id]}))
 	}
 	for i, o := range out {
 		out[i].SnapshotHash = hashes[o.Model]
 		out[i].Unavailable = unavailable[o.Model]
 		out[i].NoVideo = noVideos[o.Model]
+		if msg, hasL3 := rawL3Issue[o.Model]; hasL3 {
+			out[i].ModelHasRawL3 = true
+			out[i].ModelRawL3Issue = msg
+		}
 	}
 	return out, nil
 }

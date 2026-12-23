@@ -35,7 +35,7 @@ func videoStudioModelFamily(model string) string {
 // so mixed LLM/image groups such as ["seedance-2.5", "kimi-k2"] are never
 // misclassified as pure video groups.
 const (
-	VideoStudioUnknownVideoPattern   = `^((seedance|kling|vidu|veo|sora|hailuo|luma|runway|pika|pixverse|jimeng|wanx)[-_.]|(wan/|minimax/h))`
+	VideoStudioUnknownVideoPattern   = `^((seedance|kling|happywan|vidu|veo|sora|hailuo|luma|runway|pika|pixverse|jimeng|wanx)[-_.]|(wan/|minimax/h))`
 	VideoStudioNonVideoMarkerPattern = `(^$|[*]|(^|[-_/.:])(t2i|i2i|chat|embedding|tts|whisper|audio)([-_/.:]|$)|(^|[-_/.:])images?($|[-_.:]([0-9]|pro|edit|alpha|gen)))`
 )
 

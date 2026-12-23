@@ -36,6 +36,13 @@ type Source interface {
 	CheckPlan(Proposal, json.Number) error
 }
 
+// Remediator is optionally implemented by a Source to autonomously analyze a
+// main-site plan blocker or policy conflict (e.g. via GPT-6.3) and produce a
+// compliant L2 remediation proposal for human approval.
+type Remediator interface {
+	Remediate(ctx context.Context, obs []Observation, cur MainCatalog, prev Proposal, failure string) (Proposal, bool, error)
+}
+
 type RiskLevel int
 
 const (
@@ -75,6 +82,8 @@ type Observation struct {
 	ArchiveSeen                        []string `json:",omitempty"`
 	ShrinkRes                          string   `json:",omitempty"`
 	SnapshotHash, Issue                string   `json:",omitempty"`
+	ModelHasRawL3                      bool     `json:",omitempty"`
+	ModelRawL3Issue                    string   `json:",omitempty"`
 	Unavailable, NoVideo               []string `json:",omitempty"`
 	Internal                           bool     `json:",omitempty"`
 	Restore, Repair, Structural        bool     `json:",omitempty"`
@@ -107,6 +116,8 @@ type Proposal struct {
 	RetailTiers                   []string        `json:",omitempty"`
 	LadderTiers                   []string        `json:",omitempty"`
 	PureArchive                   bool            `json:",omitempty"`
+	Remediated                    bool            `json:",omitempty"`
+	Deferred                      bool            `json:",omitempty"`
 	Required                      int             `json:",omitempty"`
 	IntentID                      int64           `json:",omitempty"`
 	Kind, StructureHash, CostHash string          `json:",omitempty"`

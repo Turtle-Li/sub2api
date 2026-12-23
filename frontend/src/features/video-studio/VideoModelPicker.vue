@@ -255,7 +255,8 @@ let opener: HTMLElement | undefined
 function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider' | 'family'>): string {
   if (model.family?.trim()) {
     const family = model.family.trim()
-    return family.toLowerCase() === 'seedance' ? '豆包 Seedance' : family.toLowerCase() === 'kling' ? '可灵 Kling' : family
+    const lower = family.toLowerCase()
+    return lower === 'seedance' ? '豆包 Seedance' : lower === 'kling' ? '可灵 Kling' : lower === 'happywan' ? '通义万相' : family
   }
   const p = model.provider.trim().toLowerCase()
   const m = model.id.trim().toLowerCase()

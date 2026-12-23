@@ -192,20 +192,74 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	if rev.Revision != c.Revision || *rev.Pointer != c.Pointer || strings.Contains(reasons, "REVISION_CONFLICT") {
 		return k.failure(ctx, p, "draft", mainclient.ErrRevision)
 	}
+	tryRemediate := func(failure string) (bool, string, error) {
+		if p.Remediated {
+			return false, "", nil
+		}
+		rem, ok := src.(plugin.Remediator)
+		if !ok {
+			return false, "", nil
+		}
+		alt, fixed, rerr := rem.Remediate(ctx, p.Observations, c, p, failure)
+		if rerr != nil {
+			return false, fmt.Sprintf("AI 自愈调用失败：%s", rerr.Error()), nil
+		}
+		if !fixed {
+			return false, alt.Reason, nil
+		}
+		if alt.Deferred {
+			if e := k.DB.Transition(p.ID, "draft", "stale", "AI 决定暂缓本次新增通道"); e != nil {
+				return true, "", e
+			}
+			if p.IntentID > 0 {
+				if e := k.DB.Defer(p.IntentID, alt.Reason, 24*time.Hour); e != nil {
+					return true, "", e
+				}
+			}
+			return true, "", stopped(alt.Reason)
+		}
+		if e := k.DB.Transition(p.ID, "draft", "stale", "已触发 AI 自愈重构方案"); e != nil {
+			return true, "", e
+		}
+		alt.IntentID = p.IntentID
+		alt.BatchID = p.BatchID
+		alt.Remediated = true
+		return true, "", k.Publish(ctx, alt, c)
+	}
 	if !v.Dry || !v.Gate.OK || len(v.Blockers) > 0 || len(v.Errors) > 0 || v.Risk != "L1" && v.Risk != "L2" {
 		switch {
 		case strings.Contains(reasons, "TIER_SHRINK_EVIDENCE_STALE"):
 			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		case strings.Contains(reasons, "floor") || strings.Contains(reasons, "negative_margin"):
-			return k.stop(ctx, p, "draft", "quarantined_financial", k.planReason(p, reasons, c.Revision))
+			why := k.planReason(p, reasons, c.Revision)
+			if handled, diag, rerr := tryRemediate(why + " (" + reasons + ")"); handled {
+				return rerr
+			} else if diag != "" {
+				why += "（" + diag + "）"
+			}
+			return k.stop(ctx, p, "draft", "quarantined_financial", why)
 		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "daily_limit") || strings.Contains(reasons, "route_temporarily"):
 			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		default:
-			return k.stop(ctx, p, "draft", "blocked_policy", k.planReason(p, reasons, c.Revision))
+			why := k.planReason(p, reasons, c.Revision)
+			if v.Gate.OK && !strings.Contains(reasons, "CAPABILITY_GATE_BLOCKED") {
+				if handled, diag, rerr := tryRemediate(why + " (" + reasons + ")"); handled {
+					return rerr
+				} else if diag != "" {
+					why += "（" + diag + "）"
+				}
+			}
+			return k.stop(ctx, p, "draft", "blocked_policy", why)
 		}
 	}
 	if err := src.CheckPlan(p, v.Factor); err != nil {
-		return k.stop(ctx, p, "draft", "quarantined_financial", fmt.Sprintf("%s 价卡未通过 %s 倍率下的 30%% 加价地板或授权校验。", p.Observations[0].Tier, v.Factor))
+		why := fmt.Sprintf("%s 价卡未通过 %s 倍率下的 30%% 加价地板或授权校验。", p.Observations[0].Tier, v.Factor)
+		if handled, diag, rerr := tryRemediate(why); handled {
+			return rerr
+		} else if diag != "" {
+			why += "（" + diag + "）"
+		}
+		return k.stop(ctx, p, "draft", "quarantined_financial", why)
 	}
 	if validator, ok := src.(interface {
 		ValidateRevisions(plugin.Proposal, plugin.Plan) bool

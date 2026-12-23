@@ -23,7 +23,7 @@ type Plugin struct {
 
 func (*Plugin) Domain() string { return "video.cc" }
 func (v *Plugin) PolicyHash() string {
-	return plugin.Hash(plugin.JSON([]any{v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.AI.ReasoningEffort, v.AI.PricingAdvisorEnabled, v.Names}))
+	return plugin.Hash(plugin.JSON([]any{"remediator-v1", v.Rules, v.ArchiveRetentionDays, v.DelistNoticeDays, v.AI.Model, v.AI.ReasoningEffort, v.AI.PricingAdvisorEnabled, v.Names}))
 }
 func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel {
 	if p.Action != "update_price" {
@@ -42,7 +42,7 @@ func (v *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 	return plugin.UpstreamSnapshot{Raw: b, Catalog: c, Evidence: []plugin.Evidence{{URL: endpoint, Domain: "meaicc.com", Hash: plugin.Hash(b), Summary: "CC public pricing"}}}, e
 }
 
-var Names = regexp.MustCompile(`^cc-(sd|kling-?)[0-9]+(\.[0-9]+)?(-[a-z0-9]+)*-(480|720|1080|2160|4k)p?$`)
+var Names = regexp.MustCompile(`^(?:cc-(?:sd|kling-?)[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*|(?:cc-)?happywan(?:-[0-9]+(?:\.[0-9]+)?)?(?:-(?:prime|fast|lite|pro|flash|nv|jm|ref))?(?:-t)?)-(480|720|1080|2160|4k)p?$`)
 var suffix = regexp.MustCompile(`-(480|720|1080|2160|4k)p?$`)
 
 type detail struct {
@@ -76,11 +76,13 @@ type Group struct {
 }
 
 type Update struct {
-	ID       int64        `json:"group_id"`
-	Allow    string       `json:"allowlist_action"`
-	Revision int64        `json:"expected_pricing_revision"`
-	Tiers    map[string]N `json:"tiers"`
-	Owner    string       `json:"target_managed_by"`
+	CardRevision *int64       `json:"expected_card_revision,omitempty"`
+	CardHash     string       `json:"expected_card_hash,omitempty"`
+	ID           int64        `json:"group_id"`
+	Allow        string       `json:"allowlist_action"`
+	Revision     int64        `json:"expected_pricing_revision"`
+	Tiers        map[string]N `json:"tiers"`
+	Owner        string       `json:"target_managed_by"`
 }
 
 type Payload struct {

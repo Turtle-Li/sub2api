@@ -103,7 +103,8 @@ func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDisp
 			return reject(403, "L1_NOT_ELIGIBLE")
 		}
 	case "auto_unavailable":
-		if b.Domain != "video.cc" || !isAutoUnavailableAction(old, next, req, groups) {
+		if b.Domain != "video.cc" || !isAutoUnavailableAction(old, next, req, groups) ||
+			slices.Contains(live.Denials, "tier_shrink_nv_loss_requires_l2") || slices.Contains(p.Denials, "tier_shrink_nv_loss_requires_l2") {
 			return reject(403, "AUTO_UNAVAILABLE_NOT_ELIGIBLE")
 		}
 		a := b.Approval
@@ -432,8 +433,14 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	}
 	if saved.Proposal.Action == "upsert_model" && b.Video != nil {
 		id := b.Video.Model.ID
-		if removed := removedTiers(old.models[id], next.models[id]); len(removed) > 0 && !tierShrinkEvidence(old, id, removed) {
-			return nil, reject(409, "TIER_SHRINK_EVIDENCE_STALE")
+		if removed := removedTiers(old.models[id], next.models[id]); len(removed) > 0 {
+			// Match Plan's evidence rule: unattended auto_unavailable requires strict
+			// upstream absence, while human-approved L2 NV-loss archival allows tiers
+			// whose live `all` SKUs all degraded to `nv`.
+			allowNV := b.Execution == "l2_approved" && next.models[id].MaxReferenceVideos > 0 && slices.Contains(saved.Plan.Denials, "tier_shrink_nv_loss_requires_l2")
+			if !tierShrinkEvidenceFor(old, id, removed, allowNV) {
+				return nil, reject(409, "TIER_SHRINK_EVIDENCE_STALE")
+			}
 		}
 	}
 	if err = tx.Commit(); err != nil {
@@ -446,7 +453,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		for gid := range after {
 			d.publish.invalidatePostCommitCaches(verifyCtx, gid, nil, "")
 		}
-		if err = d.verifyPublish(verifyCtx, old, next, after, b.Video); err != nil {
+		if err = d.verifyPublish(verifyCtx, saved.Proposal.Action, old, next, after, b.Video); err != nil {
 			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer stop()
 			if err = d.compensate(rollbackCtx, old, next, before, after, b.Site, key); err != nil {
@@ -481,7 +488,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	err = savePublicationStatus(verifyCtx, d.db, b.Site, key, publicationVerified)
 	return res, err
 }
-func (d *DispatchRuntime) verifyPublish(ctx context.Context, old, r *registrySnapshot, expected map[int64]dispatchGroup, v *dispatchVideo) error {
+func (d *DispatchRuntime) verifyPublish(ctx context.Context, action string, old, r *registrySnapshot, expected map[int64]dispatchGroup, v *dispatchVideo) error {
 	if err := d.refresh(ctx); err != nil {
 		return err
 	}
@@ -507,7 +514,7 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, old, r *registrySna
 		return err
 	}
 	var accounts map[int64][]VideoStudioCatalogueAccount
-	if v != nil && r.models[v.Model.ID].orderable() {
+	if action != "adopt_manual_card" && v != nil && r.models[v.Model.ID].orderable() {
 		accounts, err = d.publish.dispatchAccounts(ctx, d.db, v.Updates)
 		if err != nil {
 			return err
@@ -522,6 +529,17 @@ func (d *DispatchRuntime) verifyPublish(ctx context.Context, old, r *registrySna
 			continue
 		}
 		m := r.models[v.Model.ID]
+		if action == "adopt_manual_card" {
+			// Ownership-only adoption: verify the readback card actually transitioned to
+			// dispatch ownership with matching revision/billing mode/currency (exact price
+			// intervals and hash are already bound by ccHash(g.Cards) == ccHash(want.Cards)),
+			// without re-auditing the legacy broken tariff that adoption is meant to unblock.
+			c := g.card(m.ID)
+			if c == nil || c.ManagedBy != "dispatch" || c.PricingRevision != want.Revision || c.BillingMode != BillingModeVideo || c.Currency != PricingCurrencyCNY {
+				return revisionConflict()
+			}
+			continue
+		}
 		if m.orderable() {
 			if !dispatchRouteOK(ctx, old, r, m, g, dispatchUpdate{Group: id, Action: "keep"}, accounts[id]) {
 				return revisionConflict()

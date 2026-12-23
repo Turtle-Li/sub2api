@@ -485,6 +485,13 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 			continue
 		}
 		prev := b.SKUs[i]
+		if live(prev) && x.Status == "disabled" && slices.Contains(m.Res, x.Res) {
+			rem := skuNames(z.SKUs, x.Res)
+			if rem == "" {
+				rem = "无"
+			}
+			removed = append(removed, fmt.Sprintf("停用 %s 通道 `%s`（%s → disabled，原成本 %s%s，剩余：`%s`）", x.Res, x.ID, prev.Status, money(prev.Cost), unitLabel(x.Unit), rem))
+		}
 		primary, hasPrimary := primarySKU(tierPayload(z, x.Res, b), x.Res)
 		if rat(prev.Cost).Cmp(rat(x.Cost)) != 0 && (!hasPrimary || primary.ID != x.ID) {
 			altCostDrops = append(altCostDrops, fmt.Sprintf("`%s` %s→%s%s", x.ID, money(prev.Cost), money(x.Cost), unitLabel(x.Unit)))
@@ -588,6 +595,13 @@ func diff(b baseline, z Payload) string {
 		i := slices.IndexFunc(b.SKUs, func(y SKU) bool { return y.ID == x.ID })
 		if i >= 0 {
 			prev := b.SKUs[i]
+			if live(prev) && x.Status == "disabled" && slices.Contains(z.Model.Res, x.Res) {
+				rem := skuNames(z.SKUs, x.Res)
+				if rem == "" {
+					rem = "无"
+				}
+				d.removed = append(d.removed, fmt.Sprintf("停用 %s 通道：%s（%s → disabled，原成本 %s%s，剩余通道：%s）", x.Res, x.ID, prev.Status, money(prev.Cost), unit, rem))
+			}
 			if rat(prev.Cost).Cmp(rat(x.Cost)) != 0 {
 				d.prices = append(d.prices, fmt.Sprintf("%s 成本：%s%s → %s%s%s", x.ID, money(prev.Cost), unit, money(x.Cost), unit, delta(prev.Cost, x.Cost)))
 			}

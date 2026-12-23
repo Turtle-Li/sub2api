@@ -38,7 +38,7 @@ func (r *studioReferences) UnmarshalJSON(data []byte) error {
 		return errors.New("参考图须为数组")
 	}
 	for d.More() {
-		if len(*r) >= service.CCMaxReferences {
+		if len(*r) >= service.CCRegistryMaxReferences {
 			return errors.New("参考素材数量超限")
 		}
 		var image string

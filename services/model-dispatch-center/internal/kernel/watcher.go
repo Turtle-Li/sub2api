@@ -249,6 +249,12 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 			continue
 		}
 		p := ps[0]
+		if p.Deferred {
+			if e = k.DB.Defer(i.ID, p.Reason, 24*time.Hour); e != nil {
+				return e
+			}
+			continue
+		}
 		p.IntentID = i.ID
 		p.BatchID = r.ID
 		if e = k.Publish(ctx, p, c); e != nil {

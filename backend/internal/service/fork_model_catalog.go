@@ -1446,6 +1446,9 @@ func inferCatalogVendor(modelID, platform string) string {
 	case strings.Contains(id, "gemini") || strings.Contains(id, "imagen") || strings.Contains(id, "veo") || strings.Contains(id, "lyria") || strings.Contains(id, "nano-banana"):
 		return "google"
 	case IsCCVideoServable(id) && currentRegistry().models[id].Family != "seedance":
+		if currentRegistry().models[id].Family == "happywan" {
+			return "qwen"
+		}
 		return currentRegistry().models[id].Family
 	case strings.Contains(id, "seedance") || strings.Contains(id, "seedream") || strings.Contains(id, "doubao"):
 		return "bytedance"

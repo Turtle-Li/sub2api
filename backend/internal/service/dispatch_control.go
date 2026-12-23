@@ -121,7 +121,7 @@ func capabilities(ctx context.Context, q dispatchDB) (any, error) {
 	}
 	return dispatchMap{"registry_capability_version": RegistryCapability, "min_online_capability_version": gateFor(all, 1).Min, "online_processes": all,
 		"probe_account_refs": refs,
-		"video_cc":           dispatchMap{"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1"}, "resolutions": registryResolutions, "ratios": ccRatios, "materials": []string{"nv", "all"}, "origins": []string{CCVideoOrigin}, "min_seconds_bound": 1, "max_seconds_bound": 120, "margin_floor_markup": CCVideoMinMarkupFloor, "margin_floor_version": CCVideoMarginFloorVersion}, "llm": dispatchMap{"l1_allowed": false, "mode": "observe_and_l2_only"}}, nil
+		"video_cc":           dispatchMap{"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1", "cc_happywan_v1"}, "resolutions": registryResolutions, "ratios": ccRatios, "materials": []string{"nv", "all"}, "origins": []string{CCVideoOrigin}, "min_seconds_bound": 1, "max_seconds_bound": 120, "margin_floor_markup": CCVideoMinMarkupFloor, "margin_floor_version": CCVideoMarginFloorVersion}, "llm": dispatchMap{"l1_allowed": false, "mode": "observe_and_l2_only"}}, nil
 }
 
 type dispatchLease struct {

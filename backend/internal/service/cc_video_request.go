@@ -117,7 +117,7 @@ var ccMediaAliases = []struct {
 }{
 	{"first_frame", 1, []string{"first_frame", "first_frame_image", "first_frame_url"}},
 	{"last_frame", 1, []string{"last_frame", "last_frame_image", "last_frame_url", "end_frame_url"}},
-	{"reference_image", CCMaxReferenceImages, []string{"images", "image", "images_url", "image_urls", "imageUrls", "referenceImages", "reference_image", "reference_images", "reference_image_url", "reference_images_url"}},
+	{"reference_image", CCRegistryMaxReferenceImages, []string{"images", "image", "images_url", "image_urls", "imageUrls", "referenceImages", "reference_image", "reference_images", "reference_image_url", "reference_images_url"}},
 	{"reference_voice", CCMaxReferenceAudios, []string{"audios", "audio", "audio_url", "audio_urls", "audioUrls", "referenceAudios", "reference_audio", "reference_audios", "reference_audio_url", "reference_audios_url", "reference_voice", "reference_voices"}},
 	{"reference_video", CCMaxReferenceVideos, []string{"videos", "video", "video_url", "video_urls", "videoUrls", "referenceVideos", "reference_video", "reference_videos", "reference_video_url", "reference_videos_url"}},
 }
@@ -185,7 +185,7 @@ func (media CCMediaList) HasVideo() bool {
 }
 
 func (media *CCMediaList) UnmarshalJSON(raw []byte) error {
-	return ccArray(raw, CCMaxReferences+2, (*[]CCVideoMedia)(media))
+	return ccArray(raw, CCRegistryMaxReferences+2, (*[]CCVideoMedia)(media))
 }
 
 var ErrCCFramesAndReferencesConflict = errors.New("first_frame/last_frame cannot be combined with reference_image/reference_voice/reference_video (including reference_audio) on Seedance; use frames only to lock the opening and ending, or references only and suggest the opening in the prompt, e.g. 图1作为开场画面")

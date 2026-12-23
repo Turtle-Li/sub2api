@@ -212,6 +212,20 @@ func discoveredInScope(id, model string, removed []string) bool {
 		return model == "seedance-"+name
 	case strings.HasPrefix(stem, "cc-kling"):
 		return model == "kling-"+strings.TrimPrefix(strings.TrimPrefix(stem, "cc-kling"), "-")
+	case stem == "happywan" || stem == "cc-happywan" || strings.HasPrefix(stem, "happywan-") || strings.HasPrefix(stem, "cc-happywan-"):
+		rest := strings.TrimPrefix(strings.TrimPrefix(stem, "cc-"), "happywan")
+		rest = strings.TrimPrefix(rest, "-")
+		if rest == "" {
+			return model == "happywan-1.0"
+		}
+		// Reject malformed dual-resolution stems such as cc-happywan-t-480 (from cc-happywan-t-480-720).
+		if strings.HasPrefix(rest, "t-") {
+			return false
+		}
+		if rest[0] >= '0' && rest[0] <= '9' {
+			return model == "happywan-"+rest
+		}
+		return model == "happywan-1.0-"+rest
 	}
 	return false
 }

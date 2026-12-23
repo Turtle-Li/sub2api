@@ -218,6 +218,8 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 		title = "📦 模型" + p.Kind + "审批"
 	case "restore_model":
 		title = "🔄 模型恢复审批"
+	case "adopt_manual_card":
+		title = "🔑 价卡托管审批"
 	case "update_llm_default_price":
 		title = "💰 语言模型调价审批"
 	case "delist_model":

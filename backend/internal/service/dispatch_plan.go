@@ -224,6 +224,18 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 			base := m
 			base.ArchivedResolutions = old.ArchivedResolutions
 			base.Resolutions, base.Label, base.Tags, base.BestFor, base.DisplayPriority, base.SpecSHA256 = old.Resolutions, old.Label, old.Tags, old.BestFor, old.DisplayPriority, old.SpecSHA256
+			// Allow strictly shrinking capability bounds alongside a resolution archive/change
+			// under L2 review (e.g. dropping max_reference_videos or narrowing duration when
+			// upstream simultaneously drops tiers and degrades remaining channels), while
+			// continuing to reject any capability expansion or unrelated spec mutation.
+			if m.MinSeconds >= old.MinSeconds && m.MaxSeconds <= old.MaxSeconds &&
+				m.DefaultSeconds >= m.MinSeconds && m.DefaultSeconds <= m.MaxSeconds &&
+				m.MaxReferenceVideos >= 0 && m.MaxReferenceVideos <= old.MaxReferenceVideos {
+				base.MinSeconds = old.MinSeconds
+				base.MaxSeconds = old.MaxSeconds
+				base.DefaultSeconds = old.DefaultSeconds
+				base.MaxReferenceVideos = old.MaxReferenceVideos
+			}
 			if ccHash(base) != ccHash(old) {
 				return nil, invalidDispatch()
 			}
@@ -346,8 +358,12 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		p.deny("spec_change_requires_l2")
 		if removed := removedTiers(old, m); len(removed) > 0 {
 			p.deny("tier_shrink_requires_l2")
-			if !tierShrinkEvidence(current, m.ID, removed) {
-				p.block("TIER_SHRINK_EVIDENCE_STALE")
+			if !tierShrinkEvidenceFor(current, m.ID, removed, false) {
+				if m.MaxReferenceVideos > 0 && tierShrinkEvidenceFor(current, m.ID, removed, true) {
+					p.deny("tier_shrink_nv_loss_requires_l2")
+				} else {
+					p.block("TIER_SHRINK_EVIDENCE_STALE")
+				}
 			}
 		}
 	}
@@ -404,7 +420,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		p.block("CATALOG_UNAVAILABLE")
 	}
 	var accounts map[int64][]VideoStudioCatalogueAccount
-	if m.orderable() && len(v.Updates) > 0 {
+	if m.orderable() && len(v.Updates) > 0 && b.Action != "adopt_manual_card" {
 		accounts, err = s.dispatchAccounts(ctx, q, v.Updates)
 		if err != nil {
 			return p, nil, err
@@ -414,7 +430,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		if m.orderable() && s.cfg != nil && (!s.cfg.Gateway.CCVideoEnabled || (u.Group != s.cfg.Gateway.CCVideoGroupID && u.Group != s.cfg.Gateway.VideoStudioUnifiedGroupID)) {
 			p.failDry("group_not_configured_for_cc")
 		}
-		if m.orderable() && !dispatchRouteOK(ctx, current, r, m, groups[u.Group], u, accounts[u.Group]) {
+		if m.orderable() && b.Action != "adopt_manual_card" && !dispatchRouteOK(ctx, current, r, m, groups[u.Group], u, accounts[u.Group]) {
 			p.failDry("account_route_unavailable")
 		}
 	}
@@ -481,7 +497,11 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 			p.block("REVISION_CONFLICT")
 		}
 		if !g.Managed {
-			p.deny("group_not_dispatch_managed")
+			if b.Action == "adopt_manual_card" {
+				p.block("group_not_dispatch_managed")
+			} else {
+				p.deny("group_not_dispatch_managed")
+			}
 		}
 		if b.Action == "delist_model" && (!g.Managed || !slices.Contains(g.Allow.Models, m.ID) || len(u.Tiers) != 0) {
 			p.block("invalid_delist_update")
@@ -632,7 +652,9 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 				}
 			}
 		}
-		p.auditDispatchTariff(current, m, skus, u.Tiers, g.Factor)
+		if b.Action != "adopt_manual_card" {
+			p.auditDispatchTariff(current, m, skus, u.Tiers, g.Factor)
+		}
 	}
 	if b.Action == "update_price" && !raised {
 		p.deny("not_price_increase")

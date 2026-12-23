@@ -37,6 +37,40 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 		list := by[id]
 		slices.SortFunc(list, func(a, b plugin.Observation) int { return strings.Compare(a.SKU, b.SKU) })
 		base := modelBase(reg, groups, id)
+		// Short-circuit any model carrying a raw L3 risk (either directly on an
+		// observation or propagated from an unstabilized sibling SKU) BEFORE any
+		// compilation, AI spec extraction, AI pricing advisor, or AI remediation runs.
+		if list[0].CleanupKey == "" && slices.ContainsFunc(list, func(o plugin.Observation) bool {
+			return o.Risk >= plugin.L3 || o.ModelHasRawL3
+		}) {
+			msg := ""
+			for _, o := range list {
+				if o.ModelRawL3Issue != "" {
+					msg = o.ModelRawL3Issue
+					break
+				}
+				if o.Issue != "" {
+					msg = o.Issue
+					break
+				}
+			}
+			if msg == "" {
+				msg = "同模型存在未解除的 L3 异常，已阻断自动处理。"
+			}
+			p := plugin.Proposal{
+				Domain:       v.Domain(),
+				Observations: list,
+				Risk:         plugin.L3,
+				Reason:       msg,
+				Summary:      fmt.Sprintf("模型 %s：%s", id, msg),
+				Before:       plugin.JSON(base),
+			}
+			if base.Model.Family == "happywan" || base.Model.Adapter == "cc_happywan_v1" || base.Model.Images > 30 {
+				p.Required = max(p.Required, 5)
+			}
+			out = append(out, p)
+			continue
+		}
 		var p plugin.Proposal
 		var err error
 		switch {
@@ -78,6 +112,52 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				err = upstreamCoverage(z, base, list)
 			}
 		}
+		hasRawL3 := slices.ContainsFunc(list, func(o plugin.Observation) bool { return o.Risk >= plugin.L3 || o.ModelHasRawL3 })
+		if err == nil && hasRawL3 {
+			msg := ""
+			for _, o := range list {
+				if o.ModelRawL3Issue != "" {
+					msg = o.ModelRawL3Issue
+					break
+				}
+				if o.Issue != "" {
+					msg = o.Issue
+					break
+				}
+			}
+			if msg == "" {
+				msg = "同模型存在未解除的 L3 异常，已阻断自动更新。"
+			}
+			err = policyReason("%s", msg)
+		}
+		if errors.Is(err, errPolicy) && !hasRawL3 {
+			if !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && v.AI.Base != "" && v.AI.Model != "" && v.AI.HTTP != nil {
+				if caps == nil {
+					if a, e := v.Main.GetCapabilities(ctx); e == nil {
+						caps = &a
+					}
+				}
+				if caps != nil {
+					remProp, ok, deferred, aiNote := v.remediateInternal(ctx, list, reg, base, *caps, err.Error())
+					if deferred {
+						out = append(out, plugin.Proposal{
+							Domain:       v.Domain(),
+							Observations: list,
+							Deferred:     true,
+							Remediated:   true,
+							Reason:       aiNote,
+						})
+						continue
+					}
+					if ok {
+						p = remProp
+						err = nil
+					} else if aiNote != "" {
+						err = policyReason("%s（%s）", err.Error(), aiNote)
+					}
+				}
+			}
+		}
 		if errors.Is(err, errPolicy) {
 			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err)}
 		} else if err != nil {
@@ -85,7 +165,10 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 		}
 		p.Before = plugin.JSON(base)
 		if p.Action == "delist_model" || p.Action == "restore_model" {
-			p.Required = 2
+			p.Required = max(p.Required, 2)
+		}
+		if base.Model.Family == "happywan" || base.Model.Adapter == "cc_happywan_v1" || base.Model.Images > 30 {
+			p.Required = max(p.Required, 5)
 		}
 		out = append(out, p)
 	}
@@ -93,6 +176,10 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 }
 
 func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models []Spec, b baseline, c mainclient.Capabilities) (plugin.Proposal, error) {
+	return v.compileWith(ctx, list, models, b, c, nil)
+}
+
+func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, models []Spec, b baseline, c mainclient.Capabilities, adj *remediationAdjustments) (plugin.Proposal, error) {
 	id := list[0].Model
 	m := b.Model
 	m.PreDelist = ""
@@ -116,7 +203,10 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			continue
 		}
 		var d detail
-		if json.Unmarshal(o.Detail, &d) != nil || o.Risk >= plugin.L3 || d.SKU.Model != id || d.SKU.ID != o.SKU || unfamiliar(d.Description) {
+		if json.Unmarshal(o.Detail, &d) != nil || o.Risk >= plugin.L3 || o.ModelHasRawL3 || d.SKU.Model != id || d.SKU.ID != o.SKU || unfamiliar(d.Description) {
+			if o.ModelRawL3Issue != "" {
+				return p, reason(o.ModelRawL3Issue)
+			}
 			if o.Issue != "" {
 				return p, reason(o.Issue)
 			}
@@ -198,8 +288,12 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		if exceedsTemplate(x, t) {
 			summary.WriteString("部分建议超出同变体旧模板，请核对规格。\n")
 		}
+		if m.Videos > 0 && !slices.ContainsFunc(additions, func(x SKU) bool { return x.Material == "all" }) {
+			m.Videos = 0
+			summary.WriteString("上游候选通道均不支持参考视频，已自动将视频参考上限校正为 0。\n")
+		}
 		m.Mode = "base_plus_second"
-		if slices.ContainsFunc(additions, func(x SKU) bool { return x.Unit == "second" }) {
+		if slices.ContainsFunc(additions, func(x SKU) bool { return x.Unit == "second" && (x.Material == "all" || m.Videos == 0) }) {
 			if x.Granularity == "per_request" && !slices.ContainsFunc(additions, func(s SKU) bool { return s.Unit == "request" }) {
 				return p, policyReason("AI 判断按次，但 SKU %s 仅有按秒证据。", list[0].SKU) // unresolved evidence, never price a possible flat fee by the second
 			}
@@ -215,6 +309,60 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	if !fresh && len(removed)+len(restored) == 0 && needsRepair(m) && familyDrift(m) {
 		additions = nil
 		payload.SKUs = slices.Clone(b.SKUs)
+	}
+	if adj != nil {
+		if adj.SetMaxReferenceVideos != nil {
+			m.Videos = *adj.SetMaxReferenceVideos
+		}
+		if adj.SetMinSeconds != nil {
+			m.Min = *adj.SetMinSeconds
+		}
+		if adj.SetMaxSeconds != nil {
+			m.Max = *adj.SetMaxSeconds
+		}
+		if m.Default < m.Min {
+			m.Default = m.Min
+		}
+		if m.Default > m.Max {
+			m.Default = m.Max
+		}
+		for _, r := range adj.ArchiveResolutions {
+			if slices.Contains(m.Res, r) && !slices.Contains(removed, r) {
+				removed = append(removed, r)
+			}
+		}
+		for _, id := range adj.DisableSKUs {
+			for i, x := range payload.SKUs {
+				if x.ID == id && live(x) {
+					payload.SKUs[i].Status = "disabled"
+				}
+			}
+		}
+		// Keep active/canary SKU duration windows inside the narrowed model bounds
+		// (skip archived and newly-removed resolutions whose SKUs must remain unmodified).
+		for i, x := range payload.SKUs {
+			if x.Status == "archived" || slices.Contains(removed, x.Res) {
+				continue
+			}
+			if x.Min < m.Min {
+				payload.SKUs[i].Min = m.Min
+			}
+			if x.Max > m.Max || x.Max == 0 {
+				payload.SKUs[i].Max = m.Max
+			}
+			if payload.SKUs[i].Min > payload.SKUs[i].Max {
+				return p, policyReason("收缩时长至 %d–%d 秒后，SKU %s（%d–%d 秒）无交集。", m.Min, m.Max, x.ID, x.Min, x.Max)
+			}
+		}
+		// Also sync any registered SKU whose upstream material became nv (NoVideo) even if not individually in list.
+		if len(list) > 0 && len(list[0].NoVideo) > 0 {
+			for i, x := range payload.SKUs {
+				if live(x) && !slices.Contains(removed, x.Res) && slices.Contains(list[0].NoVideo, x.ID) {
+					payload.SKUs[i].Material = "nv"
+				}
+			}
+		}
+		metadata(&m)
 	}
 	m.ArchivedResolutions = maps.Clone(m.ArchivedResolutions)
 	if len(restored) > 0 {
@@ -242,6 +390,15 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 		now := time.Now().UTC()
 		for _, res := range removed {
 			m.ArchivedResolutions[res] = now
+		}
+		// Archived SKUs must preserve all baseline fields untouched so Core's
+		// validateTierLifecycle and validTierPatch verify exact byte identity.
+		for i, x := range payload.SKUs {
+			if slices.Contains(removed, x.Res) {
+				if j := slices.IndexFunc(b.SKUs, func(orig SKU) bool { return orig.ID == x.ID }); j >= 0 {
+					payload.SKUs[i] = b.SKUs[j]
+				}
+			}
 		}
 		archiveSKUs(payload.SKUs, m.ArchivedResolutions)
 	}
@@ -310,11 +467,14 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 	payload.Model = m
 	p.StructureHash, _ = digests(payload.SKUs)
 	before, _ := digests(b.SKUs)
-	if fresh || p.StructureHash != before || p.Kind == "规格修复" || len(removed) > 0 {
+	specChanged := adj != nil && (m.Videos != b.Model.Videos || m.Min != b.Model.Min || m.Max != b.Model.Max || m.Default != b.Model.Default)
+	if fresh || p.StructureHash != before || p.Kind == "规格修复" || len(removed) > 0 || specChanged {
 		p.Action = "upsert_model"
 		p.Risk = plugin.L2
 		added := !fresh && slices.ContainsFunc(m.Res, func(r string) bool { return !slices.Contains(b.Model.Res, r) })
 		switch {
+		case adj != nil:
+			p.Kind = "策略自愈"
 		case added && len(removed) > 0:
 			p.Kind = "档位调整"
 		case len(removed) > 0:
@@ -348,8 +508,11 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			}
 		}
 	}
+	if m.Family == "happywan" || m.Adapter == "cc_happywan_v1" || m.Images > 30 {
+		p.Required = max(p.Required, 5)
+	}
 	p.StructureHash, p.CostHash = digests(payload.SKUs)
-	if !fresh && len(removed) > 0 && len(restored)+len(additions)+len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "档位归档" && p.Risk == plugin.L2 {
+	if adj == nil && !fresh && len(removed) > 0 && len(restored)+len(additions)+len(p.RetailTiers) == 0 && p.Action == "upsert_model" && p.Kind == "档位归档" && p.Risk == plugin.L2 {
 		expectedSKUs := slices.Clone(b.SKUs)
 		archiveSKUs(expectedSKUs, m.ArchivedResolutions)
 		expStruct, expCost := digests(expectedSKUs)
@@ -357,9 +520,33 @@ func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models 
 			p.PureArchive = true
 		}
 	}
+	if adj != nil {
+		if p.Risk >= plugin.L3 {
+			return p, policyReason("AI 自愈后的价卡校验仍触发 L3 风险，已拒绝降级放行。")
+		}
+		p.Remediated = true
+		p.Mode = "l2"
+		p.Risk = max(p.Risk, plugin.L2)
+	}
 	p.Video = plugin.JSON(payload)
 	p.Diff = diff(b, payload)
 	p.View = cardView(b, payload)
+	if adj != nil {
+		aiNotes := []string{}
+		if adj.FailureReason != "" {
+			aiNotes = append(aiNotes, "**原阻断原因**："+compactOneLine(adj.FailureReason, 160))
+		}
+		if adj.Reasoning != "" {
+			aiNotes = append(aiNotes, fmt.Sprintf("**AI 决策（%s）**：%s", formatAITag(adj.AIModel, adj.AIEffort), adj.Reasoning))
+		}
+		if len(adj.DropIncompatibleAdditions) > 0 {
+			aiNotes = append(aiNotes, fmt.Sprintf("**暂缓不兼容新增**：`%s`", strings.Join(adj.DropIncompatibleAdditions, "`, `")))
+		}
+		p.View.Notes = append(aiNotes, p.View.Notes...)
+		if adj.Reasoning != "" {
+			fmt.Fprintf(&summary, "AI 决策（%s）：%s\n", formatAITag(adj.AIModel, adj.AIEffort), adj.Reasoning)
+		}
+	}
 	if advisorNote != "" {
 		p.View.Notes = append(p.View.Notes, advisorNote)
 	}

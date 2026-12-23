@@ -224,11 +224,13 @@ type VideoStudioMuseOptions struct {
 const VideoStudioMaxReferences = 10
 
 const (
-	CCMaxReferenceImages = 30
-	CCMaxReferenceAudios = 10
-	CCMaxReferenceVideos = 10
-	CCMaxReferences      = CCMaxReferenceImages + CCMaxReferenceAudios + CCMaxReferenceVideos
-	CCMaxPromptChars     = 15000
+	CCMaxReferenceImages         = 30
+	CCRegistryMaxReferenceImages = 50
+	CCMaxReferenceAudios         = 10
+	CCMaxReferenceVideos         = 10
+	CCMaxReferences              = CCMaxReferenceImages + CCMaxReferenceAudios + CCMaxReferenceVideos
+	CCRegistryMaxReferences      = CCRegistryMaxReferenceImages + CCMaxReferenceAudios + CCMaxReferenceVideos
+	CCMaxPromptChars             = 15000
 )
 
 func ValidVideoStudioPrompt(model, prompt string) bool {

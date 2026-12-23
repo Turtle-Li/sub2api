@@ -23,7 +23,9 @@ func dispatchTiers(c *ChannelModelPricing, m ccModelSpec) map[string]float64 {
 func (p *dispatchPlan) checkCard(action string, u dispatchUpdate, c *ChannelModelPricing, old, next ccModelSpec) {
 	if action == "adopt_manual_card" {
 		// Ownership alone changes. A price edit requires its own subsequent plan.
-		if c == nil || c.ManagedBy != "manual" && c.ManagedBy != "" || u.Action != "keep" || len(u.Tiers) != 0 || u.CardRevision == nil || *u.CardRevision != c.PricingRevision || u.CardHash != ccHash(c) {
+		if c == nil || c.BillingMode != BillingModeVideo || c.Currency != PricingCurrencyCNY ||
+			(c.ManagedBy != "manual" && c.ManagedBy != "") || u.Action != "keep" || len(u.Tiers) != 0 ||
+			u.CardRevision == nil || *u.CardRevision != c.PricingRevision || u.CardHash != ccHash(c) {
 			p.block("MANUAL_CARD_MISMATCH")
 		}
 		return
@@ -293,28 +295,77 @@ func removedTiers(old, next ccModelSpec) []string {
 // A nil scope checks the entire model for delisting. Check both catalog
 // projections: a known SKU can reappear as a discovery before activation.
 func tierShrinkEvidence(current *registrySnapshot, model string, removed []string) bool {
+	return tierShrinkEvidenceFor(current, model, removed, false)
+}
+
+// tierShrinkEvidenceFor verifies whether the removed resolutions lack viable
+// upstream supply. When allowNVLoss is true (L2 human-approved remediation only,
+// never unattended auto_unavailable) and the model requires reference videos,
+// a tier whose remaining upstream SKUs all dropped reference-video support (nv)
+// is also accepted as valid shrink evidence.
+func tierShrinkEvidenceFor(current *registrySnapshot, model string, removed []string, allowNVLoss bool) bool {
 	ccVideoCatalog.RLock()
 	defer ccVideoCatalog.RUnlock()
 	snap := ccVideoCatalog.snapshot
+	if current == nil || snap.state("") != "fresh" || len(ccVideoCatalog.pendingLoss) > 0 || len(snap.Models) == 0 {
+		return false
+	}
+	if removed == nil {
+		return tierAbsentUpstream(current, snap, model, nil, false)
+	}
+	for _, res := range removed {
+		// Only allow nv-loss archival when the model requires reference videos AND
+		// this specific tier historically had at least one live `all` SKU (never a
+		// legacy nv-only tier).
+		tierHadLiveAll := slices.ContainsFunc(current.skus[model], func(s ccSKU) bool {
+			return s.Resolution == res && (s.Status == "active" || s.Status == "canary") && s.Material == "all"
+		})
+		requireVideo := allowNVLoss && current.models[model].MaxReferenceVideos > 0 && tierHadLiveAll && !legacyNVOnlyTier(current, model, res)
+		if !tierAbsentUpstream(current, snap, model, []string{res}, requireVideo) {
+			return false
+		}
+	}
+	return true
+}
+
+func tierAbsentUpstream(current *registrySnapshot, snap *ccCatalogSnapshot, model string, removed []string, requireVideo bool) bool {
 	inScope := func(s ccSKU) bool { return removed == nil || slices.Contains(removed, s.Resolution) }
-	if current == nil || snap.state("") != "fresh" || len(ccVideoCatalog.pendingLoss) > 0 || len(snap.Models) == 0 || slices.ContainsFunc(snap.ActiveSKUs[model], inScope) {
+	if slices.ContainsFunc(snap.ActiveSKUs[model], func(s ccSKU) bool {
+		if !inScope(s) {
+			return false
+		}
+		if requireVideo && s.Material != "all" {
+			return false
+		}
+		return true
+	}) {
 		return false
 	}
 	for _, sku := range current.skus[model] {
 		if !inScope(sku) {
 			continue
 		}
-		_, known := snap.Models[sku.ID]
-		_, newSKU := snap.Discovered[sku.ID]
-		_, conflict := snap.Conflicts[sku.ID]
-		if known || newSKU || conflict {
+		entry, known := snap.Models[sku.ID]
+		if !known {
+			entry, known = snap.Discovered[sku.ID]
+		}
+		if known {
+			if requireVideo && !entry.SupportsReferenceVideo {
+				continue
+			}
+			return false
+		}
+		if snap.Conflicts[sku.ID] {
 			return false
 		}
 	}
 	// A replacement channel can be discoverable before it has a registry ID.
 	// Match the same CC naming convention as the dispatch compiler.
-	for id := range snap.Discovered {
+	for id, entry := range snap.Discovered {
 		if discoveredInScope(id, model, removed) {
+			if requireVideo && !entry.SupportsReferenceVideo {
+				continue
+			}
 			return false
 		}
 	}

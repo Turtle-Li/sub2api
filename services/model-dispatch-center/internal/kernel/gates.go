@@ -311,6 +311,32 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 				return e
 			}
 		}
+		// Propagate model-level raw L3 risk barrier across stability filtering so an
+		// unstabilized raw L3 anomaly on sibling SKU B still blocks AI remediation
+		// for already-stable SKU A of the same model.
+		rawL3ByModel := map[string]string{}
+		for _, o := range obs {
+			if o.Risk >= plugin.L3 || o.ModelHasRawL3 {
+				if _, exists := rawL3ByModel[o.Model]; !exists {
+					msg := o.ModelRawL3Issue
+					if msg == "" {
+						msg = o.Issue
+					}
+					if msg == "" {
+						msg = fmt.Sprintf("同模型通道 %s 存在未解除的 L3 异常，已阻断自动自愈。", o.SKU)
+					}
+					rawL3ByModel[o.Model] = msg
+				}
+			}
+		}
+		for i := range ready {
+			if msg, ok := rawL3ByModel[ready[i].Model]; ok {
+				ready[i].ModelHasRawL3 = true
+				if ready[i].ModelRawL3Issue == "" {
+					ready[i].ModelRawL3Issue = msg
+				}
+			}
+		}
 		slices.SortFunc(ready, func(a, b plugin.Observation) int { return strings.Compare(a.Model+"|"+a.SKU, b.Model+"|"+b.SKU) })
 		if e = store.SyncIntents(tx, source, ready, now); e != nil {
 			return e
