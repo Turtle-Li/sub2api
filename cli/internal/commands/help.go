@@ -215,7 +215,7 @@ Examples:
 Subcommands:
   list                                  List your enrolled custom voices
   get <voice_id>                        Get details of a custom voice
-  quote --model ID [--scope SCOPE]      Get a zero-charge voice enrollment quote and dual-pool quota
+  quote --model ID [--scope SCOPE]      Get a zero-charge per-voice enrollment price quote and dual-pool quota
   clone [flags]                         Enroll a new custom voice from a local audio sample (alias: enroll)
   update <voice_id> [flags]             Rename or update a custom voice description
   delete <voice_id>                     Delete / disable a custom voice

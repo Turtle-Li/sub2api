@@ -27,7 +27,7 @@ const tabs: Array<{ key: TabKey; label: string }> = [
   { key: 'chat', label: '对话与编程' },
   { key: 'image', label: '图像生成' },
   { key: 'video', label: '视频生成' },
-  { key: 'tts', label: '配音 TTS' },
+  { key: 'tts', label: '配音与声纹' },
   { key: 'bgm', label: 'AI BGM' },
 ]
 
@@ -61,6 +61,7 @@ const fallbackRows: Record<TabKey, CatalogRow[]> = {
   tts: [
     { id: 'qwen-tts', label: '千问语音合成（支持声纹克隆）', vendor: 'Alibaba', recommended: true, highlights: '按 qwen_han2_no_ssml 计费（每汉字 2 字符，不计 SSML）', priceText: '按万字符计费 · 见模型广场', modeText: '仅永久余额' },
     { id: 'gemini-tts', label: 'Gemini 语音合成', vendor: 'Google', highlights: '按 unicode_rune 计费（每个 Unicode 码点 1 字符）', priceText: '按万字符计费 · 见模型广场', modeText: '仅永久余额' },
+    { id: 'voice-clone', label: '自定义声纹克隆（Voice Clone）', vendor: 'Alibaba', highlights: '上传人声样本创建个人或团队共享专属声纹，供千问 TTS 复刻调用', priceText: '按个计费 · 见模型广场实时价', modeText: '仅永久余额' },
   ],
   bgm: [
     { id: 'suno-v6-bgm', label: 'AI 纯音乐配乐（14 场景预设）', vendor: 'Audio Studio', recommended: true, highlights: '默认独享纯音乐、支持双版生成、画布旁白避让与高潮对齐', priceText: '按首统一价 · 见模型广场', modeText: '仅永久余额' },
@@ -149,7 +150,7 @@ function buildLiveRows(tab: TabKey, data: Record<string, any>): CatalogRow[] {
 
   if (tab === 'tts') {
     const models = data?.tts?.models ?? []
-    return models.map((m: any) => {
+    const rows: CatalogRow[] = models.map((m: any) => {
       const sym = formatCurrency(m.currency || data.currency)
       return {
         id: m.id,
@@ -161,6 +162,21 @@ function buildLiveRows(tab: TabKey, data: Record<string, any>): CatalogRow[] {
         modeText: '仅永久余额',
       }
     })
+    const vc = data?.tts?.voice_clone
+    if (vc?.enabled) {
+      const sym = formatCurrency(vc.currency || data.currency)
+      const priceVal = Number(vc.price_per_voice ?? 0)
+      const supportedModels = Array.isArray(vc.models) && vc.models.length > 0 ? `支持模型：${vc.models.join('、')}` : '上传人声样本创建个人或团队共享专属声纹'
+      rows.push({
+        id: 'voice-clone',
+        label: '自定义声纹克隆（Voice Clone）',
+        vendor: 'Alibaba',
+        highlights: supportedModels,
+        priceText: priceVal > 0 ? `${sym}${formatNum(priceVal)} / 个` : '免费',
+        modeText: '仅永久余额',
+      })
+    }
+    return rows
   }
 
   const models = data?.bgm?.models ?? []

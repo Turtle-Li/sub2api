@@ -99,7 +99,7 @@ export default {
   sceneAudioTitle: 'AI Voiceover & Voice Cloning',
   sceneAudioPrompt: 'List available built-in voices and remaining voice clone quota first; then enroll ./voice_sample.wav as a narrator voice and synthesize 3 per-shot commercial voiceovers into ./audio/ after confirming each quote.',
   sceneAudioModel: 'Qwen 3.1 TTS · Gemini TTS',
-  sceneAudioPrice: 'Live per-char quote · Confirm first',
+  sceneAudioPrice: 'Live per-char & per-voice quote · Confirm first',
   sceneCanvasTab: 'BGM & Final Cut',
   sceneCanvasKicker: 'Exclusive AI BGM + Climax-Aligned MP4 Export',
   sceneCanvasTitle: 'AI BGM & Final Assembly',

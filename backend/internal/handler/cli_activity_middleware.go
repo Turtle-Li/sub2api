@@ -602,7 +602,7 @@ func parseCLIActivityResponse(body []byte) parsedCLIResp {
 			out.operationID = asStr(data["operation_id"])
 		}
 		if out.model == "" {
-			out.model = asStr(data["model"])
+			out.model = firstNonEmpty(asStr(data["model"]), asStr(data["target_model"]))
 		}
 	}
 	if len(out.model) > 96 {

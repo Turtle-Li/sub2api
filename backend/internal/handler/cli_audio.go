@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -170,7 +172,43 @@ func (o audioOperation) reject(c *gin.Context, err error) {
 	o.finish(c, "failed", int(e.Code), response.Response{Code: int(e.Code), Reason: e.Reason, Message: e.Message}, "", true)
 }
 func (o audioOperation) pendingVoice(c *gin.Context, public string) {
+	SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+		m.OperationID = o.key.OperationID()
+		if public != "" {
+			m.ResourceID = public
+		}
+		m.Status = service.MediaActivityStatusPendingReconcile
+	})
 	o.finish(c, "pending_reconcile", 503, gin.H{"code": "VOICE_ENROLL_PENDING_RECONCILE", "operation_id": o.key.OperationID(), "voice_public_id": public, "retry_policy": "poll_only"}, public, true)
+}
+
+func formatVoiceEnrollmentPriceLabel(price float64, currency string) string {
+	cur := strings.ToUpper(strings.TrimSpace(currency))
+	if cur == "" {
+		cur = "CNY"
+	}
+	if price <= 0 {
+		return fmt.Sprintf("0 %s/个（免费）", cur)
+	}
+	return fmt.Sprintf("%s %s/个", strconv.FormatFloat(price, 'f', -1, 64), cur)
+}
+
+func prependVoiceQuotePriceMessage(billing gin.H, price float64, currency string) gin.H {
+	if billing == nil || price <= 0 {
+		return billing
+	}
+	priceLabel := formatVoiceEnrollmentPriceLabel(price, currency)
+	msg, _ := billing["message"].(string)
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		billing["message"] = fmt.Sprintf("本次创建声纹预计费用 %s。", priceLabel)
+		return billing
+	}
+	if strings.Contains(msg, priceLabel) {
+		return billing
+	}
+	billing["message"] = fmt.Sprintf("本次创建声纹预计费用 %s。%s", priceLabel, msg)
+	return billing
 }
 func (o audioOperation) wallet(c *gin.Context, h *CLIOAuthHandler, gw *OpenAIGatewayHandler, w service.AudioStudioWalletConfig, model string, kind service.MediaStudioKind) (*service.Group, []*service.Account, string, error) {
 	ctx := c.Request.Context()
@@ -243,6 +281,26 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		if !o.claim(c, hash, public) {
 			return
 		}
+		if !o.quote {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if model := strings.TrimSpace(v.Model); model != "" {
+					m.Model = model
+				}
+				if public != "" {
+					m.ResourceID = public
+				}
+				if opID := o.key.OperationID(); opID != "" {
+					m.OperationID = opID
+				}
+				if name := strings.TrimSpace(v.Name); name != "" {
+					if m.Meta == nil {
+						m.Meta = &service.MediaActivityMeta{}
+					}
+					m.Meta.VoiceName = name
+					m.Meta.CustomVoice = true
+				}
+			})
+		}
 		ctx := c.Request.Context()
 		w, err := h.settings.AudioStudioWalletConfig(ctx)
 		if err != nil {
@@ -304,6 +362,7 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			resp := gin.H{
 				"target_model":          v.Model,
 				"enrollment_price":      w.VoiceEnrollmentPrice,
+				"estimated_cost":        w.VoiceEnrollmentPrice,
 				"currency":              w.VoiceEnrollmentCurrency,
 				"used_voices":           used,
 				"max_voices":            maxCap,
@@ -319,7 +378,7 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 				resp["team_approved_grants"] = teamVoiceStatus.ApprovedRemaining
 			}
 			if billing != nil {
-				resp["billing"] = billing
+				resp["billing"] = prependVoiceQuotePriceMessage(billing, w.VoiceEnrollmentPrice, w.VoiceEnrollmentCurrency)
 			}
 			response.Success(c, resp)
 		}
@@ -494,6 +553,21 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			o.reject(c, err)
 			return
 		}
+		if !o.quote {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				if cur := strings.TrimSpace(currency); cur != "" {
+					m.Currency = cur
+				}
+				if useTeamQuota && decision.IsTeam() {
+					m.TeamID = decision.TeamID
+				} else {
+					m.TeamID = nil
+					if decision.FellBackToPersonal {
+						m.PersonalFallback = true
+					}
+				}
+			})
+		}
 		ctx = c.Request.Context()
 		var ids []int64
 		for _, a := range pool {
@@ -567,6 +641,15 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			o.reject(c, err)
 			return
 		}
+		if teamIDForSlot != nil && *teamIDForSlot > 0 && amt > 0 {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				hold := amt
+				m.HoldAmount = &hold
+				if cur := strings.TrimSpace(currency); cur != "" {
+					m.Currency = cur
+				}
+			})
+		}
 		idx := slices.IndexFunc(pool, func(a *service.Account) bool { return a.ID == aid })
 		if idx < 0 {
 			o.pendingVoice(c, public)
@@ -577,15 +660,30 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		if err != nil && status >= 400 && status < 500 && status != 408 {
+			markVoiceRejectedMeta := func() {
+				SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+					zero := 0.0
+					m.ChargedAmount = &zero
+					if cur := strings.TrimSpace(currency); cur != "" {
+						m.Currency = cur
+					}
+					if teamIDForSlot != nil && *teamIDForSlot > 0 && amt > 0 {
+						m.RefundState = service.MediaActivityRefundFull
+					}
+					m.Status = service.MediaActivityStatusFailed
+				})
+			}
 			// If CosyVoice created an upstream voice before deployment failed and immediate upstream
 			// deletion did not confirm erasure, keep the upstream voice ID in disabled_locally so
 			// VoiceUpstreamReaper reclaims the 1000-slot cap while still refunding user grant/hold.
 			if errors.Is(err, service.ErrVoiceDeployFailedUpstreamLeaked) && result != nil && result.UpstreamVoiceID != "" {
 				if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "disabled_locally", result.UpstreamVoiceID); e == nil {
+					markVoiceRejectedMeta()
 					o.reject(c, infra.New(422, "VOICE_ENROLL_REJECTED", "Provider rejected enrollment"))
 					return
 				}
 			} else if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "failed", ""); e == nil {
+				markVoiceRejectedMeta()
 				o.reject(c, infra.New(422, "VOICE_ENROLL_REJECTED", "Provider rejected enrollment"))
 				return
 			}
@@ -613,6 +711,32 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			o.pendingVoice(c, public)
 			return
 		}
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			if model := strings.TrimSpace(v.Model); model != "" {
+				m.Model = model
+			}
+			m.OperationID = op
+			m.ResourceID = public
+			charged := amt
+			m.ChargedAmount = &charged
+			if cur := strings.TrimSpace(currency); cur != "" {
+				m.Currency = cur
+			}
+			m.Status = service.MediaActivityStatusSucceeded
+			if teamIDForSlot != nil && *teamIDForSlot > 0 {
+				tid := *teamIDForSlot
+				m.TeamID = &tid
+			} else {
+				m.TeamID = nil
+			}
+			if name := strings.TrimSpace(v.Name); name != "" {
+				if m.Meta == nil {
+					m.Meta = &service.MediaActivityMeta{}
+				}
+				m.Meta.VoiceName = name
+				m.Meta.CustomVoice = true
+			}
+		})
 		ownerScope := "personal"
 		data := gin.H{
 			"voice_id":            public,

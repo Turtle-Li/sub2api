@@ -24,6 +24,7 @@ ttapi tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out
 
 ## 自定义声纹
 
+自定义声纹克隆按个计费且仅用永久余额。克隆前必须先查 `ttapi capabilities --module voice_clone --json` 与 `ttapi voice quote --model "$voice_model" --scope auto --json`，核对返回的 `enrollment_price` / `estimated_cost` / `unit_price`（`per_voice`）、`currency` 与 `billing.sufficient`，明确向用户报出单次声纹创建费用和将使用的配额池后再执行 `ttapi voice clone`。
 先查 `quotas.personal`（个人会员额度，Lv.0 为 0 个）与 `quotas.team`（所在团队共享池及个人已获批许可），不要仅看个人 `remaining_voices`。克隆支持显式 `--scope auto|team|personal`（默认 `auto`）：`team` 仅占团队配额、扣团队永久余额、全员共享；`personal` 仅占个人配额、扣个人永久余额、私密持有。CLI 支持用 `ttapi voice delete` 删除自己的个人声纹并同步请求上游清理槽位（团队声纹仅可由团队管理员在团队工作区删除）。无剩余额度时先停止并告知用户，不自动删除已有声纹。
 仅在用户明确确认拥有声音样本使用及克隆授权后，按目标模型的样本要求操作。
 

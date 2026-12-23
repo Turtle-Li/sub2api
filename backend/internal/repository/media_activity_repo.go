@@ -577,10 +577,14 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 	imageIDs := make([]string, 0)
 	bgmIDSet := make(map[string]struct{})
 	bgmIDs := make([]string, 0)
+	voicePublicIDSet := make(map[string]struct{})
+	voicePublicIDs := make([]string, 0)
+	voiceOpIDSet := make(map[string]struct{})
+	voiceOpIDs := make([]string, 0)
 
 	for _, it := range items {
 		rid := strings.TrimSpace(it.ResourceID)
-		if rid == "" {
+		if rid == "" && it.Operation != service.MediaActivityOpVoiceEnroll {
 			continue
 		}
 		switch it.Operation {
@@ -608,6 +612,23 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 				if _, ok := bgmIDSet[rid]; !ok {
 					bgmIDSet[rid] = struct{}{}
 					bgmIDs = append(bgmIDs, rid)
+				}
+			}
+		case service.MediaActivityOpVoiceEnroll:
+			needsModelOrName := strings.TrimSpace(it.Model) == "" || it.Meta == nil || strings.TrimSpace(it.Meta.VoiceName) == ""
+			needsBilling := it.ChargedAmount == nil || strings.TrimSpace(it.Currency) == ""
+			if rid != "" && (needsModelOrName || needsBilling) {
+				if _, ok := voicePublicIDSet[rid]; !ok {
+					voicePublicIDSet[rid] = struct{}{}
+					voicePublicIDs = append(voicePublicIDs, rid)
+				}
+			}
+			if needsBilling {
+				if opID := strings.TrimSpace(it.OperationID); opID != "" {
+					if _, ok := voiceOpIDSet[opID]; !ok {
+						voiceOpIDSet[opID] = struct{}{}
+						voiceOpIDs = append(voiceOpIDs, opID)
+					}
 				}
 			}
 		}
@@ -807,6 +828,139 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 			}
 			if strings.TrimSpace(items[i].Currency) == "" && spec.currency != "" {
 				items[i].Currency = spec.currency
+			}
+		}
+	}
+
+	if len(voicePublicIDs) > 0 || len(voiceOpIDs) > 0 {
+		type voiceEnrollSpec struct {
+			ownerUserID     int64
+			createdByUserID int64
+			model           string
+			voiceName       string
+			operationID     string
+			status          string
+		}
+		voiceSpecs := make(map[string]voiceEnrollSpec, len(voicePublicIDs))
+		if len(voicePublicIDs) > 0 {
+			rows, err := tx.QueryContext(ctx, `SELECT
+				public_id, user_id, COALESCE(created_by_user_id, user_id),
+				COALESCE(target_model, ''), COALESCE(preferred_name, ''),
+				COALESCE(enrollment_operation_id, ''), COALESCE(status, '')
+				FROM user_custom_voices
+				WHERE public_id = ANY($1)`, pq.Array(voicePublicIDs))
+			if err == nil {
+				for rows.Next() {
+					var pubID, model, name, opID, status string
+					var ownerUID, actorUID int64
+					if rows.Scan(&pubID, &ownerUID, &actorUID, &model, &name, &opID, &status) == nil {
+						voiceSpecs[strings.TrimSpace(pubID)] = voiceEnrollSpec{
+							ownerUserID:     ownerUID,
+							createdByUserID: actorUID,
+							model:           strings.TrimSpace(model),
+							voiceName:       strings.TrimSpace(name),
+							operationID:     strings.TrimSpace(opID),
+							status:          strings.TrimSpace(status),
+						}
+					}
+				}
+				_ = rows.Close()
+			}
+		}
+
+		matchedSpecs := make(map[int]voiceEnrollSpec)
+		for i := range items {
+			if items[i].Operation != service.MediaActivityOpVoiceEnroll {
+				continue
+			}
+			spec, ok := voiceSpecs[strings.TrimSpace(items[i].ResourceID)]
+			if !ok {
+				continue
+			}
+			// Enforce strict tenant isolation: allow owner (personal) or creator (team member).
+			if spec.ownerUserID != items[i].UserID && spec.createdByUserID != items[i].UserID {
+				continue
+			}
+			matchedSpecs[i] = spec
+			if strings.TrimSpace(items[i].Model) == "" && spec.model != "" {
+				items[i].Model = spec.model
+			}
+			if spec.voiceName != "" {
+				if items[i].Meta == nil {
+					items[i].Meta = &service.MediaActivityMeta{}
+				}
+				if strings.TrimSpace(items[i].Meta.VoiceName) == "" {
+					items[i].Meta.VoiceName = spec.voiceName
+					items[i].Meta.CustomVoice = true
+				}
+			}
+			needsBilling := items[i].ChargedAmount == nil || strings.TrimSpace(items[i].Currency) == ""
+			if needsBilling && spec.operationID != "" {
+				if _, exists := voiceOpIDSet[spec.operationID]; !exists {
+					voiceOpIDSet[spec.operationID] = struct{}{}
+					voiceOpIDs = append(voiceOpIDs, spec.operationID)
+				}
+			}
+		}
+
+		if len(voiceOpIDs) > 0 {
+			type voiceUsageRow struct {
+				userID   int64
+				amount   float64
+				currency string
+			}
+			usageByOp := make(map[string][]voiceUsageRow, len(voiceOpIDs))
+			rows, err := tx.QueryContext(ctx, `SELECT
+				request_id, user_id, COALESCE(actual_cost, 0)::double precision, COALESCE(currency, '')
+				FROM usage_logs
+				WHERE request_id = ANY($1)
+				  AND model = 'voice_enrollment'`, pq.Array(voiceOpIDs))
+			if err == nil {
+				for rows.Next() {
+					var reqID, cur string
+					var uid int64
+					var amt float64
+					if rows.Scan(&reqID, &uid, &amt, &cur) == nil {
+						key := strings.TrimSpace(reqID)
+						usageByOp[key] = append(usageByOp[key], voiceUsageRow{
+							userID:   uid,
+							amount:   amt,
+							currency: strings.TrimSpace(cur),
+						})
+					}
+				}
+				_ = rows.Close()
+			}
+			for i := range items {
+				if items[i].Operation != service.MediaActivityOpVoiceEnroll {
+					continue
+				}
+				if items[i].ChargedAmount != nil && strings.TrimSpace(items[i].Currency) != "" {
+					continue
+				}
+				opID := strings.TrimSpace(items[i].OperationID)
+				spec, hasSpec := matchedSpecs[i]
+				if opID == "" && hasSpec {
+					opID = spec.operationID
+				}
+				if opID == "" {
+					continue
+				}
+				candidates := usageByOp[opID]
+				for _, u := range candidates {
+					// Match the calling user or the verified owning principal of this voice.
+					if u.userID != items[i].UserID && (!hasSpec || u.userID != spec.ownerUserID) {
+						continue
+					}
+					if items[i].ChargedAmount == nil {
+						charged := u.amount
+						items[i].ChargedAmount = &charged
+					}
+					if strings.TrimSpace(items[i].Currency) == "" && u.currency != "" {
+						items[i].Currency = u.currency
+					}
+					break
+				}
 			}
 		}
 	}

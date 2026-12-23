@@ -99,7 +99,7 @@ export default {
   sceneAudioTitle: 'AI 配音与声纹克隆',
   sceneAudioPrompt: '先帮我查看可用系统音色和剩余声纹额度；然后用本机 ./voice_sample.wav 克隆旁白声纹，再按镜头给这 3 段广告词分别合成中文配音保存到 ./audio/ 目录，每一步先报价确认。',
   sceneAudioModel: 'Qwen 3.1 TTS · Gemini TTS',
-  sceneAudioPrice: '按字符实时报价 · 先看再扣',
+  sceneAudioPrice: '配音按字符 / 声纹按个实时报价 · 先看再扣',
   sceneCanvasTab: '配乐与成片',
   sceneCanvasKicker: '独享 AI BGM + 高潮点对齐导出 MP4',
   sceneCanvasTitle: 'AI 配乐与成片剪辑',
