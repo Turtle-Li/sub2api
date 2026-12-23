@@ -806,6 +806,7 @@ for file in \
   deploy/sub2api-server-release.sh \
   deploy/sub2api-worker-release.sh \
   deploy/sub2api-external-runtime-contract.sh \
+  deploy/sub2api-runtime-mount-contract.sh \
   deploy/sub2api-release-router.sh \
   deploy/sub2api-release-router.py \
   deploy/sub2api-router-release-lifecycle.sh \
@@ -841,6 +842,7 @@ bash -n "${SOURCE_ROOT}/deploy/sub2api-caddy-config-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-server-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-runtime-mount-contract.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-release-router.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-router-release-lifecycle.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh"
@@ -1017,6 +1019,8 @@ install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh" \
   "${SCRIPT_DIR}/sub2api-worker-release.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh" \
   "${SCRIPT_DIR}/sub2api-external-runtime-contract.sh"
+install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-runtime-mount-contract.sh" \
+  "${SCRIPT_DIR}/sub2api-runtime-mount-contract.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh" \
   "${SCRIPT_DIR}/sub2api-reviewed-refunds-rollout.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-real-request-probe.sh" \
@@ -1057,6 +1061,8 @@ for router_helper in sub2api-release-router.sh sub2api-release-router.py sub2api
   install -D -m 750 "${SOURCE_ROOT}/deploy/${router_helper}" "${SCRIPT_DIR}/${router_helper}"
 done
 if [ "${RUNTIME_GUARD_EXECUTABLE%/*}" != "$SCRIPT_DIR" ]; then
+  install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-runtime-mount-contract.sh" \
+    "${RUNTIME_GUARD_EXECUTABLE%/*}/sub2api-runtime-mount-contract.sh"
   for router_helper in sub2api-release-router.sh sub2api-release-router.py; do
     install -D -m 750 "${SOURCE_ROOT}/deploy/${router_helper}" "${RUNTIME_GUARD_EXECUTABLE%/*}/${router_helper}"
   done

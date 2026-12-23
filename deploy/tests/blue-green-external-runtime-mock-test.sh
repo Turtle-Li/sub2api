@@ -909,10 +909,10 @@ assert_not_contains "$(state_path sub2api-green)/env" 'CODEX_TURN_STATE_PANEL_UR
 assert_not_contains "$(state_path sub2api-green)/env" 'CODEX_TURN_STATE_PANEL_TOKEN_FILE='
 assert_contains "$(state_path sub2api-green)/env" 'SUB2API_FIXED_EGRESS_COMPATIBILITY_MODE=false'
 assert_contains "$(state_path sub2api-green)/env" 'UNRELATED_SETTING=preserved'
-[ "$(grep -Fxc 'SERVER_MAX_REQUEST_BODY_SIZE=134217728' "$(state_path sub2api-green)/env")" -eq 1 ] \
-  || fail 'candidate did not pin the Server request-body limit exactly once'
-[ "$(grep -Fxc 'GATEWAY_MAX_BODY_SIZE=134217728' "$(state_path sub2api-green)/env")" -eq 1 ] \
-  || fail 'candidate did not pin the Gateway request-body limit exactly once'
+[ "$(grep -Fxc 'SERVER_MAX_REQUEST_BODY_SIZE=268435456' "$(state_path sub2api-green)/env")" -eq 1 ] \
+  || fail 'candidate did not preserve the Server request-body limit exactly once'
+[ "$(grep -Fxc 'GATEWAY_MAX_BODY_SIZE=268435456' "$(state_path sub2api-green)/env")" -eq 1 ] \
+  || fail 'candidate did not preserve the Gateway request-body limit exactly once'
 [ "$(grep -Fxc 'GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES=134217728' "$(state_path sub2api-green)/env")" -eq 1 ] \
   || fail 'candidate did not replace the inherited client WebSocket ingress limit'
 assert_not_line "$(state_path sub2api-green)/env" 'DATABASE_HOST=postgres'
@@ -945,6 +945,71 @@ sed -i.bak \
   's/^GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES=100000000$/GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES=134217728/' \
   "$(state_path sub2api-green)/env"
 rm -f "$(state_path sub2api-green)/env.bak"
+
+# Opt-in overrides are checked before any Docker action, even for names
+# inside an otherwise supported namespace. Do not echo their values.
+: >"$CALLS"
+for forbidden in SUB2API_RELEASE_PROCESS_MODE FEATURE_PASSWORD FEATURE_API_KEY FEATURE_AUTH_TOKEN FEATURE_SECRET \
+  FEATURE_VAULT_AGENT_SOCKET FEATURE_WEBHOOK_URL UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64 \
+  DATABASE_HOST SERVER_MAX_REQUEST_BODY_SIZE SUB2API_PROCESS_MODE LD_PRELOAD 'FEATURE_A,FEATURE_A' 'FEATURE_A,' 'FEATURE_A[0]'; do
+  if SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS="$forbidden" FEATURE_A=test FEATURE_PASSWORD=private-fixture \
+    FEATURE_API_KEY=private-fixture FEATURE_AUTH_TOKEN=private-fixture FEATURE_SECRET=private-fixture \
+    VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+    fail 'unsafe release passthrough key accepted'
+  fi
+  assert_contains "$OUTPUT" 'passthrough'
+  assert_not_contains "$OUTPUT" 'private-fixture'
+done
+if SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS=FEATURE_FLAG FEATURE_FLAG=$'x\nFEATURE_OTHER=y' \
+  VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'multiline passthrough accepted'; fi
+if SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS=FEATURE_MISSING VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'missing passthrough value accepted'
+fi
+for invalid in -1 200MiB 9223372036854775808; do
+  if SERVER_MAX_REQUEST_BODY_SIZE="$invalid" VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+    fail 'invalid body size accepted'
+  fi
+done
+[ ! -s "$CALLS" ] || fail 'invalid overrides reached Docker'
+
+rm -rf "$(state_path sub2api-green)"
+printf '%s\n' 'FEATURE_ROLLOUT=old' 'SUB2API_RELEASE_STALE=true' >>"$(state_path sub2api)/env"
+feature_release() {
+  SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS=FEATURE_ROLLOUT,GATEWAY_EXPERIMENT \
+    FEATURE_ROLLOUT="${1:-new}" GATEWAY_EXPERIMENT='a=b c' FEATURE_UNLISTED=no \
+    SERVER_MAX_REQUEST_BODY_SIZE=536870912 GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES=201326592 \
+    PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+}
+feature_release
+candidate="$(state_path sub2api-green)"
+assert_contains "$candidate/env" 'FEATURE_ROLLOUT=new'
+assert_not_contains "$candidate/env" 'FEATURE_ROLLOUT=old'
+assert_contains "$candidate/env" 'GATEWAY_EXPERIMENT=a=b c'
+assert_not_contains "$candidate/env" 'FEATURE_UNLISTED='
+assert_not_contains "$candidate/env" 'SUB2API_RELEASE_'
+assert_contains "$candidate/env" 'SERVER_MAX_REQUEST_BODY_SIZE=536870912'
+assert_contains "$candidate/env" 'GATEWAY_MAX_BODY_SIZE=268435456'
+assert_contains "$candidate/env" 'GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES=201326592'
+feature_release
+if PRESERVE_SOURCE_CONTAINER=sub2api-green SERVER_MAX_REQUEST_BODY_SIZE=402653184 \
+  PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'forward release ignored explicit body override on reuse'; fi
+assert_contains "$OUTPUT" 'does not match'
+if feature_release changed; then fail 'reused candidate with stale passthrough'; fi
+assert_contains "$OUTPUT" 'does not match'
+printf '%s\n' 'SUB2API_RELEASE_STALE=true' >>"$candidate/env"
+if feature_release; then fail 'reused candidate containing host release controls'; fi
+sed -i.bak '/^SUB2API_RELEASE_STALE=/d' "$candidate/env"
+printf '%s\n' 'volume|unknown|/run/unapproved|false' >>"$candidate/mounts"
+if feature_release; then fail 'reused candidate with unknown read-only volume'; fi
+assert_contains "$OUTPUT" 'does not match'
+rm -rf "$candidate"
+grep -vE '^(SERVER_MAX_REQUEST_BODY_SIZE|GATEWAY_MAX_BODY_SIZE|GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES)=' \
+  "$old_env" >"$(state_path sub2api)/env"
+PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+for limit in SERVER_MAX_REQUEST_BODY_SIZE GATEWAY_MAX_BODY_SIZE GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES; do
+  assert_contains "$candidate/env" "$limit=134217728"
+done
+cp "$old_env" "$(state_path sub2api)/env"
 
 # The migration override deliberately replaces the inherited application
 # value, is unique, and is itself part of prepared-target validation.

@@ -49,6 +49,13 @@ if cmd == "fixture":
             "SUB2API_TRAFFIC_STATE_FILE=/run/sub2api-runtime/traffic-state",
             "SUB2API_BACKGROUND_STATE_FILE=/run/sub2api-runtime/background-state",
             "SUB2API_INTERNAL_HEALTH_TOKEN_FILE=/run/sub2api-runtime/health-token",
+            "BATCH_IMAGE_DELIVERY_ENABLED=true", "BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET=/run/cos/public.sock",
+            "BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF=vault://fixture", "BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED=true",
+            "IMAGE_UPSCALE_ENABLED=true", "IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET=/run/aliyun/public.sock",
+            "IMAGE_UPSCALE_COLAB_AGENT_SOCKET=/run/colab/public.sock", "IMAGE_UPSCALE_VAULT_AGENT_SOCKET=/run/upscale/public.sock",
+            "UNIFIED_PAYMENT_ENABLED=true", "UNIFIED_PAYMENT_VAULT_AGENT_SOCKET=/run/payment/public.sock",
+            "SUB2API_FEISHU_ENABLED=true", "SUB2API_OPS_FEISHU_ALERTS_ENABLED=true", "SHOP_DAYPASS_ENABLED=true",
+            "SUB2API_RELEASE_PROCESS_MODE=all", "FUTURE_VAULT_AGENT_SOCKET=/run/future/public.sock",
             "DATABASE_HOST=from-slot", "APP_ENV=fixture"])}
     elif args == ["restart"]:
         state[worker]["restart"] = "on-failure:4"
@@ -119,6 +126,10 @@ elif cmd == "create":
     assert not any(line.startswith("SUB2API_TRAFFIC_STATE_FILE=") for line in env)
     if fault == "image-traffic-env":
         env.append("SUB2API_TRAFFIC_STATE_FILE=/exposed")
+    if fault == "image-vault-env":
+        env.append("IMAGE_UPSCALE_VAULT_AGENT_SOCKET=/run/unmounted/public.sock")
+    if fault == "vault-mount":
+        mounts.append("volume|sub2api_feishu_vault|/run/sub2api-feishu-vault|false")
     if fault == "traffic-mount":
         mounts.append("bind|/fixture/traffic-state|/run/sub2api-runtime/traffic-state|false")
     def nanos(flag):
@@ -297,14 +308,14 @@ has "$ROOT/output" '/internal/worker-status:'
 has "$ROOT/events" 'status old token=false'
 
 fixture restart
-for fault in cannot-stop-old create create-response-lost start readyz image-traffic-env traffic-mount network-drift; do
+for fault in cannot-stop-old create create-response-lost start readyz image-traffic-env image-vault-env vault-mount traffic-mount network-drift; do
   : >"$ROOT/events"
   if DOCKER_FAULT="$fault" run_worker --sync sub2api:fixed-two sub2api-green; then fail "accepted $fault"; fi
   check_old on-failure:4
   has "$ROOT/output" 'restored previous Worker'
   case "$fault" in
     cannot-stop-old) lacks "$ROOT/events" 'create ' ;;
-    image-traffic-env|traffic-mount) lacks "$ROOT/events" 'start new' ;;
+    image-traffic-env|image-vault-env|vault-mount|traffic-mount) lacks "$ROOT/events" 'start new' ;;
     readyz|network-drift) has "$ROOT/events" 'stop new' ;;
   esac
 done

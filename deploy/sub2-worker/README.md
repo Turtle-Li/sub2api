@@ -85,6 +85,8 @@ IMAGE_ID=$(docker inspect "$ACTIVE_SLOT" --format '{{.Image}}')
 "$WORKER_RELEASE" --status
 ```
 
+`--sync` 不复制 Gateway 的超分、批图配送（含 COS、上海中继）、统一支付、飞书和日卡配置，也不挂载 Vault 卷。当前 7 个任务及 Worker 调度订阅只依赖数据库和 Redis，不消费这些 socket。镜像若自带这些环境变量，或候选多出挂载，会在启动前拒绝并走原回滚流程。未来如新增需凭据的任务，先补齐专用只读挂载、环境和 Agent 就绪校验。
+
 `--sync` 用源槽业务 env 和同一个 `/app/data` 数据卷，本地依赖沿用源配置，外部依赖按和 Gateway 同一契约重写 PG/Redis env 并只读挂载 CA。采用可选令牌时，用 `SUB2API_INTERNAL_HEALTH_TOKEN_FILE` 指向现有 canonical 宿主文件（UID/GID `1000:1000`、`0600`），`--status` 在容器内读取并传请求头，不输出令牌。默认不挂后台文件；需要 Worker 独立后台闸门时，显式提供 `SUB2API_WORKER_BACKGROUND_STATE_FILE`（root:root `0644`、准备好 `active`，与 Gateway 的任何槽位或流量文件独立），在状态中确认 `shared_work_allowed`。Worker 不继承源槽的任何流量或后台绑定。省略源槽时，脚本尝试识别活动槽，无法可靠识别时只复用现有 Worker；首次部署建议显式传已验证的活动槽。
 
 Worker 状态符合阶段 B 检查后，在 `/etc/sub2api-autodeploy.env` 设置以下值，再派发已审查镜像的正常蓝绿发布：

@@ -58,6 +58,30 @@ Server, Gateway, and client Responses WebSocket ingress limits before Caddy can
 activate the matching edge policy. A failed identity check,
 health check, or traffic switch never replaces the active color.
 
+For new **non-secret** settings, use an explicit comma-separated list in
+`/etc/sub2api-autodeploy.env`. For example:
+
+```sh
+SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS=FEATURE_ROLLOUT,GATEWAY_EXPERIMENT
+FEATURE_ROLLOUT=canary
+GATEWAY_EXPERIMENT=true
+```
+
+Only `FEATURE_*`, `APP_FEATURE_*`, `SUB2API_FEATURE_*`, `GATEWAY_*` and `SERVER_*`
+application names are eligible. Never list credentials or host controls; managed
+profiles, including Vault references and sockets, retain their own validation.
+Missing, empty, multiline, duplicate or forbidden entries abort release. Listed
+values replace inherited values and must match on reuse. Removing a name stops
+overriding it, not inheriting it: explicitly disable a feature before delisting.
+
+Set `SERVER_MAX_REQUEST_BODY_SIZE`, `GATEWAY_MAX_BODY_SIZE` and
+`GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES` directly, **not** in the list.
+Each uses its release value, then the source slot value, with a 134217728-byte
+minimum/default. This does not change edge limits: the separate Caddy template
+receiver still requires the matching 128 MiB profile. Install the shared
+`sub2api-runtime-mount-contract.sh` alongside both helpers via the installer;
+never deploy a standalone copy of just the guard or blue-green script.
+
 Official upstream changes are deliberately merged into fork `main` by a
 maintainer first. The release server does not poll or merge the official
 upstream itself.

@@ -63,18 +63,7 @@ CONTAINER_REDIS_CA_PATH="/etc/ssl/certs/sub2api-db-ca.pem"
 CONTAINER_TRAFFIC_STATE_PATH="/run/sub2api-runtime/traffic-state"
 CONTAINER_BACKGROUND_STATE_PATH="/run/sub2api-runtime/background-state"
 CONTAINER_HEALTH_TOKEN_PATH="/run/sub2api-runtime/health-token"
-# These names and targets are the fixed blue-green release contract. They are
-# intentionally not configurable here: accepting another Vault volume or
-# target would let an unreviewed container satisfy recovery verification.
-APPROVED_UNIFIED_PAYMENT_VAULT_VOLUME="sub2api_unified_payment_vault"
-CONTAINER_UNIFIED_PAYMENT_VAULT_PATH="/run/sub2api-payment-vault"
-APPROVED_IMAGE_UPSCALE_VAULT_VOLUME="sub2api_image_upscale_vault"
-CONTAINER_IMAGE_UPSCALE_VAULT_PATH="/run/sub2api-upscale-vault"
 IMAGE_UPSCALE_VAULT_HELPER="${APP_DIR}/scripts/sub2api-image-upscale-vault-container.sh"
-APPROVED_FEISHU_VAULT_VOLUME="sub2api_feishu_vault"
-CONTAINER_FEISHU_VAULT_PATH="/run/sub2api-feishu-vault"
-APPROVED_DAYPASS_VAULT_VOLUME="sub2api_daypass_vault"
-CONTAINER_DAYPASS_VAULT_PATH="/run/sub2api-daypass-vault"
 DAYPASS_VAULT_HELPER="${APP_DIR}/scripts/sub2api-daypass-vault-container.sh"
 REFUND_ROLLBACK_READINESS_PATH="/internal/refund-rollback-readiness"
 BATCH_IMAGE_DELIVERY_COS_ENV_KEYS=(
@@ -141,6 +130,11 @@ MAINTENANCE_LOCK_HELPER="${RUNTIME_GUARD_SCRIPT_DIR}/sub2api-maintenance-lock.sh
   || die "maintenance lock helper is missing or unsafe: ${MAINTENANCE_LOCK_HELPER}"
 # shellcheck disable=SC1090,SC1091 # Installed alongside this root-owned executable.
 . "$MAINTENANCE_LOCK_HELPER"
+mount_contract="$RUNTIME_GUARD_SCRIPT_DIR/sub2api-runtime-mount-contract.sh"
+[ -f "$mount_contract" ] && [ -r "$mount_contract" ] && [ ! -L "$mount_contract" ] \
+  || die "runtime mount contract helper is missing or unsafe"
+# shellcheck source=sub2api-runtime-mount-contract.sh
+. "$mount_contract"
 MAINTENANCE_LOCK_FILE="${SUB2API_MAINTENANCE_LOCK_FILE:-$SUB2API_MAINTENANCE_LOCK_DEFAULT_FILE}"
 if ! sub2api_maintenance_lock_validate_configured_path "$MAINTENANCE_LOCK_FILE"; then
   die "unsafe maintenance lock: ${SUB2API_MAINTENANCE_LOCK_ERROR}"
@@ -554,22 +548,6 @@ print(f"{payment}|{upscale}|{feishu}|{daypass}|{product}|{aliyun}")
 '
 }
 
-mount_target_is_absent() {
-  local mounts="$1" target="$2"
-  printf '%s\n' "$mounts" | awk -F '|' -v expected_target="$target" '
-    $3 == expected_target { found = 1 }
-    END { exit found }
-  '
-}
-
-mount_target_count() {
-  local mounts="$1" target="$2"
-  printf '%s\n' "$mounts" | awk -F '|' -v expected_target="$target" '
-    $3 == expected_target { count += 1 }
-    END { print count + 0 }
-  '
-}
-
 fixed_egress_mode_for_container() {
   local container_name="$1" environment mode_count mode_value
 
@@ -637,9 +615,9 @@ process_mode_matches_active() {
 
 application_runtime_matches() {
   local container_name="$1" networks mounts environment environment_json feature_flags
-  local network_count mount_count expected_mount_count unified_payment_enabled image_upscale_enabled feishu_enabled
+  local network_count unified_payment_enabled image_upscale_enabled feishu_enabled
   local batch_image_delivery_cos_configured vault_socket_required sidecar_image
-  local aliyun_enabled ready_action=ready-auto extra_feature_value unified_payment_mount_count image_upscale_mount_count
+  local aliyun_enabled ready_action=ready-auto extra_feature_value
   local key expected_value actual_value daypass_enabled daypass_product
   container_exists "$container_name" || return 1
   [ "$(container_field "$container_name" '{{.HostConfig.RestartPolicy.Name}}')" = unless-stopped ] || return 1
@@ -678,13 +656,7 @@ application_runtime_matches() {
 
   network_count="$(printf '%s\n' "$networks" | awk 'NF { count += 1 } END { print count + 0 }')"
   [ "$network_count" -eq 1 ] && printf '%s\n' "$networks" | grep -qxF "$RUNTIME_GUARD_NETWORK" || return 1
-  mount_count="$(printf '%s\n' "$mounts" | awk 'NF { count += 1 } END { print count + 0 }')"
-  expected_mount_count=1
-  printf '%s\n' "$mounts" | grep -qxF "volume|$RUNTIME_GUARD_DATA_VOLUME|/app/data|true" || return 1
   if [ "$DEPENDENCY_MODE" = external ]; then
-    expected_mount_count=$((expected_mount_count + 2))
-    printf '%s\n' "$mounts" | grep -qxF "bind|$EXTERNAL_CA_FILE|$CONTAINER_PG_CA_PATH|false" || return 1
-    printf '%s\n' "$mounts" | grep -qxF "bind|$EXTERNAL_CA_FILE|$CONTAINER_REDIS_CA_PATH|false" || return 1
     for key in "${EXTERNAL_OVERRIDE_KEYS[@]}"; do
       if [ "$key" = PGSSLROOTCERT ]; then
         expected_value="$CONTAINER_PG_CA_PATH"
@@ -694,27 +666,6 @@ application_runtime_matches() {
       actual_value="$(environment_value_once "$environment" "$key")" || return 1
       [ "$actual_value" = "$expected_value" ] || return 1
     done
-  fi
-  if [ "$unified_payment_enabled" = true ]; then
-    expected_mount_count=$((expected_mount_count + 1))
-    printf '%s\n' "$mounts" | grep -qxF \
-      "volume|$APPROVED_UNIFIED_PAYMENT_VAULT_VOLUME|$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH|false" || return 1
-  elif [ "$DEPENDENCY_MODE" = local ] && [ "$DUAL_NODE_RUNTIME_ENABLED" = false ]; then
-    # The default local/non-dual Compose topology keeps the public socket
-    # volume mounted while payment is disabled. Permit only that exact dormant
-    # mount; the feature flag remains authoritative and no socket is consumed.
-    unified_payment_mount_count="$(mount_target_count "$mounts" "$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH")"
-    case "$unified_payment_mount_count" in
-      0) ;;
-      1)
-        expected_mount_count=$((expected_mount_count + 1))
-        printf '%s\n' "$mounts" | grep -qxF \
-          "volume|$APPROVED_UNIFIED_PAYMENT_VAULT_VOLUME|$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH|false" || return 1
-        ;;
-      *) return 1 ;;
-    esac
-  else
-    mount_target_is_absent "$mounts" "$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH" || return 1
   fi
   vault_socket_required=false
   if [ "$image_upscale_enabled" = true ]; then
@@ -726,54 +677,24 @@ application_runtime_matches() {
   if [ "$batch_image_delivery_cos_configured" = true ]; then
     vault_socket_required=true
   fi
+  runtime_mounts_match "$RUNTIME_GUARD_DATA_VOLUME" "$BACKGROUND_STATE_DIR/$container_name" \
+    "$unified_payment_enabled" "$vault_socket_required" "$feishu_enabled" "$daypass_enabled" <<<"$mounts" || return 1
   if [ "$vault_socket_required" = true ]; then
     [ "$BATCH_IMAGE_DELIVERY_COS_OVERRIDE_CONFIGURED" = true ] || return 1
-    expected_mount_count=$((expected_mount_count + 1))
-    printf '%s\n' "$mounts" | grep -qxF \
-      "volume|$APPROVED_IMAGE_UPSCALE_VAULT_VOLUME|$CONTAINER_IMAGE_UPSCALE_VAULT_PATH|false" || return 1
 	[ -f "$IMAGE_UPSCALE_VAULT_HELPER" ] && [ ! -L "$IMAGE_UPSCALE_VAULT_HELPER" ] \
 		&& [ -x "$IMAGE_UPSCALE_VAULT_HELPER" ] || return 1
 	[ "$(realpath -e -- "$IMAGE_UPSCALE_VAULT_HELPER")" = "$IMAGE_UPSCALE_VAULT_HELPER" ] || return 1
 	sidecar_image="$(docker inspect sub2api-upscale-vault --format '{{.Config.Image}}' 2>/dev/null)" || return 1
 	SUB2API_IMAGE_UPSCALE_VAULT_CONTAINER_ALLOW_NON_ROOT_FOR_TESTS="${SUB2API_MAINTENANCE_LOCK_ALLOW_NON_ROOT_FOR_TESTS:-0}" \
 		bash "$IMAGE_UPSCALE_VAULT_HELPER" "$ready_action" "$sidecar_image" >/dev/null || return 1
-  elif [ "$DEPENDENCY_MODE" = local ] && [ "$DUAL_NODE_RUNTIME_ENABLED" = false ]; then
-    image_upscale_mount_count="$(mount_target_count "$mounts" "$CONTAINER_IMAGE_UPSCALE_VAULT_PATH")"
-    case "$image_upscale_mount_count" in
-      0) ;;
-      1)
-        expected_mount_count=$((expected_mount_count + 1))
-        printf '%s\n' "$mounts" | grep -qxF \
-          "volume|$APPROVED_IMAGE_UPSCALE_VAULT_VOLUME|$CONTAINER_IMAGE_UPSCALE_VAULT_PATH|false" || return 1
-        ;;
-      *) return 1 ;;
-    esac
-  else
-    mount_target_is_absent "$mounts" "$CONTAINER_IMAGE_UPSCALE_VAULT_PATH" || return 1
-  fi
-  if [ "$feishu_enabled" = true ]; then
-    expected_mount_count=$((expected_mount_count + 1))
-    printf '%s\n' "$mounts" | grep -qxF \
-      "volume|$APPROVED_FEISHU_VAULT_VOLUME|$CONTAINER_FEISHU_VAULT_PATH|false" || return 1
-  else
-    mount_target_is_absent "$mounts" "$CONTAINER_FEISHU_VAULT_PATH" || return 1
   fi
   if [ "$daypass_enabled" = true ]; then
-    expected_mount_count=$((expected_mount_count + 1))
-    printf '%s\n' "$mounts" | grep -qxF "volume|$APPROVED_DAYPASS_VAULT_VOLUME|$CONTAINER_DAYPASS_VAULT_PATH|false" || return 1
-    [ "$(mount_target_count "$mounts" "$CONTAINER_DAYPASS_VAULT_PATH")" = 1 ] || return 1
     [ "$daypass_product" = "${SHOP_DAYPASS_PRODUCT_ID:-0}" ] || return 1
     [ -x "$DAYPASS_VAULT_HELPER" ] && [ ! -L "$DAYPASS_VAULT_HELPER" ] || return 1
     sidecar_image="$(docker inspect sub2api-daypass-vault --format '{{.Config.Image}}')" || return 1
     bash "$DAYPASS_VAULT_HELPER" ready-auto "$sidecar_image" >/dev/null || return 1
-  else
-    mount_target_is_absent "$mounts" "$CONTAINER_DAYPASS_VAULT_PATH" || return 1
   fi
   if [ "$DUAL_NODE_RUNTIME_ENABLED" = true ]; then
-    expected_mount_count=$((expected_mount_count + 3))
-    printf '%s\n' "$mounts" | grep -qxF "bind|$TRAFFIC_STATE_FILE|$CONTAINER_TRAFFIC_STATE_PATH|false" || return 1
-    printf '%s\n' "$mounts" | grep -qxF "bind|${BACKGROUND_STATE_DIR}/${container_name}|$CONTAINER_BACKGROUND_STATE_PATH|false" || return 1
-    printf '%s\n' "$mounts" | grep -qxF "bind|$HEALTH_TOKEN_FILE|$CONTAINER_HEALTH_TOKEN_PATH|false" || return 1
     for key in "${RUNTIME_OVERRIDE_KEYS[@]}"; do
       case "$key" in
         SUB2API_TRAFFIC_STATE_FILE) expected_value="$CONTAINER_TRAFFIC_STATE_PATH" ;;
@@ -790,7 +711,6 @@ application_runtime_matches() {
       fi
     done
   fi
-  [ "$mount_count" -eq "$expected_mount_count" ] || return 1
   return 0
 }
 

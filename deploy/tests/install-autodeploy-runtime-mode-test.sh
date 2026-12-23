@@ -347,6 +347,10 @@ assert_contains "$CONFIG_FILE" "SUB2API_MAINTENANCE_LOCK_FILE=${MAINTENANCE_LOCK
   || fail 'script-directory maintenance lock helper was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-worker-release.sh" ] \
   || fail 'Worker release helper was not installed'
+for dir in "${APP_DIR}/scripts" "${TEST_ROOT}/libexec"; do
+  cmp -s "$DEPLOY_DIR/sub2api-runtime-mount-contract.sh" "$dir/sub2api-runtime-mount-contract.sh" \
+    || fail 'missing or stale shared runtime mount contract'
+done
 [ -r "${APP_DIR}/scripts/sub2api-external-runtime-contract.sh" ] \
   || fail 'shared external runtime contract was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-url-allowlist-config.sh" ] \

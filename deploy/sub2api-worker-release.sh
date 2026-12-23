@@ -193,6 +193,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# The narrow Worker Wire root (including NewWorkerDispatchRuntime) uses
+# PostgreSQL/Redis, not Gateway Vault clients. Drop whole dependent profiles:
+# Shanghai delivery, for example, cannot validate without Aliyun + COS.
+gateway_only_env_key() {
+  case "$1" in
+    BATCH_IMAGE_DELIVERY_*|BATCH_IMAGE_SHANGHAI_*|IMAGE_UPSCALE_*|UNIFIED_PAYMENT_*|\
+    SUB2API_FEISHU_*|SUB2API_OPS_FEISHU_*|SHOP_DAYPASS_*|DAYPASS_SHOP_*|\
+    SUB2API_RELEASE_*|*_VAULT_*|*_AGENT_SOCKET) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 verify_new_worker() {
   local id="$1" env_file="$2" expected_mounts="$3" actual
   [ "$(inspect "$id" '{{.Image}} {{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.StopTimeout}}')" = "$image_id $NETWORK unless-stopped 25" ] \
@@ -204,6 +216,11 @@ verify_new_worker() {
   actual="$(inspect "$id" '{{range .Mounts}}{{.Type}}|{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}|{{.Destination}}|{{.RW}}{{println}}{{end}}' | awk 'NF' | LC_ALL=C sort)" || return 1
   [ "$actual" = "$expected_mounts" ] || return 1
   capture_container_env "$id" "$env_file" || return 1
+  # Also reject profiles supplied by the image itself before starting it.
+  local line
+  while IFS= read -r line; do
+    if gateway_only_env_key "${line%%=*}"; then return 1; fi
+  done <"$env_file"
   [ "$(one_env_value "$env_file" SUB2API_PROCESS_MODE)" = worker ] \
     && [ "$(one_env_value "$env_file" SUB2API_NO_SUPERVISOR)" = 1 ] \
     && [ "$(one_env_value "$env_file" SUB2API_WORKER_HEALTH_ADDR)" = "$WORKER_HEALTH_ADDR" ] \
@@ -425,6 +442,7 @@ new_temp_file
 runtime_env="$TEMP_FILE"
 operation_id="${runtime_env##*/}-$$"
 while IFS= read -r line; do
+  if gateway_only_env_key "${line%%=*}"; then continue; fi
   case "${line%%=*}" in
     SUB2API_PROCESS_MODE|SUB2API_NO_SUPERVISOR|SUB2API_WORKER_HEALTH_ADDR|SERVER_WORKER_HEALTH_ADDR|SUB2API_TRAFFIC_STATE_FILE|SUB2API_BACKGROUND_STATE_FILE|SUB2API_INTERNAL_HEALTH_TOKEN_FILE) continue ;;
     DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS|PGSSLROOTCERT)

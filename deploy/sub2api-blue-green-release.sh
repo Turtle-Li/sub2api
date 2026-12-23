@@ -105,14 +105,10 @@ FEISHU_MODE="${SUB2API_FEISHU_ENABLED:-preserve}"
 FEISHU_ENABLED=false
 OPS_FEISHU_ALERTS_MODE="${SUB2API_OPS_FEISHU_ALERTS_ENABLED:-preserve}"
 OPS_FEISHU_ALERTS_ENABLED=false
-FEISHU_VAULT_VOLUME=sub2api_feishu_vault
-CONTAINER_FEISHU_VAULT_PATH=/run/sub2api-feishu-vault
 FEISHU_VAULT_MOUNT_ARGS=()
 SHOP_DAYPASS_ENABLED="${SHOP_DAYPASS_ENABLED:-false}"
 SHOP_DAYPASS_PRODUCT_ID="${SHOP_DAYPASS_PRODUCT_ID:-0}"
 DAYPASS_VAULT_MOUNT_ARGS=()
-DAYPASS_VAULT_VOLUME=sub2api_daypass_vault
-CONTAINER_DAYPASS_VAULT_PATH=/run/sub2api-daypass-vault
 DAYPASS_VAULT_HELPER="${APP_DIR}/scripts/sub2api-daypass-vault-container.sh"
 # Existing approved enrollment is Alipay sandbox. A method expansion must be
 # explicit in the public runtime configuration, never an application default.
@@ -121,7 +117,6 @@ APPROVED_UNIFIED_PAYMENT_WEBHOOK_URL="https://api.turtleligpt.com/api/v1/payment
 # Older managed blocks predate this optional field. Supply the pinned public
 # destination at release time so their candidate containers still receive it.
 UNIFIED_PAYMENT_WEBHOOK_URL="${UNIFIED_PAYMENT_WEBHOOK_URL:-$APPROVED_UNIFIED_PAYMENT_WEBHOOK_URL}"
-CONTAINER_UNIFIED_PAYMENT_VAULT_PATH="/run/sub2api-payment-vault"
 IMAGE_UPSCALE_ENABLED="${IMAGE_UPSCALE_ENABLED:-false}"
 IMAGE_UPSCALE_ALIYUN_ENABLED="${IMAGE_UPSCALE_ALIYUN_ENABLED:-false}"
 IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET="${IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET:-}"
@@ -148,7 +143,6 @@ IMAGE_UPSCALE_MAX_CONCURRENT="${IMAGE_UPSCALE_MAX_CONCURRENT:-1}"
 IMAGE_UPSCALE_MAX_QUEUE="${IMAGE_UPSCALE_MAX_QUEUE:-8}"
 IMAGE_UPSCALE_MAX_RESULT_BYTES="${IMAGE_UPSCALE_MAX_RESULT_BYTES:-134217728}"
 IMAGE_UPSCALE_VAULT_VOLUME="${SUB2API_IMAGE_UPSCALE_VAULT_VOLUME:-sub2api_image_upscale_vault}"
-CONTAINER_IMAGE_UPSCALE_VAULT_PATH="/run/sub2api-upscale-vault"
 IMAGE_UPSCALE_VAULT_HELPER="${APP_DIR}/scripts/sub2api-image-upscale-vault-container.sh"
 BATCH_IMAGE_DELIVERY_COS_ENV_KEYS=(
   BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF
@@ -185,7 +179,9 @@ CADDY_SWITCH_OWNED=false
 RUNTIME_OVERRIDE_KEYS=(
   SUB2API_TRAFFIC_STATE_FILE SUB2API_BACKGROUND_STATE_FILE SUB2API_INTERNAL_HEALTH_TOKEN_FILE
 )
-REQUEST_BODY_LIMIT_BYTES=134217728
+PASSTHROUGH_ENV_KEYS=()
+RELEASE_SOURCE_ENV_FILE=""
+REQUEST_BODY_MIN_BYTES=134217728
 REQUEST_BODY_OVERRIDE_KEYS=(
   SERVER_MAX_REQUEST_BODY_SIZE GATEWAY_MAX_BODY_SIZE GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES
 )
@@ -440,7 +436,7 @@ validate_unified_payment_runtime() {
   [ "$UNIFIED_PAYMENT_WEBHOOK_URL" = "$APPROVED_UNIFIED_PAYMENT_WEBHOOK_URL" ] \
     || die "UNIFIED_PAYMENT_WEBHOOK_URL does not match the approved Sub2 webhook endpoint"
 	require_docker_name SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME "$UNIFIED_PAYMENT_VAULT_VOLUME"
-	[ "$UNIFIED_PAYMENT_VAULT_VOLUME" = sub2api_unified_payment_vault ] \
+	[ "$UNIFIED_PAYMENT_VAULT_VOLUME" = "$APPROVED_UNIFIED_PAYMENT_VAULT_VOLUME" ] \
 		|| die "SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME does not match the approved Sub2 volume"
 	case "$UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON" in
 		"$webhook_prefix"*'"}') ;;
@@ -578,7 +574,7 @@ validate_image_upscale_runtime() {
 		[ "$IMAGE_UPSCALE_API_KEY_VAULT_REF" = "vault://secret/data/infrastructure/office-mini-upscale-api-public-key-20260928#api_key" ] \
 			|| die "IMAGE_UPSCALE_API_KEY_VAULT_REF does not match the approved Vault field"
 		require_docker_name SUB2API_IMAGE_UPSCALE_VAULT_VOLUME "$IMAGE_UPSCALE_VAULT_VOLUME"
-		[ "$IMAGE_UPSCALE_VAULT_VOLUME" = sub2api_image_upscale_vault ] \
+		[ "$IMAGE_UPSCALE_VAULT_VOLUME" = "$APPROVED_IMAGE_UPSCALE_VAULT_VOLUME" ] \
 			|| die "SUB2API_IMAGE_UPSCALE_VAULT_VOLUME does not match the approved Sub2 volume"
 		docker volume inspect "$IMAGE_UPSCALE_VAULT_VOLUME" >/dev/null 2>&1 \
 			|| die "image upscale Vault socket volume is missing"
@@ -1052,8 +1048,14 @@ resolve_fixed_egress_compatibility_expectation() {
   esac
 }
 
+release_mounts_match() {
+  container_matches_daypass_runtime "$1" "$2" || return 1
+  runtime_mounts_match "$DATA_VOLUME" "$BACKGROUND_STATE_FILE" "${UNIFIED_PAYMENT_ENABLED:-false}" \
+    "$IMAGE_UPSCALE_VAULT_REQUIRED" "$FEISHU_ENABLED" "$SHOP_DAYPASS_ENABLED" <"$2"
+}
+
 container_matches_local_compatibility_container() {
-  local container="$1" inspect_env inspect_mounts bot_mount_count
+  local container="$1" inspect_env inspect_mounts
   new_temp_file
   inspect_env="$TEMP_FILE"
   docker inspect "$container" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$inspect_env"
@@ -1061,20 +1063,11 @@ container_matches_local_compatibility_container() {
   container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_feishu_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
-  if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
-	container_matches_request_body_env "$inspect_env" || return 1
-  fi
+  container_matches_release_overrides "$inspect_env" || return 1
   new_temp_file
   inspect_mounts="$TEMP_FILE"
   docker inspect "$container" --format '{{range .Mounts}}{{if eq .Type "volume"}}{{printf "%s|%s|%s|%t\n" .Type .Name .Destination .RW}}{{else}}{{printf "%s|%s|%s|%t\n" .Type .Source .Destination .RW}}{{end}}{{end}}' >"$inspect_mounts"
-  container_matches_daypass_runtime "$container" "$inspect_mounts" || return 1
-  bot_mount_count="$(awk -F '|' -v target="$CONTAINER_FEISHU_VAULT_PATH" '$3 == target { n++ } END { print n+0 }' "$inspect_mounts")"
-  if [ "$FEISHU_ENABLED" = true ]; then
-    [ "$bot_mount_count" -eq 1 ] || return 1
-    grep -qxF "volume|$FEISHU_VAULT_VOLUME|$CONTAINER_FEISHU_VAULT_PATH|false" "$inspect_mounts" || return 1
-  else
-    [ "$bot_mount_count" -eq 0 ] || return 1
-	fi
+  release_mounts_match "$container" "$inspect_mounts"
 }
 
 container_matches_batch_image_delivery_cos_env() {
@@ -1258,21 +1251,81 @@ container_matches_feishu_env() {
   esac
 }
 
-make_runtime_env_file() {
-  local old_env_file output_file line key source_container
+# Opt in by name, not by copying the host environment. Keep existing managed
+# profiles (including credentials, dependency endpoints and fences) separate.
+validate_release_overrides() {
+  local names="${SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS:-}" key value seen=,
+  if [ -n "$names" ]; then
+    [[ "$names" =~ ^[A-Z][A-Z0-9_]*(,[A-Z][A-Z0-9_]*)*$ ]] || die "invalid release passthrough key list"
+    IFS=, read -r -a PASSTHROUGH_ENV_KEYS <<<"$names"
+    for key in "${PASSTHROUGH_ENV_KEYS[@]}"; do
+      case "$key" in
+        SUB2API_RELEASE_*|*PASS*|*PWD*|*SECRET*|*KEY*|*TOKEN*|*CREDENTIAL*|*BEARER*|*WEBHOOK*|*VAULT*|*SOCKET*|*AUTH*|*COOKIE*|*PRIVATE*|*DSN*|*SIGNATURE*|*HMAC*)
+          die "forbidden release passthrough key" ;;
+        SERVER_MAX_REQUEST_BODY_SIZE|GATEWAY_MAX_BODY_SIZE|GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES|SERVER_WORKER_HEALTH_ADDR|SERVER_WRAPPER_*|SERVER_RELEASE_*)
+          die "release passthrough cannot replace a managed setting" ;;
+        FEATURE_*|APP_FEATURE_*|SUB2API_FEATURE_*|GATEWAY_*|SERVER_*) ;;
+        *) die "unsupported release passthrough namespace" ;;
+      esac
+      [[ "$seen" != *",$key,"* ]] || die "duplicate release passthrough key"
+      seen+="$key,"
+      value="${!key-}"
+      case "$value" in ''|*$'\r'*|*$'\n'*) die "missing or invalid release passthrough value for $key" ;; esac
+    done
+  fi
+  for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
+    if [ -n "${!key:-}" ]; then validate_body_limit "$key" "${!key}"; fi
+  done
+}
 
-  new_temp_file
-  old_env_file="$TEMP_FILE"
-  source_container="${FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER:-$OLD_CONTAINER}"
-  case "$source_container" in
+validate_body_limit() {
+  local value="$2"
+  [[ "$value" =~ ^(0|[1-9][0-9]{0,18})$ ]] || die "invalid byte limit for $1"
+  # Compare equal-length decimal strings before arithmetic to avoid overflow.
+  # shellcheck disable=SC2071
+  if [ "${#value}" -eq 19 ] && [[ "$value" > 9223372036854775807 ]]; then
+    die "invalid byte limit for $1"
+  fi
+}
+
+# Pin the same expectations for creation and reuse. The historical fallback
+# has its own profile; never impose a failed forward release's new settings.
+resolve_release_overrides() {
+  local key value inherited historical=false source="${FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER:-$OLD_CONTAINER}"
+  case "$source" in
     "$OLD_CONTAINER"|"$NEW_CONTAINER") ;;
     *) die "fixed-egress preserve source must be the old or new release container" ;;
   esac
-  docker inspect "$source_container" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$old_env_file"
+  if [ "$ALLOW_ISOLATED_OLD_CONTAINER" = true ] || [ "$ROUTE_CONTRACT_WARN_ONLY" = true ]; then
+    historical=true
+    source="$NEW_CONTAINER"
+    PASSTHROUGH_ENV_KEYS=()
+  fi
+  new_temp_file
+  RELEASE_SOURCE_ENV_FILE="$TEMP_FILE"
+  docker inspect "$source" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$RELEASE_SOURCE_ENV_FILE" \
+    || die "cannot read release source environment"
+  for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
+    inherited="$(awk -v k="$key" 'index($0, k "=") == 1 { n++; v=substr($0,length(k)+2) }
+      END { if (n>1) exit 1; print v }' "$RELEASE_SOURCE_ENV_FILE")" || die "duplicate source byte limit for $key"
+    value="${!key:-$inherited}"
+    if [ "$historical" = true ]; then value="$inherited"; fi
+    value="${value:-$REQUEST_BODY_MIN_BYTES}"
+    validate_body_limit "$key" "$value"
+    if [ "$value" -lt "$REQUEST_BODY_MIN_BYTES" ]; then value="$REQUEST_BODY_MIN_BYTES"; fi
+    printf -v "$key" '%s' "$value"
+  done
+}
+
+make_runtime_env_file() {
+  local output_file line key
+
   new_temp_file
   output_file="$TEMP_FILE"
   while IFS= read -r line || [ -n "$line" ]; do
     key="${line%%=*}"
+    case "$key" in SUB2API_RELEASE_*) continue ;; esac
+    if [[ ",${SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS:-}," == *",$key,"* ]]; then continue; fi
 	case "$key" in
       SHOP_DAYPASS_ENABLED|SHOP_DAYPASS_PRODUCT_ID)
         continue
@@ -1339,7 +1392,7 @@ make_runtime_env_file() {
 		;;
 	esac
 	printf '%s\n' "$line" >>"$output_file"
-  done <"$old_env_file"
+  done <"$RELEASE_SOURCE_ENV_FILE"
   printf 'SUB2API_NO_SUPERVISOR=1\n' >>"$output_file"
   if [ -n "$PROCESS_MODE_EXPECTED_ENV" ]; then
     printf '%s\n' "$PROCESS_MODE_EXPECTED_ENV" >>"$output_file"
@@ -1347,8 +1400,8 @@ make_runtime_env_file() {
   if [ "$DEPENDENCY_MODE" = external ]; then
 	write_external_overrides "$output_file"
   fi
-  for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
-	printf '%s=%s\n' "$key" "$REQUEST_BODY_LIMIT_BYTES" >>"$output_file"
+  for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}" ${PASSTHROUGH_ENV_KEYS[@]+"${PASSTHROUGH_ENV_KEYS[@]}"}; do
+    printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
   done
   if [ "$DUAL_NODE_RUNTIME_ENABLED" = true ]; then
 	{
@@ -1386,17 +1439,15 @@ make_runtime_env_file() {
   RUNTIME_ENV_FILE="$output_file"
 }
 
-container_matches_request_body_env() {
+container_matches_release_overrides() {
   local inspect_env="$1" key actual_value
-
-  for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
-	if ! actual_value="$(awk -v expected_key="$key" '
-	  index($0, expected_key "=") == 1 { count += 1; value = substr($0, length(expected_key) + 2) }
-	  END { if (count != 1) exit 1; print value }
-	' "$inspect_env")"; then
-	  return 1
-	fi
-	[ "$actual_value" = "$REQUEST_BODY_LIMIT_BYTES" ] || return 1
+  local -a keys=()
+  if grep -q '^SUB2API_RELEASE_' "$inspect_env"; then return 1; fi
+  if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then keys+=("${REQUEST_BODY_OVERRIDE_KEYS[@]}"); fi
+  for key in ${keys[@]+"${keys[@]}"} ${PASSTHROUGH_ENV_KEYS[@]+"${PASSTHROUGH_ENV_KEYS[@]}"}; do
+    actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
+      END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
+    [ "$actual_value" = "${!key}" ] || return 1
   done
 }
 
@@ -1405,7 +1456,7 @@ container_matches_external_runtime() {
   local expected_restart="$2"
   local expected_running="$3"
   local actual expected_value actual_value key
-  local inspect_env inspect_networks inspect_mounts network_count mount_count expected_mount_count
+  local inspect_env inspect_networks inspect_mounts network_count
 
   [ "$(docker inspect "$container" --format '{{.Config.Image}}')" = "$NEW_IMAGE" ] || return 1
   [ "$(docker inspect "$container" --format '{{.HostConfig.RestartPolicy.Name}}')" = "$expected_restart" ] || return 1
@@ -1422,32 +1473,7 @@ container_matches_external_runtime() {
   new_temp_file
   inspect_mounts="$TEMP_FILE"
   docker inspect "$container" --format '{{range .Mounts}}{{if eq .Type "volume"}}{{printf "%s|%s|%s|%t\n" .Type .Name .Destination .RW}}{{else}}{{printf "%s|%s|%s|%t\n" .Type .Source .Destination .RW}}{{end}}{{end}}' >"$inspect_mounts"
-  container_matches_daypass_runtime "$container" "$inspect_mounts" || return 1
-  mount_count="$(awk 'NF { count += 1 } END { print count + 0 }' "$inspect_mounts")"
-  expected_mount_count=3
-  [ "$DUAL_NODE_RUNTIME_ENABLED" != true ] || expected_mount_count=$((expected_mount_count + 3))
-  [ "${UNIFIED_PAYMENT_ENABLED:-false}" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$IMAGE_UPSCALE_VAULT_REQUIRED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$FEISHU_ENABLED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$SHOP_DAYPASS_ENABLED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$mount_count" -eq "$expected_mount_count" ] || return 1
-  if [ "$FEISHU_ENABLED" = true ]; then
-    grep -qxF "volume|$FEISHU_VAULT_VOLUME|$CONTAINER_FEISHU_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
-  grep -qxF "volume|$DATA_VOLUME|/app/data|true" "$inspect_mounts" || return 1
-  grep -qxF "bind|$EXTERNAL_CA_FILE|$CONTAINER_PG_CA_PATH|false" "$inspect_mounts" || return 1
-  grep -qxF "bind|$EXTERNAL_CA_FILE|$CONTAINER_REDIS_CA_PATH|false" "$inspect_mounts" || return 1
-  if [ "$DUAL_NODE_RUNTIME_ENABLED" = true ]; then
-	grep -qxF "bind|$TRAFFIC_STATE_FILE|$CONTAINER_TRAFFIC_STATE_PATH|false" "$inspect_mounts" || return 1
-	grep -qxF "bind|$BACKGROUND_STATE_FILE|$CONTAINER_BACKGROUND_STATE_PATH|false" "$inspect_mounts" || return 1
-	grep -qxF "bind|$HEALTH_TOKEN_FILE|$CONTAINER_HEALTH_TOKEN_PATH|false" "$inspect_mounts" || return 1
-  fi
-  if [ "${UNIFIED_PAYMENT_ENABLED:-false}" = true ]; then
-	grep -qxF "volume|$UNIFIED_PAYMENT_VAULT_VOLUME|$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
-  if [ "$IMAGE_UPSCALE_VAULT_REQUIRED" = true ]; then
-	grep -qxF "volume|$IMAGE_UPSCALE_VAULT_VOLUME|$CONTAINER_IMAGE_UPSCALE_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
+  release_mounts_match "$container" "$inspect_mounts" || return 1
 
   new_temp_file
   inspect_env="$TEMP_FILE"
@@ -1460,9 +1486,7 @@ container_matches_external_runtime() {
   container_matches_fixed_egress_compatibility_env "$inspect_env" || return 1
   container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
-  if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
-	container_matches_request_body_env "$inspect_env" || return 1
-  fi
+  container_matches_release_overrides "$inspect_env" || return 1
   for key in "${EXTERNAL_OVERRIDE_KEYS[@]}"; do
     if [ "$key" = PGSSLROOTCERT ]; then
       expected_value="$CONTAINER_PG_CA_PATH"
@@ -1503,7 +1527,7 @@ container_matches_external_runtime() {
 container_matches_local_runtime() {
   local container="$1" expected_running="$2"
   local inspect_env inspect_mounts inspect_networks key expected_value actual_value
-  local mount_count network_count expected_mount_count
+  local network_count
 
   [ "$(docker inspect "$container" --format '{{.Config.Image}}')" = "$NEW_IMAGE" ] || return 1
   [ "$(docker inspect "$container" --format '{{.State.Running}}')" = "$expected_running" ] || return 1
@@ -1518,27 +1542,7 @@ container_matches_local_runtime() {
   new_temp_file
   inspect_mounts="$TEMP_FILE"
   docker inspect "$container" --format '{{range .Mounts}}{{if eq .Type "volume"}}{{printf "%s|%s|%s|%t\n" .Type .Name .Destination .RW}}{{else}}{{printf "%s|%s|%s|%t\n" .Type .Source .Destination .RW}}{{end}}{{end}}' >"$inspect_mounts"
-  container_matches_daypass_runtime "$container" "$inspect_mounts" || return 1
-  mount_count="$(awk 'NF { count += 1 } END { print count + 0 }' "$inspect_mounts")"
-  expected_mount_count=4
-  [ "${UNIFIED_PAYMENT_ENABLED:-false}" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$IMAGE_UPSCALE_VAULT_REQUIRED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$FEISHU_ENABLED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$SHOP_DAYPASS_ENABLED" != true ] || expected_mount_count=$((expected_mount_count + 1))
-  [ "$mount_count" -eq "$expected_mount_count" ] || return 1
-  if [ "$FEISHU_ENABLED" = true ]; then
-    grep -qxF "volume|$FEISHU_VAULT_VOLUME|$CONTAINER_FEISHU_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
-  grep -qxF "volume|$DATA_VOLUME|/app/data|true" "$inspect_mounts" || return 1
-  grep -qxF "bind|$TRAFFIC_STATE_FILE|$CONTAINER_TRAFFIC_STATE_PATH|false" "$inspect_mounts" || return 1
-  grep -qxF "bind|$BACKGROUND_STATE_FILE|$CONTAINER_BACKGROUND_STATE_PATH|false" "$inspect_mounts" || return 1
-  grep -qxF "bind|$HEALTH_TOKEN_FILE|$CONTAINER_HEALTH_TOKEN_PATH|false" "$inspect_mounts" || return 1
-  if [ "${UNIFIED_PAYMENT_ENABLED:-false}" = true ]; then
-	grep -qxF "volume|$UNIFIED_PAYMENT_VAULT_VOLUME|$CONTAINER_UNIFIED_PAYMENT_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
-  if [ "$IMAGE_UPSCALE_VAULT_REQUIRED" = true ]; then
-	grep -qxF "volume|$IMAGE_UPSCALE_VAULT_VOLUME|$CONTAINER_IMAGE_UPSCALE_VAULT_PATH|false" "$inspect_mounts" || return 1
-  fi
+  release_mounts_match "$container" "$inspect_mounts" || return 1
 
   new_temp_file
   inspect_env="$TEMP_FILE"
@@ -1551,9 +1555,7 @@ container_matches_local_runtime() {
   container_matches_fixed_egress_compatibility_env "$inspect_env" || return 1
   container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
-  if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
-	container_matches_request_body_env "$inspect_env" || return 1
-  fi
+  container_matches_release_overrides "$inspect_env" || return 1
   for key in "${RUNTIME_OVERRIDE_KEYS[@]}"; do
 	case "$key" in
 	  SUB2API_TRAFFIC_STATE_FILE) expected_value="$CONTAINER_TRAFFIC_STATE_PATH" ;;
@@ -2153,6 +2155,12 @@ if [ "$REAL_REQUEST_PROBE_ENABLED" = true ]; then
   [ "$(stat -c '%u:%g:%a' "$REAL_REQUEST_PROBE_KEY_FILE")" = '0:0:600' ] \
     || die "real request probe key file must be root-owned mode 0600"
 fi
+mount_contract="$(dirname -- "${BASH_SOURCE[0]}")/sub2api-runtime-mount-contract.sh"
+[ -f "$mount_contract" ] && [ -r "$mount_contract" ] && [ ! -L "$mount_contract" ] \
+  || die "runtime mount contract helper is missing or unsafe"
+# shellcheck source=sub2api-runtime-mount-contract.sh
+. "$mount_contract"
+validate_release_overrides
 validate_unified_payment_runtime
 validate_batch_image_delivery_cos_runtime
 resolve_image_delivery_rollback_profile
@@ -2250,6 +2258,7 @@ else
   container_exists "$OLD_CONTAINER" || die "old container $OLD_CONTAINER does not exist"
   container_running "$OLD_CONTAINER" || die "old container $OLD_CONTAINER is not running; refusing to release"
 fi
+resolve_release_overrides
 resolve_fixed_egress_compatibility_expectation
 resolve_process_mode_expectation
 require_gateway_worker
