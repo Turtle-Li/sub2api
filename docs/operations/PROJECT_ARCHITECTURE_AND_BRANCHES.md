@@ -1,6 +1,6 @@
 # Sub2API 项目结构、分支拓扑与微服务解耦演进台账
 
-> **维护约定（强制）**：本文档为本项目**唯一持续维护的全局结构、分支与模块拆分活文档**。每次完成阶段性开发、分支变更、模块迁出、上线切流或主项目精简任务后，执行者必须同步更新本文档中的**分支/提交表**、**模块解耦状态台账**与**待办清单**，确保任意新对话一读即明全貌。
+> **维护约定（强制）**：本文档为本项目**唯一持续维护的分支拓扑、提交演进、微服务解耦与发布 SOP 活文档**；**按业务功能直达代码/表/跨层限制与全仓隐形白名单防踩坑清单**请见配套文档 [**PROJECT_FEATURE_TREE_AND_GUARDRAILS.md**](./PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。每次完成阶段性开发、分支变更、模块迁出、上线切流或限制清理后，执行者必须同步更新两份活文档，确保任意新对话一读即明全貌。
 >
 > **精简铁律**：严格遵循「**先将功能完整独立进 `services/sub2-ext/` 并通过双 PG 双进程 E2E + 生产切流稳定观察 → 再执行 Phase 3 主项目代码精简**」原则；在上线验证无误、确认不再回滚 Core 原实现之前，**严禁提前删除 Core 主项目既有业务代码与数据库表**。
 
@@ -88,7 +88,7 @@ sub2api-src/
 ### 3.1 Remotes
 - 本地集成候选：[v0.2.31 合并契约](UPSTREAM_V0231_20261222.md)（`eb78a33700`，含主线程 P1/P2 停机边界加固）+ `v0.2.32`（`998890b2d8`，基线 `fork/main` `eae98320db`）。
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.30` @ `bbdd6de938` 并于 2026-12-18 发布上线，见 [v0.2.30 合并契约](UPSTREAM_V0230_20261218.md)；前序 `v0.2.29` @ `b0d9717614` 见 [v0.2.29 合并契约](UPSTREAM_V0229_20261212.md)）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 线上版本为 `c31ffbeab4` / `v0.2.30`，运行 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 线上当前运行 `b01dce1f2a` / `v0.2.32` 镜像，运行 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`；`fork/main` 最新已推至 `075cddb7d4` 待确认发布）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
@@ -182,7 +182,8 @@ sub2api-src/
 | **调度中心审核返修** | `b6e5950bd2` | `fix(dispatch): isolate archive deadlines from evidence and preserve pending approvals` | 隔离清理时钟、保留仍符合条件的在途档位，启动校验 7–90 天。两种哈希顺序、普通调价稳定计数及整模型审批回归通过；中心无缓存全量 race、vet、gofmt、Stage A 13 项及迁移守卫通过。 |
 | **Core 上游 v0.2.31** | `eae98320db` + `eb78a33700`（本次 merge 的两个父提交） | 合并上游热重载、健康头、8K 定价及网关修复 | 独立 all 与容器分层，保留结算门禁、锁、槽位与 Core/Ext 边界；[离线验证记录](UPSTREAM_V0231_20261222.md#本地验证)。 |
 | **ModelTrace 恢复二次复核门禁** | 待推送 `fork/main`（基于 `9dd077df89`） | `feat(modeltrace): require two 15-minute confirmation probes before auto-resuming paused accounts` | 自动暂停账号在首次复检（定时或手测）正常后不再立即放开调度，改为进入确认期（`1/3`）并按每 15 分钟自动连续复核 2 次（再观察 30 分钟，共 3 次连续正常）后才放开调度；提前手测不推进进度、严重异常复发立即回退冷却、非取消 `inconclusive` 重置进度 1h 后重试，后台改为每分钟检查到期复检（无到期静默）并同步前端蓝色确认徽标；零迁移，待择机蓝绿发布。 |
-| **数字人全链路加固与 CLI 版本护栏** | `021c67b443` 之后的本地修复待独立复审，未发布 | CLI `2.2.5`；前向迁移 `fork_202612230100_digital_human_long_clips_and_segments.sql` | [协议、计价、受理回执与分段恢复](../features/DIGITAL_HUMAN_DISPATCH.md)：单段严格终态才可退款；分段冻结按整单处理，未合片仅只读观测与告警。PG 迁移、双进程竞争、目标机资源峰值和真实上游仍需另行授权验证。 |
+| **数字人全链路加固与 CLI 版本护栏** | `021c67b443`..`b01dce1f2a`（已上线东京生产） | CLI `2.2.5` → `2.2.6`；前向迁移 `fork_202612220100` → `fork_202612230100` | [数字人三档矩阵与分段拼接](../features/DIGITAL_HUMAN_DISPATCH.md)已随 `b01dce1f2a`（`v0.2.32`）上线东京生产运行；后续 `7b81807b3e`（CLI 音色克隆活动记录）与 `075cddb7d4` 待统一发布。 |
+| **去上海中继静态白名单 + 数字人上传 503 修复 + 功能分支树与暗雷台账** | `075cddb7d4`（已推送 `fork/main`，待发布上海中继 + 东京 Core） | 移除 `shanghaidelivery` 二级子目录与窄 MIME 静态白名单、修复数字人暂存上传吞错伪装 422，并建立全仓功能分支树与隐形限制台账 | `shanghaidelivery`/`repository`/`service`/`handler` 定向 `-race`（含 `-tags=unit`）、`cmd/image-delivery` 编译及 `go vet` 全绿；上线须先更新上海节点 `/opt/sub2api-image-delivery/image-delivery`，再蓝绿发布东京 Core。详见 [PROJECT_FEATURE_TREE_AND_GUARDRAILS.md](./PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。 |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -262,7 +263,7 @@ sub2api-src/
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
-| [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 尚未上线 | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 东京 Core + CLI（另批） |
+| [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 东京 Core（已随 `b01dce1f2a` 上线）+ 上海中继（待升 `075cddb7d4`） | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/internal/pkg/shanghaidelivery/`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 上海 `image-delivery`（先）→ 东京 Core（后）+ CLI |
 | CC 视频档位停售、恢复、到期清理、可用性告警与租约 | 东京 Core gateway/worker + 独立模型调度中心 | `backend/internal/service/{cc_video*,dispatch*}`、`backend/internal/repository/ops_repo_video_incidents.go`、`services/model-dispatch-center/internal/{config,kernel,plugins/videocc,mainclient,feishu,store}` | 先 Core 全实例，再独立调度中心；不改上海交付节点 |
 | CC 视频归档、冻结处置、上海直拉与 5 通道告警 | 东京 Core + 上海分发节点（`srv-image-124222154203`） | `backend/internal/{service,repository}/cc_video*`、`backend/internal/pkg/shanghaidelivery/`、`repository/ops_repo_cc_video.go`、`frontend/src/{components/admin/user,features/video-studio}/`、`cli/internal/commands/` | 东京 Core + 上海 `image-delivery` + CLI |
 | **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`**（若同步改了内部契约，再发东京 Core） |
@@ -349,4 +350,4 @@ sub2api-src/
 1. 在 **§3.3 分层提交索引** 追加新提交的 SHA、摘要与验证状态，并刷新 **§3.2 活跃分支表** 中的最新状态/推送状态；
 2. 在 **§4 业务模块归属与解耦进度台账** 更新对应模块的实现状态、验证证据路径、生产切流状态与精简状态；
 3. 若新增迁移脚本、部署模板、内部 API Scope 或新顶层目录，同步更新 **§1 目录结构总览**；
-4. 若产生新的上线注意事项或已知边界，记录在对应阶段说明与 **§5 路线图** 中。
+4. 若产生新的上线注意事项、跨层限制或清理了已知白名单/暗雷，同步更新 [PROJECT_FEATURE_TREE_AND_GUARDRAILS.md](./PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)（§2 分支树、§3 联动矩阵、§4 暗雷台账）与本文档 **§5 路线图**。

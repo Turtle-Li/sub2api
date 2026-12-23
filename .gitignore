@@ -143,6 +143,7 @@ docs/*
 docs/operations/*
 !docs/operations/FORK_MERGE_GOVERNANCE.md
 !docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md
+!docs/operations/PROJECT_FEATURE_TREE_AND_GUARDRAILS.md
 !docs/ADMIN_CUSTOM_COLLECTION.md
 !docs/INVOICING.md
 !docs/SHOP_PAYMENT_ACTIONS.md

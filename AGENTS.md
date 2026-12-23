@@ -4,6 +4,7 @@
 
 | 任务 | 开工前必查 |
 | --- | --- |
+| **任何功能定位、新增模型/目录/路由/环境变量、跨层限制与防踩坑** | [**功能分支树与防踩坑守卫手册**](docs/operations/PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)（含全仓 7 大域分支树、高频改动联动矩阵与已知隐形限制/暗雷台账）；**凡新增/变更功能模块、跨层限制或修复暗雷，必须在同批提交中同步更新该文档，禁止私加未登记的硬编码业务白名单**。 |
 | 架构、分支、shop/rewards/channel_monitor_v3、sub2-ext、ext_bridge、任何生产发布 | [结构与分支台账](docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md) §4、§6；每个里程碑、分支/提交批次、迁移验证或生产切换后同步 §3、§4 及待办，范围变化同步 §1/5/6。 |
 | SSH、发布、应急、数据库、Caddy | [部署入口](deploy/README.md)、下面的 Release boundary、历史同名节和 Production host、当前项目与 Registry 的目标/回滚记录。 |
 | 上游/兼容、验收 | 下表和历史 Upstream update scope / Upstream release integration，逐项核固定版本源码、测试、契约及许可，不能只看历史结论。 |
