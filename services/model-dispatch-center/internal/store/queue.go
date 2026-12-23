@@ -62,7 +62,7 @@ func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time
 	if _, e := tx.Exec(`UPDATE proposals SET status='stale' WHERE source=? AND intent_id IS NOT NULL AND status IN ('draft','planned','pending_approval') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
 		return e
 	}
-	if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND state IN ('queued','stale','expired','retry_wait','withdrawn') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
+	if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND state IN ('queued','stale','expired','retry_wait','withdrawn','deferred') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
 		return e
 	}
 	for _, id := range ids {
@@ -75,7 +75,10 @@ func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time
 		}
 		_, e := tx.Exec(`INSERT INTO change_intents(source,model,fingerprint,observations,state,queued_at) VALUES(?,?,?,?,'queued',?)
   ON CONFLICT(source,model) DO UPDATE SET fingerprint=excluded.fingerprint,observations=excluded.observations,state='queued',queued_at=excluded.queued_at,due=0,attempts=0,reason=NULL
-  WHERE state NOT IN ('approved','applying','apply_unknown','applied','quarantined_financial','rolled_back') AND (fingerprint<>excluded.fingerprint OR state='inactive' OR (state='blocked_policy' AND due>0 AND due<=?))`, source, id, fp, raw, now.Unix(), now.Unix())
+  WHERE state NOT IN ('approved','applying','apply_unknown','applied','rolled_back')
+    AND ((state NOT IN ('quarantined_financial','deferred') AND (fingerprint<>excluded.fingerprint OR state='inactive' OR (state='blocked_policy' AND due>0 AND due<=?)))
+      OR (state='quarantined_financial' AND fingerprint<>excluded.fingerprint)
+      OR (state='deferred' AND (fingerprint<>excluded.fingerprint OR (due>0 AND due<=?))))`, source, id, fp, raw, now.Unix(), now.Unix(), now.Unix())
 		if e != nil {
 			return e
 		}
@@ -98,6 +101,12 @@ func (s *Store) Next(ctx context.Context, domain string) (i Intent, e error) {
 }
 func (s *Store) Retry(id int64, reason string) error {
 	return one(s.Exec(`UPDATE change_intents SET state='retry_wait',reason=?,due=unixepoch()+min(1800,15*(1 << min(7,attempts))),attempts=attempts+1 WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, id))
+}
+func (s *Store) Defer(id int64, reason string, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return one(s.Exec(`UPDATE change_intents SET state='deferred',reason=?,due=unixepoch()+? WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, int64(ttl.Seconds()), id))
 }
 
 func (s *Store) PriorDelist(ctx context.Context, model string, c *plugin.MainCatalog) error {
