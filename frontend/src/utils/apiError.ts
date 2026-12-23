@@ -13,12 +13,22 @@ interface ApiErrorLike {
   reason?: string
   metadata?: Record<string, unknown>
   response?: {
+    status?: number
     data?: {
       detail?: string
       message?: string
+      error?: string
       code?: number | string
+      reason?: string
+      metadata?: Record<string, unknown>
     }
   }
+}
+
+function normalizeErrorCode(value: unknown): string | undefined {
+  if (value == null) return undefined
+  const trimmed = String(value).trim()
+  return trimmed ? trimmed : undefined
 }
 
 /**
@@ -31,8 +41,12 @@ interface ApiErrorLike {
 export function extractApiErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  const code = e.reason ?? e.code ?? e.response?.data?.code
-  return code != null ? String(code) : undefined
+  return (
+    normalizeErrorCode(e.reason) ??
+    normalizeErrorCode(e.response?.data?.reason) ??
+    normalizeErrorCode(e.code) ??
+    normalizeErrorCode(e.response?.data?.code)
+  )
 }
 
 /**
@@ -42,7 +56,7 @@ export function extractApiErrorCode(err: unknown): string | undefined {
 export function extractApiErrorMetadata(err: unknown): Record<string, unknown> | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  return e.metadata
+  return e.metadata ?? e.response?.data?.metadata
 }
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string

@@ -84,6 +84,12 @@
           {{ t('auth.oauth.invalidCallbackTitle') }}
         </h1>
         <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
+          {{ callbackErrorMessage || t('auth.oauth.invalidCallbackHint') }}
+        </p>
+        <p
+          v-if="callbackErrorMessage"
+          class="mt-1 text-xs text-gray-500 dark:text-gray-500"
+        >
           {{ t('auth.oauth.invalidCallbackHint') }}
         </p>
         <button class="btn btn-primary mt-6" type="button" @click="router.replace('/login')">
@@ -153,6 +159,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore, useAuthStore } from '@/stores'
 import { apiClient } from '@/api/client'
 import { buildApiUrl } from '@/api/url'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 import {
   exchangePendingOAuthCompletion,
   persistOAuthTokenContext,
@@ -182,6 +189,7 @@ const registrationError = ref('')
 const pendingProvider = ref<'github' | 'google'>('github')
 const redirectTo = ref('/dashboard')
 const invalidCallback = ref(false)
+const callbackErrorMessage = ref('')
 const EMAIL_OAUTH_PENDING_PROVIDER_KEY = 'email_oauth_pending_provider'
 
 type EmailOAuthPendingCompletion = Partial<OAuthTokenResponse> & {
@@ -312,8 +320,7 @@ async function resumePendingEmailOAuth() {
 
     appStore.showError(completion.error || t('auth.loginFailed'))
   } catch (e: unknown) {
-    const err = e as { message?: string; response?: { data?: { message?: string } } }
-    const message = err.response?.data?.message || err.message || t('auth.loginFailed')
+    const message = resolveAuthErrorMessage(e, t, t('auth.loginFailed'))
     appStore.showError(message)
     invalidCallback.value = true
   } finally {
@@ -355,27 +362,72 @@ async function handleSubmitRegistration() {
     )
     await finalizeTokenResponse(data, redirectTo.value)
   } catch (e: unknown) {
-    const err = e as { message?: string; response?: { data?: { message?: string } } }
-    registrationError.value =
-      err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
+    registrationError.value = resolveAuthErrorMessage(
+      e,
+      t,
+      t('auth.oidc.completeRegistrationFailed')
+    )
   } finally {
     isSubmitting.value = false
   }
+}
+
+function resolveCallbackError(rawCode: string, rawMessage?: string, rawDescription?: string): string {
+  const normalizedCode = rawCode.trim().toUpperCase()
+  const trimmedMsg = (rawMessage || '').trim()
+  const trimmedDesc = (rawDescription || '').trim()
+  // For login_blocked, backend puts the underlying reason (e.g. BACKEND_MODE_ADMIN_ONLY) in error_message.
+  const effectiveReason =
+    normalizedCode === 'LOGIN_BLOCKED' && /^[A-Z0-9_]+$/.test(trimmedMsg)
+      ? trimmedMsg
+      : normalizedCode
+  return resolveAuthErrorMessage(
+    {
+      reason: effectiveReason || undefined,
+      message: trimmedDesc || trimmedMsg || rawCode
+    },
+    t,
+    t('auth.loginFailed')
+  )
 }
 
 onMounted(async () => {
   const params = parseFragmentParams()
   const tokenResponse = readTokenResponse(params)
   const fragmentError = params.get('error') || ''
-  const fragmentErrorDescription =
-    params.get('error_description') || params.get('error_message') || ''
+  const fragmentErrorMessage = params.get('error_message') || ''
+  const fragmentErrorDescription = params.get('error_description') || ''
 
   if (fragmentError) {
-    appStore.showError(fragmentErrorDescription || fragmentError)
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
+    }
+    const localized = resolveCallbackError(
+      fragmentError,
+      fragmentErrorMessage,
+      fragmentErrorDescription
+    )
+    callbackErrorMessage.value = localized
+    invalidCallback.value = true
+    appStore.showError(localized)
     return
   }
   if (!tokenResponse) {
     if (route.path === '/auth/oauth/callback') {
+      const queryError = String(route.query.error || '').trim()
+      if (queryError) {
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
+        }
+        const localized = resolveCallbackError(
+          queryError,
+          '',
+          String(route.query.error_description || '').trim()
+        )
+        callbackErrorMessage.value = localized
+        invalidCallback.value = true
+        return
+      }
       const pendingEmailOAuthProvider = readPendingEmailOAuthProvider()
       if (pendingEmailOAuthProvider && code.value && state.value) {
         redirectProviderCallbackToBackend(pendingEmailOAuthProvider)
@@ -390,7 +442,9 @@ onMounted(async () => {
   try {
     await finalizeTokenResponse(tokenResponse, params.get('redirect') || '/dashboard')
   } catch (error: unknown) {
-    const message = (error as { message?: string })?.message || t('auth.loginFailed')
+    const message = resolveAuthErrorMessage(error, t, t('auth.loginFailed'))
+    callbackErrorMessage.value = message
+    invalidCallback.value = true
     appStore.showError(message)
     isProcessing.value = false
   }
@@ -400,7 +454,18 @@ watch(
   error,
   (message) => {
     if (message) {
-      appStore.showError(message)
+      if (route.path === '/auth/oauth/callback') {
+        const localized = resolveCallbackError(
+          String(route.query.error || ''),
+          '',
+          String(route.query.error_description || '')
+        )
+        callbackErrorMessage.value = localized
+        invalidCallback.value = true
+        appStore.showError(localized)
+      } else {
+        appStore.showError(message)
+      }
     }
   },
   { immediate: true }

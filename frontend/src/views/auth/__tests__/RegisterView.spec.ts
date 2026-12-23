@@ -4,17 +4,21 @@ import RegisterView from '@/views/auth/RegisterView.vue'
 
 const {
   getPublicSettingsMock,
+  sendVerifyCodeMock,
   registerMock,
   showErrorMock,
   pushMock,
   verifyActionMock,
+  resetCaptchaMock,
   appStoreMock
 } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
+  sendVerifyCodeMock: vi.fn(),
   registerMock: vi.fn(),
   showErrorMock: vi.fn(),
   pushMock: vi.fn(),
   verifyActionMock: vi.fn(),
+  resetCaptchaMock: vi.fn(),
   appStoreMock: {
     cachedPublicSettings: null as { promo_code_enabled?: boolean } | null,
     showError: (...args: unknown[]) => showErrorMock(...args),
@@ -52,10 +56,15 @@ vi.mock('vue-i18n', () => ({
     }
   }),
   useI18n: () => ({
-    t: (key: string) =>
-      key === 'auth.emailDomainRegistrationLimit'
-        ? '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
-        : key,
+    t: (key: string) => {
+      if (key === 'auth.emailDomainRegistrationLimit') {
+        return '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
+      }
+      if (key === 'auth.errors.EMAIL_EXISTS') {
+        return '该邮箱已被注册，请直接登录或更换其他邮箱。'
+      }
+      return key
+    },
     locale: { value: 'en' }
   })
 }))
@@ -69,7 +78,8 @@ vi.mock('@/api/auth', async () => {
   const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
   return {
     ...actual,
-    getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args)
+    getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args),
+    sendVerifyCode: (...args: unknown[]) => sendVerifyCodeMock(...args)
   }
 })
 
@@ -81,7 +91,7 @@ function mountRegister() {
         Icon: true,
         TurnstileWidget: {
           template: '<div data-testid="turnstile-widget" />',
-          methods: { verifyAction: verifyActionMock, reset: vi.fn() }
+          methods: { verifyAction: verifyActionMock, reset: resetCaptchaMock }
         },
         LoginAgreementPrompt: true,
         EmailOAuthButtons: true,
@@ -98,14 +108,17 @@ function mountRegister() {
 describe('RegisterView', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
+    sendVerifyCodeMock.mockReset()
     registerMock.mockReset()
     showErrorMock.mockReset()
     pushMock.mockReset()
     verifyActionMock.mockReset()
+    resetCaptchaMock.mockReset()
     appStoreMock.cachedPublicSettings = null
     sessionStorage.removeItem('register_data')
     verifyActionMock.mockResolvedValue({ token: 'ticket', randstr: 'randstr' })
     getPublicSettingsMock.mockResolvedValue(publicSettings)
+    sendVerifyCodeMock.mockResolvedValue({ message: 'ok', countdown: 60 })
     registerMock.mockResolvedValue({})
   })
 
@@ -179,7 +192,7 @@ describe('RegisterView', () => {
     expect(pushMock).toHaveBeenCalledWith('/dashboard')
   })
 
-  it('requires matching confirmation before storing only the registration fields for email verification', async () => {
+  it('requires matching confirmation and successful verify-code delivery before navigating to email verification', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
       turnstile_enabled: false,
@@ -193,6 +206,7 @@ describe('RegisterView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
+    expect(sendVerifyCodeMock).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('register_data')).toBeNull()
     expect(pushMock).not.toHaveBeenCalled()
 
@@ -200,12 +214,62 @@ describe('RegisterView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toEqual({
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith({
       email: 'user@example.com',
-      password: 'secret-123'
+      turnstile_token: undefined,
+      tencent_captcha_ticket: undefined,
+      tencent_captcha_randstr: undefined
     })
+    const stored = JSON.parse(sessionStorage.getItem('register_data')!)
+    expect(stored).toMatchObject({
+      email: 'user@example.com',
+      password: 'secret-123',
+      code_sent: true,
+      countdown: 60
+    })
+    expect(typeof stored.code_sent_at).toBe('number')
     expect(pushMock).toHaveBeenCalledWith('/email-verify')
     expect(registerMock).not.toHaveBeenCalled()
+  })
+
+  it('stays on registration page with localized error when email already exists under email verification mode', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      turnstile_enabled: false,
+      tencent_captcha_enabled: true,
+      tencent_captcha_app_id: 'app-id',
+      email_verify_enabled: true
+    })
+    sendVerifyCodeMock.mockRejectedValueOnce({
+      status: 409,
+      code: 409,
+      reason: 'EMAIL_EXISTS',
+      message: 'email already exists'
+    })
+
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('existing@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith({
+      email: 'existing@example.com',
+      turnstile_token: undefined,
+      tencent_captcha_ticket: 'ticket',
+      tencent_captcha_randstr: 'randstr'
+    })
+    expect(showErrorMock).toHaveBeenCalledWith('该邮箱已被注册，请直接登录或更换其他邮箱。')
+    expect(wrapper.get('#email').classes()).toContain('input-error')
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(resetCaptchaMock).toHaveBeenCalled()
+
+    // Editing email clears the server error highlight
+    await wrapper.get('#email').setValue('new@example.com')
+    expect(wrapper.get('#email').classes()).not.toContain('input-error')
   })
 
   it('keeps the optional affiliate invitation field before Turnstile', async () => {

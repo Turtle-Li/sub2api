@@ -257,4 +257,27 @@ describe('ResetPasswordView next-gen recovery flow', () => {
       'expired@example.com'
     )
   })
+
+  it('transitions into expired recovery state when apiClient rejects with reason INVALID_RESET_TOKEN', async () => {
+    mockRouteQuery.value = { email: 'expired@example.com', token: 'stale-token' }
+    resetPasswordMock.mockRejectedValue({
+      status: 400,
+      code: 400,
+      reason: 'INVALID_RESET_TOKEN',
+      message: 'invalid or expired password reset token'
+    })
+
+    const wrapper = mount(ResetPasswordView, {
+      global: { stubs: commonStubs }
+    })
+    await flushPromises()
+
+    await wrapper.get('#password').setValue('NewPass123!')
+    await wrapper.get('#confirmPassword').setValue('NewPass123!')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="reset-password-invalid"]').exists()).toBe(true)
+    expect(showErrorMock).toHaveBeenCalledWith('auth.invalidOrExpiredToken')
+  })
 })

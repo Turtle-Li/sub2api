@@ -195,6 +195,7 @@ func abortRateLimit(c *gin.Context, retryAfter time.Duration) {
 	}
 	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 		"error":   "rate limit exceeded",
+		"reason":  "RATE_LIMITED",
 		"message": "Too many requests, please try again later",
 	})
 }

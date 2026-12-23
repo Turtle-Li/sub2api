@@ -199,12 +199,16 @@ func (h *AuthHandler) isBackendModeEnabled(ctx context.Context) bool {
 	return h.settingSvc.IsBackendModeEnabled(ctx)
 }
 
+func respondAuthInvalidRequest(c *gin.Context, err error) {
+	response.ErrorFrom(c, infraerrors.BadRequest("INVALID_REQUEST", "Invalid request: "+err.Error()))
+}
+
 // Register handles user registration
 // POST /api/v1/auth/register
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -224,7 +228,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 func (h *AuthHandler) DesktopRegister(c *gin.Context) {
 	var req DesktopRegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -257,7 +261,7 @@ func (h *AuthHandler) completeRegistration(
 func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	var req SendVerifyCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -276,7 +280,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 func (h *AuthHandler) DesktopSendVerifyCode(c *gin.Context) {
 	var req DesktopSendVerifyCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -301,7 +305,7 @@ func (h *AuthHandler) completeSendVerifyCode(c *gin.Context, email string) {
 func (h *AuthHandler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -320,7 +324,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 func (h *AuthHandler) DesktopLogin(c *gin.Context) {
 	var req DesktopLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -380,7 +384,7 @@ type Login2FARequest struct {
 func (h *AuthHandler) Login2FA(c *gin.Context) {
 	var req Login2FARequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -398,7 +402,7 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		slog.Debug("login_2fa_session_invalid",
 			"temp_token_prefix", tokenPrefix,
 			"error", err)
-		response.BadRequest(c, "Invalid or expired 2FA session")
+		response.ErrorFrom(c, infraerrors.BadRequest("TOTP_SESSION_INVALID", "Invalid or expired 2FA session"))
 		return
 	}
 
@@ -683,7 +687,7 @@ type ForgotPasswordResponse struct {
 func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	var req ForgotPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -696,7 +700,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	frontendBaseURL := strings.TrimSpace(h.settingSvc.GetFrontendURL(c.Request.Context()))
 	if frontendBaseURL == "" {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")
-		response.InternalError(c, "Password reset is not configured")
+		response.ErrorFrom(c, infraerrors.InternalServer("PASSWORD_RESET_NOT_CONFIGURED", "Password reset is not configured"))
 		return
 	}
 
@@ -729,7 +733,7 @@ type ResetPasswordResponse struct {
 func (h *AuthHandler) ResetPassword(c *gin.Context) {
 	var req ResetPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -764,7 +768,7 @@ type RefreshTokenResponse struct {
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	var req RefreshTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -776,7 +780,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 
 	// Backend mode: block non-admin token refresh
 	if h.settingSvc.IsBackendModeEnabled(c.Request.Context()) && result.UserRole != "admin" {
-		response.Forbidden(c, "Backend mode is active. Only admin login is allowed.")
+		response.ErrorFrom(c, infraerrors.Forbidden("BACKEND_MODE_ADMIN_ONLY", "Backend mode is active. Only admin login is allowed."))
 		return
 	}
 

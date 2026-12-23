@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -86,6 +87,19 @@ func (h *AuthHandler) emailOAuthStart(c *gin.Context, provider string) {
 		emailOAuthSetCookie(c, emailOAuthAffiliateCookie, encodeCookieValue(affCode), secureCookie)
 	} else {
 		emailOAuthClearCookie(c, emailOAuthAffiliateCookie, secureCookie)
+	}
+
+	if parsedRedirect, parseErr := url.Parse(strings.TrimSpace(cfg.RedirectURL)); parseErr == nil {
+		reqHost := strings.TrimSpace(firstNonEmpty(
+			strings.Split(c.GetHeader("X-Forwarded-Host"), ",")[0],
+			c.Request.Host,
+		))
+		if reqHost != "" && parsedRedirect.Host != "" && !strings.EqualFold(reqHost, parsedRedirect.Host) {
+			slog.Warn("email oauth redirect_uri host differs from request host; state cookie will not be sent across hosts",
+				"provider", provider,
+				"request_host", reqHost,
+				"redirect_host", parsedRedirect.Host)
+		}
 	}
 
 	authURL, err := buildEmailOAuthAuthorizeURL(cfg, state)
@@ -345,7 +359,7 @@ type completeEmailOAuthRequest struct {
 func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider string) {
 	var req completeEmailOAuthRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		respondAuthInvalidRequest(c, err)
 		return
 	}
 
@@ -359,7 +373,7 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		return
 	}
 	if !strings.EqualFold(strings.TrimSpace(session.ProviderType), provider) {
-		response.BadRequest(c, "Pending oauth session provider mismatch")
+		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "Pending oauth session provider mismatch"))
 		return
 	}
 	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {

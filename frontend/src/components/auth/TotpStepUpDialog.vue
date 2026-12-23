@@ -71,6 +71,7 @@ import { ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { totpAPI } from '@/api'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 import type { StepUpController } from '@/composables/useStepUp'
 
 const props = defineProps<{
@@ -113,9 +114,9 @@ async function submit(otp: string) {
     verifying.value = false
     resetInputs()
     props.controller.onVerified()
-  } catch (err: any) {
+  } catch (err: unknown) {
     verifying.value = false
-    appStore.showError(err?.message || t('stepUp.verifyFailed'))
+    appStore.showError(resolveAuthErrorMessage(err, t, t('stepUp.verifyFailed')))
     resetInputs()
     nextTick(() => inputRefs.value[0]?.focus())
   }

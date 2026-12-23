@@ -107,6 +107,7 @@ import { useI18n } from 'vue-i18n'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { getPublicSettings, sendPendingOAuthVerifyCode } from '@/api/auth'
 import { useAppStore } from '@/stores'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 
 export type PendingOAuthCreateAccountPayload = {
   email: string
@@ -227,8 +228,7 @@ function startCountdown(seconds: number) {
 }
 
 function getRequestErrorMessage(error: unknown, fallback: string): string {
-  const err = error as { message?: string; response?: { data?: { detail?: string; message?: string } } }
-  return err.response?.data?.detail || err.response?.data?.message || err.message || fallback
+  return resolveAuthErrorMessage(error, t, fallback)
 }
 
 function resetTurnstile() {

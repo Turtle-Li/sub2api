@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
+
+// ErrEmailQueueFull 邮件队列已满错误
+var ErrEmailQueueFull = infraerrors.ServiceUnavailable("EMAIL_QUEUE_FULL", "email queue is full")
 
 // Task type constants
 const (
@@ -124,7 +127,7 @@ func (s *EmailQueueService) enqueueVerifyCode(email, siteName string, userID int
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued verify code task for %s", email)
 		return nil
 	default:
-		return fmt.Errorf("email queue is full")
+		return ErrEmailQueueFull
 	}
 }
 
@@ -143,7 +146,7 @@ func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL strin
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued password reset task for %s", email)
 		return nil
 	default:
-		return fmt.Errorf("email queue is full")
+		return ErrEmailQueueFull
 	}
 }
 

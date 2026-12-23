@@ -370,6 +370,8 @@ import PasswordRecoverySteps from '@/components/auth/PasswordRecoverySteps.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { resetPassword } from '@/api/auth'
+import { extractApiErrorCode } from '@/utils/apiError'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 import { assessPasswordStrength } from '@/utils/passwordRecovery'
 
 const SUCCESS_REDIRECT_SECONDS = 5
@@ -584,17 +586,11 @@ async function handleSubmit(): Promise<void> {
     appStore.showSuccess(t('auth.passwordResetSuccess'))
     startRedirectTimer()
   } catch (error: unknown) {
-    const err = error as { message?: string; response?: { data?: { detail?: string; code?: string } } }
-
-    if (err.response?.data?.code === 'INVALID_RESET_TOKEN') {
+    if (extractApiErrorCode(error) === 'INVALID_RESET_TOKEN') {
       isTokenExpired.value = true
       errorMessage.value = t('auth.invalidOrExpiredToken')
-    } else if (err.response?.data?.detail) {
-      errorMessage.value = err.response.data.detail
-    } else if (err.message) {
-      errorMessage.value = err.message
     } else {
-      errorMessage.value = t('auth.resetPasswordFailed')
+      errorMessage.value = resolveAuthErrorMessage(error, t, t('auth.resetPasswordFailed'))
     }
 
     appStore.showError(errorMessage.value)

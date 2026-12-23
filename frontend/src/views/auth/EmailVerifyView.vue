@@ -194,7 +194,7 @@ import {
   sendVerifyCode,
 } from '@/api/auth'
 import { apiClient } from '@/api/client'
-import { buildAuthErrorMessage } from '@/utils/authError'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 import { extractApiErrorCode } from '@/utils/apiError'
 import {
   formatRegistrationEmailSuffixWhitelistForMessage,
@@ -325,6 +325,9 @@ watch(validationToastMessage, (value, previousValue) => {
 
 onMounted(async () => {
   const activePendingSession = authStore.pendingAuthSession as PendingAuthSessionSummary | null
+  let preSent = false
+  let preSentAt = 0
+  let preSentCountdown = 0
 
   // Load registration data from sessionStorage
   const registerDataStr = sessionStorage.getItem('register_data')
@@ -349,6 +352,9 @@ onMounted(async () => {
             adoptAvatar: registerData.pending_adoption_decision.adopt_avatar === true
           }
         : null
+      preSent = registerData.code_sent === true
+      preSentAt = Number(registerData.code_sent_at || 0)
+      preSentCountdown = Number(registerData.countdown || 0)
       hasRegisterData.value = !!(email.value && password.value)
     } catch {
       hasRegisterData.value = false
@@ -381,9 +387,19 @@ onMounted(async () => {
     console.error('Failed to load public settings:', error)
   }
 
-  // Auto-send verification code if we have valid data
+  // Resume countdown if the registration page already sent the verification code;
+  // otherwise auto-send for direct/pending-OAuth flows.
   if (hasRegisterData.value) {
-    await sendCode()
+    if (preSent && !isPendingOAuthFlow()) {
+      codeSent.value = true
+      const elapsed = preSentAt > 0 ? Math.max(0, Math.floor((Date.now() - preSentAt) / 1000)) : 0
+      const remaining = Math.max(0, preSentCountdown - elapsed)
+      if (remaining > 0) {
+        startCountdown(remaining)
+      }
+    } else {
+      await sendCode()
+    }
   }
 })
 
@@ -579,12 +595,26 @@ async function sendCode(): Promise<void> {
 
     codeSent.value = true
     startCountdown(response.countdown)
+    if (!isPendingOAuthFlow()) {
+      markStoredCodeSent(response.countdown)
+    }
 
     showResendTurnstile.value = false
   } catch (error: unknown) {
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
 
     appStore.showError(errorMessage.value)
+
+    // Fallback guard: if a non-OAuth verification page was entered directly for an
+    // already registered email before any code was ever sent, return to /register.
+    if (!isPendingOAuthFlow() && !codeSent.value && extractApiErrorCode(error) === 'EMAIL_EXISTS') {
+      sessionStorage.removeItem('register_data')
+      if (typeof router.replace === 'function') {
+        await router.replace('/register')
+      } else {
+        await router.push('/register')
+      }
+    }
   } finally {
     if (captchaProofUsed) {
       clearStoredCaptchaProof()
@@ -598,6 +628,21 @@ async function sendCode(): Promise<void> {
       }
     }
     isSendingCode.value = false
+  }
+}
+
+function markStoredCodeSent(countdownSeconds: number): void {
+  const registerDataStr = sessionStorage.getItem('register_data')
+  if (!registerDataStr) return
+
+  try {
+    const registerData = JSON.parse(registerDataStr) as Record<string, unknown>
+    if (registerData.code_sent !== true) return
+    registerData.code_sent_at = Date.now()
+    registerData.countdown = countdownSeconds
+    sessionStorage.setItem('register_data', JSON.stringify(registerData))
+  } catch {
+    // Ignore malformed register_data.
   }
 }
 
@@ -783,13 +828,7 @@ function buildEmailSuffixNotAllowedMessage(): string {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
-  if (extractApiErrorCode(error) === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
-    return t('auth.emailDomainRegistrationLimit')
-  }
-  if (extractApiErrorCode(error) === 'EMAIL_BLOCKED') {
-    return t('auth.errors.EMAIL_BLOCKED')
-  }
-  return buildAuthErrorMessage(error, { fallback })
+  return resolveAuthErrorMessage(error, t, fallback)
 }
 </script>
 

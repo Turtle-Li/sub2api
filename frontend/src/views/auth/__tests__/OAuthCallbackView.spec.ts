@@ -41,7 +41,12 @@ vi.mock('vue-router', () => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => {
+      if (key === 'auth.errors.INVALID_STATE') {
+        return '登录状态校验失败或已过期，请返回登录页重试。如刚更换域名，请确认 OAuth 回调地址与当前登录域名一致。'
+      }
+      return key
+    },
   }),
 }))
 
@@ -222,5 +227,23 @@ describe('OAuthCallbackView', () => {
     })
     expect(apiPostMock.mock.calls[0][1]).not.toHaveProperty('email')
     expect(setTokenMock).toHaveBeenCalledWith('token-2')
+  })
+
+  it('renders invalid callback card with localized message instead of manual copy fields on #error=invalid_state', async () => {
+    routeState.path = '/auth/oauth/callback'
+    locationState.current.hash = '#error=invalid_state&error_message=invalid+oauth+state'
+    window.sessionStorage.setItem('email_oauth_pending_provider', 'google')
+
+    const wrapper = mount(OAuthCallbackView)
+    await vi.dynamicImportSettled()
+
+    const expected =
+      '登录状态校验失败或已过期，请返回登录页重试。如刚更换域名，请确认 OAuth 回调地址与当前登录域名一致。'
+    expect(showErrorMock).toHaveBeenCalledWith(expected)
+    expect(wrapper.text()).toContain('auth.oauth.invalidCallbackTitle')
+    expect(wrapper.text()).toContain(expected)
+    expect(wrapper.find('input[readonly]').exists()).toBe(false)
+    expect(window.sessionStorage.getItem('email_oauth_pending_provider')).toBeNull()
+    expect(exchangePendingOAuthCompletionMock).not.toHaveBeenCalled()
   })
 })

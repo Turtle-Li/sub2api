@@ -46,8 +46,9 @@
               autocomplete="email"
               :disabled="registrationActionDisabled"
               class="input pl-11"
-              :class="{ 'input-error': errors.email }"
+              :class="{ 'input-error': errors.email || emailServerError }"
               :placeholder="t('auth.emailPlaceholder')"
+              @input="emailServerError = false"
             />
           </div>
         </div>
@@ -382,13 +383,14 @@ import {
   buildOAuthLoginStartURL,
   getPublicSettings,
   isWeChatWebOAuthEnabled,
+  sendVerifyCode,
   startOAuthLogin,
   type OAuthLoginStart,
   validatePromoCode,
   validateInvitationCode
 } from '@/api/auth'
-import { buildAuthErrorMessage } from '@/utils/authError'
-import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
+import { resolveAuthErrorMessage } from '@/utils/authError'
+import { extractApiErrorCode } from '@/utils/apiError'
 import {
   formatRegistrationEmailSuffixWhitelistForMessage,
   isRegistrationEmailSuffixAllowed,
@@ -421,6 +423,7 @@ const loginLink = computed(() =>
 const isLoading = ref<boolean>(false)
 const settingsLoaded = ref<boolean>(false)
 const errorMessage = ref<string>('')
+const emailServerError = ref<boolean>(false)
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
 const confirmPassword = ref('')
@@ -892,12 +895,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
     )
     window.location.href = result.authorize_url
   } catch (error: unknown) {
-    errorMessage.value = extractI18nErrorMessage(
-      error,
-      t,
-      'auth.errors',
-      t('auth.turnstileFailed')
-    )
+    errorMessage.value = resolveAuthErrorMessage(error, t, t('auth.turnstileFailed'))
     appStore.showError(errorMessage.value)
   } finally {
     resetCaptchaProof()
@@ -1002,6 +1000,7 @@ function validateForm(): boolean {
 async function handleRegister(): Promise<void> {
   // Clear previous error
   errorMessage.value = ''
+  emailServerError.value = false
 
   // Validate form
   if (!validateForm()) {
@@ -1013,11 +1012,13 @@ async function handleRegister(): Promise<void> {
     // If promo code is being validated, wait
     if (promoValidating.value) {
       errorMessage.value = t('auth.promoCodeValidating')
+      appStore.showError(errorMessage.value)
       return
     }
     // If promo code is invalid, block submission
     if (promoValidation.invalid) {
       errorMessage.value = t('auth.promoCodeInvalidCannotRegister')
+      appStore.showError(errorMessage.value)
       return
     }
   }
@@ -1027,11 +1028,13 @@ async function handleRegister(): Promise<void> {
     // If still validating, wait
     if (invitationValidating.value) {
       errorMessage.value = t('auth.invitationCodeValidating')
+      appStore.showError(errorMessage.value)
       return
     }
     // If invitation code is invalid, block submission
     if (invitationValidation.invalid) {
       errorMessage.value = t('auth.invitationCodeInvalidCannotRegister')
+      appStore.showError(errorMessage.value)
       return
     }
     // If invitation code is required but not validated yet
@@ -1041,6 +1044,7 @@ async function handleRegister(): Promise<void> {
       await validateInvitationCodeDebounced(formData.invitation_code.trim())
       if (!invitationValidation.valid) {
         errorMessage.value = t('auth.invitationCodeInvalidCannotRegister')
+        appStore.showError(errorMessage.value)
         return
       }
     }
@@ -1058,20 +1062,28 @@ async function handleRegister(): Promise<void> {
       formData.aff_code = affCode
     }
 
-    // If email verification is enabled, redirect to verification page
+    // If email verification is enabled, send the verification code BEFORE entering /email-verify
+    // so existing emails, blocked/restricted domains, or failed captcha keep the user on this form.
     if (emailVerifyEnabled.value) {
-      // Store registration data in sessionStorage
+      const sendResult = await sendVerifyCode({
+        email: formData.email,
+        turnstile_token:
+          turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+        tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+        tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
+      })
+
+      // Store registration data in sessionStorage after code delivery succeeds.
       sessionStorage.setItem(
         'register_data',
         JSON.stringify({
           email: formData.email,
           password: formData.password,
-          turnstile_token:
-            turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-          tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
-          tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
           promo_code: formData.promo_code || undefined,
           invitation_code: formData.invitation_code || undefined,
+          code_sent: true,
+          code_sent_at: Date.now(),
+          countdown: sendResult.countdown,
           ...(affCode ? { aff_code: affCode } : {}),
           ...(redirectTarget.value ? { pending_redirect: redirectTarget.value } : {})
         })
@@ -1102,8 +1114,26 @@ async function handleRegister(): Promise<void> {
     // Redirect to intended destination or dashboard
     await router.push(redirectTarget.value || '/dashboard')
   } catch (error: unknown) {
-    // Handle registration error
-    errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
+    // Handle registration / send-code error
+    const errorCode = extractApiErrorCode(error)
+    if (
+      errorCode &&
+      [
+        'EMAIL_EXISTS',
+        'EMAIL_BLOCKED',
+        'EMAIL_RESERVED',
+        'EMAIL_SUFFIX_NOT_ALLOWED',
+        'EMAIL_DOMAIN_REGISTRATION_LIMIT',
+        'INVALID_EMAIL'
+      ].includes(errorCode)
+    ) {
+      emailServerError.value = true
+    }
+
+    const fallback = emailVerifyEnabled.value
+      ? t('auth.sendCodeFailed')
+      : t('auth.registrationFailed')
+    errorMessage.value = buildRegistrationErrorMessage(error, fallback)
 
     // Also show error toast
     appStore.showError(errorMessage.value)
@@ -1116,13 +1146,7 @@ async function handleRegister(): Promise<void> {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
-  if (extractApiErrorCode(error) === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
-    return t('auth.emailDomainRegistrationLimit')
-  }
-  if (extractApiErrorCode(error) === 'EMAIL_BLOCKED') {
-    return t('auth.errors.EMAIL_BLOCKED')
-  }
-  return buildAuthErrorMessage(error, { fallback })
+  return resolveAuthErrorMessage(error, t, fallback)
 }
 </script>
 

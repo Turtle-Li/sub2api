@@ -67,6 +67,12 @@ vi.mock('vue-i18n', () => ({
       if (key === 'auth.emailDomainRegistrationLimit') {
         return '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
       }
+      if (key === 'auth.errors.EMAIL_EXISTS') {
+        return '该邮箱已被注册，请直接登录或更换其他邮箱。'
+      }
+      if (key === 'auth.errors.INVALID_VERIFY_CODE') {
+        return '验证码无效或已过期，请检查或重新获取。'
+      }
       return key
     },
     locale: { value: 'en' },
@@ -898,5 +904,105 @@ describe('EmailVerifyView', () => {
       tencent_captcha_ticket: undefined,
       tencent_captcha_randstr: undefined,
     }))
+  })
+
+  it('skips duplicate sendVerifyCode when register_data already indicates code was sent from RegisterView', async () => {
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'normal@example.com',
+        password: 'secret-456',
+        code_sent: true,
+        code_sent_at: Date.now(),
+        countdown: 60,
+      })
+    )
+
+    const wrapper = mount(EmailVerifyView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: true,
+          TurnstileWidget: true,
+          transition: false,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(sendVerifyCodeMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('auth.codeSentSuccess')
+    expect(wrapper.text()).toContain('auth.resendCountdown')
+  })
+
+  it('redirects back to registration with localized message when initial send-code fails with EMAIL_EXISTS', async () => {
+    sendVerifyCodeMock.mockRejectedValueOnce({
+      status: 409,
+      code: 409,
+      reason: 'EMAIL_EXISTS',
+      message: 'email already exists',
+    })
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'taken@example.com',
+        password: 'secret-456',
+      })
+    )
+
+    mount(EmailVerifyView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: true,
+          TurnstileWidget: true,
+          transition: false,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(showErrorMock).toHaveBeenCalledWith('该邮箱已被注册，请直接登录或更换其他邮箱。')
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    expect(pushMock).toHaveBeenCalledWith('/register')
+  })
+
+  it('shows localized error message when verify code submission fails with INVALID_VERIFY_CODE', async () => {
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'normal@example.com',
+        password: 'secret-456',
+        code_sent: true,
+        code_sent_at: Date.now(),
+        countdown: 60,
+      })
+    )
+    registerMock.mockRejectedValueOnce({
+      status: 400,
+      code: 400,
+      reason: 'INVALID_VERIFY_CODE',
+      message: 'invalid or expired verification code',
+    })
+
+    const wrapper = mount(EmailVerifyView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: true,
+          TurnstileWidget: true,
+          transition: false,
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('#code').setValue('111111')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(showErrorMock).toHaveBeenCalledWith('验证码无效或已过期，请检查或重新获取。')
   })
 })

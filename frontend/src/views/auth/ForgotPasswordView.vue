@@ -328,6 +328,7 @@ import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { useAppStore } from '@/stores'
 import { getPublicSettings, forgotPassword } from '@/api/auth'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 import { isValidRecoveryEmail, resolveWebmailProvider } from '@/utils/passwordRecovery'
 
 const RESEND_COOLDOWN_SECONDS = 60
@@ -574,15 +575,7 @@ async function submitResetRequest(targetEmail: string): Promise<void> {
     startCooldownTimer()
     appStore.showSuccess(t('auth.resetEmailSent'))
   } catch (error: unknown) {
-    const err = error as { message?: string; response?: { data?: { detail?: string } } }
-
-    if (err.response?.data?.detail) {
-      errorMessage.value = err.response.data.detail
-    } else if (err.message) {
-      errorMessage.value = err.message
-    } else {
-      errorMessage.value = t('auth.sendResetLinkFailed')
-    }
+    errorMessage.value = resolveAuthErrorMessage(error, t, t('auth.sendResetLinkFailed'))
 
     appStore.showError(errorMessage.value)
   } finally {

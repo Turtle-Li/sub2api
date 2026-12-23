@@ -2655,6 +2655,17 @@
                           {{ githubOAuthRedirectUrlSuggestion }}
                         </code>
                       </div>
+                      <p
+                        v-if="githubOAuthRedirectOriginMismatch"
+                        class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
+                      >
+                        {{
+                          localText(
+                            `回调域名（${githubOAuthRedirectOriginMismatch.callbackOrigin}）与当前面板域名（${githubOAuthRedirectOriginMismatch.panelOrigin}）不一致，登录回调时状态 Cookie 无法跨域名携带，会报错 invalid_state。请点击上方「生成并复制」使用面板域名，并同步更新 GitHub OAuth App 的回调地址。`,
+                            `Callback origin (${githubOAuthRedirectOriginMismatch.callbackOrigin}) differs from the current panel origin (${githubOAuthRedirectOriginMismatch.panelOrigin}). OAuth state cookies are host-bound and will fail with invalid_state across hosts. Click "Generate and copy" above and update your GitHub OAuth App callback URL to match.`,
+                          )
+                        }}
+                      </p>
                     </div>
 
                     <div>
@@ -2749,6 +2760,17 @@
                           {{ googleOAuthRedirectUrlSuggestion }}
                         </code>
                       </div>
+                      <p
+                        v-if="googleOAuthRedirectOriginMismatch"
+                        class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
+                      >
+                        {{
+                          localText(
+                            `回调域名（${googleOAuthRedirectOriginMismatch.callbackOrigin}）与当前面板域名（${googleOAuthRedirectOriginMismatch.panelOrigin}）不一致，登录回调时状态 Cookie 无法跨域名携带，会报错 invalid_state。请点击上方「生成并复制」使用面板域名，并同步更新 Google Cloud Console 的已获授权的重定向 URI。`,
+                            `Callback origin (${googleOAuthRedirectOriginMismatch.callbackOrigin}) differs from the current panel origin (${googleOAuthRedirectOriginMismatch.panelOrigin}). OAuth state cookies are host-bound and will fail with invalid_state across hosts. Click "Generate and copy" above and update your Google Cloud Console Authorized redirect URIs to match.`,
+                          )
+                        }}
+                      </p>
                     </div>
 
                     <div>
@@ -9141,6 +9163,10 @@
 
 <script setup lang="ts">
 import { OPENAI_CC_SWITCH_CODEX_MODEL } from "@/utils/ccswitchImport";
+import {
+  buildOAuthCallbackUrl,
+  getOAuthCallbackOriginMismatch,
+} from "@/utils/oauthCallbackUrl";
 import { ref, reactive, computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -10954,10 +10980,16 @@ const currentOrigin =
   typeof window !== "undefined" ? window.location.origin : "";
 
 function buildApiCallbackUrl(path: string): string {
-  const base = (form.api_base_url || currentOrigin).replace(/\/+$/, "");
-  const apiRoot = base.endsWith("/api/v1") ? base : `${base}/api/v1`;
-  return `${apiRoot}${path.startsWith("/") ? path : `/${path}`}`;
+  return buildOAuthCallbackUrl(path, currentOrigin, form.api_base_url);
 }
+
+const githubOAuthRedirectOriginMismatch = computed(() =>
+  getOAuthCallbackOriginMismatch(form.github_oauth_redirect_url, currentOrigin),
+);
+
+const googleOAuthRedirectOriginMismatch = computed(() =>
+  getOAuthCallbackOriginMismatch(form.google_oauth_redirect_url, currentOrigin),
+);
 
 // LinuxDo OAuth redirect URL suggestion
 const linuxdoRedirectUrlSuggestion = computed(() => {

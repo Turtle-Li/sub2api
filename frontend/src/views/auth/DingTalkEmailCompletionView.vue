@@ -37,6 +37,8 @@ import {
   type PendingOAuthExchangeResponse
 } from '@/api/auth'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
+import { extractApiErrorCode } from '@/utils/apiError'
+import { resolveAuthErrorMessage } from '@/utils/authError'
 
 const route = useRoute()
 const router = useRouter()
@@ -60,8 +62,7 @@ function sanitizeRedirectPath(path: string | null | undefined): string {
 }
 
 function getRequestErrorMessage(error: unknown, fallback: string): string {
-  const err = error as { message?: string; response?: { data?: { detail?: string; message?: string } } }
-  return err.response?.data?.detail || err.response?.data?.message || err.message || fallback
+  return resolveAuthErrorMessage(error, t, fallback)
 }
 
 async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
@@ -113,8 +114,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
     accountActionError.value = t('auth.loginFailed')
   } catch (e: unknown) {
     // 全局"开放注册"关闭且未开启钉钉企业模式豁免时，引导用户去绑定已有账户而非死路
-    const err = e as { response?: { data?: { reason?: string } } }
-    if (err.response?.data?.reason === 'REGISTRATION_DISABLED') {
+    if (extractApiErrorCode(e) === 'REGISTRATION_DISABLED') {
       appStore.showInfo(t('auth.dingtalk.registrationDisabledRedirectToBind'))
       navigateToBindLogin(payload.email)
       return

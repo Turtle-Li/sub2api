@@ -1,11 +1,37 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
+import zhLocale from '@/i18n/locales/zh'
+import enLocale from '@/i18n/locales/en'
 
-const { getPublicSettingsMock, pushMock } = vi.hoisted(() => ({
+const {
+  getPublicSettingsMock,
+  pushMock,
+  loginMock,
+  login2FAMock,
+  showErrorMock,
+  localeRef
+} = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
-  pushMock: vi.fn()
+  pushMock: vi.fn(),
+  loginMock: vi.fn(),
+  login2FAMock: vi.fn(),
+  showErrorMock: vi.fn(),
+  localeRef: { value: 'zh' as 'zh' | 'en' }
 }))
+
+function translateKey(messages: Record<string, any>, key: string): string {
+  const parts = key.split('.')
+  let cur: any = messages
+  for (const part of parts) {
+    if (cur && typeof cur === 'object' && part in cur) {
+      cur = cur[part]
+    } else {
+      return key
+    }
+  }
+  return typeof cur === 'string' ? cur : key
+}
 
 const publicSettings = {
   registration_enabled: true,
@@ -44,18 +70,19 @@ vi.mock('vue-i18n', () => ({
     }
   }),
   useI18n: () => ({
-    t: (key: string) => key
+    t: (key: string) =>
+      translateKey(localeRef.value === 'zh' ? zhLocale : enLocale, key)
   })
 }))
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    login: vi.fn(),
+    login: (...args: unknown[]) => loginMock(...args),
     loginWithPasskey: vi.fn(),
-    login2FA: vi.fn()
+    login2FA: (...args: unknown[]) => login2FAMock(...args)
   }),
   useAppStore: () => ({
-    showError: vi.fn(),
+    showError: (...args: unknown[]) => showErrorMock(...args),
     showSuccess: vi.fn(),
     showWarning: vi.fn()
   })
@@ -94,6 +121,10 @@ describe('LoginView registration entry', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
+    loginMock.mockReset()
+    login2FAMock.mockReset()
+    showErrorMock.mockReset()
+    localeRef.value = 'zh'
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
 
@@ -101,7 +132,7 @@ describe('LoginView registration entry', () => {
     const wrapper = mountLogin()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('auth.signUp')
+    expect(wrapper.text()).toContain(zhLocale.auth.signUp)
   })
 
   it('hides the registration entry when registration is disabled', async () => {
@@ -113,6 +144,57 @@ describe('LoginView registration entry', () => {
     const wrapper = mountLogin()
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('auth.signUp')
+    expect(wrapper.text()).not.toContain(zhLocale.auth.signUp)
+  })
+
+  it('shows localized invalid credentials message following page language', async () => {
+    loginMock.mockRejectedValue({
+      status: 401,
+      code: 401,
+      reason: 'INVALID_CREDENTIALS',
+      message: 'invalid email or password'
+    })
+
+    // Chinese locale
+    localeRef.value = 'zh'
+    const zhWrapper = mountLogin()
+    await flushPromises()
+    await zhWrapper.get('#email').setValue('user@example.com')
+    await zhWrapper.get('#password').setValue('wrong-pass')
+    await zhWrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(showErrorMock).toHaveBeenLastCalledWith('邮箱或密码错误，请检查后重试。')
+
+    // English locale
+    localeRef.value = 'en'
+    const enWrapper = mountLogin()
+    await flushPromises()
+    await enWrapper.get('#email').setValue('user@example.com')
+    await enWrapper.get('#password').setValue('wrong-pass')
+    await enWrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(showErrorMock).toHaveBeenLastCalledWith(
+      'Invalid email or password. Please check and try again.'
+    )
+  })
+
+  it('shows localized rate limit error even when backend response lacks reason field', async () => {
+    loginMock.mockRejectedValueOnce({
+      status: 429,
+      error: 'rate limit exceeded',
+      message: 'Too many requests, please try again later'
+    })
+
+    localeRef.value = 'zh'
+    const wrapper = mountLogin()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(showErrorMock).toHaveBeenLastCalledWith('操作过于频繁，请稍后再试。')
   })
 })
