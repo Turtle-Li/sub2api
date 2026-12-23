@@ -44,6 +44,7 @@ CANDIDATE_GO_DIRS=()
 need_migration=0
 need_frontend=0
 need_deploy=0
+need_arch_guard=0
 
 for rel in "${CHANGED_PATHS[@]}"; do
   case "$rel" in
@@ -69,6 +70,11 @@ for rel in "${CHANGED_PATHS[@]}"; do
   case "$rel" in
     .github/workflows/*|deploy/*|Dockerfile|scripts/fork/*)
       need_deploy=1
+      ;;
+  esac
+  case "$rel" in
+    backend/*|cli/*|deploy/*|services/sub2-ext/*|AGENTS.md|*/AGENTS.md|docs/operations/PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)
+      need_arch_guard=1
       ;;
   esac
 done
@@ -153,6 +159,14 @@ if [ "$need_deploy" -eq 1 ]; then
     scripts/fork/test_go_ci_test_runner.py
   /bin/sh deploy/tests/docker-runtime-resources-test.sh
   /bin/bash deploy/tests/standby-receive-release-test.sh
+fi
+
+if [ "$need_arch_guard" -eq 1 ]; then
+  echo "==> Running cross-layer architecture guard tests"
+  (
+    cd backend
+    go test -count=1 ./internal/server/routes -run '^TestArchitectureGuard'
+  )
 fi
 
 echo "==> Pre-push fast check passed."
