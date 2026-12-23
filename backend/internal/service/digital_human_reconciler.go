@@ -390,24 +390,66 @@ func (s *OpenAIGatewayService) checkRunningHubCoinsIfDue(
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	status, err := dispatcher.ProbeRunningHubAccount(probeCtx)
 	cancel()
-	if err != nil || status == nil || strings.TrimSpace(status.RemainCoins) == "" {
+	if err != nil || status == nil {
 		return
 	}
-	coins, err := strconv.ParseFloat(strings.TrimSpace(status.RemainCoins), 64)
-	if err != nil || math.IsNaN(coins) || math.IsInf(coins, 0) {
+	coins, hasCoins := parseRunningHubAmount(status.RemainCoins)
+	points, hasPoints := parseRunningHubAmount(status.RemainPoint)
+	money, hasMoney := parseRunningHubAmount(status.RemainMoney)
+	if !hasCoins && !hasPoints && !hasMoney {
 		return
+	}
+	// RunningHub international NORMAL accounts hold compute credits in remainPoint
+	// (leaving remainCoins at "0"), while legacy/enterprise accounts use remainCoins
+	// or remainMoney. Combine coins + points for threshold checks and avoid false
+	// alerts when a positive cash wallet (remainMoney) is available.
+	effectiveCredits := 0.0
+	if hasCoins && coins > 0 {
+		effectiveCredits += coins
+	}
+	if hasPoints && points > 0 {
+		effectiveCredits += points
 	}
 	summary.CoinChecked = true
-	summary.RunningHubCoins = coins
-	if coins < cfg.RunningHubLowCoinsThreshold {
+	summary.RunningHubCoins = effectiveCredits
+	if effectiveCredits < cfg.RunningHubLowCoinsThreshold && (!hasMoney || money <= 0) {
+		balanceLines := make([]string, 0, 3)
+		if hasPoints {
+			balanceLines = append(balanceLines, fmt.Sprintf("剩余积分（remainPoint）：%.2f", points))
+		}
+		if hasCoins {
+			balanceLines = append(balanceLines, fmt.Sprintf("剩余 RH 币（remainCoins）：%.2f", coins))
+		}
+		if hasMoney {
+			cur := strings.TrimSpace(status.Currency)
+			if cur != "" {
+				balanceLines = append(balanceLines, fmt.Sprintf("钱包余额（remainMoney）：%.2f %s", money, cur))
+			} else {
+				balanceLines = append(balanceLines, fmt.Sprintf("钱包余额（remainMoney）：%.2f", money))
+			}
+		}
 		msg := fmt.Sprintf(
-			"💰 [Sub2API RunningHub 算力余额预警]\n当前剩余 RH 币：%.2f（阈值：%.0f）\n当前并发任务数：%s\n请及时补充 RunningHub 余额，避免数字人兜底线路中断。",
-			coins, cfg.RunningHubLowCoinsThreshold, nonEmptyOrDefault(status.CurrentTaskCounts, "0"),
+			"💰 [Sub2API RunningHub 算力余额预警]\n有效可用额度：%.2f（阈值：%.0f）\n%s\n当前并发任务数：%s\n请及时补充 RunningHub 余额，避免数字人兜底线路中断。",
+			effectiveCredits, cfg.RunningHubLowCoinsThreshold,
+			strings.Join(balanceLines, "\n"),
+			nonEmptyOrDefault(status.CurrentTaskCounts, "0"),
 		)
 		if s.sendDigitalHumanAlert(ctx, "rh-low-coins", dhReconcileCoinAlertCooldown, msg) {
 			summary.AlertsSent++
 		}
 	}
+}
+
+func parseRunningHubAmount(raw string) (float64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
 }
 
 func nonEmptyOrDefault(v, fallback string) string {

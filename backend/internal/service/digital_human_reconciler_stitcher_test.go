@@ -304,6 +304,90 @@ func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
 	require.False(t, sum2.CoinChecked)
 }
 
+func TestDigitalHumanRunningHubBalanceUsesRemainPointAndRemainMoney(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		wantChecked bool
+		wantCoins   float64
+		wantAlerts  int
+		wantSubstr  string
+	}{
+		{
+			name:        "international_normal_account_uses_remain_point_without_false_alert",
+			body:        `{"code":0,"msg":"success","data":{"remainCoins":"0","currentTaskCounts":"0","remainMoney":null,"remainPoint":6532.57,"currency":null,"apiType":"NORMAL"}}`,
+			wantChecked: true,
+			wantCoins:   6532.57,
+			wantAlerts:  0,
+		},
+		{
+			name:        "international_low_remain_point_triggers_alert",
+			body:        `{"code":0,"msg":"success","data":{"remainCoins":"0","currentTaskCounts":"2","remainMoney":null,"remainPoint":120.5,"currency":null,"apiType":"NORMAL"}}`,
+			wantChecked: true,
+			wantCoins:   120.5,
+			wantAlerts:  1,
+			wantSubstr:  "remainPoint）：120.50",
+		},
+		{
+			name:        "positive_remain_money_wallet_avoids_false_alert",
+			body:        `{"code":0,"msg":"success","data":{"remainCoins":"0","currentTaskCounts":"0","remainMoney":"50.00","remainPoint":0,"currency":"CNY","apiType":"ENTERPRISE"}}`,
+			wantChecked: true,
+			wantCoins:   0,
+			wantAlerts:  0,
+		},
+		{
+			name:        "missing_all_balance_fields_does_not_throttle_retry",
+			body:        `{"code":0,"msg":"success","data":{"currentTaskCounts":"0"}}`,
+			wantChecked: false,
+			wantCoins:   0,
+			wantAlerts:  0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/uc/openapi/accountStatus" {
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer srv.Close()
+
+			dhCfg := config.DefaultDigitalHumanConfig()
+			dhCfg.Enabled = true
+			dhCfg.RunningHubEnabled = true
+			dhCfg.RunningHubBaseURL = srv.URL
+			dhCfg.RunningHubAPIKey = "rh-key"
+			dhCfg.RunningHubWorkflowID = "wf-1"
+			dhCfg.RunningHubVideoNodeID = "13:video"
+			dhCfg.RunningHubAudioNodeID = "32:audio"
+			dhCfg.RunningHubLowCoinsThreshold = 200
+
+			d, err := NewDigitalHumanDispatcher(dhCfg)
+			require.NoError(t, err)
+
+			feishu := &recordingFeishuSender{}
+			gw := &OpenAIGatewayService{cfg: &config.Config{DigitalHuman: dhCfg}}
+			gw.SetDigitalHumanAlertSender(feishu)
+
+			var sum DigitalHumanReconcileSummary
+			gw.checkRunningHubCoinsIfDue(context.Background(), d, time.Now(), &sum)
+			require.Equal(t, tc.wantChecked, sum.CoinChecked)
+			require.InDelta(t, tc.wantCoins, sum.RunningHubCoins, 1e-6)
+			require.Equal(t, tc.wantAlerts, sum.AlertsSent)
+			require.Equal(t, tc.wantAlerts, feishu.count())
+			if tc.wantSubstr != "" {
+				feishu.mu.Lock()
+				msg := feishu.messages[0]
+				feishu.mu.Unlock()
+				require.Contains(t, msg, tc.wantSubstr)
+			}
+		})
+	}
+}
+
 func TestDigitalHumanPlanSegmentsSilenceAndAlignment(t *testing.T) {
 	silences := []dhSilenceInterval{
 		{Start: 43.2, End: 44.0}, // midpoint 43.6 near nominal 45s
