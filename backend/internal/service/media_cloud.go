@@ -250,7 +250,7 @@ func sanitizeDigitalHumanStageToken(raw string) string {
 	b.Grow(len(raw))
 	for _, r := range raw {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		}
 	}
 	return b.String()
