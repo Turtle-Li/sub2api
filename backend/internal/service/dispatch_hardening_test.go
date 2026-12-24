@@ -265,7 +265,7 @@ func TestDispatchCompensationAndLeaseCAS(t *testing.T) {
 	}
 	g := dispatchGroup{ID: 8, Revision: 6}
 	data, _ := json.Marshal(map[int64]dispatchGroup{8: g})
-	mock.ExpectQuery("SELECT g.id,g.name.*FOR UPDATE").WillReturnRows(sqlmock.NewRows(strings.Fields("id name managed canary revision rate independent video factor allow cards updated")).AddRow(8, "group", true, false, 7, 1, false, 1, 1, `{}`, `null`, time.Now()))
+	mock.ExpectQuery("SELECT g.id,g.name.*FOR UPDATE").WillReturnRows(sqlmock.NewRows(strings.Fields("id name managed canary revision rate independent video factor allow cards video_model_prices updated")).AddRow(8, "group", true, false, 7, 1, false, 1, 1, `{}`, `null`, `{}`, time.Now()))
 	mock.ExpectQuery("SELECT COALESCE.*dispatch_publications").WillReturnRows(sqlmock.NewRows([]string{"parent", "prior", "result"}).AddRow("parent", data, data))
 	var reverted []string
 	_, _, err = rollbackGroups(ctx, tx, "r", "parent", true, &reverted)

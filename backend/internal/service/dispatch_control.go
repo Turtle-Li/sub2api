@@ -121,7 +121,7 @@ func capabilities(ctx context.Context, q dispatchDB) (any, error) {
 	}
 	return dispatchMap{"registry_capability_version": RegistryCapability, "min_online_capability_version": gateFor(all, 1).Min, "online_processes": all,
 		"probe_account_refs": refs,
-		"video_cc":           dispatchMap{"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1", "cc_happywan_v1"}, "resolutions": registryResolutions, "ratios": ccRatios, "materials": []string{"nv", "all"}, "origins": []string{CCVideoOrigin}, "min_seconds_bound": 1, "max_seconds_bound": 120, "margin_floor_markup": CCVideoMinMarkupFloor, "margin_floor_version": CCVideoMarginFloorVersion}, "llm": dispatchMap{"l1_allowed": false, "mode": "observe_and_l2_only"}}, nil
+		"video_cc":           dispatchMap{"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1", "cc_happywan_v1", "cc_wan_v1"}, "resolutions": registryResolutions, "ratios": ccRatios, "materials": []string{"nv", "all"}, "origins": []string{CCVideoOrigin}, "min_seconds_bound": 1, "max_seconds_bound": 120, "margin_floor_markup": CCVideoMinMarkupFloor, "margin_floor_version": CCVideoMarginFloorVersion}, "llm": dispatchMap{"l1_allowed": false, "mode": "observe_and_l2_only"}}, nil
 }
 
 type dispatchLease struct {
@@ -150,6 +150,7 @@ func (d *DispatchRuntime) lease(ctx context.Context, raw []byte) (any, error) {
 }
 
 type dispatchGroup struct {
+	HybridVideoPrices       map[string]map[string]float64 `json:"hybrid_video_prices,omitempty"`
 	ID                      int64
 	Name                    string
 	Managed, Canary         bool
@@ -179,7 +180,7 @@ func tiersOf(c *ChannelModelPricing) map[string]float64 {
 func dispatchGroups(ctx context.Context, q dispatchDB, lock bool) (map[int64]dispatchGroup, error) {
 	query := `SELECT g.id,g.name,g.dispatch_managed,g.dispatch_canary,g.pricing_revision,g.rate_multiplier,g.video_rate_independent,COALESCE(g.video_rate_multiplier,1),
  CASE WHEN g.video_rate_independent THEN COALESCE(g.video_rate_multiplier,1) ELSE LEAST(g.rate_multiplier,(SELECT min(u.rate_multiplier) FROM user_group_rate_multipliers u WHERE u.group_id=g.id)) END,
- COALESCE(g.models_list_config,'{}'),COALESCE(g.model_pricing,'[]'),g.updated_at FROM groups g WHERE g.deleted_at IS NULL AND g.platform='openai' AND g.status='active' AND g.subscription_type='standard' AND g.allow_image_generation AND (g.dispatch_managed OR video_studio_directory_card(g) IS NOT NULL) ORDER BY g.id`
+ COALESCE(g.models_list_config,'{}'),COALESCE(g.model_pricing,'[]'),COALESCE(g.video_model_prices,'{}'),g.updated_at FROM groups g WHERE g.deleted_at IS NULL AND g.platform='openai' AND g.status='active' AND g.subscription_type='standard' AND g.allow_image_generation AND (g.dispatch_managed OR video_studio_directory_card(g) IS NOT NULL) ORDER BY g.id`
 	if lock {
 		query += " FOR UPDATE OF g"
 	}
@@ -191,13 +192,14 @@ func dispatchGroups(ctx context.Context, q dispatchDB, lock bool) (map[int64]dis
 	groups := map[int64]dispatchGroup{}
 	for rows.Next() {
 		var g dispatchGroup
-		var a, c []byte
-		if err = rows.Scan(&g.ID, &g.Name, &g.Managed, &g.Canary, &g.Revision, &g.Rate, &g.Independent, &g.VideoRate, &g.Factor, &a, &c, &g.Updated); err != nil {
+		var a, c, prices []byte
+		if err = rows.Scan(&g.ID, &g.Name, &g.Managed, &g.Canary, &g.Revision, &g.Rate, &g.Independent, &g.VideoRate, &g.Factor, &a, &c, &prices, &g.Updated); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(a, &g.Allow) != nil || json.Unmarshal(c, &g.Cards) != nil {
+		if json.Unmarshal(a, &g.Allow) != nil || json.Unmarshal(c, &g.Cards) != nil || json.Unmarshal(prices, &g.HybridVideoPrices) != nil {
 			return nil, errors.New("invalid group pricing")
 		}
+		maps.DeleteFunc(g.HybridVideoPrices, func(id string, _ map[string]float64) bool { return !IsGoodPutWanVideoModel(id) })
 		groups[g.ID] = g
 	}
 	return groups, rows.Err()
@@ -228,7 +230,7 @@ func (d *DispatchRuntime) catalog(ctx context.Context, i dispatchIdentity, since
 				cards = append(cards, dispatchMap{"model_id": id, "currency": c.Currency, "pricing_mode": m.PricingMode, "managed_by": owner, "pricing_revision": g.Revision, "card_revision": c.PricingRevision, "card_hash": ccHash(c), "locked_until": c.LockedUntil, "tiers": dispatchTiers(&c, m)})
 			}
 		}
-		out = append(out, dispatchMap{"group_id": g.ID, "pricing_revision": g.Revision, "name": g.Name, "dispatch_managed": g.Managed, "dispatch_canary": g.Canary, "rate_multiplier": g.Rate, "video_rate_independent": g.Independent, "video_rate_multiplier": g.VideoRate, "min_effective_factor": g.Factor, "allowlist_enabled": g.Allow.Enabled, "allowlist_models": g.Allow.Models, "price_cards": cards})
+		out = append(out, dispatchMap{"group_id": g.ID, "pricing_revision": g.Revision, "name": g.Name, "dispatch_managed": g.Managed, "dispatch_canary": g.Canary, "rate_multiplier": g.Rate, "video_rate_independent": g.Independent, "video_rate_multiplier": g.VideoRate, "min_effective_factor": g.Factor, "allowlist_enabled": g.Allow.Enabled, "allowlist_models": g.Allow.Models, "price_cards": cards, "hybrid_video_prices": g.HybridVideoPrices})
 	}
 	defaults, err := d.settings.GetCustomModelPricingDefaults(ctx)
 	if err != nil {

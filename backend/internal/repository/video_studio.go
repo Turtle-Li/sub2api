@@ -229,3 +229,16 @@ func (r *usageBillingRepository) RecordVideoStudioDuration(ctx context.Context, 
 func (r *usageBillingRepository) RecordVideoStudioMediaMetadata(ctx context.Context, j service.VideoStudioJob, ms int64, probe *service.MediaStreamProbe) error {
 	return recordStudioMediaMetadata(ctx, r.db, j, ms, probe)
 }
+
+// Only the owner of an unbound, still-submitting claim can change lanes.
+func (r *apiKeyRepository) ResetHybridVideoLane(ctx context.Context, j service.VideoStudioJob) (bool, error) {
+	if j.Lane != service.VideoLaneCC || !service.IsGoodPutWanVideoModel(j.Model) {
+		return false, nil
+	}
+	result, err := r.sql.ExecContext(ctx, `UPDATE video_studio_jobs v SET lane='' WHERE user_id=$1 AND id=$2 AND api_key_id=$3 AND group_id=$4 AND model=$5 AND fingerprint=$6 AND lane='cc' AND state='submitting' AND receipt IS NULL AND NOT billing_review AND NOT EXISTS(SELECT 1 FROM cc_video_jobs c WHERE c.user_id=v.user_id AND c.studio_request_id=v.id)`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Fingerprint)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}

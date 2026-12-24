@@ -152,6 +152,9 @@ func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registry
 		return nil, invalidDispatch()
 	}
 	old, exists := current.models[m.ID]
+	if (m.HybridTargetModel != "" || old.HybridTargetModel != "") && (len(v.Updates) > 0 || b.Action == "adopt_manual_card" || exists && b.Action == "upsert_model" && old.HybridTargetModel != m.HybridTargetModel) {
+		return nil, invalidDispatch()
+	}
 	p := current.payload
 	// Recompute the payload minimum after removing the last v3 archive, while
 	// preserving v4 once any live v4 tariff semantics are active (group-level
@@ -384,7 +387,7 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	if b.Action == "delist_model" {
 		p.deny("delist_requires_l2")
-	} else if len(v.Updates) == 0 && b.Action != "restore_model" && b.Action != "archive_model" {
+	} else if m.HybridTargetModel == "" && len(v.Updates) == 0 && b.Action != "restore_model" && b.Action != "archive_model" {
 		p.block("missing_group_updates")
 	}
 	if b.Action == "restore_model" {
@@ -418,6 +421,11 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 		}
 	} else if !CCVideoCatalogReady("") {
 		p.block("CATALOG_UNAVAILABLE")
+	}
+	if m.HybridTargetModel != "" && m.orderable() {
+		if err := s.checkHybridRoutes(ctx, q, &p, r, m, groups, skus); err != nil {
+			return p, nil, err
+		}
 	}
 	var accounts map[int64][]VideoStudioCatalogueAccount
 	if m.orderable() && len(v.Updates) > 0 && b.Action != "adopt_manual_card" {
@@ -690,6 +698,10 @@ func legacyNVOnlyTier(current *registrySnapshot, modelID, res string) bool {
 }
 
 func (p *dispatchPlan) auditDispatchTariff(current *registrySnapshot, m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
+	if m.HybridTargetModel != "" {
+		p.auditHybridWindows(0, m, skus, prices, factor)
+		return
+	}
 	if len(m.ArchivedResolutions) > 0 {
 		prices = maps.Clone(prices)
 		maps.DeleteFunc(prices, func(k string, _ float64) bool { return m.archivedPrice(k) })
@@ -842,4 +854,81 @@ func dispatchRouteOK(ctx context.Context, current, r *registrySnapshot, m ccMode
 		}
 	}
 	return true
+}
+
+// Hybrid SKUs are optional supply, not public tiers. Each must have a real
+// profitable window, but gaps in coverage still use the original provider.
+func (p *dispatchPlan) auditHybridWindows(groupID int64, m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
+	for _, res := range m.Resolutions {
+		price := prices[res]
+		found := false
+		for _, sku := range skus {
+			if sku.Resolution != res || sku.Status != "active" && sku.Status != "canary" {
+				continue
+			}
+			found = true
+			first, last := 0, 0
+			if finitePositiveVideoCost(price) && finitePositiveVideoCost(factor) {
+				for sec := sku.MinSeconds; sec <= sku.MaxSeconds; sec++ {
+					units, _ := ccAmount(price, sec, factor)
+					if meetsCCMarginFloor(sku.costUnits(sec), units, CCVideoMinMarkupFloor) {
+						if first == 0 {
+							first = sec
+						}
+						last = sec
+					}
+				}
+			}
+			ok := last != 0
+			if !ok {
+				p.block("primary_margin_floor")
+			}
+			checks, _ := p.Margin["primary_checks"].([]dispatchMap)
+			p.Margin["primary_checks"] = append(checks, dispatchMap{"group_id": groupID, "resolution": res, "primary_sku": sku.ID, "user_price": price, "upstream_unit": sku.UpstreamUnit, "upstream_cost": sku.UpstreamCost, "rate": factor, "ok": ok})
+			windows, _ := p.Margin["fallback_windows"].([]dispatchMap)
+			p.Margin["fallback_windows"] = append(windows, dispatchMap{"group_id": groupID, "resolution": res, "sku": sku.ID, "rate": factor, "min_profitable_seconds": first, "max_profitable_seconds": last, "always_blocked": !ok})
+		}
+		if !found {
+			p.failDry("no_active_sku:" + res)
+		}
+	}
+}
+func (s *MediaPublishService) checkHybridRoutes(ctx context.Context, q dispatchDB, p *dispatchPlan, r *registrySnapshot, m ccModelSpec, groups map[int64]dispatchGroup, skus []ccSKU) error {
+	for _, sku := range r.skus[m.ID] {
+		if (sku.Status == "active" || sku.Status == "canary") && !slices.ContainsFunc(skus, func(live ccSKU) bool { return live.ID == sku.ID }) {
+			p.failDry("missing_hybrid_sku:" + sku.ID)
+		}
+	}
+	var targets []dispatchUpdate
+	for _, id := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[id]
+		if !g.Managed || !g.Allow.Enabled || !slices.Contains(g.Allow.Models, m.HybridTargetModel) || m.Status == "canary" && !g.Canary {
+			continue
+		}
+		targets = append(targets, dispatchUpdate{Group: id})
+	}
+	if len(targets) == 0 {
+		p.failDry("no_managed_hybrid_group")
+		return nil
+	}
+	accounts, err := s.dispatchAccounts(ctx, q, targets)
+	if err != nil {
+		return err
+	}
+	for i, u := range targets {
+		g := groups[u.Group]
+		if i == 0 || g.Factor < p.Factor {
+			p.Factor = g.Factor
+		}
+		p.Revisions.Groups[g.key(m.ID)] = g.Revision
+		group := &Group{ID: g.ID, ModelAllowlist: g.Allow, VideoModelPrices: g.HybridVideoPrices, DispatchCanary: g.Canary}
+		table := r.priceTable(group, m.ID, g.Factor, accounts[g.ID], skus)
+		p.auditHybridWindows(g.ID, m, skus, table.userPrices, g.Factor)
+		for _, res := range m.Resolutions {
+			if !slices.ContainsFunc(table.offers, func(o ccOffer) bool { return o.SKU.Resolution == res && len(o.Accounts) > 0 }) {
+				p.failDry("account_route_unavailable:" + res)
+			}
+		}
+	}
+	return nil
 }

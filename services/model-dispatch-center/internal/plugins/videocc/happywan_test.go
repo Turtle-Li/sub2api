@@ -34,7 +34,7 @@ func realMeaiCCHappyWanOffers() []offer {
 		{Name: "cc-happywan-prime-t-480", Price: 2.8, PerSecondBilling: boolPtr(false), Groups: []string{"default"}, Description: "快速版 / 50图 / 10视频 / 10音频 / 480p / 4-45s "},
 		{Name: "cc-happywan-prime-t-720", Price: 3.4, PerSecondBilling: boolPtr(false), Groups: []string{"default"}, Description: "快速版 / 50图 / 10视频 / 10音频 / 720p / 4-45s "},
 		{Name: "cc-happywan-prime-t-1080", Price: 4.0, PerSecondBilling: boolPtr(false), Groups: []string{"default"}, Description: "快速版 / 50图 / 10视频 / 10音频 / 1080p / 4-45s "},
-		// Unrelated non-standard Wan 3.0 SKU
+		// Independent hybrid Wan 3.0 SKU
 		{Name: "w3-c1", Price: 3.5, PerSecondBilling: boolPtr(false), Groups: []string{"default"}, Description: "wan3  / 10图 / 5视频 / 5音频 / 720p / 5-30s"},
 	}
 }
@@ -49,12 +49,12 @@ func TestHappyWanDiscoveryAndPerSecondBilling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Normalize failed: %v", err)
 	}
-	if len(obs) != 12 {
-		t.Fatalf("expected 12 valid single-resolution HappyWan observations (excluding cc-happywan-t-480-720 and w3-c1), got %d", len(obs))
+	if len(obs) != 13 {
+		t.Fatalf("expected 12 HappyWan and one independent Wan 3.0 observation, got %d", len(obs))
 	}
 	bySKU := map[string]detail{}
 	for _, o := range obs {
-		if o.SKU == "cc-happywan-t-480-720" || o.SKU == "w3-c1" {
+		if o.SKU == "cc-happywan-t-480-720" {
 			t.Fatalf("unexpected SKU admitted: %s", o.SKU)
 		}
 		if o.Risk >= plugin.L3 {
@@ -65,6 +65,9 @@ func TestHappyWanDiscoveryAndPerSecondBilling(t *testing.T) {
 			t.Fatalf("unmarshal detail %s: %v", o.SKU, err)
 		}
 		bySKU[o.SKU] = d
+	}
+	if d := bySKU["w3-c1"]; d.Family != "wan" || d.SKU.Model != wanID || d.SKU.Res != "720p" || d.SKU.Unit != "request" {
+		t.Fatalf("unexpected Wan discovery: %+v", d)
 	}
 	for _, want := range []struct {
 		sku, model, res, unit, mat string

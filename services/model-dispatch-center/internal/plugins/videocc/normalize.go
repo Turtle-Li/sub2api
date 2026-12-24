@@ -63,7 +63,55 @@ func normalizeOffer(row offer, ratio float64) (offer, bool) {
 	return row, true
 }
 
+const wanID = "wan-3.0"
+const wanTarget = "wan/wan3.0-video"
+
+var wanShort = regexp.MustCompile(`^w3-(?:p-)?c[0-9]+$`)
+var wanNamed = regexp.MustCompile(`^(?:cc-)?wan3(?:\.0)?(?:-t)?-(480|720|1080)p?$`)
+var wanResolution = regexp.MustCompile(`(?i)\b(480|720|1080)p\b`)
+
 func discover(id string, row offer) SKU {
+	if wanShort.MatchString(id) || wanNamed.MatchString(id) {
+		x := SKU{ID: id, Model: wanID, Status: "canary", Ratios: []string{}}
+		if named := wanNamed.FindStringSubmatch(id); named != nil {
+			x.Res = named[1] + "p"
+		} else {
+			found := wanResolution.FindAllStringSubmatch(row.Description, -1)
+			if len(found) != 1 {
+				return x
+			}
+			x.Res = found[0][1] + "p"
+			ranges := skuRangeSecondsRE.FindAllStringSubmatch(row.Description, -1)
+			if len(ranges) != 1 {
+				return x
+			}
+			lo, _ := strconv.Atoi(ranges[0][1])
+			hi, _ := strconv.Atoi(ranges[0][2])
+			if lo < 1 || hi < lo {
+				return x
+			}
+		}
+		var ok bool
+		x.Min, x.Max, ok = parseSKUDurationBounds(row.Description, 5, 30)
+		if !ok {
+			return x
+		}
+		for _, u := range []string{row.Unit, strings.TrimPrefix(row.Billing, "per_"), row.perSecondUnit()} {
+			if u == "" {
+				continue
+			}
+			if u != "second" && u != "request" || x.Unit != "" && x.Unit != u {
+				x.Unit = ""
+				return x
+			}
+			x.Unit = u
+		}
+		if row.Billing != "" && row.Billing != "per_"+x.Unit || strings.Contains(id, "-t-") && x.Unit != "request" || x.Unit == "request" && (strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒")) || x.Unit == "second" && (strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次")) {
+			x.Unit = ""
+		}
+		return x
+	}
+
 	parts := suffix.FindStringSubmatch(id)
 	if len(parts) == 0 {
 		return SKU{}
@@ -374,16 +422,27 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			descReq := strings.Contains(row.Description, "按次") || strings.Contains(row.Description, "/次")
 			descSec := strings.Contains(row.Description, "按秒") || strings.Contains(row.Description, "/秒")
-			missingHappyWanUnit := known && family == "happywan" && row.Unit == "" && row.Billing == "" && psUnit == ""
+			missingStructuredUnit := known && (family == "happywan" || family == "wan") && row.Unit == "" && row.Billing == "" && psUnit == ""
 			descUnitConflict := known && ((x.Unit == "request" && descSec) || (x.Unit == "second" && descReq))
-			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || missingHappyWanUnit || descUnitConflict || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit || psUnit != "" && x.Unit != psUnit) {
+			if unfamiliar(row.Description) || !known && x.Unit != "second" && x.Unit != "request" || missingStructuredUnit || descUnitConflict || known && (row.Unit != "" && x.Unit != row.Unit || row.Billing != "" && row.Billing != "per_"+x.Unit || psUnit != "" && x.Unit != psUnit) {
 				o.Risk = plugin.L3
 				o.Issue = fmt.Sprintf("%s 档位 SKU %s 未标明按秒还是按次或字段冲突（单价 %s，上游 %q / %q），请核实。", x.Res, id, money(row.cost), short(row.Unit), short(row.Billing))
-				if missingHappyWanUnit {
-					o.Issue = fmt.Sprintf("%s 档位 HappyWan SKU %s 缺少结构化计费单位字段（per_second_billing / upstream_unit / billing_granularity），已阻断。", x.Res, id)
+				if missingStructuredUnit {
+					label := "HappyWan"
+					if family == "wan" {
+						label = "万相"
+					}
+					o.Issue = fmt.Sprintf("%s 档位 %s SKU %s 缺少结构化计费单位字段（per_second_billing / upstream_unit / billing_granularity），已阻断。", x.Res, label, id)
 				}
 				if unfamiliar(row.Description) {
 					o.Issue = fmt.Sprintf("%s 档位 SKU %s 出现未支持的参数或素材角色，请核对协议。", x.Res, id)
+				}
+			}
+			if family == "wan" && (wanShort.MatchString(id) || wanNamed.MatchString(id)) {
+				evidence := discover(id, row)
+				if evidence.Res == "" || evidence.Res != x.Res || evidence.Unit == "" || evidence.Unit != x.Unit {
+					o.Risk = plugin.L3
+					o.Issue = fmt.Sprintf("万相 SKU %s 缺少唯一分辨率、时长范围或结构化计费单位，或证据冲突，已阻断。", id)
 				}
 			}
 			o.Detail = plugin.JSON(detail{SKU: x, Description: row.Description, Descriptions: mergedDescriptions[id], Family: family})
@@ -536,6 +595,9 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 						card.Revision = 0
 						cards = append(cards, card)
 					}
+				}
+				if o.Model == wanID {
+					projection = append(projection, []any{slices.Contains(g.Allow, wanTarget), g.HybridVideoPrices[wanTarget]})
 				}
 				projection = append(projection, []any{g.ID, g.Enabled, g.Canary, g.Managed, g.Factor, slices.Contains(g.Allow, o.Model), cards})
 			}

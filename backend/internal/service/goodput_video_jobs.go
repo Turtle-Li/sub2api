@@ -143,7 +143,14 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	if repo == nil || key.GroupID == nil || !s.CanSubmitGoodPutVideo(key.Group) || !runtimegate.SharedWorkAllowed() {
 		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_unavailable", Message: VideoUnavailableMessage}
 	}
-	body, err := s.prepareGoodPutVideoSubmission(ctx, account, req)
+	var stage goodPutInputStage
+	cleanup := true
+	defer func() {
+		if cleanup {
+			stage.cleanup(ctx)
+		}
+	}()
+	body, err := s.prepareGoodPutVideoSubmission(ctx, account, req, &stage)
 	if err != nil {
 		return GoodPutVideoTask{}, err
 	}
@@ -185,6 +192,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 		err = errGoodPutVideoNotDispatched
 	} else {
 		dispatch, cancel := context.WithTimeout(ctx, 45*time.Second)
+		cleanup = false
 		task, err = s.sendGoodPutVideo(dispatch, account, http.MethodPost, goodPutVideoOrigin+"/v1/videos", "", body)
 		cancel()
 	}
@@ -193,6 +201,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	if err != nil {
 		var rejected *GoodPutVideoError
 		if errors.Is(err, errGoodPutVideoNotDispatched) || (errors.As(err, &rejected) && rejected.submissionRejected) {
+			cleanup = true
 			if released, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
 				return GoodPutVideoTask{}, finishErr
 			} else if !released {
@@ -326,7 +335,8 @@ func (s *OpenAIGatewayService) reconcileGoodPutVideo(ctx context.Context) {
 			s.afterDurableVideoFinish(ctx, *job, "review", applied, err)
 		}
 	case task.state == "failed":
-		s.finishDurableVideo(ctx, repo, *job, "failed")
+		task.LogFailure(job.Model, job.AccountID)
+		s.finishDurableVideo(context.WithValue(ctx, goodPutFailureDetailKey{}, task.FailureDetail()), repo, *job, "failed")
 	}
 }
 
@@ -399,4 +409,12 @@ func startVideoReconciliation(reconcile func(context.Context)) func() {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// GoodPutFailureDetail carries only the sanitized diagnostic to the terminal activity writer.
+type goodPutFailureDetailKey struct{}
+
+func GoodPutFailureDetail(ctx context.Context) string {
+	v, _ := ctx.Value(goodPutFailureDetailKey{}).(string)
+	return v
 }

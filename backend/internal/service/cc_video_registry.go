@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const RegistryCapability = 5
+const RegistryCapability = 6
 const seedRevision = "11754b45-3773-4b3d-a816-bd7fe0391dbf"
 
 type ccQuoteBinding struct {
@@ -102,7 +102,7 @@ func VerifyRegistryReservation(ctx context.Context, tx *sql.Tx, id string, j *Du
 	if !CCVideoCatalogReady(p.UpstreamModel) {
 		return ErrCCCatalogUnavailable
 	}
-	spec := r.models[j.Model]
+	spec := r.models[r.backingID(j.Model)]
 	idx := slices.Index(ccRatios, p.Ratio)
 	if idx < 0 || idx >= len(ccSizes[j.Resolution]) || !spec.orderable() || p.SpecSHA256 != spec.SpecSHA256 || j.GroupID != g.ID || !slices.Contains(g.ModelAllowlist.Models, j.Model) || !isVideoStudioModelOnly(g) || j.Multiplier != factor || j.RelayOrigin != spec.Origin {
 		return ErrCCQuoteChanged
@@ -118,7 +118,7 @@ func VerifyRegistryReservation(ctx context.Context, tx *sql.Tx, id string, j *Du
 	}
 	if p.RegistryRevision != r.id {
 		prev, e := readRegistry(ctx, tx, p.RegistryRevision, 0)
-		if e != nil || prev.models[j.Model].SpecSHA256 != spec.SpecSHA256 {
+		if e != nil || prev.models[prev.backingID(j.Model)].SpecSHA256 != spec.SpecSHA256 {
 			return ErrCCQuoteChanged
 		}
 		old := t.catalogue(k)
@@ -145,12 +145,13 @@ type VideoModelRegistryPayload struct {
 }
 
 type registrySnapshot struct {
-	id        string
-	version   int64
-	payload   VideoModelRegistryPayload
-	models    map[string]ccModelSpec
-	skus      map[string][]ccSKU
-	catalogue []string
+	id             string
+	version        int64
+	payload        VideoModelRegistryPayload
+	models         map[string]ccModelSpec
+	skus           map[string][]ccSKU
+	hybridByTarget map[string]string
+	catalogue      []string
 }
 
 var activeRegistry atomic.Pointer[registrySnapshot]
@@ -165,7 +166,7 @@ func currentRegistry() *registrySnapshot { return activeRegistry.Load() }
 func (s ccModelSpec) orderable() bool    { return s.Status == "active" || s.Status == "canary" }
 func IsCCVideoServable(id string) bool {
 	s, ok := currentRegistry().models[id]
-	return ok && s.Status != "draft"
+	return ok && s.HybridTargetModel == "" && s.Status != "draft"
 }
 func studioCatalogue() []string { return currentRegistry().catalogue }
 func videoPriority() []string {
@@ -250,6 +251,9 @@ func validateCCSpec(m ccModelSpec) error {
 			return errors.New("invalid archived tier: " + m.ID)
 		}
 	}
+	if m.HybridTargetModel != "" && (m.Family != "wan" || !IsGoodPutWanVideoModel(m.HybridTargetModel)) {
+		return errors.New("invalid hybrid target: " + m.ID)
+	}
 	if !validCCFamilyV1(m) {
 		return errors.New("invalid family capabilities: " + m.ID)
 	}
@@ -257,11 +261,11 @@ func validateCCSpec(m ccModelSpec) error {
 	if m.Family == "happywan" {
 		maxImages = CCRegistryMaxReferenceImages
 	}
-	if !toleratedUnknownVideoModel.MatchString(m.ID) || m.Label == "" || (m.Family == "seedance" && m.ProtocolAdapter != "cc_seedance_v1") || (m.Family == "kling" && m.ProtocolAdapter != "cc_kling_v1") || (m.Family == "happywan" && m.ProtocolAdapter != "cc_happywan_v1") ||
+	if (m.Family != "wan" && !toleratedUnknownVideoModel.MatchString(m.ID)) || m.Label == "" || (m.Family == "seedance" && m.ProtocolAdapter != "cc_seedance_v1") || (m.Family == "kling" && m.ProtocolAdapter != "cc_kling_v1") || (m.Family == "happywan" && m.ProtocolAdapter != "cc_happywan_v1") ||
 		(m.ProtocolAdapter == "cc_kling_v1" && (m.MaxReferenceAudios > 0 || m.MaxReferenceVideos > 0 || m.MaxReferenceImages > 6 || m.SupportsFrames && m.MaxReferenceImages > 2)) ||
 		!m.SupportsMedia && (m.SupportsFrames || m.MaxReferenceImages+m.MaxReferenceAudios+m.MaxReferenceVideos > 0) || m.SupportsCombinedFramesAndReferences && !m.SupportsFrames ||
 		!dispatchID.MatchString(m.ID) || !dispatchID.MatchString(m.Family) || !strings.HasPrefix(m.ID, m.Family+"-") || nonVideoStudioMarker.MatchString(m.ID) || slices.Contains(legacyVideoCatalogue[:], m.ID) || m.ID == GoodPutH3FastModel ||
-		m.Origin != CCVideoOrigin || (m.ProtocolAdapter != "cc_seedance_v1" && m.ProtocolAdapter != "cc_kling_v1" && m.ProtocolAdapter != "cc_happywan_v1") ||
+		m.Origin != CCVideoOrigin || (m.ProtocolAdapter != "cc_seedance_v1" && m.ProtocolAdapter != "cc_kling_v1" && m.ProtocolAdapter != "cc_happywan_v1" && m.ProtocolAdapter != "cc_wan_v1") ||
 		!slices.Contains([]string{"draft", "canary", "active", "delisted", "archived"}, m.Status) || (m.PricingMode != "per_second" && m.PricingMode != "base_plus_second") ||
 		m.MinSeconds < 1 || m.MaxSeconds > 120 || m.DefaultSeconds < m.MinSeconds || m.DefaultSeconds > m.MaxSeconds ||
 		len(m.Resolutions) == 0 || len(m.Ratios) == 0 || !subset(m.Resolutions, registryResolutions) || !subset(m.Ratios, ccRatios) ||
@@ -278,6 +282,8 @@ func validCCFamilyV1(m ccModelSpec) bool {
 	switch m.Family {
 	case "seedance":
 		return m.ProtocolAdapter == "cc_seedance_v1" && m.SupportsFrames && m.FrameRefExclusive
+	case "wan":
+		return m.ProtocolAdapter == "cc_wan_v1" && m.SupportsFrames && m.FrameRefExclusive
 	case "happywan":
 		return m.ProtocolAdapter == "cc_happywan_v1" && m.SupportsFrames && m.FrameRefExclusive
 	case "kling":
@@ -296,6 +302,9 @@ func validCCFamilyV1(m ccModelSpec) bool {
 func requiredRegistryCapability(p VideoModelRegistryPayload) int {
 	required := p.RequiredCapability
 	for _, m := range p.Models {
+		if m.Family == "wan" || m.ProtocolAdapter == "cc_wan_v1" || m.HybridTargetModel != "" {
+			required = max(required, 6)
+		}
 		if m.Family == "happywan" || m.ProtocolAdapter == "cc_happywan_v1" || m.MaxReferenceImages > CCMaxReferenceImages {
 			required = max(5, required)
 		}
@@ -322,7 +331,7 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 	}
 	p.Models = slices.Clone(p.Models)
 	p.SKUs = slices.Clone(p.SKUs)
-	r := &registrySnapshot{id: id, version: version, payload: p, models: map[string]ccModelSpec{}, skus: map[string][]ccSKU{}}
+	r := &registrySnapshot{id: id, version: version, payload: p, hybridByTarget: map[string]string{}, models: map[string]ccModelSpec{}, skus: map[string][]ccSKU{}}
 	var ids []string
 	for _, m := range p.Models {
 		if err := validateCCSpec(m); err != nil {
@@ -332,7 +341,12 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 			return nil, errors.New("duplicate model")
 		}
 		r.models[m.ID] = m
-		if m.orderable() {
+		if target := m.HybridTargetModel; target != "" {
+			if r.hybridByTarget[target] != "" {
+				return nil, errors.New("duplicate hybrid target: " + target)
+			}
+			r.hybridByTarget[target] = m.ID
+		} else if m.orderable() {
 			ids = append(ids, m.ID)
 		}
 	}
@@ -408,4 +422,25 @@ func installRegistry(r *registrySnapshot) {
 	}
 	activeRegistry.Store(r)
 	recomputeCCPriceAlertsForRegistry(r)
+}
+
+func (r *registrySnapshot) backingID(model string) string {
+	if id := r.hybridByTarget[model]; id != "" {
+		return id
+	}
+	return model
+}
+func HybridCCBackingSpec(targetModel string) (ccModelSpec, bool) {
+	r := currentRegistry()
+	spec, ok := r.models[r.hybridByTarget[targetModel]]
+	return spec, ok && spec.orderable()
+}
+func IsHybridCCBackedModel(targetModel string) bool {
+	_, ok := HybridCCBackingSpec(targetModel)
+	return ok
+}
+func resolveCCSpecForJob(model string) (ccModelSpec, bool) {
+	r := currentRegistry()
+	spec, ok := r.models[r.backingID(model)]
+	return spec, ok && spec.orderable()
 }

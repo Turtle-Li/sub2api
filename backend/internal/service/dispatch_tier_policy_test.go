@@ -294,7 +294,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			raw := func(v any) string { b, e := json.Marshal(v); require.NoError(t, e); return string(b) }
 			exec := func(q string) { mock.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 1)) }
 			groups := func(g dispatchGroup) {
-				mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+				mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 			}
 			checks := func() {
 				groups(g)
@@ -756,7 +756,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 			},
 		}
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		for _, x := range nextSKUs {
@@ -930,7 +930,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 		defer func() { _ = db.Close() }()
 		d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		for _, pair := range []struct {
@@ -1007,7 +1007,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 			},
 		}
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		for _, pair := range []struct {
@@ -1090,7 +1090,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 			},
 		}
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(gDispatch.ID, gDispatch.Name, gDispatch.Managed, gDispatch.Canary, gDispatch.Revision, gDispatch.Rate, gDispatch.Independent, gDispatch.VideoRate, gDispatch.Factor, raw(gDispatch.Allow), raw(gDispatch.Cards), gDispatch.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(gDispatch.ID, gDispatch.Name, gDispatch.Managed, gDispatch.Canary, gDispatch.Revision, gDispatch.Rate, gDispatch.Independent, gDispatch.VideoRate, gDispatch.Factor, raw(gDispatch.Allow), raw(gDispatch.Cards), raw(gDispatch.HybridVideoPrices), gDispatch.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs("cc-sd2.5-t-720", 4.20).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
@@ -1124,7 +1124,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 		manualReq := req
 		manualReq.Proposal = "minsec-manual"
 		manualReq.Video.Updates = []dispatchUpdate{{Group: 50, Expected: gManual.Revision, Owner: "dispatch", Action: "keep"}}
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(gManual.ID, gManual.Name, gManual.Managed, gManual.Canary, gManual.Revision, gManual.Rate, gManual.Independent, gManual.VideoRate, gManual.Factor, raw(gManual.Allow), raw(gManual.Cards), gManual.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(gManual.ID, gManual.Name, gManual.Managed, gManual.Canary, gManual.Revision, gManual.Rate, gManual.Independent, gManual.VideoRate, gManual.Factor, raw(gManual.Allow), raw(gManual.Cards), raw(gManual.HybridVideoPrices), gManual.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v2", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs("cc-sd2.5-t-720", 4.20).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
@@ -1186,7 +1186,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 		defer func() { _ = db.Close() }()
 		d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("old-gw", "blue", "v3", 3, time.Now()).AddRow("new-gw", "green", "v4", 4, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs("cc-kling-4.5-1080", 0.25).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
@@ -1300,7 +1300,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 			},
 		}
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v4", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs("cc-sd2.5-720", 0.20).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
@@ -1378,7 +1378,7 @@ func TestDispatchV2DegradationBaselineUnquarantineAndUnifiedCooldown(t *testing.
 			},
 		}
 		raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
-		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), g.Updated))
+		mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
 		mock.ExpectQuery("SELECT process_id,slot").WillReturnRows(sqlmock.NewRows([]string{"id", "slot", "version", "capability", "last"}).AddRow("gateway", "api", "v4", RegistryCapability, time.Now()))
 		mock.ExpectQuery("SELECT count.*dispatch_idempotency").WillReturnRows(sqlmock.NewRows([]string{"count", "recent"}).AddRow(0, false))
 		mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs("cc-sd2.5-t-720", 4.20).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))

@@ -20,6 +20,7 @@ import (
 const origin = "https://api.meaicc.com"
 
 type Spec struct {
+	HybridTargetModel   string               `json:"hybrid_target_model,omitempty"`
 	ArchivedResolutions map[string]time.Time `json:"archived_resolutions,omitempty"`
 	PreDelist           string               `json:"pre_delist_status,omitempty"`
 	ReplacementModel    string               `json:"replacement_model,omitempty"`

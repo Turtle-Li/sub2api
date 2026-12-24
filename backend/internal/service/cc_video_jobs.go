@@ -155,6 +155,15 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 		}
 		k.Group = g
 	}
+	if IsGoodPutWanVideoModel(r.Model) {
+		if _, ok := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote); !ok {
+			return nil, errCCNotSent
+		}
+		k.Group = s.hybridGroup(ctx, k.Group, r.Model)
+		if k.Group == nil || r.Media.ValidateForModel(r.Model) != nil {
+			return nil, ErrCCQuoteChanged
+		}
+	}
 	factor, err := s.freshStudioVideoRate(ctx, &k)
 	if err != nil {
 		return nil, errCCNotSent
@@ -227,6 +236,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 // Input preparation can span a catalogue refresh. A reservation does not
 // authorize a removed SKU, newly restricted material, or a loss-making POST.
 func (r *registrySnapshot) canSendCC(a *Account, model string, p CCVideoPlan) bool {
+	model = r.backingID(model)
 	if !r.allowsSKU(a, model, p.UpstreamModel) || r.models[model].SpecSHA256 != p.SpecSHA256 {
 		return false
 	}
@@ -1130,4 +1140,74 @@ func (s *OpenAIGatewayService) PresignCCVideoURL(
 		ContentType: "video/mp4",
 		Filename:    filename,
 	}, nil
+}
+
+// The public model and funding grant stay GoodPut's. The private quote is used
+// only to revalidate the selected SKU before the reservation and POST.
+func (s *OpenAIGatewayService) hybridGroup(ctx context.Context, g *Group, model string) *Group {
+	spec, ok := HybridCCBackingSpec(model)
+	if !ok || g == nil || s.cfg == nil || !s.cfg.Gateway.CCVideoEnabled || !s.cfg.Gateway.GoodPutVideoWanEnabled {
+		return nil
+	}
+	copy := *g
+	if reader, ok := s.accountRepo.(interface {
+		CCDispatchCanary(context.Context, int64) (bool, error)
+	}); ok {
+		var err error
+		copy.DispatchCanary, err = reader.CCDispatchCanary(ctx, g.ID)
+		if err != nil {
+			return nil
+		}
+	}
+	if spec.Status == "canary" && !copy.DispatchCanary {
+		return nil
+	}
+	return &copy
+}
+func (s *OpenAIGatewayService) PrepareHybridCC(ctx context.Context, key *APIKey, r *CCVideoRequest, price float64, currency string) bool {
+	if s == nil || s.accountRepo == nil || key == nil || r == nil || !s.StudioModelGroup(key.Group, r.Model) {
+		return false
+	}
+	k := *key
+	k.Group = s.hybridGroup(ctx, k.Group, r.Model)
+	if k.Group == nil || r.Media.ValidateForModel(r.Model) != nil {
+		return false
+	}
+	spec, ok := HybridCCBackingSpec(r.Model)
+	if !ok || len([]rune(r.Prompt)) > spec.MaxPromptChars {
+		return false
+	}
+	for _, m := range r.Media {
+		if strings.HasPrefix(m.URL, "data:") && s.ccStore() == nil {
+			return false
+		}
+	}
+	factor, err := s.freshStudioVideoRate(ctx, &k)
+	if err != nil {
+		return false
+	}
+	byGroup, err := s.videoCatalogueAccounts(ctx, []videoCatalogueWallet{{&k, factor}})
+	if err != nil {
+		return false
+	}
+	d, quote := ccPriceTable(k.Group, r.Model, factor, byGroup[k.Group.ID]).quote(&k, r.Size, r.Seconds, r.hasVideo())
+	if !d.OK || d.BlockedByMarginFloor || d.Plan.FinalAmount != price || d.Plan.Currency != currency || quote == "" {
+		return false
+	}
+	r.QuoteID = quote
+	return true
+}
+
+// A nil job and a typed pre-dispatch error are both required. Never infer
+// safety from an HTTP status or the generic public video_unavailable code.
+func CCRejectedBeforeSend(j *DurableVideoJob, err error) bool {
+	if j != nil || err == nil || errors.Is(err, errCCUnconfirmed) {
+		return false
+	}
+	for _, e := range []error{errCCNotSent, ErrCCInputUnavailable, ErrCCInputUpload, ErrCCCatalogUnavailable, ErrCCQuoteChanged, ErrCCMarginFloorBlocked} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }

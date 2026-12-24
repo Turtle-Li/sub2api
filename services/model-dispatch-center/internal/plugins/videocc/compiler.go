@@ -68,6 +68,9 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			if base.Model.Family == "happywan" || base.Model.Adapter == "cc_happywan_v1" || base.Model.Images > 30 {
 				p.Required = max(p.Required, 5)
 			}
+			if id == wanID {
+				p.Required = max(p.Required, 6)
+			}
 			out = append(out, p)
 			continue
 		}
@@ -170,6 +173,9 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 		if base.Model.Family == "happywan" || base.Model.Adapter == "cc_happywan_v1" || base.Model.Images > 30 {
 			p.Required = max(p.Required, 5)
 		}
+		if id == wanID {
+			p.Required = max(p.Required, 6)
+		}
 		out = append(out, p)
 	}
 	return out, nil
@@ -264,7 +270,13 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		if !ok {
 			return p, policyReason("%s 找不到协议和变体一致的旧模板，无法安全推断规格。", list[0].SKU)
 		}
-		x, err := v.AI.extract(ctx, text.String(), t, c)
+		var x extraction
+		var err error
+		if family == "wan" {
+			x.Spec = t
+		} else {
+			x, err = v.AI.extract(ctx, text.String(), t, c)
+		}
 		if err != nil {
 			if errors.Is(err, errPolicy) {
 				return p, policyReason("%s（SKU %s）：%s", list[0].Tier, list[0].SKU, err)
@@ -297,6 +309,9 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 			if x.Granularity == "per_request" && !slices.ContainsFunc(additions, func(s SKU) bool { return s.Unit == "request" }) {
 				return p, policyReason("AI 判断按次，但 SKU %s 仅有按秒证据。", list[0].SKU) // unresolved evidence, never price a possible flat fee by the second
 			}
+			m.Mode = "per_second"
+		}
+		if family == "wan" {
 			m.Mode = "per_second"
 		}
 		p.Kind = "上线"
@@ -493,9 +508,23 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 	if len(m.ArchivedResolutions)+len(restored) > 0 {
 		p.Required = 3
 	}
-	advisorNote, e := v.tariffs(ctx, &p, &payload, b)
-	if e != nil {
-		return p, e
+	var advisorNote string
+	if m.HybridTargetModel != "" {
+		p.Required = max(p.Required, 6)
+		p.Risk = plugin.L2
+		p.Mode = "l2"
+		p.Action = "upsert_model"
+		payload.Updates = nil
+		if err := checkHybrid(payload, b.Groups, v.Rules.Floor()); err != nil {
+			return p, err
+		}
+		fmt.Fprintf(&summary, "CC 优先通道（绑定 %s，沿用现网售价，其余自动兜底 GoodPut）\n", m.HybridTargetModel)
+	} else {
+		var e error
+		advisorNote, e = v.tariffs(ctx, &p, &payload, b)
+		if e != nil {
+			return p, e
+		}
 	}
 	if slices.ContainsFunc(payload.SKUs, func(x SKU) bool { return x.Status == "disabled" }) {
 		p.Required = max(p.Required, 4)
@@ -586,6 +615,18 @@ func restore(obs []plugin.Observation, b baseline, proof json.RawMessage) (plugi
 	m.DelistedAt = nil
 	m.PlazaNoticeUntil = nil
 	v := Payload{Model: m, Dry: true, Updates: []Update{}}
+	if m.HybridTargetModel != "" {
+		if len(prev.Updates) != 0 || prev.Model.HybridTargetModel != m.HybridTargetModel {
+			return p, policyReason("原混合通道授权或目标不一致。")
+		}
+		v.Updates = nil
+		p.Required = 6
+		p.Video = plugin.JSON(v)
+		p.Diff = fmt.Sprintf("恢复 CC 优先通道（绑定 %s，沿用现网售价，其余自动兜底 GoodPut）", m.HybridTargetModel)
+		p.View = &plugin.CardView{Notes: []string{p.Diff}}
+		p.Summary = heading + p.Diff
+		return p, nil
+	}
 	ids := []int64{}
 	for _, u := range prev.Updates {
 		i := slices.IndexFunc(b.Groups, func(g Group) bool { return g.ID == u.ID })

@@ -14,6 +14,9 @@ import (
 var versionDigits = regexp.MustCompile(`[0-9]+`)
 
 func validDelist(p plugin.Proposal, v Payload) bool {
+	if v.Model.HybridTargetModel != "" && (len(v.Updates) > 0 || p.Required < 6) {
+		return false
+	}
 	if p.Mode != "l2" || p.Risk != plugin.L2 || v.Model.ID == "" || !v.Dry || len(v.SKUs) != 0 || v.ReplacementModel == v.Model.ID || v.PlazaNoticeDays != nil && (*v.PlazaNoticeDays < 0 || *v.PlazaNoticeDays > 90) {
 		return false
 	}
@@ -130,6 +133,13 @@ func (v *Plugin) delistProposal(o plugin.Observation, models []Spec, groups []Gr
 		window = 6 * time.Hour
 	}
 	payload := Payload{Model: m, Updates: []Update{}, Dry: true, ReplacementModel: pickReplacement(m, models), PlazaNoticeDays: &days}
+	if m.HybridTargetModel != "" {
+		days = 0
+		payload.ReplacementModel = ""
+		payload.Updates = nil
+		summary := fmt.Sprintf("停用 CC 优先通道 %s：全部 SKU 持续缺失。绑定 %s 继续由 GoodPut 提供，不改现网售价、白名单与历史任务。", m.ID, m.HybridTargetModel)
+		return plugin.Proposal{Kind: "通道下架", Diff: summary, View: &plugin.CardView{Notes: []string{summary}}, Domain: v.Domain(), Action: "delist_model", Mode: "l2", Risk: plugin.L2, Required: 6, Observations: []plugin.Observation{o}, Video: plugin.JSON(payload), Summary: heading + summary}, nil
+	}
 	var affected []int64
 	for _, g := range groups {
 		if !g.Managed || !slices.Contains(g.Allow, m.ID) {

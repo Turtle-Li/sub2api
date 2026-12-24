@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
 	"slices"
 	"strconv"
@@ -41,6 +42,7 @@ var ErrCCMarginFloorBlocked = errors.New("该视频档位或时长暂不可用�
 
 type DynamicCCModelSpec = ccModelSpec
 type ccModelSpec struct {
+	HybridTargetModel                   string               `json:"hybrid_target_model,omitempty"`
 	ID                                  string               `json:"id"`
 	Family                              string               `json:"family"`
 	ProtocolAdapter                     string               `json:"protocol_adapter"`
@@ -192,8 +194,8 @@ func ccModelSpecFor(model string) (ccModelSpec, bool) {
 }
 
 func IsCCVideoModel(model string) bool {
-	_, ok := ccModelSpecFor(model)
-	return ok
+	spec, ok := ccModelSpecFor(model)
+	return ok && spec.HybridTargetModel == ""
 }
 
 func ccDefaultSize(model string) string {
@@ -282,6 +284,7 @@ func (r *registrySnapshot) allowsSKU(a *Account, model, sku string) bool {
 	if !a.supportsCCVideo() {
 		return false
 	}
+	model = r.backingID(model)
 	m := r.models[model]
 	if !m.orderable() || !slices.ContainsFunc(r.skus[model], func(s ccSKU) bool { return s.ID == sku && (s.Status == "active" || s.Status == "canary") }) {
 		return false
@@ -428,7 +431,7 @@ type CCVideoPlan struct {
 
 func ValidCCReservation(j DurableVideoJob, g *Group, factor float64, accounts []VideoStudioCatalogueAccount) bool {
 	p := j.CCPlan
-	if !isVideoStudioModelOnly(g) || !slices.Contains(g.ModelAllowlist.Models, j.Model) || !IsCCVideoModel(j.Model) || j.GroupID != g.ID || j.Multiplier != factor || j.RelayOrigin != CCVideoOrigin {
+	if !isVideoStudioModelOnly(g) || !slices.Contains(g.ModelAllowlist.Models, j.Model) || (!IsCCVideoModel(j.Model) && !IsHybridCCBackedModel(j.Model)) || j.GroupID != g.ID || j.Multiplier != factor || j.RelayOrigin != CCVideoOrigin {
 		return false
 	}
 	idx := slices.Index(ccRatios, p.Ratio)
@@ -479,33 +482,51 @@ func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []Vide
 	return currentRegistry().priceTable(g, model, factor, accounts, skus)
 }
 func (r *registrySnapshot) priceTable(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount, skus []ccSKU) ccTariff {
+	model = r.backingID(model)
 	spec, known := r.models[model]
 	known = known && spec.orderable()
 	t := ccTariff{model: model, factor: factor, registry: r, spec: spec}
-	card := matchGroupModelPricing(g, model)
-	if !known || !finitePositiveVideoCost(factor) || card == nil || card.BillingMode != BillingModeVideo || card.Currency != PricingCurrencyCNY || !slices.Equal(card.Models, []string{model}) {
+	if !known || !finitePositiveVideoCost(factor) || g == nil {
 		return t
 	}
 	prices := map[string]float64{}
-	for _, v := range card.Intervals {
-		if spec.archivedPrice(v.TierLabel) {
-			continue
-		}
-		if _, dupe := prices[v.TierLabel]; dupe {
+	if target := spec.HybridTargetModel; target != "" {
+		if !slices.Contains(g.ModelAllowlist.Models, target) || (spec.Status == "canary" && !g.DispatchCanary) {
 			return t
 		}
-		if v.PerRequestPrice != nil && finitePositiveVideoCost(*v.PerRequestPrice) {
-			prices[v.TierLabel] = *v.PerRequestPrice
+		for _, res := range spec.Resolutions {
+			if v := LookupVideoModelPrice(g.VideoModelPrices, target, res); v != nil && finitePositiveVideoCost(*v) {
+				prices[res] = *v
+			}
 		}
-	}
-	// Single-resolution models (e.g. seedance-2.0 / seedance-2.0-fast) may store
-	// their per-second tariff in card.PerRequestPrice when no intervals are present.
-	if len(prices) == 0 && len(spec.Resolutions) == 1 && card.PerRequestPrice != nil && finitePositiveVideoCost(*card.PerRequestPrice) {
-		prices[spec.Resolutions[0]] = *card.PerRequestPrice
+	} else {
+		card := matchGroupModelPricing(g, model)
+		if card == nil || card.BillingMode != BillingModeVideo || card.Currency != PricingCurrencyCNY || !slices.Equal(card.Models, []string{model}) {
+			return t
+		}
+		for _, v := range card.Intervals {
+			if spec.archivedPrice(v.TierLabel) {
+				continue
+			}
+			if _, dupe := prices[v.TierLabel]; dupe {
+				return t
+			}
+			if v.PerRequestPrice != nil && finitePositiveVideoCost(*v.PerRequestPrice) {
+				prices[v.TierLabel] = *v.PerRequestPrice
+			}
+		}
+		// Single-resolution models (e.g. seedance-2.0 / seedance-2.0-fast) may store
+		// their per-second tariff in card.PerRequestPrice when no intervals are present.
+		if len(prices) == 0 && len(spec.Resolutions) == 1 && card.PerRequestPrice != nil && finitePositiveVideoCost(*card.PerRequestPrice) {
+			prices[spec.Resolutions[0]] = *card.PerRequestPrice
+		}
 	}
 	t.userPrices = prices
 	t.priceRevision = ccPriceRevision(model, prices, factor, r.id)
 	for _, sku := range skus {
+		if spec.HybridTargetModel != "" && sku.Status == "canary" && !g.DispatchCanary {
+			continue
+		}
 		if sku.Status == "archived" || !slices.Contains(spec.Resolutions, sku.Resolution) {
 			continue
 		}
@@ -943,6 +964,19 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 }
 
 func (m VideoStudioModel) ForReferenceVideo(video bool) VideoStudioModel {
+	if video && m.ID == GoodPutWan27R2VModel && m.MaxSeconds > goodPutWan27R2VWithVideoMaxSeconds {
+		m.MaxSeconds = goodPutWan27R2VWithVideoMaxSeconds
+		trim := func(row map[int]float64) map[int]float64 {
+			out := maps.Clone(row)
+			maps.DeleteFunc(out, func(sec int, _ float64) bool { return sec > m.MaxSeconds })
+			return out
+		}
+		m.Quotes = trim(m.Quotes)
+		m.SizeQuotes = maps.Clone(m.SizeQuotes)
+		for size, row := range m.SizeQuotes {
+			m.SizeQuotes[size] = trim(row)
+		}
+	}
 	if video && (m.Provider == "cc" || IsCCVideoModel(m.ID)) {
 		m.SizeQuotes = m.ReferenceVideoSizeQuotes
 		m.QuoteID = m.ReferenceVideoQuoteID

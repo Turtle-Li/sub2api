@@ -192,7 +192,7 @@ var ErrCCFramesAndReferencesConflict = errors.New("first_frame/last_frame cannot
 
 // Check roles before decoding media or reserving funds, including Studio's legacy fields.
 func (media CCMediaList) FramesAndReferencesConflict(model string, hasFrames, hasRefs bool) bool {
-	spec, ok := ccModelSpecFor(model)
+	spec, ok := resolveCCSpecForJob(model)
 	if !ok || !spec.FrameRefExclusive {
 		return false
 	}
@@ -216,7 +216,7 @@ func (media CCMediaList) ValidateForModel(model string) error {
 	if media.FramesAndReferencesConflict(model, false, false) {
 		return ErrCCFramesAndReferencesConflict
 	}
-	spec, ok := ccModelSpecFor(model)
+	spec, ok := resolveCCSpecForJob(model)
 	if !ok || (!spec.SupportsMedia && len(media) > 0) {
 		return errCCInvalid
 	}

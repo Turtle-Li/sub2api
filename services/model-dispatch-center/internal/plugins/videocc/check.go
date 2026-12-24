@@ -311,11 +311,50 @@ func (*Plugin) ValidateRevisions(p plugin.Proposal, plan plugin.Plan) bool {
 	}
 	var summary struct {
 		Checks []struct {
-			OK bool `json:"ok"`
+			Group int64  `json:"group_id"`
+			SKU   string `json:"primary_sku"`
+			OK    bool   `json:"ok"`
 		} `json:"primary_checks"`
 	}
 	if json.Unmarshal(p.Video, &v) != nil || json.Unmarshal(plan.Revisions, &rev) != nil {
 		return false
+	}
+	if v.Model.HybridTargetModel != "" && p.Action != "archive_model" && p.Action != "delist_model" {
+		var b baseline
+		if len(v.Updates) != 0 || p.Required < 6 || plan.Risk != "L2" || plan.Eligible || json.Unmarshal(p.Before, &b) != nil || json.Unmarshal(plan.Margin, &summary) != nil || len(summary.Checks) == 0 {
+			return false
+		}
+		if p.Action == "restore_model" {
+			v.SKUs = b.SKUs
+		}
+		type checkKey struct {
+			group int64
+			sku   string
+		}
+		expected := map[checkKey]bool{}
+		count := 0
+		for _, g := range b.Groups {
+			if hybridGroup(g, v.Model) {
+				count++
+				for _, sku := range v.SKUs {
+					if live(sku) {
+						expected[checkKey{g.ID, sku.ID}] = true
+					}
+				}
+				n, ok := rev.Groups[fmt.Sprintf("%d:%s", g.ID, v.Model.ID)]
+				if !ok || n != g.Revision {
+					return false
+				}
+			}
+		}
+		for _, check := range summary.Checks {
+			key := checkKey{check.Group, check.SKU}
+			if !check.OK || !expected[key] {
+				return false
+			}
+			delete(expected, key)
+		}
+		return count > 0 && count == len(rev.Groups) && len(expected) == 0
 	}
 	if p.Action == "archive_model" {
 		return plan.Risk == "L2" && !plan.Eligible && len(v.Updates) == 0 && rev.Groups != nil && len(rev.Groups) == 0
@@ -570,7 +609,7 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		return nil
 	}
 	bad := errors.New("主渠道加价地板或价卡保护校验失败")
-	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && p.Action != "restore_model" && p.Action != "archive_model" {
+	if json.Unmarshal(p.Video, &v) != nil || len(v.Updates) == 0 && v.Model.HybridTargetModel == "" && p.Action != "restore_model" && p.Action != "archive_model" {
 		return bad
 	}
 	var before baseline
@@ -619,6 +658,12 @@ func (src *Plugin) CheckPlan(p plugin.Proposal, f N) error {
 		v.SKUs = before.SKUs
 	}
 	floor := src.Rules.Floor()
+	if v.Model.HybridTargetModel != "" && p.Action != "archive_model" {
+		if p.Required < 6 || p.Risk != plugin.L2 || p.Mode != "l2" || !v.Dry {
+			return bad
+		}
+		return checkHybrid(v, before.Groups, floor)
+	}
 	groupFactors := map[int64]N{}
 	for _, g := range before.Groups {
 		if plugin.Positive(g.Factor) {
@@ -669,7 +714,7 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 		skus = b.SKUs
 	} else if p.Action == "restore_model" || p.Action == "archive_model" || p.Action == "adopt_manual_card" {
 		skus = b.SKUs
-	} else if len(v.Updates) == 0 {
+	} else if len(v.Updates) == 0 && v.Model.HybridTargetModel == "" {
 		return false
 	}
 	found := false
@@ -727,6 +772,15 @@ func (*Plugin) Verify(p plugin.Proposal, c plugin.MainCatalog, revs map[string]i
 			y.High = x.High
 			return reflect.DeepEqual(x, y)
 		}) {
+			return false
+		}
+	}
+	if want.HybridTargetModel != "" {
+		if len(v.Updates) > 0 {
+			return false
+		}
+		after := modelBase(reg, groups, want.ID)
+		if !reflect.DeepEqual(after.Groups, b.Groups) {
 			return false
 		}
 	}
@@ -857,4 +911,49 @@ func coverageAt(p Payload, res string, price Price, f, floorMarkup N) bool {
 		}
 	}
 	return true
+}
+
+func hybridGroup(g Group, m Spec) bool {
+	return g.Managed && (g.Enabled == nil || *g.Enabled) && slices.Contains(g.Allow, m.HybridTargetModel) && (m.Status != "canary" || g.Canary)
+}
+func checkHybrid(v Payload, groups []Group, floor N) error {
+	m := v.Model
+	if m.ID != wanID || m.Family != "wan" || m.Adapter != "cc_wan_v1" || m.HybridTargetModel != wanTarget || len(v.Updates) > 0 || len(m.Res) == 0 || m.Mode != "per_second" {
+		return policyReason("混合通道绑定或只读售价契约不符")
+	}
+	found := false
+	for _, g := range groups {
+		if !hybridGroup(g, m) {
+			continue
+		}
+		found = true
+		for _, res := range m.Res {
+			per := g.HybridVideoPrices[m.HybridTargetModel][res]
+			if !plugin.Positive(per) || !plugin.Positive(g.Factor) {
+				return policyReason("分组 #%d 缺少 %s 现网售价或倍率", g.ID, res)
+			}
+			seen := false
+			for _, sku := range v.SKUs {
+				if !live(sku) || sku.Res != res {
+					continue
+				}
+				seen = true
+				if sku.Model != m.ID || sku.Min < m.Min || sku.Max > m.Max || sku.Min > sku.Max || sku.Unit != "request" && sku.Unit != "second" || sku.Granularity != "per_"+sku.Unit || !plugin.Positive(sku.Cost) {
+					return policyReason("SKU %s 证据不完整", sku.ID)
+				}
+				// Sales accrue by second. For fixed and linear procurement the highest
+				// duration is the best case, so a failure there rules out the entire SKU.
+				if !FloorAt((Price{PerSec: per, Min: m.Min}).At(sku.Max), sku.at(sku.Max), g.Factor, floor) {
+					return policyReason("分组 #%d SKU %s 全时长低于成本加价地板，需停用", g.ID, sku.ID)
+				}
+			}
+			if !seen {
+				return policyReason("%s 缺少可用 SKU", res)
+			}
+		}
+	}
+	if !found {
+		return policyReason("缺少已授权的受管万相分组或灰度分组")
+	}
+	return nil
 }

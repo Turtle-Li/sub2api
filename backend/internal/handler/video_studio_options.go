@@ -94,3 +94,20 @@ func validateStudioReference(ctx context.Context, value string, kinds []string) 
 	}
 	return nil
 }
+
+// Opaque URLs have no trustworthy suffix. Only accept URLs minted for this request.
+type studioAssetKindsKey struct{}
+type studioAssetURIsKey struct{}
+
+func studioReferenceKind(ctx context.Context, model, value string) string {
+	if model == service.GoodPutWan27R2VModel && strings.HasPrefix(value, "https://") {
+		kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string)
+		switch kinds[value] {
+		case "video/mp4", "video/webm", "video/quicktime":
+			return "video"
+		case "image/jpeg", "image/png", "image/webp":
+			return "image"
+		}
+	}
+	return studioMediaKind(value)
+}

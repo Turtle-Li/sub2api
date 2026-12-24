@@ -397,6 +397,9 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	// return a signed URL if available or a tiny MIME-accurate placeholder data URL for accurate tier pricing.
 	if quoteOnly {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 5*time.Minute); err == nil && signed != "" {
+			if kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string); kinds != nil {
+				kinds[signed] = mimeType
+			}
 			return signed, audioDurationMS, nil
 		}
 		return fmt.Sprintf("data:%s;base64,AA==", mimeType), audioDurationMS, nil
@@ -406,6 +409,9 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	// so upstream video models fetch directly from private object storage without blowing RAM.
 	if strings.HasPrefix(mimeType, "video/") {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 15*time.Minute); err == nil && signed != "" {
+			if kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string); kinds != nil {
+				kinds[signed] = mimeType
+			}
 			return signed, audioDurationMS, nil
 		}
 		if item.ByteSize > maxInlineAssetBytes {
@@ -417,6 +423,9 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	// read directly from private object storage and emit standard data:<mime>;base64,... for upstream upload.
 	if item.ByteSize > maxInlineAssetBytes {
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 15*time.Minute); err == nil && signed != "" {
+			if kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string); kinds != nil {
+				kinds[signed] = mimeType
+			}
 			return signed, audioDurationMS, nil
 		}
 		return "", 0, service.ErrDigitalAssetFileTooLarge
@@ -513,6 +522,9 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 		resolvedCount := 0
 		resolvedAudioDurMS := 0
 		cache := make(map[string]string)
+		uris := map[string]string{}
+		assetCtx := context.WithValue(c.Request.Context(), studioAssetKindsKey{}, map[string]string{})
+		c.Request = c.Request.WithContext(context.WithValue(assetCtx, studioAssetURIsKey{}, uris))
 
 		var walk func(node any, parentKey, siblingType string) (any, error)
 		walk = func(node any, parentKey, siblingType string) (any, error) {
@@ -536,6 +548,9 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 				}
 				if audioDurMS > resolvedAudioDurMS {
 					resolvedAudioDurMS = audioDurMS
+				}
+				if strings.HasPrefix(materialized, "https://") {
+					uris[materialized] = v
 				}
 				cache[cacheKey] = materialized
 				return materialized, nil

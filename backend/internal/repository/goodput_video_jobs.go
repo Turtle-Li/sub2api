@@ -141,7 +141,7 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		return err
 	}
 	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable ||
-		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable)) {
+		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable && r.table != ccVideoTable)) {
 		return service.ErrGoodPutVideoGroup
 	}
 	if err := rejectTeamPrincipalTx(ctx, tx, job.UserID); err != nil {
@@ -379,11 +379,15 @@ func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) 
 			p.SpecSnapshot = string(job.SpecSnapshot)
 			var snap struct {
 				ModelSpec struct {
+					ID              string `json:"id"`
 					SpecSHA256      string `json:"spec_sha256"`
 					ProtocolAdapter string `json:"protocol_adapter"`
 				} `json:"model_spec"`
 			}
 			if json.Unmarshal(job.SpecSnapshot, &snap) == nil {
+				if snap.ModelSpec.ID != "" {
+					p.LogicalModel = snap.ModelSpec.ID
+				}
 				p.SpecSHA256 = snap.ModelSpec.SpecSHA256
 				p.ProtocolAdapter = snap.ModelSpec.ProtocolAdapter
 			}
@@ -567,6 +571,9 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 				st = service.MediaActivityStatusFailed
 				refund = service.MediaActivityRefundFull
 				errCode = "JOB_FAILED"
+				if r.table == goodPutVideoTable {
+					errDetail = service.GoodPutFailureDetail(ctx)
+				}
 				if r.table == ccVideoTable && job.FailureCode == "upstream_overloaded" {
 					errCode, errDetail, charged = job.FailureCode, service.VideoOverloadedMessage, new(float64)
 				}

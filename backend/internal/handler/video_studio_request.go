@@ -79,9 +79,12 @@ type studioSubmission struct {
 }
 
 func (q studioSubmission) parameters() *service.VideoStudioParameters {
+	return q.parametersForContext(context.Background())
+}
+func (q studioSubmission) parametersForContext(ctx context.Context) *service.VideoStudioParameters {
 	var kinds []string
 	for _, v := range q.References {
-		kinds = append(kinds, studioMediaKind(v))
+		kinds = append(kinds, studioReferenceKind(ctx, q.Model, v))
 	}
 	for _, v := range q.Media {
 		switch v.Type {
@@ -214,6 +217,22 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 		return q, errors.New("请检查模型、提示词或任务标识并刷新报价")
 	}
 	return q, nil
+}
+
+// The signature varies on every request. Bind retries to the authenticated
+// asset URI, not its ephemeral delivery credential.
+func (q studioSubmission) fingerprintForContext(ctx context.Context) string {
+	if q.Model == service.GoodPutWan27R2VModel {
+		if assets, _ := ctx.Value(studioAssetURIsKey{}).(map[string]string); len(assets) > 0 {
+			q.References = slices.Clone(q.References)
+			for i, v := range q.References {
+				if uri := assets[v]; uri != "" {
+					q.References[i] = uri
+				}
+			}
+		}
+	}
+	return q.fingerprint()
 }
 func (q studioSubmission) fingerprint() string {
 	b, _ := json.Marshal(q)
@@ -354,6 +373,10 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if q.seedanceConflict() {
 		return nil, errStudioSeedanceConflict
 	}
+	hasVideo := slices.ContainsFunc(q.References, func(v string) bool { return studioReferenceKind(ctx, q.Model, v) == "video" })
+	if err := service.ValidateGoodPutVideoIntentWithMedia(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0, hasVideo); err != nil {
+		return nil, err
+	}
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
 		return nil, formatVideoModelConstraintError(m, q.Seconds, q.Size)
 	}
@@ -417,9 +440,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0 && !m.SupportsCombinedFramesAndReferences) {
 		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考素材；两种模式不能混用")
 	}
-	if err := service.ValidateGoodPutVideoIntent(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0); err != nil {
-		return nil, err
-	}
+
 	if q.Seed != nil && (!m.SupportsSeed || *q.Seed < 0 || *q.Seed > 2147483647) {
 		return nil, errors.New("此模型不支持所选随机种子")
 	}
@@ -431,6 +452,9 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	}
 	if !cc {
 		for _, v := range q.References {
+			if kind := studioReferenceKind(ctx, q.Model, v); strings.HasPrefix(v, "https://") && kind != "" && slices.Contains(m.ReferenceKinds, kind) {
+				continue
+			}
 			if err := validateStudioReference(ctx, v, m.ReferenceKinds); err != nil {
 				return nil, err
 			}
@@ -495,7 +519,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 			media = append(media, service.CCVideoMedia{Type: "last_frame", URL: q.Last})
 		}
 		for _, v := range q.References {
-			media = append(media, service.CCVideoMedia{Type: "reference_" + studioMediaKind(v), URL: v})
+			media = append(media, service.CCVideoMedia{Type: "reference_" + studioReferenceKind(ctx, q.Model, v), URL: v})
 		}
 		if cc {
 			if q.Media == nil && media.ValidateForModel(q.Model) != nil {
@@ -532,5 +556,14 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if q.Model == service.KlingVideoModel && len(b) > service.WorkBuddyVideoRequestMaxBytes {
 		return nil, errors.New("可灵 3.0 的整个请求不能超过 4 MiB，请缩小图片")
 	}
+	if err == nil && q.Model == service.GoodPutWan27R2VModel {
+		if _, parseErr := service.ParseGoodPutVideoRequest("application/json", b); parseErr != nil {
+			return nil, errors.New("万相参考素材或参数无效，请检查格式、大小和时长")
+		}
+	}
 	return b, err
+}
+
+func (q studioSubmission) hybridCompatible() bool {
+	return q.Seed == nil && q.Audio == nil && (q.Watermark == nil || !*q.Watermark) && (q.PromptExtend == nil || !*q.PromptExtend)
 }

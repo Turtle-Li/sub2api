@@ -42,7 +42,7 @@ func (v *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.Upstre
 	return plugin.UpstreamSnapshot{Raw: b, Catalog: c, Evidence: []plugin.Evidence{{URL: endpoint, Domain: "meaicc.com", Hash: plugin.Hash(b), Summary: "CC public pricing"}}}, e
 }
 
-var Names = regexp.MustCompile(`^(?:cc-(?:sd|kling-?)[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*|(?:cc-)?happywan(?:-[0-9]+(?:\.[0-9]+)?)?(?:-(?:prime|fast|lite|pro|flash|nv|jm|ref))?(?:-t)?)-(480|720|1080|2160|4k)p?$`)
+var Names = regexp.MustCompile(`^(?:w3-(?:p-)?c[0-9]+|(?:cc-)?wan3(?:\.0)?(?:-t)?-(?:480|720|1080)p?|(?:cc-(?:sd|kling-?)[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*|(?:cc-)?happywan(?:-[0-9]+(?:\.[0-9]+)?)?(?:-(?:prime|fast|lite|pro|flash|nv|jm|ref))?(?:-t)?)-(480|720|1080|2160|4k)p?)$`)
 var suffix = regexp.MustCompile(`-(480|720|1080|2160|4k)p?$`)
 
 type detail struct {
@@ -65,14 +65,15 @@ type Card struct {
 }
 
 type Group struct {
-	Enabled  *bool    `json:"allowlist_enabled,omitempty"`
-	Revision int64    `json:"pricing_revision"`
-	ID       int64    `json:"group_id"`
-	Managed  bool     `json:"dispatch_managed"`
-	Canary   bool     `json:"dispatch_canary"`
-	Factor   N        `json:"min_effective_factor"`
-	Cards    []Card   `json:"price_cards"`
-	Allow    []string `json:"allowlist_models"`
+	HybridVideoPrices map[string]map[string]N `json:"hybrid_video_prices,omitempty"`
+	Enabled           *bool                   `json:"allowlist_enabled,omitempty"`
+	Revision          int64                   `json:"pricing_revision"`
+	ID                int64                   `json:"group_id"`
+	Managed           bool                    `json:"dispatch_managed"`
+	Canary            bool                    `json:"dispatch_canary"`
+	Factor            N                       `json:"min_effective_factor"`
+	Cards             []Card                  `json:"price_cards"`
+	Allow             []string                `json:"allowlist_models"`
 }
 
 type Update struct {

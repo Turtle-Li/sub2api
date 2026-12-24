@@ -765,7 +765,7 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 	for _, id := range g.ModelAllowlist.Models {
 		p := policy.Model(MediaStudioVideo, id)
 		spec, cc := registry.models[id]
-		if seen[id] || p.PlazaStatus == "hidden" || cc && !ccGroup || !cc && !slices.Contains(legacyVideoCatalogue[:], id) {
+		if seen[id] || spec.HybridTargetModel != "" || p.PlazaStatus == "hidden" || cc && !ccGroup || !cc && !slices.Contains(legacyVideoCatalogue[:], id) {
 			continue
 		}
 		seen[id] = true
@@ -798,7 +798,7 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 		// Approved removals are no longer in the allowlist. Append notices in
 		// registry order, without granting the group any new admission rights.
 		for _, spec := range registry.payload.Models {
-			if seen[spec.ID] || spec.Status != "delisted" {
+			if seen[spec.ID] || spec.HybridTargetModel != "" || spec.Status != "delisted" {
 				continue
 			}
 			if item, ok := plazaDelistedVideo(registry.studioModel(spec.ID), spec, policy.Model(MediaStudioVideo, spec.ID), now); ok {

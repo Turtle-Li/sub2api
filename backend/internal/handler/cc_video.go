@@ -39,6 +39,7 @@ func (h *OpenAIGatewayHandler) CCVideoGeneration(c *gin.Context) {
 }
 func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKey, r *service.CCVideoRequest) {
 	job, err := h.gatewayService.SubmitCCVideoJob(c.Request.Context(), key, r)
+	c.Set(hybridNotSentKey, service.CCRejectedBeforeSend(job, err))
 	switch {
 	case errors.Is(err, service.ErrCCCatalogUnavailable):
 		videoErrorWithReceipt(c, 503, "video_catalog_unavailable", service.ErrCCCatalogUnavailable.Error(), job)

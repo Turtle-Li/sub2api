@@ -52,9 +52,9 @@ func ccUnitFlagsConflict(unit string, hasReq, hasSec bool) bool {
 	return (unit == "request" && hasSec) || (unit == "second" && hasReq)
 }
 
-func isHappyWanCatalogID(id string) bool {
+func needsExplicitCCUnit(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
-	return strings.HasPrefix(low, "happywan-") || strings.HasPrefix(low, "cc-happywan-")
+	return isWanCatalogID(low) || strings.HasPrefix(low, "happywan-") || strings.HasPrefix(low, "cc-happywan-")
 }
 
 func parseCCCatalogExplicitUnit(unit, billing string, perSecond *bool) (string, bool) {
@@ -105,7 +105,7 @@ func parseCCCatalogExplicitUnit(unit, billing string, perSecond *bool) (string, 
 
 // ccSKUUnitAcceptable checks whether an upstream catalog entry's billing unit
 // agrees with the registered SKU. Any explicit mismatch or description unit
-// contradiction is rejected for all families; HappyWan additionally fails closed
+// contradiction is rejected for all families; HappyWan and Wan additionally fail closed
 // when all structured unit fields (per_second_billing, upstream_unit,
 // billing_granularity) are missing.
 func ccSKUUnitAcceptable(family string, sku ccSKU, entry ccCatalogEntry) bool {
@@ -118,7 +118,7 @@ func ccSKUUnitAcceptable(family string, sku ccSKU, entry ccCatalogEntry) bool {
 		}
 		return entry.UpstreamUnit == sku.UpstreamUnit
 	}
-	return family != "happywan"
+	return family != "happywan" && family != "wan"
 }
 
 // ccCatalogSnapshot holds the latest verified read-only snapshot from api.meaicc.com/api/pricing.
@@ -228,7 +228,7 @@ func isSeedanceCatalogName(name string) bool {
 			return true
 		}
 	}
-	return strings.Contains(low, "sd2") || strings.Contains(low, "sd-2") || strings.Contains(low, "seedance") || strings.Contains(low, "kling") || strings.Contains(low, "happywan")
+	return isWanCatalogID(low) || strings.Contains(low, "sd2") || strings.Contains(low, "sd-2") || strings.Contains(low, "seedance") || strings.Contains(low, "kling") || strings.Contains(low, "happywan")
 }
 
 func ccLiveUpstreamCost(price, ratio float64) float64 {
@@ -452,7 +452,7 @@ func parseCCVideoPricingResponseWithEvidence(r io.Reader) (*ccCatalogSnapshot, *
 		regUnit := knownUnits[name]
 		if unitConflict ||
 			ccUnitFlagsConflict(explicitUnit, descReq, descSec) ||
-			(isHappyWanCatalogID(name) && explicitUnit == "") ||
+			(needsExplicitCCUnit(name) && explicitUnit == "") ||
 			(regUnit != "" && (ccUnitFlagsConflict(regUnit, descReq, descSec) || (explicitUnit != "" && explicitUnit != regUnit))) {
 			markConflict()
 			continue
@@ -636,6 +636,7 @@ func ccCatalogSKUs(model string) []ccSKU {
 }
 func ccActiveSKUs(model string) []ccSKU { return currentRegistry().available(model, true) }
 func (r *registrySnapshot) available(model string, schedule bool) []ccSKU {
+	model = r.backingID(model)
 	if !r.models[model].orderable() {
 		return nil
 	}
@@ -853,7 +854,7 @@ func mergeStaleIsolationConflicts(prev, next *ccCatalogSnapshot) (map[string]boo
 		if registeredIDs[id] {
 			return
 		}
-		if isHappyWanCatalogID(id) && entry.UpstreamUnit == "" {
+		if needsExplicitCCUnit(id) && entry.UpstreamUnit == "" {
 			mergedConflicts[id] = true
 			return
 		}
@@ -942,7 +943,7 @@ func mergeStaleIsolationConflicts(prev, next *ccCatalogSnapshot) (map[string]boo
 			}
 			continue
 		}
-		if isHappyWanCatalogID(id) && ev.UpstreamUnit == "" {
+		if needsExplicitCCUnit(id) && ev.UpstreamUnit == "" {
 			mergedConflicts[id] = true
 			continue
 		}
@@ -1310,4 +1311,8 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 		out.Tiers[res] = tier
 	}
 	return out
+}
+
+func isWanCatalogID(id string) bool {
+	return strings.HasPrefix(id, "w3-") || strings.HasPrefix(id, "cc-wan3-") || strings.HasPrefix(id, "cc-wan3.0-") || strings.HasPrefix(id, "wan3-") || strings.HasPrefix(id, "wan3.0-")
 }

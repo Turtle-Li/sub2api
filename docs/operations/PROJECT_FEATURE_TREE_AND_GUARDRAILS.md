@@ -75,7 +75,7 @@ sub2api-src/
 │   │     ├── 上海中继：backend/cmd/image-delivery/main.go, backend/internal/pkg/shanghaidelivery/{protocol,server,fetch,fetch_source}.go, deploy/shanghai-image-delivery/
 │   │     ├── 原生桥：image-provider-bridge/（Python，stdin 传密钥）
 │   │     └── 前端/CLI：frontend/src/features/image-studio/, views/admin/ImageModelsView.vue, cli/internal/commands/image_download.go
-│   ├── 4b. Video Studio（5 通道视频：CC/Seedance/Kling4.5/HappyWan、HiAPI、GoodPut、WorkBuddy、Muse）
+│   ├── 4b. Video Studio（5 通道视频：CC/Seedance/Kling4.5/HappyWan/Wan 混合采购、HiAPI、GoodPut、WorkBuddy、Muse）
 │   │     ├── Core：backend/internal/server/routes/video_studio.go, handler/{video_studio*,video_failure,cc_video,seedance,hiapi_video,goodput_video,workbuddy_video,muse_video}.go, service/{video_studio*,video_billing*,cc_video*,hiapi_video*,goodput_video*,workbuddy_video*,muse_video}.go, repository/{video_studio*,cc_video_shanghai,ops_repo_*video*}.go
 │   │     ├── 核心表：video_studio_jobs, cc_video_jobs, cc_video_health_signals, hiapi_video_jobs, goodput_video_jobs, workbuddy_video_jobs, muse_studio_video_jobs
 │   │     └── 前端/CLI：frontend/src/features/video-studio/, cli/internal/commands/{video_catalog,video_media}.go
@@ -188,6 +188,10 @@ sub2api-src/
 - **会员等级 1..6 配额表双处硬编码**：`backend/internal/repository/media_cloud.go:221-238` 与 `service/digital_asset.go:74-90`（调整等级数时需同步）。
 - **Gateway 纯文本小上限路由表 & Dispatch PriceWatch `wan/*` 清单**：`backend/internal/server/routes/gateway.go:44-50`、`services/model-dispatch-center/internal/pricewatch/watcher.go:36-70`。
 - **OpenAI Image 同步/批量共用防重放与安全拒绝护栏（有意保留的安全护栏）**：`backend/internal/service/{openai_gateway_upstream_errors.go,openai_images.go,openai_images_responses.go,batch_image_provider_openai.go}` 与 `handler/openai_images.go`（同步 `/v1/images/*` 与批量生图共用 `shouldFailoverOpenAIImageHTTPResponse` + `IsOpenAIImageFailoverAllowed`；中英文安全审核拒绝与含 `data`/`output`/`task_id` 响应永不切换重放；官方按张计费 API Key 的模糊 502/524、截断超长错误体、Admin passthrough 改写状态码与请求发出后的 `io.ErrUnexpectedEOF` 严禁自动重放防双扣费；仅明确第三方中转/公益站完整网关错或 OAuth 订阅流显式无图错误帧允许切号）。
+- **万相混合采购与素材守卫（Capability v6）**：
+  - `cc_video_registry.go` / `dispatch_plan.go` / `videocc`：`cc_wan_v1` 的 `wan-3.0` 用 `hybrid_target_model` 绑定 `wan/wan3.0-video`，不单独展示或授权，只读 `hybrid_video_prices`，不改零售价。结构化计费单位缺失或冲突立即隔离；按分组最低有效倍率检查每个 SKU 有盈利窗口，运行时仍逐秒执行 30% 成本加价地板。
+  - `video_studio.go` / `cc_video_jobs.go`：公开模型与报价保持不变，CC 仅在可用且同价时优先；仅有明确未发证明且无回执、无审核、无 CC 流水时才可原子换车道。`ccv_` / `gpv_` 查询下载、归档、退款不可混用，502 和未确认请求禁止重放。
+  - `goodput_wan_video.go` / `goodput_video.go`：`wan/wan2.7-r2v` 含视频 2–10 秒，仅图 2–15 秒。内联 MP4、WebM、QuickTime 校验类型及 8 MiB 上限后暂存私有 COS `<prefix>/goodput-inputs/<id>/<idx>`，签发 1 小时 HTTPS URL；未发或明确拒单时限时清理，未确认不删。不得信任客户端自填的签名 URL。失败信息脱敏并限制 200 字符，外部只显示通用失败文案。
 - **HappyWan 能力边界、GPT 自愈权限与 CC 采购目录旧快照隔离护栏（有意保留的安全护栏）**：
   - **HappyWan Capability v5 & 50 图家族隔离**：`backend/internal/service/cc_video_registry.go`（协议适配器 `cc_happywan_v1` + Capability v5，要求先升级东京 Core 全实例再发调度中心）、`backend/internal/service/{video_studio.go,cc_video_registry.go,cc_video_request.go}`（HappyWan 限 50 张参考图、Seedance 维持 30 张；仅允许 `https://api.meaicc.com` 固定源站）。
   - **GPT 自愈边界与原始 L3 硬阻断**：`services/model-dispatch-center/internal/plugins/videocc/{remediator.go,compiler.go,normalize.go}` & `internal/kernel/{gates.go,publisher.go}`（存在模型级原始 L3 时零次调用 AI 直接生成 L3 阻断；自愈仅可收缩能力/按严格方向判断停用退化 SKU/发起 L2 审批提案，不可直接修改零售价；`adopt_manual_card` 仅允许托管已解锁、CNY、视频计费且有客观破地板/时长变化证据的人工价卡，Apply 侧在 `dispatch_apply.go` 校验版本哈希且不误回滚未改价的纯托管动作）。

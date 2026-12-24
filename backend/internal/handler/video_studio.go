@@ -23,11 +23,13 @@ const studioPreparedKey = "video_studio_dispatch"
 const ccVideoLimitMessage = "CC 模型每组或每个 API Key 最多同时生成 5 个视频，请等待已有任务完成"
 
 type studioDispatch struct {
-	job       service.VideoStudioJob
-	body      []byte
-	duplicate bool
-	price     float64
-	currency  string
+	job          service.VideoStudioJob
+	body         []byte
+	hybrid       *service.CCVideoRequest
+	fallbackBody []byte
+	duplicate    bool
+	price        float64
+	currency     string
 }
 
 func studioStop(c *gin.Context, status int, msg string) { c.Abort(); response.Error(c, status, msg) }
@@ -300,7 +302,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		studioStop(c, 400, err.Error())
 		return
 	}
-	fingerprint := q.fingerprint()
+	fingerprint := q.fingerprintForContext(ctx)
 	var existing service.VideoStudioJob
 	err = service.ErrVideoStudioNotFound
 	if !quoteOnly {
@@ -351,7 +353,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			return
 		}
 	}
-	hasVideo := q.Media.HasVideo() || slices.ContainsFunc(q.References, func(value string) bool { return studioMediaKind(value) == "video" })
+	hasVideo := q.Media.HasVideo() || slices.ContainsFunc(q.References, func(value string) bool { return studioReferenceKind(ctx, q.Model, value) == "video" })
 	if service.CCVideoCatalogUnavailable(q.Model, q.Size, hasVideo) {
 		studioStop(c, http.StatusServiceUnavailable, service.ErrCCCatalogUnavailable.Error())
 		return
@@ -454,13 +456,32 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				}
 			})
 		}
-		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
+		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parametersForContext(ctx)}
 		if service.IsCCVideoModel(q.Model) {
 			j.Lane = service.VideoLaneCC
 		} else if service.IsDigitalHumanVideoModel(q.Model) {
 			j.Lane = service.VideoLaneDigitalHuman
 		}
-		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
+		prepared := studioDispatch{job: j, body: body, price: price, currency: m.Currency}
+		if !quoteOnly && h.cfg.Gateway.CCVideoEnabled && service.IsHybridCCBackedModel(q.Model) && q.hybridCompatible() {
+			key, _ := middleware.GetAPIKeyFromContext(c)
+			if j.KeyID == service.VideoStudioWalletSlot {
+				key = nil
+				if grants, e := h.apiKeyService.VideoStudioWalletGrants(ctx, user, []int64{j.GroupID}); e == nil && len(grants) == 1 {
+					key = grants[0]
+				}
+			}
+			var r service.CCVideoRequest
+			if studioGrantOwner(key, j) && json.Unmarshal(body, &r) == nil && h.gatewayService.PrepareHybridCC(ctx, key, &r, price, m.Currency) {
+				if data, e := json.Marshal(r); e == nil {
+					prepared.hybrid = &r
+					prepared.fallbackBody = body
+					prepared.body = data
+					prepared.job.Lane = service.VideoLaneCC
+				}
+			}
+		}
+		c.Set(studioPreparedKey, prepared)
 		return
 	}
 	if delisted, cooling := service.CCVideoUpstreamStatus(q.Model); delisted || cooling {
@@ -651,7 +672,7 @@ func studioCreateEndpoint(j service.VideoStudioJob) (service.GrokMediaEndpoint, 
 	switch {
 	case j.Lane == service.VideoLaneDigitalHuman && service.IsDigitalHumanVideoModel(j.Model):
 		return "", true // Digital human has its own dispatcher.
-	case j.Lane == service.VideoLaneCC && service.IsCCVideoModel(j.Model):
+	case j.Lane == service.VideoLaneCC && (service.IsCCVideoModel(j.Model) || service.IsHybridCCBackedModel(j.Model)):
 		return service.CCVideoCreate, true
 	case j.Lane != "":
 		return "", false
@@ -696,6 +717,11 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		return
 	}
 	ep, supported := studioCreateEndpoint(p.job)
+	// A prepared hybrid request can lose its backing before claim. Revalidate
+	// through SubmitCCVideoJob so only a proven pre-send rejection can reroute it.
+	if p.hybrid != nil && p.job.Lane == service.VideoLaneCC && p.hybrid.Model == p.job.Model && service.IsGoodPutWanVideoModel(p.job.Model) {
+		ep, supported = service.CCVideoCreate, true
+	}
 	if !supported {
 		UnsupportedVideoLane(c)
 		return
@@ -724,7 +750,29 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	} else {
 		r = studioJSON(c, func() { h.handleGrokMedia(c, ep, "") })
 	}
-	receipt, state, review := studioCreateOutcome(p.job.Model, r)
+	receipt, state, review := p.createOutcome(r)
+	if p.allowGoodPutFallback(r, receipt, review, c.GetBool(hybridNotSentKey)) {
+		switcher, ok := store.(interface {
+			ResetHybridVideoLane(context.Context, service.VideoStudioJob) (bool, error)
+		})
+		if !ok {
+			studioStop(c, 503, service.VideoReviewMessage)
+			return
+		}
+		changed, e := switcher.ResetHybridVideoLane(ctx, p.job)
+		if e != nil || !changed {
+			studioStop(c, 503, service.VideoReviewMessage)
+			return
+		}
+		p.job.Lane = ""
+		p.body = p.fallbackBody
+		p.fallbackBody = nil
+		p.hybrid = nil
+		c.Set(studioPreparedKey, p)
+		requestmodel.ResetRequestBody(c.Request, p.body)
+		r = studioJSON(c, func() { h.handleGrokMedia(c, service.GoodPutVideoCreate, "") })
+		receipt, state, review = p.createOutcome(r)
+	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := store.UpdateVideoStudioJob(save, p.job.UserID, p.job.ID, receipt, state, review); err != nil {
@@ -1173,7 +1221,7 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 		if service.IsDigitalHumanVideoModel(model) {
 			matches = service.IsDigitalHumanVideoTaskID(id)
 		} else if service.IsGoodPutWanVideoModel(model) {
-			matches = service.IsGoodPutVideoTaskID(id)
+			matches = service.IsGoodPutVideoTaskID(id) || service.IsCCVideoTaskID(id)
 		} else {
 			matches = service.IsCCVideoTaskID(id)
 		}
@@ -1187,7 +1235,7 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	case "processing", "in_progress", "running":
 		return "running", false
 	case "completed":
-		return "completed", service.IsGoodPutVideoModel(model) && r.payload.Usage.Seconds <= 0
+		return "completed", service.IsGoodPutVideoTaskID(id) && r.payload.Usage.Seconds <= 0
 	case "failed":
 		return "failed", false
 	case "review":
@@ -1197,9 +1245,19 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	}
 	return "", false
 }
+func (p studioDispatch) createOutcome(r studioResult) (string, string, bool) {
+	if service.IsGoodPutWanVideoModel(p.job.Model) && r.payload.ID != "" {
+		valid := p.job.Lane == service.VideoLaneCC && service.IsCCVideoTaskID(r.payload.ID) || p.job.Lane == "" && service.IsGoodPutVideoTaskID(r.payload.ID)
+		if !valid {
+			return "", "uncertain", false
+		}
+	}
+	return studioCreateOutcome(p.job.Model, r)
+}
+
 func studioCreateOutcome(model string, r studioResult) (string, string, bool) {
 	// Unlike polling a stored receipt, creation must match a live CC model.
-	if service.IsCCVideoTaskID(r.payload.ID) && !service.IsCCVideoModel(model) {
+	if service.IsCCVideoTaskID(r.payload.ID) && !service.IsCCVideoModel(model) && !service.IsGoodPutWanVideoModel(model) {
 		return "", "uncertain", false
 	}
 	if state, review := studioReceiptState(model, r.payload.ID, r); state != "" {
@@ -1212,7 +1270,7 @@ func studioCreateOutcome(model string, r studioResult) (string, string, bool) {
 	// rejection from a generic upstream 5xx, malformed receipt, or timeout.
 	switch r.errorKind() {
 	case "video_input_upload_failed", "video_input_unavailable", "video_catalog_unavailable":
-		if service.IsCCVideoModel(model) && service.IsCCVideoTaskID(r.payload.ID) {
+		if (service.IsCCVideoModel(model) || service.IsGoodPutWanVideoModel(model)) && service.IsCCVideoTaskID(r.payload.ID) {
 			return r.payload.ID, "failed", false
 		}
 		return "", "failed", false
@@ -1226,4 +1284,17 @@ func studioCreateOutcome(model string, r studioResult) (string, string, bool) {
 		return "", "failed", false
 	}
 	return "", "uncertain", false
+}
+
+const hybridNotSentKey = "studio.hybrid.cc_not_sent"
+
+func (p studioDispatch) allowGoodPutFallback(r studioResult, receipt string, review, notSent bool) bool {
+	if !notSent || p.job.Lane != service.VideoLaneCC || len(p.fallbackBody) == 0 || !service.IsGoodPutWanVideoModel(p.job.Model) || receipt != "" || r.payload.ID != "" || review || r.payload.Status == "review" || r.status == 502 || r.status < 400 {
+		return false
+	}
+	switch r.errorKind() {
+	case "video_unavailable", "video_catalog_unavailable", "video_no_eligible_account", "cc_video_no_eligible_account", "video_input_unavailable", "video_input_upload_failed", "quote_changed", "video_quote_changed", "margin_floor_blocked", "video_tier_temporarily_unavailable":
+		return true
+	}
+	return false
 }

@@ -26,10 +26,20 @@ func modelBase(reg Registry, groups []Group, id string) baseline {
 		if len(g.Cards) == 0 {
 			g.Cards = nil
 		}
-		if slices.Contains(g.Allow, id) {
-			g.Allow = []string{id}
+		if id == wanID {
+			if prices := g.HybridVideoPrices[wanTarget]; prices != nil {
+				g.HybridVideoPrices = map[string]map[string]N{wanTarget: prices}
+			} else {
+				g.HybridVideoPrices = nil
+			}
+			g.Allow = slices.DeleteFunc(slices.Clone(g.Allow), func(v string) bool { return v != wanTarget && v != id })
 		} else {
-			g.Allow = nil
+			g.HybridVideoPrices = nil
+			if slices.Contains(g.Allow, id) {
+				g.Allow = []string{id}
+			} else {
+				g.Allow = nil
+			}
 		}
 		base.Groups = append(base.Groups, g)
 	}

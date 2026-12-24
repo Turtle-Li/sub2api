@@ -157,7 +157,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	var hiAPIJob *service.DurableVideoJob
 	switch {
 	case endpoint == service.CCVideoCreate:
-		ccRequest, err = service.ParseCCVideoRequest(contentType, body)
+		v, _ := c.Get(studioPreparedKey)
+		prepared, _ := v.(studioDispatch)
+		if prepared.hybrid != nil && prepared.job.Lane == service.VideoLaneCC && prepared.job.Model == prepared.hybrid.Model {
+			ccRequest = prepared.hybrid
+		} else {
+			ccRequest, err = service.ParseCCVideoRequest(contentType, body)
+		}
 		if err != nil {
 			h.errorResponse(c, 400, "invalid_request_error", err.Error())
 			return

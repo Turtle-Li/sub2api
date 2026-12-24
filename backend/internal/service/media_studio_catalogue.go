@@ -124,7 +124,7 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 	registry := currentRegistry()
 	ids := append([]string(nil), registry.catalogue...)
 	for _, spec := range registry.payload.Models {
-		if spec.Status == "delisted" {
+		if spec.Status == "delisted" && spec.HybridTargetModel == "" {
 			ids = append(ids, spec.ID)
 		}
 	}

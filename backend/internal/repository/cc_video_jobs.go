@@ -41,13 +41,15 @@ func verifyCCReservation(ctx context.Context, tx *sql.Tx, j *service.DurableVide
 	}
 	var raw []byte
 	var row dbent.Group
-	if err := tx.QueryRowContext(ctx, `SELECT video_studio_directory_card(g) FROM groups g WHERE id=$1 FOR SHARE`, j.GroupID).Scan(&raw); err != nil {
+	var canary bool
+	if err := tx.QueryRowContext(ctx, `SELECT video_studio_directory_card(g),g.dispatch_canary FROM groups g WHERE id=$1 FOR SHARE`, j.GroupID).Scan(&raw, &canary); err != nil {
 		return err
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &row) != nil {
 		return service.ErrCCQuoteChanged
 	}
 	g := groupEntityToService(&row)
+	g.DispatchCanary = canary
 	factor := g.RateMultiplier
 	if g.VideoRateIndependent {
 		factor = g.VideoRateMultiplier
@@ -306,4 +308,10 @@ func (r videoJobLedger) FinishCCCleanup(ctx context.Context, id string) error {
 
 func (r videoJobLedger) CCStudioJob(ctx context.Context, user int64, id string) (service.VideoStudioJob, error) {
 	return readStudioRow(r.db.QueryContext(ctx, studioJobSelect+` AND j.id=$2 AND j.api_key_id=0`, user, id))
+}
+
+func (r *accountRepository) CCDispatchCanary(ctx context.Context, id int64) (bool, error) {
+	var canary bool
+	err := scanSingleRow(ctx, r.sql, "SELECT dispatch_canary FROM groups WHERE id=$1 AND deleted_at IS NULL", []any{id}, &canary)
+	return canary, err
 }

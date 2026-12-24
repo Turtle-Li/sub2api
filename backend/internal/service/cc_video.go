@@ -68,7 +68,8 @@ type CCVideoRequest struct {
 func (r CCVideoRequest) hasVideo() bool { return r.Media.HasVideo() }
 
 func (r CCVideoRequest) Info() GrokMediaRequestInfo {
-	res, ratio := ccCanvas(r.Model, r.Size)
+	spec, _ := resolveCCSpecForJob(r.Model)
+	res, ratio := spec.canvas(r.Size)
 	info := GrokMediaRequestInfo{Model: r.Model, Prompt: r.Prompt, Size: r.Size, Resolution: res, AspectRatio: ratio, DurationSeconds: r.Seconds}
 	for _, m := range r.Media {
 		if m.Type == "first_frame" || m.Type == "last_frame" || m.Type == "reference_image" {

@@ -62,6 +62,9 @@ func upstreamCoverage(z Payload, b baseline, obs []plugin.Observation) error {
 		if !present {
 			return policyReason("声明的 %s 档位在上游目录中已缺失可用通道（如 %s），无法通过主站路由预检；请确认是否下架该档位或核查账号策略。%s", r, skuNames(b.SKUs, r), suffix)
 		}
+		if m.HybridTargetModel != "" {
+			continue
+		}
 		if !all && tierPayload(z, r, b).Model.Videos > 0 {
 			return policyReason("%s 档位缺少支持参考视频(all)的通道（当前声明最多 %d 段参考视频，但上游候选均为 0 视频）；原通道 %s 缺失或已不支持参考视频，需确认是否调整模型视频参考上限或补充支持视频的通道。%s", r, m.Videos, skuNames(slices.DeleteFunc(slices.Clone(b.SKUs), func(x SKU) bool { return x.Material != "all" }), r), suffix)
 		}

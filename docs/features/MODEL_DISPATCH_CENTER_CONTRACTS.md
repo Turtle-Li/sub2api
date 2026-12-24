@@ -70,13 +70,13 @@
 ### 2.2 `GET /api/v1/admin/dispatch/capabilities`
 ```json
 {
-  "registry_capability_version": 2,
-  "min_online_capability_version": 2,
+  "registry_capability_version": 6,
+  "min_online_capability_version": 6,
   "online_processes": [
-    {"process_id": "green-1", "slot": "green", "binary_version": "v1.0.0", "registry_capability_version": 2, "last_seen": "2026-12-18T12:00:00Z"}
+    {"process_id": "green-1", "slot": "green", "binary_version": "v1.0.0", "registry_capability_version": 6, "last_seen": "2026-12-18T12:00:00Z"}
   ],
   "video_cc": {
-    "protocol_adapters": ["cc_seedance_v1", "cc_kling_v1"],
+    "protocol_adapters": ["cc_seedance_v1", "cc_kling_v1", "cc_happywan_v1", "cc_wan_v1"],
     "resolutions": ["480p", "720p", "1080p", "4k"],
     "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
     "materials": ["nv", "all"],
@@ -114,6 +114,7 @@
       "min_effective_factor": 0.85,
       "allowlist_enabled": true,
       "allowlist_models": ["seedance-2.5", "kling-4.5"],
+      "hybrid_video_prices": {"wan/wan3.0-video": {"480p": 0.30, "720p": 0.60, "1080p": 1.20}},
       "price_cards": [
         {
           "model_id": "seedance-2.5",
@@ -423,6 +424,14 @@ LLM Plan 独立提交，`model` 接受 2–128 个字符，首位字母或数字
 }
 ```
 状态机：`draft | canary | active | delisted | archived`（永不物理删除；仅 `active`/`canary` 可下单，`delisted`/`archived` 仍可查、可轮询、可下载、可结算）。
+
+#### Capability v6：万相混合采购通道
+
+- `family=wan`、`protocol_adapter=cc_wan_v1` 或非空 `hybrid_target_model` 要求所有在线 Core 至少支持 v6。仅 Wan 可绑定已有 GoodPut Wan 目标，目标唯一。`wan-3.0` 绑定 `wan/wan3.0-video`，只在管理侧显示；工作台、公开目录与账单沿用目标 ID。协议固定使用 CC 源站，首尾帧与参考素材互斥，不沿用 HappyWan 扩图额度。
+- 调度中心将 `w3-c1`、`w3-p-c1` 等短名和 `[cc-]wan3[.0][-t]-<分辨率>[p]` 归入同一逻辑模型。短名描述必须恰含一个 480p、720p 或 1080p 和明确的合法时长范围。与 HappyWan 一样，须有 `per_second_billing`、`upstream_unit`、`billing_granularity` 至少一种一致的结构化单位证据；缺失、相互冲突或描述相悖即隔离，不推测成本单位。
+- `video_groups[].hybrid_video_prices` 是 `groups.video_model_prices` 的 Wan 只读投影。混合提案须 L2，`group_updates` 为空，不写 `model_pricing`、不调整白名单，也不创建重复售价。按已授权受管分组的 `min_effective_factor` 计算每个 SKU 的 `primary_checks` 和 `fallback_windows`；仅需覆盖目标分辨率子集。按次和按秒采购均须至少有一个时长达到 30% **成本加价率**，全时长亏损则阻断。示例：倍率 1、720p 售价 0.60 元/秒、采购 3.50 元/次时，5–7 秒走 GoodPut，8–30 秒可走 CC；1080p 售价 1.20 元/秒、采购 4 元/次时，5–30 秒可走 CC。
+- 提交时须模型 active 或分组获准 canary、账号策略匹配逻辑模型、实时目录与售价币种一致、素材可用。指定 seed、audio 或启用水印/扩写直接走 GoodPut。CC 预留及交付使用公开任务模型，计划保留逻辑模型、SKU 和快照；激活时补齐外键身份，不增加 SQL 迁移。查询、下载和终态处理依持久化车道与回执隔离，不依赖当前是否仍开放新建。
+- 只允许已证实未发、无回执、非审核且白名单同步错误通过原子条件更新将 `lane=cc` 改为空。任何不确定结果、502、已有 CC 流水或回执均不得跨通道重放。GoodPut `wan/wan2.7-r2v` 含参考视频限制 2–10 秒，仅图 2–15 秒；内联视频校验 MIME/魔数与 8 MiB 限额后暂存到私有 COS，签发 1 小时 HTTPS 地址，明确拒单或未发时限时清理。失败诊断仅经脱敏限长后进入日志与活动摘要，不改公众错误。
 
 ### 3.2 `/video/models` 与 `CCVideoAdminRoutingStatus` 动态下发字段（供前端与 CLI 消费）
 `VideoStudioModel`（`/video/models` 单项 JSON）必须完整包含以下动态能力字段，使前端（`VideoComposer.vue`、`catalogueCache.ts`、`api.ts`、`VideoModelPicker.vue`）和 CLI（`video_media.go`）无需任何模型 ID 硬编码：

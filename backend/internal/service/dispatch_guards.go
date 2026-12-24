@@ -232,6 +232,9 @@ func isAutoUnavailableAction(old, next *registrySnapshot, req dispatchProposal, 
 	if req.Domain != "video.cc" || req.Video == nil || old == nil || next == nil {
 		return false
 	}
+	if old.models[req.Video.Model.ID].HybridTargetModel != "" && len(req.Video.Updates) > 0 {
+		return false
+	}
 	if req.Action == "delist_model" {
 		return len(req.Video.SKUs) == 0 && !slices.ContainsFunc(req.Video.Updates, func(u dispatchUpdate) bool {
 			return u.Action != "remove" || len(u.Tiers) != 0 || u.CardRevision != nil || u.CardHash != ""

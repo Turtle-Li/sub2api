@@ -708,7 +708,7 @@ func compactOneLine(s string, maxRunes int) string {
 }
 
 func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observation, reg Registry, b baseline, c mainclient.Capabilities, failure string) (p plugin.Proposal, ok bool, deferred bool, aiNote string) {
-	if len(list) == 0 || b.Model.ID == "" || list[0].NewModel || list[0].Missing || list[0].CleanupKey != "" {
+	if b.Model.HybridTargetModel != "" || len(list) == 0 || b.Model.ID == "" || list[0].NewModel || list[0].Missing || list[0].CleanupKey != "" {
 		return plugin.Proposal{}, false, false, ""
 	}
 	// Never let AI filter, defer, or transform batches containing any raw L3
@@ -1004,7 +1004,7 @@ func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observatio
 // Remediate implements plugin.Remediator for post-Plan main-site refusals (e.g.
 // account_route_unavailable, no_profitable_route, primary_margin_floor, MANUAL_OWNED_CARD).
 func (v *Plugin) Remediate(ctx context.Context, obs []plugin.Observation, c plugin.MainCatalog, prev plugin.Proposal, failure string) (plugin.Proposal, bool, error) {
-	if prev.Remediated || len(obs) == 0 || obs[0].NewModel || obs[0].Missing || obs[0].CleanupKey != "" {
+	if prev.Remediated || len(obs) == 0 || obs[0].Model == wanID || obs[0].NewModel || obs[0].Missing || obs[0].CleanupKey != "" {
 		return plugin.Proposal{}, false, nil
 	}
 	if slices.ContainsFunc(obs, func(o plugin.Observation) bool { return o.Risk >= plugin.L3 || o.ModelHasRawL3 }) {

@@ -24,7 +24,7 @@ func short(x string) string {
 	return x
 }
 
-var identity = regexp.MustCompile(`^(seedance|kling|happywan)-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
+var identity = regexp.MustCompile(`^(seedance|kling|happywan|wan)-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
 
 func variant(id string) string {
 	p := identity.FindStringSubmatch(id)
@@ -36,6 +36,9 @@ func variant(id string) string {
 func adapter(family string) string { return "cc_" + family + "_v1" }
 
 func builtinFamilyTemplate(family string) (Spec, bool) {
+	if family == "wan" {
+		return Spec{ID: wanID, Family: "wan", Adapter: adapter(family), Origin: origin, Status: "active", HybridTargetModel: wanTarget, Mode: "per_second", Priority: 27, Min: 5, Max: 30, Default: 5, Res: []string{"720p", "1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4"}, Frames: true, Media: true, Exclusive: true, Images: 10, Audios: 5, Videos: 5, Prompt: 15000}, true
+	}
 	if family != "happywan" {
 		return Spec{}, false
 	}
@@ -102,6 +105,14 @@ func enforceFamily(m *Spec) error {
 	m.Exclusive = true
 	switch m.Family {
 	case "seedance":
+	case "wan":
+		if m.ID != wanID || m.HybridTargetModel != wanTarget {
+			return policyReason("万相绑定不匹配")
+		}
+		m.Mode = "per_second"
+		m.Images = min(m.Images, 10)
+		m.Audios = min(m.Audios, 5)
+		m.Videos = min(m.Videos, 5)
 	case "happywan":
 		m.Images = min(m.Images, 50)
 		m.Audios = min(m.Audios, 10)
@@ -159,6 +170,8 @@ func metadata(m *Spec) {
 		family = "可灵"
 	case "happywan":
 		family = "HappyWan"
+	case "wan":
+		family = "万相"
 	}
 	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast", "jm": "即梦版", "prime": "Prime"}[parts[3]]
 	if name == "" {

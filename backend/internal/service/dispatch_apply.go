@@ -74,6 +74,9 @@ func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDisp
 	if !live.Gate.OK {
 		return &DispatchError{409, "CAPABILITY_GATE_BLOCKED", live.Gate}
 	}
+	if b.Video != nil && b.Video.Model.HybridTargetModel != "" && (len(b.Video.Updates) != 0 || ccHash(p.Margin) != ccHash(live.Margin)) {
+		return reject(409, "PLAN_MISMATCH")
+	}
 	if b.Force {
 		return invalidDispatch()
 	}
@@ -168,6 +171,13 @@ func activate(ctx context.Context, tx *sql.Tx, old, r *registrySnapshot, create 
 		return err
 	}
 	for _, m := range r.payload.Models {
+		// cc_video_jobs.model references the public identity, not the private SKU owner.
+		// Keep this FK projection out of the registry payload and user catalogue.
+		if m.HybridTargetModel != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO video_model_registry_models(model_id,family,protocol_adapter,origin,status,pricing_mode,spec_sha256) VALUES($1,$2,$3,$4,$5,'per_second',$6) ON CONFLICT(model_id) DO UPDATE SET status=excluded.status,spec_sha256=excluded.spec_sha256,updated_at=now()`, m.HybridTargetModel, m.Family, m.ProtocolAdapter, m.Origin, m.Status, m.SpecSHA256); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO video_model_registry_models(model_id,family,protocol_adapter,origin,status,pricing_mode,spec_sha256,replacement_model,delisted_at,plaza_notice_until)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(model_id) DO UPDATE SET family=excluded.family,protocol_adapter=excluded.protocol_adapter,origin=excluded.origin,status=excluded.status,pricing_mode=excluded.pricing_mode,spec_sha256=excluded.spec_sha256,
  replacement_model=excluded.replacement_model,delisted_at=excluded.delisted_at,plaza_notice_until=excluded.plaza_notice_until,updated_at=now()`, m.ID, m.Family, m.ProtocolAdapter, m.Origin, m.Status, m.PricingMode, m.SpecSHA256, m.ReplacementModel, m.DelistedAt, m.PlazaNoticeUntil); err != nil {
@@ -186,6 +196,9 @@ func activate(ctx context.Context, tx *sql.Tx, old, r *registrySnapshot, create 
 	return err
 }
 func patchDispatchGroup(g dispatchGroup, m ccModelSpec, u dispatchUpdate) dispatchGroup {
+	if m.HybridTargetModel != "" {
+		return g
+	}
 	g.Allow.Models = slices.Clone(g.Allow.Models)
 	switch u.Action {
 	case "remove":

@@ -104,6 +104,12 @@ func (r *GoodPutVideoRequest) Info() GrokMediaRequestInfo { return r.info }
 // The standard four-second landscape text order was rejected twice by the provider;
 // neither other canvases nor reference-backed orders were shown to be affected.
 func ValidateGoodPutVideoIntent(model, size string, seconds int64, hasMedia bool) error {
+	return ValidateGoodPutVideoIntentWithMedia(model, size, seconds, hasMedia, false)
+}
+func ValidateGoodPutVideoIntentWithMedia(model, size string, seconds int64, hasMedia, hasVideo bool) error {
+	if model == GoodPutWan27R2VModel && hasVideo && seconds > goodPutWan27R2VWithVideoMaxSeconds {
+		return errors.New("万相 2.7 参考生视频包含参考视频时，生成时长上限为 10 秒（仅参考图片时最高 15 秒）")
+	}
 	if model == GoodPutH3Model && size == "1344x768" && seconds == 4 && !hasMedia {
 		return errors.New("标准 H3 暂不支持 1344×768 的 4 秒纯文字请求；请选择 5 秒或更长时长后重新确认报价")
 	}

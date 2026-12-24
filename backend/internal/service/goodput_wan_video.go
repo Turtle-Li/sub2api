@@ -15,11 +15,12 @@ const (
 	GoodPutWan27I2VModel      = "wan/wan2.7-i2v"
 	GoodPutWan27R2VModel      = "wan/wan2.7-r2v"
 
-	goodPutWanMinSeconds     = 2
-	goodPutWanMaxSeconds     = 30
-	goodPutWan27MaxSeconds   = 15
-	goodPutWanDefaultSeconds = 5
-	goodPutWanDefaultSize    = "1280x720"
+	goodPutWanMinSeconds               = 2
+	goodPutWanMaxSeconds               = 30
+	goodPutWan27MaxSeconds             = 15
+	goodPutWan27R2VWithVideoMaxSeconds = 10
+	goodPutWanDefaultSeconds           = 5
+	goodPutWanDefaultSize              = "1280x720"
 )
 
 type goodPutWanTierSpec struct {
@@ -183,6 +184,9 @@ func parseGoodPutWanVideo(req goodPutVideoPayload) (*GoodPutVideoRequest, error)
 		return nil, errors.New("unsupported GoodPut Wan video model")
 	}
 	seconds, err := req.Seconds.Int64()
+	if req.Model == GoodPutWan27R2VModel && slices.ContainsFunc(req.Media, func(m goodPutVideoMedia) bool { return m.Type == "reference_video" }) && (err != nil || seconds < 2 || seconds > goodPutWan27R2VWithVideoMaxSeconds) {
+		return nil, errors.New("seconds for wan/wan2.7-r2v with reference_video must be an integer from 2 to 10")
+	}
 	if err != nil || int(seconds) < spec.minSeconds || int(seconds) > spec.maxSeconds {
 		if spec.maxSeconds == goodPutWanMaxSeconds {
 			return nil, errors.New("seconds for Wan 3.0 must be an integer from 2 to 30")

@@ -60,21 +60,25 @@ func (v *Plugin) cleanup(o plugin.Observation, b baseline) (plugin.Proposal, err
 		if len(ids) == 0 || len(z.SKUs) == 0 {
 			return p, policyReason("归档 SKU 记录缺失。")
 		}
-		for _, g := range b.Groups {
-			if len(g.Cards) == 0 && !slices.Contains(g.Allow, m.ID) {
-				continue
+		if m.HybridTargetModel == "" {
+			for _, g := range b.Groups {
+				if len(g.Cards) == 0 && !slices.Contains(g.Allow, m.ID) {
+					continue
+				}
+				if !appliesTo(g, m, false) || len(g.Cards) != 1 || g.Cards[0].Lock != nil && time.Now().Before(*g.Cards[0].Lock) {
+					return p, policyReason("分组 #%d 价卡锁定、授权或托管范围已变化，禁止清理。", g.ID)
+				}
+				t := maps.Clone(g.Cards[0].Tiers)
+				maps.DeleteFunc(t, func(k string, _ N) bool { r, _, _ := strings.Cut(k, ":"); return r == res })
+				z.Updates = append(z.Updates, Update{ID: g.ID, Revision: g.revisionFor(m.ID), Owner: "dispatch", Allow: "keep", Tiers: t})
 			}
-			if !appliesTo(g, m, false) || len(g.Cards) != 1 || g.Cards[0].Lock != nil && time.Now().Before(*g.Cards[0].Lock) {
-				return p, policyReason("分组 #%d 价卡锁定、授权或托管范围已变化，禁止清理。", g.ID)
+			if len(z.Updates) == 0 {
+				return p, policyReason("无可核验的原价卡，禁止清理。")
 			}
-			t := maps.Clone(g.Cards[0].Tiers)
-			maps.DeleteFunc(t, func(k string, _ N) bool { r, _, _ := strings.Cut(k, ":"); return r == res })
-			z.Updates = append(z.Updates, Update{ID: g.ID, Revision: g.revisionFor(m.ID), Owner: "dispatch", Allow: "keep", Tiers: t})
+			p.Diff = fmt.Sprintf("删除 %s 归档配置、SKU（%s）和对应价卡项；其余售价与历史任务不变。", res, strings.Join(ids, "、"))
+		} else {
+			p.Diff = fmt.Sprintf("仅清理 CC 优先通道 %s 的归档 SKU（%s），绑定 %s 的现网售价、授权与 GoodPut 通道不变。", res, strings.Join(ids, "、"), m.HybridTargetModel)
 		}
-		if len(z.Updates) == 0 {
-			return p, policyReason("无可核验的原价卡，禁止清理。")
-		}
-		p.Diff = fmt.Sprintf("删除 %s 归档配置、SKU（%s）和对应价卡项；其余售价与历史任务不变。", res, strings.Join(ids, "、"))
 	}
 	z.Model = m
 	p.Video = plugin.JSON(z)

@@ -16,6 +16,7 @@ type GroupCodexModelsManifestConfig = domain.GroupCodexModelsManifestConfig
 type ReasoningEffortMapping = domain.ReasoningEffortMapping
 
 type Group struct {
+	DispatchCanary     bool `json:"-"`
 	IsBundle           bool
 	BundleTier         string
 	BundleTemplateCode string

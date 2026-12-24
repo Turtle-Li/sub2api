@@ -1192,12 +1192,14 @@ func dispatchGroupMockRows(t *testing.T, groups ...dispatchGroup) *sqlmock.Rows 
 	rows := sqlmock.NewRows([]string{
 		"id", "name", "dispatch_managed", "dispatch_canary", "pricing_revision",
 		"rate_multiplier", "video_rate_independent", "video_rate_multiplier", "factor",
-		"models_list_config", "model_pricing", "updated_at",
+		"models_list_config", "model_pricing", "video_model_prices", "updated_at",
 	})
 	for _, g := range groups {
 		allowJSON, err := json.Marshal(g.Allow)
 		require.NoError(t, err)
 		cardsJSON, err := json.Marshal(g.Cards)
+		require.NoError(t, err)
+		pricesJSON, err := json.Marshal(g.HybridVideoPrices)
 		require.NoError(t, err)
 		rate := g.Rate
 		if rate <= 0 {
@@ -1207,7 +1209,7 @@ func dispatchGroupMockRows(t *testing.T, groups ...dispatchGroup) *sqlmock.Rows 
 		if vrate <= 0 {
 			vrate = 1
 		}
-		rows.AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, rate, g.Independent, vrate, g.Factor, string(allowJSON), string(cardsJSON), g.Updated)
+		rows.AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, rate, g.Independent, vrate, g.Factor, string(allowJSON), string(cardsJSON), string(pricesJSON), g.Updated)
 	}
 	return rows
 }

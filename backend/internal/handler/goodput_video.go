@@ -48,6 +48,9 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 		}
 		info := opts.request.Info()
 		model := info.Model
+		if task.LogFailure(model, opts.account.ID) {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) { m.ErrorDetail = task.FailureDetail() })
+		}
 		h.gatewayService.ReportOpenAIAccountScheduleResult(opts.account, model, true, nil)
 		c.Header("Cache-Control", "private, no-store")
 		h.gatewayService.BindGoodPutStudioPoster(ctx, opts.account, task)
@@ -63,6 +66,9 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 	if task.ID() != opts.id {
 		videoError(c, http.StatusBadGateway, "upstream_error", service.VideoPollMessage)
 		return
+	}
+	if task.LogFailure(pending.Model, opts.account.ID) {
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) { m.ErrorDetail = task.FailureDetail() })
 	}
 	billedSeconds := task.BillableSeconds(pending.Model, pending.VideoDurationSeconds, pending.VideoResolution)
 	if opts.job != nil && opts.job.State == "completed" {
