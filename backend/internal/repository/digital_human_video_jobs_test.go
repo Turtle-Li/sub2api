@@ -18,7 +18,7 @@ func TestDigitalHumanReviewLeaseAndReceiptCAS(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
 	ctx := context.Background()
-	mock.ExpectQuery(`WITH due AS .*next_poll_at<=NOW\(\).*ORDER BY next_poll_at, updated_at, id LIMIT \$1 FOR UPDATE SKIP LOCKED.*next_poll_at=NOW\(\)\+INTERVAL '5 minutes'.*RETURNING`).WithArgs(1).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`WITH due AS .*next_poll_at<=NOW\(\).*heartbeat_at < NOW\(\)-INTERVAL '5 minutes'.*heartbeat_at IS NULL.*ORDER BY next_poll_at, updated_at, id LIMIT \$1 FOR UPDATE SKIP LOCKED.*next_poll_at=NOW\(\)\+INTERVAL '15 minutes'.*RETURNING`).WithArgs(1).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	jobs, err := ledger.ClaimDueReviewDigitalHumanJobs(ctx, 1)
 	require.NoError(t, err)
 	require.Empty(t, jobs)
@@ -64,5 +64,20 @@ func TestDigitalHumanDirectAPIArchiveClaimInHoldTransaction(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO video_studio_jobs .*receipt,state,team_id`).WithArgs(7, job.ID, 8, 9, job.Model, 90, job.Size, job.PublicID, service.VideoLaneDigitalHuman, nil).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 	require.ErrorContains(t, ledger.ReserveDigitalHumanJob(context.Background(), job, true), "no longer writable")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDigitalHumanHeartbeatAndSubmissionFence(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	instance := service.DigitalHumanOwnerInstance
+	mock.ExpectExec("UPDATE digital_human_video_jobs SET heartbeat_at=.*owner_instance=.*state IN").WithArgs("parent", instance).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, ledger.HeartbeatDigitalHumanJob(t.Context(), "parent"))
+	mock.ExpectExec("UPDATE digital_human_video_jobs SET review_reason='attempt_started'.*staged_output_key=.*owner_instance=.*state='pending'.*native_id IS NULL").WithArgs("single", instance, "modal", "single-key").WillReturnResult(sqlmock.NewResult(0, 0))
+	require.Error(t, ledger.FenceDigitalHumanAttempt(t.Context(), "single", -1, "modal", "single-key"))
+	mock.ExpectExec("WITH active AS .*UPDATE digital_human_video_jobs.*owner_instance=.*state='pending'.*UPDATE digital_human_video_segments SET provider=.*staged_output_key=.*state='planned'").WithArgs("parent", instance, "modal", "seg-key", 1).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, ledger.FenceDigitalHumanAttempt(t.Context(), "parent", 1, "modal", "seg-key"))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

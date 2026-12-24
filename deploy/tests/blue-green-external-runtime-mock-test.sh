@@ -1680,6 +1680,32 @@ fi
 assert_contains "$OUTPUT" 'route-contract warning mode is reserved for rollback/recovery'
 [ ! -s "$CALLS" ] || fail 'warning-mode guard touched Docker before rejecting an ordinary release'
 
+# Tokyo ingest is a managed triple. Never accept an enabled listener without a
+# secret, echo the signing material, or reuse a candidate after key rotation.
+rm -rf "$(state_path sub2api-green)"
+: >"$CALLS"
+if DIGITAL_HUMAN_TOKYO_INGEST_ENABLED=true DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL=https://ingest.example \
+  PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'Tokyo ingest accepted missing signing secret'
+fi
+assert_contains "$OUTPUT" 'invalid Tokyo ingest credential'
+tokyo_fixture='test-only-tokyo-ingest-signing-material-12345'
+if ! DIGITAL_HUMAN_TOKYO_INGEST_ENABLED=true DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL=https://ingest.example \
+  DIGITAL_HUMAN_TOKYO_INGEST_SECRET="$tokyo_fixture" PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'Tokyo ingest managed configuration rejected'
+fi
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_TOKYO_INGEST_ENABLED=true'
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL=https://ingest.example'
+assert_contains "$(state_path sub2api-green)/env" "DIGITAL_HUMAN_TOKYO_INGEST_SECRET=$tokyo_fixture"
+assert_not_contains "$OUTPUT" "$tokyo_fixture"
+assert_not_contains "$CALLS" "$tokyo_fixture"
+if DIGITAL_HUMAN_TOKYO_INGEST_ENABLED=true DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL=https://ingest.example \
+  DIGITAL_HUMAN_TOKYO_INGEST_SECRET="$tokyo_fixture-rotated" PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'Tokyo ingest reused stale signing material'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" "$tokyo_fixture"
+
 # Managed Digital Human runtime credentials merge per-key without clobbering
 # inherited sibling provider credentials and never echo values to logs.
 rm -rf "$(state_path sub2api-green)"

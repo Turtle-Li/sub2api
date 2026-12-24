@@ -33,6 +33,9 @@ func RegisterGatewayRoutes(
 	compositeResolver *service.CompositeRouteResolver,
 	cfg *config.Config,
 ) {
+	if cfg.DigitalHuman.TokyoIngestReady() {
+		r.PUT(service.DigitalHumanUploadPrefix+":ticket", h.OpenAIGateway.DigitalHumanUpload)
+	}
 	bodyMemoryBudget := pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	bodyGate := pkghttputil.NewLargeRequestBodyGate(cfg.Gateway.LargeRequestBodyThresholdBytes,
 		cfg.Gateway.LargeRequestBodyMaxInFlight, cfg.Gateway.LargeRequestBodyMaxWaiters,

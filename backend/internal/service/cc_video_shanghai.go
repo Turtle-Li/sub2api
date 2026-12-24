@@ -77,6 +77,7 @@ func (s *OpenAIGatewayService) fetchCCArchive(ctx context.Context, relay ccShang
 		if meta == nil {
 			return "", ErrMediaCloudUnavailable
 		}
+		key = meta.MediaObjectKey
 		row.MediaObjectKey = key
 		row.MediaSizeBytes = meta.MediaSizeBytes
 		row.MediaContentType = meta.MediaContentType

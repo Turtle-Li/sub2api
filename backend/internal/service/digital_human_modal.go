@@ -23,13 +23,18 @@ type ModalBillingSummary struct {
 func (a *dhAdapter) modal(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
 	// Modal ASGI gateway requires a presigned HTTPS output_put_url; skip before
 	// submitting so missing staging presign never triggers a 400 that marks
-	// Modal billing uncertain and freezes the monthly free budget.
+	// the attempt as possibly paid.
 	if strings.TrimSpace(r.OutputPutURL) == "" {
 		return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
 	}
 	endpoint := a.cfg.ModalEndpointURL
-	out, err := a.call(ctx, endpoint, a.cfg.ModalToken, dhWorkerInput(r), "")
+	input := dhWorkerInput(r)
+	input["deadline_sec"] = dhWorkerDeadline(ctx)
+	out, err := a.call(ctx, endpoint, a.cfg.ModalToken, input, "")
 	if err != nil {
+		if out.id != "" && r.onSubmission != nil && r.onSubmission(a.name, out.id, r.outputStageKey) != nil {
+			return nil, a.failure("SUBMISSION_PERSIST_FAILED", out.id)
+		}
 		return nil, err
 	}
 	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL, r.outputStageKey, r.onSubmission)
@@ -37,8 +42,9 @@ func (a *dhAdapter) modal(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 
 // ModalTaskSnapshot represents a single read-only GET /status/{job_id} observation.
 type ModalTaskSnapshot struct {
-	State  string // "running", "completed", "failed", "unknown"
-	Result *DigitalHumanResult
+	Failure *DigitalHumanError
+	State   string // "running", "completed", "failed", "lost", "unknown"
+	Result  *DigitalHumanResult
 }
 
 // QueryModalTask observes an already-accepted Modal FunctionCall by job ID via
@@ -60,6 +66,9 @@ func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID strin
 		return nil, &DigitalHumanError{Provider: "modal", Code: "DISABLED"}
 	}
 	base, err := url.Parse(strings.TrimSpace(c.ModalEndpointURL))
+	if err != nil {
+		return nil, errors.New("digital_human: invalid modal endpoint")
+	}
 	host := strings.ToLower(strings.TrimSpace(base.Hostname()))
 	validScheme := base.Scheme == "https" || (base.Scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1"))
 	if err != nil || !validScheme || base.Host == "" || base.User != nil {
@@ -86,10 +95,12 @@ func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID strin
 		return &ModalTaskSnapshot{State: "unknown"}, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(statusBody.Status)) {
-	case "running", "queued", "pending", "processing":
+	case "running", "queued", "pending", "processing", "uploading":
 		return &ModalTaskSnapshot{State: "running"}, nil
-	case "failed", "error", "cancelled", "canceled":
-		return &ModalTaskSnapshot{State: "failed"}, nil
+	case "failed", "error", "cancelled", "canceled", "no_output":
+		return &ModalTaskSnapshot{State: "failed", Failure: adapter.terminalFailure(out)}, nil
+	case "lost":
+		return &ModalTaskSnapshot{State: "lost"}, nil
 	case "completed", "succeeded", "success":
 		res, parseErr := adapter.workerResult(out, "")
 		if parseErr != nil {

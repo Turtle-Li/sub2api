@@ -224,6 +224,7 @@ for key in "${DISPATCH_CONTROL_ENV_KEYS[@]}"; do
 done
 DIGITAL_HUMAN_ENV_KEYS=(
   DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_MODAL_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY DIGITAL_HUMAN_PPIO_API_KEY DIGITAL_HUMAN_AI302_API_KEY
+  DIGITAL_HUMAN_TOKYO_INGEST_ENABLED DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL DIGITAL_HUMAN_TOKYO_INGEST_SECRET
 )
 DIGITAL_HUMAN_OVERRIDE=false
 DIGITAL_HUMAN_REVOKE_KEYS=()
@@ -1272,7 +1273,7 @@ validate_release_overrides() {
       case "$key" in
         SUB2API_RELEASE_*|*PASS*|*PWD*|*SECRET*|*KEY*|*TOKEN*|*CREDENTIAL*|*BEARER*|*WEBHOOK*|*VAULT*|*SOCKET*|*AUTH*|*COOKIE*|*PRIVATE*|*DSN*|*SIGNATURE*|*HMAC*)
           die "forbidden release passthrough key" ;;
-        SERVER_MAX_REQUEST_BODY_SIZE|GATEWAY_MAX_BODY_SIZE|GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES|SERVER_WORKER_HEALTH_ADDR|SERVER_WRAPPER_*|SERVER_RELEASE_*|BATCH_IMAGE_DELIVERY_*|BATCH_IMAGE_SHANGHAI_*|DIGITAL_HUMAN_COLAB_AGENT_*)
+        SERVER_MAX_REQUEST_BODY_SIZE|GATEWAY_MAX_BODY_SIZE|GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES|SERVER_WORKER_HEALTH_ADDR|SERVER_WRAPPER_*|SERVER_RELEASE_*|BATCH_IMAGE_DELIVERY_*|BATCH_IMAGE_SHANGHAI_*|DIGITAL_HUMAN_COLAB_AGENT_*|DIGITAL_HUMAN_TOKYO_INGEST_*)
           die "release passthrough cannot replace a managed setting" ;;
         FEATURE_*|APP_FEATURE_*|SUB2API_FEATURE_*|GATEWAY_*|SERVER_*|DIGITAL_HUMAN_*|VIDEO_STUDIO_*|CC_VIDEO_*|MEDIA_*|CANVAS_*|CLI_*|BATCH_IMAGE_*|BILLING_*|CONCURRENCY_*|RATE_LIMIT_*|PRICING_*|DASHBOARD_*|OPS_*|LOG_*|GEMINI_*|IDEMPOTENCY_*|USAGE_CLEANUP_*) ;;
         *) die "unsupported release passthrough namespace" ;;
@@ -1387,6 +1388,14 @@ resolve_release_overrides() {
     printf -v "DIGITAL_HUMAN_EXPECTED_PRESENT_${key}" '%s' "$dh_expected_present"
     printf -v "DIGITAL_HUMAN_EXPECTED_VALUE_${key}" '%s' "$dh_expected_value"
   done
+  local ingest_enabled="${DIGITAL_HUMAN_EXPECTED_VALUE_DIGITAL_HUMAN_TOKYO_INGEST_ENABLED:-false}"
+  local ingest_url="${DIGITAL_HUMAN_EXPECTED_VALUE_DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL:-}"
+  local ingest_secret="${DIGITAL_HUMAN_EXPECTED_VALUE_DIGITAL_HUMAN_TOKYO_INGEST_SECRET:-}"
+  case "$ingest_enabled" in true|false|1|0) ;; *) die "invalid Tokyo ingest switch" ;; esac
+  if [[ "$ingest_enabled" == true || "$ingest_enabled" == 1 ]]; then
+    [[ "$ingest_url" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]] || die "invalid Tokyo ingest origin"
+    [[ ${#ingest_secret} -ge 32 && "$ingest_secret" != *[[:space:]]* ]] || die "invalid Tokyo ingest credential"
+  fi
 }
 
 make_runtime_env_file() {
@@ -1435,7 +1444,7 @@ make_runtime_env_file() {
 	  DISPATCH_HMAC_SECRET|DISPATCH_VIDEO_ACCOUNT_ID)
 		[ "$DISPATCH_CONTROL_OVERRIDE" = false ] || continue
 		;;
-	  DIGITAL_HUMAN_COLAB_TOKEN|DIGITAL_HUMAN_MODAL_TOKEN|DIGITAL_HUMAN_RUNNINGHUB_API_KEY|DIGITAL_HUMAN_PPIO_API_KEY|DIGITAL_HUMAN_AI302_API_KEY)
+	  DIGITAL_HUMAN_COLAB_TOKEN|DIGITAL_HUMAN_MODAL_TOKEN|DIGITAL_HUMAN_RUNNINGHUB_API_KEY|DIGITAL_HUMAN_PPIO_API_KEY|DIGITAL_HUMAN_AI302_API_KEY|DIGITAL_HUMAN_TOKYO_INGEST_ENABLED|DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL|DIGITAL_HUMAN_TOKYO_INGEST_SECRET)
 		# All managed Digital Human credentials are emitted below from the
 		# single resolved expected-state table computed in resolve_release_overrides.
 		continue

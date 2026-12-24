@@ -112,7 +112,7 @@ func TestUpdateTerminalBatchUsesCreatedAtForHourlyBucket(t *testing.T) {
 	finishedAt := time.Date(2026, 12, 20, 12, 15, 0, 0, time.UTC)
 
 	rows := sqlmock.NewRows([]string{
-		"source", "operation", "status", "error_code", "charged_amount", "duration_ms", "created_at",
+		"source", "operation", "status", "error_code", "charged_amount", "duration_ms", "created_at", "old_status", "old_code", "old_charge", "old_duration", "repeat_count",
 	}).AddRow(
 		service.MediaActivitySourceCLI,
 		service.MediaActivityOpVideo,
@@ -120,10 +120,9 @@ func TestUpdateTerminalBatchUsesCreatedAtForHourlyBucket(t *testing.T) {
 		"BILLING_REVIEW",
 		0.0,
 		int32(3600000),
-		createdAt,
+		createdAt, 1, "", 0, 0, 1,
 	)
-
-	mock.ExpectQuery(`UPDATE media_activity_logs[\s\S]*WHERE resource_id=\$10[\s\S]*RETURNING source, operation, status, error_code, COALESCE\(charged_amount, 0\)::double precision, duration_ms, created_at`).
+	mock.ExpectQuery(`WITH prior AS .*WHERE resource_id=\$10.*FOR UPDATE.*UPDATE media_activity_logs.*RETURNING source,operation,status.*old_status,old_code,old_charge,old_duration,repeat_count`).
 		WillReturnRows(rows)
 
 	r := &mediaActivityRepository{db: db}
@@ -401,4 +400,35 @@ func TestMediaActivityStats_7dReviewFilterSkipsOpenQuery(t *testing.T) {
 	require.True(t, stats.FromRollup)
 	require.Equal(t, int64(1), stats.ReviewCount)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMediaActivityReviewRollupReversal(t *testing.T) {
+	for _, st := range []int16{service.MediaActivityStatusSucceeded, service.MediaActivityStatusFailed} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		created := time.Date(2026, 12, 24, 7, 51, 0, 0, time.UTC)
+		cols := []string{"source", "operation", "status", "error_code", "charged_amount", "duration_ms", "created_at", "old_status", "old_code", "old_charge", "old_duration", "repeat_count"}
+		code := ""
+		if st == service.MediaActivityStatusFailed {
+			code = "MODAL_UPLOAD_TIMEOUT"
+		}
+		pattern := `WITH prior AS .*status=5 AND \$1::smallint IN \(2,3\).*FOR UPDATE.*status=old_status.*RETURNING .*old_status,old_code,old_charge,old_duration,repeat_count`
+		mock.ExpectQuery(pattern).WillReturnRows(sqlmock.NewRows(cols).AddRow(1, 2, st, code, 3.5, 2500, created, 5, "BILLING_REVIEW", 1.5, 1250, 2))
+		mock.ExpectQuery(pattern).WillReturnRows(sqlmock.NewRows(cols))
+		r := &mediaActivityRepository{db: db}
+		u := []service.MediaActivityTerminalUpdate{{OperationID: "review", Status: st, CreatedHint: created}}
+		d, err := r.UpdateTerminalBatch(t.Context(), u)
+		require.NoError(t, err)
+		require.Len(t, d, 2)
+		require.Equal(t, service.MediaActivityHourlyDelta{BucketHour: created.Truncate(time.Hour), Source: 1, Operation: 2, Status: 5, ErrorCode: "BILLING_REVIEW", RequestCount: -1, RepeatSum: -2, ChargedSum: -1.5, DurationMsSum: -1250}, d[0])
+		require.Equal(t, st, d[1].Status)
+		require.Equal(t, code, d[1].ErrorCode)
+		require.Equal(t, int64(0), d[0].RequestCount+d[1].RequestCount)
+		require.Equal(t, int64(0), d[0].RepeatSum+d[1].RepeatSum)
+		d, err = r.UpdateTerminalBatch(t.Context(), u)
+		require.NoError(t, err)
+		require.Empty(t, d)
+		require.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+	}
 }

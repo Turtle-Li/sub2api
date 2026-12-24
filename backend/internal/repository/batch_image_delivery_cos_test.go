@@ -767,7 +767,7 @@ func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *t
 	}
 }
 
-func TestCCVideoLargeUploadBypassesShanghaiAndUsesMultipart(t *testing.T) {
+func TestCCVideoLargeUploadFallsBackToMultipartOnOldShanghai(t *testing.T) {
 	const size = int64(service.VideoArchiveMaxBytes + 1)
 	require.LessOrEqual(t, size, int64(service.CCVideoArchiveMaxBytes))
 	require.Equal(t, 300*time.Second, batchImageCOSShanghaiPresignTTL)
@@ -775,11 +775,14 @@ func TestCCVideoLargeUploadBypassesShanghaiAndUsesMultipart(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 	require.NoError(t, f.Truncate(size))
-	var bytesSent, parts atomic.Int64
+	var bytesSent, parts, relayCalls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		w.Header().Set("Content-Type", "application/xml")
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/") && r.Method == "PUT":
+			relayCalls.Add(1)
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		case q.Has("uploads") && r.Method == "POST":
 			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>cc-large</UploadId></InitiateMultipartUploadResult>`)
 		case q.Get("uploadId") == "cc-large" && r.Method == "PUT":
@@ -804,8 +807,11 @@ func TestCCVideoLargeUploadBypassesShanghaiAndUsesMultipart(t *testing.T) {
 	store.shanghaiHTTP = server.Client()
 	key := "sub2-batch-image/prod/video-studio/u1/job-1/video.mp4"
 	_, relay := store.shouldUseShanghaiRelay(key, "video/mp4", size)
+	require.True(t, relay)
+	_, relay = store.shouldUseShanghaiRelay(key, "video/mp4", 300_000_001)
 	require.False(t, relay)
 	require.NoError(t, store.Put(t.Context(), key, "video/mp4", f, size))
+	require.EqualValues(t, 1, relayCalls.Load())
 	require.Greater(t, parts.Load(), int64(1))
 	require.Equal(t, size, bytesSent.Load())
 }
@@ -832,4 +838,35 @@ func TestShanghaiRelayAcceptsAnySubprefixAndValidMIMEUnderDeliveryPrefix(t *test
 		_, got := store.shouldUseShanghaiRelay(tc.key, tc.mime, 1024)
 		require.Equal(t, tc.want, got, "key=%s mime=%s", tc.key, tc.mime)
 	}
+}
+
+func TestBatchImageCOSCopyDigitalHumanOwnedFilm(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	src := "media/digital-human-staging/u8/job/attempt_modal_a1_x.mp4"
+	dst := "media/video-studio/u8/studio/video-copy.mp4"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.Method {
+		case "HEAD":
+			w.Header().Set("Content-Length", "123")
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("ETag", `"v1"`)
+		case "PUT":
+			if r.Header.Get("x-cos-copy-source") != "private-bucket."+r.Host+"/"+src || r.Header.Get("x-amz-copy-source") != "" || r.Header.Get("x-cos-meta-sha256") != digest || r.Header.Get("x-cos-copy-source-if-match") != `"v1"` {
+				t.Errorf("invalid copy headers: src=%q amz=%q digest_ok=%v etag=%q", r.Header.Get("x-cos-copy-source"), r.Header.Get("x-amz-copy-source"), r.Header.Get("x-cos-meta-sha256") == digest, r.Header.Get("x-cos-copy-source-if-match"))
+			}
+			_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"v1"</ETag></CopyObjectResult>`)
+		default:
+			t.Error("unexpected media read")
+		}
+	}))
+	defer server.Close()
+	s := testBatchImageCOSStore(t, server.URL)
+	s.deliveryPrefix = "media"
+	metadata := map[string]string{"sha256": digest, "bytes": "123"}
+	require.Error(t, s.CopyObject(t.Context(), src, strings.Replace(dst, "u8", "u9", 1), "video/mp4", metadata))
+	require.Zero(t, calls.Load())
+	require.NoError(t, s.CopyObject(t.Context(), src, dst, "video/mp4", metadata))
+	require.EqualValues(t, 3, calls.Load())
 }

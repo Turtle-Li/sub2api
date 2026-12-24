@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -49,13 +50,14 @@ var dhAllowedLogErrorCodes = map[string]struct{}{
 }
 
 type dhAdapter struct {
-	cfg               *config.DigitalHumanConfig
-	name              string
-	enabled           bool
-	engine            DigitalHumanEngine // empty for dual-engine workers
-	timeout, cooldown time.Duration
-	loadColabToken    imageUpscaleAPIKeyLoader
-	run               func(*dhAdapter, context.Context, DigitalHumanRequest) (*DigitalHumanResult, error)
+	cfg                           *config.DigitalHumanConfig
+	name                          string
+	enabled                       bool
+	engine                        DigitalHumanEngine // empty for dual-engine workers
+	timeout, cooldown             time.Duration
+	pollInterval, transientBudget time.Duration
+	loadColabToken                imageUpscaleAPIKeyLoader
+	run                           func(*dhAdapter, context.Context, DigitalHumanRequest) (*DigitalHumanResult, error)
 }
 
 func dhColabTokenLoader(c config.DigitalHumanConfig) imageUpscaleAPIKeyLoader {
@@ -77,12 +79,12 @@ func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	providers := map[string]DigitalHumanProvider{}
 	for _, a := range []*dhAdapter{
-		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), colabLoader, (*dhAdapter).colab},
-		{&c, "colab_big", colab, DigitalHumanInfiniteTalk, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabBigCooldownSeconds), colabLoader, (*dhAdapter).colab},
-		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), nil, (*dhAdapter).modal},
-		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), nil, (*dhAdapter).runningHub},
-		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), nil, (*dhAdapter).ppio},
-		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, nil, (*dhAdapter).ai302},
+		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), 0, 0, colabLoader, (*dhAdapter).colab},
+		{&c, "colab_big", colab, DigitalHumanInfiniteTalk, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabBigCooldownSeconds), 0, 0, colabLoader, (*dhAdapter).colab},
+		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), 0, 0, nil, (*dhAdapter).modal},
+		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), 0, 0, nil, (*dhAdapter).runningHub},
+		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), 0, 0, nil, (*dhAdapter).ppio},
+		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, 0, 0, nil, (*dhAdapter).ai302},
 	} {
 		providers[a.name] = a
 	}
@@ -126,7 +128,7 @@ func (a *dhAdapter) safeID(raw string, dynamic ...string) string {
 		return ""
 	}
 	c := a.cfg
-	for _, secret := range append([]string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...) {
+	for _, secret := range append([]string{c.TokyoIngestSecret, c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...) {
 		if secret != "" && strings.Contains(raw, secret) {
 			return ""
 		}
@@ -241,7 +243,10 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 	const limit = 1 << 20
 	out.status, out.location = resp.StatusCode, resp.Header.Get("Location")
 	out.body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(out.body) > limit {
+	if err != nil {
+		return out, a.failure("TRANSPORT_ERROR", acceptedID)
+	}
+	if len(out.body) > limit {
 		return out, a.failure("INVALID_RESPONSE", acceptedID)
 	}
 	var envelope struct {
@@ -274,6 +279,11 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 		// A receipt overrides even a conflicting capacity status. A malformed
 		// structured receipt cannot safely be interpreted as a refusal either.
 		if acceptedID == "" && raw == "" && out.location == "" && (parseErr == nil || !bytes.HasPrefix(bytes.TrimSpace(out.body), []byte("{"))) {
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			body := bytes.TrimSpace(out.body)
+			if a.name == "modal" && (out.status == 500 || out.status == 503) && (ct == "" || strings.HasPrefix(ct, "text/plain")) && len(body) > 0 && !bytes.ContainsAny(body, "{}[]<>") && !bytes.Contains(bytes.ToLower(body), []byte("job_id")) {
+				return out, a.refusal("SUBMIT_REJECTED")
+			}
 			switch out.status {
 			case 429:
 				return out, a.refusal("429")
@@ -298,6 +308,14 @@ func (a *dhAdapter) wait(ctx context.Context, id string, ms int) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+func dhWorkerDeadline(ctx context.Context) int {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 2400
+	}
+	return clampInt(int(time.Until(deadline).Seconds())-60, 1, 3*3600)
 }
 
 func dhWorkerInput(r DigitalHumanRequest) map[string]any {
@@ -349,6 +367,9 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 	output := v.Output
 	if output == "" && fallbackOutputURL != "" && (v.Duration > 0 || v.Bytes > 0) {
 		output = strings.SplitN(fallbackOutputURL, "?", 2)[0]
+	}
+	if u, err := url.Parse(output); err == nil && strings.HasPrefix(u.Path, DigitalHumanUploadPrefix) {
+		output = u.Scheme + "://" + u.Host + DigitalHumanUploadPrefix + "redacted"
 	}
 	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) || math.IsNaN(v.USD) || math.IsInf(v.USD, 0) || v.USD < 0 || v.USD > 1000 || v.Bytes < 0 {
 		return nil, a.failure("INVALID_RESPONSE", out.id)

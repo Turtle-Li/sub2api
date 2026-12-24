@@ -8,8 +8,34 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
 )
 
+var DigitalHumanOwnerInstance = uuid.NewString()
+
+type dhExecutionLease interface {
+	HeartbeatDigitalHumanJob(context.Context, string) error
+	FenceDigitalHumanAttempt(context.Context, string, int, string, string) error
+}
+
+func dhHeartbeat(ctx context.Context, lease dhExecutionLease, id string) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			beat, stop := context.WithTimeout(ctx, 10*time.Second)
+			err := lease.HeartbeatDigitalHumanJob(beat, id)
+			stop()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("digital human heartbeat failed", "job_id", id)
+			}
+		}
+	}
+}
 func dhPersist(write func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -41,6 +67,15 @@ func dhSubmissionRecorder(repo DigitalHumanVideoJobRepository, id string, index 
 func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobRepository, dispatcher *DigitalHumanDispatcher, job DigitalHumanVideoJob, req DigitalHumanRequest, outputStageKey string, stagingKeys []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind))
 	defer cancel()
+	if lease, ok := repo.(dhExecutionLease); ok {
+		go dhHeartbeat(ctx, lease, job.ID)
+		req.beforeAttempt = func(ctx context.Context, provider, key string) error {
+			return lease.FenceDigitalHumanAttempt(ctx, job.ID, -1, provider, key)
+		}
+	}
+	if s.mediaCloud != nil {
+		req.prepareInputs = s.mediaCloud.refreshDigitalHumanInputs
+	}
 	var accepted atomic.Bool
 	var completed bool
 	var stageMu sync.Mutex
@@ -62,17 +97,27 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 			s.mediaCloud.DeleteDigitalHumanStaging(clean, keys)
 		}
 	}()
-	review := func(provider, nativeID, reason, code string) {
+	review := func(provider, nativeID, reason, code string, failure ...*DigitalHumanError) {
+		message := "数字人任务待核实，费用仍在冻结中，请勿重复提交"
+		if reason == "handoff_poll" {
+			message = dhHandoffMessage
+		}
 		if job.IsSegmented {
 			provider = "segmented"
 			nativeID = ""
 		}
 		err := dhPersist(func(c context.Context) error {
-			_, err := repo.ReviewDigitalHumanJob(c, job.ID, provider, nativeID, reason, code, "数字人任务待核实，费用仍在冻结中，请勿重复提交")
+			if len(failure) > 0 {
+				c = withDHFailure(c, failure[0])
+			}
+			_, err := repo.ReviewDigitalHumanJob(c, job.ID, provider, nativeID, reason, code, message)
 			return err
 		})
 		if err != nil {
 			reason = "review_write_failed"
+		}
+		if reason == "handoff_poll" {
+			return
 		}
 		s.notifyDigitalHumanReview(context.Background(), job, provider, nativeID, reason, code)
 	}
@@ -81,19 +126,29 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 		if !errors.As(err, &de) {
 			de = &DigitalHumanError{Code: "digital_human_failed"}
 		}
-		if accepted.Load() || de.UncertainPaidSubmission || de.ExternalJobID != "" {
+		if !de.RefundEligible && (accepted.Load() || de.UncertainPaidSubmission || de.ExternalJobID != "") {
+			receipt := accepted.Load() || de.ExternalJobID != ""
 			accepted.Store(true)
-			review(de.Provider, de.ExternalJobID, "dispatch_uncertain", de.Code)
+			reason := "dispatch_uncertain"
+			if !job.IsSegmented && receipt && (ctx.Err() != nil || de.Code == "POLL_TIMEOUT" || de.Code == "MODAL_LOST") {
+				reason = "handoff_poll"
+			}
+			review(de.Provider, de.ExternalJobID, reason, de.Code, de)
 			return
 		}
 		if dhPersist(func(c context.Context) error {
-			applied, e := repo.FailDigitalHumanJob(c, job.ID, de.Provider, "", de.Code, digitalHumanFailureMessage(de.Code))
+			applied, e := repo.FailDigitalHumanJob(withDHFailure(c, de), job.ID, de.Provider, de.ExternalJobID, de.Code, digitalHumanFailureMessage(de.Code))
+			if e == nil && !applied && job.IsSegmented {
+				return errors.New("segment settlement preconditions not met")
+			}
 			if e == nil && applied {
+				completed = true
 				s.invalidateGoodPutWallet(c, job.EffectiveBillingUserID())
 			}
 			return e
 		}) != nil {
-			review(de.Provider, "", "refund_write_failed", de.Code)
+			accepted.Store(true)
+			review(de.Provider, de.ExternalJobID, "refund_write_failed", de.Code, de)
 		}
 	}
 	if !s.MediaCloudArchiveEnabled() {
@@ -135,6 +190,7 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 				fail(stageErr)
 				return
 			}
+			req.audioStageKey = key
 			req.AudioURL = url
 			trackStage(key)
 		}
@@ -161,8 +217,18 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 	accepted.Store(true)
 	key, err := s.archiveDigitalHumanResult(ctx, job, res, outputStageKey)
 	if err != nil || key == "" {
-		review(res.Provider, res.ExternalJobID, "archive_failed", "archive_failed")
+		if !job.IsSegmented && ctx.Err() != nil && res.ExternalJobID != "" {
+			review(res.Provider, res.ExternalJobID, "handoff_poll", "POLL_TIMEOUT")
+		} else {
+			review(res.Provider, res.ExternalJobID, "archive_failed", "archive_failed")
+		}
 		return
+	}
+	if job.IsSegmented && res.localFilm != "" {
+		if err = dhPersist(func(c context.Context) error { return repo.RecordDigitalHumanStitch(c, job.ID, key) }); err != nil {
+			review(res.Provider, "", "settlement_failed", "stitch_record_failed")
+			return
+		}
 	}
 	err = dhPersist(func(c context.Context) error {
 		applied, e := repo.CompleteDigitalHumanJob(c, job.ID, res.Provider, res.ExternalJobID, key, res.BilledSec, res.EstimatedCostUSD)

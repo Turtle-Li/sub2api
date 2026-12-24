@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -165,6 +166,27 @@ func (s *MediaCloudService) digitalHumanStagingPrefix() string {
 	return path.Join(base, "digital-human-staging")
 }
 
+func (s *MediaCloudService) refreshDigitalHumanInputs(ctx context.Context, r *DigitalHumanRequest) error {
+	for _, input := range []struct {
+		key    string
+		target *string
+	}{{r.audioStageKey, &r.AudioURL}, {r.visualStageKey, &r.VideoURL}} {
+		if input.key == "" {
+			continue
+		}
+		signer, ok := s.objectStore.(mediaCloudPresigner)
+		if !ok || !strings.HasPrefix(input.key, s.digitalHumanStagingPrefix()+"/") || path.Clean(input.key) != input.key {
+			return ErrMediaCloudUnavailable
+		}
+		signed, err := signer.PresignGet(ctx, input.key, path.Base(input.key), 3*time.Hour)
+		if err != nil || !dhMediaURL(signed) {
+			return ErrMediaCloudUnavailable
+		}
+		*input.target = signed
+	}
+	return nil
+}
+
 // StageDigitalHumanInput uploads inline media bytes to an isolated private staging
 // prefix and mints a short-lived signed GET URL for downstream inference workers.
 func (s *MediaCloudService) StageDigitalHumanInput(ctx context.Context, userID int64, jobID, role, contentType string, data []byte) (string, string, error) {
@@ -238,6 +260,9 @@ func (s *MediaCloudService) PresignDigitalHumanAttemptOutputPut(ctx context.Cont
 		tag = "worker"
 	}
 	filename := fmt.Sprintf("attempt_%s_a%d_%s.mp4", tag, attempt, uuid.NewString())
+	if s != nil && s.cfg != nil && s.cfg.DigitalHuman.TokyoIngestEnabled {
+		return s.signDigitalHumanUpload(userID, jobID, filename, attempt)
+	}
 	return s.presignDigitalHumanOutputKey(ctx, userID, jobID, filename)
 }
 
@@ -562,6 +587,35 @@ func (s *MediaCloudService) ArchiveVideo(
 	posterJPEG []byte,
 ) (*VideoStudioArchiveMetadata, error) {
 	return s.ArchiveVideoWithProbe(ctx, j, videoFile, videoSize, contentType, posterJPEG, nil)
+}
+
+type dhObjectCopier interface {
+	CopyObject(context.Context, string, string, string, map[string]string) error
+}
+
+// ValidDigitalHumanCopy restricts the storage capability to a same-owner,
+// staging-to-studio promotion. The caller also checks exact job/receipt identity.
+func ValidDigitalHumanCopy(prefix, src, dst string) bool {
+	if path.Clean(src) != src || path.Clean(dst) != dst || strings.ContainsAny(src+dst, "\\\r\n") {
+		return false
+	}
+	a, ok := strings.CutPrefix(src, path.Join(prefix, "digital-human-staging")+"/")
+	b, valid := strings.CutPrefix(dst, path.Join(prefix, "video-studio")+"/")
+	x, y := strings.Split(a, "/"), strings.Split(b, "/")
+	if !ok || !valid || len(x) != 3 || len(y) != 3 || x[0] != y[0] || !strings.HasPrefix(x[0], "u") || !strings.HasPrefix(y[2], "video-") {
+		return false
+	}
+	uid, err := strconv.ParseInt(x[0][1:], 10, 64)
+	return err == nil && uid > 0 && dhJobID.MatchString(x[1]) && dhJobID.MatchString(y[1]) && (strings.HasPrefix(x[2], "attempt_") || strings.HasPrefix(x[2], "output_"))
+}
+func (s *MediaCloudService) CopyObject(ctx context.Context, src, dst, ct string, metadata map[string]string) error {
+	copier, ok := s.objectStore.(dhObjectCopier)
+	if !ok || !ValidDigitalHumanCopy(strings.TrimSuffix(s.cosPrefix(), "video-studio"), src, dst) {
+		return ErrMediaCloudUnavailable
+	}
+	copyCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return copier.CopyObject(copyCtx, src, dst, ct, metadata)
 }
 
 func (s *MediaCloudService) ArchiveVideoWithProbe(

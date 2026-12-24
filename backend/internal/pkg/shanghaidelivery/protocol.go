@@ -16,7 +16,7 @@ const (
 	ControlPort      = "18486"
 	IngressPort      = "18488"
 	MaxImage         = 48 << 20
-	MaxObjectBytes   = 100_000_000
+	MaxObjectBytes   = 300_000_000
 	PutTimeout       = 30 * time.Second
 	ObjectPutTimeout = 90 * time.Second
 	TicketTTL        = 20 * time.Minute
@@ -24,6 +24,13 @@ const (
 )
 
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
+func ObjectPutTimeoutForSize(size int64) time.Duration {
+	if size <= 100_000_000 {
+		return ObjectPutTimeout
+	}
+	return ObjectPutTimeout + time.Duration((min(size, int64(MaxObjectBytes))-100_000_000)*90/200_000_000)*time.Second
+}
 
 func IsTailnetIP(ip netip.Addr) bool { return tailnetIPv4.Contains(ip) }
 

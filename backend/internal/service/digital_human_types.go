@@ -19,6 +19,8 @@ const (
 // Internal inputs only: media URLs may include short-lived signatures. The
 // caller owns authorization and media provenance; no public routing override.
 type DigitalHumanRequest struct {
+	prepareInputs                 func(context.Context, *DigitalHumanRequest) error
+	beforeAttempt                 func(context.Context, string, string) error
 	onSubmission                  func(provider, nativeID, stageKey string) error
 	prepareOutputPut              func(ctx context.Context, provider string, attempt int) (stageKey string, putURL string, err error)
 	outputStageKey                string
@@ -54,6 +56,7 @@ type RunningHubAccountStatus struct {
 }
 
 type DigitalHumanResult struct {
+	localFilm        string
 	Provider         string
 	Engine           DigitalHumanEngine
 	OutputURL        string `json:"-"`
@@ -73,12 +76,16 @@ type DigitalHumanResult struct {
 }
 
 type DigitalHumanError struct {
-	Code                    string
-	Provider                string
-	RetryableNextProvider   bool
-	UncertainPaidSubmission bool
-	ExternalJobID           string `json:"-"`
-	CooldownHint            time.Duration
+	RefundEligible                        bool
+	Stage, UpstreamCode, Category, Detail string
+	CostUSD                               float64
+	billedSec                             float64
+	Code                                  string
+	Provider                              string
+	RetryableNextProvider                 bool
+	UncertainPaidSubmission               bool
+	ExternalJobID                         string `json:"-"`
+	CooldownHint                          time.Duration
 }
 
 func (e *DigitalHumanError) Error() string { return "digital_human: " + e.Provider + " " + e.Code }
@@ -101,6 +108,9 @@ type OpsDispatchDigitalHumanProvider struct {
 }
 
 type OpsDispatchDigitalHumanEvent struct {
+	Category                string           `json:"failure_category,omitempty"`
+	Stage                   string           `json:"failure_stage,omitempty"`
+	UpstreamCode            string           `json:"upstream_error_code,omitempty"`
 	At                      time.Time        `json:"at"`
 	Tier                    DigitalHumanTier `json:"tier"`
 	Provider                string           `json:"provider"`

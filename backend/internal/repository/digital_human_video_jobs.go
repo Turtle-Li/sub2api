@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -25,7 +26,7 @@ const dhJobColumns = `id,public_id,COALESCE(native_id,''),user_id,COALESCE(billi
 	hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,
 	account_quota_daily,account_quota_weekly,account_request_count,state,provider,billed_sec,
 	estimated_cost_usd,failure_code,failure_message,review_reason,media_object_key,
-	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at,is_segmented,stitched_stage_key,master_duration_ms,next_poll_at,COALESCE(staged_output_key,'')`
+	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at,is_segmented,stitched_stage_key,master_duration_ms,next_poll_at,COALESCE(staged_output_key,''),failure_category,failure_stage,upstream_error_code`
 
 func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 	var j service.DigitalHumanVideoJob
@@ -36,7 +37,7 @@ func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 		&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 		&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 		&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey,
+		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey, &j.FailureCategory, &j.FailureStage, &j.UpstreamErrorCode,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -180,17 +181,17 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 		id,public_id,user_id,billing_user_id,team_id,api_key_id,group_id,account_id,
 		model,tier,seconds,resolution,size,crop_mode,input_kind,
 		hold_amount,reference_amount,rate_multiplier,currency,
-		state,entry_group_id,studio_request_id,next_poll_at
+		state,entry_group_id,studio_request_id,next_poll_at,owner_instance,heartbeat_at
 	) VALUES (
 		$1,$2,$3,$4,$5,$6,$7,$8,
 		$9,$10,$11,$12,$13,$14,$15,
 		$16,$17,$18,$19,
-		'pending',$20,$21,$22
+		'pending',$20,$21,$22,$23,NOW()
 	)`,
 		job.ID, job.PublicID, job.UserID, billingUIDArg, teamIDArg, job.APIKeyID, job.GroupID, job.AccountID,
 		job.Model, string(job.Tier), job.Seconds, job.Resolution, job.Size, job.CropMode, job.InputKind,
 		job.HoldAmount, job.ReferenceAmount, job.Multiplier, job.Currency,
-		job.EntryGroupID, studioIDArg, job.NextPollAt,
+		job.EntryGroupID, studioIDArg, job.NextPollAt, service.DigitalHumanOwnerInstance,
 	)
 	if err != nil {
 		return err
@@ -240,7 +241,7 @@ func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, e
 			&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 			&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 			&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey,
+			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey, &j.FailureCategory, &j.FailureStage, &j.UpstreamErrorCode,
 		); err != nil {
 			return nil, err
 		}
@@ -254,18 +255,38 @@ func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, e
 	return out, nil
 }
 
-// The initial deadline exceeds the entire execution budget. Expired pending
-// jobs are never resubmitted: recover their receipts under a review lease.
+// The pre-submit fence and lease claim serialize on the same parent row. A crash
+// after the fence with no receipt is ambiguous; absence of an ID alone is not proof.
+func (r digitalHumanVideoLedger) HeartbeatDigitalHumanJob(ctx context.Context, id string) error {
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET heartbeat_at=NOW() WHERE id=$1 AND owner_instance=$2 AND state IN ('pending','submitting')`, id, service.DigitalHumanOwnerInstance))
+}
+func (r digitalHumanVideoLedger) FenceDigitalHumanAttempt(ctx context.Context, id string, index int, provider, key string) error {
+	if index < 0 {
+		return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs
+ SET review_reason='attempt_started',heartbeat_at=NOW(),provider=$3,staged_output_key=$4
+ WHERE id=$1 AND owner_instance=$2 AND state='pending' AND NOT is_segmented AND native_id IS NULL`, id, service.DigitalHumanOwnerInstance, provider, key))
+	}
+	// A worker can disappear after POST but before persisting a receipt. Include
+	// that segment in the monthly reserve even while its state is still planned.
+	return requireDHWrite(r.db.ExecContext(ctx, `WITH active AS (
+ UPDATE digital_human_video_jobs SET review_reason='attempt_started',heartbeat_at=NOW()
+ WHERE id=$1 AND owner_instance=$2 AND state='pending' AND is_segmented RETURNING id)
+ UPDATE digital_human_video_segments SET provider=$3,staged_output_key=$4,updated_at=NOW()
+ WHERE parent_job_id IN (SELECT id FROM active) AND seg_index=$5 AND state='planned' AND native_id=''`, id, service.DigitalHumanOwnerInstance, provider, key, index))
+}
 func (r digitalHumanVideoLedger) ClaimDueReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*service.DigitalHumanVideoJob, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	rows, err := r.db.QueryContext(ctx, `WITH due AS (
- SELECT id FROM digital_human_video_jobs WHERE state IN ('review','pending','submitting') AND next_poll_at<=NOW()
- AND (state='review' OR updated_at < NOW()-INTERVAL '2 hours')
+ SELECT id FROM digital_human_video_jobs WHERE (state='review' AND next_poll_at<=NOW())
+ OR (state IN ('pending','submitting') AND ((heartbeat_at IS NOT NULL AND heartbeat_at < NOW()-INTERVAL '5 minutes')
+ OR (heartbeat_at IS NULL AND next_poll_at<=NOW() AND updated_at < NOW()-INTERVAL '2 hours')))
  ORDER BY next_poll_at, updated_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
- UPDATE digital_human_video_jobs SET next_poll_at=NOW()+INTERVAL '5 minutes',
- review_reason=CASE WHEN state='review' THEN review_reason ELSE 'execution_expired' END,state='review'
+ UPDATE digital_human_video_jobs SET next_poll_at=NOW()+INTERVAL '15 minutes',
+ review_reason=CASE WHEN state='review' THEN review_reason
+ WHEN heartbeat_at IS NOT NULL AND review_reason='' AND COALESCE(native_id,'')='' THEN 'expired_before_submit'
+ ELSE 'execution_expired' END,state='review'
  WHERE id IN (SELECT id FROM due) RETURNING `+dhJobColumns, limit)
 	if err != nil {
 		return nil, err
@@ -306,6 +327,10 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	info := service.DigitalHumanFailureInfo(ctx, failureCode)
+	if state == "failed" && info.CostUSD > 0 {
+		estimatedCostUSD = info.CostUSD
+	}
 	job, err := scanDigitalHumanJob(tx.QueryRowContext(ctx, `UPDATE digital_human_video_jobs
 		SET state=$2,
 		    provider=COALESCE(NULLIF($3,''), provider),
@@ -313,7 +338,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		    media_object_key=COALESCE(NULLIF($5,''), media_object_key),
 		    review_reason=$6, next_poll_at=NOW(),
 		    failure_code=$7,
-		    failure_message=$8,
+		    failure_message=$8, failure_category=$11,failure_stage=$12,upstream_error_code=$13,
 		    billed_sec=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.billed_sec) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),billed_sec) WHEN $9::double precision > 0 THEN $9 ELSE billed_sec END,
 		    estimated_cost_usd=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.estimated_cost_usd) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),estimated_cost_usd) WHEN $10::double precision > 0 THEN $10 ELSE estimated_cost_usd END,
 		    updated_at=NOW()
@@ -321,9 +346,9 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		  AND ($2 <> 'completed' OR (NOT is_segmented AND seconds<=60) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
 		  AND ($2 <> 'failed' OR NOT is_segmented OR NOT EXISTS (
 		    SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND
-		    (native_id<>'' OR state IN ('submitted','generated','staged','review') OR billed_sec>0 OR estimated_cost_usd>0)))
+		    (state NOT IN ('planned','failed') OR (state='planned' AND (provider<>'' OR native_id<>'' OR billed_sec>0 OR estimated_cost_usd>0)))))
 		RETURNING `+dhJobColumns,
-		id, state, provider, externalJobID, mediaObjectKey, reviewReason, failureCode, failureMessage, billedSec, estimatedCostUSD))
+		id, state, provider, externalJobID, mediaObjectKey, reviewReason, failureCode, failureMessage, billedSec, estimatedCostUSD, info.Category, info.Stage, info.UpstreamCode))
 	if err != nil || job == nil {
 		return false, err
 	}
@@ -428,7 +453,13 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 				st = service.MediaActivityStatusReview
 				errCode = "BILLING_REVIEW"
 			}
+			detail := ""
+			if state != "completed" {
+				raw, _ := json.Marshal(map[string]string{"provider": job.Provider, "stage": info.Stage, "upstream_code": info.UpstreamCode, "category": info.Category})
+				detail = string(raw)
+			}
 			rec.RecordTerminal(service.MediaActivityTerminalUpdate{
+				ErrorDetail:   detail,
 				ResourceID:    resID,
 				Operation:     service.MediaActivityOpVideo,
 				Source:        service.MediaActivitySourceCLI,
@@ -509,7 +540,7 @@ func (r digitalHumanVideoLedger) ListDigitalHumanSegments(ctx context.Context, i
 }
 
 func (r digitalHumanVideoLedger) RecordDigitalHumanStitch(ctx context.Context, id, key string) error {
-	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET stitched_stage_key=$2,updated_at=NOW() WHERE id=$1 AND is_segmented AND state='pending' AND NOT EXISTS (SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND state<>'staged')`, id, key))
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET stitched_stage_key=$2,updated_at=NOW() WHERE id=$1 AND is_segmented AND state IN ('pending','review') AND (stitched_stage_key='' OR stitched_stage_key=$2) AND NOT EXISTS (SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND state<>'staged')`, id, key))
 }
 
 func (r digitalHumanVideoLedger) SumDigitalHumanMonthlyCostUSD(ctx context.Context, provider string, monthStartUTC time.Time) (float64, error) {
@@ -526,9 +557,9 @@ func (r digitalHumanVideoLedger) QueryDigitalHumanMonthlyLedger(ctx context.Cont
 		COALESCE((SELECT SUM(estimated_cost_usd) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND estimated_cost_usd > 0), 0)
 		+ COALESCE((SELECT SUM(s.estimated_cost_usd) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.estimated_cost_usd > 0), 0),
 		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier='a1_latentsync'), 0)
-		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier='a1_latentsync'), 0),
+		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier='a1_latentsync'), 0),
 		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier <> 'a1_latentsync'), 0)
-		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier <> 'a1_latentsync'), 0)`,
+		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier <> 'a1_latentsync'), 0)`,
 		provider, monthStartUTC.UTC(),
 	).Scan(&snap.SettledUSD, &snap.InFlightA1, &snap.InFlightB1)
 	if err != nil {

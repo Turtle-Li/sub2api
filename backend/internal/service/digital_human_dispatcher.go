@@ -41,7 +41,6 @@ type DigitalHumanDispatcher struct {
 	month             string
 	spent             float64
 	reserved          float64
-	uncertain         bool
 	ledgerRequired    bool
 	ledgerSyncFn      func(context.Context, time.Time) (DigitalHumanMonthlyLedgerSnapshot, error)
 	ledgerSyncedMonth string
@@ -195,7 +194,7 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 
 func (d *DigitalHumanDispatcher) rollMonth(now time.Time) {
 	if m := now.UTC().Format("2006-01"); m != d.month {
-		d.month, d.spent, d.uncertain = m, 0, false
+		d.month, d.spent = m, 0
 		d.ledgerHealthy = false
 		d.ledgerInFlightUSD = 0
 	}
@@ -423,7 +422,7 @@ func (d *DigitalHumanDispatcher) begin(ctx context.Context, p DigitalHumanProvid
 		code = "COOLDOWN"
 	case name == "modal" && d.ledgerRequired && (!d.ledgerHealthy || d.ledgerSyncedMonth != d.month):
 		code = "BUDGET_LEDGER_UNSYNCED"
-	case name == "modal" && (d.uncertain || committedModal >= d.cfg.ModalMonthlyFreeBudgetUSD || committedModal+reserve > d.cfg.ModalMonthlyFreeBudgetUSD):
+	case name == "modal" && (committedModal >= d.cfg.ModalMonthlyFreeBudgetUSD || committedModal+reserve > d.cfg.ModalMonthlyFreeBudgetUSD):
 		code = "BUDGET_EXHAUSTED"
 	}
 	if code != "" {
@@ -431,7 +430,11 @@ func (d *DigitalHumanDispatcher) begin(ctx context.Context, p DigitalHumanProvid
 			state.Fallbacks++
 		}
 		d.record(now, r.Tier, name, code, false)
-		return 0, &DigitalHumanError{Provider: name, Code: code, RetryableNextProvider: code != "DEADLINE_INSUFFICIENT"}
+		failure := &DigitalHumanError{Provider: name, Code: code, RetryableNextProvider: code != "DEADLINE_INSUFFICIENT", Stage: "dispatch"}
+		failure.normalize()
+		event := &d.events[(d.next+dhEventCapacity-1)%dhEventCapacity]
+		event.Category, event.Stage = failure.Category, failure.Stage
+		return 0, failure
 	}
 	state.InFlight++
 	if name == "modal" {
@@ -456,7 +459,10 @@ func (d *DigitalHumanDispatcher) finish(name string, tier DigitalHumanTier, rese
 		if failure == nil {
 			d.spent += result.EstimatedCostUSD
 		} else if failure.UncertainPaidSubmission {
-			d.uncertain = true
+			d.ledgerSyncedAt = time.Time{}
+			d.ledgerInFlightUSD += reserve
+		} else if failure.RefundEligible {
+			d.spent += failure.CostUSD
 		}
 	}
 	if failure == nil {
@@ -475,6 +481,8 @@ func (d *DigitalHumanDispatcher) finish(name string, tier DigitalHumanTier, rese
 		state.until = until
 	}
 	d.record(now, tier, name, failure.Code, failure.UncertainPaidSubmission)
+	event := &d.events[(d.next+dhEventCapacity-1)%dhEventCapacity]
+	event.Category, event.Stage, event.UpstreamCode = failure.Category, failure.Stage, failure.UpstreamCode
 }
 
 func dhMayAdvance(e *DigitalHumanError) bool {
@@ -482,7 +490,7 @@ func dhMayAdvance(e *DigitalHumanError) bool {
 		return false
 	}
 	switch e.Code {
-	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "BUDGET_LEDGER_UNSYNCED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "PRESIGN_FAILED", "COLAB_FAILED":
+	case "SUBMIT_REJECTED", "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "BUDGET_LEDGER_UNSYNCED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "PRESIGN_FAILED", "COLAB_FAILED":
 		return true
 	}
 	return false
@@ -535,6 +543,14 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 
 			var result *DigitalHumanResult
 			if failure == nil {
+				if r.prepareInputs != nil && r.prepareInputs(ctx, &attemptReq) != nil {
+					failure = &DigitalHumanError{Provider: name, Code: "PRESIGN_FAILED", RetryableNextProvider: true}
+				}
+			}
+			if failure == nil && r.beforeAttempt != nil && r.beforeAttempt(ctx, name, attemptStageKey) != nil {
+				failure = &DigitalHumanError{Provider: name, Code: "OWNER_LOST"}
+			}
+			if failure == nil {
 				result, err = p.Execute(ctx, attemptReq)
 				if err != nil && !errors.As(err, &failure) || err == nil && result == nil {
 					failure = &DigitalHumanError{Code: "PROVIDER_ERROR", Provider: name, UncertainPaidSubmission: true}
@@ -550,6 +566,13 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 				}
 				d.finish(name, r.Tier, reserve, result, nil, false)
 				return result, nil
+			}
+			failure.normalize()
+			if name == "modal" && failure.RefundEligible {
+				failure.CostUSD = reserve
+				if failure.billedSec > 0 {
+					failure.CostUSD = dhEffectiveModalCostUSD(c, r.Engine, failure.billedSec, 0)
+				}
 			}
 			d.finish(name, r.Tier, reserve, nil, failure, hasNext && dhMayAdvance(failure))
 		}
@@ -578,7 +601,7 @@ func (d *DigitalHumanDispatcher) Snapshot() OpsDispatchDigitalHumanSection {
 		ModalBudgetUSD:        d.cfg.ModalMonthlyFreeBudgetUSD,
 		ModalSpentUSD:         d.spent,
 		ModalRemainingUSD:     math.Max(0, d.cfg.ModalMonthlyFreeBudgetUSD-d.spent),
-		ModalBillingUncertain: d.uncertain,
+		ModalBillingUncertain: d.ledgerInFlightUSD > 0 && d.ledgerSyncedAt.IsZero(),
 		RecentEvents:          make([]OpsDispatchDigitalHumanEvent, d.count),
 	}
 	for name, state := range d.states {

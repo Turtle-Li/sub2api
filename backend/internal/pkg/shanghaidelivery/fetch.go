@@ -274,7 +274,10 @@ func streamVideo(ctx context.Context, cancel context.CancelFunc, res *http.Respo
 	return receipt, ""
 }
 
-func videoContainer(head [12]byte) string {
+func videoContainer(head [12]byte) string { return VideoContainer(head) }
+
+// VideoContainer checks the same container signature for ingress and relay fetches.
+func VideoContainer(head [12]byte) string {
 	if string(head[:4]) == "\x1a\x45\xdf\xa3" {
 		return "video/webm"
 	}

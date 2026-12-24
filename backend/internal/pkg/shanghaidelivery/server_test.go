@@ -399,3 +399,14 @@ func TestAllowedObjectKeySubprefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayObjectVideoLimitAndTimeout(t *testing.T) {
+	if MaxObjectBytes != 300_000_000 || MaxImage != 48<<20 {
+		t.Fatal("unexpected object or image cap")
+	}
+	for n, want := range map[int64]time.Duration{1: 90 * time.Second, 100_000_000: 90 * time.Second, 200_000_000: 135 * time.Second, 300_000_000: 180 * time.Second, 400_000_000: 180 * time.Second} {
+		if got := ObjectPutTimeoutForSize(n); got != want {
+			t.Errorf("size %d: %v", n, got)
+		}
+	}
+}
