@@ -363,7 +363,7 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 		}, ""
 	}
 	recovering := creds.RefreshRecoveryPending(now)
-	refreshUncertain := creds.RefreshUncertain || (creds.RefreshInFlight && !recovering)
+	refreshUncertain := creds.IsRefreshUncertain(now)
 	details := map[string]any{
 		"logged_in":         true,
 		"server_verified":   false,

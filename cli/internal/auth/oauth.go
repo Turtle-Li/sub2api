@@ -409,6 +409,11 @@ func (c ProfileCredentials) RefreshRecoveryPending(now time.Time) bool {
 		c.RefreshAttemptCount >= 0 && c.RefreshAttemptCount < maxRefreshRecoveryAttempts
 }
 
+// IsRefreshUncertain reports whether credentials cannot safely auto-refresh.
+func (c ProfileCredentials) IsRefreshUncertain(now time.Time) bool {
+	return c.RefreshUncertain || ((c.RefreshInFlight || strings.TrimSpace(c.RefreshAttemptID) != "") && !c.RefreshRecoveryPending(now))
+}
+
 func (c *ProfileCredentials) finishRefresh(uncertain bool) {
 	c.RefreshInFlight = false
 	c.RefreshUncertain = uncertain
@@ -420,8 +425,8 @@ func (c *ProfileCredentials) finishRefresh(uncertain bool) {
 func (c *ProfileCredentials) failRefresh(err error, wroteRequest bool) {
 	c.RefreshInFlight = false
 	var oe *OAuthError
-	errors.As(err, &oe)
-	if !wroteRequest || (oe != nil && oe.StatusCode == http.StatusTooManyRequests) {
+	isOAuthErr := errors.As(err, &oe)
+	if !wroteRequest || (isOAuthErr && oe.StatusCode == http.StatusTooManyRequests) {
 		if c.RefreshAttemptCount <= 1 {
 			c.finishRefresh(false)
 		} else {
@@ -429,7 +434,7 @@ func (c *ProfileCredentials) failRefresh(err error, wroteRequest bool) {
 		}
 		return
 	}
-	if oe != nil {
+	if isOAuthErr {
 		switch oe.Code {
 		case "invalid_grant", "access_denied", "invalid_client", "unauthorized_client", "invalid_scope":
 			c.finishRefresh(true)
@@ -482,10 +487,11 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 		if latest.RefreshUncertain {
 			return ErrRefreshUncertain
 		}
-		// Still in-flight AFTER acquiring the exclusive lock means a previous holder crashed mid-refresh.
+		// Still in-flight or holding an expired/exhausted attempt ID after acquiring
+		// the exclusive lock cannot be safely replayed with a fresh attempt ID.
 		now := a.now()
 		recovering := latest.RefreshRecoveryPending(now)
-		if latest.RefreshInFlight && !recovering {
+		if latest.IsRefreshUncertain(now) {
 			latest.finishRefresh(true)
 			if err := a.Store.Save(profile, latest); err != nil {
 				return errors.Join(ErrRefreshUncertain, err)
@@ -634,11 +640,11 @@ func (a *Authenticator) refreshToken(ctx context.Context, tokenEndpoint, clientI
 		form.Set("resource", resource)
 	}
 	var wrote atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			wrote.Store(true)
-		}
-	}})
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaderField: func(string, []string) { wrote.Store(true) },
+		WroteHeaders:     func() { wrote.Store(true) },
+		WroteRequest:     func(httptrace.WroteRequestInfo) { wrote.Store(true) },
+	})
 	resp, err := a.postTokenForm(ctx, tokenEndpoint, form, &wrote)
 	return resp, wrote.Load(), err
 }

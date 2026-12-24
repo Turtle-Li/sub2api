@@ -427,7 +427,7 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		return nil, err
 	}
 	recovering := creds.RefreshRecoveryPending(now)
-	refreshUncertain := creds.RefreshUncertain || (creds.RefreshInFlight && !recovering)
+	refreshUncertain := creds.IsRefreshUncertain(now)
 	out := map[string]any{
 		"logged_in":         true,
 		"profile":           profile,

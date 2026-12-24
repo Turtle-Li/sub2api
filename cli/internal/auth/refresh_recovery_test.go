@@ -117,22 +117,87 @@ func TestRefreshRecoverySurvivesInterruptedRequest(t *testing.T) {
 
 func TestRefreshCrashOutsideRecoveryBounds(t *testing.T) {
 	now := time.Now().UTC()
-	for _, seed := range []ProfileCredentials{
-		{RefreshStartedAt: now},
-		{RefreshAttemptID: "malformed", RefreshAttemptCount: 1, RefreshStartedAt: now},
-		{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 1, RefreshStartedAt: now.Add(-11 * time.Minute)},
-		{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 3, RefreshStartedAt: now},
-	} {
-		seed.RefreshInFlight = true
-		seed.BaseURL = "https://example.org"
-		a := refreshFixture(t, NewStore(filepath.Join(t.TempDir(), "credentials.json")), seed)
-		if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err != ErrRefreshUncertain {
-			t.Fatalf("unexpected crash outcome: %v", err)
-		}
-		c, err := a.Store.Load(DefaultProfile)
-		if err != nil || !c.RefreshUncertain || c.RefreshInFlight {
-			t.Fatalf("unsafe attempt not locked: %v", err)
-		}
+	cases := []struct {
+		name     string
+		inFlight bool
+		seed     ProfileCredentials
+	}{
+		{name: "crash-no-id", inFlight: true, seed: ProfileCredentials{RefreshStartedAt: now}},
+		{name: "crash-malformed-id", inFlight: true, seed: ProfileCredentials{RefreshAttemptID: "malformed", RefreshAttemptCount: 1, RefreshStartedAt: now}},
+		{name: "crash-expired-window", inFlight: true, seed: ProfileCredentials{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 1, RefreshStartedAt: now.Add(-11 * time.Minute)}},
+		{name: "crash-exhausted-count", inFlight: true, seed: ProfileCredentials{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 3, RefreshStartedAt: now}},
+		{name: "pending-expired-window", inFlight: false, seed: ProfileCredentials{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 1, RefreshStartedAt: now.Add(-11 * time.Minute)}},
+		{name: "pending-exhausted-count", inFlight: false, seed: ProfileCredentials{RefreshAttemptID: "0123456789abcdef", RefreshAttemptCount: 3, RefreshStartedAt: now}},
+		{name: "pending-malformed-id", inFlight: false, seed: ProfileCredentials{RefreshAttemptID: "malformed", RefreshAttemptCount: 1, RefreshStartedAt: now}},
+	}
+	var serverHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seed := tc.seed
+			seed.RefreshInFlight = tc.inFlight
+			seed.BaseURL = srv.URL
+			seed.RefreshToken = "old-rt"
+			if !seed.IsRefreshUncertain(now) {
+				t.Fatalf("expected IsRefreshUncertain=true for %s", tc.name)
+			}
+			a := refreshFixture(t, NewStore(filepath.Join(t.TempDir(), "credentials.json")), seed)
+			a.Now = func() time.Time { return now }
+			if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err != ErrRefreshUncertain {
+				t.Fatalf("unexpected outcome: %v", err)
+			}
+			c, err := a.Store.Load(DefaultProfile)
+			if err != nil || !c.RefreshUncertain || c.RefreshInFlight || c.RefreshAttemptID != "" {
+				t.Fatalf("unsafe attempt not locked cleanly: %+v err=%v", c, err)
+			}
+		})
+	}
+	if serverHits.Load() != 0 {
+		t.Fatalf("expired/invalid recovery state must not replay server; hits=%d", serverHits.Load())
+	}
+}
+
+type failWriteConn struct {
+	net.Conn
+}
+
+func (c failWriteConn) Write(p []byte) (int, error) {
+	return len(p) / 2, errors.New("connection reset while writing request")
+}
+
+func TestRefreshPartialWritePreservesAttemptID(t *testing.T) {
+	now := time.Now().UTC()
+	store := NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	a := refreshFixture(t, store, ProfileCredentials{
+		BaseURL:      "http://127.0.0.1:18080",
+		RefreshToken: "old-rt",
+	})
+	a.Now = func() time.Time { return now }
+	a.HTTPClient = &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				c1, c2 := net.Pipe()
+				t.Cleanup(func() {
+					_ = c1.Close()
+					_ = c2.Close()
+				})
+				return failWriteConn{Conn: c1}, nil
+			},
+		},
+	}
+	if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err == nil {
+		t.Fatal("expected error on partial request write")
+	}
+	c, err := store.Load(DefaultProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RefreshInFlight || c.RefreshUncertain || !c.RefreshRecoveryPending(now) || c.RefreshAttemptCount != 1 {
+		t.Fatalf("partial write must preserve attempt ID for safe recovery, got %+v", c)
 	}
 }
 
