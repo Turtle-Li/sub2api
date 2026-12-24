@@ -1172,16 +1172,20 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 			}
 			dst := fmt.Sprintf("%s/u%d/%s/video-%s.mp4", s.mediaCloud.cosPrefix(), job.UserID, studioJob.ID, uuid.NewString())
 			if err := s.mediaCloud.CopyObject(ctx, outputStageKey, dst, ct, map[string]string{"bytes": fmt.Sprint(res.OutputBytes), "sha256": res.OutputSHA256}); err != nil {
-				return "", err
+				if errors.Is(err, ErrBatchImageDeliveryObjectMissing) {
+					return "", err
+				}
+				slog.Warn("digital human server-side copy failed; streaming from private staging")
+			} else {
+				meta, err := s.mediaCloud.recordVideoArchive(ctx, studioJob, dst, ct, res.OutputBytes, res.OutputSHA256, nil, "", []string{dst})
+				if err != nil {
+					return "", err
+				}
+				if meta == nil {
+					return "", ErrMediaCloudUnavailable
+				}
+				return meta.MediaObjectKey, nil
 			}
-			meta, err := s.mediaCloud.recordVideoArchive(ctx, studioJob, dst, ct, res.OutputBytes, res.OutputSHA256, nil, "", []string{dst})
-			if err != nil {
-				return "", err
-			}
-			if meta == nil {
-				return "", ErrMediaCloudUnavailable
-			}
-			return meta.MediaObjectKey, nil
 		}
 	}
 	tmp, err := os.CreateTemp("", "dh-output-*.mp4")

@@ -287,8 +287,10 @@ func TestDigitalHumanModalSubmitRefusalRequiresNoReceipt(t *testing.T) {
 
 type dhCopyOnly struct {
 	*fakeDHObjectStore
-	copies int
-	ct     string
+	copies  int
+	copyErr error
+	opens   int
+	ct      string
 }
 
 func (s *dhCopyOnly) CopyObject(ctx context.Context, src, dst, ct string, metadata map[string]string) error {
@@ -297,8 +299,14 @@ func (s *dhCopyOnly) CopyObject(ctx context.Context, src, dst, ct string, metada
 	}
 	s.copies++
 	s.ct = ct
-	return nil
+	return s.copyErr
 }
+
+func (s *dhCopyOnly) Open(ctx context.Context, key string) (io.ReadCloser, int64, string, error) {
+	s.opens++
+	return s.fakeDHObjectStore.Open(ctx, key)
+}
+
 func TestDigitalHumanCopyWithoutDownloadingFilm(t *testing.T) {
 	cfg := &config.Config{DigitalHuman: dhTestConfig("https://example.com")}
 	store := &dhCopyOnly{fakeDHObjectStore: newFakeDHObjectStore()}
@@ -319,6 +327,42 @@ func TestDigitalHumanCopyWithoutDownloadingFilm(t *testing.T) {
 	require.NotEmpty(t, k)
 	require.Equal(t, 2, store.copies)
 	require.Equal(t, "video/webm", store.ct)
+	require.Zero(t, store.opens)
+}
+
+func TestDigitalHumanCopyPrivateStagingFallback(t *testing.T) {
+	film := []byte("0000ftypisom" + strings.Repeat("x", 30))
+	result := &DigitalHumanResult{Provider: "modal", OutputBytes: int64(len(film)), OutputSHA256: fmt.Sprintf("%x", sha256.Sum256(film))}
+	job := DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{ID: "job", PublicID: "receipt", UserID: 7, Seconds: 10}, Provider: "modal", StagedOutputKey: "digital-human-staging/u7/job/attempt_modal_a1_t.mp4"}
+	for _, tc := range []struct {
+		name    string
+		copyErr error
+		missing bool
+	}{
+		{"unsupported copy", errors.New("copy rejected"), false},
+		{"missing source", fmt.Errorf("source HEAD: %w", ErrBatchImageDeliveryObjectMissing), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{DigitalHuman: dhTestConfig("https://example.com")}
+			store := &dhCopyOnly{fakeDHObjectStore: newFakeDHObjectStore(), copyErr: tc.copyErr}
+			// Keep the object readable even in the missing case to detect accidental fallback.
+			store.objects[job.StagedOutputKey] = film
+			gw := &OpenAIGatewayService{cfg: cfg, usageBillingRepo: newFakeDHJobRepo(), mediaCloud: NewMediaCloudService(&dhTestMediaCloudStore{}, store, nil, cfg)}
+			key, err := gw.archiveDigitalHumanResult(t.Context(), job, result, job.StagedOutputKey)
+			require.Equal(t, 1, store.copies)
+			if tc.missing {
+				require.ErrorIs(t, err, ErrBatchImageDeliveryObjectMissing)
+				require.Empty(t, key)
+				require.Zero(t, store.opens)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, store.opens)
+			require.NotEmpty(t, key)
+			require.NotEqual(t, job.StagedOutputKey, key)
+			require.Equal(t, film, store.objects[key])
+		})
+	}
 }
 
 func TestDigitalHumanIngestSpoolReservesActiveWriters(t *testing.T) {

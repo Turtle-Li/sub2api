@@ -64,5 +64,5 @@
 
 - `DIGITAL_HUMAN_TOKYO_INGEST_ENABLED=false` 保留 COS 直签 PUT。启用须指定 `DIGITAL_HUMAN_TOKYO_INGEST_BASE_URL`（HTTPS origin）及仅进程环境注入的 `DIGITAL_HUMAN_TOKYO_INGEST_SECRET`（至少 32 字符，禁止空白）；配置不全拒绝启用。不使用 COS 全球加速。
 - `PUT /api/v1/digital-human/upload/:ticket` 不使用用户 JWT；3h HMAC-SHA256 票据绑定 user_id、job_id、attempt、stage_key、max_bytes、exp、jti。日志前隐藏票据。进程级 2 槽，私有临时目录上限 2 GiB，按 max_bytes + 1 流式限长（最多 300,000,000 字节），检验 MP4/QuickTime/WebM 容器并计算 SHA-256。数据库租约串行提交，未提交断线可重试，已提交拒绝覆盖。成功仅返回 ok、stage_key、bytes、sha256。
-- 东京经现有私有 MediaCloud PUT 和 Tailnet 上海中继 /v1/objects 落 staging。单段校验 worker 的 bytes/SHA-256、有中转回执时交叉核对，优先同桶 Copy + HEAD；不为封面回读大文件。长片本地合片核验后直接归档，保留旧 staging 补单。RunningHub 复用上海 video fetch 灰度开关和安全回退；安全拒绝不可绕过。旧中继或未开启 fetch 仍可能走原链路。
+- 东京经现有私有 MediaCloud PUT 和 Tailnet 上海中继 /v1/objects 落 staging。单段校验 worker 的 bytes/SHA-256、有中转回执时交叉核对，优先走 S3 兼容同桶 Copy + HEAD，不为封面回读大文件。源对象缺失直接交给对账处理；其他 Copy 错误回退到同一私有 staging 的限长流式读取，复核大小与 SHA-256，禁止改用公网 URL。长片本地合片核验后直接归档，保留旧 staging 补单。RunningHub 复用上海 video fetch 灰度开关和安全回退；安全拒绝不可绕过。旧中继或未开启 fetch 仍可能走原链路。
 - 上线另批：先核验迁移、上海中继与 worker，再核验边缘大小、超时、访问日志脱敏和蓝绿配置一致性。冻结候选 Caddy 当前 128 MiB，上述应用限额不代表公网已放行 300 MB。回滚前停止签新票并排空在途任务和最长 3h 的票据，保留数据库及冻结记录；不得直接切掉旧票据接收方或重放任务。

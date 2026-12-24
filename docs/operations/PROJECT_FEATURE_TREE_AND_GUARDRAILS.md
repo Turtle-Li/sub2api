@@ -150,7 +150,7 @@ sub2api-src/
 ### 已清理（2026-12-24）
 - ✅ **上海中继二级子目录与窄 MIME 静态白名单**（提交 `075cddb7d4`）：已从 `backend/internal/pkg/shanghaidelivery/{protocol.go,fetch.go}` 移除 `allowedObjectSubprefixes` 与硬编码 MIME 枚举；`digital-human-staging/`、`digital-assets/` 及未来新目录/合法 MIME 全部自动走上海中继（上线需先更新上海节点 `image-delivery` 再发东京 Core）。
 - **4c 数字人后端可靠性（本地，未发布）**：受理后禁止跨渠道重放；明确失败退费，单段超时 `handoff_poll` 每分钟续查，孤儿须以心跳和提交栅栏区分未派发与可能已付费。Modal 按持久化在途预留守门，账本不可用拒绝准入。分段只停新段，部分成功或不确定保留全单与暂存。活动日志 5→2/3 须同时冲销原创建小时的 review 桶。
-- **4c 上传边界**：仅 `PUT /api/v1/digital-human/upload/:ticket` 独立限长并用 HMAC 鉴权，跨实例防重复提交；不得记录票据、修改普通路由上限或开启 COS 全球加速。单段同桶 Copy + HEAD，合片本地一次归档，RunningHub 复用上海 fetch 开关。启用前另批边缘限额与日志验证；见[调度契约](../features/DIGITAL_HUMAN_DISPATCH.md)。
+- **4c 上传边界**：仅 `PUT /api/v1/digital-human/upload/:ticket` 独立限长并用 HMAC 鉴权，跨实例防重复提交；不得记录票据、修改普通路由上限或开启 COS 全球加速。上海中继客户端总预算 300s（响应头 270s）。单段同桶 Copy + HEAD 必须保留 SigV4 的 `x-amz-*` 头；源缺失透传，其他复制失败仅回退私有 staging 流式校验，不因归档落库错误重传。合片本地一次归档，RunningHub 复用上海 fetch 开关。启用前另批边缘限额与日志验证；见[调度契约](../features/DIGITAL_HUMAN_DISPATCH.md)。
 - ✅ **数字人素材上传吞错伪装 422**（提交 `075cddb7d4`）：`backend/internal/service/digital_human_video.go`、`handler/{digital_human_video,video_studio}.go` 已拆分“未配置 COS（422）”与“暂存上传失败/超时（记 `digital_human.input_stage_failed` 日志 + 可重试 503）”。
 - ✅ **H-01 / H-04 / H-05 / H-07 / M-04 / M-05（视频通道、动态 COS 主机、错误处理与配额修补）**（提交 `f95e808ea0`）：
   - 补齐 `GET /api/v1/cli/v1/video/models`（返回动态视频/数字人模型限制，对齐 CLI `items` 协议）；

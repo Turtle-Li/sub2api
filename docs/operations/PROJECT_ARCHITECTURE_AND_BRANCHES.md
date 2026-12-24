@@ -95,7 +95,7 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
-2026-12-25：`t3/digital-human-reliability-ingest` 为本地隔离开发，未推送、未执行生产迁移或发布。范围为数字人受理后续查、心跳接管、分段收口、东京票据中转（默认关）与上海同桶归档；不调整前端、冻结边缘或生产记录。
+2026-12-25：`t3/digital-human-reliability-ingest` 为本地隔离开发，未推送、未执行生产迁移或发布。范围为数字人受理后续查、心跳接管、分段收口、东京票据中转（默认关）与上海同桶归档（S3 兼容 Copy，非缺失错误回退私有暂存读取，中继推送总预算 300s）；不调整前端、冻结边缘或生产记录。
 
 2026-12-22：`main` 已完成[数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md)（含 Web 视频工作台、无限画布、模型广场、管理端定价、CLI/Skill、`digital_human_video_jobs` 迁移与 RunningHub 国际站 V2V/I2V OpenAPI v2 真机闭环验收），合入 `main` 待生产发布；默认关闭，不改变下表生产状态。
 
@@ -201,7 +201,7 @@ sub2api-src/
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | CLI OAuth 刷新 | Core + CLI | `cli_oauth_grants`、`cli_oauth_credentials` 留 Core | 无新增服务 | `backend/migrations/cli_oauth_migration_test.go`、`backend/internal/repository/cli_oauth_test.go`、`cli/internal/auth/refresh_recovery_test.go`；未跑实库 | 未发布 | 保留旧客户端无 attempt 时的重放吊销 |
-| 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`、`digital_human_upload_receipts`（前向迁移至 `fork_202612250100`） | 独立跨云调度器（Colab/Modal/RunningHub），脱敏 Ops + Modal/RunningHub 心跳接管与对账 + 东京签名上传/上海 Copy + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（每次尝试重签，3h TTL）、现有飞书告警与 `asset://` 体系 |
+| 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`、`digital_human_upload_receipts`（前向迁移至 `fork_202612250100`） | 独立跨云调度器（Colab/Modal/RunningHub），脱敏 Ops + Modal/RunningHub 心跳接管与对账 + 东京签名上传/上海 S3 Copy 与私有暂存回退 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（每次尝试重签，3h TTL）、现有飞书告警与 `asset://` 体系 |
 | 进程级蓝绿与容器自然排空 | Core | Core `groups.image_price_8k`；排空无新表 | Supervisor 限独立 `all`，容器锁定关闭；Ext 不接管请求结算 | [迁移守卫及进程、部署模拟测试](UPSTREAM_V0231_20261222.md#本地验证)，未做线上 E2E | 未发布 | 保留现有路由、后台围栏与四阶段关停 |
 | CC 视频可用性与归档生命周期 | Core 控制面 + 独立模型调度中心 | Core 注册表 revision JSONB、分组价卡与健康事件；中心 SQLite `meta`、观测、审批及发件箱 | 纯停售保留配置，恢复与清理分开审批；同模型逐档排队，清理到期不改变上游证据 | 无新增迁移；[契约](../features/MODEL_DISPATCH_CENTER_CONTRACTS.md)、[Core 回归](../../backend/internal/service/dispatch_archive_test.go)、[中心审批回归](../../services/model-dispatch-center/internal/kernel/archive_test.go)、[配置边界](../../services/model-dispatch-center/internal/config/config_test.go)；PG 待实跑 | 仅本地，未切流 | 保留历史视频读链、账户路由及资金保护 |
 | CC 视频交付与冻结处置（含上海直拉 & 5 通道告警） | 留 Core + 上海中转节点 | `cc_video_jobs`、`cc_video_health_signals`、`video_studio_jobs`、`ops_alert_events`、`ops_alert_deliveries` | Core 归档/结算 Worker + 上海 `sub2api-image-delivery` + CLI `v2.2.2` | [隔离 PG/Redis 测试](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[处置与验证](../features/CC_VIDEO_DELIVERY.md)、CI `#50276495410` 6/6 全绿 | ✅ **已于 2026-12-18 随 `bff8dd098a` 上线生产**（上海直拉全量开启 `ENABLED=true`，`worker→上海` 实测 `204`） | 首尾帧与参考素材互斥；禁止上游成功后自动退款；归档凭证先于扣款；5 通道飞书+邮件去重告警与脱敏中文提示 |

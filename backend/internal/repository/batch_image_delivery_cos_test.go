@@ -840,6 +840,13 @@ func TestShanghaiRelayAcceptsAnySubprefixAndValidMIMEUnderDeliveryPrefix(t *test
 	}
 }
 
+func TestBatchImageCOSShanghaiRelayTimeout(t *testing.T) {
+	client := newShanghaiObjectRelayClient()
+	require.Equal(t, 300*time.Second, client.Timeout)
+	require.Equal(t, batchImageCOSShanghaiPresignTTL, client.Timeout)
+	require.Greater(t, client.Timeout, client.Transport.(*http.Transport).ResponseHeaderTimeout)
+}
+
 func TestBatchImageCOSCopyDigitalHumanOwnedFilm(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	src := "media/digital-human-staging/u8/job/attempt_modal_a1_x.mp4"
@@ -853,8 +860,16 @@ func TestBatchImageCOSCopyDigitalHumanOwnedFilm(t *testing.T) {
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Header().Set("ETag", `"v1"`)
 		case "PUT":
-			if r.Header.Get("x-cos-copy-source") != "private-bucket."+r.Host+"/"+src || r.Header.Get("x-amz-copy-source") != "" || r.Header.Get("x-cos-meta-sha256") != digest || r.Header.Get("x-cos-copy-source-if-match") != `"v1"` {
-				t.Errorf("invalid copy headers: src=%q amz=%q digest_ok=%v etag=%q", r.Header.Get("x-cos-copy-source"), r.Header.Get("x-amz-copy-source"), r.Header.Get("x-cos-meta-sha256") == digest, r.Header.Get("x-cos-copy-source-if-match"))
+			for name, want := range map[string]string{
+				"x-amz-copy-source":          "private-bucket/" + src,
+				"x-amz-metadata-directive":   "REPLACE",
+				"x-amz-meta-sha256":          digest,
+				"x-amz-copy-source-if-match": `"v1"`,
+				"x-cos-copy-source":          "",
+			} {
+				if got := r.Header.Get(name); got != want {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
 			}
 			_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"v1"</ETag></CopyObjectResult>`)
 		default:
