@@ -211,6 +211,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		require.LessOrEqual(t, len(s.AgentPolicy.Rules), 8)
 		require.Contains(t, s.AgentPolicy.Rules[0], "ttapi update --json")
 		require.Contains(t, s.AgentPolicy.Rules[0], "CLI_UPDATE_REQUIRED")
+		require.Contains(t, strings.Join(s.AgentPolicy.Rules, "\n"), "ttapi guide --topic digital_human")
 		require.Equal(t, []any{}, s.Notices)
 	}
 }

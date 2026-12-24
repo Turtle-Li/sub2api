@@ -308,7 +308,7 @@ func (a *App) syncAfterUpdate(ctx context.Context, path, profile string) any {
 func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("guide", flag.ContinueOnError)
 	baseFlag := fs.String("base-url", "", "TTAPI server base URL (defaults to logged-in profile or TTAPI_BASE_URL)")
-	topic := fs.String("topic", "", "Topic: director, media, audio, canvas")
+	topic := fs.String("topic", "", "Topic: director, media, digital_human, audio, canvas")
 	list := fs.Bool("list-topics", false, "List available offline topics")
 	offline := fs.Bool("offline", false, "Use only the embedded copy")
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
