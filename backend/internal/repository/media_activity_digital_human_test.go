@@ -14,7 +14,7 @@ import (
 func TestDigitalHumanTelemetryOnlyWritesObservationColumns(t *testing.T) {
 	db, m, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	l := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
 	m.ExpectExec(`UPDATE digital_human_video_jobs SET active_provider=$2,
  dispatch_stage=CASE WHEN state IN ('completed','review','failed') THEN state ELSE $3 END,
@@ -29,7 +29,7 @@ func TestDigitalHumanTelemetryOnlyWritesObservationColumns(t *testing.T) {
 func TestDigitalHumanActivityHydration(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	now := time.Now().UTC()
 	uid := int64(8)
 	r := &mediaActivityRepository{db: db}
@@ -61,7 +61,7 @@ func TestDigitalHumanActivityHydration(t *testing.T) {
 func TestDigitalHumanActivityAliasesHaveIndependentDispatch(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	m.ExpectBegin()
 	tx, err := db.Begin()
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestDigitalHumanActivityAliasesHaveIndependentDispatch(t *testing.T) {
 func TestDigitalHumanActivityTerminalAndReconcile(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	r := &mediaActivityRepository{db: db}
 	now := time.Now().UTC().Add(-time.Hour)
 	uid := int64(8)

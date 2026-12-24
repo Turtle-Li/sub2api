@@ -205,12 +205,14 @@ func TestDigitalHumanAttemptWaterfall(t *testing.T) {
 	for _, p := range c.B1Providers {
 		d.states[p] = &dhProviderState{}
 	}
-	modal := d.providers["modal"].(*dhAdapter)
+	modal, ok := d.providers["modal"].(*dhAdapter)
+	require.True(t, ok)
 	modal.enabled = true
 	modal.run = func(a *dhAdapter, _ context.Context, _ DigitalHumanRequest) (*DigitalHumanResult, error) {
 		return nil, a.refusal("COOLDOWN")
 	}
-	rh := d.providers["runninghub"].(*dhAdapter)
+	rh, ok := d.providers["runninghub"].(*dhAdapter)
+	require.True(t, ok)
 	rh.enabled = true
 	rh.run = func(a *dhAdapter, _ context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
 		require.NoError(t, r.onSubmission(a.name, "job1", ""))

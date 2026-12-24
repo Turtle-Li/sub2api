@@ -58,7 +58,7 @@ func (d *DigitalHumanDispatcher) ProbeColabActiveRuntime(ctx context.Context, re
 	if err != nil {
 		return nil, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}

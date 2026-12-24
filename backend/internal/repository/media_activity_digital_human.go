@@ -38,7 +38,7 @@ func hydrateDigitalHumanActivity(ctx context.Context, tx *sql.Tx, items []servic
 	if err != nil {
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	now := time.Now().UTC()
 	for rows.Next() {
 		var d service.MediaActivityDigitalHumanDispatch
@@ -81,7 +81,7 @@ func activitySegments(ctx context.Context, tx *sql.Tx, id string) []service.Medi
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var result []service.MediaActivityDigitalHumanSegment
 	for rows.Next() {
 		var s service.MediaActivityDigitalHumanSegment
