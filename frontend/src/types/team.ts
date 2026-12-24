@@ -50,6 +50,7 @@ export interface Team {
   low_balance_alert_threshold?: number
   allow_member_create_key?: boolean
   my_wallet_enabled?: boolean
+  my_allowed_group_ids?: number[]
   max_members?: number
   max_api_keys?: number
   max_custom_voices?: number

@@ -88,9 +88,9 @@ var (
 	ErrTeamQuotaElevationForbidden      = infraerrors.Forbidden("TEAM_QUOTA_ELEVATION_FORBIDDEN", "团队总并发、RPM、成员数与 Key 上限由会员等级或平台管理员核定，无法自助调高。")
 	ErrTeamMemberKeyCreateDisabled      = infraerrors.Forbidden("TEAM_MEMBER_KEY_CREATE_DISABLED", "当前团队未向普通成员开放绑定团队密钥，请联系团队管理员开通。")
 	ErrTeamMemberWalletDisabled         = infraerrors.Forbidden("TEAM_MEMBER_WALLET_DISABLED", "团队管理员暂未向你开放团队钱包使用权限，请联系团队管理员开通。")
-	ErrTeamSubscriptionGroupUnsupported = infraerrors.BadRequest("TEAM_SUBSCRIPTION_GROUP_UNSUPPORTED", "订阅制分组不支持「仅团队钱包」模式，请保留个人兜底或更换为标准分组。")
-	ErrTeamExclusiveGroupNotAuthorized  = infraerrors.Forbidden("TEAM_EXCLUSIVE_GROUP_NOT_AUTHORIZED", "当前密钥绑定的专属分组尚未授权给该团队，无法关闭个人兜底（请保留个人兜底，或在管理后台为团队授权该专属分组）。")
-	ErrTeamGroupNotAllowed              = infraerrors.Forbidden("TEAM_GROUP_NOT_ALLOWED", "当前密钥绑定的分组不在团队允许使用范围内，无法切换为「仅团队钱包」模式。")
+	ErrTeamSubscriptionGroupUnsupported = infraerrors.BadRequest("TEAM_SUBSCRIPTION_GROUP_UNSUPPORTED", "订阅制分组不支持团队钱包计费，请使用个人钱包或更换为标准分组。")
+	ErrTeamExclusiveGroupNotAuthorized  = infraerrors.Forbidden("TEAM_EXCLUSIVE_GROUP_NOT_AUTHORIZED", "当前密钥绑定的专属分组尚未授权给该团队，无法使用团队钱包（请在管理后台 → 团队管理为团队授权该专属分组，或切回个人钱包）。")
+	ErrTeamGroupNotAllowed              = infraerrors.Forbidden("TEAM_GROUP_NOT_ALLOWED", "当前密钥绑定的分组不在团队或成员允许使用范围内，无法使用团队钱包。")
 	ErrTeamKeyBindingSuspended          = infraerrors.Forbidden("TEAM_KEY_BINDING_SUSPENDED", "该密钥的团队绑定已被暂停或冻结，请联系团队管理员解除后再操作。")
 )
 

@@ -324,14 +324,24 @@
                       class="relative rounded-md px-2 py-0.5 leading-4 transition-all disabled:cursor-not-allowed disabled:opacity-45"
                       :class="
                         isTeamWalletMode(resolveKeyWalletMode(row))
-                          ? 'bg-violet-600 text-white shadow-xs dark:bg-violet-500'
-                          : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                          ? (getTeamGroupIneligibleReason(row)
+                              ? 'bg-amber-500 text-white shadow-xs hover:bg-amber-600 dark:bg-amber-500 dark:hover:bg-amber-400'
+                              : 'bg-violet-600 text-white shadow-xs dark:bg-violet-500')
+                          : (getTeamGroupIneligibleReason(row)
+                              ? 'text-gray-400 hover:text-amber-600 dark:text-zinc-500 dark:hover:text-amber-400'
+                              : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-zinc-200')
                       "
                       @click.stop="handleRowTeamClick(row, $event)"
                     >
                       <span>{{ isEn ? 'Team' : '团队' }}</span>
                       <span
-                        v-if="resolveKeyWalletMode(row) === 'team_then_personal'"
+                        v-if="isTeamWalletMode(resolveKeyWalletMode(row)) && getTeamGroupIneligibleReason(row)"
+                        :data-testid="`key-wallet-ineligible-indicator-${row.id}`"
+                        class="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-red-600 ring-1 ring-white dark:bg-red-500 dark:ring-amber-950"
+                        aria-hidden="true"
+                      />
+                      <span
+                        v-else-if="resolveKeyWalletMode(row) === 'team_then_personal'"
                         :data-testid="`key-wallet-fallback-indicator-${row.id}`"
                         class="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-indigo-200/95 ring-1 ring-violet-600/80 dark:bg-violet-200/95 dark:ring-violet-500/80"
                         aria-hidden="true"
@@ -923,6 +933,20 @@
                 ]"
               />
             </button>
+          </div>
+
+          <div
+            v-if="formTeamGroupIneligibleReason"
+            data-testid="key-form-team-ineligible-reason"
+            class="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            {{
+              isFormTeamWallet
+                ? (isEn
+                    ? `Team wallet is inactive on this group (requests bill personal): ${formTeamGroupIneligibleReason}`
+                    : `当前分组无法走团队钱包（现有配置实际走个人钱包）：${formTeamGroupIneligibleReason}`)
+                : formTeamGroupIneligibleReason
+            }}
           </div>
 
           <div
@@ -1595,8 +1619,7 @@
             :aria-checked="resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal'"
             :disabled="
               isSwitchingWalletKey(selectedKeyForWalletPopover.id) ||
-              (resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal' &&
-                Boolean(getStrictTeamBlockReason(selectedKeyForWalletPopover)))
+              Boolean(getTeamGroupIneligibleReason(selectedKeyForWalletPopover))
             "
             :class="[
               'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 disabled:cursor-not-allowed disabled:opacity-45',
@@ -1627,16 +1650,28 @@
                   : '严格仅扣团队钱包，团队余额或预算不足时直接报错。')
           }}
         </p>
-        <p
-          v-if="
-            resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal' &&
-            getStrictTeamBlockReason(selectedKeyForWalletPopover)
-          "
+        <div
+          v-if="getTeamGroupIneligibleReason(selectedKeyForWalletPopover)"
           data-testid="key-wallet-fallback-lock-reason"
-          class="mt-2 rounded-lg bg-amber-50/90 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+          class="mt-2 space-y-2 rounded-lg bg-amber-50/90 px-2.5 py-2 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-500/12 dark:text-amber-200"
         >
-          {{ getStrictTeamBlockReason(selectedKeyForWalletPopover) }}
-        </p>
+          <p class="font-medium">
+            {{
+              isEn
+                ? 'Team wallet is not taking effect (all requests currently bill personal).'
+                : '当前分组无团队权限，所有请求实际均走个人钱包！'
+            }}
+          </p>
+          <p>{{ getTeamGroupIneligibleReason(selectedKeyForWalletPopover) }}</p>
+          <button
+            type="button"
+            :data-testid="`key-wallet-revert-personal-btn-${selectedKeyForWalletPopover.id}`"
+            class="inline-flex items-center rounded-md bg-amber-600 px-2 py-1 text-[10.5px] font-medium text-white transition-colors hover:bg-amber-700 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
+            @click="handleRowPersonalClick(selectedKeyForWalletPopover)"
+          >
+            {{ isEn ? 'Switch Back to Personal Wallet' : '立即切回个人钱包' }}
+          </button>
+        </div>
       </div>
     </Teleport>
   </AppLayout>
@@ -2412,11 +2447,19 @@ const toggleFormTeamWallet = () => {
     return
   }
   if (!canUseTeamWalletForKeys.value) return
+  if (formTeamGroupIneligibleReason.value) {
+    appStore.showError(formTeamGroupIneligibleReason.value)
+    return
+  }
   formData.value.wallet_billing_mode = 'team_then_personal'
 }
 
 const toggleFormPersonalFallback = () => {
   if (!isFormTeamWallet.value || !canUseTeamWalletForKeys.value) return
+  if (isFormPersonalFallback.value && formTeamGroupIneligibleReason.value) {
+    appStore.showError(formTeamGroupIneligibleReason.value)
+    return
+  }
   formData.value.wallet_billing_mode = isFormPersonalFallback.value ? 'team' : 'team_then_personal'
 }
 
@@ -2442,39 +2485,66 @@ const closeWalletPopover = () => {
   walletPopoverPosition.value = null
 }
 
-const getStrictTeamBlockReason = (key: ApiKey): string | null => {
-  const group = key.group || groups.value.find((g) => g.id === key.group_id)
+const getTeamGroupIneligibleReasonForGroup = (group: Group | null | undefined): string | null => {
   if (!group) return null
   if (group.subscription_type && group.subscription_type !== 'standard') {
     return isEn.value
-      ? 'Subscription groups cannot use strict team-only mode. Keep personal fallback enabled or switch to a standard group.'
-      : '当前密钥绑定的是订阅制分组，不支持关闭个人兜底。'
+      ? 'Subscription groups do not support team wallet billing. Use personal wallet or switch to a standard group.'
+      : '当前密钥绑定的是订阅制分组，不支持团队钱包计费（请使用个人钱包或更换为标准分组）。'
   }
   const team = activeTeam.value
   if (team && team.status === 'active') {
     if (group.is_exclusive && Array.isArray(team.exclusive_group_ids) && !team.exclusive_group_ids.includes(group.id)) {
       return isEn.value
-        ? 'This exclusive group is not yet authorized for your team. Keep personal fallback enabled or authorize it in Team Admin.'
-        : '当前专属分组尚未授权给该团队，无法关闭个人兜底（可在管理后台为团队授权该专属分组）。'
+        ? 'This exclusive group is not authorized for your team yet. Authorize it in Team Admin before enabling team wallet.'
+        : '当前专属分组尚未授权给该团队，无法使用团队钱包（请在管理后台 → 团队管理为团队授权该专属分组）。'
     }
     if (Array.isArray(team.allowed_group_ids) && team.allowed_group_ids.length > 0 && !team.allowed_group_ids.includes(group.id)) {
       return isEn.value
-        ? 'This group is outside the team allowed-group list, so strict team-only mode is unavailable.'
-        : '当前分组不在团队允许使用范围内，无法关闭个人兜底。'
+        ? 'This group is outside the team allowed-group list and cannot use team wallet.'
+        : '当前分组不在团队允许使用范围内，无法使用团队钱包。'
+    }
+    if (Array.isArray(team.my_allowed_group_ids) && team.my_allowed_group_ids.length > 0 && !team.my_allowed_group_ids.includes(group.id)) {
+      return isEn.value
+        ? 'This group is outside your member allowed-group list and cannot use team wallet.'
+        : '当前分组不在你的团队成员允许分组范围内，无法使用团队钱包。'
     }
   }
   return null
 }
 
+const getTeamGroupIneligibleReason = (key: ApiKey): string | null => {
+  const group = key.group || groups.value.find((g) => g.id === key.group_id)
+  return getTeamGroupIneligibleReasonForGroup(group)
+}
+
+const formTeamGroupIneligibleReason = computed<string | null>(() => {
+  const gid = formData.value.group_id
+  if (gid === null || gid === undefined) return null
+  const group =
+    groups.value.find((g) => g.id === gid) ||
+    (selectedKey.value?.group?.id === gid ? selectedKey.value.group : null)
+  return getTeamGroupIneligibleReasonForGroup(group)
+})
+
 const getTeamWalletButtonTitle = (key: ApiKey): string => {
   const mode = resolveKeyWalletMode(key)
+  const ineligibleReason = getTeamGroupIneligibleReason(key)
   if (!isTeamWalletMode(mode)) {
     if (!canUseTeamWalletForKeys.value) {
       return isEn.value ? 'Team restricts regular members from enabling team keys' : '当前团队未向普通成员开放团队密钥权限'
     }
+    if (ineligibleReason) {
+      return ineligibleReason
+    }
     return activeTeam.value?.name
       ? (isEn.value ? `Switch to team wallet (${activeTeam.value.name}) with auto personal fallback` : `切至团队钱包（${activeTeam.value.name}，默认开启个人兜底）`)
       : (isEn.value ? 'Switch to team wallet (with personal fallback)' : '切至团队钱包（默认开启个人兜底）')
+  }
+  if (ineligibleReason) {
+    return isEn.value
+      ? `Team wallet inactive (bills personal): ${ineligibleReason}`
+      : `团队钱包未生效（实际走个人）：${ineligibleReason}`
   }
   if (mode === 'team_then_personal') {
     return isEn.value
@@ -2519,6 +2589,12 @@ const handleRowTeamClick = (key: ApiKey, event?: MouseEvent) => {
   const currentMode = resolveKeyWalletMode(key)
   if (!isTeamWalletMode(currentMode)) {
     if (!canUseTeamWalletForKeys.value) return
+    const ineligibleReason = getTeamGroupIneligibleReason(key)
+    if (ineligibleReason) {
+      closeWalletPopover()
+      appStore.showError(ineligibleReason)
+      return
+    }
     closeWalletPopover()
     void switchKeyWalletMode(key, 'team_then_personal')
     return
@@ -2531,7 +2607,7 @@ const toggleRowPersonalFallback = (key: ApiKey) => {
   const currentMode = resolveKeyWalletMode(key)
   if (!isTeamWalletMode(currentMode)) return
   const nextMode: WalletBillingMode = currentMode === 'team_then_personal' ? 'team' : 'team_then_personal'
-  if (nextMode === 'team' && getStrictTeamBlockReason(key)) {
+  if (getTeamGroupIneligibleReason(key)) {
     return
   }
   void switchKeyWalletMode(key, nextMode)
@@ -2691,12 +2767,22 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   dropdownPosition.value = null
   if (key.group_id === newGroupId) return
 
+  if (isTeamWalletMode(resolveKeyWalletMode(key)) && newGroupId !== null) {
+    const targetGroup = groups.value.find((g) => g.id === newGroupId)
+    const ineligibleReason = getTeamGroupIneligibleReasonForGroup(targetGroup)
+    if (ineligibleReason) {
+      appStore.showError(ineligibleReason)
+      return
+    }
+  }
+
   try {
     await keysAPI.update(key.id, { group_id: newGroupId })
     appStore.showSuccess(t('keys.groupChangedSuccess'))
     loadApiKeys()
-  } catch (error) {
-    appStore.showError(t('keys.failedToChangeGroup'))
+  } catch (error: any) {
+    const msg = error?.response?.data?.message || error?.message || t('keys.failedToChangeGroup')
+    appStore.showError(msg)
   }
 }
 
@@ -2730,6 +2816,11 @@ const handleSubmit = async () => {
   // Validate group_id is required
   if (formData.value.group_id === null) {
     appStore.showError(t('keys.groupRequired'))
+    return
+  }
+
+  if (showWalletPolicySection.value && isFormTeamWallet.value && formTeamGroupIneligibleReason.value) {
+    appStore.showError(formTeamGroupIneligibleReason.value)
     return
   }
 

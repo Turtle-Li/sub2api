@@ -145,6 +145,10 @@ type apiKeyWalletPolicySyncer interface {
 	SyncUnifiedAPIKeyWalletPolicy(ctx context.Context, userID, keyID int64, groupID *int64, billingMode string, defaultProjectID *int64) error
 }
 
+type apiKeyWalletPolicyValidator interface {
+	ValidateUnifiedAPIKeyWalletPolicy(ctx context.Context, userID, keyID int64, groupID *int64, billingMode string, defaultProjectID *int64) error
+}
+
 // APIKeyRateLimitData holds rate limit usage and window state for an API key.
 type APIKeyRateLimitData struct {
 	// QuotaUsed 是总额度已用量（quota_used）。
@@ -1039,11 +1043,20 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 	}
 
+	needsWalletSync := walletPolicyRequested || (fields.GroupID && targetWalletMode != WalletBillingModePersonal)
+	if needsWalletSync && targetWalletMode != WalletBillingModePersonal {
+		if validator, ok := s.apiKeyRepo.(apiKeyWalletPolicyValidator); ok {
+			if err := validator.ValidateUnifiedAPIKeyWalletPolicy(ctx, userID, apiKey.ID, apiKey.GroupID, targetWalletMode, req.TeamDefaultProjectID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
 
-	if walletPolicyRequested || (fields.GroupID && targetWalletMode != WalletBillingModePersonal) {
+	if needsWalletSync {
 		if syncer, ok := s.apiKeyRepo.(apiKeyWalletPolicySyncer); ok {
 			if err := syncer.SyncUnifiedAPIKeyWalletPolicy(ctx, userID, apiKey.ID, apiKey.GroupID, targetWalletMode, req.TeamDefaultProjectID); err != nil {
 				return nil, err

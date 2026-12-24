@@ -250,20 +250,103 @@ describe('KeysView compact billing wallet switches', () => {
     wrapper.unmount()
   })
 
-  it('rolls back optimistic row state on update error and explains exclusive group fallback lock inside popover', async () => {
+  it('blocks switching personal key on unauthorized exclusive or member-restricted group immediately and flags legacy ineligible team keys', async () => {
     const keys = [
       makeKey({ id: 1, name: 'Personal Key', wallet_scope: 'personal', wallet_billing_mode: 'personal' }),
       makeKey({
         id: 4,
-        name: 'Exclusive Bundle Key',
+        name: 'Legacy Exclusive Team Key',
         group_id: 52,
-        group: { id: 52, name: '视频创作', platform: 'openai', subscription_type: 'standard', is_exclusive: true, rate_multiplier: 1, status: 'active' } as any,
+        group: { id: 52, name: '测试分组', platform: 'openai', subscription_type: 'standard', is_exclusive: true, rate_multiplier: 1, status: 'active' } as any,
         wallet_scope: 'team',
         wallet_billing_mode: 'team_then_personal',
         team_id: 2,
         team_name: '众妙文化',
       }),
+      makeKey({
+        id: 5,
+        name: 'Personal Exclusive Key',
+        group_id: 52,
+        group: { id: 52, name: '测试分组', platform: 'openai', subscription_type: 'standard', is_exclusive: true, rate_multiplier: 1, status: 'active' } as any,
+        wallet_scope: 'personal',
+        wallet_billing_mode: 'personal',
+      }),
     ]
+    listTeams.mockResolvedValue([
+      {
+        id: 2,
+        slug: 'zm',
+        name: '众妙文化',
+        description: '',
+        owner_user_id: 10,
+        status: 'active',
+        role: 'owner',
+        allow_member_create_key: true,
+        exclusive_group_ids: [],
+        allowed_group_ids: [],
+        my_allowed_group_ids: [],
+        created_at: '',
+        updated_at: '',
+      },
+    ])
+    listKeys.mockResolvedValue({ items: keys, total: 3, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockRejectedValueOnce({ response: { data: { message: '当前团队余额策略受限' } } })
+
+    const wrapper = mountKeysView()
+    await flushPromises()
+
+    // Failed backend toggle on eligible key rolls back row 1 to personal without reloading listKeys
+    await wrapper.find('[data-testid="key-wallet-team-btn-1"]').trigger('click')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('当前团队余额策略受限')
+    expect(wrapper.find('[data-testid="key-wallet-personal-btn-1"]').attributes('aria-pressed')).toBe('true')
+    expect(listKeys).toHaveBeenCalledTimes(1)
+
+    // Clicking Team on a personal key bound to an unauthorized exclusive group is blocked immediately without API call
+    showError.mockClear()
+    updateKey.mockClear()
+    await wrapper.find('[data-testid="key-wallet-team-btn-5"]').trigger('click')
+    await flushPromises()
+    expect(updateKey).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledTimes(1)
+    expect(showError.mock.calls[0][0]).toContain('专属分组尚未授权给该团队')
+    expect(wrapper.find('[data-testid="key-wallet-personal-btn-5"]').attributes('aria-pressed')).toBe('true')
+
+    // Legacy ineligible team key shows amber warning indicator instead of normal team badge
+    const legacyTeamBtn = wrapper.find('[data-testid="key-wallet-team-btn-4"]')
+    expect(legacyTeamBtn.classes()).toContain('bg-amber-500')
+    expect(wrapper.find('[data-testid="key-wallet-ineligible-indicator-4"]').exists()).toBe(true)
+
+    // Opening popover on legacy ineligible key warns that all requests bill personal and offers one-click revert
+    await legacyTeamBtn.trigger('click')
+    await flushPromises()
+    const lockReason = document.body.querySelector('[data-testid="key-wallet-fallback-lock-reason"]')
+    const fallbackBtn4 = document.body.querySelector('[data-testid="key-wallet-fallback-btn-4"]') as HTMLButtonElement | null
+    const revertBtn4 = document.body.querySelector('[data-testid="key-wallet-revert-personal-btn-4"]') as HTMLButtonElement | null
+    expect(lockReason?.textContent).toContain('实际均走个人钱包')
+    expect(lockReason?.textContent).toContain('专属分组尚未授权给该团队')
+    expect(fallbackBtn4?.disabled).toBe(true)
+    expect(revertBtn4).not.toBeNull()
+
+    updateKey.mockResolvedValueOnce({
+      id: 4,
+      wallet_billing_mode: 'personal',
+      wallet_scope: 'personal',
+      team_id: null,
+      team_name: '',
+    })
+    revertBtn4!.click()
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(4, { wallet_billing_mode: 'personal' })
+    expect(wrapper.find('[data-testid="key-wallet-personal-btn-4"]').attributes('aria-pressed')).toBe('true')
+
+    wrapper.unmount()
+  })
+
+  it('blocks enabling team wallet in create modal when selected group is unauthorized for team', async () => {
+    getAvailableGroups.mockResolvedValue([
+      { id: 52, name: '测试分组', platform: 'openai', subscription_type: 'standard', is_exclusive: true, rate_multiplier: 1, status: 'active' },
+    ])
     listTeams.mockResolvedValue([
       {
         id: 2,
@@ -280,26 +363,27 @@ describe('KeysView compact billing wallet switches', () => {
         updated_at: '',
       },
     ])
-    listKeys.mockResolvedValue({ items: keys, total: 2, page: 1, page_size: 20, pages: 1 })
-    updateKey.mockRejectedValueOnce({ response: { data: { message: '当前团队余额策略受限' } } })
+    listKeys.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
 
     const wrapper = mountKeysView()
     await flushPromises()
 
-    // Failed toggle rolls back row 1 to personal without reloading listKeys
-    await wrapper.find('[data-testid="key-wallet-team-btn-1"]').trigger('click')
+    await wrapper.find('[data-tour="keys-create-btn"]').trigger('click')
     await flushPromises()
-    expect(showError).toHaveBeenCalledWith('当前团队余额策略受限')
-    expect(wrapper.find('[data-testid="key-wallet-personal-btn-1"]').attributes('aria-pressed')).toBe('true')
-    expect(listKeys).toHaveBeenCalledTimes(1)
 
-    // Opening popover on exclusive group key explains why fallback cannot be turned off
-    await wrapper.find('[data-testid="key-wallet-team-btn-4"]').trigger('click')
+    const groupSelect = wrapper.findComponent('[data-tour="key-form-group"]')
+    groupSelect.vm.$emit('update:modelValue', 52)
     await flushPromises()
-    const lockReason = document.body.querySelector('[data-testid="key-wallet-fallback-lock-reason"]')
-    const fallbackBtn4 = document.body.querySelector('[data-testid="key-wallet-fallback-btn-4"]') as HTMLButtonElement | null
-    expect(lockReason?.textContent).toContain('专属分组尚未授权给该团队')
-    expect(fallbackBtn4?.disabled).toBe(true)
+
+    const warnBanner = wrapper.find('[data-testid="key-form-team-ineligible-reason"]')
+    expect(warnBanner.exists()).toBe(true)
+    expect(warnBanner.text()).toContain('专属分组尚未授权给该团队')
+
+    const teamSwitch = wrapper.find('[data-testid="key-form-team-wallet-switch"]')
+    await teamSwitch.trigger('click')
+    expect(teamSwitch.attributes('aria-checked')).toBe('false')
+    expect(showError).toHaveBeenCalledTimes(1)
+    expect(showError.mock.calls[0][0]).toContain('专属分组尚未授权给该团队')
 
     wrapper.unmount()
   })

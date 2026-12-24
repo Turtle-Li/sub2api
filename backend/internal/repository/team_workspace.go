@@ -119,7 +119,9 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'allow_member_create_key',t.allow_member_create_key,'created_at',t.created_at,'updated_at',t.updated_at,
 	'owner_email',COALESCE((SELECT ou.email FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
 	'owner_username',COALESCE((SELECT ou.username FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
-	'member_count',(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id=t.id AND tm.status='active'))
+	'member_count',(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id=t.id AND tm.status='active'),
+	'allowed_group_ids',t.allowed_group_ids,
+	'exclusive_group_ids',COALESCE((SELECT jsonb_agg(g.id ORDER BY g.id) FROM user_allowed_groups uag JOIN groups g ON g.id=uag.group_id WHERE uag.user_id=t.principal_user_id AND g.is_exclusive=TRUE AND g.status='active' AND g.deleted_at IS NULL),'[]'::jsonb))
 	|| ` + teamSubscriptionSummary("$2::text") + `
 	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
 	'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,'timezone_effective_at',t.timezone_effective_at,
@@ -139,9 +141,7 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'used_custom_voices',(SELECT COUNT(*) FROM user_custom_voices ucv WHERE ucv.team_id=t.id AND ucv.deleted_at IS NULL AND ucv.status IN ('pending','ready','pending_reconcile')),
 	'pending_voice_capacity_requests',(SELECT COUNT(*) FROM team_voice_capacity_requests vcr WHERE vcr.team_id=t.id AND vcr.status='pending'),
 	'balance',u.balance,'frozen_balance',u.frozen_balance,
-	'allowed_group_ids',t.allowed_group_ids,
 	'group_rate_factor',t.group_rate_factor,
-	'exclusive_group_ids',COALESCE((SELECT jsonb_agg(g.id ORDER BY g.id) FROM user_allowed_groups uag JOIN groups g ON g.id=uag.group_id WHERE uag.user_id=t.principal_user_id AND g.is_exclusive=TRUE AND g.status='active' AND g.deleted_at IS NULL),'[]'::jsonb),
 	'group_rate_multipliers',COALESCE((SELECT jsonb_object_agg(r.group_id::text,r.rate_multiplier) FROM user_group_rate_multipliers r WHERE r.user_id=t.principal_user_id),'{}'::jsonb),
 	'can_delete',` + teamEmptyPredicate + `,
 	'allowed_models',t.allowed_models,'invoice_profile',t.invoice_profile) || ` + teamBudgetProjection("team", "t.id") + ` ELSE '{}'::jsonb END`
@@ -270,7 +270,8 @@ func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any)
 func (r *TeamWorkspaceRepository) List(ctx context.Context, actor int64, siteAdmin bool, after int64, limit int) ([]json.RawMessage, error) {
 	const roleView = `CASE WHEN $2::boolean THEN 'site_admin' ELSE m.role END`
 	const walletEnabledView = `CASE WHEN $2::boolean THEN TRUE ELSE COALESCE(m.wallet_enabled,TRUE) END`
-	rows, err := r.db.QueryContext(ctx, `SELECT t.principal_user_id, (`+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+`) || jsonb_build_object('my_wallet_enabled',`+walletEnabledView+`) FROM teams t
+	const memberAllowedGroupsView = `CASE WHEN $2::boolean THEN '[]'::jsonb ELSE COALESCE(m.allowed_group_ids,'[]'::jsonb) END`
+	rows, err := r.db.QueryContext(ctx, `SELECT t.principal_user_id, (`+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+`) || jsonb_build_object('my_wallet_enabled',`+walletEnabledView+`,'my_allowed_group_ids',`+memberAllowedGroupsView+`) FROM teams t
 		JOIN users u ON u.id=t.principal_user_id JOIN users actor ON actor.id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=actor.id AND m.status='active'
 		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL AND t.status<>'archived' AND t.deleted_at IS NULL))
