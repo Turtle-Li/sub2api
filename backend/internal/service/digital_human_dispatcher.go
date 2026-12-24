@@ -191,7 +191,56 @@ func (d *DigitalHumanDispatcher) record(now time.Time, tier DigitalHumanTier, pr
 	d.count = min(d.count+1, dhEventCapacity)
 }
 
-func (d *DigitalHumanDispatcher) begin(p DigitalHumanProvider, r DigitalHumanRequest, c config.DigitalHumanConfig, hasNext bool) (float64, *DigitalHumanError) {
+const dhModalL4RateUSDPerSec = 0.000270
+
+func dhModalRateForEngine(c config.DigitalHumanConfig, engine DigitalHumanEngine) float64 {
+	rate := c.ModalRateUSDPerSec
+	if engine == DigitalHumanLatentSync && (rate <= 0 || dhModalL4RateUSDPerSec < rate) {
+		return dhModalL4RateUSDPerSec
+	}
+	return rate
+}
+
+func dhModalReserveUSD(c config.DigitalHumanConfig, engine DigitalHumanEngine) float64 {
+	timeoutSec := min(c.ModalTimeoutSeconds, 2400)
+	if timeoutSec <= 0 {
+		timeoutSec = 2400
+	}
+	return float64(timeoutSec) * dhModalRateForEngine(c, engine)
+}
+
+func dhProviderUsesOutputPut(name string) bool {
+	return name == "colab_l4" || name == "colab_big" || name == "modal" || name == "ppio"
+}
+
+func dhProviderIsPaid(name string) bool {
+	return name != "colab_l4" && name != "colab_big"
+}
+
+func dhProviderMinRequiredWindow(c config.DigitalHumanConfig, name string) time.Duration {
+	var provSec int
+	switch name {
+	case "modal":
+		provSec = c.ModalTimeoutSeconds
+	case "runninghub":
+		provSec = c.RunningHubTimeoutSeconds
+	case "ppio":
+		provSec = c.PPIOTimeoutSeconds
+	case "ai302":
+		provSec = c.AI302TimeoutSeconds
+	default:
+		return 0
+	}
+	// Require enough remaining deadline for a realistic render + archive window
+	// before starting paid compute so Core never abandons a live paid job.
+	minSec := min(provSec, 900)
+	if minSec <= 0 {
+		minSec = 300
+	}
+	return time.Duration(minSec)*time.Second + 2*time.Minute
+}
+
+func (d *DigitalHumanDispatcher) begin(ctx context.Context, p DigitalHumanProvider, r DigitalHumanRequest, c config.DigitalHumanConfig, hasNext bool) (float64, *DigitalHumanError) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
@@ -199,12 +248,24 @@ func (d *DigitalHumanDispatcher) begin(p DigitalHumanProvider, r DigitalHumanReq
 	name := p.Name()
 	state := d.states[name]
 	code := ""
+	var reserve float64
+	if name == "modal" {
+		reserve = dhModalReserveUSD(c, r.Engine)
+	}
+	if dhProviderIsPaid(name) {
+		if dl, ok := ctx.Deadline(); ok {
+			if time.Until(dl) < dhProviderMinRequiredWindow(c, name) {
+				code = "DEADLINE_INSUFFICIENT"
+			}
+		}
+	}
 	switch {
+	case code != "":
 	case !p.Enabled():
 		code = "DISABLED"
 	case now.Before(state.until):
 		code = "COOLDOWN"
-	case name == "modal" && (d.uncertain || d.spent+d.reserved >= d.cfg.ModalMonthlyFreeBudgetUSD):
+	case name == "modal" && (d.uncertain || d.spent+d.reserved >= d.cfg.ModalMonthlyFreeBudgetUSD || d.spent+d.reserved+reserve > d.cfg.ModalMonthlyFreeBudgetUSD):
 		code = "BUDGET_EXHAUSTED"
 	}
 	if code != "" {
@@ -212,13 +273,11 @@ func (d *DigitalHumanDispatcher) begin(p DigitalHumanProvider, r DigitalHumanReq
 			state.Fallbacks++
 		}
 		d.record(now, r.Tier, name, code, false)
-		return 0, &DigitalHumanError{Provider: name, Code: code, RetryableNextProvider: true}
+		return 0, &DigitalHumanError{Provider: name, Code: code, RetryableNextProvider: code != "DEADLINE_INSUFFICIENT"}
 	}
 	state.InFlight++
-	var reserve float64
 	if name == "modal" {
 		// Count outstanding work against admission, settle actual usage on response.
-		reserve = float64(c.ModalTimeoutSeconds) * c.ModalRateUSDPerSec
 		d.reserved += reserve
 	}
 	return reserve, nil
@@ -265,7 +324,7 @@ func dhMayAdvance(e *DigitalHumanError) bool {
 		return false
 	}
 	switch e.Code {
-	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "COLAB_FAILED":
+	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "PRESIGN_FAILED", "COLAB_FAILED":
 		return true
 	}
 	return false
@@ -292,17 +351,46 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 			return nil, &DigitalHumanError{Code: "INVALID_PROVIDER"}
 		}
 		hasNext := i+1 < len(chain)
-		reserve, failure := d.begin(p, r, c, hasNext)
+		reserve, failure := d.begin(ctx, p, r, c, hasNext)
 		if failure == nil {
-			result, err := p.Execute(ctx, r)
-			if err != nil && !errors.As(err, &failure) || err == nil && result == nil {
-				failure = &DigitalHumanError{Code: "PROVIDER_ERROR", Provider: name, UncertainPaidSubmission: true}
+			attemptReq := r
+			var attemptStageKey string
+			if dhProviderUsesOutputPut(name) {
+				if r.prepareOutputPut != nil {
+					stageKey, putURL, putErr := r.prepareOutputPut(ctx, name, i+1)
+					if putErr != nil || !dhMediaURL(putURL) {
+						failure = &DigitalHumanError{Provider: name, Code: "PRESIGN_FAILED", RetryableNextProvider: true}
+					} else {
+						attemptStageKey = stageKey
+						attemptReq.OutputPutURL = putURL
+						attemptReq.isolatedOutputAttempt = true
+					}
+				}
+			} else {
+				// Non-PUT providers (e.g. RunningHub, 302.ai) must never inherit a
+				// sibling attempt's staging output key/URL.
+				attemptReq.OutputPutURL = ""
+				attemptReq.isolatedOutputAttempt = false
+			}
+
+			var result *DigitalHumanResult
+			if failure == nil {
+				result, err = p.Execute(ctx, attemptReq)
+				if err != nil && !errors.As(err, &failure) || err == nil && result == nil {
+					failure = &DigitalHumanError{Code: "PROVIDER_ERROR", Provider: name, UncertainPaidSubmission: true}
+				}
 			}
 			if failure == nil {
 				result.Provider, result.Engine, result.FallbackTrace = name, r.Engine, trace
+				if attemptStageKey != "" {
+					result.OutputStageKey = attemptStageKey
+				}
 				if name == "modal" {
-					if result.EstimatedCostUSD <= 0 || math.IsNaN(result.EstimatedCostUSD) || math.IsInf(result.EstimatedCostUSD, 0) {
-						result.EstimatedCostUSD = result.BilledSec * c.ModalRateUSDPerSec
+					expected := result.BilledSec * dhModalRateForEngine(c, r.Engine)
+					// Validate worker-reported cost against the engine baseline so a
+					// faulty/low report cannot bypass the monthly free-budget cap.
+					if result.EstimatedCostUSD <= 0 || math.IsNaN(result.EstimatedCostUSD) || math.IsInf(result.EstimatedCostUSD, 0) || (expected > 0 && result.EstimatedCostUSD < expected*0.7) {
+						result.EstimatedCostUSD = expected
 					}
 				}
 				d.finish(name, r.Tier, reserve, result, nil, false)

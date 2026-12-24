@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -32,11 +34,23 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 	defer cancel()
 	var accepted atomic.Bool
 	var completed bool
+	var stageMu sync.Mutex
+	trackStage := func(key string) {
+		if key == "" {
+			return
+		}
+		stageMu.Lock()
+		stagingKeys = append(stagingKeys, key)
+		stageMu.Unlock()
+	}
 	defer func() {
 		if s.mediaCloud != nil && (!accepted.Load() || completed) {
+			stageMu.Lock()
+			keys := append([]string(nil), stagingKeys...)
+			stageMu.Unlock()
 			clean, stop := context.WithTimeout(context.Background(), 20*time.Second)
 			defer stop()
-			s.mediaCloud.DeleteDigitalHumanStaging(clean, stagingKeys)
+			s.mediaCloud.DeleteDigitalHumanStaging(clean, keys)
 		}
 	}()
 	review := func(provider, nativeID, reason, code string) {
@@ -113,10 +127,23 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 				return
 			}
 			req.AudioURL = url
-			stagingKeys = append(stagingKeys, key)
+			trackStage(key)
 		}
 		req.onSubmission = dhSubmissionRecorder(repo, job.ID, -1, &accepted)
+		if s.mediaCloud != nil {
+			req.prepareOutputPut = func(pCtx context.Context, provider string, attempt int) (string, string, error) {
+				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(pCtx, job.UserID, fmt.Sprintf("%s_%s_a%d", job.ID, provider, attempt))
+				if putErr != nil || putOut == "" {
+					return "", "", putErr
+				}
+				trackStage(keyOut)
+				return keyOut, putOut, nil
+			}
+		}
 		res, err = dispatcher.Dispatch(ctx, req)
+		if err == nil && res != nil {
+			outputStageKey = res.OutputStageKey
+		}
 	}
 	if err != nil {
 		fail(err)

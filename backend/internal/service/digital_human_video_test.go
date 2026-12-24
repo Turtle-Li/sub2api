@@ -47,13 +47,14 @@ func makeTestWAV(durationSec float64) []byte {
 }
 
 type fakeDHJobRepo struct {
-	segments    map[string][]DigitalHumanSegment
-	mu          sync.Mutex
-	jobs        map[string]*DigitalHumanVideoJob
-	byPublicID  map[string]*DigitalHumanVideoJob
-	doneCh      chan string
-	failErr     error
-	failReserve error
+	segments              map[string][]DigitalHumanSegment
+	mu                    sync.Mutex
+	jobs                  map[string]*DigitalHumanVideoJob
+	byPublicID            map[string]*DigitalHumanVideoJob
+	monthlyCostByProvider map[string]float64
+	doneCh                chan string
+	failErr               error
+	failReserve           error
 }
 
 func newFakeDHJobRepo() *fakeDHJobRepo {
@@ -216,6 +217,15 @@ func (r *fakeDHJobRepo) RecordDigitalHumanStitch(_ context.Context, id, key stri
 	return nil
 }
 
+func (r *fakeDHJobRepo) SumDigitalHumanMonthlyCostUSD(_ context.Context, provider string, _ time.Time) (float64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.monthlyCostByProvider == nil {
+		return 0, nil
+	}
+	return r.monthlyCostByProvider[provider], nil
+}
+
 type fakeDHObjectStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
@@ -249,6 +259,10 @@ func (s *fakeDHObjectStore) Open(_ context.Context, key string) (io.ReadCloser, 
 		return nil, 0, "", ErrStudioThumbnailObjectMissing
 	}
 	return io.NopCloser(bytes.NewReader(b)), int64(len(b)), "video/mp4", nil
+}
+
+func (s *fakeDHObjectStore) PresignPut(_ context.Context, key string, _ time.Duration) (string, error) {
+	return "https://signed.example.com/" + key + "?sig=put", nil
 }
 
 func (s *fakeDHObjectStore) Delete(_ context.Context, keys []string) error {

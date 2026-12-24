@@ -13,16 +13,21 @@ func (a *dhAdapter) ppio(ctx context.Context, r DigitalHumanRequest) (*DigitalHu
 	if err != nil {
 		return nil, err
 	}
-	return a.finishOrPollWorker(ctx, endpoint, a.cfg.PPIOAPIKey, out, r.OutputPutURL)
+	return a.finishOrPollWorker(ctx, endpoint, a.cfg.PPIOAPIKey, out, r.OutputPutURL, r.onSubmission)
 }
 
-func (a *dhAdapter) finishOrPollWorker(ctx context.Context, endpoint, token string, out dhResponse, fallbackOutputURL string) (*DigitalHumanResult, error) {
+func (a *dhAdapter) finishOrPollWorker(ctx context.Context, endpoint, token string, out dhResponse, fallbackOutputURL string, onSubmission func(provider, nativeID string) error) (*DigitalHumanResult, error) {
 	if out.status != 202 {
 		return a.workerResult(out, fallbackOutputURL)
 	}
 	id := out.id
 	if id == "" {
 		return nil, a.failure("MISSING_JOB_ID", "")
+	}
+	// Persist the accepted paid receipt immediately so restarts or blue-green
+	// switches can observe /status/{id} without ever resubmitting paid work.
+	if onSubmission != nil {
+		_ = onSubmission(a.name, id)
 	}
 	var receipt struct {
 		StatusURL string `json:"status_url"`

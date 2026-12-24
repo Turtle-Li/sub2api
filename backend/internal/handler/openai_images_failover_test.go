@@ -718,3 +718,199 @@ func TestOpenAIGatewayHandlerImages_UnsupportedSize400FailsOverWithoutDisablingR
 		require.Empty(t, repo.errorCalls)
 	})
 }
+
+type openAIImagesMatrixUpstream struct {
+	service.HTTPUpstream
+	mu         sync.Mutex
+	accountIDs []int64
+	fn         func(accountID int64) (*http.Response, error)
+}
+
+func (u *openAIImagesMatrixUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	u.mu.Unlock()
+	return u.fn(accountID)
+}
+
+func TestOpenAIGatewayHandlerImages_ReplaySafetyMatrix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(45)
+
+	rainflow := service.Account{
+		ID:          251,
+		Name:        "free-rainflow",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Credentials: map[string]any{
+			"api_key":       "rf-key",
+			"base_url":      "https://chatgpt.rainflow.foo/studio/v1",
+			"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6"},
+		},
+	}
+	official := service.Account{
+		ID:          267,
+		Name:        "official-api-key",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Priority:    2,
+		Credentials: map[string]any{
+			"api_key":       "sk-official",
+			"base_url":      "https://api.openai.com/v1",
+			"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+		},
+	}
+	sub := service.Account{
+		ID:          249,
+		Name:        "sub-relay-249",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Priority:    5,
+		Credentials: map[string]any{
+			"api_key":       "sk-sub-249",
+			"base_url":      "https://sub249.internal.example/v1",
+			"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+		},
+	}
+
+	run := func(t *testing.T, accounts []service.Account, fn func(int64) (*http.Response, error)) (*httptest.ResponseRecorder, []int64) {
+		t.Helper()
+		upstream := &openAIImagesMatrixUpstream{fn: fn}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		gatewayService := service.NewOpenAIGatewayService(
+			openAIImagesFailoverAccountRepo{accounts: accounts},
+			nil, nil, nil, nil, nil, nil, cfg,
+			nil, nil, nil, nil, nil, upstream,
+			nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billingService.Stop)
+		handler := NewOpenAIGatewayHandler(
+			gatewayService,
+			service.NewConcurrencyService(nil),
+			billingService,
+			service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+			nil, nil, nil, nil, cfg,
+		)
+		handler.maxAccountSwitches = 5
+
+		body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"draw a harbor","size":"1008x672"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			ID:      99,
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, AllowImageGeneration: true},
+			User:    &service.User{ID: 100},
+		})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100, Concurrency: 0})
+		handler.Images(c)
+		return rec, upstream.accountIDs
+	}
+
+	okResp := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"created":1710000010,"data":[{"b64_json":"aW1hZ2U="}]}`)),
+		}
+	}
+
+	noReplayCases := []struct {
+		name     string
+		accounts []service.Account
+		fn       func(int64) (*http.Response, error)
+		wantIDs  []int64
+	}{
+		{
+			name:     "official mid-request EOF never replays",
+			accounts: []service.Account{official, sub},
+			fn:       func(int64) (*http.Response, error) { return nil, io.ErrUnexpectedEOF },
+			wantIDs:  []int64{267},
+		},
+		{
+			name:     "official HTML Error 502 never replays",
+			accounts: []service.Account{official, sub},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader("<html><title>Error 502</title></html>"))}, nil
+			},
+			wantIDs: []int64{267},
+		},
+		{
+			name:     "official empty 502 never replays",
+			accounts: []service.Account{official, sub},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			},
+			wantIDs: []int64{267},
+		},
+		{
+			name:     "official 524 never replays",
+			accounts: []service.Account{official, sub},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: 524, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader("<html>524</html>"))}, nil
+			},
+			wantIDs: []int64{267},
+		},
+		{
+			name:     "official truncated oversized 502 never replays",
+			accounts: []service.Account{official, sub},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 3*1024*1024)))}, nil
+			},
+			wantIDs: []int64{267},
+		},
+		{
+			name:     "rainflow mixed Chinese content_filter with size text never replays",
+			accounts: []service.Account{rainflow, official},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"content_filter","message":"内容审核拒绝：不支持的图片比例"}}`))}, nil
+			},
+			wantIDs: []int64{251},
+		},
+		{
+			name:     "rainflow 502 with embedded result marker never replays",
+			accounts: []service.Account{rainflow, official},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"aW1hZ2U="}]}`))}, nil
+			},
+			wantIDs: []int64{251},
+		},
+	}
+
+	for _, tc := range noReplayCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, ids := run(t, tc.accounts, tc.fn)
+			require.Equal(t, tc.wantIDs, ids)
+			require.GreaterOrEqual(t, rec.Code, 400)
+		})
+	}
+
+	t.Run("rainflow real 524 and HTML 502 failover cleanly to official 267", func(t *testing.T) {
+		for _, code := range []int{524, http.StatusBadGateway} {
+			rec, ids := run(t, []service.Account{rainflow, official}, func(accountID int64) (*http.Response, error) {
+				if accountID == 251 {
+					return &http.Response{
+						StatusCode: code,
+						Header:     http.Header{"Content-Type": []string{"text/html"}},
+						Body:       io.NopCloser(strings.NewReader("<html><title>Error</title></html>")),
+					}, nil
+				}
+				return okResp(), nil
+			})
+			require.Equal(t, []int64{251, 267}, ids)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Contains(t, rec.Body.String(), "aW1hZ2U=")
+		}
+	})
+}

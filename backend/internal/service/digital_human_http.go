@@ -19,7 +19,34 @@ import (
 
 var dhClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var dhJobID = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$`)
-var dhSafeCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+var dhSHA256Pattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
+
+// Allowlist of fixed non-sensitive provider error codes permitted in logs.
+var dhAllowedLogErrorCodes = map[string]struct{}{
+	"COLAB_DH_BOOT_503":       {},
+	"COLAB_DH_BOOT_TIMEOUT":   {},
+	"COLAB_DH_COOLDOWN":       {},
+	"COLAB_DH_DISABLED":       {},
+	"COLAB_DH_LOW_BALANCE":    {},
+	"COLAB_DH_BACKPRESSURE":   {},
+	"COLAB_DH_WORKER_ERROR":   {},
+	"COLAB_DH_OUTPUT_INVALID": {},
+	"COLAB_DH_INVALID_REQUEST": {},
+	"UNAUTHORIZED":            {},
+	"FORBIDDEN":               {},
+	"RATE_LIMITED":            {},
+	"OVERLOADED":              {},
+	"TIMEOUT":                 {},
+	"BAD_REQUEST":             {},
+	"INVALID_INPUT":           {},
+	"INVALID_REQUEST":         {},
+	"INTERNAL_ERROR":          {},
+	"SERVICE_UNAVAILABLE":     {},
+	"BAD_GATEWAY":             {},
+	"GATEWAY_TIMEOUT":         {},
+	"QUOTA_EXCEEDED":          {},
+	"NOT_FOUND":               {},
+}
 
 type dhAdapter struct {
 	cfg               *config.DigitalHumanConfig
@@ -124,7 +151,7 @@ func (ids dhIDs) first() string {
 	return ""
 }
 
-func (a *dhAdapter) safeErrorCode(body []byte, dynamic ...string) string {
+func (a *dhAdapter) safeErrorCode(body []byte, _ ...string) string {
 	if len(body) == 0 || len(body) > 1<<20 {
 		return ""
 	}
@@ -138,23 +165,15 @@ func (a *dhAdapter) safeErrorCode(body []byte, dynamic ...string) string {
 	if json.Unmarshal(body, &reply) != nil {
 		return ""
 	}
-	c := a.cfg
-	secrets := append([]string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...)
 	for _, raw := range []string{reply.Code, reply.ErrorCode, reply.Error.Code} {
-		raw = strings.TrimSpace(raw)
-		if !dhSafeCodePattern.MatchString(raw) {
+		upper := strings.ToUpper(strings.TrimSpace(raw))
+		if upper == "" {
 			continue
 		}
-		leaked := false
-		for _, secret := range secrets {
-			if secret != "" && strings.Contains(raw, secret) {
-				leaked = true
-				break
-			}
+		if _, ok := dhAllowedLogErrorCodes[upper]; ok {
+			return upper
 		}
-		if !leaked {
-			return raw
-		}
+		return "OTHER"
 	}
 	return ""
 }
@@ -316,6 +335,7 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 		Output   string   `json:"output_url"`
 		Duration float64  `json:"duration_sec"`
 		Bytes    int64    `json:"bytes"`
+		SHA256   string   `json:"sha256"`
 		Infer    int64    `json:"infer_ms"`
 		Billed   *float64 `json:"billed_sec"`
 		GPU      string   `json:"gpu_name"`
@@ -330,10 +350,25 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 	if output == "" && fallbackOutputURL != "" && (v.Duration > 0 || v.Bytes > 0) {
 		output = strings.SplitN(fallbackOutputURL, "?", 2)[0]
 	}
-	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) || math.IsNaN(v.USD) || math.IsInf(v.USD, 0) || v.USD < 0 || v.USD > 1000 {
+	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) || math.IsNaN(v.USD) || math.IsInf(v.USD, 0) || v.USD < 0 || v.USD > 1000 || v.Bytes < 0 {
 		return nil, a.failure("INVALID_RESPONSE", out.id)
 	}
-	res := &DigitalHumanResult{OutputURL: output, ExternalJobID: out.id, DurationSec: v.Duration, InferMs: v.Infer, GPUName: v.GPU, ColdStart: v.Cold, EstimatedCostUSD: v.USD, EstimatedCostCNY: v.CNY}
+	sha := strings.ToLower(strings.TrimSpace(v.SHA256))
+	if sha != "" && !dhSHA256Pattern.MatchString(sha) {
+		sha = ""
+	}
+	res := &DigitalHumanResult{
+		OutputURL:        output,
+		OutputBytes:      v.Bytes,
+		OutputSHA256:     sha,
+		ExternalJobID:    out.id,
+		DurationSec:      v.Duration,
+		InferMs:          v.Infer,
+		GPUName:          v.GPU,
+		ColdStart:        v.Cold,
+		EstimatedCostUSD: v.USD,
+		EstimatedCostCNY: v.CNY,
+	}
 	if v.Billed != nil {
 		res.BilledSec = *v.Billed
 	}

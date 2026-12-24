@@ -897,6 +897,18 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 					body:       `{"error":{"code":"content_policy_violation","message":"Your request was rejected as a result of our safety system"}}`,
 				},
 				{
+					name:       "rainflow 400 mixed Chinese content_filter with size text never replays",
+					start:      rainflow,
+					statusCode: http.StatusBadRequest,
+					body:       `{"error":{"code":"content_filter","message":"内容审核拒绝：不支持的图片比例"}}`,
+				},
+				{
+					name:       "rainflow 502 with embedded result marker never replays",
+					start:      rainflow,
+					statusCode: http.StatusBadGateway,
+					body:       `{"data":[{"b64_json":"abc"}],"error":{"message":"proxy closed"}}`,
+				},
+				{
 					name:       "official 524 never replays",
 					start:      official,
 					statusCode: 524,
@@ -907,6 +919,30 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 					start:      official,
 					statusCode: http.StatusBadGateway,
 					body:       "",
+				},
+				{
+					name:       "official HTML Error 502 never replays",
+					start:      official,
+					statusCode: http.StatusBadGateway,
+					body:       "<html><title>Error 502</title></html>",
+				},
+				{
+					name:       "official JSON Bad Gateway 502 never replays",
+					start:      official,
+					statusCode: http.StatusBadGateway,
+					body:       `{"error":{"message":"Bad Gateway from upstream"}}`,
+				},
+				{
+					name:       "official truncated oversized 502 never replays",
+					start:      official,
+					statusCode: http.StatusBadGateway,
+					body:       strings.Repeat("x", 3*1024*1024),
+				},
+				{
+					name:       "rainflow truncated oversized 502 never replays",
+					start:      rainflow,
+					statusCode: http.StatusBadGateway,
+					body:       strings.Repeat("y", 3*1024*1024),
 				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -939,6 +975,19 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 					require.Equal(t, 1, calls)
 				})
 			}
+			// A remapped passthrough 502 (where the real upstream status was not a
+			// gateway error) or an incomplete response must never trigger failover.
+			require.False(t, isOpenAIImageAccountFailoverEligible(&rainflow, &OpenAIImagesUpstreamError{
+				StatusCode:               http.StatusBadGateway,
+				RawUpstreamStatusCode:    http.StatusBadRequest,
+				UpstreamResponseComplete: true,
+				FromPassthroughRule:      true,
+			}, http.StatusBadGateway, []byte(`{"error":{"message":"remapped"}}`)))
+			require.False(t, isOpenAIImageAccountFailoverEligible(&rainflow, &OpenAIImagesUpstreamError{
+				StatusCode:               http.StatusBadGateway,
+				RawUpstreamStatusCode:    http.StatusBadGateway,
+				UpstreamResponseComplete: false,
+			}, http.StatusBadGateway, []byte("truncated")))
 		})
 	})
 

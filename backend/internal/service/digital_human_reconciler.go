@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -184,6 +185,30 @@ func (s *OpenAIGatewayService) StartDigitalHumanReconciler() {
 	}()
 }
 
+type digitalHumanMonthlyCostQuerier interface {
+	SumDigitalHumanMonthlyCostUSD(ctx context.Context, provider string, monthStartUTC time.Time) (float64, error)
+}
+
+func (s *OpenAIGatewayService) syncModalMonthlySpendFromLedger(ctx context.Context, repo DigitalHumanVideoJobRepository, dispatcher *DigitalHumanDispatcher, now time.Time) {
+	if repo == nil || dispatcher == nil {
+		return
+	}
+	querier, ok := repo.(digitalHumanMonthlyCostQuerier)
+	if !ok {
+		return
+	}
+	utc := now.UTC()
+	monthStart := time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
+	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	spent, err := querier.SumDigitalHumanMonthlyCostUSD(qCtx, "modal", monthStart)
+	if err != nil {
+		slog.Warn("digital human modal monthly spend sync failed", "error", err)
+		return
+	}
+	dispatcher.ApplyModalBillingSummary(utc.Format("2006-01"), spent)
+}
+
 // ReconcileDigitalHumanJobsOnce runs one bounded reconciliation pass over
 // review jobs, stale pending jobs, and RunningHub coin balance.
 func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context) DigitalHumanReconcileSummary {
@@ -197,6 +222,7 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 		return summary
 	}
 	now := s.digitalHumanNow()
+	s.syncModalMonthlySpendFromLedger(ctx, repo, dispatcher, now)
 
 	// Claim just in time. A slow download must not lease the remaining
 	// nineteen jobs until the next sweep, nor acquire work after draining.
@@ -220,6 +246,13 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 		} else if strings.EqualFold(job.Provider, "runninghub") && dhJobID.MatchString(job.NativeID) {
 			before := summary.StillRunning
 			s.reconcileRunningHubReviewJob(ctx, repo, dispatcher, job, now, &summary)
+			delay = 5 * time.Minute
+			if summary.StillRunning > before {
+				delay = time.Minute
+			}
+		} else if strings.EqualFold(job.Provider, "modal") && dhJobID.MatchString(job.NativeID) {
+			before := summary.StillRunning
+			s.reconcileModalReviewJob(ctx, repo, dispatcher, job, now, &summary)
 			delay = 5 * time.Minute
 			if summary.StillRunning > before {
 				delay = time.Minute
@@ -253,6 +286,94 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 	}
 
 	return summary
+}
+
+func (s *OpenAIGatewayService) reconcileModalReviewJob(
+	ctx context.Context,
+	repo DigitalHumanVideoJobRepository,
+	dispatcher *DigitalHumanDispatcher,
+	job *DigitalHumanVideoJob,
+	now time.Time,
+	summary *DigitalHumanReconcileSummary,
+) {
+	if job.IsSegmented || job.Seconds > 60 {
+		return
+	}
+	if s.recoverDHArchive(ctx, repo, job, summary) {
+		return
+	}
+	queryCtx, stopQuery := context.WithTimeout(ctx, 15*time.Second)
+	snap, err := dispatcher.QueryModalTask(queryCtx, job.NativeID)
+	stopQuery()
+	if err != nil || snap == nil || snap.State == "unknown" {
+		s.dhUnknownAlert(ctx, job, summary)
+		if err != nil {
+			slog.Warn("digital human modal reconcile query failed", "public_id", job.PublicID, "job_id", job.NativeID, "error", err)
+		}
+		return
+	}
+	switch snap.State {
+	case "running":
+		summary.StillRunning++
+	case "completed":
+		if snap.Result == nil {
+			s.dhUnknownAlert(ctx, job, summary)
+			return
+		}
+		stageKey := s.extractDigitalHumanStagingKeyForJob(*job, snap.Result.OutputURL)
+		// Never resubmit; attempt to archive the completed output (prefer private staging object when matched).
+		archiveCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout+30*time.Second)
+		mediaKey, archErr := s.archiveDigitalHumanResult(archiveCtx, *job, snap.Result, stageKey)
+		cancel()
+		if archErr != nil || mediaKey == "" {
+			slog.Warn("digital human modal reconcile archive failed", "public_id", job.PublicID, "job_id", job.NativeID, "error", archErr)
+			return
+		}
+		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if applied, cErr := repo.CompleteDigitalHumanJob(settleCtx, job.ID, "modal", job.NativeID, mediaKey, snap.Result.BilledSec, snap.Result.EstimatedCostUSD); cErr != nil {
+			slog.Error("digital human modal reconcile completion failed", "public_id", job.PublicID, "error", cErr)
+			return
+		} else if applied {
+			if stageKey != "" && s.mediaCloud != nil {
+				s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), []string{stageKey})
+			}
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			summary.Recovered++
+		}
+	case "failed":
+		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if applied, fErr := repo.FailDigitalHumanJob(settleCtx, job.ID, "modal", job.NativeID, "JOB_ERROR", digitalHumanFailureMessage("JOB_ERROR")); fErr != nil {
+			slog.Error("digital human modal reconcile refund failed", "public_id", job.PublicID, "error", fErr)
+			return
+		} else if applied {
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			summary.Refunded++
+		}
+	}
+}
+
+func (s *OpenAIGatewayService) extractDigitalHumanStagingKeyForJob(job DigitalHumanVideoJob, outputURL string) string {
+	if s == nil || s.mediaCloud == nil || strings.TrimSpace(outputURL) == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(outputURL))
+	if err != nil || u == nil {
+		return ""
+	}
+	prefix := fmt.Sprintf("%s/u%d/%s/", s.mediaCloud.digitalHumanStagingPrefix(), job.UserID, job.ID)
+	rawPath := strings.TrimPrefix(u.Path, "/")
+	idx := strings.Index(rawPath, prefix)
+	if idx < 0 {
+		return ""
+	}
+	candidate := rawPath[idx:]
+	tail := strings.TrimPrefix(candidate, prefix)
+	if tail == "" || strings.ContainsAny(tail, "/\\") || strings.Contains(tail, "..") {
+		return ""
+	}
+	return candidate
 }
 
 func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(

@@ -511,3 +511,16 @@ func (r digitalHumanVideoLedger) ListDigitalHumanSegments(ctx context.Context, i
 func (r digitalHumanVideoLedger) RecordDigitalHumanStitch(ctx context.Context, id, key string) error {
 	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET stitched_stage_key=$2,updated_at=NOW() WHERE id=$1 AND is_segmented AND state='pending' AND NOT EXISTS (SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND state<>'staged')`, id, key))
 }
+
+func (r digitalHumanVideoLedger) SumDigitalHumanMonthlyCostUSD(ctx context.Context, provider string, monthStartUTC time.Time) (float64, error) {
+	var total float64
+	err := r.db.QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT SUM(estimated_cost_usd) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND estimated_cost_usd > 0), 0)
+		+ COALESCE((SELECT SUM(s.estimated_cost_usd) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.estimated_cost_usd > 0), 0)`,
+		provider, monthStartUTC.UTC(),
+	).Scan(&total)
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}

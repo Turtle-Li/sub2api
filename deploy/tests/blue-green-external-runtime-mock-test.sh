@@ -1694,4 +1694,70 @@ assert_not_contains "$OUTPUT" 'modal-secret-fixture'
 assert_not_contains "$OUTPUT" 'rh-inherited-fixture'
 assert_not_contains "$CALLS" 'modal-secret-fixture'
 
+# CR/LF injection in Digital Human credentials must fail closed before touching Docker and never echo secrets.
+: >"$CALLS"
+if DIGITAL_HUMAN_MODAL_TOKEN=$'modal-bad\ninjected-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'multiline Digital Human credential was accepted'
+fi
+assert_contains "$OUTPUT" 'invalid digital human credential value for DIGITAL_HUMAN_MODAL_TOKEN'
+assert_not_contains "$OUTPUT" 'injected-fixture'
+assert_not_contains "$OUTPUT" 'modal-bad'
+[ ! -s "$CALLS" ] || fail 'invalid Digital Human credential touched Docker before failing'
+
+# Reusing a precreated container with a rotated Digital Human token must fail closed
+# in external mode, and succeed cleanly once the stale candidate is removed.
+: >"$CALLS"
+if DIGITAL_HUMAN_MODAL_TOKEN='modal-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'stale precreated container with old Digital Human token was mistakenly reused'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
+assert_not_contains "$OUTPUT" 'modal-secret-fixture'
+rm -rf "$(state_path sub2api-green)"
+: >"$CALLS"
+if ! DIGITAL_HUMAN_MODAL_TOKEN='modal-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  sed -n '1,200p' "$OUTPUT" >&2
+  fail 'rotated Digital Human credential recreate failed'
+fi
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN=modal-rotated-fixture'
+assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN=modal-secret-fixture'
+assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
+
+# Explicit revocation via SUB2API_DIGITAL_HUMAN_REVOKE_KEYS refuses stale reuse and strips on recreate.
+printf '%s\n' 'DIGITAL_HUMAN_MODAL_TOKEN=modal-old-source-fixture' >>"$(state_path sub2api)/env"
+if SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'precreated container retaining revoked Digital Human token was mistakenly reused'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+rm -rf "$(state_path sub2api-green)"
+: >"$CALLS"
+if ! SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  sed -n '1,200p' "$OUTPUT" >&2
+  fail 'explicit Digital Human credential revocation failed'
+fi
+assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN='
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture'
+
+# Historical isolated recovery must ignore forward Digital Human overrides/revocations.
+make_state sub2api sub2api:old true unless-stopped "$absent_target_env" "$absent_target_mounts"
+rm -rf "$(state_path sub2api-green)"
+printf 'reverse_proxy sub2api-green:8080\n' >"$APP_DIR/Caddyfile"
+printf 'reverse_proxy sub2api-green:8080\n' >"$CADDY_STARTUP_FILE"
+printf 'reverse_proxy sub2api-green:8080\n' >"$CADDY_ACTIVE_FILE"
+if ! FAKE_DOCKER_CADDY_FLOW=true \
+  DIGITAL_HUMAN_MODAL_TOKEN='forward-only-modal-secret' \
+  HELPER_OLD_CONTAINER=sub2api-green \
+  HELPER_NEW_CONTAINER=sub2api \
+  HELPER_NEW_IMAGE=sub2api:old \
+  ALLOW_ISOLATED_OLD_CONTAINER=true \
+  REMOVE_EXISTING_NEW_CONTAINER=false \
+  PRESERVE_SOURCE_CONTAINER=sub2api \
+  REQUEST_BODY_CONTRACT_ENFORCED=false \
+  run_helper >"$OUTPUT" 2>&1; then
+  sed -n '1,200p' "$OUTPUT" >&2
+  fail 'historical isolated recovery failed when forward Digital Human token was set'
+fi
+assert_not_contains "$(state_path sub2api)/env" 'DIGITAL_HUMAN_MODAL_TOKEN='
+assert_not_contains "$OUTPUT" 'forward-only-modal-secret'
+
 printf 'Blue-green external runtime mock tests passed.\n'

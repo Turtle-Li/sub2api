@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -311,9 +313,10 @@ func TestDigitalHumanThreeTierContracts(t *testing.T) {
 
 	// Tier 2 (b1_infinitetalk_fast): defaults to 4 steps + avatar_square 480x480 on both Colab and Modal.
 	res, err := d.Dispatch(context.Background(), DigitalHumanRequest{
-		Tier:     DigitalHumanTierB1Fast,
-		VideoURL: "https://media.example/v.mp4",
-		AudioURL: "https://media.example/a.wav",
+		Tier:         DigitalHumanTierB1Fast,
+		VideoURL:     "https://media.example/v.mp4",
+		AudioURL:     "https://media.example/a.wav",
+		OutputPutURL: "https://media.example/out_fast.mp4?sig=1",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "modal", res.Provider)
@@ -336,19 +339,28 @@ func TestDigitalHumanThreeTierContracts(t *testing.T) {
 }
 
 func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T) {
-	t.Run("colab 500 worker error falls through to modal and preserves modal L4 estimated_cost_usd", func(t *testing.T) {
+	t.Run("isolated per-attempt output keys prevent late Colab upload from overwriting Modal winner", func(t *testing.T) {
 		var colabCalls, modalCalls atomic.Int32
+		var colabPutURL, modalPutURL string
+		storage := map[string]string{}
+		var storageMu sync.Mutex
+
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			switch r.URL.Path {
 			case "/v1/digital-human/lipsync":
 				colabCalls.Add(1)
+				colabPutURL, _ = body["output_put_url"].(string)
 				w.WriteHeader(http.StatusInternalServerError)
 				io.WriteString(w, `{"code":"COLAB_DH_WORKER_ERROR","detail":"Command timed out after 1200 seconds"}`)
 			case "/modal":
 				modalCalls.Add(1)
-				var body map[string]any
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				modalPutURL, _ = body["output_put_url"].(string)
 				require.Equal(t, "latentsync16", body["engine"])
+				storageMu.Lock()
+				storage[modalPutURL] = "MODAL_WINNER_BYTES"
+				storageMu.Unlock()
 				// Modal L4 cost (~$0.00027/s * 100s = $0.027) is ~5x cheaper than H100 default rate.
 				io.WriteString(w, `{"output_url":"https://media.example/out_l4.mp4","billed_sec":100,"duration_sec":10.0,"gpu_name":"L4","estimated_cost_usd":0.027}`)
 			default:
@@ -363,20 +375,61 @@ func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T)
 		require.NoError(t, err)
 
 		res, err := d.Dispatch(context.Background(), DigitalHumanRequest{
-			Tier:         DigitalHumanTierA1,
-			VideoURL:     "https://media.example/in.mp4",
-			AudioURL:     "https://media.example/in.wav",
-			OutputPutURL: "https://media.example/out_l4.mp4?sig=1",
+			Tier:     DigitalHumanTierA1,
+			VideoURL: "https://media.example/in.mp4",
+			AudioURL: "https://media.example/in.wav",
+			prepareOutputPut: func(_ context.Context, provider string, attempt int) (string, string, error) {
+				key := "staging/" + provider + "_a" + string(rune('0'+attempt)) + ".mp4"
+				return key, "https://media.example/" + key + "?sig=1", nil
+			},
 		})
 		require.NoError(t, err)
 		require.Equal(t, "modal", res.Provider)
 		require.Equal(t, "L4", res.GPUName)
+		require.Equal(t, "staging/modal_a2.mp4", res.OutputStageKey)
+		require.NotEmpty(t, colabPutURL)
+		require.NotEmpty(t, modalPutURL)
+		require.NotEqual(t, colabPutURL, modalPutURL, "Colab and Modal must receive distinct output_put_urls")
+
+		// Simulate late Colab completion uploading to its assigned URL after Modal won.
+		storageMu.Lock()
+		storage[colabPutURL] = "LATE_COLAB_BYTES"
+		winnerBytes := storage[modalPutURL]
+		storageMu.Unlock()
+		require.Equal(t, "MODAL_WINNER_BYTES", winnerBytes, "late Colab upload must never overwrite Modal winner")
+
 		require.Equal(t, []string{"colab_l4:COLAB_FAILED"}, res.FallbackTrace)
 		require.InDelta(t, 0.027, res.EstimatedCostUSD, 1e-9)
 		require.InDelta(t, 0.027, d.Snapshot().ModalSpentUSD, 1e-9)
 		require.Positive(t, d.Snapshot().Providers["colab_l4"].CooldownRemainingSec)
 		require.EqualValues(t, 1, colabCalls.Load())
 		require.EqualValues(t, 1, modalCalls.Load())
+	})
+
+	t.Run("non-isolated colab 500 does not fail over to modal without isolated output key", func(t *testing.T) {
+		var modalCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/digital-human/lipsync" {
+				w.WriteHeader(http.StatusInternalServerError)
+				io.WriteString(w, `{"code":"COLAB_DH_WORKER_ERROR"}`)
+				return
+			}
+			modalCalls.Add(1)
+			io.WriteString(w, `{"output_url":"https://media.example/out_l4.mp4","billed_sec":10}`)
+		}))
+		defer srv.Close()
+
+		c := dhTestConfig(srv.URL)
+		d, err := NewDigitalHumanDispatcher(c)
+		require.NoError(t, err)
+		_, err = d.Dispatch(context.Background(), DigitalHumanRequest{
+			Tier:         DigitalHumanTierA1,
+			VideoURL:     "https://media.example/in.mp4",
+			AudioURL:     "https://media.example/in.wav",
+			OutputPutURL: "https://media.example/shared.mp4?sig=1",
+		})
+		require.Error(t, err)
+		require.Zero(t, modalCalls.Load(), "shared non-isolated output URL must block ambiguous Colab runtime failover")
 	})
 
 	t.Run("colab 422 skips with zero cooldown and canceled parent context never invokes modal", func(t *testing.T) {
@@ -413,10 +466,126 @@ func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T)
 		require.EqualValues(t, 1, modalCalls.Load())
 
 		mode.Store(1)
-		_, err = d.Dispatch(ctx, dhTestRequest())
+		reqWithIso := dhTestRequest()
+		reqWithIso.prepareOutputPut = func(_ context.Context, provider string, attempt int) (string, string, error) {
+			return "staging/x.mp4", "https://media.example/x.mp4?sig=1", nil
+		}
+		_, err = d.Dispatch(ctx, reqWithIso)
 		var de *DigitalHumanError
 		require.ErrorAs(t, err, &de)
 		require.Equal(t, "CANCELED", de.Code)
 		require.EqualValues(t, 1, modalCalls.Load(), "canceled context must not spill to paid modal")
 	})
+}
+
+func TestDigitalHumanMissingOutputPutNeverFreezesModalBudget(t *testing.T) {
+	var colabCalls, modalCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/digital-human/lipsync":
+			colabCalls.Add(1)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		case "/modal":
+			modalCalls.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		case "/task/openapi/create":
+			io.WriteString(w, `{"code":0,"data":{"taskId":"rh-ok"}}`)
+		case "/task/openapi/status":
+			io.WriteString(w, `{"code":0,"data":"SUCCESS"}`)
+		case "/task/openapi/outputs":
+			io.WriteString(w, `{"code":0,"data":[{"fileUrl":"https://media.example/rh.mp4","fileType":"mp4"}]}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := dhTestConfig(srv.URL)
+	c.B1Providers = []string{"colab_big", "modal", "runninghub"}
+	d, err := NewDigitalHumanDispatcher(c)
+	require.NoError(t, err)
+
+	req := dhTestRequest()
+	req.OutputPutURL = ""
+	res, err := d.Dispatch(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "runninghub", res.Provider)
+	require.Equal(t, []string{"colab_big:UNSUPPORTED_INPUT", "modal:UNSUPPORTED_INPUT"}, res.FallbackTrace)
+	require.Zero(t, colabCalls.Load())
+	require.Zero(t, modalCalls.Load())
+	require.False(t, d.Snapshot().ModalBillingUncertain, "missing output_put_url must never mark Modal billing uncertain")
+}
+
+func TestDigitalHumanModalHardBudgetCapReceiptPersistenceAndDeadlineGuard(t *testing.T) {
+	var modalPosts, modalStatusGets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/modal":
+			modalPosts.Add(1)
+			w.Header().Set("Location", "/status/fc-modal-202")
+			w.WriteHeader(http.StatusAccepted)
+			io.WriteString(w, `{"job_id":"fc-modal-202","status":"queued","status_url":"/status/fc-modal-202"}`)
+		case "/status/fc-modal-202":
+			modalStatusGets.Add(1)
+			// Intentionally under-report estimated_cost_usd to verify baseline floor clamp.
+			io.WriteString(w, `{"status":"completed","output_url":"https://media.example/m.mp4","billed_sec":100,"gpu_name":"L4","estimated_cost_usd":0.0001}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := dhTestConfig(srv.URL)
+	c.A1Providers = []string{"modal"}
+	c.ModalMonthlyFreeBudgetUSD = 25.0
+	c.ModalTimeoutSeconds = 2400
+	d, err := NewDigitalHumanDispatcher(c)
+	require.NoError(t, err)
+
+	// 1. Deadline guard rejects paid submission when remaining deadline is too short.
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelShort()
+	_, err = d.Dispatch(shortCtx, DigitalHumanRequest{
+		Tier:         DigitalHumanTierA1,
+		VideoURL:     "https://media.example/in.mp4",
+		AudioURL:     "https://media.example/in.wav",
+		OutputPutURL: "https://media.example/out.mp4?sig=1",
+	})
+	var de *DigitalHumanError
+	require.ErrorAs(t, err, &de)
+	require.Equal(t, "DEADLINE_INSUFFICIENT", de.Code)
+	require.False(t, de.UncertainPaidSubmission)
+	require.Zero(t, modalPosts.Load())
+
+	// 2. Hard budget ceiling rejects admission when spent + reserve > budget (e.g. $24.99 + $0.648 > $25.0).
+	d.ApplyModalBillingSummary(time.Now().UTC().Format("2006-01"), 24.99)
+	_, err = d.Dispatch(context.Background(), DigitalHumanRequest{
+		Tier:         DigitalHumanTierA1,
+		VideoURL:     "https://media.example/in.mp4",
+		AudioURL:     "https://media.example/in.wav",
+		OutputPutURL: "https://media.example/out.mp4?sig=1",
+	})
+	require.ErrorAs(t, err, &de)
+	require.Equal(t, "BUDGET_EXHAUSTED", de.Code)
+	require.Zero(t, modalPosts.Load())
+
+	// 3. Receipt persistence fires immediately on 202 + under-reported L4 cost is floored to baseline.
+	c.ModalMonthlyFreeBudgetUSD = 30.0
+	require.NoError(t, d.ReloadConfig(c))
+	var recordedProvider, recordedID string
+	res, err := d.Dispatch(context.Background(), DigitalHumanRequest{
+		Tier:         DigitalHumanTierA1,
+		VideoURL:     "https://media.example/in.mp4",
+		AudioURL:     "https://media.example/in.wav",
+		OutputPutURL: "https://media.example/out.mp4?sig=1",
+		onSubmission: func(provider, nativeID string) error {
+			recordedProvider, recordedID = provider, nativeID
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "modal", recordedProvider)
+	require.Equal(t, "fc-modal-202", recordedID)
+	require.InDelta(t, 100*dhModalL4RateUSDPerSec, res.EstimatedCostUSD, 1e-9)
+	require.EqualValues(t, 1, modalPosts.Load())
+
+	// 4. Read-only QueryModalTask observes /status/{id} without issuing any new POST.
+	// Use HTTPS-scheme validation check via unit-level URL parsing; srv is http:// so skip direct call here.
+	require.GreaterOrEqual(t, modalStatusGets.Load(), int32(1))
 }

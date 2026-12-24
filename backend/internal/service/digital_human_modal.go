@@ -20,12 +20,83 @@ type ModalBillingSummary struct {
 }
 
 func (a *dhAdapter) modal(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
+	// Modal ASGI gateway requires a presigned HTTPS output_put_url; skip before
+	// submitting so missing staging presign never triggers a 400 that marks
+	// Modal billing uncertain and freezes the monthly free budget.
+	if strings.TrimSpace(r.OutputPutURL) == "" {
+		return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
+	}
 	endpoint := a.cfg.ModalEndpointURL
 	out, err := a.call(ctx, endpoint, a.cfg.ModalToken, dhWorkerInput(r), "")
 	if err != nil {
 		return nil, err
 	}
-	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL)
+	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL, r.onSubmission)
+}
+
+// ModalTaskSnapshot represents a single read-only GET /status/{job_id} observation.
+type ModalTaskSnapshot struct {
+	State  string // "running", "completed", "failed", "unknown"
+	Result *DigitalHumanResult
+}
+
+// QueryModalTask observes an already-accepted Modal FunctionCall by job ID via
+// read-only GET /status/{job_id}. Never wakes a GPU and never resubmits work.
+func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID string) (*ModalTaskSnapshot, error) {
+	if d == nil {
+		return nil, errors.New("digital_human: dispatcher unavailable")
+	}
+	jobID = strings.TrimSpace(jobID)
+	if !dhJobID.MatchString(jobID) {
+		return nil, errors.New("digital_human: invalid modal job id")
+	}
+	d.mu.Lock()
+	c := d.cfg
+	d.mu.Unlock()
+	if !c.Enabled || !c.ModalEnabled || strings.TrimSpace(c.ModalEndpointURL) == "" || strings.TrimSpace(c.ModalToken) == "" {
+		return nil, &DigitalHumanError{Provider: "modal", Code: "DISABLED"}
+	}
+	base, err := url.Parse(strings.TrimSpace(c.ModalEndpointURL))
+	host := strings.ToLower(strings.TrimSpace(base.Hostname()))
+	validScheme := base.Scheme == "https" || (base.Scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1"))
+	if err != nil || !validScheme || base.Host == "" || base.User != nil {
+		return nil, errors.New("digital_human: invalid modal endpoint")
+	}
+	statusURL, err := base.Parse("/status/" + jobID)
+	if err != nil || statusURL.Scheme != base.Scheme || statusURL.Host != base.Host || statusURL.User != nil || statusURL.Fragment != "" {
+		return nil, errors.New("digital_human: invalid modal status URL")
+	}
+	adapter := &dhAdapter{cfg: &c, name: "modal", enabled: true, timeout: 15 * time.Second}
+	qCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := adapter.call(qCtx, statusURL.String(), c.ModalToken, nil, jobID)
+	if err != nil {
+		return nil, err
+	}
+	var statusBody struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out.body, &statusBody) != nil {
+		return &ModalTaskSnapshot{State: "unknown"}, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(statusBody.Status)) {
+	case "running", "queued", "pending", "processing":
+		return &ModalTaskSnapshot{State: "running"}, nil
+	case "failed", "error", "cancelled", "canceled":
+		return &ModalTaskSnapshot{State: "failed"}, nil
+	case "completed", "succeeded", "success":
+		res, parseErr := adapter.workerResult(out, "")
+		if parseErr != nil {
+			return &ModalTaskSnapshot{State: "unknown"}, parseErr
+		}
+		res.Provider = "modal"
+		if res.ExternalJobID == "" {
+			res.ExternalJobID = jobID
+		}
+		return &ModalTaskSnapshot{State: "completed", Result: res}, nil
+	default:
+		return &ModalTaskSnapshot{State: "unknown"}, nil
+	}
 }
 
 func modalBillingURL(endpointURL, explicitBillingURL string) (string, error) {

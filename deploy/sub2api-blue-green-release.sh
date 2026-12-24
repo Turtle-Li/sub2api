@@ -226,6 +226,7 @@ DIGITAL_HUMAN_ENV_KEYS=(
   DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_MODAL_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY DIGITAL_HUMAN_PPIO_API_KEY DIGITAL_HUMAN_AI302_API_KEY
 )
 DIGITAL_HUMAN_OVERRIDE=false
+DIGITAL_HUMAN_REVOKE_KEYS=()
 for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
   if [ "${!key+x}" = x ] && [ -n "${!key}" ]; then
     DIGITAL_HUMAN_OVERRIDE=true
@@ -1285,6 +1286,36 @@ validate_release_overrides() {
   for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
     if [ -n "${!key:-}" ]; then validate_body_limit "$key" "${!key}"; fi
   done
+  # Validate managed Digital Human credentials before touching Docker/Caddy.
+  # Never echo credential values in logs or errors.
+  for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+    if [ "${!key+x}" = x ] && [ -n "${!key}" ]; then
+      value="${!key}"
+      case "$value" in
+        *$'\r'*|*$'\n'*) die "invalid digital human credential value for $key" ;;
+      esac
+    fi
+  done
+  local dh_revoke="${SUB2API_DIGITAL_HUMAN_REVOKE_KEYS:-}" dh_seen=, dh_allowed
+  if [ -n "$dh_revoke" ]; then
+    [[ "$dh_revoke" =~ ^[A-Z][A-Z0-9_]*(,[A-Z][A-Z0-9_]*)*$ ]] || die "invalid digital human revoke key list"
+    IFS=, read -r -a DIGITAL_HUMAN_REVOKE_KEYS <<<"$dh_revoke"
+    for key in "${DIGITAL_HUMAN_REVOKE_KEYS[@]}"; do
+      dh_allowed=false
+      for allowed_key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+        if [ "$key" = "$allowed_key" ]; then
+          dh_allowed=true
+          break
+        fi
+      done
+      [ "$dh_allowed" = true ] || die "unsupported digital human revoke key: $key"
+      [[ "$dh_seen" != *",$key,"* ]] || die "duplicate digital human revoke key: $key"
+      dh_seen+="$key,"
+      if [ "${!key+x}" = x ] && [ -n "${!key}" ]; then
+        die "digital human credential $key cannot be both overridden and revoked"
+      fi
+    done
+  fi
 }
 
 validate_body_limit() {
@@ -1309,6 +1340,8 @@ resolve_release_overrides() {
     historical=true
     source="$NEW_CONTAINER"
     PASSTHROUGH_ENV_KEYS=()
+    DIGITAL_HUMAN_OVERRIDE=false
+    DIGITAL_HUMAN_REVOKE_KEYS=()
   fi
   new_temp_file
   RELEASE_SOURCE_ENV_FILE="$TEMP_FILE"
@@ -1373,7 +1406,12 @@ make_runtime_env_file() {
 		[ "$DISPATCH_CONTROL_OVERRIDE" = false ] || continue
 		;;
 	  DIGITAL_HUMAN_COLAB_TOKEN|DIGITAL_HUMAN_MODAL_TOKEN|DIGITAL_HUMAN_RUNNINGHUB_API_KEY|DIGITAL_HUMAN_PPIO_API_KEY|DIGITAL_HUMAN_AI302_API_KEY)
-		[ -n "${!key:-}" ] && continue
+		if [ "$DIGITAL_HUMAN_OVERRIDE" = true ] && [ -n "${!key:-}" ]; then
+		  continue
+		fi
+		if [ "${#DIGITAL_HUMAN_REVOKE_KEYS[@]}" -gt 0 ] && [[ ",$(IFS=,; printf '%s' "${DIGITAL_HUMAN_REVOKE_KEYS[*]}")," == *",$key,"* ]]; then
+		  continue
+		fi
 		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET)
 		continue
@@ -1467,6 +1505,22 @@ container_matches_release_overrides() {
     actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
       END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
     [ "$actual_value" = "${!key}" ] || return 1
+  done
+  # Compare managed Digital Human credentials silently (never echo values) so
+  # a candidate container with a rotated or revoked token is never reused.
+  if [ "$DIGITAL_HUMAN_OVERRIDE" = true ]; then
+    for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+      if [ -n "${!key:-}" ]; then
+        actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
+          END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
+        [ "$actual_value" = "${!key}" ] || return 1
+      fi
+    done
+  fi
+  for key in ${DIGITAL_HUMAN_REVOKE_KEYS[@]+"${DIGITAL_HUMAN_REVOKE_KEYS[@]}"}; do
+    if grep -q "^${key}=" "$inspect_env"; then
+      return 1
+    fi
   done
 }
 

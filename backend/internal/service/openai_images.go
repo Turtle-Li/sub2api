@@ -925,17 +925,61 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	resp, err := s.doOpenAIModelUpstream(upstreamReq, proxyURL, account)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
-		return nil, s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, false)
+		switch classifyUpstreamTransportError(err) {
+		case upstreamTransportReachability, upstreamTransportProxyAuth:
+			return nil, s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, false)
+		default:
+			// Ambiguous post-send transport failures (e.g. io.ErrUnexpectedEOF,
+			// response header timeout) may already have produced billable image
+			// generation upstream. Record telemetry and return a non-replayable
+			// error instead of triggering account failover.
+			if isClientCanceledTransportError(upstreamCtx, err) {
+				return nil, err
+			}
+			safeErr := sanitizeUpstreamErrorMessage(err.Error())
+			setOpsUpstreamError(c, 0, safeErr, "")
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID:            opsUpstreamProxyID(account),
+				ProxyName:          opsUpstreamProxyName(account),
+				Platform:           account.Platform,
+				AccountID:          account.ID,
+				AccountName:        account.Name,
+				UpstreamStatusCode: 0,
+				Kind:               "request_error",
+				Message:            safeErr,
+			})
+			upErr := &OpenAIImagesUpstreamError{
+				StatusCode:               http.StatusBadGateway,
+				RawUpstreamStatusCode:    0,
+				UpstreamResponseComplete: false,
+				ErrorType:                "upstream_error",
+				Message:                  "Upstream request failed",
+			}
+			writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+			return nil, upErr
+		}
 	}
 	if resp.StatusCode >= 400 {
 		readLimit := openAIUpstreamErrorBodyReadLimitForConfig(s.cfg)
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, readLimit))
-		completeErrorBody := readErr == nil && int64(len(respBody)) < readLimit
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, readLimit+1))
+		completeErrorBody := readErr == nil && int64(len(respBody)) <= readLimit
+		if int64(len(respBody)) > readLimit {
+			respBody = respBody[:readLimit]
+		}
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		if !completeErrorBody {
+			if resp.Header == nil {
+				resp.Header = make(http.Header)
+			}
+			resp.Header.Set(openAIImagesIncompleteErrorBodyHeader, "1")
+		}
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+		if openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
+			return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
+		}
 		if isOpenAIImagesInsufficientBalance(respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
@@ -953,7 +997,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			return nil, newOpenAIImagesInsufficientBalanceFailoverError(resp.StatusCode, resp.Header, respBody)
 		}
 		if s != nil && s.accountRepo != nil && account != nil && account.Type == AccountTypeAPIKey &&
-			resp.StatusCode == http.StatusBadRequest && !openAIImageBodyHasResultMarker(respBody) &&
+			completeErrorBody && resp.StatusCode == http.StatusBadRequest &&
 			isOpenAIImageUnsupportedSize400(respBody) {
 			// Relay-specific size/aspect-ratio rejections occur strictly before
 			// generation. Fail over to the next eligible account without cooling
@@ -972,25 +1016,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			})
 			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
 		}
-		if s != nil && s.accountRepo != nil && isOpenAIImageThirdPartyRelayAccount(account) &&
-			resp.StatusCode >= 520 && resp.StatusCode <= 524 && !openAIImageBodyHasResultMarker(respBody) {
-			// Cloudflare origin/gateway timeouts on community/third-party relays
-			// (520-524) should seamlessly fail over to the next priority account.
-			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-				ProxyID:            opsUpstreamProxyID(account),
-				ProxyName:          opsUpstreamProxyName(account),
-				Platform:           account.Platform,
-				AccountID:          account.ID,
-				AccountName:        account.Name,
-				UpstreamStatusCode: resp.StatusCode,
-				UpstreamRequestID:  resp.Header.Get("x-request-id"),
-				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
-				Kind:               "failover",
-				Message:            upstreamMsg,
-			})
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
-		}
-		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+		if s.shouldFailoverOpenAIImageHTTPResponse(account, resp.StatusCode, upstreamMsg, respBody, completeErrorBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -1010,14 +1036,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 					return nil, rejected
 				}
 			}
-			retryableOnSameAccount := !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode)
 			if account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusTooManyRequests {
-				return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+				return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, false)
 			}
 			if isOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, respBody) {
-				return nil, newOpenAIUpstreamFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameAccount)
+				return nil, newOpenAIUpstreamFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, false)
 			}
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: false}
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}

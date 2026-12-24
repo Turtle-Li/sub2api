@@ -849,17 +849,21 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		}
 		trackStage(audKey)
 
-		var outStageKey, outPutURL string
-		if keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(ctx, job.UserID, fmt.Sprintf("%s_s%02d", job.ID, segIdx)); putErr == nil && putOut != "" {
-			outStageKey, outPutURL = keyOut, putOut
-			trackStage(keyOut)
-		}
-
 		segReq := dhReq
 		segReq.RequestID = fmt.Sprintf("%s_s%02d", job.ID, segIdx)
 		segReq.VideoURL = visualURL
 		segReq.AudioURL = audURL
-		segReq.OutputPutURL = outPutURL
+		segReq.OutputPutURL = ""
+		if s.mediaCloud != nil {
+			segReq.prepareOutputPut = func(pCtx context.Context, provider string, attempt int) (string, string, error) {
+				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(pCtx, job.UserID, fmt.Sprintf("%s_s%02d_%s_a%d", job.ID, segIdx, provider, attempt))
+				if putErr != nil || putOut == "" {
+					return "", "", putErr
+				}
+				trackStage(keyOut)
+				return keyOut, putOut, nil
+			}
+		}
 
 		seg := planned[segIdx]
 		segReq.onSubmission = dhSubmissionRecorder(repo, job.ID, segIdx, accepted)
@@ -891,6 +895,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		seg.BilledSec = res.BilledSec
 		seg.EstimatedCostUSD = res.EstimatedCostUSD
 		seg.State = "generated"
+		outStageKey := res.OutputStageKey
 		if res.Provider == "runninghub" || res.Provider == "ai302" {
 			outStageKey = ""
 		}

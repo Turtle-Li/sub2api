@@ -188,7 +188,7 @@ func (s *MediaCloudService) StageDigitalHumanInputReader(ctx context.Context, us
 		_ = s.objectStore.Delete(ctx, []string{key})
 		return "", "", ErrMediaCloudUnavailable
 	}
-	signed, err := presigner.PresignGet(ctx, key, role+ext, 2*time.Hour)
+	signed, err := presigner.PresignGet(ctx, key, role+ext, 3*time.Hour)
 	if err != nil || strings.TrimSpace(signed) == "" {
 		_ = s.objectStore.Delete(ctx, []string{key})
 		return "", "", ErrMediaCloudUnavailable
@@ -231,7 +231,7 @@ func (s *MediaCloudService) PresignDigitalHumanOutputPut(ctx context.Context, us
 		return "", "", ErrMediaCloudUnavailable
 	}
 	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/output_%s.mp4", userID, strings.TrimSpace(jobID), uuid.NewString()))
-	putURL, err := signer.PresignPut(ctx, key, 2*time.Hour)
+	putURL, err := signer.PresignPut(ctx, key, 3*time.Hour)
 	if err != nil || strings.TrimSpace(putURL) == "" {
 		return "", "", ErrMediaCloudUnavailable
 	}

@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math"
@@ -503,4 +505,109 @@ func TestDigitalHumanRealFFmpegPingPongAndSeamlessStitch(t *testing.T) {
 	require.Greater(t, math.Abs(prev.YAvg-next.YAvg), 5.0)
 	require.Less(t, math.Abs(before.YAvg-after.YAvg), math.Abs(prev.YAvg-next.YAvg)/2)
 	verifyRecoveredFilm(t, stitched)
+}
+
+func TestDigitalHumanReconcilerModalPrivateStagingRecoveryAndLedgerSync(t *testing.T) {
+	payload := []byte("modal-private-staging-mp4-bytes")
+	sumHex := sha256.Sum256(payload)
+	payloadSHA := hex.EncodeToString(sumHex[:])
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer modal-reconcile-tok", r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/status/modal-ok":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":             "completed",
+				"output_url":         "https://private-cos.example/digital-human-staging/u10/mjob-ok/output_modal_attempt2.mp4",
+				"billed_sec":         120.0,
+				"estimated_cost_usd": 0.16,
+				"bytes":              len(payload),
+				"sha256":             payloadSHA,
+			})
+		case "/status/modal-fail":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "failed", "error": "oom"})
+		case "/status/modal-run":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "running"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	dhCfg := config.DefaultDigitalHumanConfig()
+	dhCfg.Enabled = true
+	dhCfg.ModalEnabled = true
+	dhCfg.ModalEndpointURL = srvURL
+	dhCfg.ModalToken = "modal-reconcile-tok"
+	dhCfg.ModalMonthlyFreeBudgetUSD = 25.0
+
+	dispatcher, err := NewDigitalHumanDispatcher(dhCfg)
+	require.NoError(t, err)
+
+	repo := newFakeDHJobRepo()
+	repo.monthlyCostByProvider = map[string]float64{"modal": 19.25}
+	now := time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
+
+	repo.jobs["mjob-ok"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "mjob-ok", PublicID: "dhv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			NativeID: "modal-ok", Model: DigitalHumanModelLatentSyncLite,
+			Seconds: 30, State: "review", UserID: 10, CreatedAt: now.Add(-15 * time.Minute),
+		},
+		Provider: "modal", Size: "original", UpdatedAt: now.Add(-5 * time.Minute),
+	}
+	repo.jobs["mjob-fail"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "mjob-fail", PublicID: "dhv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			NativeID: "modal-fail", Model: DigitalHumanModelInfiniteTalkFast,
+			Seconds: 30, State: "review", UserID: 10, CreatedAt: now.Add(-15 * time.Minute),
+		},
+		Provider: "modal", Size: "480x480", UpdatedAt: now.Add(-5 * time.Minute),
+	}
+	repo.jobs["mjob-run"] = &DigitalHumanVideoJob{
+		DurableVideoJob: DurableVideoJob{
+			ID: "mjob-run", PublicID: "dhv_cccccccccccccccccccccccccccccccc",
+			NativeID: "modal-run", Model: DigitalHumanModelInfiniteTalkFast,
+			Seconds: 30, State: "review", UserID: 10, CreatedAt: now.Add(-15 * time.Minute),
+		},
+		Provider: "modal", Size: "480x480", UpdatedAt: now.Add(-5 * time.Minute),
+	}
+
+	objStore := newFakeDHObjectStore()
+	stageKey := "digital-human-staging/u10/mjob-ok/output_modal_attempt2.mp4"
+	objStore.objects[stageKey] = payload
+
+	cfg := &config.Config{DigitalHuman: dhCfg}
+	gw := &OpenAIGatewayService{
+		cfg:              cfg,
+		usageBillingRepo: repo,
+		dhNow:            func() time.Time { return now },
+	}
+	gw.SetDigitalHumanDispatcher(func() *DigitalHumanDispatcher { return dispatcher })
+	gw.mediaCloud = NewMediaCloudService(&dhTestMediaCloudStore{}, objStore, nil, cfg)
+
+	// Unsigned public fetch must NOT be needed when private staging object matches.
+	origFetch := dhMediaFetch
+	defer func() { dhMediaFetch = origFetch }()
+	dhMediaFetch = func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
+	}
+
+	sum := gw.ReconcileDigitalHumanJobsOnce(context.Background())
+	require.Equal(t, 3, sum.ReviewScanned)
+	require.Equal(t, 1, sum.Recovered)
+	require.Equal(t, 1, sum.Refunded)
+	require.Equal(t, 1, sum.StillRunning)
+
+	require.Equal(t, "completed", repo.jobs["mjob-ok"].State)
+	require.NotEmpty(t, repo.jobs["mjob-ok"].MediaObjectKey)
+	require.Equal(t, "failed", repo.jobs["mjob-fail"].State)
+	require.Equal(t, "review", repo.jobs["mjob-run"].State)
+	require.Contains(t, objStore.deleted, stageKey, "recovered Modal staging object should be cleaned up")
+
+	// DB monthly ledger sync must restore spent USD into the fresh dispatcher.
+	snap := dispatcher.Snapshot()
+	require.InDelta(t, 19.25, snap.ModalSpentUSD, 1e-6)
 }

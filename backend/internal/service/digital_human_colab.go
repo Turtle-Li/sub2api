@@ -58,11 +58,14 @@ func (a *dhAdapter) resolveColabBearer(ctx context.Context) (string, error) {
 
 func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
 	extended := colabProtocolExtended(a.cfg.ColabProtocolMode)
+	// Both compat and extended colab-video-scheduler LipsyncRequest require a
+	// presigned output_put_url; skip cleanly with zero cooldown when absent.
+	if strings.TrimSpace(r.OutputPutURL) == "" {
+		return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
+	}
 	if !extended {
-		// Live colab-video-scheduler LipsyncRequest requires a video plate and
-		// a presigned output_put_url; skip cleanly with zero cooldown so portrait
-		// images or non-PUT callers fall through to Modal / RunningHub I2V.
-		if r.InputKind == DigitalHumanInputPortraitImage || strings.TrimSpace(r.OutputPutURL) == "" || r.CropMode == "avatar_square" || (r.TargetSize != "" && r.TargetSize != DigitalHumanSizeOriginal) {
+		// Compat scheduler also lacks portrait image and avatar_square/target_size support.
+		if r.InputKind == DigitalHumanInputPortraitImage || r.CropMode == "avatar_square" || (r.TargetSize != "" && r.TargetSize != DigitalHumanSizeOriginal) {
 			return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
 		}
 	}
@@ -72,32 +75,31 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 		return nil, err
 	}
 
-	steps := r.InferenceSteps
-	scale := r.AudioGuideScale
-	fps := r.FPS
-	if !extended {
-		steps = clampInt(steps, 4, 50)
-		scale = clampFloat(scale, 1.0, 6.0)
-		fps = clampInt(fps, 24, 30)
-	}
+	// Enforce colab-video-scheduler LipsyncRequest Pydantic field bounds in both
+	// compat and extended modes so valid Go requests never trigger spurious 422s.
+	steps := clampInt(r.InferenceSteps, 4, 50)
+	scale := clampFloat(r.AudioGuideScale, 1.0, 6.0)
+	fps := clampInt(r.FPS, 24, 30)
 
 	// Match colab-video-scheduler LipsyncRequest (Pydantic extra="forbid").
 	body := map[string]any{
 		"engine":          r.Engine,
 		"video_url":       r.VideoURL,
 		"audio_url":       r.AudioURL,
+		"output_put_url":  r.OutputPutURL,
 		"guidance_scale":  scale,
 		"inference_steps": steps,
 		"fps":             fps,
 		"loop_video":      r.LoopVideo,
 	}
-	if r.OutputPutURL != "" {
-		body["output_put_url"] = r.OutputPutURL
-	}
 	if r.Prompt != "" {
-		body["prompt"] = r.Prompt
+		prompt := r.Prompt
+		if len(prompt) > 2000 {
+			prompt = prompt[:2000]
+		}
+		body["prompt"] = prompt
 	}
-	if r.RequestID != "" && (extended || colabSafeRequestID.MatchString(r.RequestID)) {
+	if r.RequestID != "" && colabSafeRequestID.MatchString(r.RequestID) {
 		body["request_id"] = r.RequestID
 	}
 
@@ -105,7 +107,7 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 	case a.name == "colab_big" && r.Engine == DigitalHumanInfiniteTalk:
 		if extended {
 			body["gpu_tier"] = "big_only"
-			body["boot_timeout_seconds"] = a.cfg.ColabBigBootTimeoutSeconds
+			body["boot_timeout_seconds"] = clampInt(a.cfg.ColabBigBootTimeoutSeconds, 5, 600)
 			body["lora"] = "lightx2v_i2v_r64"
 			body["sample_shift"] = 5.0
 			body["color_correction_strength"] = 0.0
@@ -176,16 +178,21 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 			if out.status == http.StatusUnprocessableEntity {
 				return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
 			}
-			// Self-hosted free Colab has no external billing receipt; allow
-			// server/runtime/transport/auth failures to fall through to Modal/RunningHub.
-			if out.status == 0 || out.status >= http.StatusInternalServerError || out.status == http.StatusRequestTimeout || out.status == http.StatusUnauthorized || out.status == http.StatusForbidden {
+			if out.status == http.StatusUnauthorized || out.status == http.StatusForbidden {
+				return nil, a.refusal("COLAB_FAILED")
+			}
+			// Runtime 5xx/timeout/transport failures may leave a late Colab job
+			// still uploading to its assigned output_put_url. Only fail over to
+			// Modal/RunningHub when this attempt wrote to an isolated output key
+			// (so late Colab uploads cannot overwrite the winning provider's output).
+			if r.isolatedOutputAttempt && (out.status == 0 || out.status >= http.StatusInternalServerError || out.status == http.StatusRequestTimeout) {
 				return nil, a.refusal("COLAB_FAILED")
 			}
 		}
 		return nil, err
 	}
 	res, resErr := a.workerResult(out, r.OutputPutURL)
-	if resErr != nil && out.id == "" {
+	if resErr != nil && out.id == "" && r.isolatedOutputAttempt {
 		return nil, a.refusal("COLAB_FAILED")
 	}
 	return res, resErr

@@ -20,6 +20,8 @@ const (
 // caller owns authorization and media provenance; no public routing override.
 type DigitalHumanRequest struct {
 	onSubmission                  func(provider, nativeID string) error
+	prepareOutputPut              func(ctx context.Context, provider string, attempt int) (stageKey string, putURL string, err error)
+	isolatedOutputAttempt         bool
 	audioStageKey, visualStageKey string
 	RequestID                     string `json:"-"`
 	Tier                          DigitalHumanTier
@@ -54,6 +56,9 @@ type DigitalHumanResult struct {
 	Provider         string
 	Engine           DigitalHumanEngine
 	OutputURL        string `json:"-"`
+	OutputStageKey   string `json:"-"`
+	OutputBytes      int64
+	OutputSHA256     string `json:"-"`
 	ExternalJobID    string `json:"-"`
 	DurationSec      float64
 	InferMs          int64

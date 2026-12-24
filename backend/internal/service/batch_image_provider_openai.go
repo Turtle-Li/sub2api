@@ -1031,7 +1031,7 @@ func openAIImageBodyHasResultMarker(body []byte) bool {
 }
 
 func isOpenAIImageExplicitPreExecutionRejectionBody(status int, body []byte) bool {
-	if len(bytes.TrimSpace(body)) == 0 || openAIImageBodyHasResultMarker(body) {
+	if len(bytes.TrimSpace(body)) == 0 || openAIImageBodyHasResultMarker(body) || isOpenAIImageSafetyRefusal(body) {
 		return false
 	}
 	if gjson.ValidBytes(body) {
@@ -1047,7 +1047,7 @@ func isOpenAIImageExplicitPreExecutionRejectionBody(status int, body []byte) boo
 		switch errCode {
 		case "rate_limit_exceeded", "slow_down", "server_is_overloaded",
 			"upstream_unavailable", "service_unavailable", "no_available_accounts",
-			"insufficient_quota", "model_not_found", "bad_gateway":
+			"insufficient_quota", "model_not_found":
 			return true
 		}
 	}
@@ -1073,16 +1073,111 @@ func isOpenAIImageExplicitPreExecutionRejectionBody(status int, body []byte) boo
 				return true
 			}
 		}
-	case http.StatusRequestTimeout, http.StatusBadGateway:
+	case http.StatusRequestTimeout:
 		for _, marker := range []string{
 			"throttled", "rate limit", "rate_limit", "too many requests",
-			"overloaded", "no available", "upstream unavailable", "bad gateway",
-			"error 502", "temporarily unavailable", "无可用",
+			"overloaded", "no available", "channel unavailable", "无可用",
 		} {
 			if strings.Contains(msg, marker) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+const openAIImagesIncompleteErrorBodyHeader = "X-Sub2API-Incomplete-Error-Body"
+
+// shouldFailoverOpenAIImageHTTPResponse enforces image-specific anti-double-charge
+// failover rules directly on raw upstream HTTP responses (shared by sync and batch).
+func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
+	account *Account,
+	statusCode int,
+	upstreamMsg string,
+	respBody []byte,
+	completeBody bool,
+) bool {
+	if openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
+		return false
+	}
+	if isOpenAIImagesInsufficientBalance(respBody) {
+		return true
+	}
+	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, respBody) {
+		return true
+	}
+	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, respBody) {
+		return true
+	}
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
+		return true
+	case http.StatusBadRequest:
+		if s != nil && s.accountRepo != nil && account != nil && completeBody {
+			if account.IsOpenAICompatible() && isOpenAICompatibleModelNotFound400(respBody) {
+				return true
+			}
+			if account.Type == AccountTypeAPIKey && isOpenAIImageUnsupportedSize400(respBody) {
+				return true
+			}
+		}
+		return false
+	case http.StatusRequestTimeout, http.StatusServiceUnavailable:
+		if completeBody && isOpenAIImageExplicitPreExecutionRejectionBody(statusCode, respBody) {
+			return true
+		}
+	}
+	// Third-party/community relays (non-official endpoints) may fail over on real,
+	// complete gateway error responses (408/502/503/504/520-524) when no result
+	// marker or safety refusal is present. Official OpenAI endpoints must never
+	// blindly replay on ambiguous 5xx/524 responses.
+	if s != nil && s.accountRepo != nil && completeBody && isOpenAIImageThirdPartyRelayAccount(account) &&
+		isOpenAIImageRelayGatewayFailoverStatus(statusCode) {
+		return true
+	}
+	return false
+}
+
+// IsOpenAIImageFailoverAllowed is the shared replay-safety gate enforced by both
+// the synchronous /v1/images/* handler and the async batch image executor before
+// any same-account retry or cross-account failover.
+func IsOpenAIImageFailoverAllowed(account *Account, failover *UpstreamFailoverError) bool {
+	if failover == nil {
+		return false
+	}
+	if openAIImageBodyHasResultMarker(failover.ResponseBody) || isOpenAIImageSafetyRefusal(failover.ResponseBody) {
+		return false
+	}
+	if failover.Reason == openAITransportReachabilityReason || failover.Reason == openAITransportProxyAuthReason {
+		return true
+	}
+	// Synthetic mid-request transport errors (e.g. io.ErrUnexpectedEOF) are ambiguous.
+	if bytes.Equal(failover.ResponseBody, openAITransportFailoverBody) {
+		return false
+	}
+	// OAuth SSE stream-level server_error / empty-output frames (before any output)
+	// remain eligible for subscription account failover, never for official pay-per-image API keys.
+	if failover.StreamFailedFrame != nil || failover.Reason == openAIImagesOAuthStreamFailoverReason {
+		return account != nil && account.IsOpenAIOAuthLike()
+	}
+	if failover.HiddenUpstreamBalance || isOpenAIImagesInsufficientBalance(failover.ResponseBody) {
+		return true
+	}
+	switch failover.StatusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge,
+		http.StatusTooManyRequests:
+		return true
+	case http.StatusBadRequest:
+		return isOpenAICompatibleModelNotFound400(failover.ResponseBody) || isOpenAIImageUnsupportedSize400(failover.ResponseBody)
+	case http.StatusRequestTimeout, http.StatusServiceUnavailable:
+		if isOpenAIImageExplicitPreExecutionRejectionBody(failover.StatusCode, failover.ResponseBody) {
+			return true
+		}
+	}
+	if isOpenAIImageThirdPartyRelayAccount(account) && isOpenAIImageRelayGatewayFailoverStatus(failover.StatusCode) {
+		return true
 	}
 	return false
 }
@@ -1136,43 +1231,10 @@ func openAIImageFailoverStatusCode(err error, recorderCode int) int {
 }
 
 func isOpenAIImageAccountFailoverEligible(account *Account, err error, recorderCode int, recorderBody []byte) bool {
-	if isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody) {
-		return true
-	}
-	if !isOpenAIImageThirdPartyRelayAccount(account) {
-		return false
-	}
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
 		return false
 	}
-	if openAIImageBodyHasResultMarker(recorderBody) {
-		return false
-	}
-	var failover *UpstreamFailoverError
-	if errors.As(err, &failover) {
-		if openAIImageBodyHasResultMarker(failover.ResponseBody) {
-			return false
-		}
-		// Never misclassify synthetic mid-request transport errors (e.g. io.ErrUnexpectedEOF)
-		// as an upstream HTTP 502 gateway rejection; pre-connect reachability errors are
-		// already handled deterministically via failover.Reason above.
-		if bytes.Equal(failover.ResponseBody, openAITransportFailoverBody) {
-			return false
-		}
-		return isOpenAIImageRelayGatewayFailoverStatus(failover.StatusCode)
-	}
-	var upErr *OpenAIImagesUpstreamError
-	if errors.As(err, &upErr) {
-		return isOpenAIImageRelayGatewayFailoverStatus(upErr.StatusCode)
-	}
-	return false
-}
-
-func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, recorderBody []byte) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
-		return false
-	}
-	if openAIImageBodyHasResultMarker(recorderBody) {
+	if openAIImageBodyHasResultMarker(recorderBody) || isOpenAIImageSafetyRefusal(recorderBody) {
 		return false
 	}
 	var rejection *batchImageTemporarySubmitRejection
@@ -1181,25 +1243,43 @@ func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, rec
 	}
 	var failover *UpstreamFailoverError
 	if errors.As(err, &failover) {
-		if openAIImageBodyHasResultMarker(failover.ResponseBody) {
+		return IsOpenAIImageFailoverAllowed(account, failover)
+	}
+	var upErr *OpenAIImagesUpstreamError
+	if errors.As(err, &upErr) {
+		if upErr.HasResultMarker || upErr.SafetyRefusal || !upErr.UpstreamResponseComplete || upErr.FromPassthroughRule || upErr.RawUpstreamStatusCode <= 0 {
 			return false
 		}
-		if failover.Reason == openAITransportReachabilityReason || failover.Reason == openAITransportProxyAuthReason {
-			return true
-		}
-		if isOpenAIImagesInsufficientBalance(failover.ResponseBody) {
-			return true
-		}
-		switch failover.StatusCode {
+		switch upErr.RawUpstreamStatusCode {
 		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
-			http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
-			return true
+			http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge,
+			http.StatusTooManyRequests:
+			return len(recorderBody) > 0
 		case http.StatusBadRequest:
-			return isOpenAICompatibleModelNotFound400(failover.ResponseBody) || isOpenAIImageUnsupportedSize400(failover.ResponseBody)
-		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable:
-			return isOpenAIImageExplicitPreExecutionRejectionBody(failover.StatusCode, failover.ResponseBody)
+			return isOpenAICompatibleModelNotFound400(recorderBody) || isOpenAIImageUnsupportedSize400(recorderBody)
+		}
+		if isOpenAIImageThirdPartyRelayAccount(account) && isOpenAIImageRelayGatewayFailoverStatus(upErr.RawUpstreamStatusCode) {
+			return true
 		}
 		return false
+	}
+	return isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody)
+}
+
+func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, recorderBody []byte) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
+		return false
+	}
+	if openAIImageBodyHasResultMarker(recorderBody) || isOpenAIImageSafetyRefusal(recorderBody) {
+		return false
+	}
+	var rejection *batchImageTemporarySubmitRejection
+	if errors.As(err, &rejection) {
+		return true
+	}
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) {
+		return IsOpenAIImageFailoverAllowed(nil, failover)
 	}
 	switch recorderCode {
 	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,

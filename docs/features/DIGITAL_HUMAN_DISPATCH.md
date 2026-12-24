@@ -9,17 +9,17 @@
   - `DIGITAL_HUMAN_A1_PROVIDERS=colab_l4,modal,runninghub`：**极速口型档** `a1_latentsync` / `latentsync16`（原底片换嘴，默认 `20 steps / guidance_scale=1.5`）。
   - `DIGITAL_HUMAN_B1_PROVIDERS=colab_big,modal,runninghub`：同时承载 **灵动口播档** `b1_infinitetalk_fast`（默认 `4 steps / audio_guide_scale=1.5`）与 **旗舰精修档** `b1_infinitetalk_v2v`（默认 `6 steps / audio_guide_scale=1.5`），支持视频底片（`plate_video`）与单张人像（`portrait_image`）及标清/高清多画幅。如需临时引入 `ppio` / `ai302`，可显式覆盖环境变量。顺序严格优先，不按热度跨级或覆盖管理员配置。
 - 环境变量在加载配置时读取，不监听进程外变更。对现有实例调用 `ReloadConfig` 原子切换后续请求配置，保留冷却与预算；失败不改变旧配置。已开始的请求沿用其路由和单价。`ProviderOverride` 只能选本档已配置的单个路由，不绕过预算或冷却。
-- `DIGITAL_HUMAN_MODAL_MONTHLY_FREE_BUDGET_USD=28`、`DIGITAL_HUMAN_MODAL_RATE_USD_PER_SEC=0.001334`（Modal H100-80GB `$4.29/hr` + 64GiB RAM `$0.512/hr` 官方实测综合费率），支持可选 `DIGITAL_HUMAN_MODAL_BILLING_ENDPOINT_URL` 实时同步本月账单。UTC 自然月按回执到账时间累计 `billed_sec × 单价`，待结算任务按超时秒数估算并发占用，未知付费结果暂停本月 Modal 调用。
+- `DIGITAL_HUMAN_MODAL_MONTHLY_FREE_BUDGET_USD=28`（线上可按当前剩余额度下调，如 `25`）、B1 `infinitetalk14b` 费率 `DIGITAL_HUMAN_MODAL_RATE_USD_PER_SEC=0.001334`（H100-80GB）、A1 `latentsync16` 费率固定按 L4 `$0.000270/s` 计算；支持可选 `DIGITAL_HUMAN_MODAL_BILLING_ENDPOINT_URL` 实时同步，同时 `StartDigitalHumanReconciler` 每次巡检都会按数据库当月已结算单段/分段账本汇总（`SumDigitalHumanMonthlyCostUSD`）同步回调度器，避免重启后重置月度额度。UTC 自然月按引擎与超时硬预算闸门准入（`spent + reserved + newReserve <= budget`），结算时若 worker 回报 `estimated_cost_usd` 低于理论费率下限（70%）则按理论下限入账，未知付费结果暂停本月 Modal 调用。
 
 ## 联调边界与 RunningHub 完整配置
 
-凭据仅由授权进程环境注入 `DIGITAL_HUMAN_{COLAB_TOKEN,MODAL_TOKEN,RUNNINGHUB_API_KEY,PPIO_API_KEY,AI302_API_KEY}`，不写配置文件。所有 URL 和任务 ID 只在受控路径使用。
+凭据仅由授权进程环境注入 `DIGITAL_HUMAN_{COLAB_TOKEN,MODAL_TOKEN,RUNNINGHUB_API_KEY,PPIO_API_KEY,AI302_API_KEY}`，不写配置文件。蓝绿脚本（`deploy/sub2api-blue-green-release.sh`）按非空键静默合并、拒绝 CR/LF、在容器复用前校验凭据一致性、支持 `SUB2API_DIGITAL_HUMAN_REVOKE_KEYS` 显式撤销并在历史回滚时忽略新覆盖；`sub2api-worker` 刻意继承这些凭据用于只读对账。所有 URL 和任务 ID 只在受控路径使用。
 
 1. **Colab & Modal**：
-   - Colab `/v1/digital-human/lipsync` 支持两种协议模式：`colab_protocol_mode=compat`（默认，严格对齐线上运行中的 `cvs-upscale-pool:20261220-dh` `LipsyncRequest` `extra="forbid"`，单图、非原画幅、`avatar_square` 或无输出 PUT 时零冷却跳过至后续支持该规格的渠道）与 `extended`（扩展字段模式）。
+   - Colab `/v1/digital-human/lipsync` 支持两种协议模式：`colab_protocol_mode=compat`（默认，对齐旧 `extra="forbid"` 协议）与 `extended`（推荐线上启用，支持单图、画幅裁剪与 `gpu_tier` 路由；两种模式均在发往 Colab 前严格校验 `output_put_url` 并按 Pydantic 边界 clamp `guidance_scale`/`inference_steps`/`fps`/`boot_timeout_seconds`/`prompt`/`request_id`）。Colab 节点已移除慢速 `T4` 降级（仅走 `L4,A100:highmem,A100,G4,H100`），且仅当本轮分配了每尝试独立 `output_put_url` staging key 时，Colab 5xx/超时后才允许切换至后续渠道，防止迟到的 Colab 上传覆盖 Modal 成片。
    - Colab 凭据支持直接环境变量 `DIGITAL_HUMAN_COLAB_TOKEN`，也可通过 `colab_agent_socket` + `colab_token_vault_ref` 复用既有 `/run/sub2api-upscale-vault/colab/public.sock` Vault Agent Socket（仅当数字人 BaseURL 留空或与超分同源时，加载和热更新才继承超分 Socket 与引用；共享 Socket 未配时归一到 `/run/sub2api-upscale-vault/public.sock`。独立域名须自行配置，动态 bearer 不得出现在任务 ID 中）。
    - A1 `latentsync16` 可选配置 `colab_latentsync_bundle_url` / `colab_latentsync_bundle_sha256` 预构建权重包加速 L4 hydrate。
-   - Modal 支持 200 同步直出及 202 异步提交 + 同源 `/status/{job_id}` 轮询，并验证 `output_url` 和必需的 `billed_sec`。
+   - Modal 同时承载 A1 `latentsync16`（L4）与 B1 `infinitetalk14b`（H100），支持 200 同步直出及 202 异步提交 + 同源 `/status/{job_id}` 轮询；202 拿到 `job_id` 即刻通过 `onSubmission` 落库，供 `reconcileModalReviewJob` 只读回查与私有 staging 归档补单（绝不重发）。Modal `LatentSync` 权重仅由纯 CPU `prepare_latentsync_weights` 写入共享 Volume，L4 worker 以只读模式启动，`/health` 真实检查两套引擎权重就绪状态。
 2. **RunningHub（支持 v1 / v2、Workflow / AI 应用、三档双形态与媒体自动上传）**：
    - 基础与协议开关：
      - `DIGITAL_HUMAN_RUNNINGHUB_ENABLED=true`
@@ -47,7 +47,7 @@
      - 单次真机任务实测（消耗算力，需显式二次确认）：`DIGITAL_HUMAN_RUNNINGHUB_LIVE_CONFIRM=1 DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... ... go test -tags=manual -v -run TestRunningHubLiveDispatch ./internal/service`
 3. **防重放铁律、超时保障与自动对账**：
    - 只允许明确未提交或容量拒绝（如 `421` 队列满、`429`、`503`、`UNSUPPORTED_INPUT`）切换。付费 POST 断连、无法确认的回执、已受理拿到 `taskId` 后的轮询/交付异常均停止，绝不重发 `Dispatch`。
-   - 默认上游超时已抬升：`runninghub_timeout_seconds=3600`（60 分钟）、`colab_request_timeout_seconds=3600`、`modal_timeout_seconds=2400`，外层执行预算按 I2V 串行段数或 V2V 并发批次数计算，至少 90 分钟，另留归档结算时间，不截断至 3 小时，`MediaCloud` 预签名输入/输出 URL TTL 同步抬升至 `2 小时`，V2V 取得并发槽后才签发本段 URL。
+   - 默认上游超时已按串行瀑布流闭环收敛：`colab_request_timeout_seconds=2400`（40 分钟，daemon `deadline_sec=2280` 且子进程静默卡死按进程组硬杀）、`modal_timeout_seconds=2700`（45 分钟，比 Modal worker 2400s 多留 5 分钟冷启与轮询余量）、`runninghub_timeout_seconds=3600`（60 分钟）；外层单段执行预算按有效串行链叠加并封顶于 `MediaCloud` 预签名 `3 小时` TTL 内，同时付费渠道提交前必须通过剩余 deadline 充裕校验（不足直接 `DEADLINE_INSUFFICIENT` 停止，不提交半截付费任务）。每次 `output_put_url` 渠道尝试独立签发隔离 staging key，归档仅读胜出尝试的对象并强校验 `bytes` 与 `sha256`。
    - `StartDigitalHumanReconciler` 默认每 120 秒在允许共享工作的进程运行。领取条件为 `next_poll_at` 到期，`FOR UPDATE SKIP LOCKED` 租约 5 分钟；在途预约覆盖执行预算，过期未完成单仅转 `review`，不重发。运行中、查询异常和人工核查分别按 1、5、15 分钟退避。余额独立探测，成功后 30 分钟内不重复查询，默认不足 200 RH 币提醒。
    - 单段 RunningHub 受理即落库。回查需所有非空 taskId 一致；成功须有有效视频，明确失败、取消、超时、过期或无冲突且无输出的 1006 才可退款。805、1504、未知错误、冲突或查询异常保留冻结并告警。已有同用户/任务/回执归档优先，校验对象路径、有效期、大小和 SHA-256 后才结算。无有效归档不能交付；数字人成片上限 300 MB。
 4. **长视频（61–180 秒）与阶梯定价**：

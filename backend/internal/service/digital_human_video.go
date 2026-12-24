@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -332,16 +334,53 @@ func digitalHumanLongClipParams(cfg *config.Config) (int, float64) {
 	return threshold, mult
 }
 
+func dhChainSerialTimeoutSeconds(dh config.DigitalHumanConfig, chain []string) int {
+	total := 0
+	for _, name := range chain {
+		switch name {
+		case "colab_l4", "colab_big":
+			if dh.ColabEnabled && dh.ColabRequestTimeoutSeconds > 0 {
+				total += dh.ColabRequestTimeoutSeconds
+			}
+		case "modal":
+			if dh.ModalEnabled && dh.ModalTimeoutSeconds > 0 {
+				total += dh.ModalTimeoutSeconds
+			}
+		case "runninghub":
+			if dh.RunningHubEnabled && dh.RunningHubTimeoutSeconds > 0 {
+				total += dh.RunningHubTimeoutSeconds
+			}
+		case "ppio":
+			if dh.PPIOEnabled && dh.PPIOTimeoutSeconds > 0 {
+				total += dh.PPIOTimeoutSeconds
+			}
+		case "ai302":
+			if dh.AI302Enabled && dh.AI302TimeoutSeconds > 0 {
+				total += dh.AI302TimeoutSeconds
+			}
+		}
+	}
+	return total
+}
+
 // digitalHumanExecuteTimeout guarantees the outer job context is always longer
-// than the upstream provider timeout so Sub2API never cancels a job while
-// RunningHub or Colab is still rendering.
+// than the worst-case active fallback chain (bounded by the 3h staging TTL) so
+// Sub2API never abandons a live paid render mid-flight.
 func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...string) time.Duration {
 	timeout := digitalHumanJobExecuteTimeout
 	if s != nil && s.cfg != nil {
 		dh := s.cfg.DigitalHuman
 		maxProvSec := slices.Max([]int{dh.RunningHubTimeoutSeconds, dh.ColabRequestTimeoutSeconds, dh.ModalTimeoutSeconds, dh.PPIOTimeoutSeconds, dh.AI302TimeoutSeconds})
-		if maxProvSec > 0 {
-			candidate := time.Duration(maxProvSec)*time.Second + 16*time.Minute
+		chainSec := max(dhChainSerialTimeoutSeconds(dh, dh.A1Providers), dhChainSerialTimeoutSeconds(dh, dh.B1Providers))
+		effectiveSec := max(maxProvSec, chainSec)
+		// Cap single-segment execution under the 3h staging presign window while
+		// still keeping room for Colab -> Modal serial failover plus archiving.
+		const maxSingleChainSec = 9300 // 2h35m (+16m buffer = 2h51m < 3h presign TTL)
+		if effectiveSec > maxSingleChainSec {
+			effectiveSec = maxSingleChainSec
+		}
+		if effectiveSec > 0 {
+			candidate := time.Duration(effectiveSec)*time.Second + 16*time.Minute
 			if candidate > timeout {
 				timeout = candidate
 			}
@@ -867,12 +906,9 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 		stagingKeys = append(stagingKeys, audioStageKey)
 	}
 	var outputStageKey, outputPutURL string
-	if s.mediaCloud != nil {
-		if keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(ctx, k.UserID, jobID); putErr == nil && putOut != "" {
-			outputStageKey, outputPutURL = keyOut, putOut
-			stagingKeys = append(stagingKeys, keyOut)
-		}
-	}
+	// Per-provider output staging keys are minted on demand inside
+	// executeDigitalHumanJob / executeSegmentedDigitalHumanJob so late uploads
+	// from a failed/timed-out attempt can never overwrite the winning output.
 
 	billingUID, teamID := EffectiveCLIBillingUserID(ctx, k.UserID)
 	now := time.Now()
@@ -1045,22 +1081,32 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 
 	var (
 		written     int64
+		actualSHA   string
 		contentType = "video/mp4"
 	)
 
-	// Prefer reading directly from private staging object if worker uploaded via output_put_url.
+	// Prefer reading directly from the winning attempt's isolated staging object
+	// when the winning provider wrote via output_put_url.
 	loadedFromStage := false
 	if outputStageKey != "" && s.mediaCloud != nil {
 		if rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey); openErr == nil {
-			n, copyErr := io.Copy(tmp, io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
+			h := sha256.New()
+			n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
 			_ = rc.Close()
 			if copyErr == nil && n == size && n > 0 && n <= digitalHumanOutputDownloadMaxBytes {
 				written = n
+				actualSHA = hex.EncodeToString(h.Sum(nil))
 				if strings.TrimSpace(ct) != "" {
 					contentType = ct
 				}
 				loadedFromStage = true
 			}
+		}
+		// If a winning PUT provider reports an OutputURL pointing to our staging
+		// key (i.e. it uploaded to output_put_url rather than returning an external
+		// download URL), fail rather than silently archiving an unverified object.
+		if !loadedFromStage && !job.IsSegmented && res != nil && dhProviderUsesOutputPut(res.Provider) && strings.Contains(res.OutputURL, outputStageKey) {
+			return "", errors.New("digital human winning staging output missing or unreadable")
 		}
 	}
 
@@ -1088,13 +1134,24 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		if err := tmp.Truncate(0); err != nil {
 			return "", err
 		}
-		n, err := io.Copy(tmp, io.LimitReader(resp.Body, digitalHumanOutputDownloadMaxBytes+1))
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, digitalHumanOutputDownloadMaxBytes+1))
 		if err != nil || n <= 0 || n > digitalHumanOutputDownloadMaxBytes {
 			return "", errors.New("digital human output download failed or exceeded limit")
 		}
 		written = n
+		actualSHA = hex.EncodeToString(h.Sum(nil))
 		if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); strings.HasPrefix(strings.ToLower(ct), "video/") {
 			contentType = ct
+		}
+	}
+
+	if !job.IsSegmented && res != nil {
+		if res.OutputBytes > 0 && written != res.OutputBytes {
+			return "", fmt.Errorf("digital human output byte mismatch: expected %d, got %d", res.OutputBytes, written)
+		}
+		if res.OutputSHA256 != "" && !strings.EqualFold(actualSHA, res.OutputSHA256) {
+			return "", errors.New("digital human output sha256 mismatch")
 		}
 	}
 

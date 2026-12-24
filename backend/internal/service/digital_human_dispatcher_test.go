@@ -31,7 +31,15 @@ func dhTestConfig(origin string) config.DigitalHumanConfig {
 }
 
 func dhTestRequest() DigitalHumanRequest {
-	return DigitalHumanRequest{Tier: DigitalHumanTierB1, Engine: DigitalHumanInfiniteTalk, VideoURL: "https://media.example/v?private-input", AudioURL: "https://media.example/a", Prompt: "private-prompt", RequestID: "private-request"}
+	return DigitalHumanRequest{
+		Tier:         DigitalHumanTierB1,
+		Engine:       DigitalHumanInfiniteTalk,
+		VideoURL:     "https://media.example/v?private-input",
+		AudioURL:     "https://media.example/a",
+		OutputPutURL: "https://media.example/out.mp4?sig=1",
+		Prompt:       "private-prompt",
+		RequestID:    "private-request",
+	}
 }
 
 func TestDigitalHumanWaterfallBudgetAndReload(t *testing.T) {
@@ -64,6 +72,7 @@ func TestDigitalHumanWaterfallBudgetAndReload(t *testing.T) {
 	defer srv.Close()
 	c := dhTestConfig(srv.URL)
 	c.ModalRateUSDPerSec = 1
+	c.ModalTimeoutSeconds = 14
 	now := time.Date(2026, 1, 31, 23, 59, 59, 0, time.UTC)
 	d, err := NewDigitalHumanDispatcher(c)
 	require.NoError(t, err)
@@ -146,7 +155,7 @@ func TestDigitalHumanConcurrentDispatch(t *testing.T) {
 	snap := d.Snapshot()
 	require.Equal(t, 0, snap.Providers["modal"].InFlight)
 	require.EqualValues(t, 64, snap.Providers["modal"].Completed)
-	require.InDelta(t, 64*c.ModalRateUSDPerSec, snap.ModalSpentUSD, 1e-8)
+	require.InDelta(t, 32*dhModalL4RateUSDPerSec+32*c.ModalRateUSDPerSec, snap.ModalSpentUSD, 1e-8)
 	require.Len(t, snap.RecentEvents, dhEventCapacity)
 }
 

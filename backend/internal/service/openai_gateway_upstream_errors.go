@@ -392,39 +392,120 @@ func IsOpenAICompatibleModelNotFound400(respBody []byte) bool {
 	return isOpenAICompatibleModelNotFound400(respBody)
 }
 
-func isOpenAIImageUnsupportedSize400(respBody []byte) bool {
+// isOpenAIImageSafetyRefusal reports whether an upstream image error body
+// indicates a content safety / moderation / policy rejection (English or Chinese).
+// Safety refusals are request-scoped and MUST NEVER fail over to another account.
+func isOpenAIImageSafetyRefusal(respBody []byte) bool {
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return false
 	}
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
-		return false
+		return true
 	}
-	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
-	if strings.Contains(code, "safety") || strings.Contains(code, "policy") || strings.Contains(code, "moderation") {
-		return false
+	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
+	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.type").String()))
+	for _, field := range []string{errCode, errType} {
+		if field == "" {
+			continue
+		}
+		for _, kw := range []string{
+			"safety", "policy", "moderation", "content_filter", "contentfilter",
+			"nsfw", "sexual", "violence", "self_harm", "hate", "harassment",
+			"prohibited", "blocked", "censored", "sensitive", "violation", "guard", "audit",
+		} {
+			if strings.Contains(field, kw) {
+				return true
+			}
+		}
 	}
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	if msg == "" && !gjson.ValidBytes(respBody) {
 		raw := bytes.TrimSpace(respBody)
-		if len(raw) > 512 {
-			raw = raw[:512]
+		if len(raw) > 1024 {
+			raw = raw[:1024]
 		}
 		msg = strings.ToLower(string(raw))
 	}
 	if msg == "" {
 		return false
 	}
-	for _, blocked := range []string{"safety", "content_policy", "content policy", "moderation", "nsfw"} {
-		if strings.Contains(msg, blocked) {
-			return false
+	for _, kw := range []string{
+		"safety", "content_policy", "content policy", "content_filter", "content filter",
+		"moderation", "nsfw", "policy violation", "usage policies", "prohibited",
+		"sensitive content", "rejected as a result of our safety", "blocked by",
+		"内容审核", "审核拒绝", "审核未通过", "审核失败", "安全策略", "安全系统",
+		"违规", "违禁", "敏感", "不当内容", "色情", "暴力", "涉政", "拒绝生成", "已被拦截", "风控",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
 		}
 	}
+	return false
+}
+
+// IsOpenAIImageSafetyRefusal reports whether an upstream image error body
+// represents a content safety or moderation refusal that must never fail over.
+func IsOpenAIImageSafetyRefusal(respBody []byte) bool {
+	return isOpenAIImageSafetyRefusal(respBody)
+}
+
+func isOpenAIImageAllowedSizeErrorToken(tok string) bool {
+	switch strings.ToLower(strings.TrimSpace(tok)) {
+	case "", "invalid_request_error", "invalid_size", "unsupported_size", "invalid_value", "invalid_parameter", "bad_request":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOpenAIImageUnsupportedSize400(respBody []byte) bool {
+	if len(bytes.TrimSpace(respBody)) == 0 {
+		return false
+	}
+	if openAIImageBodyHasResultMarker(respBody) {
+		return false
+	}
+	if isOpenAIImageSafetyRefusal(respBody) {
+		return false
+	}
+	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
+	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.type").String()))
+	errParam := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.param").String()))
+	if !isOpenAIImageAllowedSizeErrorToken(errCode) || !isOpenAIImageAllowedSizeErrorToken(errType) {
+		return false
+	}
+	if errParam != "" && errParam != "size" && errParam != "aspect_ratio" {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+	if msg == "" && !gjson.ValidBytes(respBody) {
+		raw := bytes.TrimSpace(respBody)
+		if len(raw) > 300 {
+			return false
+		}
+		msg = strings.ToLower(string(raw))
+	}
+	if msg == "" || len(msg) > 300 {
+		return false
+	}
+	if errParam == "size" || errParam == "aspect_ratio" {
+		for _, marker := range []string{
+			"invalid", "unsupported", "not supported", "must be one of", "不支持",
+		} {
+			if strings.Contains(msg, marker) {
+				return true
+			}
+		}
+		return false
+	}
+	// Exact or tightly scoped Chinese/English unsupported size/aspect-ratio errors
+	// (e.g. rainflow: {"error":{"type":"invalid_request_error","message":"不支持的图片比例"}}).
+	trimmed := strings.Trim(msg, " \t\r\n.。!！:：")
+	switch trimmed {
+	case "不支持的图片比例", "不支持的图片尺寸", "不支持的尺寸", "不支持的分辨率", "图片比例不支持":
+		return true
+	}
 	for _, marker := range []string{
-		"不支持的图片比例",
-		"不支持的图片尺寸",
-		"不支持的尺寸",
-		"不支持的分辨率",
-		"图片比例不支持",
 		"unsupported size",
 		"unsupported image size",
 		"unsupported aspect ratio",
