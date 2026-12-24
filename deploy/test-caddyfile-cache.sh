@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 caddyfile="$repo_root/deploy/Caddyfile"
 external_caddyfile="$repo_root/deploy/Caddyfile.external-cert.example"
 candidate_caddyfile="$repo_root/deploy/aws-candidate/Caddyfile"
@@ -160,9 +160,7 @@ if ! printf '%s\n' "$external_config" | grep -Eq '^[[:space:]]*@standard_request
 	exit 1
 fi
 
-# AWS production has a dedicated all-route ingress policy. Keep every matcher,
-# Caddy streaming limiter, and operator-facing error on the exact same binary
-# value so a decimal-MB or stale 16 MB layer cannot silently become effective.
+# The two API sites each have two binary limits and one decimal PUT exception.
 candidate_max_size_count=$(grep -Ec '^[[:space:]]*max_size[[:space:]]+128MiB[[:space:]]*$' "$candidate_caddyfile" || true)
 candidate_threshold_count=$(grep -Fc '> 134217728`' "$candidate_caddyfile" || true)
 candidate_message_count=$(grep -Fc '超过 128MiB' "$candidate_caddyfile" || true)
@@ -170,9 +168,16 @@ if [ "$candidate_max_size_count" -ne 4 ] || [ "$candidate_threshold_count" -ne 4
 	echo "AWS production Caddyfile must define four aligned 128 MiB request-body guards" >&2
 	exit 1
 fi
+if [ "$(grep -Ec '^[[:space:]]*max_size[[:space:]]+300MB[[:space:]]*$' "$candidate_caddyfile" || true)" -ne 2 ] ||
+   [ "$(grep -Fc '> 300000000`' "$candidate_caddyfile" || true)" -ne 2 ] ||
+   [ "$(grep -Fc '超过 300MB' "$candidate_caddyfile" || true)" -ne 2 ] ||
+   [ "$(grep -Ec '^[[:space:]]*max_size[[:space:]]+' "$candidate_caddyfile" || true)" -ne 6 ]; then
+	echo "AWS production Caddyfile must define only two additional 300 MB upload guards" >&2
+	exit 1
+fi
 if grep -Eq 'max_size[[:space:]]+(16MB|100MB)|100000000|超过 (16MB|100MB)' "$candidate_caddyfile"; then
 	echo "AWS production Caddyfile must not retain a stale 16 MB or decimal 100 MB request-body guard" >&2
 	exit 1
 fi
 
-echo "Caddyfiles preserve routing/streaming policy and the AWS 128 MiB request-body contract"
+echo "Caddyfiles preserve routing/streaming policy, AWS 128 MiB limits and the 300 MB upload exception"

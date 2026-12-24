@@ -139,12 +139,12 @@ text = open(sys.argv[1], "r", encoding="utf-8").read()
 max_sizes = re.findall(r"(?m)^\s*max_size\s+([^\s#]+)", text)
 thresholds = [line for line in text.splitlines() if "Content-Length" in line]
 messages = re.findall(r"(?m)^\s*respond\s+\"[^\"\n]*超过 128MiB[^\"\n]*\"\s+413(?:\s+#.*)?$", text)
-if len(max_sizes) != 4 or any(value not in {"128MiB", "134217728"} for value in max_sizes):
+if max_sizes != ["128MiB", "300MB", "128MiB"] * 2:
     raise SystemExit(1)
-if len(thresholds) != 4:
+if len(thresholds) != 6 or text.count("超过 300MB") != 2:
     raise SystemExit(1)
-for line in thresholds:
-    if re.findall(r"(?<![<>=])>\s*([0-9]+)", line) != ["134217728"]:
+for line, size in zip(thresholds, [134217728, 300000000, 134217728] * 2):
+    if re.findall(r"(?<![<>=])>\s*([0-9]+)", line) != [str(size)]:
         raise SystemExit(1)
 if len(messages) != 4:
     raise SystemExit(1)
@@ -172,9 +172,9 @@ def walk(value):
         for child in value:
             walk(child)
 walk(config)
-if sizes != [134217728] * 4 or len(expressions) != 4:
+if sizes != [134217728, 300000000, 134217728] * 2 or len(expressions) != 6:
     raise SystemExit(1)
-if any(re.findall(r"(?<![<>=])>\s*([0-9]+)", value) != ["134217728"] for value in expressions):
+if any(re.findall(r"(?<![<>=])>\s*([0-9]+)", value) != [str(size)] for value, size in zip(expressions, sizes)):
     raise SystemExit(1)
 PY
 }
@@ -193,64 +193,10 @@ write_caddyfile() {
   reverse_proxy ${container}:8080
 }
 
-api.turtleligpt.com, api-proxy.turtleligpt.com {
-  encode zstd gzip
-  # sub2api: preserve host-managed exact-path proxies
-  @responses_request_body path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
-  @too_large_responses_body {
-    path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
-    expression \`{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > ${threshold}\`
-  }
-  handle @too_large_responses_body {
-    respond "请求体过大：本次请求超过 128MiB，服务器已提前拦截。" 413
-  }
-  handle @responses_request_body {
-    request_body {
-      max_size ${max_size}
-    }
-    import sub2_proxy
-  }
-
-  @too_large_default_body expression \`{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > ${threshold}\`
-  handle @too_large_default_body {
-    respond "请求体过大：本次请求超过 128MiB，服务器已提前拦截。" 413
-  }
-  handle {
-    request_body {
-      max_size ${max_size}
-    }
-    import sub2_proxy
-  }
-}
-
-aws-test.turtleligpt.com {
-  @responses_request_body path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
-  @too_large_responses_body {
-    path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
-    expression \`{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > ${threshold}\`
-  }
-  handle @too_large_responses_body {
-    respond "请求体过大：本次请求超过 128MiB，服务器已提前拦截。" 413
-  }
-  handle @responses_request_body {
-    request_body {
-      max_size ${max_size}
-    }
-    import sub2_proxy
-  }
-
-  @too_large_default_body expression \`{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > ${threshold}\`
-  handle @too_large_default_body {
-    respond "请求体过大：本次请求超过 128MiB，服务器已提前拦截。" 413
-  }
-  handle {
-    request_body {
-      max_size ${max_size}
-    }
-    import sub2_proxy
-  }
-}
 EOF
+  # Exercise the actual two API blocks, including matcher order and proxy aliases.
+  awk '/^api\./ { site=1 } site { gsub(/\t/, "  "); print } /^}/ { site=0 }' "$DEPLOY_DIR/aws-candidate/Caddyfile" \
+    | sed -e "s/max_size 128MiB/max_size $max_size/g" -e "s/> 134217728/> $threshold/g" >>"$destination"
   chmod 0600 "$destination"
 }
 
@@ -272,6 +218,9 @@ reset_fixture() {
   : >"$FLOCK_LOG"
   : >"$SLEEP_LOG"
   write_caddyfile "$HOST_CADDY" "$slot" "$max_size" "$threshold"
+  # Start from the previous four-guard file. Router attach/detach must be
+  # dial-only even before an operator has published the upload exception.
+  perl -0pi -e 's/^  \@dh_upload_request_body \{.*?(?=^  \@too_large_default_body )//msg' "$HOST_CADDY"
   cp "$HOST_CADDY" "$STARTUP_CADDY"
   chmod 0600 "$STARTUP_CADDY"
   local container="sub2api-${slot}"
@@ -339,11 +288,13 @@ import sys
 text = open(sys.argv[1], "r", encoding="utf-8").read()
 caddy_source = sys.argv[2] if len(sys.argv) > 2 else "/dev/stdin"
 upstreams = re.search(r"(?m)^  reverse_proxy (.+)$", text).group(1).split()
-hosts = re.findall(r"(?m)^(api\.turtleligpt\.com[^\n{]*|aws-test\.turtleligpt\.com) \{$", text)
+hosts = re.findall(r"(?m)^(api\.[^\n{]*) \{$", text)
 sizes = []
 for value in re.findall(r"(?m)^\s*max_size\s+([^\s#]+)", text):
     if value in {"128MiB", "134217728"}:
         sizes.append(134217728)
+    elif value in {"300MB", "300000000"}:
+        sizes.append(300000000)
     elif value == "16MB":
         sizes.append(16000000)
     elif value == "100MB":
@@ -354,8 +305,14 @@ thresholds = []
 for line in text.splitlines():
     if "Content-Length" in line:
         thresholds.extend(re.findall(r"(?<![<>=])>\s*([0-9]+)", line))
-if len(hosts) != 2 or len(sizes) != 4 or len(thresholds) != 4:
+if len(hosts) != 2 or len(sizes) not in (4, 6) or len(thresholds) != len(sizes):
     raise SystemExit(2)
+def subroute(*actions):
+    return [{"handler": "subroute", "routes": [{"handle": actions}]}]
+
+matchers = [{"path": re.search(r"@responses_request_body path (.*)", text)[1].split()}, {}]
+if len(sizes) == 6:
+    matchers.insert(1, {"method": ["PUT"], "path": ["/api/v1/digital-human/upload/*"]})
 routes = []
 for index, host in enumerate(hosts):
     group = "group" + str(index)
@@ -370,26 +327,31 @@ for index, host in enumerate(hosts):
                     "handler": "reverse_proxy", "upstreams": [{"dial": value} for value in dials.split()],
                 }]}]}],
             })
-    for guard_index in range(2):
-        guard = index * 2 + guard_index
+    site_routes.append({"group": group, "match": [{"path": ["/internal", "/internal/v1", "/internal/v1/*"]}],
+                        "handle": subroute({"handler": "static_response", "status_code": 404})})
+    for guard_index, matcher in enumerate(matchers):
+        guard = index * len(matchers) + guard_index
+        header = "{http.request.header.Content-Length}"
+        expr = f"{header} != '' && int({header}) > {thresholds[guard]}"
+        label = "300MB" if "method" in matcher else "128MiB"
         site_routes.extend([{
-            "match": [{"expression": "Content-Length > " + thresholds[guard]}],
+            "match": [dict(matcher, expression={"expr": expr})],
             "group": group,
-            "handle": [{"handler": "static_response", "status_code": 413}],
+            "handle": subroute({"handler": "static_response", "status_code": 413, "body": "超过 " + label}),
         }, {
-            **({"match": [{"path": ["/v1/responses"]}]} if guard_index == 0 else {}),
+            **({"match": [matcher]} if matcher else {}),
             "group": group,
-            "handle": [{"handler": "subroute", "routes": [{"handle": [
+            "handle": subroute(
                 {"handler": "request_body", "max_size": sizes[guard]},
                 {"handler": "reverse_proxy", "upstreams": [{"dial": value} for value in upstreams]},
-                {"handler": "file_server", "hide": [caddy_source]},
-            ]}]}],
+            ),
         }])
     routes.append({
         "match": [{"host": host.split(", ")}],
         "handle": [{"handler": "subroute", "routes": site_routes}],
         "terminal": True,
     })
+routes.append({"match": [{"host": ["ttapi.cloud"]}], "handle": [{"handler": "file_server", "hide": [caddy_source]}]})
 print(json.dumps({"apps": {"http": {"servers": {"srv0": {"listen": [":443"], "routes": routes}}}}}, separators=(",", ":")))
 PY
 chmod +x "$FAKE_JSON"
@@ -1041,6 +1003,30 @@ assert_equal "$(json_sha "$ACTIVE_JSON" active:blue)" "$(json_sha "${TEST_ROOT}/
 if find "$BACKUP_DIR" -maxdepth 1 -name '*.release.env' -print -quit | grep -q .; then
   fail 'transaction-clear rollback retained a completion record after reverting Caddy'
 fi
+
+# Neither the method, path, units nor the general fallback can be widened.
+reset_fixture blue 128MiB 134217728
+before_sha="$(file_sha "$HOST_CADDY")"
+for variant in non-put wide-path wrong-units wrong-threshold default-size missing-exception access-log; do
+  invalid_template="${TEST_ROOT}/${variant}.Caddyfile"
+  cp "$GOOD_TEMPLATE" "$invalid_template"
+  case "$variant" in
+    non-put) perl -0pi -e 's/method PUT/method PUT POST/' "$invalid_template" ;;
+    wide-path) perl -0pi -e 's@digital-human/upload/\*@digital-human/*@' "$invalid_template" ;;
+    wrong-units) perl -0pi -e 's/max_size 300MB/max_size 300MiB/' "$invalid_template" ;;
+    wrong-threshold) perl -0pi -e 's/> 300000000/> 300000001/' "$invalid_template" ;;
+    default-size) perl -0pi -e 's/(handle \{\s+request_body \{\s+max_size )128MiB/${1}300MB/' "$invalid_template" ;;
+    missing-exception) cp "$HOST_CADDY" "$invalid_template" ;;
+    access-log) perl -0pi -e 's/encode zstd gzip/encode zstd gzip\n  log/' "$invalid_template" ;;
+  esac
+  if run_receiver "$invalid_template" "sha256:$(file_sha "$invalid_template")" "${TEST_ROOT}/${variant}.log"; then
+    fail "receiver accepted ${variant}"
+  fi
+  assert_contains "${TEST_ROOT}/${variant}.log" 'candidate template does not have the required blue-only 128 MiB Caddy contract'
+  assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" "${variant} host hash"
+  [ ! -e "$TRANSACTION_PATH" ] || fail "${variant} published a transaction"
+  assert_not_contains "$DOCKER_LOG" 'caddy reload'
+done
 
 # Both stale decimal policies are rejected by the source contract before any
 # transaction or in-place write is created.

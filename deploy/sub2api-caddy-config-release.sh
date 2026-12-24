@@ -498,14 +498,13 @@ print(next(iter(selected)), hashlib.sha256(encoded).hexdigest() if preserved els
 }
 
 verify_caddy_json_body_contract() {
-  printf '%s' "$1" | python3 -c '
+  python3 - "$CADDY_API_HOST" "${MODE:-release}" 3<<<"$1" <<'PY'
 import json
 import re
 import sys
 
-expected_host = sys.argv[1]
-expected_bytes = int(sys.argv[2])
-config = json.load(sys.stdin)
+expected_host, mode = sys.argv[1:]
+config = json.load(open(3))
 if type(config) is not dict:
     raise SystemExit(1)
 request_sizes = []
@@ -527,17 +526,78 @@ def walk(value):
         for child in value:
             walk(child)
 walk(config)
-if expected_host not in hosts or len(request_sizes) != 4:
+if expected_host not in hosts or any(type(size) is not int for size in request_sizes):
     raise SystemExit(1)
-if any(type(size) is not int or type(size) is bool or size != expected_bytes for size in request_sizes):
+
+# Dial-only operations must also work on the previous protected 128 MiB file.
+# A normal template publication must always carry both upload exceptions.
+legacy = mode in {"attach-release-router", "detach-release-router"} and len(request_sizes) == 4
+expected = [134217728] * 4 + ([] if legacy else [300000000] * 2)
+if sorted(request_sizes) != expected or len(expressions) != len(expected):
     raise SystemExit(1)
-if len(expressions) != 4:
-    raise SystemExit(1)
-for expression in expressions:
-    values = re.findall(r"(?<![<>=])>\s*([0-9]+)", expression)
-    if values != [str(expected_bytes)]:
+if legacy:
+    if any(re.findall(r"(?<![<>=])>\s*([0-9]+)", expr) != ["134217728"] for expr in expressions):
         raise SystemExit(1)
-' "$CADDY_API_HOST" 134217728
+    raise SystemExit(0)
+
+# Check the effective AND matchers and handle order, not just aggregate counts:
+# the default Content-Length rejection must never shadow the upload exception.
+def require(condition):
+    if not condition:
+        raise SystemExit(1)
+
+def subroutes(route):
+    handler, = route["handle"]
+    require(handler["handler"] == "subroute")
+    return handler["routes"]
+
+def actions(route):
+    nested, = subroutes(route)
+    require(set(nested) == {"handle"})
+    return nested["handle"]
+
+responses = {"path": ["/v1/responses", "/v1/responses/*", "/responses", "/responses/*",
+                      "/backend-api/codex/responses", "/backend-api/codex/responses/*", "/v1/images/batches"]}
+upload = {"method": ["PUT"], "path": ["/api/v1/digital-human/upload/*"]}
+limits = [(responses, 134217728, "128MiB"), (upload, 300000000, "300MB"), ({}, 134217728, "128MiB")]
+servers = config["apps"]["http"]["servers"].values()
+https, = (s for s in servers if ":443" in s.get("listen", []))
+for domain in ("turtleligpt.com", "ttapi.cloud"):
+    names = ["api." + domain, "api-proxy." + domain]
+    if "logs" in https:
+        require(set(names).issubset(https["logs"].get("skip_hosts", [])))
+    site, = (r for r in https["routes"] if r.get("match") == [{"host": names}])
+    require(site.get("terminal") is True)
+    routes = subroutes(site)
+    deny, *pairs = routes[-7:]
+    group = deny.get("group")
+    require(len(pairs) == 6 and group and all(r.get("group") == group for r in pairs))
+    require(deny.get("match") == [{"path": ["/internal", "/internal/v1", "/internal/v1/*"]}])
+    require(actions(deny) == [{"handler": "static_response", "status_code": 404}])
+    # Only encoding and the independently fingerprinted host proxies can precede the deny.
+    for route in routes[:-7]:
+        if route["handle"][0]["handler"] == "encode" and len(route["handle"]) == 1:
+            continue
+        path, = route["match"][0]["path"]
+        require(route.get("match") == [{"path": [path]}] and re.fullmatch(r"/[A-Za-z0-9._/-]+", path))
+        require(not re.match(r"(?i)^/(?:internal(?:$|/v1(?:/|$))|api/v1/digital-human/upload/)", path))
+        proxy, = actions(route)
+        require(proxy["handler"] == "reverse_proxy")
+    for (matcher, size, label), guard, body in zip(limits, pairs[::2], pairs[1::2]):
+        match, = guard["match"]
+        expr = match["expression"]
+        require(match == dict(matcher, expression=expr))
+        if isinstance(expr, dict):
+            expr = expr["expr"]
+        header = "{http.request.header.Content-Length}"
+        require(expr == f"{header} != '' && int({header}) > {size}")
+        response, = actions(guard)
+        require(response["handler"] == "static_response" and response["status_code"] == 413
+                and "超过 " + label in response["body"])
+        require(body.get("match") == ([matcher] if matcher else None))
+        limiter, proxy = actions(body)
+        require(limiter == {"handler": "request_body", "max_size": size} and proxy["handler"] == "reverse_proxy")
+PY
 }
 
 caddy_json_sha() {
@@ -605,11 +665,11 @@ print(hashlib.sha256(encoded).hexdigest())
 verify_source_contract() {
   local source_path="$1" expected_slot="$2" template_mode="$3"
 
-  python3 - "$source_path" "$expected_slot" "$template_mode" <<'PY'
+  python3 - "$source_path" "$expected_slot" "$template_mode" "${MODE:-release}" <<'PY'
 import re
 import sys
 
-path, expected_slot, template_mode = sys.argv[1:]
+path, expected_slot, template_mode, mode = sys.argv[1:]
 data = open(path, "rb").read()
 try:
     text = data.decode("utf-8")
@@ -632,6 +692,21 @@ else:
     if not upstreams or set(upstreams) != {expected}:
         raise SystemExit(1)
 
+# Remove only complete, scoped exceptions, then apply the original four
+# 128 MiB checks unchanged. Never count a wider fallback as an exception.
+upload = re.compile(
+    r"(?m)^\s*@dh_upload_request_body\s+\{\s+method PUT\s+path /api/v1/digital-human/upload/\*\s+\}\s+"
+    r"@too_large_dh_upload_body\s+\{\s+method PUT\s+path /api/v1/digital-human/upload/\*\s+"
+    r"expression `\{http\.request\.header\.Content-Length\} != '' && int\(\{http\.request\.header\.Content-Length\}\) > 300000000`\s+\}\s+"
+    r'handle @too_large_dh_upload_body\s+\{\s+respond "[^"\n]*超过 300MB[^"\n]*" 413\s+\}\s+'
+    r"handle @dh_upload_request_body\s+\{\s+request_body\s+\{\s+max_size (?:300MB|300000000)\s+\}\s+import sub2_proxy\s+\}"
+)
+text, count = upload.subn("\n", text)
+if count != 2 and not (count == 0 and mode in {"attach-release-router", "detach-release-router", "acknowledge-rollback"}):
+    raise SystemExit(1)
+api_blocks = re.findall(r"(?ms)^api\.[^\n{]+\{\n(.*?)^\}", text)
+if count and any(re.search(r"(?m)^\s*log(?:\s|$)", block) for block in api_blocks):
+    raise SystemExit(1)
 max_sizes = re.findall(r"(?m)^\s*max_size\s+([^\s#]+)", text)
 if len(max_sizes) != 4 or any(value not in {"128MiB", "134217728"} for value in max_sizes):
     raise SystemExit(1)
@@ -1310,7 +1385,7 @@ if [ "$MODE" = attach-release-router ] || [ "$MODE" = detach-release-router ] \
   fi
 else
   verify_source_contract "$INPUT_PATH" "$BEFORE_SLOT" template \
-    || die 'candidate template does not have the required blue-only 128 MiB Caddy contract'
+    || die 'candidate template does not have the required blue-only 128 MiB Caddy contract with PUT-only 300 MB uploads'
 fi
 if [ "$MODE" = acknowledge-rollback ]; then
   acknowledge_rolled_back_transaction
@@ -1339,7 +1414,7 @@ chmod 0600 "$BACKUP_PATH" "$CANDIDATE_PATH" || die 'could not protect Caddy rele
   || die 'host Caddyfile changed while its backup was captured'
 render_candidate || die 'could not project the active slot and retain host-managed proxy routes from the verified Caddy backup'
 verify_source_contract "$CANDIDATE_PATH" "$AFTER_SLOT" projected \
-  || die 'projected Caddyfile does not have the required 128 MiB Caddy contract'
+  || die 'projected Caddyfile violates the 128 MiB / PUT-only 300 MB Caddy contract'
 AFTER_SHA="$(file_sha "$CANDIDATE_PATH")" || die 'could not calculate projected Caddyfile digest'
 [ "$(file_sha "$CADDYFILE")" = "$BEFORE_SHA" ] \
   || die 'host Caddyfile changed while the candidate was prepared'
@@ -1363,7 +1438,7 @@ fi
 [ "${candidate_facts#* }" = "$BEFORE_INDEPENDENT_PROXY_SHA" ] \
   || die 'candidate Caddyfile changes host-managed proxy routes'
 verify_caddy_json_body_contract "$candidate_json" \
-  || die 'candidate Caddy JSON does not enforce the exact 128 MiB body contract'
+  || die 'candidate Caddy JSON violates the 128 MiB / PUT-only 300 MB body contract'
 AFTER_CONFIG_SHA="$(caddy_json_sha "$candidate_json" "$CONTAINER_CANDIDATE_PATH")" \
   || die 'could not normalize candidate Caddy JSON'
 if [ "$MODE" = attach-release-router ]; then

@@ -45,6 +45,25 @@ api.turtleligpt.com, api-proxy.turtleligpt.com {
 		import sub2_proxy
 	}
 
+	@dh_upload_request_body {
+		method PUT
+		path /api/v1/digital-human/upload/*
+	}
+	@too_large_dh_upload_body {
+		method PUT
+		path /api/v1/digital-human/upload/*
+		expression `{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 300000000`
+	}
+	handle @too_large_dh_upload_body {
+		respond "请求体过大：本次请求超过 300MB，服务器已提前拦截。" 413
+	}
+	handle @dh_upload_request_body {
+		request_body {
+			max_size 300MB
+		}
+		import sub2_proxy
+	}
+
 	@too_large_default_body expression `{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 134217728`
 	handle @too_large_default_body {
 		respond "请求体过大：本次请求超过 128MiB，服务器已提前拦截。" 413
@@ -78,6 +97,25 @@ api.ttapi.cloud, api-proxy.ttapi.cloud {
 	handle @responses_request_body {
 		request_body {
 			max_size 128MiB
+		}
+		import sub2_proxy
+	}
+
+	@dh_upload_request_body {
+		method PUT
+		path /api/v1/digital-human/upload/*
+	}
+	@too_large_dh_upload_body {
+		method PUT
+		path /api/v1/digital-human/upload/*
+		expression `{http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 300000000`
+	}
+	handle @too_large_dh_upload_body {
+		respond "请求体过大：本次请求超过 300MB，服务器已提前拦截。" 413
+	}
+	handle @dh_upload_request_body {
+		request_body {
+			max_size 300MB
 		}
 		import sub2_proxy
 	}

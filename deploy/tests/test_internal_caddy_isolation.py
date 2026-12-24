@@ -12,7 +12,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
 AWS = DEPLOY / "aws-candidate"
-HOSTS = ("api.turtleligpt.com", "api.ttapi.cloud", "api-proxy.ttapi.cloud", "www.turtleligpt.com", "ttapi.cloud")
 SITE_LABELS = (
     "api.turtleligpt.com, api-proxy.turtleligpt.com",
     "api.ttapi.cloud, api-proxy.ttapi.cloud",
@@ -59,6 +58,22 @@ def caddy_adapt_command():
 
 
 class InternalCaddyIsolationTest(unittest.TestCase):
+    def test_upload_exception_is_put_only_and_precedes_default_on_both_api_sites(self):
+        source = (AWS / "Caddyfile").read_text()
+        self.assertEqual(source.count("max_size 300MB"), 2)
+        for label in SITE_LABELS[:2]:
+            body = site(source, label)
+            self.assertNotRegex(body, r"(?m)^\s*log\b")
+            self.assertEqual(body.count("max_size 128MiB"), 2)
+            self.assertEqual(body.count("> 134217728`"), 2)
+            self.assertRegex(body, r"@dh_upload_request_body \{\s+method PUT\s+path /api/v1/digital-human/upload/\*\s+\}")
+            self.assertRegex(body, r"@too_large_dh_upload_body \{\s+method PUT\s+path /api/v1/digital-human/upload/\*\s+expression `[^`]+> 300000000`\s+\}")
+            self.assertRegex(body, r'handle @too_large_dh_upload_body \{\s+respond "[^"]*超过 300MB[^"]*" 413\s+\}')
+            self.assertRegex(body, r"handle @dh_upload_request_body \{\s+request_body \{\s+max_size 300MB\s+\}\s+import sub2_proxy\s+\}")
+            handles = re.findall(r"(?m)^\s*handle(.*?) \{$", body)
+            self.assertEqual(handles, [" @internal_v1_denied", " @too_large_responses_body", " @responses_request_body",
+                                       " @too_large_dh_upload_body", " @dh_upload_request_body", " @too_large_default_body", ""])
+
     def test_public_hosts_block_only_the_internal_api_namespace(self):
         aws = (AWS / "Caddyfile").read_text()
         api = site(aws, "api.turtleligpt.com, api-proxy.turtleligpt.com")
@@ -127,12 +142,50 @@ class InternalCaddyIsolationTest(unittest.TestCase):
                                      input=adapted.stdout, capture_output=True, text=True, timeout=30)
         self.assertEqual(receipt.returncode, 0, receipt.stderr)
         self.assertEqual(receipt.stdout.split(), ["blue", BASELINE_FINGERPRINT])
-        for host in HOSTS[:3]:
+        for host in [host for label in SITE_LABELS[:2] for host in label.split(", ")]:
             verify = subprocess.run([sys.executable, str(DEPLOY / "verify_image_route_contract.py"),
                                      "--host", host, "--disallow-localhost"], input=adapted.stdout,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(verify.returncode, 0, verify.stderr)
             self.assertIn("IMAGE_ROUTE_CONTRACT_PASS", verify.stdout)
+
+        # Mutate only the effective JSON, independently of the source gate. A
+        # count-only check would miss swapping the upload and fallback sizes.
+        def limiter(route):
+            return route["handle"][0]["routes"][0]["handle"][0]
+
+        def api_routes(document, label):
+            https, = (s for s in document["apps"]["http"]["servers"].values() if ":443" in s["listen"])
+            api, = (r for r in https["routes"] if r["match"] == [{"host": label.split(", ")}])
+            return api["handle"][0]["routes"]
+
+        check_body = functions + '\nCADDY_API_HOST=api.turtleligpt.com\nverify_caddy_json_body_contract "$(cat)"'
+        for label in SITE_LABELS[:2]:
+            _, upload, _, fallback = api_routes(json.loads(adapted.stdout), label)[-4:]
+            self.assertEqual(upload["match"], [{"method": ["PUT"], "path": ["/api/v1/digital-human/upload/*"]}])
+            self.assertEqual(limiter(upload)["max_size"], 300_000_000)
+            self.assertEqual(limiter(fallback)["max_size"], 134_217_728)
+            for mutation in ("non-put", "wide-path", "guard-method", "swapped", "shadow", "access-log"):
+                with self.subTest(label=label, mutation=mutation):
+                    document = json.loads(adapted.stdout)
+                    routes = api_routes(document, label)
+                    guard, upload, default_guard, fallback = routes[-4:]
+                    if mutation == "non-put":
+                        upload["match"][0]["method"].append("POST")
+                    elif mutation == "wide-path":
+                        upload["match"][0]["path"] = ["/api/v1/*"]
+                    elif mutation == "guard-method":
+                        del guard["match"][0]["method"]
+                    elif mutation == "swapped":
+                        limiter(upload)["max_size"], limiter(fallback)["max_size"] = 134_217_728, 300_000_000
+                    elif mutation == "shadow":
+                        routes[-4:-1] = [default_guard, guard, upload]
+                    else:
+                        https, = (s for s in document["apps"]["http"]["servers"].values() if ":443" in s["listen"])
+                        https["logs"] = {"logger_names": {label.split(", ")[0]: [""]}}
+                    result = subprocess.run(["bash", "-ec", check_body], input=json.dumps(document),
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0, mutation)
 
 
 if __name__ == "__main__":

@@ -83,7 +83,10 @@ Set `SERVER_MAX_REQUEST_BODY_SIZE`, `GATEWAY_MAX_BODY_SIZE` and
 `GATEWAY_OPENAI_WS_CLIENT_READ_LIMIT_BYTES` directly, **not** in the list.
 Each uses its release value, then the source slot value, with a 134217728-byte
 minimum/default. This does not change edge limits: the separate Caddy template
-receiver still requires the matching 128 MiB profile. Install the shared
+receiver still requires all three active values to equal 134217728. The only
+300 MB (300000000 bytes) exception is `PUT /api/v1/digital-human/upload/*`
+on the two AWS API sites, not a change to any of those values. Update the
+reviewed receiver before opting into publication of this template. Install the shared
 `sub2api-runtime-mount-contract.sh` alongside both helpers via the installer;
 never deploy a standalone copy of just the guard or blue-green script.
 

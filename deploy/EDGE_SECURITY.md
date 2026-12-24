@@ -21,15 +21,16 @@ response. Healthy generations can remain open while an upstream is thinking.
   JSON body, while its application contract still enforces reference and job
   budgets.
 - AWS production uses its dedicated `deploy/aws-candidate/Caddyfile`, not the
-  bundled baseline. Every AWS API HTTP route has one exact 128 MiB
-  (`134217728` byte) edge limit. The restricted production release protocol
-  uploads, validates, activates, and verifies that template after each image
-  release, so a repository-only edit cannot leave the live edge on 16 MB or a
-  stale decimal-MB limit.
+  bundled baseline. Both API sites and their proxy aliases keep 128 MiB
+  (`134217728` bytes) except `PUT /api/v1/digital-human/upload/*`, which uses
+  exactly `300MB` (`300000000` bytes, not `300MiB`). Each limit applies both
+  to the early Content-Length rejection and to streaming reads. Never enable
+  raw access logging for ticket URLs. Template activation requires a separate
+  reviewed, digest-bound Caddy release, not just an application rollout.
 - Client-to-Sub2API Responses WebSocket ingress also defaults to 128 MiB. The
-  forward blue-green release normalizes the Server, Gateway, and client
-  WebSocket environment keys to exact `134217728` values and the Caddy release
-  receiver verifies all three on the exact active image revision. The separate
+  forward blue-green release sets a `134217728` floor for Server, Gateway,
+  and client WebSocket environment keys; the Caddy release
+  receiver requires all three to equal `134217728` on the exact active image revision. The separate
   16 MiB `upstream_ws_read_limit_bytes` log field protects individual messages
   received from the upstream OpenAI WebSocket; it is not a client upload or
   HTTP request-body limit.
