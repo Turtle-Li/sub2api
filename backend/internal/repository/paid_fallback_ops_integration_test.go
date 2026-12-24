@@ -318,3 +318,83 @@ func TestPaidFallbackOpsDailyCostUTCAndLateUsage(t *testing.T) {
 	require.NoError(t, f.store.Advance(ctx, settings, recipients))
 	require.Equal(t, 1, count(), "one daily event across incident generations")
 }
+
+func TestPaidFallbackOpsSameGroupRecoveryAndWSBridgeCost(t *testing.T) {
+	f := newPaidOpsFixture(t)
+	ctx := context.Background()
+	client := testEntClient(t)
+	settings := paidOpsSettings()
+	recipients := []string{"ops@test.invalid"}
+
+	// Create an image-only ordinary account (cannot serve f.model) and a full-model ordinary account.
+	imgAcc := mustCreateAccount(t, client, &service.Account{
+		Name:        "img-only-" + uuid.NewString(),
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-1": "gpt-image-1"}},
+	})
+	fullAcc := mustCreateAccount(t, client, &service.Account{
+		Name:        "full-model-" + uuid.NewString(),
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+	})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM usage_logs WHERE account_id IN ($1,$2)`, imgAcc.ID, fullAcc.ID)
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id IN ($1,$2)`, imgAcc.ID, fullAcc.ID)
+	})
+
+	ws1 := f.attempt(t, uuid.NewString(), "ws_http_bridge")
+	ws2 := f.attempt(t, uuid.NewString(), "ws_http_bridge")
+	require.NoError(t, f.store.FinishAttempt(ctx, ws1, "http_headers", 200))
+	require.NoError(t, f.store.FinishAttempt(ctx, ws2, "http_headers", 200))
+
+	repo := newUsageLogRepositoryWithSQL(client, integrationDB)
+	rate := 1.0
+	c1, c2 := 0.015, 0.025
+	now := time.Now().UTC()
+	_, err := repo.Create(ctx, &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: f.account, GroupID: &f.group, RequestID: "resp_" + uuid.NewString(), Model: f.model, RequestedModel: f.model, PaidFallback: true, InputTokens: 1, OutputTokens: 1, AccountStatsCost: &c1, AccountRateMultiplier: &rate, CreatedAt: now})
+	require.NoError(t, err)
+	_, err = repo.Create(ctx, &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: f.account, GroupID: &f.group, RequestID: "resp_" + uuid.NewString(), Model: f.model, RequestedModel: f.model, PaidFallback: true, InputTokens: 1, OutputTokens: 1, AccountStatsCost: &c2, AccountRateMultiplier: &rate, CreatedAt: now.Add(time.Second)})
+	require.NoError(t, err)
+
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+	report, err := f.store.Report(ctx)
+	require.NoError(t, err)
+	var found *service.PaidFallbackIncident
+	for i := range report.Incidents {
+		if report.Incidents[i].GroupID == f.group {
+			found = &report.Incidents[i]
+		}
+	}
+	require.NotNil(t, found)
+	require.Equal(t, int64(2), found.Attempts)
+	require.Zero(t, found.UnknownCostAttempts, "ws_http_bridge usage logs with resp_ request_id should be matched")
+	require.InDelta(t, 0.04, found.RecordedCostUSD, 1e-9)
+
+	// Quiet past RecoveryQuietSeconds + stale reminder (>10m after last_attempt_at, >30m after open):
+	// should NOT emit a misleading "ongoing" reminder, and image-only account success should NOT resolve.
+	_, err = integrationDB.ExecContext(ctx, `UPDATE paid_fallback_incidents SET last_attempt_at=clock_timestamp()-INTERVAL '27 minutes', last_reminder_at=clock_timestamp()-INTERVAL '31 minutes' WHERE group_id=$1`, f.group)
+	require.NoError(t, err)
+	zero := 0.0
+	_, err = repo.Create(ctx, &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: imgAcc.ID, GroupID: &f.group, RequestID: "client:" + uuid.NewString(), Model: "gpt-image-1", RequestedModel: "gpt-image-1", PaidFallback: false, InputTokens: 1, OutputTokens: 1, AccountStatsCost: &zero, AccountRateMultiplier: &rate, CreatedAt: time.Now().UTC()})
+	require.NoError(t, err)
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+
+	var resolved sql.NullTime
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolved_at FROM paid_fallback_incidents WHERE group_id=$1`, f.group).Scan(&resolved))
+	require.False(t, resolved.Valid, "image-only ordinary account must not resolve unrelated text model incident")
+	var reminders int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM paid_fallback_deliveries WHERE kind='reminder' AND incident_id IN (SELECT id FROM paid_fallback_incidents WHERE group_id=$1)`, f.group).Scan(&reminders))
+	require.Zero(t, reminders, "stale incident quiet for 27m must not emit ongoing reminder")
+
+	// Once a full-model ordinary account in the same group succeeds on another model, the incident recovers.
+	_, err = repo.Create(ctx, &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: fullAcc.ID, GroupID: &f.group, RequestID: "client:" + uuid.NewString(), Model: "other-model", RequestedModel: "other-model", PaidFallback: false, InputTokens: 1, OutputTokens: 1, AccountStatsCost: &zero, AccountRateMultiplier: &rate, CreatedAt: time.Now().UTC()})
+	require.NoError(t, err)
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolved_at FROM paid_fallback_incidents WHERE group_id=$1`, f.group).Scan(&resolved))
+	require.True(t, resolved.Valid, "ordinary account supporting the incident model serving another model in the same group should resolve recovery")
+}

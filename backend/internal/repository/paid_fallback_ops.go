@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -134,14 +135,21 @@ func (s *paidFallbackOpsStore) advanceIncident(ctx context.Context, tx *sql.Tx, 
 	var model string
 	var last, now time.Time
 	var reminder *time.Time
-	var recoverable bool
+	var quietPassed, sameModelOrdinaryOK bool
 	err := tx.QueryRowContext(ctx, `SELECT group_id,public_model,last_attempt_at,last_reminder_at,clock_timestamp(),
   last_attempt_at < clock_timestamp()-make_interval(secs => $2) AND
-  NOT EXISTS(SELECT 1 FROM paid_fallback_attempts a WHERE a.group_id=i.group_id AND a.public_model=i.public_model AND a.incident_id IS NULL AND a.outcome<>'not_sent') AND
+  NOT EXISTS(SELECT 1 FROM paid_fallback_attempts a WHERE a.group_id=i.group_id AND a.public_model=i.public_model AND a.incident_id IS NULL AND a.outcome<>'not_sent'),
   EXISTS(SELECT 1 FROM usage_logs u WHERE u.group_id=i.group_id AND COALESCE(NULLIF(BTRIM(u.requested_model),''),u.model)=i.public_model AND u.paid_fallback=FALSE AND u.created_at>i.last_attempt_at)
-  FROM paid_fallback_incidents i WHERE id=$1`, id, settings.RecoveryQuietSeconds).Scan(&group, &model, &last, &reminder, &now, &recoverable)
+  FROM paid_fallback_incidents i WHERE id=$1`, id, settings.RecoveryQuietSeconds).Scan(&group, &model, &last, &reminder, &now, &quietPassed, &sameModelOrdinaryOK)
 	if err != nil {
 		return err
+	}
+	recoverable := quietPassed && sameModelOrdinaryOK
+	if quietPassed && !recoverable {
+		recoverable, err = hasOrdinaryAccountRecoveryForModel(ctx, tx, group, model, last)
+		if err != nil {
+			return err
+		}
 	}
 	enqueue := func(kind, key string) error {
 		if len(recipients) == 0 {
@@ -168,21 +176,123 @@ func (s *paidFallbackOpsStore) advanceIncident(ctx context.Context, tx *sql.Tx, 
 		}
 		return enqueue("recovered", "recovered:"+id)
 	}
-	recent := now.Sub(last) <= time.Duration(settings.ReminderMinutes)*time.Minute
-	if len(recipients) > 0 && recent && (reminder == nil || now.Sub(*reminder) >= time.Duration(settings.ReminderMinutes)*time.Minute) {
-		kind, key := "reminder", fmt.Sprintf("reminder:%s:%d", id, now.Unix()/int64(settings.ReminderMinutes*60))
-		if reminder == nil {
-			kind, key = "open", "open:"+id
-		}
-		if err := enqueue(kind, key); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE paid_fallback_incidents SET last_reminder_at=clock_timestamp() WHERE id=$1`, id); err != nil {
-			return err
+	if len(recipients) > 0 {
+		if kind, key, ok := paidFallbackDeliveryDecision(id, now, last, reminder, settings); ok {
+			if err := enqueue(kind, key); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE paid_fallback_incidents SET last_reminder_at=clock_timestamp() WHERE id=$1`, id); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
+}
+
+func paidFallbackReminderActiveWindow(settings service.PaidFallbackNotificationSettings) time.Duration {
+	reminderMinutes := settings.ReminderMinutes
+	if reminderMinutes <= 0 {
+		reminderMinutes = 30
+	}
+	reminderInterval := time.Duration(reminderMinutes) * time.Minute
+	quietSeconds := settings.RecoveryQuietSeconds
+	if quietSeconds <= 0 {
+		quietSeconds = 60
+	}
+	quiet := time.Duration(quietSeconds) * time.Second
+	window := reminderInterval / 3
+	if window > 10*time.Minute {
+		window = 10 * time.Minute
+	}
+	if window < quiet {
+		window = quiet
+	}
+	if window > reminderInterval {
+		window = reminderInterval
+	}
+	return window
+}
+
+func paidFallbackDeliveryDecision(id string, now, last time.Time, reminder *time.Time, settings service.PaidFallbackNotificationSettings) (string, string, bool) {
+	reminderMinutes := settings.ReminderMinutes
+	if reminderMinutes <= 0 {
+		reminderMinutes = 30
+	}
+	reminderInterval := time.Duration(reminderMinutes) * time.Minute
+	if reminder == nil {
+		if now.Sub(last) <= reminderInterval {
+			return "open", "open:" + id, true
+		}
+		return "", "", false
+	}
+	if now.Sub(*reminder) < reminderInterval {
+		return "", "", false
+	}
+	if !last.After(*reminder) {
+		return "", "", false
+	}
+	if now.Sub(last) > paidFallbackReminderActiveWindow(settings) {
+		return "", "", false
+	}
+	return "reminder", fmt.Sprintf("reminder:%s:%d", id, now.Unix()/int64(reminderMinutes*60)), true
+}
+
+func hasOrdinaryAccountRecoveryForModel(ctx context.Context, tx *sql.Tx, group int64, model string, lastAttemptAt time.Time) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT a.id,a.platform,a.type,a.status,a.schedulable,a.credentials,a.extra
+ FROM usage_logs u
+ JOIN accounts a ON a.id=u.account_id
+ WHERE u.group_id=$1
+   AND u.paid_fallback=FALSE
+   AND u.created_at>$2
+   AND a.deleted_at IS NULL
+   AND a.status='active'
+   AND a.schedulable=TRUE
+   AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=clock_timestamp())
+   AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at<=clock_timestamp())
+   AND (a.overload_until IS NULL OR a.overload_until<=clock_timestamp())
+ LIMIT 20`, group, lastAttemptAt)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			acc                      service.Account
+			credentialsRaw, extraRaw []byte
+		)
+		if err := rows.Scan(&acc.ID, &acc.Platform, &acc.Type, &acc.Status, &acc.Schedulable, &credentialsRaw, &extraRaw); err != nil {
+			return false, err
+		}
+		if paidFallbackAccountSupportsModel(&acc, credentialsRaw, extraRaw, model) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func paidFallbackAccountSupportsModel(acc *service.Account, credentialsRaw, extraRaw []byte, publicModel string) bool {
+	if acc == nil || acc.Status != service.StatusActive || !acc.Schedulable {
+		return false
+	}
+	if len(credentialsRaw) > 0 {
+		var creds map[string]any
+		if err := json.Unmarshal(credentialsRaw, &creds); err != nil {
+			return false
+		}
+		acc.Credentials = creds
+	}
+	if len(extraRaw) > 0 {
+		var extra map[string]any
+		if err := json.Unmarshal(extraRaw, &extra); err != nil {
+			return false
+		}
+		acc.Extra = extra
+	}
+	if acc.IsPaidFallback() {
+		return false
+	}
+	return acc.IsModelSupported(publicModel)
 }
 
 func (s *paidFallbackOpsStore) advanceDailyCosts(ctx context.Context, tx *sql.Tx, settings service.PaidFallbackNotificationSettings, recipients []string) error {
@@ -241,10 +351,26 @@ func (s *paidFallbackOpsStore) advanceDailyCosts(ctx context.Context, tx *sql.Tx
 func paidFallbackIncidentSummary(ctx context.Context, tx *sql.Tx, id string, group int64, model string) (string, error) {
 	var attempts, unknown int64
 	var cost float64
-	err := tx.QueryRowContext(ctx, `WITH matched AS (
+	err := tx.QueryRowContext(ctx, `WITH target AS (
+ SELECT id,group_id,public_model,generation,
+  (SELECT MIN(ni.opened_at) FROM paid_fallback_incidents ni WHERE ni.group_id=i.group_id AND ni.public_model=i.public_model AND ni.generation>i.generation) AS next_opened_at
+ FROM paid_fallback_incidents i WHERE i.id=$1
+ ), matched AS (
  SELECT DISTINCT u.id,COALESCE(u.account_stats_cost,u.total_cost)*COALESCE(u.account_rate_multiplier,1) AS cost
- FROM paid_fallback_attempts a JOIN usage_logs u ON u.request_id='client:'||a.inbound_request_id AND u.api_key_id=a.api_key_id AND u.account_id=a.account_id
- WHERE a.incident_id=$1 AND a.transport='http' AND u.paid_fallback=TRUE AND u.request_id<>''
+ FROM target t
+ JOIN paid_fallback_attempts a ON a.incident_id=t.id
+ JOIN usage_logs u ON u.api_key_id=a.api_key_id AND u.account_id=a.account_id AND u.paid_fallback=TRUE
+  AND (
+    (a.transport='http' AND u.request_id<>'' AND u.request_id='client:'||a.inbound_request_id)
+    OR
+    (a.transport<>'http'
+     AND u.group_id=a.group_id
+     AND COALESCE(NULLIF(BTRIM(u.requested_model),''),u.model)=a.public_model
+     AND (u.request_id='' OR u.request_id NOT LIKE 'client:%')
+     AND u.created_at>=a.started_at-INTERVAL '2 seconds'
+     AND u.created_at<=COALESCE(a.finished_at,a.started_at+INTERVAL '15 minutes')+INTERVAL '15 minutes'
+     AND (t.next_opened_at IS NULL OR u.created_at<t.next_opened_at))
+  )
  ), totals AS (SELECT COUNT(*) AS attempts FROM paid_fallback_attempts WHERE incident_id=$1)
  SELECT attempts,GREATEST(0,attempts-COUNT(matched.id)),COALESCE(SUM(matched.cost),0) FROM totals LEFT JOIN matched ON TRUE GROUP BY attempts`, id).Scan(&attempts, &unknown, &cost)
 	return fmt.Sprintf("Group %d; model %s; attempts %d; recorded matched account cost USD %.8f; unknown-cost attempts %d. Account cost is an estimate, not a supplier invoice.", group, model, attempts, cost, unknown), err
@@ -344,11 +470,24 @@ func (s *paidFallbackOpsStore) Report(ctx context.Context) (*service.PaidFallbac
 	rows, err = s.db.QueryContext(ctx, `SELECT i.id::text,i.group_id,i.public_model,i.generation,i.opened_at,i.last_attempt_at,i.resolved_at,
  counts.attempts,GREATEST(0,counts.attempts-costs.known),costs.cost
  FROM (SELECT * FROM paid_fallback_incidents ORDER BY last_attempt_at DESC,id DESC LIMIT 20) i
+ CROSS JOIN LATERAL (SELECT MIN(ni.opened_at) AS next_opened_at FROM paid_fallback_incidents ni WHERE ni.group_id=i.group_id AND ni.public_model=i.public_model AND ni.generation>i.generation) next_inc
  CROSS JOIN LATERAL (SELECT COUNT(*) AS attempts FROM paid_fallback_attempts a WHERE a.incident_id=i.id) counts
  CROSS JOIN LATERAL (SELECT COUNT(*) AS known,COALESCE(SUM(m.cost),0) AS cost FROM (
    SELECT DISTINCT u.id,COALESCE(u.account_stats_cost,u.total_cost)*COALESCE(u.account_rate_multiplier,1) AS cost
-   FROM paid_fallback_attempts a JOIN usage_logs u ON u.request_id='client:'||a.inbound_request_id AND u.api_key_id=a.api_key_id AND u.account_id=a.account_id
-   WHERE a.incident_id=i.id AND a.transport='http' AND u.paid_fallback=TRUE AND u.request_id<>''
+   FROM paid_fallback_attempts a
+   JOIN usage_logs u ON u.api_key_id=a.api_key_id AND u.account_id=a.account_id AND u.paid_fallback=TRUE
+    AND (
+      (a.transport='http' AND u.request_id<>'' AND u.request_id='client:'||a.inbound_request_id)
+      OR
+      (a.transport<>'http'
+       AND u.group_id=a.group_id
+       AND COALESCE(NULLIF(BTRIM(u.requested_model),''),u.model)=a.public_model
+       AND (u.request_id='' OR u.request_id NOT LIKE 'client:%')
+       AND u.created_at>=a.started_at-INTERVAL '2 seconds'
+       AND u.created_at<=COALESCE(a.finished_at,a.started_at+INTERVAL '15 minutes')+INTERVAL '15 minutes'
+       AND (next_inc.next_opened_at IS NULL OR u.created_at<next_inc.next_opened_at))
+    )
+   WHERE a.incident_id=i.id
  ) m) costs ORDER BY i.last_attempt_at DESC,i.id DESC`)
 	if err != nil {
 		return nil, err
