@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -54,7 +55,10 @@ func hydrateDigitalHumanActivity(ctx context.Context, tx *sql.Tx, items []servic
 		_ = json.Unmarshal(raw, &d.FallbackTrace)
 		for _, alias := range []string{studio, d.JobPublicID, d.JobID} {
 			for _, i := range targets[key{uid, alias}] {
-				items[i].DigitalHumanDispatch = &d
+				copied := d
+				// ApplyLiveStatus also updates the active hop in place.
+				copied.FallbackTrace = slices.Clone(d.FallbackTrace)
+				items[i].DigitalHumanDispatch = &copied
 			}
 		}
 	}

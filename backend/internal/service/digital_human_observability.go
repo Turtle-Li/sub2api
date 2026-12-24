@@ -146,20 +146,23 @@ func dhDurationRange(tier DigitalHumanTier, resolution, provider, gpu string, se
 	card := strings.ToUpper(gpu)
 	if tier == DigitalHumanTierA1 {
 		switch {
+		case provider == "modal":
+			// Modal's L4 image has preloaded weights, unlike a fresh Colab runtime.
+			return fixed(rate(90, 55))
 		case provider == "runninghub":
 			return fixed(rate(60, 45))
 		case strings.Contains(card, "H100"):
-			return fixed(rate(180, 40))
+			return fixed(rate(240, 35))
 		case strings.Contains(card, "A100"):
-			return fixed(rate(180, 65))
+			return fixed(rate(240, 50))
 		case strings.Contains(card, "G4"):
-			return fixed(rate(180, 110))
+			return fixed(rate(240, 75))
 		case strings.Contains(card, "L4"):
-			return fixed(rate(180, 165))
+			return fixed(rate(240, 110))
 		case provider == "colab_l4":
-			return rate(180, 65), rate(180, 165), "Colab 通用池（A100 ~ L4 区间）"
+			return rate(240, 50), rate(240, 110), "Colab 通用池（A100 ~ L4 区间）"
 		default:
-			return rate(180, 40), rate(180, 165), "A1 参考区间 H100 ~ L4"
+			return rate(240, 35), rate(240, 110), "A1 参考区间 H100 ~ L4"
 		}
 	}
 	if tier == DigitalHumanTierB1 {

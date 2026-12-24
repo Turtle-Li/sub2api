@@ -58,6 +58,33 @@ func TestDigitalHumanActivityHydration(t *testing.T) {
 	}
 }
 
+func TestDigitalHumanActivityAliasesHaveIndependentDispatch(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	m.ExpectBegin()
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	m.ExpectQuery("FROM digital_human_video_jobs").WillReturnRows(sqlmock.NewRows(strings.Fields("id public studio user tier model seconds res size kind segmented state stage active provider native reason code gpu worker cold start created updated trace")).
+		AddRow("job", "dhv_test", "studio", 8, "a1_latentsync", "dh-latentsync-lite", 9, "480p", "480x480", "video", false, "pending", "running", "colab_l4", "", "", "", "", "", "", false, now, now, now, `[{"provider":"colab_l4","status":"start"}]`))
+	m.ExpectRollback()
+	items := []service.MediaActivityEntry{
+		{UserID: 8, Operation: service.MediaActivityOpDigitalHuman, ResourceID: "studio"},
+		{UserID: 8, Operation: service.MediaActivityOpDigitalHuman, ResourceID: "dhv_test"},
+	}
+	hydrateDigitalHumanActivity(t.Context(), tx, items, false)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, m.ExpectationsWereMet())
+	a, b := items[0].DigitalHumanDispatch, items[1].DigitalHumanDispatch
+	require.NotNil(t, a)
+	require.Equal(t, a, b)
+	a.ApplyLiveStatus(&service.DigitalHumanColabLiveStatus{GPUName: "NVIDIA L4"}, now)
+	require.Empty(t, b.GPUName)
+	require.Len(t, b.FallbackTrace, 1)
+	require.Empty(t, b.FallbackTrace[0].GPUName)
+}
+
 func TestDigitalHumanActivityTerminalAndReconcile(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)

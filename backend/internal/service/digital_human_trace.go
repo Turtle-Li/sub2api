@@ -79,7 +79,8 @@ func (p *DigitalHumanDispatchPatch) apply(ev DigitalHumanAttemptEvent) int {
 	a.Status, a.Code, a.DurationMs = ev.Phase, ev.Code, ev.DurationMs
 	a.ExternalJobID = firstNonEmpty(ev.ExternalJobID, a.ExternalJobID)
 	a.GPUName = firstNonEmpty(ev.GPUName, a.GPUName)
-	a.WorkerName, a.ColdStart = ev.WorkerName, ev.ColdStart
+	a.WorkerName = firstNonEmpty(ev.WorkerName, a.WorkerName)
+	a.ColdStart = a.ColdStart || ev.ColdStart
 	if ev.Phase == "skipped" || ev.Phase == "failed" || ev.Phase == "succeeded" {
 		a.EndedAt = &ev.At
 	}

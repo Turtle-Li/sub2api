@@ -101,7 +101,7 @@ sub2api-src/
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
-| `t3/digital-human-activity-observability` | T3 独立 worktree `t3-f57f91d3-df3d71a8a856ad0d/sub2api-src` | 基线 `b3b740b5c2` + 本批 | 数字人活动分类与管理员算力观测；仅本地，未推送、未部署 |
+| `t3/digital-human-activity-observability` | T3 独立 worktree `t3-f57f91d3-df3d71a8a856ad0d/sub2api-src` | 基线 `b3b740b5c2` → `a4abf5e0b3` + 本批 | 数字人活动分类与管理员算力观测；补修 A1 渠道估时、失败跳次的机器信息保留及同页记录隔离；仅本地，未推送、未部署 |
 | `t3/cli-oauth-refresh-recovery` | 隔离 T3 工作树 `sub2api-src/` | 基于 `d2d0c4783c` | CLI 2.2.8 授权续期与刷新恢复，本地实现，待独立审核，未推送、未发布 |
 | `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 依次双父合并 `v0.2.31`（`99e844eea9`）+ `v0.2.32`（`998890b2d8`） | 合并上游 v0.2.31（含蓝绿隔离与防丢账加固）与 v0.2.32，待推送 `fork/main` 并触发 CI/蓝绿发布。 |
 | `t3/dispatch-archive-and-throttle` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `b6e5950bd2` + 本台账 | 基于 `ede6296c27`，CC 可用性告警降噪、轮询降频、可逆档位归档与飞书 L2 清理；Core 已独立复核，中心二轮返修待复核及隔离 PostgreSQL 验证，未推送、未发布 |

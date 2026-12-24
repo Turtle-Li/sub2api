@@ -52,6 +52,21 @@ func TestDigitalHumanObserverDoesNotWaitForStorage(t *testing.T) {
 	}
 }
 
+func TestDigitalHumanFailedAttemptRetainsWorker(t *testing.T) {
+	var p DigitalHumanDispatchPatch
+	now := time.Now()
+	p.apply(DigitalHumanAttemptEvent{Phase: "start", Provider: "colab_l4", At: now, ColdStart: true})
+	p.apply(DigitalHumanAttemptEvent{Phase: "submitted", Provider: "colab_l4", At: now.Add(time.Second), WorkerName: "worker1"})
+	p.apply(DigitalHumanAttemptEvent{Phase: "failed", Provider: "colab_l4", At: now.Add(2 * time.Second), Code: "TIMEOUT"})
+	require.Len(t, p.Trace, 1)
+	require.Equal(t, "worker1", p.Current.WorkerName)
+	require.True(t, p.Current.ColdStart)
+	require.Equal(t, p.Current, p.Trace[0])
+	p.apply(DigitalHumanAttemptEvent{Phase: "start", Provider: "modal", At: now.Add(3 * time.Second)})
+	require.Empty(t, p.Current.WorkerName)
+	require.False(t, p.Current.ColdStart)
+}
+
 func TestDigitalHumanConcurrentSegmentTrace(t *testing.T) {
 	var p DigitalHumanDispatchPatch
 	now := time.Now()
@@ -91,8 +106,10 @@ func TestEstimateDigitalHumanDuration(t *testing.T) {
 		provider, gpu, resolution string
 		seconds, expected         int
 	}{
-		{DigitalHumanTierA1, "modal", "", "480p", 9, 1665}, {DigitalHumanTierA1, "colab_l4", "G4", "480p", 9, 1170},
-		{DigitalHumanTierA1, "colab_l4", "A100:highmem", "480p", 9, 765}, {DigitalHumanTierA1, "colab_l4", "H100", "480p", 9, 540},
+		{DigitalHumanTierA1, "modal", "", "480p", 7, 475}, {DigitalHumanTierA1, "modal", "NVIDIA L4", "480p", 9, 585},
+		{DigitalHumanTierA1, "modal", "", "480p", 16, 970}, {DigitalHumanTierA1, "colab_l4", "NVIDIA L4", "480p", 9, 1230},
+		{DigitalHumanTierA1, "colab_l4", "G4", "480p", 9, 915}, {DigitalHumanTierA1, "colab_l4", "A100:highmem", "480p", 9, 690},
+		{DigitalHumanTierA1, "colab_l4", "H100", "480p", 9, 555},
 		{DigitalHumanTierA1, "runninghub", "", "480p", 9, 465}, {DigitalHumanTierB1Fast, "modal", "", "480p", 7, 300},
 		{DigitalHumanTierB1Fast, "colab_big", "A100", "720p", 10, 1088}, {DigitalHumanTierB1, "colab_big", "G4", "1080p", 10, 3138},
 		{DigitalHumanTierB1Fast, "runninghub", "", "480p", 7, 166}, {DigitalHumanTierB1Fast, "runninghub", "48GB GPU (plus)", "480p", 10, 193},
@@ -106,8 +123,8 @@ func TestEstimateDigitalHumanDuration(t *testing.T) {
 	}
 	d := MediaActivityDigitalHumanDispatch{Tier: DigitalHumanTierA1, ActiveProvider: "colab_l4", Seconds: 9, Resolution: "480p", CreatedAt: now.Add(-2000 * time.Second), State: "pending"}
 	d = EstimateDigitalHumanDuration(d, now)
-	require.Equal(t, 612, d.EstimatedMinSec)
-	require.Equal(t, 1998, d.EstimatedMaxSec)
+	require.Equal(t, 552, d.EstimatedMinSec)
+	require.Equal(t, 1476, d.EstimatedMaxSec)
 	require.Contains(t, d.EstimateBasis, "A100 ~ L4")
 	require.True(t, d.Overdue)
 	require.Zero(t, d.RemainingMaxSec)
@@ -128,6 +145,17 @@ func TestEstimateDigitalHumanDuration(t *testing.T) {
 	require.Equal(t, 2625, EstimateDigitalHumanDuration(d, now).EstimatedSec)
 	d.InputKind = DigitalHumanInputPortraitImage
 	require.Equal(t, 3915, EstimateDigitalHumanDuration(d, now).EstimatedSec)
+}
+
+func TestEstimateDigitalHumanModalA1OverdueBoundary(t *testing.T) {
+	now := time.Now()
+	d := MediaActivityDigitalHumanDispatch{Tier: DigitalHumanTierA1, ActiveProvider: "modal", Seconds: 16, CreatedAt: now, State: "pending"}
+	d = EstimateDigitalHumanDuration(d, now.Add(1164*time.Second))
+	require.Equal(t, 776, d.EstimatedMinSec)
+	require.Equal(t, 1164, d.EstimatedMaxSec)
+	require.Zero(t, d.RemainingMaxSec)
+	require.False(t, d.Overdue)
+	require.True(t, EstimateDigitalHumanDuration(d, now.Add(1165*time.Second)).Overdue)
 }
 
 func TestDigitalHumanReadOnlyRuntimeProbe(t *testing.T) {

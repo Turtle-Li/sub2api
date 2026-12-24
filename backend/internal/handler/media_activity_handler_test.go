@@ -76,7 +76,7 @@ func TestMediaActivityDigitalHumanAdminProbeAndUserRedaction(t *testing.T) {
 	require.Contains(t, get("/admin"), "digital_human_dispatch")
 	require.Zero(t, calls)
 	detail := get("/admin/1")
-	for _, s := range []string{"NVIDIA L4", "secret-worker", "upstream1", "inference", "fallback_trace", `"estimated_sec":1665`} {
+	for _, s := range []string{"NVIDIA L4", "secret-worker", "upstream1", "inference", "fallback_trace", `"estimated_sec":1230`} {
 		require.Contains(t, detail, s)
 	}
 	get("/admin/1")
