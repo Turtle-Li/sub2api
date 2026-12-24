@@ -113,6 +113,69 @@ beforeEach(() => {
 })
 
 describe('MediaActivityPanel', () => {
+  const digitalHuman = {
+    id: 41, created_at: '2026-12-25T00:00:00Z', user_id: 9, model: 'dh-latentsync-lite',
+    source_label: 'cli', operation: 2, operation_label: 'video', status_label: 'in_progress',
+    refund_label: 'none', duration_ms: 0, repeat_count: 1,
+    digital_human_dispatch: {
+      state: 'pending', dispatch_stage: 'running', active_provider: 'colab_l4',
+      gpu_pool_hint: 'L4 / A100 / G4 / H100', worker_name: 'worker-private', external_job_id: 'job-private',
+      estimated_sec: 1665, estimated_min_sec: 1332, estimated_max_sec: 1998, overdue: true,
+      estimate_basis: 'estimate-private', fallback_trace: [{ provider: 'modal', status: 'failed', code: 'BOOT_503',
+        started_at: '2026-12-25T00:00:00Z', ended_at: '2026-12-25T00:00:02Z', duration_ms: 2000 }],
+      is_segmented: true, segments: [{ index: 0, state: 'staged', provider: 'runninghub', gpu_name: '24GB GPU (default)' }],
+    },
+  }
+
+  it('classifies legacy dh rows and refreshes live dispatch on demand and on reopen', async () => {
+    listAdmin.mockResolvedValueOnce({ items: [digitalHuman] })
+    const live = { ...digitalHuman, operation_label: 'digital_human', digital_human_dispatch: {
+      ...digitalHuman.digital_human_dispatch, gpu_name: 'NVIDIA L4', gpu_confirmed: true,
+    } }
+    getAdminDetail.mockResolvedValueOnce(digitalHuman).mockResolvedValueOnce(live).mockResolvedValueOnce({
+      ...live, digital_human_dispatch: { ...live.digital_human_dispatch, state: 'completed', dispatch_stage: 'completed' },
+    })
+    const wrapper = mount(MediaActivityPanel, { props: { mode: 'admin' }, global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="media-op-icon-digital_human"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Google Colab')
+    expect(wrapper.text()).toContain('超出预估')
+    const row = wrapper.get('[role="button"]')
+    await row.trigger('click')
+    await flushPromises()
+    const card = wrapper.get('[data-testid="dh-dispatch-detail"]')
+    for (const text of ['数字人调度与算力详情', '执行中', '等待机器回传', 'A100', '预计总耗时', '27m 45s',
+      'worker-private', 'job-private', '降级轨迹', 'BOOT_503', '2000 ms', '分段进度', 'RunningHub', '已暂存']) {
+      expect(card.text()).toContain(text)
+    }
+    await wrapper.get('[data-testid="dh-refresh"]').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('NVIDIA L4')
+    await row.trigger('click')
+    await row.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已完成')
+    expect(wrapper.find('[data-testid="dh-refresh"]').exists()).toBe(false)
+    await row.trigger('click')
+    await row.trigger('click')
+    expect(getAdminDetail).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('never renders injected dispatch metadata in user mode', async () => {
+    listUser.mockResolvedValueOnce({ items: [digitalHuman] })
+    const wrapper = mount(MediaActivityPanel, { props: { mode: 'user' }, global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.get('[role="button"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('数字人')
+    expect(getAdminDetail).not.toHaveBeenCalled()
+    for (const text of ['Google Colab', 'Modal', 'A100', 'RunningHub', 'worker-private', 'job-private', 'estimate-private', 'BOOT_503', 'dh-dispatch-detail', '超出预估']) {
+      expect(wrapper.html()).not.toContain(text)
+    }
+    wrapper.unmount()
+  })
+
   it('renders admin list, team badge, error filter chips, inline accordion detail, and keyset load-more', async () => {
     getAdminDetail.mockResolvedValue({
       id: 11,

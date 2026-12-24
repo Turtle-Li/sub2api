@@ -852,6 +852,9 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		trackStage(audKey)
 
 		segReq := dhReq
+		if dhReq.onAttempt != nil {
+			segReq.onAttempt = func(ev DigitalHumanAttemptEvent) { ev.SegmentIndex = &segIdx; dhReq.onAttempt(ev) }
+		}
 		segReq.RequestID = fmt.Sprintf("%s_s%02d", job.ID, segIdx)
 		segReq.VideoURL = visualURL
 		segReq.AudioURL = audURL

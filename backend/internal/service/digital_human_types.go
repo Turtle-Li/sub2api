@@ -19,6 +19,7 @@ const (
 // Internal inputs only: media URLs may include short-lived signatures. The
 // caller owns authorization and media provenance; no public routing override.
 type DigitalHumanRequest struct {
+	onAttempt                     func(DigitalHumanAttemptEvent)
 	onSubmission                  func(provider, nativeID, stageKey string) error
 	prepareOutputPut              func(ctx context.Context, provider string, attempt int) (stageKey string, putURL string, err error)
 	outputStageKey                string
@@ -68,6 +69,7 @@ type DigitalHumanResult struct {
 	EstimatedCostUSD float64
 	EstimatedCostCNY float64
 	GPUName          string `json:"-"`
+	Worker           string `json:"-"`
 	ColdStart        bool
 	FallbackTrace    []string
 }

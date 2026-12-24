@@ -2,6 +2,15 @@
 
 `OpsService.DigitalHumanDispatcher()` 返回当前 Ops 实例共享的调度器，关闭时为 nil。业务方完成授权、媒体归属与计费检查后才可调用 `Dispatch`；`digital_human` 仅在开启时进入原有 5 秒缓存的 Ops 概览，读取不会唤醒 GPU。事件环仅保留最近 64 个尝试或跳过事件，不记录 URL、输入、任务 ID、凭据或原始错误。
 
+## 媒体活动与管理员调度观测（2026-12-25）
+
+- CLI 与 Web Studio 数字人使用 `operation=7`（`digital_human`，筛选也接受 `dh`、`7`）。`fork_202612250010` 只迁移旧 `operation=2` 且模型小写以 `dh-` 开头的记录；仅重算这些 UTC 小时、来源中的 2/7，排除状态 1、4。终态可匹配旧 2；补偿优先按用户查 Studio，再按同用户的 Studio ID、公开 ID 或内部 ID 查数字人任务。
+- 每任务独立队列串行写 `active_provider`、`dispatch_stage`、`provider_started_at`、`gpu_name`、`worker_name`、`cold_start` 和 `fallback_trace`；每段另存 `active_provider/gpu_name`。分段跳次用从 0 开始的 `segment_index` 区分，同时在跑的段不会被刚结束的段覆盖。回执按原业务路径持久化；观测超时或失败不改变派发、账本、租约和结算。终态以任务 `state` 为准，单独同步展示阶段。
+- 仅管理员列表批量读取调度，详情另读有序分段。处于 `pending/submitting` 的 Colab 未确认卡型时，管理员详情最多一次 GET `/v1/digital-human/status?request_id=…`，使用内部任务 UUID（分段追加 `_sNN`），1.5 秒超时、不跟随重定向、不唤醒 GPU。失败回退数据库和候选池。用户列表与统计没有内部调度对象；用户端不渲染该组件。
+- A1 按渠道区分准备时间和推理速度，`s` 为音频秒数。Modal L4 预装权重，估算 `90+55s`；RunningHub 为 `60+45s`；Colab 等其他渠道的 L4/G4/A100/H100 分别为 `240+110s`、`240+75s`、`240+50s`、`240+35s`。例如 9 秒任务在 Modal L4 预计 585 秒，在 Colab L4 预计 1230 秒；冷启动和下载可能使实耗超出区间。
+- B1 在 H100/A100/G4 上分别为 `90+30t`、`180+55t`、`180+85t`，RunningHub 为 `40+18t`（plus 推理项 ×0.85）。`t` 为音频秒数乘档位系数（4 步 1、6 步 1.45）及分辨率系数（480/720/1080p：1/1.65/2.4）。两档区间均为 ±20%；Colab 未知卡按通用池 A100–L4、大卡池 H100–G4 包络。未标定渠道按同档硬件范围参考，不表示实际卡型。
+- 长片详情按已规划的窗口及每批最慢段累加，再计 45 秒拼接；列表或尚无计划时按默认 40 秒目标估段，默认 V2V 并发 2、I2V 串行，实际队列与并发配置可能有偏差。单段剩余按渠道耗时，长片按总耗时计算。`overdue` 仅为管理员提示，不能触发重试、退款或改变计费。
+
 ## 优先级与预算
 
 - 总开关 `DIGITAL_HUMAN_ENABLED=false`。六个路由使用五个独立开关：`DIGITAL_HUMAN_{COLAB,MODAL,RUNNINGHUB,PPIO,AI302}_ENABLED`，默认均关闭；缺必要端点、凭据或工作流节点时跳过。仅使用受控 HTTPS 端点，HTTP 限显式回环测试。

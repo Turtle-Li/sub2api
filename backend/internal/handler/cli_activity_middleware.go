@@ -238,7 +238,7 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 					entry.FinishedAt = &fin
 				}
 			}
-			if op == service.MediaActivityOpVideo && entry.HoldAmount == nil && meta.videoQuote > 0 &&
+			if (op == service.MediaActivityOpVideo || op == service.MediaActivityOpDigitalHuman) && entry.HoldAmount == nil && meta.videoQuote > 0 &&
 				((httpStatus >= 200 && httpStatus < 300) || entry.Status == service.MediaActivityStatusPendingReconcile) {
 				entry.HoldAmount = &meta.videoQuote
 			}
@@ -354,7 +354,7 @@ func extractMediaActivityMetaFromPayload(op int16, payload map[string]any) *serv
 				m.Mode = "text_to_image"
 			}
 		}
-	case service.MediaActivityOpVideo:
+	case service.MediaActivityOpVideo, service.MediaActivityOpDigitalHuman:
 		if dur := jsonMapInt(payload, "duration", "seconds", "duration_seconds"); dur > 0 && dur <= 300 {
 			m.DurationSec = dur
 		}

@@ -194,6 +194,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 		if u.OperationID != "" {
 			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
 				SET status=$1,
+				    operation=CASE WHEN $13::smallint=7 THEN 7 ELSE operation END,
 				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
 				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
 				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
@@ -204,13 +205,14 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				    duration_ms=`+mediaActivitySafeDurationExpr+`,
 				    updated_at=NOW()
 				WHERE operation_id=$10
+				  AND ($13<>7 OR operation IN (7, 2))
 				  AND ($12::bigint = 0 OR user_id=$12)
 				  AND created_at >= $11
 				  AND status IN (1, 4)
 				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, created_at`,
 				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
 				charged, u.Currency, u.RefundState, finished, u.DurationMs,
-				u.OperationID, since, u.UserID)
+				u.OperationID, since, u.UserID, u.Operation)
 			if err != nil {
 				lastErr = err
 				slog.Warn("media_activity_terminal_update_op_failed", "operation_id", u.OperationID, "error", err)
@@ -226,6 +228,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 		if matched == 0 && u.ResourceID != "" {
 			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
 				SET status=$1,
+				    operation=$11,
 				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
 				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
 				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
@@ -236,7 +239,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				    duration_ms=`+mediaActivitySafeDurationExpr+`,
 				    updated_at=NOW()
 				WHERE resource_id=$10
-				  AND operation=$11
+				  AND (operation=$11 OR ($11::smallint=7 AND operation IN (7, 2)))
 				  AND ($13::bigint = 0 OR user_id=$13)
 				  AND created_at >= $12
 				  AND status IN (1, 4)
@@ -446,7 +449,7 @@ func (r *mediaActivityRepository) List(ctx context.Context, filter service.Media
 	}
 
 	if len(items) > 0 {
-		r.hydrateDisplayMetadata(ctx, tx, items, filter.AdminView)
+		r.hydrateDisplayMetadata(ctx, tx, items, filter.AdminView, false)
 	}
 
 	res := &service.MediaActivityListResult{
@@ -460,7 +463,7 @@ func (r *mediaActivityRepository) List(ctx context.Context, filter service.Media
 	return res, nil
 }
 
-func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx *sql.Tx, items []service.MediaActivityEntry, adminView bool) {
+func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx *sql.Tx, items []service.MediaActivityEntry, adminView, detail bool) {
 	grantSet := make(map[string]struct{})
 	grantIDs := make([]string, 0)
 	userSet := make(map[int64]struct{})
@@ -553,12 +556,19 @@ func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx
 	}
 
 	r.hydrateMissingMediaSpecs(ctx, tx, items)
+	for i := range items {
+		items[i].NormalizeVideoOperation()
+	}
+	if adminView {
+		hydrateDigitalHumanActivity(ctx, tx, items, detail)
+	}
 
 	if !adminView {
 		// Enforce strict end-user field allowlist AFTER hydrating TeamName & DeviceName
 		// so device lookup uses the full GrantID while internal ops identifiers never leak.
 		for i := range items {
 			items[i].ErrorDetail = ""
+			items[i].DigitalHumanDispatch = nil
 			items[i].ErrorCode = ""
 			items[i].HTTPStatus = 0
 			items[i].OperationID = ""
@@ -588,7 +598,7 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 			continue
 		}
 		switch it.Operation {
-		case service.MediaActivityOpVideo:
+		case service.MediaActivityOpVideo, service.MediaActivityOpDigitalHuman:
 			needsModel := strings.TrimSpace(it.Model) == ""
 			needsMeta := it.Meta == nil || it.Meta.DurationSec <= 0 || strings.TrimSpace(it.Meta.Resolution) == ""
 			if (needsModel || needsMeta) && mediaActivityUUIDPattern.MatchString(rid) {
@@ -674,7 +684,7 @@ func (r *mediaActivityRepository) hydrateMissingMediaSpecs(ctx context.Context, 
 			_ = rows.Close()
 		}
 		for i := range items {
-			if items[i].Operation != service.MediaActivityOpVideo {
+			if items[i].Operation != service.MediaActivityOpVideo && items[i].Operation != service.MediaActivityOpDigitalHuman {
 				continue
 			}
 			spec, ok := specs[videoSpecKey{userID: items[i].UserID, id: strings.TrimSpace(items[i].ResourceID)}]
@@ -1404,7 +1414,7 @@ func (r *mediaActivityRepository) GetDetail(ctx context.Context, createdAt time.
 		return nil, err
 	}
 	slice := []service.MediaActivityEntry{entry}
-	r.hydrateDisplayMetadata(ctx, tx, slice, adminView)
+	r.hydrateDisplayMetadata(ctx, tx, slice, adminView, true)
 	return &slice[0], nil
 }
 
@@ -1455,6 +1465,7 @@ func scanMediaActivityRow(scanner mediaActivityRowScanner, adminView bool) (serv
 		}
 	}
 	e.SourceLabel = service.MediaActivitySourceName(e.Source)
+	e.NormalizeVideoOperation()
 	e.OpLabel = service.MediaActivityOpName(e.Operation)
 	e.StatusLabel = service.MediaActivityStatusName(e.Status)
 	e.RefundLabel = service.MediaActivityRefundName(e.RefundState)
@@ -1480,10 +1491,11 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 	staleCutoff := time.Now().UTC().Add(-24 * time.Hour)
 	// Restrict scan to async operations backed by authoritative job tables so sync/unmapped
 	// operations can never clog the bounded 100-row reconciliation window.
-	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source, operation, resource_id
+	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source,
+		CASE WHEN operation=2 AND lower(model) LIKE 'dh-%' THEN 7 ELSE operation END, resource_id
 		FROM media_activity_logs
 		WHERE status IN (1, 4)
-		  AND operation IN (1, 2, 4)
+		  AND operation IN (1, 2, 4, 7)
 		  AND created_at <= $1
 		  AND resource_id <> ''
 		ORDER BY created_at ASC
@@ -1533,13 +1545,20 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 					status, errCode, errDetail, refund, matched = service.MediaActivityStatusFailed, "JOB_FAILED", service.SanitizeMediaActivityErrorDetail(errMsg), service.MediaActivityRefundFull, true
 				}
 			}
-		case service.MediaActivityOpVideo:
+		case service.MediaActivityOpVideo, service.MediaActivityOpDigitalHuman:
 			var st string
 			var review bool
 			var cost sql.NullFloat64
 			var cur sql.NullString
 			err := r.db.QueryRowContext(ctx, `SELECT state, billing_review, charged_amount, COALESCE(charged_currency,'')
 				FROM video_studio_jobs WHERE user_id=$1 AND id::text=$2 LIMIT 1`, o.userID, o.resourceID).Scan(&st, &review, &cost, &cur)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = r.db.QueryRowContext(ctx, `SELECT state, state='review', hold_amount, currency FROM digital_human_video_jobs
+				 WHERE user_id=$1 AND (studio_request_id::text=$2 OR public_id=$2 OR id::text=$2) LIMIT 1`, o.userID, o.resourceID).Scan(&st, &review, &cost, &cur)
+				if err == nil {
+					o.operation = service.MediaActivityOpDigitalHuman
+				}
+			}
 			if err == nil {
 				switch {
 				case review || st == "uncertain":
@@ -1581,7 +1600,7 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 		}
 		now := time.Now().UTC()
 		res, err := r.db.ExecContext(ctx, `UPDATE media_activity_logs
-			SET status=$1, error_code=CASE WHEN $2<>'' THEN $2 ELSE error_code END,
+			SET status=$1, operation=$10, error_code=CASE WHEN $2<>'' THEN $2 ELSE error_code END,
 			    error_detail=CASE WHEN $3<>'' THEN $3 ELSE error_detail END,
 			    charged_amount=COALESCE($4, charged_amount),
 			    currency=CASE WHEN $5<>'' THEN $5 ELSE currency END,
@@ -1589,7 +1608,7 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 			    duration_ms=LEAST(2147483647, GREATEST(duration_ms, (EXTRACT(EPOCH FROM ($7 - created_at)) * 1000)::BIGINT))::INT,
 			    updated_at=NOW()
 			WHERE created_at=$8 AND id=$9 AND status IN (1, 4)`,
-			status, errCode, errDetail, charged, currency, refund, now, o.createdAt, o.id)
+			status, errCode, errDetail, charged, currency, refund, now, o.createdAt, o.id, o.operation)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
 				updated++

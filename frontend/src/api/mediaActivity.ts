@@ -15,6 +15,66 @@ export interface MediaActivityMeta {
   personal_fallback?: boolean
 }
 
+export interface MediaActivityDigitalHumanAttempt {
+  segment_index?: number
+  provider?: string
+  status?: string
+  code?: string
+  started_at?: string
+  ended_at?: string
+  duration_ms?: number
+  gpu_name?: string
+  worker_name?: string
+  cold_start?: boolean
+  external_job_id?: string
+}
+
+export interface MediaActivityDigitalHumanSegment {
+  index: number
+  state?: string
+  provider?: string
+  gpu_name?: string
+  start_ms?: number
+  end_ms?: number
+}
+
+export interface MediaActivityDigitalHumanDispatch {
+  job_public_id?: string
+  tier?: string
+  model?: string
+  seconds?: number
+  resolution?: string
+  size?: string
+  input_kind?: string
+  is_segmented?: boolean
+  state?: string
+  dispatch_stage?: string
+  active_provider?: string
+  final_provider?: string
+  provider_label?: string
+  external_job_id?: string
+  review_reason?: string
+  failure_code?: string
+  gpu_name?: string
+  gpu_pool_hint?: string
+  gpu_confirmed?: boolean
+  worker_name?: string
+  cold_start?: boolean
+  colab_live_stage?: string
+  provider_started_at?: string
+  elapsed_sec?: number
+  total_elapsed_sec?: number
+  estimated_sec?: number
+  estimated_min_sec?: number
+  estimated_max_sec?: number
+  remaining_min_sec?: number
+  remaining_max_sec?: number
+  overdue?: boolean
+  estimate_basis?: string
+  fallback_trace?: MediaActivityDigitalHumanAttempt[]
+  segments?: MediaActivityDigitalHumanSegment[]
+}
+
 export interface MediaActivityEntry {
   id: number
   created_at: string
@@ -29,7 +89,8 @@ export interface MediaActivityEntry {
   source: number
   source_label: 'cli' | 'web_studio' | 'canvas' | string
   operation: number
-  operation_label: 'image' | 'video' | 'tts' | 'bgm' | 'voice_enroll' | 'director' | 'other' | string
+  operation_label: 'image' | 'video' | 'digital_human' | 'tts' | 'bgm' | 'voice_enroll' | 'director' | 'other' | string
+  digital_human_dispatch?: MediaActivityDigitalHumanDispatch
   grant_id?: string
   device_name?: string
   operation_id?: string

@@ -3,11 +3,14 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
 
@@ -19,6 +22,38 @@ func (r *usageBillingRepository) DigitalHumanVideoJobs() service.DigitalHumanVid
 
 type digitalHumanVideoLedger struct {
 	*usageBillingRepository
+}
+
+// Keep telemetry out of settlement and recovery transactions. Derive the stage
+// from the current row so a late review write cannot regress a settled job.
+func (r digitalHumanVideoLedger) alignDispatchStage(ids []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_, err := r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET dispatch_stage=state
+		WHERE id=ANY($1::uuid[]) AND state IN ('completed','review','failed') AND dispatch_stage<>state`, pq.Array(ids))
+	if err != nil {
+		slog.Warn("digital human terminal telemetry write failed")
+	}
+}
+
+// No updated_at: the recovery lease and the monthly ledger must be unaffected.
+func (r digitalHumanVideoLedger) UpdateDigitalHumanDispatchTrace(ctx context.Context, id string, idx int, p service.DigitalHumanDispatchPatch) error {
+	trace, err := json.Marshal(p.Trace)
+	if err != nil {
+		return err
+	}
+	if p.Trace == nil {
+		trace = []byte("[]")
+	}
+	a := p.Current
+	_, err = r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET active_provider=$2,
+ dispatch_stage=CASE WHEN state IN ('completed','review','failed') THEN state ELSE $3 END,
+ provider_started_at=$4,gpu_name=$5,worker_name=$6,cold_start=$7,fallback_trace=$8::jsonb WHERE id=$1`,
+		id, a.Provider, p.Stage, a.StartedAt, a.GPUName, a.WorkerName, a.ColdStart, string(trace))
+	if err == nil && idx >= 0 {
+		_, err = r.db.ExecContext(ctx, `UPDATE digital_human_video_segments SET active_provider=$3,gpu_name=$4 WHERE parent_job_id=$1 AND seg_index=$2`, id, idx, p.Segment.Provider, p.Segment.GPUName)
+	}
+	return err
 }
 
 const dhJobColumns = `id,public_id,COALESCE(native_id,''),user_id,COALESCE(billing_user_id,user_id),team_id,
@@ -271,7 +306,15 @@ func (r digitalHumanVideoLedger) ClaimDueReviewDigitalHumanJobs(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	return scanDigitalHumanJobRows(rows)
+	jobs, err := scanDigitalHumanJobRows(rows)
+	if len(jobs) > 0 {
+		ids := make([]string, len(jobs))
+		for i, j := range jobs {
+			ids[i] = j.ID
+		}
+		go r.alignDispatchStage(ids)
+	}
+	return jobs, err
 }
 func (r digitalHumanVideoLedger) RescheduleDigitalHumanReview(ctx context.Context, id string, lease time.Time, delay time.Duration) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET next_poll_at=NOW()+$3*INTERVAL '1 second' WHERE id=$1 AND state='review' AND next_poll_at=$2`, id, lease, delay.Seconds())
@@ -404,6 +447,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	go r.alignDispatchStage([]string{id})
 
 	if rec := service.GlobalMediaActivityRecorder(); rec != nil {
 		resID := job.StudioRequestID
@@ -432,7 +476,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 			}
 			rec.RecordTerminal(service.MediaActivityTerminalUpdate{
 				ResourceID:    resID,
-				Operation:     service.MediaActivityOpVideo,
+				Operation:     service.MediaActivityOpDigitalHuman,
 				Source:        service.MediaActivitySourceCLI,
 				UserID:        job.UserID,
 				CreatedHint:   job.CreatedAt,

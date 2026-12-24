@@ -510,6 +510,27 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 		}
 		hasNext := i+1 < len(chain)
 		reserve, failure := d.begin(ctx, p, r, c, hasNext)
+		var started time.Time
+		emit := func(phase, code, id string, result *DigitalHumanResult) {
+			if r.onAttempt == nil {
+				return
+			}
+			at := time.Now().UTC()
+			ev := DigitalHumanAttemptEvent{Phase: phase, Provider: name, Code: code, ExternalJobID: id, At: at}
+			if !started.IsZero() {
+				ev.DurationMs = at.Sub(started).Milliseconds()
+				ev.GPUName = dhFixedGPU(name, r.Engine, c.RunningHubInstanceType, r.TargetSize)
+			}
+			if result != nil {
+				ev.GPUName = firstNonEmpty(result.GPUName, ev.GPUName)
+				ev.WorkerName = result.Worker
+				ev.ColdStart = result.ColdStart
+			}
+			adapter := dhAdapter{cfg: &c}
+			ev.Code = adapter.safeID(ev.Code)
+			ev.ExternalJobID = adapter.safeID(ev.ExternalJobID)
+			r.onAttempt(ev)
+		}
 		if failure == nil {
 			attemptReq := r
 			var attemptStageKey string
@@ -535,6 +556,19 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 
 			var result *DigitalHumanResult
 			if failure == nil {
+				if r.onAttempt != nil {
+					attemptReq.onSubmission = func(provider, id, key string) error {
+						if r.onSubmission != nil {
+							if err := r.onSubmission(provider, id, key); err != nil {
+								return err
+							}
+						}
+						emit("submitted", "", id, nil)
+						return nil
+					}
+				}
+				started = time.Now().UTC()
+				emit("start", "", "", nil)
 				result, err = p.Execute(ctx, attemptReq)
 				if err != nil && !errors.As(err, &failure) || err == nil && result == nil {
 					failure = &DigitalHumanError{Code: "PROVIDER_ERROR", Provider: name, UncertainPaidSubmission: true}
@@ -549,9 +583,15 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 					result.EstimatedCostUSD = dhEffectiveModalCostUSD(c, r.Engine, result.BilledSec, result.EstimatedCostUSD)
 				}
 				d.finish(name, r.Tier, reserve, result, nil, false)
+				emit("succeeded", "", result.ExternalJobID, result)
 				return result, nil
 			}
 			d.finish(name, r.Tier, reserve, nil, failure, hasNext && dhMayAdvance(failure))
+		}
+		if started.IsZero() {
+			emit("skipped", failure.Code, "", nil)
+		} else {
+			emit("failed", failure.Code, failure.ExternalJobID, nil)
 		}
 		if !hasNext || !dhMayAdvance(failure) {
 			return nil, failure

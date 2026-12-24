@@ -85,6 +85,7 @@ sub2api-src/
 │   ├── 4c. 数字人（3 档矩阵 dh-latentsync-lite / dh-infinitetalk-fast / dh-infinitetalk-pro + 跨云调度 + 61-180s 分段拼接）
 │   │     ├── Core：backend/internal/config/digital_human.go, handler/digital_human_video.go, service/digital_human_{types,dispatcher,execution,video,reconciler,stitcher,media,http,302ai,runninghub,ppio,modal,colab}.go, repository/digital_human_video_jobs.go
 │   │     ├── 核心表：digital_human_video_jobs, digital_human_video_segments（复用 video_studio_jobs + MediaCloud 3h 每尝试隔离 staging）
+│   │     ├── 观测：service/digital_human_{trace,observability}.go → repository/media_activity_digital_human.go → 管理员 MediaActivityPanel / DigitalHumanDispatch.vue
 │   │     └── 前端/CLI/文档：frontend/src/features/{video-studio,creative-canvas}/, cli/skills/ttapi-creative/topics/digital_human.md, docs-site/docs/studio/digital-human.md, docs/features/DIGITAL_HUMAN_DISPATCH.md
 │   ├── 4d. Audio Studio、统一多平台 TTS、自定义音色克隆（DashScope 1000 槽位）与 AI BGM（Kie.ai Suno）
 │   │     ├── Core：backend/internal/server/routes/audio_studio.go, handler/{audio_studio,audio_wallet_admin,openai_audio_speech,custom_voice_handler,cli_audio*,cli_tts,cli_bgm}.go, service/{audio_*,bgm_*,custom_voice,voice_enrollment,gemini_tts_interactions}.go
@@ -132,6 +133,7 @@ sub2api-src/
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
 | **团队扣费或新增媒体结算入口** | 核对冻结捕获、即时直扣、人工确认及网关专用归因；联查成员预算、钱包流水、总览 Top 5、报表和 CSV。新增 `ref_type` 要核对计费模式、任务元数据、去重键及历史投影范围。 | 只记账不归因会漏统；网关重复投影会双算。 |
+| 数字人活动 / 算力 | CLI 与 Web 首次认领、终态、补偿、筛选及 UTC 小时统计使用 `digital_human=7`；蓝绿兼容旧视频 2。只有管理员详情可以单次 GET Colab status，列表只读库；用户不查调度表且剥离整个 `digital_human_dispatch`。 | 混算视频、重复记账、列表触发 N 次探测或向用户泄露渠道与机器 |
 | **CLI OAuth 刷新** | 先上 `fork_202612241930_cli_oauth_refresh_recovery.sql` 和 Core，再分发 CLI 2.2.8。Metadata 声明 `refresh_recovery_supported`；`refresh_attempt_id` 仅刷新表单可传（16–128 位 ASCII 字母、数字、点、下划线、短横线）。Access 12 小时，提前 5 分钟刷新；成功刷新续 30 天，不超过授权创建后 180 天。 | 旧 Core 不识别恢复，重试会触发整族吊销；普通 API 请求只更新使用时间，不续期。 |
 | **1. 新增视频 / 数字人 / 生图模型或新家族** | ① `backend/internal/service/cc_video_registry.go`（`validCCFamilyV1`、`cc_happywan_v1` 协议适配器、Capability v5 门禁：`happywan` 家族需全实例具备 v5 能力）& `cc_video_catalog.go`（结构化单位校验与异常证据隔离）<br>② `backend/internal/service/video_studio_unified_group.go`（`VideoStudioUnknownVideoPattern`）& `backend/internal/service/{video_studio.go,cc_video_registry.go,cc_video_request.go}`（参考图上限家族隔离：HappyWan 50 图、Seedance 维持 30 图，且 HappyWan 仅允许固定源站 `https://api.meaicc.com`）<br>③ PostgreSQL 函数 `video_studio_directory_card` 及表级 `CHECK (model IN ...)` 约束（已注册模型走注册表分支，但未注册模型通配仍待统一）<br>④ `backend/internal/server/routes/gateway.go` 与 `handler/video_studio.go` 的车道分发 `switch`<br>⑤ `cli/internal/commands/{video_catalog,video_media}.go` 硬编码模型兜底表<br>⑥ `services/model-dispatch-center/internal/plugins/videocc/` 家族策略、GPT 自愈护栏（仅可收缩能力/生成 L2 提案，严禁绕过原始 L3 屏障、禁止直接改价或越权托管未破地板/无明确时长变化证据的人工价卡） | 价格目录返回 NULL 导致模型不可见、Unified Group 整组失效、DB 插入报 `23514`、旧节点拒认 Capability v5、参考图限额串扰、或采购异常被旧快照掩盖导致亏损 |
 | **2. 新增对象存储 / COS 媒体目录或 MIME** | ① 新对象 key 必须统一放在 `cfg.BatchImage.DeliveryCOSPrefix`（`sub2-batch-image/prod/`）之下（CDN 签名器与上海中继按此根前缀隔离）<br>② 上海中继二级子目录与 MIME 静态白名单已于 `075cddb7d4` 移除，但**单对象体积上限 `MaxObjectBytes = 100MB`**（`shanghaidelivery/protocol.go`），超过 100MB 会自动回退直连 COS 分片上传<br>③ 核对 `media_cloud.go` 配额统计与 300MB 归档上限是否覆盖新目录/新车道<br>④ 核对上传报错是否单独映射为 `503`（严禁复用 `422 video_input_unavailable` 吞掉底层错误） | 大文件静默跨海直传 COS 触发超时、配额漏计、或报错被覆写成“仅支持纯文本生成” |
@@ -144,6 +146,9 @@ sub2api-src/
 ---
 
 ## 四、全仓已知隐形限制与待治理暗雷台账（2026-12-24 全面审计）
+
+- **数字人计费与观测隔离（2026-12-25）**：`active_provider` 是尝试，`provider` 是原账本事实；未受理的 Modal 尝试绝不能覆盖 `provider/native_id`。观测写入也不碰 `updated_at/next_poll_at`，避免续租或延误恢复；预估超时只提示，不能退款、重放或改状态。见[调度说明](../features/DIGITAL_HUMAN_DISPATCH.md)。
+- **数字人运行信息边界**：同一跳后续空回执不能清掉已知 Worker 或冷启动标记，下一跳不继承。相同任务的不同活动记录独立保存调度快照和轨迹，详情探测不得改动其他记录。A1 即使同为 L4 也须区分 Modal 预装容器与 Colab 卡池，避免延误超时提示。
 
 > 说明：凡**已彻底清理**的项标记为 `✅ 已清理`；凡**待后续排期重构/修复**的真暗雷按 `High / Medium / Low` 登记精确 `file:line`，供后续立项逐个拔除；凡属于**有意保留的安全护栏**则标注“保留为文档检查项”。
 

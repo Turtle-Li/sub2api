@@ -332,16 +332,18 @@ func dhWorkerInput(r DigitalHumanRequest) map[string]any {
 
 func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*DigitalHumanResult, error) {
 	var v struct {
-		Output   string   `json:"output_url"`
-		Duration float64  `json:"duration_sec"`
-		Bytes    int64    `json:"bytes"`
-		SHA256   string   `json:"sha256"`
-		Infer    int64    `json:"infer_ms"`
-		Billed   *float64 `json:"billed_sec"`
-		GPU      string   `json:"gpu_name"`
-		Cold     bool     `json:"cold_start"`
-		USD      float64  `json:"estimated_cost_usd"`
-		CNY      float64  `json:"estimated_cost_cny"`
+		Output     string   `json:"output_url"`
+		Duration   float64  `json:"duration_sec"`
+		Bytes      int64    `json:"bytes"`
+		SHA256     string   `json:"sha256"`
+		Infer      int64    `json:"infer_ms"`
+		Billed     *float64 `json:"billed_sec"`
+		GPU        string   `json:"gpu_name"`
+		Worker     string   `json:"worker"`
+		WorkerName string   `json:"worker_name"`
+		Cold       bool     `json:"cold_start"`
+		USD        float64  `json:"estimated_cost_usd"`
+		CNY        float64  `json:"estimated_cost_cny"`
 	}
 	if json.Unmarshal(out.body, &v) != nil {
 		return nil, a.failure("INVALID_RESPONSE", out.id)
@@ -368,7 +370,8 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 		ExternalJobID:    out.id,
 		DurationSec:      v.Duration,
 		InferMs:          v.Infer,
-		GPUName:          v.GPU,
+		GPUName:          a.safeRuntimeLabel(v.GPU),
+		Worker:           a.safeRuntimeLabel(firstNonEmpty(v.WorkerName, v.Worker)),
 		ColdStart:        v.Cold,
 		EstimatedCostUSD: v.USD,
 		EstimatedCostCNY: v.CNY,

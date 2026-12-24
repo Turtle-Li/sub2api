@@ -10,6 +10,8 @@
 
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
 
+Core 本地前向迁移（2026-12-25，未发布）：`backend/migrations/fork_202612250010_digital_human_activity_observability.sql` 增加数字人调度观测列、活动关联索引并按受影响的 UTC 小时和来源重算视频及数字人统计。保留原任务账本和历史迁移。
+
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612241930_cli_oauth_refresh_recovery.sql` 为 `cli_oauth_credentials` 新增刷新尝试和父 RT 的摘要、恢复计数及父代部分索引；不回填旧凭据。
 
 Core 上游前向迁移（2026-12-22，本地合并）：`backend/migrations/253_group_image_price_8k.sql` 原样增加可空的 `groups.image_price_8k`；不重命名历史迁移、不改已有费率，不涉及 Ext 数据库。
@@ -102,6 +104,7 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `t3/team-reporting-reconciliation` | 隔离 T3 工作树 `sub2api-src/` | 基于 `b3b740b5c2` | 团队报表、CSV 与流水对账；未推送、未发布 |
+| `t3/digital-human-activity-observability` | T3 独立 worktree `t3-f57f91d3-df3d71a8a856ad0d/sub2api-src` | 基线 `b3b740b5c2` → `a4abf5e0b3` + 本批 | 数字人活动分类与管理员算力观测；补修 A1 渠道估时、失败跳次的机器信息保留及同页记录隔离；仅本地，未推送、未部署 |
 | `t3/cli-oauth-refresh-recovery` | 隔离 T3 工作树 `sub2api-src/` | 基于 `d2d0c4783c` | CLI 2.2.8 授权续期与刷新恢复，本地实现，待独立审核，未推送、未发布 |
 | `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 依次双父合并 `v0.2.31`（`99e844eea9`）+ `v0.2.32`（`998890b2d8`） | 合并上游 v0.2.31（含蓝绿隔离与防丢账加固）与 v0.2.32，待推送 `fork/main` 并触发 CI/蓝绿发布。 |
 | `t3/dispatch-archive-and-throttle` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `b6e5950bd2` + 本台账 | 基于 `ede6296c27`，CC 可用性告警降噪、轮询降频、可逆档位归档与飞书 L2 清理；Core 已独立复核，中心二轮返修待复核及隔离 PostgreSQL 验证，未推送、未发布 |
@@ -194,6 +197,8 @@ sub2api-src/
 | **CLI 2.2.8** | `t3/cli-oauth-refresh-recovery`（基线 `d2d0c4783c`） | OAuth 活跃续期、限时恢复与旧 profile 清理 | Core/CLI 本地单测；未做生产验收 |
 | **团队扣费统一归因** | `t3/team-reporting-reconciliation`（基线 `b3b740b5c2`） | 媒体结算同事务投影、历史回填、无密钥聚合及流水成员展示 | 本地迁移契约、仓储/服务单测及前端组件验证；未做生产验收 |
 
+| **数字人活动观测** | `t3/digital-human-activity-observability`（基线 `b3b740b5c2`） | 独立能力 7、异步逐跳记录、管理员只读探针及耗时估算 | 迁移契约、Core 测试、前端面板测试；无生产操作 |
+
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
 ---
@@ -203,6 +208,7 @@ sub2api-src/
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 团队报表与对账 | 留 Core | `team_wallet_ledger`、`team_budget_counters`、`team_usage_attributions` | 不新增服务 | `backend/migrations/team_cli_media_attribution_backfill_migration_test.go`、`backend/internal/repository/{cli_team_attribution,team_reconciliation}_test.go`；未做线上 E2E | 未发布 | 保留原扣费与预算规则 |
+| 数字人媒体活动 | 留 Core | `media_activity_logs/hourly`、数字人任务与分段 | 复用调度器与现有活动 API | `digital_human_activity_observability_migration_test.go`、`digital_human_observability_test.go`、`MediaActivityPanel.spec.ts`；未验生产 | 未发布 | 保留受理回执、账本与恢复路径 |
 | CLI OAuth 刷新 | Core + CLI | `cli_oauth_grants`、`cli_oauth_credentials` 留 Core | 无新增服务 | `backend/migrations/cli_oauth_migration_test.go`、`backend/internal/repository/cli_oauth_test.go`、`cli/internal/auth/refresh_recovery_test.go`；未跑实库 | 未发布 | 保留旧客户端无 attempt 时的重放吊销 |
 | 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`（`fork_202612220100` → `fork_202612230100`） | 独立跨云调度器（Colab/Modal/RunningHub），Ops 只读快照 + RunningHub `review` 自动对账/飞书告警 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（2h TTL）、现有飞书告警与 `asset://` 体系 |
 | 进程级蓝绿与容器自然排空 | Core | Core `groups.image_price_8k`；排空无新表 | Supervisor 限独立 `all`，容器锁定关闭；Ext 不接管请求结算 | [迁移守卫及进程、部署模拟测试](UPSTREAM_V0231_20261222.md#本地验证)，未做线上 E2E | 未发布 | 保留现有路由、后台围栏与四阶段关停 |
@@ -232,6 +238,7 @@ sub2api-src/
 ## 五、后续路线图与阶段门禁
 
 - 团队报表待独立审核及发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
+- 数字人活动切换前须另批验证历史桶、查询计划和迁移锁耗时；先上 `fork_202612250010`，再切换 Core。旧调度器无状态接口时允许只显示候选卡池；不得用推理提交探活。
 
 - CLI 2.2.8 待独立审核与发布授权。先确保迁移和所有 Core 实例支持刷新恢复，再分发 CLI；仅重试同一刷新尝试，不自动重放业务请求。见[授权护栏](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。
 
@@ -278,6 +285,7 @@ sub2api-src/
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
+| [数字人使用记录与算力观测](../features/DIGITAL_HUMAN_DISPATCH.md) | Core（本批未发布） | `backend/internal/{service,repository,handler}/*{digital_human,media_activity}*`、`internal/server/router.go`、`frontend/src/components/usage/` | Core 与内嵌前端；无 Ext、CLI 二进制变更 |
 | [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 东京 Core（已随 `b01dce1f2a` 上线）+ 上海中继（待升 `075cddb7d4`） | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/internal/pkg/shanghaidelivery/`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 上海 `image-delivery`（先）→ 东京 Core（后）+ CLI |
 | CC 视频档位停售、恢复、到期清理、可用性告警与租约 | 东京 Core gateway/worker + 独立模型调度中心 | `backend/internal/service/{cc_video*,dispatch*}`、`backend/internal/repository/ops_repo_video_incidents.go`、`services/model-dispatch-center/internal/{config,kernel,plugins/videocc,mainclient,feishu,store}` | 先 Core 全实例，再独立调度中心；不改上海交付节点 |
 | CC 视频归档、冻结处置、上海直拉与 5 通道告警 | 东京 Core + 上海分发节点（`srv-image-124222154203`） | `backend/internal/{service,repository}/cc_video*`、`backend/internal/pkg/shanghaidelivery/`、`repository/ops_repo_cc_video.go`、`frontend/src/{components/admin/user,features/video-studio}/`、`cli/internal/commands/` | 东京 Core + 上海 `image-delivery` + CLI |

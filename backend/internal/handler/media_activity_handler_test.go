@@ -15,6 +15,7 @@ import (
 )
 
 type fakeMediaActivityRepo struct {
+	detail  *service.MediaActivityEntry
 	listFn  func(context.Context, service.MediaActivityListFilter) (*service.MediaActivityListResult, error)
 	statsFn func(context.Context, service.MediaActivityListFilter) (*service.MediaActivityStats, error)
 }
@@ -41,7 +42,56 @@ func (f *fakeMediaActivityRepo) Stats(ctx context.Context, filter service.MediaA
 	return &service.MediaActivityStats{ByOperation: []service.MediaActivityOpBreakdown{}, TopErrorCodes: []service.MediaActivityErrorBucket{}}, nil
 }
 func (f *fakeMediaActivityRepo) GetDetail(context.Context, time.Time, int64, *int64, bool) (*service.MediaActivityEntry, error) {
-	return nil, nil
+	return f.detail, nil
+}
+
+func TestMediaActivityDigitalHumanAdminProbeAndUserRedaction(t *testing.T) {
+	d := &service.MediaActivityDigitalHumanDispatch{JobID: "internal", Tier: service.DigitalHumanTierA1, Seconds: 9, State: "pending", ActiveProvider: "colab_l4", ExternalJobID: "upstream1", FallbackTrace: []service.MediaActivityDigitalHumanAttempt{{Provider: "modal", Status: "skipped"}}}
+	e := service.MediaActivityEntry{ID: 1, OpLabel: "digital_human", DigitalHumanDispatch: d}
+	repo := &fakeMediaActivityRepo{detail: &e, listFn: func(context.Context, service.MediaActivityListFilter) (*service.MediaActivityListResult, error) {
+		return &service.MediaActivityListResult{Items: []service.MediaActivityEntry{e}}, nil
+	}}
+	h := NewMediaActivityHandler(repo)
+	calls := 0
+	h.SetDigitalHumanRuntimeProbe(func(ctx context.Context, id string) *service.DigitalHumanColabLiveStatus {
+		calls++
+		require.Equal(t, "internal", id)
+		deadline, _ := ctx.Deadline()
+		require.LessOrEqual(t, time.Until(deadline), 1500*time.Millisecond)
+		return &service.DigitalHumanColabLiveStatus{GPUName: "NVIDIA L4", WorkerName: "secret-worker", Stage: "inference"}
+	})
+	r := gin.New()
+	r.GET("/admin", h.AdminList)
+	r.GET("/admin/:id", h.AdminDetail)
+	r.GET("/user", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 77})
+		h.UserList(c)
+	})
+	get := func(path string) string {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		require.Equal(t, 200, w.Code)
+		return w.Body.String()
+	}
+	require.Contains(t, get("/admin"), "digital_human_dispatch")
+	require.Zero(t, calls)
+	detail := get("/admin/1")
+	for _, s := range []string{"NVIDIA L4", "secret-worker", "upstream1", "inference", "fallback_trace", `"estimated_sec":1230`} {
+		require.Contains(t, detail, s)
+	}
+	get("/admin/1")
+	d.GPUConfirmed = false
+	d.State = "review"
+	get("/admin/1")
+	d.State = "pending"
+	d.ActiveProvider = "modal"
+	get("/admin/1")
+	require.Equal(t, 1, calls)
+	user := get("/user")
+	require.Contains(t, user, "digital_human")
+	for _, s := range []string{"digital_human_dispatch", "secret-worker", "upstream1", "modal", "estimated_sec"} {
+		require.NotContains(t, user, s)
+	}
 }
 func (f *fakeMediaActivityRepo) ReconcileOpenBatch(context.Context, time.Duration, int) (int, error) {
 	return 0, nil

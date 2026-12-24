@@ -18,6 +18,7 @@ func (a *dhAdapter) ai302(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 	if id == "" {
 		return nil, a.failure("MISSING_JOB_ID", "")
 	}
+	record := r.onSubmission
 	for {
 		var reply struct {
 			Code int `json:"code"`
@@ -38,6 +39,12 @@ func (a *dhAdapter) ai302(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 			}
 			return &DigitalHumanResult{ExternalJobID: id, OutputURL: reply.Data.Outputs[0], InferMs: reply.Data.ExecutionTime}, nil
 		case "created", "queued", "pending", "processing", "running", "":
+			if record != nil {
+				if record(a.name, id, "") != nil {
+					return nil, a.failure("SUBMISSION_PERSIST_FAILED", id)
+				}
+				record = nil
+			}
 		default:
 			return nil, a.failure("JOB_ERROR", id)
 		}
