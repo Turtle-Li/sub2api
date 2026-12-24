@@ -8,10 +8,10 @@
   -->
   <aside
     :class="[
-      'z-30',
+      'z-20',
       'max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:border-t max-lg:border-gray-200 max-lg:bg-white/95 max-lg:p-4 max-lg:backdrop-blur',
       'max-lg:dark:border-dark-700 max-lg:dark:bg-dark-900/95',
-      'lg:sticky lg:top-6',
+      'lg:sticky lg:top-20',
     ]"
   >
     <div class="payment-rail min-w-0 max-lg:rounded-none max-lg:border-0 max-lg:bg-transparent max-lg:p-0 max-lg:shadow-none">
