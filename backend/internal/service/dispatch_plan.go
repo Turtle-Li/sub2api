@@ -345,13 +345,6 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	p.SpecHash = m.SpecSHA256
 	old, exists := current.models[m.ID]
 	if !exists {
-		var count int
-		if err = q.QueryRowContext(ctx, `SELECT count(*) FROM video_model_registry_revisions r, jsonb_array_elements(r.payload->'models') m WHERE r.parent_id IS NOT NULL AND r.created_at>=CURRENT_DATE AND m->>'origin'=$1 AND NOT EXISTS(SELECT 1 FROM video_model_registry_revisions parent,jsonb_array_elements(parent.payload->'models') x WHERE parent.id=r.parent_id AND x->>'id'=m->>'id')`, m.Origin).Scan(&count); err != nil {
-			return p, nil, err
-		}
-		if count >= 2 {
-			p.block("new_model_daily_limit")
-		}
 		p.deny("new_logical_model_requires_l2")
 	}
 	if !withinDispatchFamily(m) {

@@ -238,7 +238,7 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 				why += "（" + diag + "）"
 			}
 			return k.stop(ctx, p, "draft", "quarantined_financial", why)
-		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "daily_limit") || strings.Contains(reasons, "route_temporarily"):
+		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "route_temporarily"):
 			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		default:
 			why := k.planReason(p, reasons, c.Revision)

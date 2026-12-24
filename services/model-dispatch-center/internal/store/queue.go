@@ -19,30 +19,12 @@ type Intent struct {
 	Obs   []plugin.Observation
 }
 
-// Recheck midnight turnover under the same lock as the applying marker.
+// Mark a planned or approved proposal as applying under the transaction lock.
 func (s *Store) BeginApply(p plugin.Proposal, from string) error {
 	if len(p.Observations) == 0 || from != "approved" && from != "planned" {
 		return Conflict
 	}
 	return s.Transaction(func(tx *sql.Tx) error {
-		if p.Observations[0].NewModel {
-			var count int
-			if e := tx.QueryRow(`SELECT count(*) FROM daily_models WHERE source=? AND day=date('now') AND state!='released' AND proposal_id IS NOT ?`, p.Domain, p.ID).Scan(&count); e != nil {
-				return e
-			}
-			if count >= 2 {
-				return Conflict
-			}
-			if e := one(tx.Exec(`INSERT INTO daily_models(source,day,model,state,proposal_id)
- SELECT source,date('now'),model,'reserved',proposal_id FROM daily_models WHERE proposal_id=? AND state='reserved'
- ON CONFLICT(source,day,model) DO UPDATE SET state='reserved',proposal_id=excluded.proposal_id
- WHERE state='released' OR proposal_id=excluded.proposal_id`, p.ID)); e != nil {
-				return e
-			}
-			if _, e := tx.Exec(`UPDATE daily_models SET state='released' WHERE day<>date('now') AND proposal_id=? AND state='reserved'`, p.ID); e != nil {
-				return e
-			}
-		}
 		return one(tx.Exec(`UPDATE proposals SET status='applying' WHERE id=? AND status=? AND expires>unixepoch() AND NOT EXISTS(SELECT 1 FROM meta WHERE key='halt:'||source)`, p.ID, from))
 	})
 }

@@ -223,18 +223,6 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 			}
 			return k.incident(ctx, src.Domain()+":"+i.Model+":retry", why, "模型 "+i.Model+"："+why)
 		}
-		if i.Obs[0].NewModel {
-			var full bool
-			if e = k.DB.QueryRowContext(ctx, "SELECT count(*)>=2 FROM daily_models WHERE source=? AND day=date('now') AND state!='released'", src.Domain()).Scan(&full); e != nil {
-				return e
-			}
-			if full {
-				if e = retry("今日新增模型已达 2 项上限，下一 UTC 日再试。"); e != nil {
-					return e
-				}
-				continue
-			}
-		}
 		ps, e := src.Propose(ctx, i.Obs, c)
 		if e == nil && len(ps) == 0 {
 			if _, e = k.DB.Exec("UPDATE change_intents SET state='inactive' WHERE id=?", i.ID); e != nil {
@@ -263,9 +251,9 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 				continue
 			}
 			if errors.Is(e, store.Conflict) {
-				why := "版本或配额冲突，稍后重新规划。"
+				why := "版本或状态冲突，稍后重新规划。"
 				if len(p.RetailTiers) > 0 {
-					why = "版本、配额或售价冷却期冲突，同档调价须间隔 24 小时，零售降价须间隔 7 天。"
+					why = "版本、状态或售价冷却期冲突，同档调价须间隔 24 小时，零售降价须间隔 7 天。"
 				}
 				if e = retry(why); e != nil {
 					return e

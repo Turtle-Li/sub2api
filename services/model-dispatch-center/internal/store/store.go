@@ -159,7 +159,6 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 		return Conflict
 	}
 	return s.Transaction(func(tx *sql.Tx) error {
-		day := now.UTC().Format(time.DateOnly)
 		model := p.Observations[0].Model
 		for _, o := range p.Observations {
 			if o.Model != model {
@@ -172,18 +171,6 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 					return e
 				}
 				if cooling {
-					return Conflict
-				}
-			}
-			if o.NewModel {
-				if e := one(tx.Exec(`INSERT INTO daily_models(source,day,model,state,proposal_id) VALUES(?,?,?,'reserved',?) ON CONFLICT(source,day,model) DO UPDATE SET state='reserved',proposal_id=excluded.proposal_id WHERE state='released' OR proposal_id=excluded.proposal_id`, p.Domain, day, model, p.ID)); e != nil {
-					return e
-				}
-				var count int
-				if e := tx.QueryRow("SELECT count(*) FROM daily_models WHERE source=? AND day=? AND state!='released'", p.Domain, day).Scan(&count); e != nil {
-					return e
-				}
-				if count > 2 {
 					return Conflict
 				}
 			}

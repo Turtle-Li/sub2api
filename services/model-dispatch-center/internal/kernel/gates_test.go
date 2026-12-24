@@ -53,10 +53,10 @@ func TestStableAndBatch(t *testing.T) {
 			t.Fatal(i, e)
 		}
 	}
-	for i := range 3 {
+	for i := range 5 {
 		p.Model = fmt.Sprint(i)
 		e := s.Draft(plugin.Proposal{ID: p.Model, Domain: "video.cc", Observations: []plugin.Observation{p}}, now)
-		if (e == nil) != (i < 2) {
+		if e != nil {
 			t.Fatal(i, e)
 		}
 	}

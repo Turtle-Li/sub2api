@@ -101,9 +101,16 @@ func TestT13T14QuotaAndOutbox(t *testing.T) {
 	must(db.Delivered(id, "om_real_fixture", true))
 	must(db.Expire(now.Add(plugin.ApprovalTTL + time.Hour)))
 	var good bool
-	must(db.QueryRow(`SELECT (SELECT count(*) FROM daily_models WHERE state='released')=3 AND EXISTS(SELECT 1 FROM notification_outbox WHERE status='expired' AND message_id='om_real_fixture')`).Scan(&good))
+	must(db.QueryRow(`SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE status='expired' AND message_id='om_real_fixture')`).Scan(&good))
 	if !good {
-		t.Fatal("lost message or quota")
+		t.Fatal("lost message")
+	}
+	// Legacy daily_models rows from prior versions must not cap new models.
+	_, e = db.Exec(`INSERT INTO daily_models VALUES('video.cc',date('now'),'legacy1','committed','old1'),('video.cc',date('now'),'legacy2','committed','old2')`)
+	must(e)
+	for _, extra := range []string{"m3", "m4"} {
+		draft(extra)
+		must(db.Move(extra, "draft", "retry_wait"))
 	}
 	p := draft("next")
 	must(db.Planned(p.ID, plugin.Plan{ID: "p2", Expires: now.Add(time.Minute)}))
@@ -113,14 +120,14 @@ func TestT13T14QuotaAndOutbox(t *testing.T) {
 	must(db.Move(p.ID, "applying", "apply_unknown"))
 	must(db.Expire(now.Add(plugin.ApprovalTTL + time.Hour)))
 	var state string
-	must(db.QueryRow("SELECT state FROM daily_models WHERE model='next'").Scan(&state))
-	if state != "uncertain" {
+	must(db.QueryRow("SELECT status FROM proposals WHERE id=?", p.ID).Scan(&state))
+	if state != "apply_unknown" {
 		t.Fatal(state)
 	}
 	must(db.Move(p.ID, "apply_unknown", "applied"))
 	must(db.Verified(p, "r2", now))
-	must(db.QueryRow("SELECT state FROM daily_models WHERE model='next'").Scan(&state))
-	if state != "committed" {
+	must(db.QueryRow("SELECT status FROM proposals WHERE id=?", p.ID).Scan(&state))
+	if state != "verified" {
 		t.Fatal(state)
 	}
 }
@@ -157,29 +164,32 @@ func TestT30IntentOrderAndSuppression(t *testing.T) {
 	}
 }
 
-func TestMidnightReservation(t *testing.T) {
+func TestBeginApplyAcrossMidnightIgnoresLegacyDailyModels(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "q.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	now := time.Now().UTC()
-	p := plugin.Proposal{ID: "p", Domain: "video.cc", Observations: []plugin.Observation{{Model: "new", NewModel: true}}}
-	if err = db.Draft(p, now); err != nil {
+	if _, err = db.Exec(`INSERT INTO daily_models VALUES('video.cc',date('now'),'a','committed','p1'),('video.cc',date('now'),'b','committed','p2')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`UPDATE daily_models SET day=date('now','-1 day')`); err != nil {
+	p := plugin.Proposal{ID: "p", Domain: "video.cc", Observations: []plugin.Observation{{Model: "new", NewModel: true}}}
+	if err = db.Draft(p, now.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Planned(p.ID, plugin.Plan{ID: "plan", Expires: now.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.Exec(`UPDATE proposals SET expires=? WHERE id=?`, now.Add(time.Minute).Unix(), p.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.BeginApply(p, "planned"); err != nil {
 		t.Fatal(err)
 	}
-	var ok bool
-	if err = db.QueryRow(`SELECT count(*)=2 AND sum(state='released' AND day=date('now','-1 day'))=1 AND sum(state='uncertain' AND day=date('now'))=1 FROM daily_models`).Scan(&ok); err != nil || !ok {
-		t.Fatal(err, ok)
+	var status string
+	if err = db.QueryRow(`SELECT status FROM proposals WHERE id=?`, p.ID).Scan(&status); err != nil || status != "applying" {
+		t.Fatal(err, status)
 	}
 }
 

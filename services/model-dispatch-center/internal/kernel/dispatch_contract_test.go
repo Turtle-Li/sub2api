@@ -712,3 +712,25 @@ func TestT28LLMWire(t *testing.T) {
 		t.Fatal("invalid id")
 	}
 }
+
+func TestDrainNewModelIgnoresLegacyDailyLimit(t *testing.T) {
+	ctx := t.Context()
+	s := newSite(t, "")
+	k := s.kernel(filepath.Join(t.TempDir(), "db"))
+	if _, err := k.DB.Exec(`INSERT INTO daily_models VALUES('video.cc',date('now'),'m1','committed','p1'),('video.cc',date('now'),'m2','committed','p2')`); err != nil {
+		t.Fatal(err)
+	}
+	queueOne(t, k)
+	if err := k.drain(ctx, k.Sources["video.cc"]); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.DB.Lookup(ctx, "plan1")
+	if err != nil || got.State != "pending_approval" {
+		t.Fatal(err, got.State)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cards != 1 || len(s.alerts) != 0 {
+		t.Fatalf("expected 1 approval card and 0 daily-limit alerts, got cards=%d alerts=%v", s.cards, s.alerts)
+	}
+}

@@ -1594,3 +1594,74 @@ func TestDispatchApplyFullTransactionL2NVArchiveAndAdoptManualCard(t *testing.T)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestDispatchPlanNewModelNoDailyLimit(t *testing.T) {
+	resetCCVideoCatalogForTest(t)
+	setCCVideoCatalogSnapshotForTest(t, `{"success":true,"data":[{"model_name":"cc-sd2.5-720","model_price":0.22,"enable_groups":["default"]},{"model_name":"cc-sd2.9-720","model_price":0.20,"enable_groups":["default"]}]}`)
+	ctx := t.Context()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	spec := compiledSeed.models[CCVideoModel]
+	spec.ID = "seedance-2.9"
+	spec.Label = "Seedance 2.9"
+	spec.Status = "canary"
+	spec.Resolutions = []string{"720p"}
+	sku := compiledSeed.skus[CCVideoModel][0]
+	sku.ID = "cc-sd2.9-720"
+	sku.LogicalModel = spec.ID
+	sku.Resolution = "720p"
+	sku.UpstreamCost = 0.20
+
+	acct := ccTestAccount()
+	acct.GroupIDs = []int64{50}
+	svc := &MediaPublishService{
+		accountRepo: stubDispatchAccountRepo{
+			accounts: map[int64][]VideoStudioCatalogueAccount{
+				50: {{Account: *acct, HasAPIKey: true}},
+			},
+		},
+	}
+	ident := dispatchIdentity{Site: "site-1", Writes: true, L1: true, Revision: seedRevision, Version: 1}
+	g := dispatchGroup{
+		ID:       50,
+		Managed:  true,
+		Canary:   true,
+		Factor:   1,
+		Revision: 10,
+		Updated:  time.Now().UTC(),
+		Allow:    GroupModelAllowlist{Enabled: true, Models: []string{CCVideoModel}},
+	}
+	prop := dispatchProposal{
+		Proposal: "prop-new-model-unlimited", Site: ident.Site, Domain: "video.cc",
+		Action: "upsert_model", Requested: "l2", Required: 1,
+		Video: &dispatchVideo{
+			Model: spec,
+			SKUs:  []ccSKU{sku},
+			Dry:   true,
+			Updates: []dispatchUpdate{{
+				Group:    50,
+				Action:   "add",
+				Expected: 10,
+				Owner:    "dispatch",
+				Tiers:    map[string]float64{"720p": 0.36},
+			}},
+		},
+	}
+
+	// Only process capability gate, L1 circuit check, price stability, and probe checks should run;
+	// no daily new-model count query against video_model_registry_revisions is allowed.
+	expectLifecycleValidation(mock)
+	mock.ExpectQuery("SELECT EXISTS\\(SELECT 1 FROM dispatch_price_observations").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery("SELECT EXISTS\\(SELECT 1 FROM dispatch_probe_ledger").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	plan, _, err := svc.dispatchPlan(ctx, db, ident, compiledSeed, prop, map[int64]dispatchGroup{50: g})
+	require.NoError(t, err)
+	require.True(t, plan.Dry, "blockers=%v errors=%v", plan.Blockers, plan.Errors)
+	require.NotContains(t, plan.Blockers, "new_model_daily_limit")
+	require.Contains(t, plan.Denials, "new_logical_model_requires_l2")
+	require.Equal(t, "L2", plan.Risk)
+	require.False(t, plan.Eligible)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

@@ -48,7 +48,7 @@ func (k *Kernel) applyLocked(ctx context.Context, p plugin.Proposal, v plugin.Pl
 	}
 	if e := k.DB.BeginApply(p, state); e != nil {
 		if errors.Is(e, store.Conflict) {
-			return k.stop(ctx, p, state, "stale", "审批已过期或配额发生变化。")
+			return k.stop(ctx, p, state, "stale", "审批已过期、状态变化或发布域已冻结。")
 		}
 		return e
 	}
@@ -107,7 +107,7 @@ func (k *Kernel) reconcile(ctx context.Context, a store.Attempt) error {
 	r, e := k.Main.GetPublicationStatus(ctx, "apply_"+a.P.ID)
 	if e != nil {
 		if ctx.Err() == nil && k.Main.Ready() {
-			_ = k.incident(ctx, "reconcile:"+a.P.ID, a.P.ID, "模型 "+a.P.Observations[0].Model+" 的发布结果暂时无法确认，已保留配额并暂停新发布，正在自动对账。")
+			_ = k.incident(ctx, "reconcile:"+a.P.ID, a.P.ID, "模型 "+a.P.Observations[0].Model+" 的发布结果暂时无法确认，已暂停新发布，正在自动对账。")
 		}
 		return e
 	}
