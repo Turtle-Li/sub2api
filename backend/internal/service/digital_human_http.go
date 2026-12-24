@@ -355,7 +355,11 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 	}
 	sha := strings.ToLower(strings.TrimSpace(v.SHA256))
 	if sha != "" && !dhSHA256Pattern.MatchString(sha) {
-		sha = ""
+		return nil, a.failure("INVALID_RESPONSE", out.id)
+	}
+	requireIntegrity := a.name == "colab_l4" || a.name == "colab_big" || a.name == "modal" || fallbackOutputURL != ""
+	if requireIntegrity && (v.Bytes <= 0 || !dhSHA256Pattern.MatchString(sha)) {
+		return nil, a.failure("INVALID_RESPONSE", out.id)
 	}
 	res := &DigitalHumanResult{
 		OutputURL:        output,

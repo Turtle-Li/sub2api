@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -856,7 +858,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		segReq.OutputPutURL = ""
 		if s.mediaCloud != nil {
 			segReq.prepareOutputPut = func(pCtx context.Context, provider string, attempt int) (string, string, error) {
-				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(pCtx, job.UserID, fmt.Sprintf("%s_s%02d_%s_a%d", job.ID, segIdx, provider, attempt))
+				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanAttemptOutputPut(pCtx, job.UserID, job.ID, fmt.Sprintf("s%02d_%s", segIdx, provider), attempt)
 				if putErr != nil || putOut == "" {
 					return "", "", putErr
 				}
@@ -896,18 +898,52 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		seg.EstimatedCostUSD = res.EstimatedCostUSD
 		seg.State = "generated"
 		outStageKey := res.OutputStageKey
-		if res.Provider == "runninghub" || res.Provider == "ai302" {
+		if !dhProviderUsesOutputPut(res.Provider) {
 			outStageKey = ""
 		}
 		seg.StagedOutputKey = outStageKey
 		if err := save(); err != nil {
 			return nil, "", err
 		}
+		putProvider := dhProviderUsesOutputPut(res.Provider)
+		if putProvider {
+			if res.OutputBytes <= 0 || !dhSHA256Pattern.MatchString(strings.TrimSpace(res.OutputSHA256)) {
+				seg.State = "review"
+				seg.FailureCode = "OUTPUT_INTEGRITY_MISSING"
+				_ = save()
+				return res, "", fmt.Errorf("segment %d output missing required bytes or sha256", segIdx)
+			}
+			if res.Provider == "modal" && strings.TrimSpace(outStageKey) == "" {
+				seg.State = "review"
+				seg.FailureCode = "STAGING_KEY_MISSING"
+				_ = save()
+				return res, "", fmt.Errorf("segment %d modal output missing private staging key", segIdx)
+			}
+		}
 		localSegOut := filepath.Join(workDir, fmt.Sprintf("seg_%02d_out.mp4", segIdx))
-		if outStageKey == "" || s.fetchDHMedia(ctx, outStageKey, "", localSegOut, dhStitchMaxVideoBytes) != nil {
+		if strings.TrimSpace(outStageKey) != "" {
+			// Never silently fall back to public HTTP GET when a private staging key is set.
+			if fetchErr := s.fetchDHMedia(ctx, outStageKey, "", localSegOut, dhStitchMaxVideoBytes); fetchErr != nil {
+				seg.State = "review"
+				seg.FailureCode = "STAGING_FETCH_FAILED"
+				_ = save()
+				return res, "", fmt.Errorf("fetch segment %d staging output: %w", segIdx, fetchErr)
+			}
+		} else {
 			if err := downloadURLToFile(ctx, res.OutputURL, localSegOut, dhStitchMaxVideoBytes); err != nil {
 				return res, "", fmt.Errorf("download segment %d output: %w", segIdx, err)
 			}
+		}
+		if putProvider || res.OutputBytes > 0 || strings.TrimSpace(res.OutputSHA256) != "" {
+			if verifyErr := verifyDHSegmentFileIntegrity(localSegOut, res.OutputBytes, res.OutputSHA256, putProvider); verifyErr != nil {
+				_ = os.Remove(localSegOut)
+				seg.State = "review"
+				seg.FailureCode = "OUTPUT_INTEGRITY_MISMATCH"
+				_ = save()
+				return res, "", fmt.Errorf("verify segment %d output integrity: %w", segIdx, verifyErr)
+			}
+		}
+		if strings.TrimSpace(outStageKey) == "" {
 			key, _, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, fmt.Sprintf("seg%02dout", segIdx), "video/mp4", localSegOut)
 			if err != nil {
 				return res, "", err
@@ -1069,4 +1105,34 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		agg.InferMs += r.InferMs
 	}
 	return agg, finalStageKey, extraStaging, nil
+}
+
+func verifyDHSegmentFileIntegrity(localPath string, expectedBytes int64, expectedSHA string, required bool) error {
+	f, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	if n <= 0 {
+		return errors.New("segment output file is empty")
+	}
+	actualSHA := hex.EncodeToString(h.Sum(nil))
+	trimmedSHA := strings.TrimSpace(expectedSHA)
+	if required {
+		if expectedBytes <= 0 || !dhSHA256Pattern.MatchString(trimmedSHA) {
+			return errors.New("segment output missing required bytes or sha256")
+		}
+	}
+	if expectedBytes > 0 && n != expectedBytes {
+		return fmt.Errorf("segment output byte mismatch: expected %d, got %d", expectedBytes, n)
+	}
+	if trimmedSHA != "" && !strings.EqualFold(actualSHA, trimmedSHA) {
+		return errors.New("segment output sha256 mismatch")
+	}
+	return nil
 }

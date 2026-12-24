@@ -514,7 +514,7 @@ func (a *dhAdapter) runningHub(ctx context.Context, r DigitalHumanRequest) (*Dig
 	return a.runningHubV1(ctx, targetType, route.targetID, instanceType, nodes, r.onSubmission)
 }
 
-func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string) error) (*DigitalHumanResult, error) {
+func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string, string) error) (*DigitalHumanResult, error) {
 	c := a.cfg
 	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/task/openapi/"
 	submitPath := base + "create"
@@ -537,7 +537,7 @@ func (a *dhAdapter) runningHubV1(ctx context.Context, targetType, targetID, inst
 	if id != "" && !rhMatchingIDs(out.body, id) {
 		return nil, a.failure("SUBMIT_ERROR", "")
 	}
-	if id != "" && record != nil && record(a.name, id) != nil {
+	if id != "" && record != nil && record(a.name, id, "") != nil {
 		return nil, a.failure("RECEIPT_WRITE_ERROR", id)
 	}
 	if err != nil {
@@ -658,7 +658,7 @@ func (a *dhAdapter) pollRunningHubV1Outputs(ctx context.Context, base string, qu
 	return nil, false, a.failure("INVALID_OUTPUT", id)
 }
 
-func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string) error) (*DigitalHumanResult, error) {
+func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, instanceType string, nodes []map[string]string, record func(string, string, string) error) (*DigitalHumanResult, error) {
 	c := a.cfg
 	base := strings.TrimRight(c.RunningHubBaseURL, "/") + "/openapi/v2/"
 	submitPath := base + "run/workflow/" + url.PathEscape(targetID)
@@ -677,7 +677,7 @@ func (a *dhAdapter) runningHubV2(ctx context.Context, targetType, targetID, inst
 	if id != "" && !rhMatchingIDs(out.body, id) {
 		return nil, a.failure("SUBMIT_ERROR", "")
 	}
-	if id != "" && record != nil && record(a.name, id) != nil {
+	if id != "" && record != nil && record(a.name, id, "") != nil {
 		return nil, a.failure("RECEIPT_WRITE_ERROR", id)
 	}
 	if err != nil {

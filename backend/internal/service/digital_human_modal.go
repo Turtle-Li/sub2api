@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ func (a *dhAdapter) modal(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 	if err != nil {
 		return nil, err
 	}
-	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL, r.onSubmission)
+	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL, r.outputStageKey, r.onSubmission)
 }
 
 // ModalTaskSnapshot represents a single read-only GET /status/{job_id} observation.
@@ -42,6 +43,8 @@ type ModalTaskSnapshot struct {
 
 // QueryModalTask observes an already-accepted Modal FunctionCall by job ID via
 // read-only GET /status/{job_id}. Never wakes a GPU and never resubmits work.
+// Non-200 responses (including 503 transient RPC errors) and unknown payloads
+// always map to State="unknown" so reconcilers never mis-refund live work.
 func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID string) (*ModalTaskSnapshot, error) {
 	if d == nil {
 		return nil, errors.New("digital_human: dispatcher unavailable")
@@ -71,7 +74,10 @@ func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID strin
 	defer cancel()
 	out, err := adapter.call(qCtx, statusURL.String(), c.ModalToken, nil, jobID)
 	if err != nil {
-		return nil, err
+		return &ModalTaskSnapshot{State: "unknown"}, err
+	}
+	if out.status != http.StatusOK {
+		return &ModalTaskSnapshot{State: "unknown"}, nil
 	}
 	var statusBody struct {
 		Status string `json:"status"`

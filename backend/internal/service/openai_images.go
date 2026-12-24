@@ -977,7 +977,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-		if openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
+		if !completeErrorBody || openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
 			return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 		}
 		if isOpenAIImagesInsufficientBalance(respBody) {

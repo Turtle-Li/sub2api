@@ -71,9 +71,9 @@ func TestDigitalHumanAcceptedPaidJobNeverReplayed(t *testing.T) {
 						case "runninghub":
 							io.WriteString(w, `{"code":0,"data":"SUCCESS"}`)
 						case "modal":
-							io.WriteString(w, `{"status":"completed","output_url":"https://media.example/out","billed_sec":12.5}`)
+							io.WriteString(w, `{"status":"completed","output_url":"https://media.example/out","billed_sec":12.5,"bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 						case "ppio":
-							io.WriteString(w, `{"output_url":"https://media.example/out"}`)
+							io.WriteString(w, `{"output_url":"https://media.example/out","bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 						case "ai302":
 							io.WriteString(w, `{"code":200,"data":{"id":"job-1","status":"completed","outputs":["https://media.example/out"]}}`)
 						}
@@ -182,7 +182,7 @@ func TestDigitalHumanClearRefusalsAndMissingConfig(t *testing.T) {
 		case "/modal":
 			w.WriteHeader(429)
 		case "/ppio":
-			io.WriteString(w, `{"output_url":"https://media.example/out"}`)
+			io.WriteString(w, `{"output_url":"https://media.example/out","bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 		default:
 			t.Error("disabled adapter called")
 			w.WriteHeader(401)
@@ -300,7 +300,7 @@ func TestDigitalHumanThreeTierContracts(t *testing.T) {
 			require.Equal(t, "avatar_square", body["crop_mode"])
 			require.Equal(t, 0.16, body["crop_y_ratio"])
 			require.Equal(t, "480x480", body["target_size"])
-			io.WriteString(w, `{"output_url":"https://media.example/out_fast.mp4","billed_sec":355.88,"duration_sec":20.88}`)
+			io.WriteString(w, `{"output_url":"https://media.example/out_fast.mp4","billed_sec":355.88,"duration_sec":20.88,"bytes":2048,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
 		default:
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -362,7 +362,7 @@ func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T)
 				storage[modalPutURL] = "MODAL_WINNER_BYTES"
 				storageMu.Unlock()
 				// Modal L4 cost (~$0.00027/s * 100s = $0.027) is ~5x cheaper than H100 default rate.
-				io.WriteString(w, `{"output_url":"https://media.example/out_l4.mp4","billed_sec":100,"duration_sec":10.0,"gpu_name":"L4","estimated_cost_usd":0.027}`)
+				io.WriteString(w, `{"output_url":"https://media.example/out_l4.mp4","billed_sec":100,"duration_sec":10.0,"gpu_name":"L4","estimated_cost_usd":0.027,"bytes":18,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}`)
 			default:
 				t.Fatalf("unexpected path: %s", r.URL.Path)
 			}
@@ -449,7 +449,7 @@ func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T)
 				w.WriteHeader(http.StatusInternalServerError)
 			case "/modal":
 				modalCalls.Add(1)
-				io.WriteString(w, `{"output_url":"https://media.example/out_b1.mp4","billed_sec":10}`)
+				io.WriteString(w, `{"output_url":"https://media.example/out_b1.mp4","billed_sec":10,"bytes":1024,"sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}`)
 			}
 		}))
 		defer srv.Close()
@@ -526,7 +526,7 @@ func TestDigitalHumanModalHardBudgetCapReceiptPersistenceAndDeadlineGuard(t *tes
 		case "/status/fc-modal-202":
 			modalStatusGets.Add(1)
 			// Intentionally under-report estimated_cost_usd to verify baseline floor clamp.
-			io.WriteString(w, `{"status":"completed","output_url":"https://media.example/m.mp4","billed_sec":100,"gpu_name":"L4","estimated_cost_usd":0.0001}`)
+			io.WriteString(w, `{"status":"completed","output_url":"https://media.example/m.mp4","billed_sec":100,"gpu_name":"L4","estimated_cost_usd":0.0001,"bytes":1024,"sha256":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}`)
 		}
 	}))
 	defer srv.Close()
@@ -574,7 +574,7 @@ func TestDigitalHumanModalHardBudgetCapReceiptPersistenceAndDeadlineGuard(t *tes
 		VideoURL:     "https://media.example/in.mp4",
 		AudioURL:     "https://media.example/in.wav",
 		OutputPutURL: "https://media.example/out.mp4?sig=1",
-		onSubmission: func(provider, nativeID string) error {
+		onSubmission: func(provider, nativeID, _ string) error {
 			recordedProvider, recordedID = provider, nativeID
 			return nil
 		},

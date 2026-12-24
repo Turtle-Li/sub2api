@@ -13,10 +13,16 @@ func (a *dhAdapter) ppio(ctx context.Context, r DigitalHumanRequest) (*DigitalHu
 	if err != nil {
 		return nil, err
 	}
-	return a.finishOrPollWorker(ctx, endpoint, a.cfg.PPIOAPIKey, out, r.OutputPutURL, r.onSubmission)
+	return a.finishOrPollWorker(ctx, endpoint, a.cfg.PPIOAPIKey, out, r.OutputPutURL, r.outputStageKey, r.onSubmission)
 }
 
-func (a *dhAdapter) finishOrPollWorker(ctx context.Context, endpoint, token string, out dhResponse, fallbackOutputURL string, onSubmission func(provider, nativeID string) error) (*DigitalHumanResult, error) {
+func (a *dhAdapter) finishOrPollWorker(
+	ctx context.Context,
+	endpoint, token string,
+	out dhResponse,
+	fallbackOutputURL, stageKey string,
+	onSubmission func(provider, nativeID, stageKey string) error,
+) (*DigitalHumanResult, error) {
 	if out.status != 202 {
 		return a.workerResult(out, fallbackOutputURL)
 	}
@@ -24,10 +30,13 @@ func (a *dhAdapter) finishOrPollWorker(ctx context.Context, endpoint, token stri
 	if id == "" {
 		return nil, a.failure("MISSING_JOB_ID", "")
 	}
-	// Persist the accepted paid receipt immediately so restarts or blue-green
-	// switches can observe /status/{id} without ever resubmitting paid work.
+	// Persist the accepted paid receipt and exact staging key immediately before
+	// polling. Never swallow persistence errors: stop and force review rather than
+	// allowing an unrecorded paid job to disappear or be replayed.
 	if onSubmission != nil {
-		_ = onSubmission(a.name, id)
+		if err := onSubmission(a.name, id, stageKey); err != nil {
+			return nil, a.failure("SUBMISSION_PERSIST_FAILED", id)
+		}
 	}
 	var receipt struct {
 		StatusURL string `json:"status_url"`
@@ -59,10 +68,10 @@ func (a *dhAdapter) finishOrPollWorker(ctx context.Context, endpoint, token stri
 		if json.Unmarshal(out.body, &result) != nil {
 			return nil, a.failure("POLL_ERROR", id)
 		}
-		switch strings.ToLower(result.Status) {
+		switch strings.ToLower(strings.TrimSpace(result.Status)) {
 		case "failed", "error", "cancelled", "canceled":
 			return nil, a.failure("JOB_ERROR", id)
-		case "running", "queued", "pending", "processing":
+		case "running", "queued", "pending", "processing", "unknown":
 		default:
 			if out.status != 202 {
 				return a.workerResult(out, fallbackOutputURL)

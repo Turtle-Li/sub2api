@@ -19,8 +19,9 @@ const (
 // Internal inputs only: media URLs may include short-lived signatures. The
 // caller owns authorization and media provenance; no public routing override.
 type DigitalHumanRequest struct {
-	onSubmission                  func(provider, nativeID string) error
+	onSubmission                  func(provider, nativeID, stageKey string) error
 	prepareOutputPut              func(ctx context.Context, provider string, attempt int) (stageKey string, putURL string, err error)
+	outputStageKey                string
 	isolatedOutputAttempt         bool
 	audioStageKey, visualStageKey string
 	RequestID                     string `json:"-"`

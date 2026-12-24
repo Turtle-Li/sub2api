@@ -1357,6 +1357,36 @@ resolve_release_overrides() {
     if [ "$value" -lt "$REQUEST_BODY_MIN_BYTES" ]; then value="$REQUEST_BODY_MIN_BYTES"; fi
     printf -v "$key" '%s' "$value"
   done
+  # Compute one canonical expected state (present/absent + exact value) for ALL
+  # managed Digital Human credential keys so runtime env generation and
+  # candidate container reuse verification enforce the exact same full set
+  # (covering overridden keys, inherited sibling keys, revoked keys, and
+  # historical rollbacks). Never echo credential values in logs or errors.
+  local dh_inherited_present dh_inherited_value dh_expected_present dh_expected_value
+  for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+    dh_inherited_present=false
+    dh_inherited_value=""
+    if grep -q "^${key}=" "$RELEASE_SOURCE_ENV_FILE"; then
+      dh_inherited_value="$(awk -v k="$key" 'index($0, k "=") == 1 { n++; v=substr($0,length(k)+2) }
+        END { if (n!=1) exit 1; print v }' "$RELEASE_SOURCE_ENV_FILE")" \
+        || die "duplicate source digital human credential for $key"
+      dh_inherited_present=true
+    fi
+    dh_expected_present="$dh_inherited_present"
+    dh_expected_value="$dh_inherited_value"
+    if [ "$historical" != true ]; then
+      if [ "${#DIGITAL_HUMAN_REVOKE_KEYS[@]}" -gt 0 ] \
+        && [[ ",$(IFS=,; printf '%s' "${DIGITAL_HUMAN_REVOKE_KEYS[*]}")," == *",$key,"* ]]; then
+        dh_expected_present=false
+        dh_expected_value=""
+      elif [ "$DIGITAL_HUMAN_OVERRIDE" = true ] && [ -n "${!key:-}" ]; then
+        dh_expected_present=true
+        dh_expected_value="${!key}"
+      fi
+    fi
+    printf -v "DIGITAL_HUMAN_EXPECTED_PRESENT_${key}" '%s' "$dh_expected_present"
+    printf -v "DIGITAL_HUMAN_EXPECTED_VALUE_${key}" '%s' "$dh_expected_value"
+  done
 }
 
 make_runtime_env_file() {
@@ -1406,12 +1436,9 @@ make_runtime_env_file() {
 		[ "$DISPATCH_CONTROL_OVERRIDE" = false ] || continue
 		;;
 	  DIGITAL_HUMAN_COLAB_TOKEN|DIGITAL_HUMAN_MODAL_TOKEN|DIGITAL_HUMAN_RUNNINGHUB_API_KEY|DIGITAL_HUMAN_PPIO_API_KEY|DIGITAL_HUMAN_AI302_API_KEY)
-		if [ "$DIGITAL_HUMAN_OVERRIDE" = true ] && [ -n "${!key:-}" ]; then
-		  continue
-		fi
-		if [ "${#DIGITAL_HUMAN_REVOKE_KEYS[@]}" -gt 0 ] && [[ ",$(IFS=,; printf '%s' "${DIGITAL_HUMAN_REVOKE_KEYS[*]}")," == *",$key,"* ]]; then
-		  continue
-		fi
+		# All managed Digital Human credentials are emitted below from the
+		# single resolved expected-state table computed in resolve_release_overrides.
+		continue
 		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET)
 		continue
@@ -1482,13 +1509,14 @@ make_runtime_env_file() {
 		fi
 	  done
 	fi
-	if [ "$DIGITAL_HUMAN_OVERRIDE" = true ]; then
-	  for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
-		if [ -n "${!key:-}" ]; then
-		  printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
-		fi
-	  done
-	fi
+	local dh_present_var dh_value_var
+	for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+	  dh_present_var="DIGITAL_HUMAN_EXPECTED_PRESENT_${key}"
+	  dh_value_var="DIGITAL_HUMAN_EXPECTED_VALUE_${key}"
+	  if [ "${!dh_present_var:-false}" = true ]; then
+	    printf '%s=%s\n' "$key" "${!dh_value_var-}" >>"$output_file"
+	  fi
+	done
 	write_batch_image_delivery_cos_overrides "$output_file"
   write_url_allowlist_overrides "$output_file"
   printf 'SUB2API_FEISHU_ENABLED=%s\nSUB2API_OPS_FEISHU_ALERTS_ENABLED=%s\n' "$FEISHU_ENABLED" "$OPS_FEISHU_ALERTS_ENABLED" >>"$output_file"
@@ -1506,20 +1534,21 @@ container_matches_release_overrides() {
       END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
     [ "$actual_value" = "${!key}" ] || return 1
   done
-  # Compare managed Digital Human credentials silently (never echo values) so
-  # a candidate container with a rotated or revoked token is never reused.
-  if [ "$DIGITAL_HUMAN_OVERRIDE" = true ]; then
-    for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
-      if [ -n "${!key:-}" ]; then
-        actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
-          END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
-        [ "$actual_value" = "${!key}" ] || return 1
+  # Compare the full resolved set of managed Digital Human credentials silently
+  # (never echo values): verifies presence, absence, uniqueness, and exact match
+  # for overridden, inherited sibling, and revoked keys alike.
+  local dh_present_var dh_value_var
+  for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+    dh_present_var="DIGITAL_HUMAN_EXPECTED_PRESENT_${key}"
+    dh_value_var="DIGITAL_HUMAN_EXPECTED_VALUE_${key}"
+    if [ "${!dh_present_var:-false}" = true ]; then
+      actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
+        END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
+      [ "$actual_value" = "${!dh_value_var-}" ] || return 1
+    else
+      if grep -q "^${key}=" "$inspect_env"; then
+        return 1
       fi
-    done
-  fi
-  for key in ${DIGITAL_HUMAN_REVOKE_KEYS[@]+"${DIGITAL_HUMAN_REVOKE_KEYS[@]}"}; do
-    if grep -q "^${key}=" "$inspect_env"; then
-      return 1
     fi
   done
 }

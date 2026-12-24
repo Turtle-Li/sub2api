@@ -2,10 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -157,6 +157,15 @@ func (s *OpenAIGatewayService) StartDigitalHumanReconciler() {
 
 	go func() {
 		defer close(done)
+		// Immediately hydrate Modal's durable monthly budget ledger on startup so
+		// the hard cap is enforced from second zero rather than waiting for the first tick.
+		if repo := s.digitalHumanVideoJobs(); repo != nil {
+			if dispatcher := s.digitalHumanDispatcher(); dispatcher != nil {
+				initCtx, initCancel := context.WithTimeout(ctx, 10*time.Second)
+				s.syncModalMonthlySpendFromLedger(initCtx, repo, dispatcher, s.digitalHumanNow())
+				initCancel()
+			}
+		}
 		ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
 		defer ticker.Stop()
 		for {
@@ -189,24 +198,40 @@ type digitalHumanMonthlyCostQuerier interface {
 	SumDigitalHumanMonthlyCostUSD(ctx context.Context, provider string, monthStartUTC time.Time) (float64, error)
 }
 
+type digitalHumanMonthlyLedgerQuerier interface {
+	QueryDigitalHumanMonthlyLedger(ctx context.Context, provider string, monthStartUTC time.Time) (DigitalHumanMonthlyLedgerSnapshot, error)
+}
+
 func (s *OpenAIGatewayService) syncModalMonthlySpendFromLedger(ctx context.Context, repo DigitalHumanVideoJobRepository, dispatcher *DigitalHumanDispatcher, now time.Time) {
 	if repo == nil || dispatcher == nil {
-		return
-	}
-	querier, ok := repo.(digitalHumanMonthlyCostQuerier)
-	if !ok {
 		return
 	}
 	utc := now.UTC()
 	monthStart := time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
 	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if ledgerQuerier, ok := repo.(digitalHumanMonthlyLedgerQuerier); ok {
+		snap, err := ledgerQuerier.QueryDigitalHumanMonthlyLedger(qCtx, "modal", monthStart)
+		if err != nil {
+			dispatcher.MarkModalLedgerUnavailable()
+			slog.Warn("digital human modal monthly ledger sync failed", "error", err)
+			return
+		}
+		dispatcher.ApplyModalLedgerSnapshot(utc.Format("2006-01"), snap)
+		return
+	}
+	querier, ok := repo.(digitalHumanMonthlyCostQuerier)
+	if !ok {
+		dispatcher.MarkModalLedgerUnavailable()
+		return
+	}
 	spent, err := querier.SumDigitalHumanMonthlyCostUSD(qCtx, "modal", monthStart)
 	if err != nil {
+		dispatcher.MarkModalLedgerUnavailable()
 		slog.Warn("digital human modal monthly spend sync failed", "error", err)
 		return
 	}
-	dispatcher.ApplyModalBillingSummary(utc.Format("2006-01"), spent)
+	dispatcher.ApplyModalLedgerSnapshot(utc.Format("2006-01"), DigitalHumanMonthlyLedgerSnapshot{SettledUSD: spent})
 }
 
 // ReconcileDigitalHumanJobsOnce runs one bounded reconciliation pass over
@@ -320,8 +345,14 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 			s.dhUnknownAlert(ctx, job, summary)
 			return
 		}
-		stageKey := s.extractDigitalHumanStagingKeyForJob(*job, snap.Result.OutputURL)
-		// Never resubmit; attempt to archive the completed output (prefer private staging object when matched).
+		stageKey, keyErr := s.validateDigitalHumanStagingKeyForJob(*job, job.StagedOutputKey)
+		if keyErr != nil {
+			slog.Warn("digital human modal reconcile missing or invalid persisted staging key", "public_id", job.PublicID, "job_id", job.NativeID, "error", keyErr)
+			s.dhUnknownAlert(ctx, job, summary)
+			return
+		}
+		// Never resubmit and never guess paths from external URLs: verify ownership
+		// of the persisted private staging key, validate bytes+SHA256, and archive.
 		archiveCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout+30*time.Second)
 		mediaKey, archErr := s.archiveDigitalHumanResult(archiveCtx, *job, snap.Result, stageKey)
 		cancel()
@@ -329,15 +360,17 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 			slog.Warn("digital human modal reconcile archive failed", "public_id", job.PublicID, "job_id", job.NativeID, "error", archErr)
 			return
 		}
+		effectiveCostUSD := dhEffectiveModalCostUSD(dispatcher.Config(), dhEngineForTier(job.Tier), snap.Result.BilledSec, snap.Result.EstimatedCostUSD)
 		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		if applied, cErr := repo.CompleteDigitalHumanJob(settleCtx, job.ID, "modal", job.NativeID, mediaKey, snap.Result.BilledSec, snap.Result.EstimatedCostUSD); cErr != nil {
+		if applied, cErr := repo.CompleteDigitalHumanJob(settleCtx, job.ID, "modal", job.NativeID, mediaKey, snap.Result.BilledSec, effectiveCostUSD); cErr != nil {
 			slog.Error("digital human modal reconcile completion failed", "public_id", job.PublicID, "error", cErr)
 			return
 		} else if applied {
 			if stageKey != "" && s.mediaCloud != nil {
 				s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), []string{stageKey})
 			}
+			s.syncModalMonthlySpendFromLedger(context.WithoutCancel(ctx), repo, dispatcher, now)
 			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
 			summary.Recovered++
 		}
@@ -348,32 +381,30 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 			slog.Error("digital human modal reconcile refund failed", "public_id", job.PublicID, "error", fErr)
 			return
 		} else if applied {
+			s.syncModalMonthlySpendFromLedger(context.WithoutCancel(ctx), repo, dispatcher, now)
 			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
 			summary.Refunded++
 		}
 	}
 }
 
-func (s *OpenAIGatewayService) extractDigitalHumanStagingKeyForJob(job DigitalHumanVideoJob, outputURL string) string {
-	if s == nil || s.mediaCloud == nil || strings.TrimSpace(outputURL) == "" {
-		return ""
+func (s *OpenAIGatewayService) validateDigitalHumanStagingKeyForJob(job DigitalHumanVideoJob, rawKey string) (string, error) {
+	if s == nil || s.mediaCloud == nil {
+		return "", ErrMediaCloudUnavailable
 	}
-	u, err := url.Parse(strings.TrimSpace(outputURL))
-	if err != nil || u == nil {
-		return ""
+	key := strings.TrimSpace(rawKey)
+	if key == "" {
+		return "", errors.New("persisted digital human staging key is empty")
 	}
 	prefix := fmt.Sprintf("%s/u%d/%s/", s.mediaCloud.digitalHumanStagingPrefix(), job.UserID, job.ID)
-	rawPath := strings.TrimPrefix(u.Path, "/")
-	idx := strings.Index(rawPath, prefix)
-	if idx < 0 {
-		return ""
+	if !strings.HasPrefix(key, prefix) {
+		return "", errors.New("persisted digital human staging key outside job ownership prefix")
 	}
-	candidate := rawPath[idx:]
-	tail := strings.TrimPrefix(candidate, prefix)
+	tail := strings.TrimPrefix(key, prefix)
 	if tail == "" || strings.ContainsAny(tail, "/\\") || strings.Contains(tail, "..") {
-		return ""
+		return "", errors.New("persisted digital human staging key contains invalid filename")
 	}
-	return candidate
+	return key, nil
 }
 
 func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
@@ -581,7 +612,11 @@ func nonEmptyOrDefault(v, fallback string) string {
 }
 
 func (s *OpenAIGatewayService) dhUnknownAlert(ctx context.Context, j *DigitalHumanVideoJob, summary *DigitalHumanReconcileSummary) {
-	if s.sendDigitalHumanAlert(ctx, "rh-unknown:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人回查异常，保留冻结，请核查任务 %s，RunningHub taskId：%s", j.PublicID, j.NativeID)) {
+	label := "RunningHub taskId"
+	if strings.EqualFold(j.Provider, "modal") {
+		label = "Modal jobId"
+	}
+	if s.sendDigitalHumanAlert(ctx, "rh-unknown:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人回查异常，保留冻结，请核查任务 %s，%s：%s", j.PublicID, label, j.NativeID)) {
 		summary.AlertsSent++
 	}
 }
@@ -632,25 +667,54 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 		for _, seg := range segments {
 			j.BilledSec += seg.BilledSec
 			j.EstimatedCostUSD += seg.EstimatedCostUSD
-			if seg.Provider != "runninghub" || !dhJobID.MatchString(seg.NativeID) {
+			if !dhJobID.MatchString(seg.NativeID) {
 				continue
 			}
-			refs = append(refs, seg.NativeID)
-			if j.StitchedStageKey != "" || seg.State == "failed" || seg.State == "staged" || seg.State == "generated" {
-				continue
-			}
-			queryCtx, stopQuery := context.WithTimeout(ctx, 10*time.Second)
-			snap, e := d.QueryRunningHubTask(queryCtx, seg.NativeID)
-			stopQuery()
-			if e != nil || snap == nil {
-				continue
-			}
-			switch snap.State {
-			case RunningHubTaskStateSuccess:
-				seg.State = "generated"
-			case RunningHubTaskStateFailed:
-				seg.State = "failed"
-				seg.FailureCode = snap.ErrorCode
+			switch seg.Provider {
+			case "runninghub":
+				refs = append(refs, "runninghub:"+seg.NativeID)
+				if j.StitchedStageKey != "" || seg.State == "failed" || seg.State == "staged" || seg.State == "generated" {
+					continue
+				}
+				queryCtx, stopQuery := context.WithTimeout(ctx, 10*time.Second)
+				snap, e := d.QueryRunningHubTask(queryCtx, seg.NativeID)
+				stopQuery()
+				if e != nil || snap == nil {
+					continue
+				}
+				switch snap.State {
+				case RunningHubTaskStateSuccess:
+					seg.State = "generated"
+				case RunningHubTaskStateFailed:
+					seg.State = "failed"
+					seg.FailureCode = snap.ErrorCode
+				default:
+					continue
+				}
+			case "modal":
+				refs = append(refs, "modal:"+seg.NativeID)
+				if j.StitchedStageKey != "" || seg.State == "failed" || seg.State == "staged" || seg.State == "generated" {
+					continue
+				}
+				queryCtx, stopQuery := context.WithTimeout(ctx, 10*time.Second)
+				snap, e := d.QueryModalTask(queryCtx, seg.NativeID)
+				stopQuery()
+				if e != nil || snap == nil {
+					continue
+				}
+				switch snap.State {
+				case "completed":
+					seg.State = "generated"
+					if snap.Result != nil {
+						seg.BilledSec = snap.Result.BilledSec
+						seg.EstimatedCostUSD = dhEffectiveModalCostUSD(d.Config(), dhEngineForTier(j.Tier), snap.Result.BilledSec, snap.Result.EstimatedCostUSD)
+					}
+				case "failed":
+					seg.State = "failed"
+					seg.FailureCode = "JOB_ERROR"
+				default:
+					continue
+				}
 			default:
 				continue
 			}
@@ -666,7 +730,7 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 			}
 		}
 	}
-	if s.sendDigitalHumanAlert(ctx, "segmented:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人分段任务 %s 待人工核查，保留冻结和分片，不重放、不按单段结算。RunningHub taskId：%s", j.PublicID, strings.Join(refs, "、"))) {
+	if s.sendDigitalHumanAlert(ctx, "segmented:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人分段任务 %s 待人工核查，保留冻结和分片，不重放、不按单段结算。上游回执：%s", j.PublicID, strings.Join(refs, "、"))) {
 		summary.AlertsSent++
 	}
 }

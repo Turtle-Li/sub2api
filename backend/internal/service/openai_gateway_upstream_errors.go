@@ -392,8 +392,30 @@ func IsOpenAICompatibleModelNotFound400(respBody []byte) bool {
 	return isOpenAICompatibleModelNotFound400(respBody)
 }
 
+func isOpenAIImageSafetyRefusalText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"safety", "content_policy", "content policy", "content_filter", "content filter",
+		"moderation", "nsfw", "policy violation", "usage policies", "prohibited",
+		"sensitive content", "rejected as a result of our safety", "blocked by",
+		"safety system", "safety policy", "safety violation", "policy_violation",
+		"内容审核", "内容政策", "安全政策", "政策拒绝", "政策违规", "审核拒绝", "审核未通过", "审核失败",
+		"安全策略", "安全系统", "安全限制", "内容限制", "不适合生成", "合规",
+		"违规", "违禁", "敏感", "不当内容", "色情", "暴力", "涉政", "拒绝生成", "已被拦截", "风控",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 // isOpenAIImageSafetyRefusal reports whether an upstream image error body
-// indicates a content safety / moderation / policy rejection (English or Chinese).
+// indicates a content safety / moderation / policy rejection (English or Chinese)
+// across both top-level and nested error/response JSON shapes.
 // Safety refusals are request-scoped and MUST NEVER fail over to another account.
 func isOpenAIImageSafetyRefusal(respBody []byte) bool {
 	if len(bytes.TrimSpace(respBody)) == 0 {
@@ -402,9 +424,38 @@ func isOpenAIImageSafetyRefusal(respBody []byte) bool {
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
 		return true
 	}
-	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
-	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.type").String()))
-	for _, field := range []string{errCode, errType} {
+	structuredTokens := []string{
+		strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody))),
+	}
+	structuredMessages := []string{
+		strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody))),
+	}
+	if gjson.ValidBytes(respBody) {
+		for _, path := range []string{
+			"code", "type", "reason",
+			"error.code", "error.type", "error.reason",
+			"response.error.code", "response.error.type", "response.error.reason",
+			"incomplete_details.reason", "response.incomplete_details.reason",
+		} {
+			if v := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, path).String())); v != "" {
+				structuredTokens = append(structuredTokens, v)
+			}
+		}
+		for _, path := range []string{
+			"message", "error.message", "response.error.message",
+		} {
+			if v := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, path).String())); v != "" {
+				structuredMessages = append(structuredMessages, v)
+			}
+		}
+	} else {
+		raw := bytes.TrimSpace(respBody)
+		if len(raw) > 1024 {
+			raw = raw[:1024]
+		}
+		structuredMessages = append(structuredMessages, strings.ToLower(string(raw)))
+	}
+	for _, field := range structuredTokens {
 		if field == "" {
 			continue
 		}
@@ -418,25 +469,8 @@ func isOpenAIImageSafetyRefusal(respBody []byte) bool {
 			}
 		}
 	}
-	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
-	if msg == "" && !gjson.ValidBytes(respBody) {
-		raw := bytes.TrimSpace(respBody)
-		if len(raw) > 1024 {
-			raw = raw[:1024]
-		}
-		msg = strings.ToLower(string(raw))
-	}
-	if msg == "" {
-		return false
-	}
-	for _, kw := range []string{
-		"safety", "content_policy", "content policy", "content_filter", "content filter",
-		"moderation", "nsfw", "policy violation", "usage policies", "prohibited",
-		"sensitive content", "rejected as a result of our safety", "blocked by",
-		"内容审核", "审核拒绝", "审核未通过", "审核失败", "安全策略", "安全系统",
-		"违规", "违禁", "敏感", "不当内容", "色情", "暴力", "涉政", "拒绝生成", "已被拦截", "风控",
-	} {
-		if strings.Contains(msg, kw) {
+	for _, msg := range structuredMessages {
+		if isOpenAIImageSafetyRefusalText(msg) {
 			return true
 		}
 	}
@@ -471,6 +505,27 @@ func isOpenAIImageUnsupportedSize400(respBody []byte) bool {
 	errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
 	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.type").String()))
 	errParam := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "error.param").String()))
+	if gjson.ValidBytes(respBody) {
+		if topCode := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "code").String())); topCode != "" {
+			if !isOpenAIImageAllowedSizeErrorToken(topCode) {
+				return false
+			}
+			if errCode == "" {
+				errCode = topCode
+			}
+		}
+		if topType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "type").String())); topType != "" {
+			if !isOpenAIImageAllowedSizeErrorToken(topType) {
+				return false
+			}
+			if errType == "" {
+				errType = topType
+			}
+		}
+		if errParam == "" {
+			errParam = strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "param").String()))
+		}
+	}
 	if !isOpenAIImageAllowedSizeErrorToken(errCode) || !isOpenAIImageAllowedSizeErrorToken(errType) {
 		return false
 	}
@@ -488,11 +543,30 @@ func isOpenAIImageUnsupportedSize400(respBody []byte) bool {
 	if msg == "" || len(msg) > 300 {
 		return false
 	}
+	// Reject any mixed refusal/policy wording even when param=size.
+	for _, rejectKw := range []string{"拒绝", "政策", "审核", "安全", "policy", "safety", "filter", "block", "violation", "refuse", "denied", "disallowed"} {
+		if strings.Contains(msg, rejectKw) {
+			return false
+		}
+	}
 	if errParam == "size" || errParam == "aspect_ratio" {
+		hasCapabilityReject := false
 		for _, marker := range []string{
-			"invalid", "unsupported", "not supported", "must be one of", "不支持",
+			"invalid", "unsupported", "not supported", "must be one of", "valid values", "supported values", "不支持",
 		} {
 			if strings.Contains(msg, marker) {
+				hasCapabilityReject = true
+				break
+			}
+		}
+		if !hasCapabilityReject {
+			return false
+		}
+		for _, dimKw := range []string{
+			"size", "aspect", "ratio", "dimension", "resolution", "width", "height", "must be one of", "valid values", "supported values",
+			"尺寸", "比例", "分辨率", "宽高",
+		} {
+			if strings.Contains(msg, dimKw) {
 				return true
 			}
 		}

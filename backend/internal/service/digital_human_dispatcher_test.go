@@ -55,7 +55,7 @@ func TestDigitalHumanWaterfallBudgetAndReload(t *testing.T) {
 			w.WriteHeader(503)
 		case "/modal":
 			modal.Add(1)
-			io.WriteString(w, `{"output_url":"https://media.example/out","billed_sec":14,"infer_ms":900,"gpu_name":"G4","cold_start":true}`)
+			io.WriteString(w, `{"output_url":"https://media.example/out","billed_sec":14,"infer_ms":900,"gpu_name":"G4","cold_start":true,"bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 		case "/task/openapi/create":
 			io.WriteString(w, `{"code":0,"data":{"taskId":"rh-id"}}`)
 		case "/task/openapi/status":
@@ -63,7 +63,7 @@ func TestDigitalHumanWaterfallBudgetAndReload(t *testing.T) {
 		case "/task/openapi/outputs":
 			io.WriteString(w, `{"code":0,"data":[{"fileUrl":"https://media.example/out","fileType":"mp4"}]}`)
 		case "/ppio":
-			io.WriteString(w, `{"output_url":"https://media.example/out"}`)
+			io.WriteString(w, `{"output_url":"https://media.example/out","bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 		default:
 			t.Error("unexpected endpoint")
 			w.WriteHeader(404)
@@ -123,7 +123,7 @@ func TestDigitalHumanConcurrentDispatch(t *testing.T) {
 			w.WriteHeader(503)
 			return
 		}
-		io.WriteString(w, `{"output_url":"https://media.example/out","billed_sec":1}`)
+		io.WriteString(w, `{"output_url":"https://media.example/out","billed_sec":1,"bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 	}))
 	defer srv.Close()
 	c := dhTestConfig(srv.URL)
@@ -162,7 +162,7 @@ func TestDigitalHumanConcurrentDispatch(t *testing.T) {
 func TestDigitalHumanOpsOverview(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/modal" {
-			io.WriteString(w, `{"output_url":"https://media.example/out?private-output","billed_sec":10}`)
+			io.WriteString(w, `{"output_url":"https://media.example/out?private-output","billed_sec":10,"bytes":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 			return
 		}
 		w.WriteHeader(503)
@@ -174,6 +174,9 @@ func TestDigitalHumanOpsOverview(t *testing.T) {
 		c.Enabled = enabled
 		s := &OpsService{cfg: &config.Config{DigitalHuman: c}}
 		if enabled {
+			s.DigitalHumanDispatcher().SetModalLedgerSync(func(context.Context, time.Time) (DigitalHumanMonthlyLedgerSnapshot, error) {
+				return DigitalHumanMonthlyLedgerSnapshot{}, nil
+			})
 			_, err := s.DigitalHumanDispatcher().Dispatch(context.Background(), dhTestRequest())
 			require.NoError(t, err)
 		}

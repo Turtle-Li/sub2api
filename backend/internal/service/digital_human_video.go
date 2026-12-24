@@ -297,7 +297,38 @@ func (s *OpenAIGatewayService) digitalHumanDispatcher() *DigitalHumanDispatcher 
 	if s == nil || s.digitalHumanDispatcherFn == nil {
 		return nil
 	}
-	return s.digitalHumanDispatcherFn()
+	d := s.digitalHumanDispatcherFn()
+	if d != nil {
+		s.bindDigitalHumanModalLedger(d)
+	}
+	return d
+}
+
+func (s *OpenAIGatewayService) bindDigitalHumanModalLedger(d *DigitalHumanDispatcher) {
+	if s == nil || d == nil {
+		return
+	}
+	repo := s.digitalHumanVideoJobs()
+	if repo == nil {
+		return
+	}
+	if q, ok := repo.(digitalHumanMonthlyLedgerQuerier); ok {
+		d.EnsureModalLedgerSync(func(ctx context.Context, monthStart time.Time) (DigitalHumanMonthlyLedgerSnapshot, error) {
+			return q.QueryDigitalHumanMonthlyLedger(ctx, "modal", monthStart)
+		})
+		return
+	}
+	if q, ok := repo.(digitalHumanMonthlyCostQuerier); ok {
+		d.EnsureModalLedgerSync(func(ctx context.Context, monthStart time.Time) (DigitalHumanMonthlyLedgerSnapshot, error) {
+			spent, err := q.SumDigitalHumanMonthlyCostUSD(ctx, "modal", monthStart)
+			if err != nil {
+				return DigitalHumanMonthlyLedgerSnapshot{}, err
+			}
+			return DigitalHumanMonthlyLedgerSnapshot{SettledUSD: spent}, nil
+		})
+		return
+	}
+	d.RequireModalLedger()
 }
 
 // DigitalHumanEffectiveBilledSeconds computes the weighted billing seconds for a
@@ -400,7 +431,8 @@ func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...s
 				}
 			}
 			batches := (segs + parallel - 1) / parallel
-			segBudget := time.Duration(batches)*(time.Duration(maxProvSec)*time.Second+5*time.Minute) + 20*time.Minute
+			perBatchSec := max(maxProvSec, effectiveSec)
+			segBudget := time.Duration(batches)*(time.Duration(perBatchSec)*time.Second+5*time.Minute) + 20*time.Minute
 			if segBudget > timeout {
 				timeout = segBudget
 			}
@@ -452,6 +484,7 @@ type DigitalHumanVideoJob struct {
 	BilledSec        float64
 	EstimatedCostUSD float64
 	MediaObjectKey   string
+	StagedOutputKey  string
 	IsSegmented      bool
 	StitchedStageKey string
 	MasterDurationMS int
@@ -473,7 +506,7 @@ type DigitalHumanVideoJobRepository interface {
 	ReviewDigitalHumanJob(ctx context.Context, id, provider, externalJobID, reason, code, message string) (bool, error)
 	ClaimDueReviewDigitalHumanJobs(ctx context.Context, limit int) ([]*DigitalHumanVideoJob, error)
 	RescheduleDigitalHumanReview(ctx context.Context, id string, lease time.Time, delay time.Duration) error
-	RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID string) error
+	RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID, stagedOutputKey string) error
 	PlanDigitalHumanSegments(ctx context.Context, id string, masterMS int, segments []DigitalHumanSegment) error
 	SaveDigitalHumanSegment(ctx context.Context, id string, seg DigitalHumanSegment) error
 	ListDigitalHumanSegments(ctx context.Context, id string) ([]DigitalHumanSegment, error)
@@ -1085,29 +1118,42 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		contentType = "video/mp4"
 	)
 
-	// Prefer reading directly from the winning attempt's isolated staging object
-	// when the winning provider wrote via output_put_url.
-	loadedFromStage := false
-	if outputStageKey != "" && s.mediaCloud != nil {
-		if rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey); openErr == nil {
-			h := sha256.New()
-			n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
-			_ = rc.Close()
-			if copyErr == nil && n == size && n > 0 && n <= digitalHumanOutputDownloadMaxBytes {
-				written = n
-				actualSHA = hex.EncodeToString(h.Sum(nil))
-				if strings.TrimSpace(ct) != "" {
-					contentType = ct
-				}
-				loadedFromStage = true
-			}
+	// Direct-upload providers (Colab, Modal, PPIO) must always supply valid
+	// bytes and 64-hex SHA256; Modal must additionally archive strictly from its
+	// private staging object without ever falling back to unauthenticated GET.
+	putProvider := !job.IsSegmented && res != nil && dhProviderUsesOutputPut(res.Provider)
+	if putProvider {
+		if res.OutputBytes <= 0 || !dhSHA256Pattern.MatchString(strings.TrimSpace(res.OutputSHA256)) {
+			return "", errors.New("digital human output missing required bytes or sha256 metadata")
 		}
-		// If a winning PUT provider reports an OutputURL pointing to our staging
-		// key (i.e. it uploaded to output_put_url rather than returning an external
-		// download URL), fail rather than silently archiving an unverified object.
-		if !loadedFromStage && !job.IsSegmented && res != nil && dhProviderUsesOutputPut(res.Provider) && strings.Contains(res.OutputURL, outputStageKey) {
+		if res.Provider == "modal" && strings.TrimSpace(outputStageKey) == "" {
+			return "", errors.New("digital human modal output missing private staging key")
+		}
+	}
+
+	// Read strictly from the winning attempt's isolated staging object whenever
+	// outputStageKey is present; never silently fall back to public HTTP GET.
+	loadedFromStage := false
+	if strings.TrimSpace(outputStageKey) != "" {
+		if s.mediaCloud == nil {
+			return "", ErrMediaCloudUnavailable
+		}
+		rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey)
+		if openErr != nil {
+			return "", fmt.Errorf("open digital human staging output: %w", openErr)
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
+		_ = rc.Close()
+		if copyErr != nil || n != size || n <= 0 || n > digitalHumanOutputDownloadMaxBytes {
 			return "", errors.New("digital human winning staging output missing or unreadable")
 		}
+		written = n
+		actualSHA = hex.EncodeToString(h.Sum(nil))
+		if strings.TrimSpace(ct) != "" {
+			contentType = ct
+		}
+		loadedFromStage = true
 	}
 
 	if !loadedFromStage {
@@ -1147,10 +1193,10 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 	}
 
 	if !job.IsSegmented && res != nil {
-		if res.OutputBytes > 0 && written != res.OutputBytes {
+		if (putProvider || res.OutputBytes > 0) && written != res.OutputBytes {
 			return "", fmt.Errorf("digital human output byte mismatch: expected %d, got %d", res.OutputBytes, written)
 		}
-		if res.OutputSHA256 != "" && !strings.EqualFold(actualSHA, res.OutputSHA256) {
+		if (putProvider || res.OutputSHA256 != "") && !strings.EqualFold(actualSHA, res.OutputSHA256) {
 			return "", errors.New("digital human output sha256 mismatch")
 		}
 	}

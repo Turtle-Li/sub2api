@@ -3,8 +3,10 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +58,8 @@ type fakeDHJobRepo struct {
 	doneCh                chan string
 	failErr               error
 	failReserve           error
+	recordSubmissionErr   error
+	monthlyLedgerErr      error
 }
 
 func newFakeDHJobRepo() *fakeDHJobRepo {
@@ -175,15 +180,24 @@ func (r *fakeDHJobRepo) RescheduleDigitalHumanReview(_ context.Context, id strin
 	}
 	return nil
 }
-func (r *fakeDHJobRepo) RecordDigitalHumanSubmission(_ context.Context, id string, idx int, provider, native string) error {
+func (r *fakeDHJobRepo) RecordDigitalHumanSubmission(_ context.Context, id string, idx int, provider, native, stageKey string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.recordSubmissionErr != nil {
+		return r.recordSubmissionErr
+	}
 	if idx < 0 {
 		r.jobs[id].NativeID = native
 		r.jobs[id].Provider = provider
+		if stageKey != "" {
+			r.jobs[id].StagedOutputKey = stageKey
+		}
 	} else {
 		r.segments[id][idx].NativeID = native
 		r.segments[id][idx].Provider = provider
+		if stageKey != "" {
+			r.segments[id][idx].StagedOutputKey = stageKey
+		}
 		r.segments[id][idx].State = "submitted"
 	}
 	return nil
@@ -220,10 +234,70 @@ func (r *fakeDHJobRepo) RecordDigitalHumanStitch(_ context.Context, id, key stri
 func (r *fakeDHJobRepo) SumDigitalHumanMonthlyCostUSD(_ context.Context, provider string, _ time.Time) (float64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.monthlyCostByProvider == nil {
-		return 0, nil
+	if r.monthlyLedgerErr != nil {
+		return 0, r.monthlyLedgerErr
 	}
-	return r.monthlyCostByProvider[provider], nil
+	var total float64
+	if r.monthlyCostByProvider != nil {
+		total += r.monthlyCostByProvider[provider]
+	}
+	for _, j := range r.jobs {
+		if j != nil && !j.IsSegmented && j.Provider == provider && j.EstimatedCostUSD > 0 {
+			total += j.EstimatedCostUSD
+		}
+	}
+	for _, segs := range r.segments {
+		for _, seg := range segs {
+			if seg.Provider == provider && seg.EstimatedCostUSD > 0 {
+				total += seg.EstimatedCostUSD
+			}
+		}
+	}
+	return total, nil
+}
+
+func (r *fakeDHJobRepo) QueryDigitalHumanMonthlyLedger(_ context.Context, provider string, _ time.Time) (DigitalHumanMonthlyLedgerSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.monthlyLedgerErr != nil {
+		return DigitalHumanMonthlyLedgerSnapshot{}, r.monthlyLedgerErr
+	}
+	var snap DigitalHumanMonthlyLedgerSnapshot
+	if r.monthlyCostByProvider != nil {
+		snap.SettledUSD += r.monthlyCostByProvider[provider]
+	}
+	for _, j := range r.jobs {
+		if j == nil || j.IsSegmented || j.Provider != provider {
+			continue
+		}
+		if j.EstimatedCostUSD > 0 {
+			snap.SettledUSD += j.EstimatedCostUSD
+		} else if j.State == "pending" || j.State == "submitting" || j.State == "review" {
+			if j.Tier == DigitalHumanTierA1 {
+				snap.InFlightA1++
+			} else {
+				snap.InFlightB1++
+			}
+		}
+	}
+	for jobID, segs := range r.segments {
+		parent := r.jobs[jobID]
+		for _, seg := range segs {
+			if seg.Provider != provider {
+				continue
+			}
+			if seg.EstimatedCostUSD > 0 {
+				snap.SettledUSD += seg.EstimatedCostUSD
+			} else if seg.State == "submitted" || seg.State == "review" || seg.State == "generated" {
+				if parent != nil && parent.Tier == DigitalHumanTierA1 {
+					snap.InFlightA1++
+				} else {
+					snap.InFlightB1++
+				}
+			}
+		}
+	}
+	return snap, nil
 }
 
 type fakeDHObjectStore struct {
@@ -514,6 +588,9 @@ func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
 func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	// Mock HTTPS output + mock worker server (no real network/GPU).
 	outputBytes := []byte("fake-mp4-stream-payload")
+	outputSum := sha256.Sum256(outputBytes)
+	outputSHA := hex.EncodeToString(outputSum[:])
+	objStore := newFakeDHObjectStore()
 	var workerMu sync.Mutex
 	var lastWorkerReq map[string]any
 	workerMode := "ok"
@@ -536,7 +613,22 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch mode {
 			case "ok":
-				_, _ = w.Write([]byte(`{"id":"modal_job_1","output_url":"` + workerSrv.URL + `/output.mp4","duration_sec":10,"billed_sec":35.0,"gpu_name":"H100"}`))
+				if putURL, ok := body["output_put_url"].(string); ok && putURL != "" {
+					if key := strings.TrimPrefix(strings.SplitN(putURL, "?", 2)[0], "https://signed.example.com/"); key != "" {
+						objStore.mu.Lock()
+						objStore.objects[key] = append([]byte(nil), outputBytes...)
+						objStore.mu.Unlock()
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":           "modal_job_1",
+					"output_url":   workerSrv.URL + "/output.mp4",
+					"duration_sec": 10,
+					"billed_sec":   35.0,
+					"gpu_name":     "H100",
+					"bytes":        len(outputBytes),
+					"sha256":       outputSHA,
+				})
 			case "refuse":
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"error":"busy"}`))
@@ -612,7 +704,6 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	billing := NewBillingService(cfg, nil)
 	billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 6.75})
 	repo := newFakeDHJobRepo()
-	objStore := newFakeDHObjectStore()
 	mcStore := &dhTestMediaCloudStore{}
 
 	gw := &OpenAIGatewayService{

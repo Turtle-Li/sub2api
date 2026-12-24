@@ -25,7 +25,7 @@ const dhJobColumns = `id,public_id,COALESCE(native_id,''),user_id,COALESCE(billi
 	hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,
 	account_quota_daily,account_quota_weekly,account_request_count,state,provider,billed_sec,
 	estimated_cost_usd,failure_code,failure_message,review_reason,media_object_key,
-	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at,is_segmented,stitched_stage_key,master_duration_ms,next_poll_at`
+	entry_group_id,COALESCE(studio_request_id::text,''),created_at,updated_at,is_segmented,stitched_stage_key,master_duration_ms,next_poll_at,COALESCE(staged_output_key,'')`
 
 func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 	var j service.DigitalHumanVideoJob
@@ -36,7 +36,7 @@ func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 		&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 		&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 		&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt,
+		&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -240,7 +240,7 @@ func scanDigitalHumanJobRows(rows *sql.Rows) ([]*service.DigitalHumanVideoJob, e
 			&j.HoldAmount, &j.ReferenceAmount, &j.Multiplier, &j.Currency, &j.AccountRate, &j.AccountQuotaCost,
 			&j.AccountQuotaDaily, &j.AccountQuotaWeekly, &j.AccountRequestCount, &j.State, &j.Provider, &j.BilledSec,
 			&j.EstimatedCostUSD, &j.FailureCode, &j.FailureMessage, &j.ReviewReason, &j.MediaObjectKey,
-			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt,
+			&j.EntryGroupID, &j.StudioRequestID, &j.CreatedAt, &j.UpdatedAt, &j.IsSegmented, &j.StitchedStageKey, &j.MasterDurationMS, &j.NextPollAt, &j.StagedOutputKey,
 		); err != nil {
 			return nil, err
 		}
@@ -478,11 +478,11 @@ func (r digitalHumanVideoLedger) PlanDigitalHumanSegments(ctx context.Context, i
 	return tx.Commit()
 }
 
-func (r digitalHumanVideoLedger) RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID string) error {
+func (r digitalHumanVideoLedger) RecordDigitalHumanSubmission(ctx context.Context, id string, index int, provider, nativeID, stagedOutputKey string) error {
 	if index < 0 {
-		return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET provider=$2,native_id=$3,updated_at=NOW() WHERE id=$1 AND state='pending' AND NOT is_segmented AND (native_id IS NULL OR native_id=$3)`, id, provider, nativeID))
+		return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET provider=$2,native_id=$3,staged_output_key=COALESCE(NULLIF($4,''),staged_output_key),updated_at=NOW() WHERE id=$1 AND state='pending' AND NOT is_segmented AND (native_id IS NULL OR native_id=$3)`, id, provider, nativeID, stagedOutputKey))
 	}
-	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_segments SET provider=$3,native_id=$4,state='submitted',updated_at=NOW() WHERE parent_job_id=$1 AND seg_index=$2 AND state='planned'`, id, index, provider, nativeID))
+	return requireDHWrite(r.db.ExecContext(ctx, `UPDATE digital_human_video_segments SET provider=$3,native_id=$4,staged_output_key=COALESCE(NULLIF($5,''),staged_output_key),state='submitted',updated_at=NOW() WHERE parent_job_id=$1 AND seg_index=$2 AND state='planned'`, id, index, provider, nativeID, stagedOutputKey))
 }
 
 func (r digitalHumanVideoLedger) SaveDigitalHumanSegment(ctx context.Context, id string, seg service.DigitalHumanSegment) error {
@@ -513,14 +513,26 @@ func (r digitalHumanVideoLedger) RecordDigitalHumanStitch(ctx context.Context, i
 }
 
 func (r digitalHumanVideoLedger) SumDigitalHumanMonthlyCostUSD(ctx context.Context, provider string, monthStartUTC time.Time) (float64, error) {
-	var total float64
-	err := r.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT SUM(estimated_cost_usd) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND estimated_cost_usd > 0), 0)
-		+ COALESCE((SELECT SUM(s.estimated_cost_usd) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.estimated_cost_usd > 0), 0)`,
-		provider, monthStartUTC.UTC(),
-	).Scan(&total)
+	snap, err := r.QueryDigitalHumanMonthlyLedger(ctx, provider, monthStartUTC)
 	if err != nil {
 		return 0, err
 	}
-	return total, nil
+	return snap.SettledUSD, nil
+}
+
+func (r digitalHumanVideoLedger) QueryDigitalHumanMonthlyLedger(ctx context.Context, provider string, monthStartUTC time.Time) (service.DigitalHumanMonthlyLedgerSnapshot, error) {
+	var snap service.DigitalHumanMonthlyLedgerSnapshot
+	err := r.db.QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT SUM(estimated_cost_usd) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND estimated_cost_usd > 0), 0)
+		+ COALESCE((SELECT SUM(s.estimated_cost_usd) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.estimated_cost_usd > 0), 0),
+		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier='a1_latentsync'), 0)
+		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier='a1_latentsync'), 0),
+		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier <> 'a1_latentsync'), 0)
+		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier <> 'a1_latentsync'), 0)`,
+		provider, monthStartUTC.UTC(),
+	).Scan(&snap.SettledUSD, &snap.InFlightA1, &snap.InFlightB1)
+	if err != nil {
+		return service.DigitalHumanMonthlyLedgerSnapshot{}, err
+	}
+	return snap, nil
 }

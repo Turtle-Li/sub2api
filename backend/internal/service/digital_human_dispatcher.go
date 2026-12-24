@@ -21,21 +21,35 @@ type dhProviderState struct {
 	until time.Time
 }
 
+// DigitalHumanMonthlyLedgerSnapshot summarizes the persisted UTC-month spend
+// and active unbilled in-flight/review jobs for a paid provider (e.g. Modal).
+type DigitalHumanMonthlyLedgerSnapshot struct {
+	SettledUSD float64
+	InFlightA1 int
+	InFlightB1 int
+}
+
 // One dispatcher per process. Reload swaps immutable routes, never accounting
 // state. A dispatch pins its adapter configuration for the entire waterfall.
 type DigitalHumanDispatcher struct {
-	mu            sync.Mutex
-	now           func() time.Time
-	cfg           config.DigitalHumanConfig
-	colabDefaults config.ImageUpscaleConfig
-	providers     map[string]DigitalHumanProvider
-	states        map[string]*dhProviderState
-	month         string
-	spent         float64
-	reserved      float64
-	uncertain     bool
-	events        [dhEventCapacity]OpsDispatchDigitalHumanEvent
-	next, count   int
+	mu                sync.Mutex
+	now               func() time.Time
+	cfg               config.DigitalHumanConfig
+	colabDefaults     config.ImageUpscaleConfig
+	providers         map[string]DigitalHumanProvider
+	states            map[string]*dhProviderState
+	month             string
+	spent             float64
+	reserved          float64
+	uncertain         bool
+	ledgerRequired    bool
+	ledgerSyncFn      func(context.Context, time.Time) (DigitalHumanMonthlyLedgerSnapshot, error)
+	ledgerSyncedMonth string
+	ledgerHealthy     bool
+	ledgerSyncedAt    time.Time
+	ledgerInFlightUSD float64
+	events            [dhEventCapacity]OpsDispatchDigitalHumanEvent
+	next, count       int
 }
 
 func NewDigitalHumanDispatcher(c config.DigitalHumanConfig, up ...config.ImageUpscaleConfig) (*DigitalHumanDispatcher, error) {
@@ -182,7 +196,138 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 func (d *DigitalHumanDispatcher) rollMonth(now time.Time) {
 	if m := now.UTC().Format("2006-01"); m != d.month {
 		d.month, d.spent, d.uncertain = m, 0, false
+		d.ledgerHealthy = false
+		d.ledgerInFlightUSD = 0
 	}
+}
+
+// RequireModalLedger forces Modal admission to fail closed unless a current-month
+// durable ledger snapshot has been synced cleanly.
+func (d *DigitalHumanDispatcher) RequireModalLedger() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ledgerRequired = true
+	d.mu.Unlock()
+}
+
+// SetModalLedgerSync registers the durable monthly spend + in-flight ledger
+// query used to enforce Modal's hard budget across restarts and blue-green
+// handovers. Once registered, Modal admission fails closed on ledger errors.
+func (d *DigitalHumanDispatcher) SetModalLedgerSync(fn func(context.Context, time.Time) (DigitalHumanMonthlyLedgerSnapshot, error)) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ledgerRequired = true
+	d.ledgerSyncFn = fn
+	d.ledgerHealthy = false
+	d.mu.Unlock()
+}
+
+// EnsureModalLedgerSync binds fn once if no ledger sync function is set yet.
+func (d *DigitalHumanDispatcher) EnsureModalLedgerSync(fn func(context.Context, time.Time) (DigitalHumanMonthlyLedgerSnapshot, error)) {
+	if d == nil || fn == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ledgerRequired = true
+	if d.ledgerSyncFn == nil {
+		d.ledgerSyncFn = fn
+		d.ledgerHealthy = false
+	}
+	d.mu.Unlock()
+}
+
+// MarkModalLedgerUnavailable marks the durable ledger unhealthy so subsequent
+// Modal admissions fail closed until a fresh sync succeeds.
+func (d *DigitalHumanDispatcher) MarkModalLedgerUnavailable() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ledgerHealthy = false
+	d.mu.Unlock()
+}
+
+// ApplyModalLedgerSnapshot reconciles the persisted UTC-month Modal spend and
+// unbilled in-flight/review reservations into the dispatcher's hard budget gate.
+func (d *DigitalHumanDispatcher) ApplyModalLedgerSnapshot(monthUTC string, snap DigitalHumanMonthlyLedgerSnapshot) bool {
+	if d == nil || math.IsNaN(snap.SettledUSD) || math.IsInf(snap.SettledUSD, 0) || snap.SettledUSD < 0 {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	d.rollMonth(now)
+	if monthUTC != "" && monthUTC != d.month {
+		return false
+	}
+	if snap.SettledUSD > d.spent {
+		d.spent = snap.SettledUSD
+	}
+	inFlightA1 := max(0, snap.InFlightA1)
+	inFlightB1 := max(0, snap.InFlightB1)
+	d.ledgerInFlightUSD = float64(inFlightA1)*dhModalReserveUSD(d.cfg, DigitalHumanLatentSync) +
+		float64(inFlightB1)*dhModalReserveUSD(d.cfg, DigitalHumanInfiniteTalk)
+	d.ledgerSyncedMonth = d.month
+	d.ledgerHealthy = true
+	d.ledgerSyncedAt = now
+	return true
+}
+
+// SyncModalLedger queries the registered durable ledger outside d.mu and updates
+// the hard budget gate. Any query failure marks the ledger unhealthy (fail-closed).
+func (d *DigitalHumanDispatcher) SyncModalLedger(ctx context.Context) error {
+	if d == nil {
+		return errors.New("digital_human: dispatcher unavailable")
+	}
+	d.mu.Lock()
+	fn := d.ledgerSyncFn
+	now := d.now()
+	d.rollMonth(now)
+	month := d.month
+	d.mu.Unlock()
+	if fn == nil {
+		d.MarkModalLedgerUnavailable()
+		return errors.New("digital_human: modal budget ledger not configured")
+	}
+	utc := now.UTC()
+	monthStart := time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
+	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	snap, err := fn(qCtx, monthStart)
+	if err != nil {
+		d.MarkModalLedgerUnavailable()
+		return err
+	}
+	if !d.ApplyModalLedgerSnapshot(month, snap) {
+		d.MarkModalLedgerUnavailable()
+		return errors.New("digital_human: invalid modal budget ledger snapshot")
+	}
+	return nil
+}
+
+func dhEngineForTier(tier DigitalHumanTier) DigitalHumanEngine {
+	if tier == DigitalHumanTierA1 {
+		return DigitalHumanLatentSync
+	}
+	return DigitalHumanInfiniteTalk
+}
+
+// dhEffectiveModalCostUSD enforces a conservative 70% engine-rate floor on
+// reported Modal costs across both live dispatch and reconciler recovery so
+// under-reported or zero worker estimates cannot bypass the hard monthly cap.
+func dhEffectiveModalCostUSD(c config.DigitalHumanConfig, engine DigitalHumanEngine, billedSec, reportedUSD float64) float64 {
+	expected := 0.0
+	if billedSec > 0 && !math.IsNaN(billedSec) && !math.IsInf(billedSec, 0) {
+		expected = billedSec * dhModalRateForEngine(c, engine)
+	}
+	if reportedUSD <= 0 || math.IsNaN(reportedUSD) || math.IsInf(reportedUSD, 0) || (expected > 0 && reportedUSD < expected*0.7) {
+		return expected
+	}
+	return reportedUSD
 }
 
 func (d *DigitalHumanDispatcher) record(now time.Time, tier DigitalHumanTier, provider, code string, uncertain bool) {
@@ -231,9 +376,9 @@ func dhProviderMinRequiredWindow(c config.DigitalHumanConfig, name string) time.
 	default:
 		return 0
 	}
-	// Require enough remaining deadline for a realistic render + archive window
-	// before starting paid compute so Core never abandons a live paid job.
-	minSec := min(provSec, 900)
+	// Require the full configured provider timeout plus archive headroom before
+	// starting paid compute so Core never abandons a live paid job mid-flight.
+	minSec := provSec
 	if minSec <= 0 {
 		minSec = 300
 	}
@@ -241,11 +386,21 @@ func dhProviderMinRequiredWindow(c config.DigitalHumanConfig, name string) time.
 }
 
 func (d *DigitalHumanDispatcher) begin(ctx context.Context, p DigitalHumanProvider, r DigitalHumanRequest, c config.DigitalHumanConfig, hasNext bool) (float64, *DigitalHumanError) {
+	name := p.Name()
+	if name == "modal" && p.Enabled() {
+		d.mu.Lock()
+		now := d.now()
+		d.rollMonth(now)
+		needSync := d.ledgerRequired && (!d.ledgerHealthy || d.ledgerSyncedMonth != d.month || now.Sub(d.ledgerSyncedAt) > 5*time.Second)
+		d.mu.Unlock()
+		if needSync {
+			_ = d.SyncModalLedger(ctx)
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
 	d.rollMonth(now)
-	name := p.Name()
 	state := d.states[name]
 	code := ""
 	var reserve float64
@@ -259,13 +414,16 @@ func (d *DigitalHumanDispatcher) begin(ctx context.Context, p DigitalHumanProvid
 			}
 		}
 	}
+	committedModal := d.spent + math.Max(d.reserved, d.ledgerInFlightUSD)
 	switch {
 	case code != "":
 	case !p.Enabled():
 		code = "DISABLED"
 	case now.Before(state.until):
 		code = "COOLDOWN"
-	case name == "modal" && (d.uncertain || d.spent+d.reserved >= d.cfg.ModalMonthlyFreeBudgetUSD || d.spent+d.reserved+reserve > d.cfg.ModalMonthlyFreeBudgetUSD):
+	case name == "modal" && d.ledgerRequired && (!d.ledgerHealthy || d.ledgerSyncedMonth != d.month):
+		code = "BUDGET_LEDGER_UNSYNCED"
+	case name == "modal" && (d.uncertain || committedModal >= d.cfg.ModalMonthlyFreeBudgetUSD || committedModal+reserve > d.cfg.ModalMonthlyFreeBudgetUSD):
 		code = "BUDGET_EXHAUSTED"
 	}
 	if code != "" {
@@ -324,7 +482,7 @@ func dhMayAdvance(e *DigitalHumanError) bool {
 		return false
 	}
 	switch e.Code {
-	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "PRESIGN_FAILED", "COLAB_FAILED":
+	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "BUDGET_LEDGER_UNSYNCED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "PRESIGN_FAILED", "COLAB_FAILED":
 		return true
 	}
 	return false
@@ -362,6 +520,7 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 						failure = &DigitalHumanError{Provider: name, Code: "PRESIGN_FAILED", RetryableNextProvider: true}
 					} else {
 						attemptStageKey = stageKey
+						attemptReq.outputStageKey = stageKey
 						attemptReq.OutputPutURL = putURL
 						attemptReq.isolatedOutputAttempt = true
 					}
@@ -369,6 +528,7 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 			} else {
 				// Non-PUT providers (e.g. RunningHub, 302.ai) must never inherit a
 				// sibling attempt's staging output key/URL.
+				attemptReq.outputStageKey = ""
 				attemptReq.OutputPutURL = ""
 				attemptReq.isolatedOutputAttempt = false
 			}
@@ -386,12 +546,7 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 					result.OutputStageKey = attemptStageKey
 				}
 				if name == "modal" {
-					expected := result.BilledSec * dhModalRateForEngine(c, r.Engine)
-					// Validate worker-reported cost against the engine baseline so a
-					// faulty/low report cannot bypass the monthly free-budget cap.
-					if result.EstimatedCostUSD <= 0 || math.IsNaN(result.EstimatedCostUSD) || math.IsInf(result.EstimatedCostUSD, 0) || (expected > 0 && result.EstimatedCostUSD < expected*0.7) {
-						result.EstimatedCostUSD = expected
-					}
+					result.EstimatedCostUSD = dhEffectiveModalCostUSD(c, r.Engine, result.BilledSec, result.EstimatedCostUSD)
 				}
 				d.finish(name, r.Tier, reserve, result, nil, false)
 				return result, nil

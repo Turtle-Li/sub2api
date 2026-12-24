@@ -223,14 +223,49 @@ type mediaCloudPutPresigner interface {
 // PresignDigitalHumanOutputPut optionally mints a short-lived PUT URL so workers
 // that support direct upload can deposit MP4 output directly into private staging.
 func (s *MediaCloudService) PresignDigitalHumanOutputPut(ctx context.Context, userID int64, jobID string) (string, string, error) {
-	if !s.DigitalAssetObjectStoreEnabled() || userID <= 0 || strings.TrimSpace(jobID) == "" {
+	return s.presignDigitalHumanOutputKey(ctx, userID, jobID, fmt.Sprintf("output_%s.mp4", uuid.NewString()))
+}
+
+// PresignDigitalHumanAttemptOutputPut mints an attempt-isolated PUT URL strictly
+// scoped under <stagingPrefix>/u<userID>/<jobID>/ so ownership checks and crash
+// recovery use the exact persisted key without ever mutating the jobID directory.
+func (s *MediaCloudService) PresignDigitalHumanAttemptOutputPut(ctx context.Context, userID int64, jobID, attemptTag string, attempt int) (string, string, error) {
+	if attempt <= 0 {
+		attempt = 1
+	}
+	tag := sanitizeDigitalHumanStageToken(attemptTag)
+	if tag == "" {
+		tag = "worker"
+	}
+	filename := fmt.Sprintf("attempt_%s_a%d_%s.mp4", tag, attempt, uuid.NewString())
+	return s.presignDigitalHumanOutputKey(ctx, userID, jobID, filename)
+}
+
+func sanitizeDigitalHumanStageToken(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (s *MediaCloudService) presignDigitalHumanOutputKey(ctx context.Context, userID int64, jobID, filename string) (string, string, error) {
+	jobID = strings.TrimSpace(jobID)
+	if !s.DigitalAssetObjectStoreEnabled() || userID <= 0 || jobID == "" || strings.ContainsAny(jobID, "/\\") || strings.Contains(jobID, "..") {
 		return "", "", ErrMediaCloudUnavailable
 	}
 	signer, ok := s.objectStore.(mediaCloudPutPresigner)
 	if !ok || signer == nil {
 		return "", "", ErrMediaCloudUnavailable
 	}
-	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/output_%s.mp4", userID, strings.TrimSpace(jobID), uuid.NewString()))
+	key := path.Join(s.digitalHumanStagingPrefix(), fmt.Sprintf("u%d/%s/%s", userID, jobID, filename))
 	putURL, err := signer.PresignPut(ctx, key, 3*time.Hour)
 	if err != nil || strings.TrimSpace(putURL) == "" {
 		return "", "", ErrMediaCloudUnavailable

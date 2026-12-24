@@ -886,6 +886,76 @@ func TestOpenAIGatewayHandlerImages_ReplaySafetyMatrix(t *testing.T) {
 			},
 			wantIDs: []int64{251},
 		},
+		{
+			name:     "R3-01 official truncated oversized 429 never replays",
+			accounts: []service.Account{official, sub},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("r", 3*1024*1024)))}, nil
+			},
+			wantIDs: []int64{267},
+		},
+		{
+			name: "R3-01 oauth unknown SSE error never replays",
+			accounts: []service.Account{
+				{
+					ID: 301, Name: "oauth-1", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+					Status: service.StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{"access_token": "tok-1"},
+				},
+				{
+					ID: 302, Name: "oauth-2", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+					Status: service.StatusActive, Schedulable: true, Priority: 2,
+					Credentials: map[string]any{"access_token": "tok-2"},
+				},
+			},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"error\",\"error\":{\"type\":\"mystery_error\",\"code\":\"unknown_glitch\",\"message\":\"something happened\"}}\n\n")),
+				}, nil
+			},
+			wantIDs: []int64{301},
+		},
+		{
+			name: "R3-01 oauth response.failed with output marker never replays",
+			accounts: []service.Account{
+				{
+					ID: 303, Name: "oauth-3", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+					Status: service.StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{"access_token": "tok-3"},
+				},
+				{
+					ID: 304, Name: "oauth-4", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+					Status: service.StatusActive, Schedulable: true, Priority: 2,
+					Credentials: map[string]any{"access_token": "tok-4"},
+				},
+			},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_1\"}],\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"late failure\"}}}\n\n")),
+				}, nil
+			},
+			wantIDs: []int64{303},
+		},
+		{
+			name:     "R3-03 top-level content_filter with unsupported size message never replays",
+			accounts: []service.Account{rainflow, official},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":"content_filter","message":"unsupported image size"}`))}, nil
+			},
+			wantIDs: []int64{251},
+		},
+		{
+			name:     "R3-03 Chinese policy refusal with param=size never replays",
+			accounts: []service.Account{rainflow, official},
+			fn: func(int64) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","param":"size","message":"内容政策拒绝：不支持此尺寸"}}`))}, nil
+			},
+			wantIDs: []int64{251},
+		},
 	}
 
 	for _, tc := range noReplayCases {

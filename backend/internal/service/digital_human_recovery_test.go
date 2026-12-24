@@ -4,6 +4,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -91,7 +94,7 @@ func TestDigitalHumanSubmissionRecordedBeforeFirstPoll(t *testing.T) {
 			d, err := NewDigitalHumanDispatcher(c)
 			require.NoError(t, err)
 			req := dhTestRequest()
-			req.onSubmission = func(provider, id string) error {
+			req.onSubmission = func(provider, id, _ string) error {
 				require.Equal(t, "runninghub", provider)
 				require.Equal(t, "receipt", id)
 				recorded.Add(1)
@@ -102,7 +105,7 @@ func TestDigitalHumanSubmissionRecordedBeforeFirstPoll(t *testing.T) {
 			require.Equal(t, int32(1), recorded.Load())
 			require.Positive(t, polls.Load())
 			previous := polls.Load()
-			req.onSubmission = func(string, string) error { return errors.New("ledger unavailable") }
+			req.onSubmission = func(string, string, string) error { return errors.New("ledger unavailable") }
 			_, err = d.Dispatch(context.Background(), req)
 			var de *DigitalHumanError
 			require.ErrorAs(t, err, &de)
@@ -372,10 +375,34 @@ func TestDigitalHumanI2VPartialFailureKeepsPaidSegment(t *testing.T) {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		t.Skip("ffprobe unavailable")
 	}
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "first.mp4")
+	_, err := runFFmpegCmd(ctx, "ffmpeg", time.Minute, "-y", "-f", "lavfi", "-i", "color=c=gray:s=160x160:d=32:r=25", "-c:v", "libx264", "-preset", "ultrafast", file)
+	require.NoError(t, err)
+	fileBytes, err := os.ReadFile(file)
+	require.NoError(t, err)
+	fileSum := sha256.Sum256(fileBytes)
+	fileSHA := hex.EncodeToString(fileSum[:])
+	objects := newFakeDHObjectStore()
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		if calls.Add(1) == 1 {
-			_, _ = io.WriteString(w, `{"output_url":"https://media.example/first.mp4","billed_sec":31,"estimated_cost_usd":0.34}`)
+			if putURL, ok := body["output_put_url"].(string); ok && putURL != "" {
+				if key := strings.TrimPrefix(strings.SplitN(putURL, "?", 2)[0], "https://signed.example.com/"); key != "" {
+					objects.mu.Lock()
+					objects.objects[key] = append([]byte(nil), fileBytes...)
+					objects.mu.Unlock()
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"output_url":         "https://media.example/first.mp4",
+				"billed_sec":         31,
+				"estimated_cost_usd": 0.34,
+				"bytes":              len(fileBytes),
+				"sha256":             fileSHA,
+			})
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -388,17 +415,12 @@ func TestDigitalHumanI2VPartialFailureKeepsPaidSegment(t *testing.T) {
 	cfg.DigitalHuman.PPIOEnabled = false
 	d, err := NewDigitalHumanDispatcher(cfg.DigitalHuman)
 	require.NoError(t, err)
-	ctx := context.Background()
-	file := filepath.Join(t.TempDir(), "first.mp4")
-	_, err = runFFmpegCmd(ctx, "ffmpeg", time.Minute, "-y", "-f", "lavfi", "-i", "color=c=gray:s=160x160:d=32:r=25", "-c:v", "libx264", "-preset", "ultrafast", file)
-	require.NoError(t, err)
 	prev := dhMediaFetch
 	defer func() { dhMediaFetch = prev }()
 	dhMediaFetch = func(*http.Request) (*http.Response, error) {
 		f, err := os.Open(file)
 		return &http.Response{StatusCode: 200, Body: f}, err
 	}
-	objects := newFakeDHObjectStore()
 	gw := &OpenAIGatewayService{cfg: cfg, mediaCloud: NewMediaCloudService(&dhTestMediaCloudStore{}, objects, nil, cfg)}
 	repo := newFakeDHJobRepo()
 	j := DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{ID: "parent", UserID: 1, Seconds: 61, State: "pending"}, InputKind: DigitalHumanInputPortraitImage}

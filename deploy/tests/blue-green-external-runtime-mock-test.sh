@@ -1723,6 +1723,34 @@ assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN=mod
 assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN=modal-secret-fixture'
 assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
 
+# Full expected-set drift check (R3-12): when only DIGITAL_HUMAN_MODAL_TOKEN is
+# overridden, a precreated candidate whose inherited sibling key
+# DIGITAL_HUMAN_RUNNINGHUB_API_KEY has drifted (or been dropped) must NEVER be reused.
+sed -i.bak 's/^DIGITAL_HUMAN_RUNNINGHUB_API_KEY=.*/DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-drifted-stale-fixture/' "$(state_path sub2api-green)/env"
+rm -f "$(state_path sub2api-green)/env.bak"
+: >"$CALLS"
+if DIGITAL_HUMAN_MODAL_TOKEN='modal-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'precreated container with drifted inherited sibling Digital Human credential was mistakenly reused'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" 'rh-drifted-stale-fixture'
+assert_not_contains "$OUTPUT" 'rh-inherited-fixture'
+assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
+
+# Even with NO forward Digital Human overrides set, an unexpected/drifted
+# managed credential left in a stale precreated candidate must refuse reuse.
+rm -rf "$(state_path sub2api-green)"
+if ! DIGITAL_HUMAN_MODAL_TOKEN='modal-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  sed -n '1,200p' "$OUTPUT" >&2
+  fail 'recreate before no-override drift test failed'
+fi
+: >"$CALLS"
+if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'precreated container retaining unrequested DIGITAL_HUMAN_MODAL_TOKEN was mistakenly reused when source lacked it'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
+
 # Explicit revocation via SUB2API_DIGITAL_HUMAN_REVOKE_KEYS refuses stale reuse and strips on recreate.
 printf '%s\n' 'DIGITAL_HUMAN_MODAL_TOKEN=modal-old-source-fixture' >>"$(state_path sub2api)/env"
 if SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then

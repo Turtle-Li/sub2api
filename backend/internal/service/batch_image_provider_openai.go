@@ -1097,7 +1097,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
 	respBody []byte,
 	completeBody bool,
 ) bool {
-	if openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
+	if !completeBody || openAIImageBodyHasResultMarker(respBody) || isOpenAIImageSafetyRefusal(respBody) {
 		return false
 	}
 	if isOpenAIImagesInsufficientBalance(respBody) {
@@ -1114,7 +1114,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
 		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 		return true
 	case http.StatusBadRequest:
-		if s != nil && s.accountRepo != nil && account != nil && completeBody {
+		if s != nil && s.accountRepo != nil && account != nil {
 			if account.IsOpenAICompatible() && isOpenAICompatibleModelNotFound400(respBody) {
 				return true
 			}
@@ -1124,7 +1124,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
 		}
 		return false
 	case http.StatusRequestTimeout, http.StatusServiceUnavailable:
-		if completeBody && isOpenAIImageExplicitPreExecutionRejectionBody(statusCode, respBody) {
+		if isOpenAIImageExplicitPreExecutionRejectionBody(statusCode, respBody) {
 			return true
 		}
 	}
@@ -1132,7 +1132,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
 	// complete gateway error responses (408/502/503/504/520-524) when no result
 	// marker or safety refusal is present. Official OpenAI endpoints must never
 	// blindly replay on ambiguous 5xx/524 responses.
-	if s != nil && s.accountRepo != nil && completeBody && isOpenAIImageThirdPartyRelayAccount(account) &&
+	if s != nil && s.accountRepo != nil && isOpenAIImageThirdPartyRelayAccount(account) &&
 		isOpenAIImageRelayGatewayFailoverStatus(statusCode) {
 		return true
 	}
@@ -1144,6 +1144,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIImageHTTPResponse(
 // any same-account retry or cross-account failover.
 func IsOpenAIImageFailoverAllowed(account *Account, failover *UpstreamFailoverError) bool {
 	if failover == nil {
+		return false
+	}
+	if failover.ResponseHeaders != nil && failover.ResponseHeaders.Get(openAIImagesIncompleteErrorBodyHeader) == "1" {
 		return false
 	}
 	if openAIImageBodyHasResultMarker(failover.ResponseBody) || isOpenAIImageSafetyRefusal(failover.ResponseBody) {
@@ -1247,7 +1250,7 @@ func isOpenAIImageAccountFailoverEligible(account *Account, err error, recorderC
 	}
 	var upErr *OpenAIImagesUpstreamError
 	if errors.As(err, &upErr) {
-		if upErr.HasResultMarker || upErr.SafetyRefusal || !upErr.UpstreamResponseComplete || upErr.FromPassthroughRule || upErr.RawUpstreamStatusCode <= 0 {
+		if upErr.NonReplayable || upErr.HasResultMarker || upErr.SafetyRefusal || !upErr.UpstreamResponseComplete || upErr.FromPassthroughRule || upErr.RawUpstreamStatusCode <= 0 {
 			return false
 		}
 		switch upErr.RawUpstreamStatusCode {

@@ -550,13 +550,14 @@ func TestDigitalHumanReconcilerModalPrivateStagingRecoveryAndLedgerSync(t *testi
 	repo.monthlyCostByProvider = map[string]float64{"modal": 19.25}
 	now := time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
 
+	stageKey := "digital-human-staging/u10/mjob-ok/output_modal_attempt2.mp4"
 	repo.jobs["mjob-ok"] = &DigitalHumanVideoJob{
 		DurableVideoJob: DurableVideoJob{
 			ID: "mjob-ok", PublicID: "dhv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			NativeID: "modal-ok", Model: DigitalHumanModelLatentSyncLite,
 			Seconds: 30, State: "review", UserID: 10, CreatedAt: now.Add(-15 * time.Minute),
 		},
-		Provider: "modal", Size: "original", UpdatedAt: now.Add(-5 * time.Minute),
+		Tier: DigitalHumanTierA1, Provider: "modal", Size: "original", StagedOutputKey: stageKey, UpdatedAt: now.Add(-5 * time.Minute),
 	}
 	repo.jobs["mjob-fail"] = &DigitalHumanVideoJob{
 		DurableVideoJob: DurableVideoJob{
@@ -576,7 +577,6 @@ func TestDigitalHumanReconcilerModalPrivateStagingRecoveryAndLedgerSync(t *testi
 	}
 
 	objStore := newFakeDHObjectStore()
-	stageKey := "digital-human-staging/u10/mjob-ok/output_modal_attempt2.mp4"
 	objStore.objects[stageKey] = payload
 
 	cfg := &config.Config{DigitalHuman: dhCfg}
@@ -607,7 +607,7 @@ func TestDigitalHumanReconcilerModalPrivateStagingRecoveryAndLedgerSync(t *testi
 	require.Equal(t, "review", repo.jobs["mjob-run"].State)
 	require.Contains(t, objStore.deleted, stageKey, "recovered Modal staging object should be cleaned up")
 
-	// DB monthly ledger sync must restore spent USD into the fresh dispatcher.
+	// DB monthly ledger sync must restore historical spend ($19.25) plus the newly recovered job ($0.16).
 	snap := dispatcher.Snapshot()
-	require.InDelta(t, 19.25, snap.ModalSpentUSD, 1e-6)
+	require.InDelta(t, 19.41, snap.ModalSpentUSD, 1e-6)
 }

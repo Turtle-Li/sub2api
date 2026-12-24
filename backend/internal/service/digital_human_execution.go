@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -20,12 +19,22 @@ func dhPersist(write func(context.Context) error) error {
 	}
 	return err
 }
-func dhSubmissionRecorder(repo DigitalHumanVideoJobRepository, id string, index int, accepted *atomic.Bool) func(string, string) error {
-	return func(provider, nativeID string) error {
+func dhSubmissionRecorder(repo DigitalHumanVideoJobRepository, id string, index int, accepted *atomic.Bool) func(string, string, string) error {
+	return func(provider, nativeID, stageKey string) error {
 		accepted.Store(true)
-		return dhPersist(func(ctx context.Context) error {
-			return repo.RecordDigitalHumanSubmission(ctx, id, index, provider, nativeID)
-		})
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			lastErr = dhPersist(func(ctx context.Context) error {
+				return repo.RecordDigitalHumanSubmission(ctx, id, index, provider, nativeID, stageKey)
+			})
+			if lastErr == nil {
+				return nil
+			}
+			if attempt == 0 {
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+		return lastErr
 	}
 }
 
@@ -132,7 +141,7 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 		req.onSubmission = dhSubmissionRecorder(repo, job.ID, -1, &accepted)
 		if s.mediaCloud != nil {
 			req.prepareOutputPut = func(pCtx context.Context, provider string, attempt int) (string, string, error) {
-				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanOutputPut(pCtx, job.UserID, fmt.Sprintf("%s_%s_a%d", job.ID, provider, attempt))
+				keyOut, putOut, putErr := s.mediaCloud.PresignDigitalHumanAttemptOutputPut(pCtx, job.UserID, job.ID, provider, attempt)
 				if putErr != nil || putOut == "" {
 					return "", "", putErr
 				}

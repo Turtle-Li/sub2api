@@ -944,6 +944,43 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 					statusCode: http.StatusBadGateway,
 					body:       strings.Repeat("y", 3*1024*1024),
 				},
+				{
+					name:       "R3-01 official truncated oversized 429 never replays",
+					start:      official,
+					statusCode: http.StatusTooManyRequests,
+					body:       strings.Repeat("r", 3*1024*1024),
+				},
+				{
+					name: "R3-02 rainflow 502 with result marker and custom_error_codes never replays",
+					start: Account{
+						ID:          251,
+						Name:        "rainflow-custom-err",
+						Platform:    PlatformOpenAI,
+						Type:        AccountTypeAPIKey,
+						Status:      StatusActive,
+						Schedulable: true,
+						Priority:    1,
+						Extra: map[string]any{
+							"custom_error_codes_enabled": true,
+							"custom_error_codes":         []any{429},
+						},
+						Credentials: rainflow.Credentials,
+					},
+					statusCode: http.StatusBadGateway,
+					body:       `{"data":[{"b64_json":"aW1hZ2U="}]}`,
+				},
+				{
+					name:       "R3-03 top-level content_filter with unsupported image size never replays",
+					start:      rainflow,
+					statusCode: http.StatusBadRequest,
+					body:       `{"code":"content_filter","message":"unsupported image size"}`,
+				},
+				{
+					name:       "R3-03 Chinese policy refusal with param=size never replays",
+					start:      rainflow,
+					statusCode: http.StatusBadRequest,
+					body:       `{"error":{"type":"invalid_request_error","param":"size","message":"内容政策拒绝：不支持此尺寸"}}`,
+				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					var calls int
