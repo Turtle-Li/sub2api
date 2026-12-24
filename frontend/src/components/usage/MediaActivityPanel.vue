@@ -392,6 +392,10 @@
                       <circle cx="8.5" cy="9.5" r="1.5" />
                       <path stroke-linecap="round" stroke-linejoin="round" d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18" />
                     </svg>
+                    <svg v-else-if="item.operation_label === 'digital_human'" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                      <circle cx="12" cy="9" r="4" />
+                      <path d="M5 21a7 7 0 0 1 14 0M2 8V3h5m10 0h5v5" />
+                    </svg>
                     <!-- Video -->
                     <svg v-else-if="item.operation_label === 'video'" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
                       <rect x="3" y="6" width="13" height="12" rx="2" />
@@ -479,6 +483,7 @@
 
               <!-- Specs & Output Summary (Admin dedicated exposed column) -->
               <div v-if="mode === 'admin'" class="min-w-0" data-testid="media-admin-specs-col">
+                <DigitalHumanDispatch v-if="resolvedItem(item).digital_human_dispatch" compact :data="resolvedItem(item).digital_human_dispatch!" :is-en="isEn" />
                 <div
                   v-if="adminSpecChips(item).length > 0"
                   class="flex flex-wrap items-center gap-1"
@@ -742,7 +747,7 @@
                       <span aria-hidden="true">↗</span>
                     </router-link>
                     <router-link
-                      v-else-if="item.operation_label === 'video'"
+                      v-else-if="item.operation_label === 'video' || item.operation_label === 'digital_human'"
                       to="/video-studio"
                       class="inline-flex items-center gap-1 rounded-full border border-gray-200 px-2 py-0.5 text-[10.5px] text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
                       @click.stop
@@ -801,6 +806,7 @@
                       {{ item.model || '—' }}
                       <span v-if="mode === 'admin'"> · {{ item.username || item.user_email || `#${item.user_id}` }}</span>
                     </span>
+                    <DigitalHumanDispatch v-if="mode === 'admin' && resolvedItem(item).digital_human_dispatch" compact :data="resolvedItem(item).digital_human_dispatch!" :is-en="isEn" />
                     <span
                       v-for="chip in primaryMetaChips(item)"
                       :key="chip.key"
@@ -1021,6 +1027,21 @@
 
             <!-- Admin Mode: Full Diagnostic 3-Column Inspector -->
             <div v-else class="border-l-2 border-violet-500/60 pl-3.5">
+              <DigitalHumanDispatch
+                v-if="mode === 'admin' && resolvedItem(item).digital_human_dispatch"
+                :data="resolvedItem(item).digital_human_dispatch!"
+                :is-en="isEn"
+                :loading="detailLoading.has(rowKey(item))"
+                :refreshable="needsRefresh(resolvedItem(item))"
+                :copied="copiedKey === `dh-${item.id}`"
+                @copy="copyText($event, `dh-${item.id}`)"
+                @refresh="loadDetail(item)"
+              />
+              <div v-else-if="mode === 'admin' && needsRefresh(resolvedItem(item))" class="mb-2 flex justify-end">
+                <button type="button" class="btn btn-secondary btn-sm text-xs" :disabled="detailLoading.has(rowKey(item))" @click.stop="loadDetail(item)">
+                  {{ isEn ? 'Refresh live status' : '刷新实时状态' }}
+                </button>
+              </div>
               <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <!-- Column 1: Execution & Source Context -->
                 <dl class="space-y-2">
@@ -1156,7 +1177,7 @@
                     {{ isEn ? 'No external resource generated (rejected before dispatch).' : '未生成外部任务资源（提交前置拦截或同步流式调用）。' }}
                   </div>
 
-                  <div v-if="detailLoadingKey === rowKey(item)" class="pt-1 text-[11px] text-gray-400 dark:text-zinc-500">
+                  <div v-if="detailLoading.has(rowKey(item))" class="pt-1 text-[11px] text-gray-400 dark:text-zinc-500">
                     {{ isEn ? 'Syncing detail…' : '正在同步最新详情…' }}
                   </div>
                 </div>
@@ -1195,6 +1216,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
+import DigitalHumanDispatch from './DigitalHumanDispatch.vue'
 import {
   mediaActivityAPI,
   type MediaActivityEntry,
@@ -1227,6 +1249,7 @@ const operationOptions = computed<SelectOption[]>(() => [
   { value: '', label: isEn.value ? 'All Capabilities' : '全部能力' },
   { value: 'image', label: isEn.value ? 'Image' : '生图' },
   { value: 'video', label: isEn.value ? 'Video' : '视频' },
+  { value: 'digital_human', label: isEn.value ? 'Digital Human' : '数字人' },
   { value: 'tts', label: isEn.value ? 'TTS' : 'TTS 配音' },
   { value: 'bgm', label: isEn.value ? 'BGM' : 'BGM 配乐' },
   { value: 'voice_enroll', label: isEn.value ? 'Voice Clone' : '声音克隆' },
@@ -1288,7 +1311,7 @@ const statsLoading = ref(false)
 
 const expandedKey = ref<string | null>(null)
 const detailCache = reactive<Record<string, MediaActivityEntry>>({})
-const detailLoadingKey = ref<string | null>(null)
+const detailLoading = reactive(new Set<string>())
 const copiedKey = ref('')
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -1312,7 +1335,23 @@ function isExpanded(item: MediaActivityEntry): boolean {
 }
 
 function resolvedItem(item: MediaActivityEntry): MediaActivityEntry {
-  return detailCache[rowKey(item)] || item
+  return props.mode === 'admin' ? detailCache[rowKey(item)] || item : item
+}
+
+function normalizeActivity(item: MediaActivityEntry): MediaActivityEntry {
+  const row = { ...item }
+  if (row.operation_label === 'video' && /^dh-/i.test(row.model || '')) {
+    row.operation_label = 'digital_human'
+    row.operation = 7
+  }
+  if (props.mode === 'user') delete row.digital_human_dispatch
+  return row
+}
+
+function needsRefresh(item: MediaActivityEntry) {
+  const state = item.digital_human_dispatch?.state
+  return state ? ['pending', 'submitting', 'review'].includes(state)
+    : ['in_progress', 'pending_reconcile', 'review'].includes(item.status_label)
 }
 
 async function toggleExpand(item: MediaActivityEntry) {
@@ -1323,19 +1362,25 @@ async function toggleExpand(item: MediaActivityEntry) {
   }
   expandedKey.value = key
 
-  if (props.mode === 'admin' && !detailCache[key]) {
+  if (!detailCache[key] || needsRefresh(resolvedItem(item))) await loadDetail(item)
+}
+
+async function loadDetail(item: MediaActivityEntry) {
+  const key = rowKey(item)
+  if (props.mode === 'admin' && !detailLoading.has(key)) {
     const gen = requestGen
-    detailLoadingKey.value = key
+    detailLoading.add(key)
     try {
       const detail = await mediaActivityAPI.getAdminDetail(item.id, item.created_at)
       if (gen !== requestGen || unmounted) return
-      detailCache[key] = detail
+      const current = normalizeActivity(detail)
+      detailCache[key] = current
+      const index = items.value.findIndex(row => rowKey(row) === key)
+      if (index >= 0 && current.digital_human_dispatch) items.value[index] = current
     } catch {
       // Keep row snapshot if detail lookup fails.
     } finally {
-      if (gen === requestGen && detailLoadingKey.value === key) {
-        detailLoadingKey.value = null
-      }
+      if (gen === requestGen) detailLoading.delete(key)
     }
   }
 }
@@ -1403,7 +1448,7 @@ async function reloadAll() {
   nextCursor.value = ''
   hasMore.value = false
   expandedKey.value = null
-  detailLoadingKey.value = null
+  detailLoading.clear()
   for (const key of Object.keys(detailCache)) {
     delete detailCache[key]
   }
@@ -1422,7 +1467,7 @@ async function reloadAll() {
   if (signal.aborted || gen !== requestGen || unmounted) return
 
   if (listRes.status === 'fulfilled') {
-    items.value = listRes.value.items || []
+    items.value = (listRes.value.items || []).map(normalizeActivity)
     nextCursor.value = listRes.value.next_cursor || ''
     hasMore.value = Boolean(listRes.value.has_more && nextCursor.value)
   } else {
@@ -1468,7 +1513,7 @@ async function loadMore() {
         ? await mediaActivityAPI.listAdmin(params, signal)
         : await mediaActivityAPI.listUser(params, signal)
     if (signal.aborted || gen !== requestGen || unmounted) return
-    items.value = [...items.value, ...(res.items || [])]
+    items.value = [...items.value, ...(res.items || []).map(normalizeActivity)]
     nextCursor.value = res.next_cursor || ''
     hasMore.value = Boolean(res.has_more && nextCursor.value)
   } catch {
@@ -1584,6 +1629,8 @@ function sourcePillClass(src: string): string {
 
 function opIconBoxClass(op: string): string {
   switch (op) {
+    case 'digital_human':
+      return 'bg-teal-500/10 text-teal-700 ring-teal-500/20 dark:text-teal-300'
     case 'image':
       return 'bg-pink-500/12 text-pink-600 ring-pink-500/20 dark:bg-pink-500/15 dark:text-pink-300 dark:ring-pink-400/25'
     case 'video':
@@ -1647,6 +1694,7 @@ function primaryMetaChips(item: MediaActivityEntry): MetaChip[] {
         chips.push({ key: 'ref', label: isEn.value ? 'Ref img' : '参考图', tone: neutral })
       }
       break
+    case 'digital_human':
     case 'video':
       if (m.duration_sec || m.resolution) {
         const parts = [m.duration_sec ? `${m.duration_sec}s` : '', m.resolution || ''].filter(Boolean)
@@ -1714,6 +1762,7 @@ function adminSpecChips(item: MediaActivityEntry): MetaChip[] {
         chips.push({ key: 'ref', label: isEn.value ? 'Ref img' : '参考图', tone: neutral })
       }
       break
+    case 'digital_human':
     case 'video':
       if (m.duration_sec || m.resolution) {
         const parts = [m.duration_sec ? `${m.duration_sec}s` : '', m.resolution || ''].filter(Boolean)
@@ -1835,7 +1884,7 @@ function mediaDurationClass(item: MediaActivityEntry): string {
   const ms = item.duration_ms || 0
   if (ms <= 0) return 'text-gray-400 dark:text-zinc-500'
   // Per-capability sensible latency bands (sync TTS/voice vs async image/BGM vs video/director).
-  const isHeavy = item.operation_label === 'video' || item.operation_label === 'director'
+  const isHeavy = ['video', 'digital_human', 'director'].includes(item.operation_label)
   const isMedium = item.operation_label === 'image' || item.operation_label === 'bgm'
   const warn = isHeavy ? 60_000 : isMedium ? 20_000 : 3_000
   const slow = isHeavy ? 180_000 : isMedium ? 60_000 : 10_000
@@ -1848,6 +1897,8 @@ function mediaDurationClass(item: MediaActivityEntry): string {
 
 function opDisplay(op: string): string {
   switch (op) {
+    case 'digital_human':
+      return isEn.value ? 'Digital Human' : '数字人'
     case 'image':
       return isEn.value ? 'Image' : '生图'
     case 'video':
@@ -1911,6 +1962,7 @@ function userOutputSummary(item: MediaActivityEntry): string {
         ? (isEn.value ? 'No image output generated' : '未生成图像产物')
         : (isEn.value ? 'Output saved to Image Studio' : '产物存入生图工坊')
       break
+    case 'digital_human':
     case 'video':
       base = isFailed
         ? (isEn.value ? 'No video output generated' : '未生成视频产物')

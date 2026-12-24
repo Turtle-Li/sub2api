@@ -19,13 +19,14 @@ const (
 	MediaActivitySourceWebStudio int16 = 2
 	MediaActivitySourceCanvas    int16 = 3
 
-	MediaActivityOpImage       int16 = 1
-	MediaActivityOpVideo       int16 = 2
-	MediaActivityOpTTS         int16 = 3
-	MediaActivityOpBGM         int16 = 4
-	MediaActivityOpVoiceEnroll int16 = 5
-	MediaActivityOpDirector    int16 = 6
-	MediaActivityOpOther       int16 = 99
+	MediaActivityOpImage        int16 = 1
+	MediaActivityOpVideo        int16 = 2
+	MediaActivityOpTTS          int16 = 3
+	MediaActivityOpBGM          int16 = 4
+	MediaActivityOpVoiceEnroll  int16 = 5
+	MediaActivityOpDirector     int16 = 6
+	MediaActivityOpDigitalHuman int16 = 7
+	MediaActivityOpOther        int16 = 99
 
 	MediaActivityStatusInProgress       int16 = 1
 	MediaActivityStatusSucceeded        int16 = 2
@@ -87,39 +88,40 @@ func (m *MediaActivityMeta) IsEmpty() bool {
 
 // MediaActivityEntry is one observability row for a CLI or Studio media operation.
 type MediaActivityEntry struct {
-	ID            int64              `json:"id"`
-	CreatedAt     time.Time          `json:"created_at"`
-	UpdatedAt     time.Time          `json:"updated_at"`
-	FinishedAt    *time.Time         `json:"finished_at,omitempty"`
-	UserID        int64              `json:"user_id"`
-	UserEmail     string             `json:"user_email,omitempty"`
-	Username      string             `json:"username,omitempty"`
-	TeamID        *int64             `json:"team_id,omitempty"`
-	TeamName      string             `json:"team_name,omitempty"`
-	WalletScope   string             `json:"wallet_scope,omitempty"`
-	Source        int16              `json:"source"`
-	SourceLabel   string             `json:"source_label"`
-	Operation     int16              `json:"operation"`
-	OpLabel       string             `json:"operation_label"`
-	GrantID       string             `json:"grant_id,omitempty"`
-	DeviceName    string             `json:"device_name,omitempty"`
-	OperationID   string             `json:"operation_id,omitempty"`
-	ResourceID    string             `json:"resource_id,omitempty"`
-	Model         string             `json:"model,omitempty"`
-	Status        int16              `json:"status"`
-	StatusLabel   string             `json:"status_label"`
-	HTTPStatus    int16              `json:"http_status"`
-	ErrorCode     string             `json:"error_code,omitempty"`
-	ErrorDetail   string             `json:"error_detail,omitempty"`
-	UserErrorHint string             `json:"user_error_hint,omitempty"`
-	HoldAmount    *float64           `json:"hold_amount,omitempty"`
-	ChargedAmount *float64           `json:"charged_amount,omitempty"`
-	Currency      string             `json:"currency,omitempty"`
-	RefundState   int16              `json:"refund_state"`
-	RefundLabel   string             `json:"refund_label"`
-	DurationMs    int32              `json:"duration_ms"`
-	RepeatCount   int32              `json:"repeat_count"`
-	Meta          *MediaActivityMeta `json:"meta,omitempty"`
+	DigitalHumanDispatch *MediaActivityDigitalHumanDispatch `json:"digital_human_dispatch,omitempty"`
+	ID                   int64                              `json:"id"`
+	CreatedAt            time.Time                          `json:"created_at"`
+	UpdatedAt            time.Time                          `json:"updated_at"`
+	FinishedAt           *time.Time                         `json:"finished_at,omitempty"`
+	UserID               int64                              `json:"user_id"`
+	UserEmail            string                             `json:"user_email,omitempty"`
+	Username             string                             `json:"username,omitempty"`
+	TeamID               *int64                             `json:"team_id,omitempty"`
+	TeamName             string                             `json:"team_name,omitempty"`
+	WalletScope          string                             `json:"wallet_scope,omitempty"`
+	Source               int16                              `json:"source"`
+	SourceLabel          string                             `json:"source_label"`
+	Operation            int16                              `json:"operation"`
+	OpLabel              string                             `json:"operation_label"`
+	GrantID              string                             `json:"grant_id,omitempty"`
+	DeviceName           string                             `json:"device_name,omitempty"`
+	OperationID          string                             `json:"operation_id,omitempty"`
+	ResourceID           string                             `json:"resource_id,omitempty"`
+	Model                string                             `json:"model,omitempty"`
+	Status               int16                              `json:"status"`
+	StatusLabel          string                             `json:"status_label"`
+	HTTPStatus           int16                              `json:"http_status"`
+	ErrorCode            string                             `json:"error_code,omitempty"`
+	ErrorDetail          string                             `json:"error_detail,omitempty"`
+	UserErrorHint        string                             `json:"user_error_hint,omitempty"`
+	HoldAmount           *float64                           `json:"hold_amount,omitempty"`
+	ChargedAmount        *float64                           `json:"charged_amount,omitempty"`
+	Currency             string                             `json:"currency,omitempty"`
+	RefundState          int16                              `json:"refund_state"`
+	RefundLabel          string                             `json:"refund_label"`
+	DurationMs           int32                              `json:"duration_ms"`
+	RepeatCount          int32                              `json:"repeat_count"`
+	Meta                 *MediaActivityMeta                 `json:"meta,omitempty"`
 }
 
 // MediaActivityTerminalUpdate updates an earlier in_progress / pending_reconcile activity row.
@@ -287,6 +289,8 @@ func MediaActivityOpName(op int16) string {
 		return "image"
 	case MediaActivityOpVideo:
 		return "video"
+	case MediaActivityOpDigitalHuman:
+		return "digital_human"
 	case MediaActivityOpTTS:
 		return "tts"
 	case MediaActivityOpBGM:
@@ -306,6 +310,8 @@ func ParseMediaActivityOp(s string) (int16, bool) {
 		return MediaActivityOpImage, true
 	case "video", "video:create", "2":
 		return MediaActivityOpVideo, true
+	case "digital_human", "dh", "7":
+		return MediaActivityOpDigitalHuman, true
 	case "tts", "audio:tts", "3":
 		return MediaActivityOpTTS, true
 	case "bgm", "bgm:generate", "4":
@@ -558,6 +564,7 @@ func (r *MediaActivityRecorder) Record(entry MediaActivityEntry) {
 	entry.GrantID = sanitizeUTF8Runes(entry.GrantID, 43)
 	entry.Currency = sanitizeUTF8Runes(entry.Currency, 8)
 
+	entry.NormalizeVideoOperation()
 	eCopy := entry
 	select {
 	case r.ch <- mediaActivityEvent{entry: &eCopy}:

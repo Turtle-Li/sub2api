@@ -168,6 +168,12 @@ func registerRoutes(
 	routes.RegisterDirectorWalletRoutes(v1, h, jwtAuth, panelRateLimiter, opsService, settingService, cfg, redisClient)
 	routes.RegisterAudioStudioRoutes(v1, h, jwtAuth, auditLog, panelRateLimiter, apiKeyService, subscriptionService, settingService, compositeResolver, cfg)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
+	if h.MediaActivity != nil && opsService != nil {
+		h.MediaActivity.SetDigitalHumanRuntimeProbe(func(ctx context.Context, id string) *service.DigitalHumanColabLiveStatus {
+			live, _ := opsService.DigitalHumanDispatcher().ProbeColabActiveRuntime(ctx, id)
+			return live
+		})
+	}
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, bridge)
 	if apiKeyService.VirtualBundles() != nil {
 		bundleAdmin := v1.Group("/admin/bundles", gin.HandlerFunc(adminAuth), panelRateLimiter.Global(), gin.HandlerFunc(auditLog), middleware2.AdminComplianceGuard(settingService), h.Admin.Account.ScopedAdminKeyAccounts)

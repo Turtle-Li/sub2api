@@ -4,12 +4,89 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var colabSafeRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+var dhRuntimeLabel = regexp.MustCompile(`^[\pL\pN][\pL\pN ._:()+-]{0,95}$`)
+
+func (a *dhAdapter) safeRuntimeLabel(raw string, dynamic ...string) string {
+	raw = strings.TrimSpace(raw)
+	if !dhRuntimeLabel.MatchString(raw) {
+		return ""
+	}
+	c := a.cfg
+	for _, secret := range append([]string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...) {
+		if secret != "" && strings.Contains(raw, secret) {
+			return ""
+		}
+	}
+	return raw
+}
+
+type DigitalHumanColabLiveStatus struct {
+	GPUName, WorkerName, Stage string
+	ColdStart                  bool
+	StartedAt                  *time.Time
+}
+
+// ProbeColabActiveRuntime must never call Execute, acquire a slot or follow a
+// redirect. Older schedulers have no status endpoint; absence is not a failure.
+func (d *DigitalHumanDispatcher) ProbeColabActiveRuntime(ctx context.Context, requestID string) (*DigitalHumanColabLiveStatus, error) {
+	c := d.Config()
+	if !c.ColabEnabled || c.ColabBaseURL == "" || !colabSafeRequestID.MatchString(requestID) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	a := &dhAdapter{cfg: &c, loadColabToken: dhColabTokenLoader(c)}
+	token, err := a.resolveColabBearer(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.ColabBaseURL, "/")+"/v1/digital-human/status?request_id="+requestID, nil)
+	if err != nil {
+		return nil, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := dhClient.Do(req)
+	if err != nil {
+		return nil, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	var v struct {
+		GPUName                             string `json:"gpu_name"`
+		GPU, Machine, Worker, Stage, Status string
+		WorkerName                          string          `json:"worker_name"`
+		ColdStart                           bool            `json:"cold_start"`
+		StartedAt                           json.RawMessage `json:"started_at"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&v) != nil {
+		return nil, nil
+	}
+	out := &DigitalHumanColabLiveStatus{
+		GPUName:    a.safeRuntimeLabel(firstNonEmpty(v.GPUName, v.GPU, v.Machine), token),
+		WorkerName: a.safeRuntimeLabel(firstNonEmpty(v.WorkerName, v.Worker), token),
+		Stage:      a.safeRuntimeLabel(firstNonEmpty(v.Stage, v.Status), token), ColdStart: v.ColdStart,
+	}
+	var start time.Time
+	var unix int64
+	if json.Unmarshal(v.StartedAt, &start) == nil && !start.IsZero() {
+		out.StartedAt = &start
+	} else if json.Unmarshal(v.StartedAt, &unix) == nil && unix > 0 && unix < 1e10 {
+		start = time.Unix(unix, 0).UTC()
+		out.StartedAt = &start
+	}
+	return out, nil
+}
 
 func colabProtocolExtended(mode string) bool {
 	return strings.EqualFold(strings.TrimSpace(mode), "extended")
@@ -192,6 +269,10 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 		return nil, err
 	}
 	res, resErr := a.workerResult(out, r.OutputPutURL)
+	if res != nil {
+		res.GPUName = a.safeRuntimeLabel(res.GPUName, token)
+		res.Worker = a.safeRuntimeLabel(res.Worker, token)
+	}
 	if resErr != nil && out.id == "" && r.isolatedOutputAttempt {
 		return nil, a.refusal("COLAB_FAILED")
 	}

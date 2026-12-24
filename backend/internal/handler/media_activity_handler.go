@@ -35,11 +35,17 @@ type cachedMediaActivityStats struct {
 // MediaActivityHandler exposes high-efficiency, bounded-cost observability APIs
 // for CLI & Studio media operations on both admin and user panels.
 type MediaActivityHandler struct {
-	repo       service.MediaActivityRepository
-	adminSem   chan struct{}
-	statsSF    singleflight.Group
-	statsMu    sync.RWMutex
-	statsCache map[string]cachedMediaActivityStats
+	runtimeProbe func(context.Context, string) *service.DigitalHumanColabLiveStatus
+	repo         service.MediaActivityRepository
+	adminSem     chan struct{}
+	statsSF      singleflight.Group
+	statsMu      sync.RWMutex
+	statsCache   map[string]cachedMediaActivityStats
+}
+
+// SetDigitalHumanRuntimeProbe is called once during router assembly.
+func (h *MediaActivityHandler) SetDigitalHumanRuntimeProbe(fn func(context.Context, string) *service.DigitalHumanColabLiveStatus) {
+	h.runtimeProbe = fn
 }
 
 func NewMediaActivityHandler(repo service.MediaActivityRepository) *MediaActivityHandler {
@@ -299,7 +305,28 @@ func (h *MediaActivityHandler) AdminDetail(c *gin.Context) {
 		response.InternalError(c, "Failed to get media activity detail")
 		return
 	}
+	if detail != nil {
+		h.probeDigitalHuman(ctx, detail.DigitalHumanDispatch)
+	}
 	response.Success(c, detail)
+}
+
+func (h *MediaActivityHandler) probeDigitalHuman(ctx context.Context, d *service.MediaActivityDigitalHumanDispatch) {
+	if h.runtimeProbe == nil || d == nil || !d.InProgress() || d.GPUConfirmed || d.DispatchStage == "archiving" {
+		return
+	}
+	if d.ActiveProvider != "colab_l4" && d.ActiveProvider != "colab_big" {
+		return
+	}
+	id := d.ActiveRequestID()
+	if id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if live := h.runtimeProbe(ctx, id); live != nil {
+		d.ApplyLiveStatus(live, time.Now().UTC())
+	}
 }
 
 func (h *MediaActivityHandler) UserList(c *gin.Context) {
@@ -351,6 +378,7 @@ func (h *MediaActivityHandler) UserList(c *gin.Context) {
 			it.TeamID = nil
 			it.UserEmail = ""
 			it.Username = ""
+			it.DigitalHumanDispatch = nil
 			sanitized[i] = it
 		}
 		res = &service.MediaActivityListResult{

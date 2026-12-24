@@ -39,6 +39,12 @@ func dhSubmissionRecorder(repo DigitalHumanVideoJobRepository, id string, index 
 }
 
 func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobRepository, dispatcher *DigitalHumanDispatcher, job DigitalHumanVideoJob, req DigitalHumanRequest, outputStageKey string, stagingKeys []string) {
+	observe, finishObservation := observeDigitalHumanJob(repo, job.ID)
+	defer finishObservation()
+	req.onAttempt = observe
+	if observe != nil {
+		observe(DigitalHumanAttemptEvent{Phase: "preparing"})
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind))
 	defer cancel()
 	var accepted atomic.Bool
@@ -159,6 +165,9 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 		return
 	}
 	accepted.Store(true)
+	if observe != nil {
+		observe(DigitalHumanAttemptEvent{Phase: "archiving"})
+	}
 	key, err := s.archiveDigitalHumanResult(ctx, job, res, outputStageKey)
 	if err != nil || key == "" {
 		review(res.Provider, res.ExternalJobID, "archive_failed", "archive_failed")

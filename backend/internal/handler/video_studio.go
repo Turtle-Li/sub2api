@@ -740,6 +740,17 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		response.Success(c, h.studioView(c, current))
 		return
 	}
+	if service.IsDigitalHumanVideoModel(p.job.Model) {
+		// Only the first claim creates an activity. CLI has its own capture middleware.
+		if middleware.GetCLIPrincipal(c) != nil {
+			SetCLIActivityMeta(c, func(am *CLIActivityMeta) { am.ResourceID = p.job.ID })
+		} else if rec := service.GlobalMediaActivityRecorder(); rec != nil {
+			rec.Record(service.MediaActivityEntry{UserID: p.job.UserID, ResourceID: p.job.ID,
+				Source: service.MediaActivitySourceWebStudio, Operation: service.MediaActivityOpDigitalHuman,
+				Model: p.job.Model, Status: service.MediaActivityStatusInProgress, Currency: p.currency,
+				Meta: &service.MediaActivityMeta{DurationSec: p.job.Seconds, Resolution: p.job.Size}})
+		}
+	}
 	requestmodel.ResetRequestBody(c.Request, p.body)
 	posterCtx, source := service.WatchStudioPosterSource(service.WithVideoStudioSubmission(ctx, p.job.ID, p.price, p.currency))
 	c.Request = c.Request.WithContext(posterCtx)

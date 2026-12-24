@@ -156,13 +156,14 @@ func TestReconcileOpenBatchStaleReviewUsesCreatedAtBucket(t *testing.T) {
 	openRows := sqlmock.NewRows([]string{"id", "created_at", "user_id", "source", "operation", "resource_id"}).
 		AddRow(int64(701), createdAt, int64(89), service.MediaActivitySourceCLI, service.MediaActivityOpVideo, "vid-stale-701")
 
-	mock.ExpectQuery(`SELECT id, created_at, user_id, source, operation, resource_id\s+FROM media_activity_logs`).
+	mock.ExpectQuery(`SELECT id, created_at, user_id, source, CASE WHEN operation=2 AND lower\(model\) LIKE 'dh-%' THEN 7 ELSE operation END, resource_id\s+FROM media_activity_logs`).
 		WillReturnRows(openRows)
 
 	// Source job lookup returns no rows -> triggers >24h RECONCILE_STALE escalation.
 	mock.ExpectQuery(`SELECT state, billing_review, charged_amount, COALESCE\(charged_currency,''\)\s+FROM video_studio_jobs`).
 		WithArgs(int64(89), "vid-stale-701").
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`FROM digital_human_video_jobs WHERE user_id=\$1`).WithArgs(int64(89), "vid-stale-701").WillReturnError(sql.ErrNoRows)
 
 	mock.ExpectExec(`UPDATE media_activity_logs[\s\S]*WHERE created_at=\$8 AND id=\$9 AND status IN \(1, 4\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
