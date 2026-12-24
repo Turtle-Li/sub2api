@@ -118,6 +118,21 @@
         class="flex shrink-0 items-center gap-2.5"
         data-test="studio-header-right"
       >
+        <!-- Compact Direct Docs Entry -->
+        <a
+          v-if="docUrl"
+          :href="docUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="isEnLocale ? 'Documentation' : '官方文档'"
+          :aria-label="isEnLocale ? 'Documentation' : '官方文档'"
+          data-test="header-docs-link"
+          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12px] font-medium tracking-[0.01em] transition-all active:scale-[0.98]"
+        >
+          <Icon name="book" size="xs" class="shrink-0 opacity-85" aria-hidden="true" />
+          <span>{{ isEnLocale ? 'Docs' : '文档' }}</span>
+        </a>
+
         <!-- Compact Direct CLI Entry -->
         <router-link
           to="/settings/cli"
@@ -1262,9 +1277,14 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {
     studioChildren.push({ label: isEn ? 'Infinite Canvas' : '无限创意画布', desc: isEn ? 'Node-based workflow' : '节点式图文视频编排', to: '/creative-canvas' })
   }
-  studioChildren.push({ label: isEn ? 'Image Studio' : '生图工作台', desc: 'GPT Image 2.5 · Seedream', to: '/image-studio' })
+  studioChildren.push({ label: isEn ? 'Image Studio' : '生图工作台', desc: 'GPT Image 2.6 · Seedream', to: '/image-studio' })
   if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
-    studioChildren.push({ label: isEn ? 'Video Studio' : '视频工作台', desc: 'Seedance · Kling', to: '/video-studio' })
+    studioChildren.push({ label: isEn ? 'Video Studio' : '视频工作台', desc: 'Seedance 2.6 · Kling 4.5', to: '/video-studio' })
+    studioChildren.push({
+      label: isEn ? 'Digital Human' : '数字人工作台',
+      desc: isEn ? 'Lip-sync · Talking video & portrait' : '口播对口型 · 灵动/旗舰/极速',
+      to: { path: '/video-studio', query: { mode: 'digital_human' } },
+    })
   }
   studioChildren.push({
     label: isEn ? 'Personal Assets' : '个人数字资产',
@@ -1413,7 +1433,7 @@ const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
 const userMenuButtonRef = ref<HTMLButtonElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
-const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
+const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const channelStatusEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.channelMonitor))
 const avatarUrl = computed(() => user.value?.avatar_url?.trim() || '')

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RefreshCw, ExternalLink, Search, Sparkles } from 'lucide-vue-next'
 
-type TabKey = 'chat' | 'image' | 'video' | 'tts' | 'bgm'
+type TabKey = 'chat' | 'image' | 'video' | 'digital_human' | 'tts' | 'bgm'
 
 const props = withDefaults(
   defineProps<{
@@ -27,6 +27,7 @@ const tabs: Array<{ key: TabKey; label: string }> = [
   { key: 'chat', label: '对话与编程' },
   { key: 'image', label: '图像生成' },
   { key: 'video', label: '视频生成' },
+  { key: 'digital_human', label: '数字人' },
   { key: 'tts', label: '配音与声纹' },
   { key: 'bgm', label: 'AI BGM' },
 ]
@@ -57,6 +58,11 @@ const fallbackRows: Record<TabKey, CatalogRow[]> = {
     { id: 'seedance-2.0 / 2.0-fast / 2.0-mini', label: '即梦 Seedance 2.0 家族', vendor: 'Seedance', highlights: '基础+步进计费，兼顾出片速度与成本', priceText: '基础+步进 · 见模型广场', modeText: '仅永久余额' },
     { id: 'kling-4.5 / kling-4.5-ref', label: '可灵 Kling 4.5 系列', vendor: 'Kling', recommended: true, highlights: '4–45s 长镜头，支持 480p/1080p 与多图参考', priceText: '按秒 / 起步+读秒 · 见模型广场', modeText: '仅永久余额' },
     { id: 'muse-video-2', label: 'Muse Video 2', vendor: 'Muse', highlights: '4–30s 时长、6 种画幅比例与多模式生成', priceText: '按次 / 按秒 · 见模型广场', modeText: '仅永久余额' },
+  ],
+  digital_human: [
+    { id: 'dh-infinitetalk-fast', label: '数字人 · 灵动口播档', vendor: '数字人', recommended: true, highlights: '表情头部自然微动、支持视频底片与单图直出，5–180s 长口播', priceText: '按秒线性计费 · 超 60s 1.25x', modeText: '仅永久余额' },
+    { id: 'dh-infinitetalk-pro', label: '数字人 · 旗舰精修档', vendor: '数字人', highlights: '高精度精修唇齿纹理、长段口播稳定无跳帧，多画幅标清/高清', priceText: '按秒线性计费 · 超 60s 1.25x', modeText: '仅永久余额' },
+    { id: 'dh-latentsync-lite', label: '数字人 · 极速口型档', vendor: '数字人', highlights: '保留原视频清晰度与构图，仅重绘嘴部区域，速度最快（仅视频底片）', priceText: '按秒线性计费 · 超 60s 1.25x', modeText: '仅永久余额' },
   ],
   tts: [
     { id: 'qwen-tts', label: '千问语音合成（支持声纹克隆）', vendor: 'Alibaba', recommended: true, highlights: '按 qwen_han2_no_ssml 计费（每汉字 2 字符，不计 SSML）', priceText: '按万字符计费 · 见模型广场', modeText: '仅永久余额' },
@@ -119,8 +125,12 @@ function buildLiveRows(tab: TabKey, data: Record<string, any>): CatalogRow[] {
     })
   }
 
-  if (tab === 'video') {
-    const models = data?.video?.models ?? []
+  if (tab === 'video' || tab === 'digital_human') {
+    const isDH = (m: any) =>
+      m?.category === 'digital_human' ||
+      String(m?.vendor || '').toLowerCase() === 'digital_human' ||
+      String(m?.id || '').toLowerCase().startsWith('dh-')
+    const models = (data?.video?.models ?? []).filter((m: any) => (tab === 'digital_human' ? isDH(m) : !isDH(m)))
     return models.map((m: any) => {
       const sym = formatCurrency(m.currency || data.currency)
       const firstTier = (m.tiers || [])[0]
@@ -135,13 +145,21 @@ function buildLiveRows(tab: TabKey, data: Record<string, any>): CatalogRow[] {
         }
       }
       const range = m.min_seconds && m.max_seconds ? `${m.min_seconds}–${m.max_seconds}s` : ''
-      const extras = [range, m.supports_frames ? '首尾帧' : '', m.supports_audio ? '含音频' : ''].filter(Boolean).join(' · ')
+      const extras = [
+        range,
+        m.supports_plate_video ? '视频底片' : '',
+        m.supports_portrait_image ? '单图直出' : '',
+        m.supports_frames ? '首尾帧' : '',
+        m.supports_audio ? '含音频' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
       return {
         id: m.id,
         label: m.label || m.id,
-        vendor: m.vendor || 'Video',
+        vendor: isDH(m) ? '数字人' : m.vendor || 'Video',
         recommended: !!m.recommended,
-        highlights: m.best_for || extras || '文生/图生视频',
+        highlights: m.best_for || extras || (tab === 'digital_human' ? '5–180s 数字人口播' : '文生/图生视频'),
         priceText,
         modeText: '仅永久余额',
       }

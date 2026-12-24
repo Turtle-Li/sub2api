@@ -69,6 +69,18 @@
 
         <div class="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
           <span
+            v-if="model.supports_plate_video"
+            class="rounded-md bg-teal-500/10 px-2 py-0.5 font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300"
+          >
+            {{ t('modelCatalog.video.supportsPlateVideo') }}
+          </span>
+          <span
+            v-if="model.supports_portrait_image"
+            class="rounded-md bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-700 dark:bg-cyan-400/15 dark:text-cyan-300"
+          >
+            {{ t('modelCatalog.video.supportsPortraitImage') }}
+          </span>
+          <span
             v-if="model.supports_audio"
             class="rounded-md bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
           >
@@ -191,6 +203,12 @@
                 <span class="ml-1 font-mono opacity-80">
                   ({{ estimatorContext(model) }})
                 </span>
+                <span
+                  v-if="isLongClipSurchargeApplied(model)"
+                  class="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                >
+                  {{ t('modelCatalog.video.longClipAppliedTag', { multiplier: longClipMultiplier(model) }) }}
+                </span>
               </span>
               <span
                 class="font-mono text-sm font-bold tabular-nums text-emerald-900 dark:text-emerald-200"
@@ -199,6 +217,17 @@
                 {{ formatEstimatedCost(model) }}
               </span>
             </div>
+            <p
+              v-if="longClipThreshold(model) > 0 && longClipMultiplier(model) > 1"
+              class="mt-1.5 text-[10.5px] text-gray-400 dark:text-zinc-500"
+            >
+              {{
+                t('modelCatalog.video.longClipSurchargeHint', {
+                  seconds: longClipThreshold(model),
+                  multiplier: longClipMultiplier(model),
+                })
+              }}
+            </p>
           </div>
 
           <!-- Official Reference Prices -->
@@ -242,6 +271,7 @@ import {
   estimateVideoTierCost,
   formatCatalogMoney,
   getVendorMeta,
+  isDigitalHumanCatalogModel,
   safeOfficialHref,
   vendorLabel,
   videoDurationPresets,
@@ -297,10 +327,32 @@ function estimatorContext(model: PublicVideoModel): string {
   return res ? `${res} · ${sec}` : sec
 }
 
+function longClipThreshold(model: PublicVideoModel): number {
+  if (model.long_clip_threshold_seconds && model.long_clip_threshold_seconds > 0) {
+    return model.long_clip_threshold_seconds
+  }
+  return isDigitalHumanCatalogModel(model) ? 60 : 0
+}
+
+function longClipMultiplier(model: PublicVideoModel): number {
+  if (model.long_clip_surcharge_multiplier && model.long_clip_surcharge_multiplier > 1) {
+    return model.long_clip_surcharge_multiplier
+  }
+  return isDigitalHumanCatalogModel(model) ? 1.25 : 1
+}
+
+function isLongClipSurchargeApplied(model: PublicVideoModel): boolean {
+  const threshold = longClipThreshold(model)
+  return threshold > 0 && longClipMultiplier(model) > 1 && selectedSeconds(model) > threshold
+}
+
 function formatEstimatedCost(model: PublicVideoModel): string {
   const tier = selectedTier(model)
   const sec = selectedSeconds(model)
-  const cost = estimateVideoTierCost(model.pricing_mode, tier, sec)
+  const cost = estimateVideoTierCost(model.pricing_mode, tier, sec, {
+    longClipThresholdSeconds: longClipThreshold(model),
+    longClipSurchargeMultiplier: longClipMultiplier(model),
+  })
   if (cost != null) {
     return formatCatalogMoney(cost, model.currency)
   }

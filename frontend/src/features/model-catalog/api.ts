@@ -3,7 +3,7 @@ import type { UserSupportedModelPricing } from '@/api/channels'
 import type { PlazaOfficialPricing, PlazaTimePricing } from '@/api/modelPlaza'
 import type { MediaPlazaExample, MediaPlazaOfficialPrice } from '@/api/modelPlazaMedia'
 
-export type CatalogTabKey = 'chat' | 'image' | 'video' | 'tts' | 'bgm'
+export type CatalogTabKey = 'chat' | 'image' | 'video' | 'digital_human' | 'tts' | 'bgm'
 
 export interface PublicChatChannel {
   group_id: number
@@ -79,6 +79,7 @@ export interface PublicVideoModel {
   id: string
   label: string
   vendor: string
+  category?: string
   recommended?: boolean
   tags?: string[]
   best_for?: string
@@ -93,6 +94,10 @@ export interface PublicVideoModel {
   supports_audio?: boolean
   supports_frames?: boolean
   supports_seed?: boolean
+  supports_plate_video?: boolean
+  supports_portrait_image?: boolean
+  long_clip_threshold_seconds?: number
+  long_clip_surcharge_multiplier?: number
   max_reference_images?: number
   max_reference_audios?: number
   max_reference_videos?: number

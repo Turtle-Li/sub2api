@@ -378,12 +378,26 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const IMAGE_LINK_RE = /(?:\/docs-art\/|\.(?:webp|png|jpe?g|gif|svg|avif)(?:[?#]|$))/i
+
+function sanitizeChatDisplayMarkdown(raw: string): string {
+  return raw
+    .replace(/^(?:SOURCE_URL|TITLE|URL|UPDATED_AT|CATEGORY|MODULE)\s*:[^\n]*\n?/gim, '')
+    .replace(/^(?:关键词|关键字|keywords?)\s*[：:][^\n]*\n?/gim, '')
+    .replace(/^>\s*摘要\s*[：:]\s*/gim, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/\[图示[：:][^\]]*\]/g, '')
+    .replace(/(?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^\s)]+/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 /**
- * 轻量防 XSS Markdown 渲染器（支持加粗、行内代码、代码块、链接与列表）
+ * 轻量防 XSS Markdown 渲染器（支持加粗、行内代码、代码块、链接与列表；彻底屏蔽装饰图片跳转）
  */
 function renderSafeMarkdown(md: string): string {
   const codeBlocks: string[] = []
-  let text = md.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+  let text = sanitizeChatDisplayMarkdown(md).replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
     const idx = codeBlocks.length
     codeBlocks.push(`<pre class="tt-chat-pre"><code>${escapeHtml(code.trimEnd())}</code></pre>`)
     return `@@CODEBLOCK_${idx}@@`
@@ -391,13 +405,14 @@ function renderSafeMarkdown(md: string): string {
 
   text = escapeHtml(text)
 
-  // Links [label](https://... or /...)
+  // Links [label](https://... or /...) — never render raw image/docs-art links as dead-end anchors
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g, (_, label, href) => {
-    const isExternal = href.startsWith('http://') || href.startsWith('https://')
+    if (IMAGE_LINK_RE.test(href)) {
+      return ''
+    }
     const isDocsSelf = href.startsWith('https://docs.ttapi.cloud/')
     const finalHref = isDocsSelf ? href.replace('https://docs.ttapi.cloud', '') : href
-    const targetAttr = isExternal && !isDocsSelf ? ' target="_blank" rel="noopener noreferrer"' : ''
-    return `<a href="${finalHref}" class="tt-chat-link"${targetAttr}>${label}</a>`
+    return `<a href="${finalHref}" class="tt-chat-link" target="_blank" rel="noopener noreferrer">${label}</a>`
   })
 
   // Inline code & bold
@@ -480,29 +495,46 @@ function runLocalKnowledgeFallback(query: string): {
     }
   }
 
-  const primary = res.hits[0]
-  const cleanSnippet = primary.content
-    .replace(/^问：.*\n答：/, '')
-    .trim()
-    .slice(0, 480)
+  const parts: string[] = []
+  const usedBlocks = new Set<string>()
+  let totalChars = 0
+  const MAX_TOTAL_CHARS = 1100
 
-  const parts: string[] = [
-    `为你找到相关文档 **${primary.title}**（${primary.category}）：`,
-    '',
-    cleanSnippet + (primary.content.length > 480 ? '…' : ''),
-  ]
+  for (const hit of res.hits.slice(0, 3)) {
+    const clean = sanitizeChatDisplayMarkdown(hit.content.replace(/^问：.*\n答：/, ''))
+      .replace(/^#\s+[^\n]+\n+/m, '')
+      .trim()
+    if (!clean) continue
+    const key = clean.slice(0, 120)
+    if (usedBlocks.has(key)) continue
+    usedBlocks.add(key)
+
+    const remaining = MAX_TOTAL_CHARS - totalChars
+    if (remaining < 160) break
+    const cap = parts.length === 0 ? Math.min(780, remaining) : Math.min(400, remaining)
+    const excerpt = clean.length > cap ? `${clean.slice(0, cap).trim()}…` : clean
+    const heading =
+      hit.section && hit.section !== hit.title
+        ? `### ${hit.section}`
+        : parts.length === 0
+          ? `### ${hit.title}`
+          : ''
+    if (heading) parts.push(heading)
+    parts.push(excerpt, '')
+    totalChars += excerpt.length
+  }
 
   if (res.liveIntents.includes('pricing')) {
-    parts.push('', '> 实时单价与时长试算请以 [模型广场](https://ttapi.cloud/model-plaza) 当前展示为准。')
+    parts.push('> 实时单价与时长试算请以 [模型广场](https://ttapi.cloud/model-plaza) 当前展示为准。', '')
   }
   if (res.liveIntents.includes('status')) {
-    parts.push('', '> 当前各分组健康状态请直接核对 [模型服务状态页](https://ttapi.cloud/status)。')
+    parts.push('> 当前各分组健康状态请直接核对 [模型服务状态页](https://ttapi.cloud/status)。', '')
   }
 
-  parts.push('', `点击下方原文卡片可直接跳转到精确章节，如需人工核对账务可联系微信 **\`Turtle_Li\`**。`)
+  parts.push(`如需人工协助核对具体账号或账务，可联系人工客服微信 **\`Turtle_Li\`**。`)
 
   return {
-    content: parts.join('\n'),
+    content: parts.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
     citations,
     liveSources: res.liveIntents,
   }

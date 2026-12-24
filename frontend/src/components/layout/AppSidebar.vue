@@ -217,6 +217,25 @@
 
     <!-- Bottom Section -->
     <div class="mt-auto border-t border-gray-100 p-3 dark:border-dark-800" :class="{ 'us-rail-footer': isUserRail }">
+      <!-- Documentation Link -->
+      <a
+        v-if="docUrl"
+        :href="docUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-test="sidebar-docs-link"
+        class="sidebar-link mb-2 w-full"
+        :class="{ 'sidebar-link-collapsed': !isUserRail && sidebarCollapsed, 'us-rail-footer-btn': isUserRail }"
+        :title="(sidebarCollapsed || isUserRail) ? t('home.docs') : undefined"
+      >
+        <Icon name="book" class="h-5 w-5 flex-shrink-0" />
+        <span
+          class="sidebar-label"
+          :class="{ 'sidebar-label-collapsed': !isUserRail && sidebarCollapsed, 'lg:hidden': isUserRail }"
+          :aria-hidden="(sidebarCollapsed || isUserRail) ? 'true' : 'false'"
+        >{{ t('home.docs') }}</span>
+      </a>
+
       <!-- Theme Toggle -->
       <button
         @click="toggleTheme"
@@ -322,6 +341,7 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const reminderStore = tryUseReminderStore()
@@ -862,6 +882,21 @@ const MiniGamesIcon = {
     ),
 }
 const VideoStudioIcon = { render: () => h(Icon, { name: 'play' }) }
+const DigitalHumanIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.65' },
+      [
+        h('circle', { cx: '9.5', cy: '8', r: '3.25' }),
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M3.75 18.25c.75-3 3.1-4.5 5.75-4.5s5 1.5 5.75 4.5M17.25 8.5a3.5 3.5 0 010 5M19.75 6.25a6.5 6.5 0 010 9.5',
+        }),
+      ]
+    ),
+}
 const CreativeCanvasIcon = {
   render: () =>
     h(
@@ -915,6 +950,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/playground', label: t('nav.playground'), icon: PlaygroundIcon, featureFlag: flagPlayground },
     { path: '/image-studio', label: '生图工作台', icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
+    { path: '/video-studio?mode=digital_human', label: '数字人工作台', icon: DigitalHumanIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
     { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
@@ -958,6 +994,7 @@ function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
     itemPath === '/playground' ||
     itemPath === '/image-studio' ||
     itemPath === '/video-studio' ||
+    itemPath === '/video-studio?mode=digital_human' ||
     itemPath === '/creative-canvas' ||
     itemPath === '/assets'
   ) {
@@ -996,6 +1033,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/playground': ['调试', 'Play'],
     '/image-studio': ['生图', 'Image'],
     '/video-studio': ['视频', 'Video'],
+    '/video-studio?mode=digital_human': ['数字人', 'Avatar'],
     '/creative-canvas': ['画布', 'Canvas'],
     '/assets': ['资产', 'Assets'],
     '/batch-image': ['批量', 'Batch'],
@@ -1189,7 +1227,21 @@ function handleMenuItemClick(itemPath: string) {
 }
 
 function isActive(path: string): boolean {
-  return route.path === path || route.path.startsWith(path + '/')
+  const [basePath, rawQuery] = path.split('?')
+  if (rawQuery) {
+    const params = new URLSearchParams(rawQuery)
+    if (route.path !== basePath) return false
+    for (const [k, v] of params.entries()) {
+      const actual = Array.isArray(route.query[k]) ? route.query[k][0] : route.query[k]
+      if (String(actual ?? '') !== v) return false
+    }
+    return true
+  }
+  if (basePath === '/video-studio' && route.path === '/video-studio') {
+    const mode = Array.isArray(route.query.mode) ? route.query.mode[0] : route.query.mode
+    if (String(mode || '').toLowerCase() === 'digital_human') return false
+  }
+  return route.path === basePath || route.path.startsWith(basePath + '/')
 }
 
 function isGroupActive(item: NavItem): boolean {

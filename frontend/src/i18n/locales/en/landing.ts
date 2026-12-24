@@ -126,15 +126,15 @@ export default {
         kicker: 'TTAPI · UNIFIED AI WORKBENCH',
         titleLine1: 'All-in-One AI Studio & CLI Workbench',
         titleLine2: 'Web Studios · Native CLI · Team Wallets',
-        subtitle: 'One unified balance across Infinite Canvas, Video & Image Studios, Voice & BGM, TTAPI CLI, and Teams',
+        subtitle: 'One unified balance across Infinite Canvas, Video, Digital Human, Image Studios, Voice & BGM, TTAPI CLI, and Teams',
         cliCta: 'Connect AI CLI',
         secondaryCta: 'Explore Model Plaza',
         statusCta: 'Live Node Status',
         dockAria: 'Switch showcase video cases',
         filmstripAria: 'Switch core capability previews',
-        showcaseBadge: 'Seedance 2.5 · Showcase Reel',
+        showcaseBadge: 'Seedance 2.6 · Showcase Reel',
         caseProductTitle: 'Acoustic Tech Commercial',
-        caseProductSub: 'Seedance 2.5 · Smoked glass & brushed titanium orbit',
+        caseProductSub: 'Seedance 2.6 · Smoked glass & brushed titanium orbit',
         caseCinemaTitle: 'Coastal Architecture Film',
         caseCinemaSub: 'Infinite Canvas · AI Director golden-hour aerial',
         caseLuxuryTitle: 'Luxury Caustic TVC',
@@ -202,8 +202,8 @@ export default {
           step6: '06 Cloud MP4'
         },
         video: {
-          title: 'AI Video Studio',
-          desc: 'Access Seedance 2.5, Kling, MiniMax H3, and Wan for text-to-video, frame-locked motion, and multi-turn shot iteration.'
+          title: 'AI Video & Digital Human Studio',
+          desc: 'Access Seedance 2.6, Kling 4.5, MiniMax H3, Muse Video 2, and 3-tier Digital Human models for frame-locked video and 5–180s lip-sync.'
         },
         image: {
           title: 'Image Studio & Batch Generation',
@@ -353,6 +353,10 @@ export default {
         video: {
           title: 'Cinematic Video',
           desc: 'Text-to-video, first/last-frame control & multi-shot production'
+        },
+        digitalHuman: {
+          title: 'Digital Human Lip-Sync',
+          desc: 'Fast, Pro & Lite talking-head tiers supporting 5–180s video or single-portrait lip-sync'
         },
         audio: {
           title: 'Voice, Cloning & Music',

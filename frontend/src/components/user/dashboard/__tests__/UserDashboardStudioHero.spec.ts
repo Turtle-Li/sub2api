@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import UserDashboardStudioHero from '../UserDashboardStudioHero.vue'
+import { BRAND_MEDIA } from '@/config/brandMedia'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -18,6 +19,17 @@ const mockAuthStore = {
     frozen_balance: 3.5,
   },
 }
+
+const mockAppStore = {
+  docUrl: 'https://docs.ttapi.cloud',
+  cachedPublicSettings: {
+    doc_url: 'https://docs.ttapi.cloud',
+  },
+}
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => mockAppStore,
+}))
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => mockAuthStore,
@@ -73,10 +85,18 @@ describe('UserDashboardStudioHero', () => {
     expect(wrapper.find('[data-test="hero-membership-level"]').exists()).toBe(false)
     expect(text).toContain('网页聚合工坊')
 
-    // Links to CLI setup and fixed /teams route (never 404 /team)
+    // Links to CLI setup, fixed /teams route (never 404 /team), digital human studio, and docs
     const links = wrapper.findAll('a').map((a) => a.attributes('data-to'))
     expect(links).toContain('/settings/cli')
     expect(links).toContain('/teams')
     expect(links).not.toContain('/team')
+    expect(text).toContain('数字人工作台')
+    expect(wrapper.find('[data-test="hero-docs-entry"]').attributes('href')).toBe('https://docs.ttapi.cloud/')
+
+    // Playground card uses its dedicated prism visual instead of reusing sceneAudio
+    const playgroundImg = wrapper.find('a[data-to="/playground"] img')
+    expect(playgroundImg.exists()).toBe(true)
+    expect(playgroundImg.attributes('src')).toBe(BRAND_MEDIA.scenePlayground)
+    expect(playgroundImg.attributes('src')).not.toBe(BRAND_MEDIA.sceneAudio)
   })
 })

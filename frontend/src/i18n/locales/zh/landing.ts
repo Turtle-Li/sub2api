@@ -126,15 +126,15 @@ export default {
         kicker: 'TTAPI · 全聚合 AI 工作台',
         titleLine1: '全模态 AI 创作与终端工作台',
         titleLine2: '网页工坊 · 原生 TTAPI CLI · 团队公账',
-        subtitle: '一套余额直连无限画布、影视视频、多模型生图、声纹配乐、原生 TTAPI CLI 与团队协作',
+        subtitle: '一套余额直连无限画布、影视视频、数字人口播、多模型生图、声纹配乐、原生 TTAPI CLI 与团队协作',
         cliCta: '接入 AI CLI',
         secondaryCta: '浏览模型广场',
         statusCta: '实时节点状态',
         dockAria: '切换精选视频案例',
         filmstripAria: '切换核心场景预览',
-        showcaseBadge: 'Seedance 2.5 · 实测案例',
+        showcaseBadge: 'Seedance 2.6 · 实测案例',
         caseProductTitle: '声学科技产品广告',
-        caseProductSub: 'Seedance 2.5 · 光学玻璃与拉丝钛金属运镜',
+        caseProductSub: 'Seedance 2.6 · 光学玻璃与拉丝钛金属运镜',
         caseCinemaTitle: '海滨建筑影视短片',
         caseCinemaSub: '无限画布 · AI 导演分镜与黄金时刻调色',
         caseLuxuryTitle: '奢品微距波光 TVC',
@@ -202,8 +202,8 @@ export default {
           step6: '06 云端 MP4'
         },
         video: {
-          title: 'AI 视频工作台',
-          desc: '聚合 Seedance 2.5、Kling、MiniMax H3 与 Wan，覆盖文生、首尾帧图生视频与会话级镜头演进。'
+          title: 'AI 视频与数字人工作台',
+          desc: '聚合 Seedance 2.6、Kling 4.5、MiniMax H3、Muse Video 2 与数字人口播三档模型，覆盖文生视频、首尾帧运镜与 5–180s 精准对口型。'
         },
         image: {
           title: '多模型生图与超分',
@@ -353,6 +353,10 @@ export default {
         video: {
           title: '影视与视频生成',
           desc: '文生视频、首尾帧运镜与多镜头成片'
+        },
+        digitalHuman: {
+          title: '数字人口播与对口型',
+          desc: '灵动口播、旗舰精修与极速口型三档，支持底片与单图 5–180s 口播'
         },
         audio: {
           title: '语音、声纹与配乐',

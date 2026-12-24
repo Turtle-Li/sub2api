@@ -23,6 +23,7 @@ const VENDOR_CATALOG: Record<string, VendorMeta> = {
   tencent: { id: 'tencent', labelZh: '腾讯混元', labelEn: 'Tencent Hunyuan', short: 'HY', dotColor: '#2563eb' },
   suno: { id: 'suno', labelZh: 'Suno AI', labelEn: 'Suno AI', short: 'SN', dotColor: '#f43f5e' },
   muse: { id: 'muse', labelZh: 'Muse', labelEn: 'Muse', short: 'MS', dotColor: '#a855f7' },
+  digital_human: { id: 'digital_human', labelZh: '数字人', labelEn: 'Digital Human', short: 'DH', dotColor: '#14b8a6' },
   mistral: { id: 'mistral', labelZh: 'Mistral', labelEn: 'Mistral', short: 'MI', dotColor: '#f97316' },
   meta: { id: 'meta', labelZh: 'Meta Llama', labelEn: 'Meta Llama', short: 'MT', dotColor: '#2563eb' },
   other: { id: 'other', labelZh: '其他厂商', labelEn: 'Other', short: 'AI', dotColor: '#64748b' },
@@ -97,12 +98,22 @@ export function formatRateMultiplier(rate: number): string {
   return Number(rate.toFixed(3)).toString()
 }
 
+export function isDigitalHumanCatalogModel(model: Pick<PublicVideoModel, 'id' | 'vendor' | 'category'> | null | undefined): boolean {
+  if (!model) return false
+  if (model.category === 'digital_human') return true
+  if ((model.vendor || '').toLowerCase().trim() === 'digital_human') return true
+  return (model.id || '').toLowerCase().trim().startsWith('dh-')
+}
+
 export function videoDurationPresets(model: PublicVideoModel): number[] {
   const min = model.min_seconds || 5
   const max = model.max_seconds || min
   const def = model.default_seconds || min
   if (min >= max) return [min]
-  const preferred = [min, def, 5, 10, 15, max]
+  const preferred =
+    isDigitalHumanCatalogModel(model) || max >= 120
+      ? [def, 30, 60, 120, min, max]
+      : [min, def, 5, 10, 15, max]
   const picked: number[] = []
   for (const sec of preferred) {
     if (sec >= min && sec <= max && !picked.includes(sec)) {
@@ -113,12 +124,24 @@ export function videoDurationPresets(model: PublicVideoModel): number[] {
   return picked.sort((a, b) => a - b)
 }
 
+export interface VideoCostEstimateOptions {
+  longClipThresholdSeconds?: number
+  longClipSurchargeMultiplier?: number
+}
+
 export function estimateVideoTierCost(
   mode: string,
   tier: PublicVideoPriceTier,
-  seconds: number
+  seconds: number,
+  options?: VideoCostEstimateOptions
 ): number | null {
   if (!tier) return null
+  const threshold = options?.longClipThresholdSeconds ?? 0
+  const surcharge = options?.longClipSurchargeMultiplier ?? 1
+  const longFactor = threshold > 0 && surcharge > 1 && seconds > threshold ? surcharge : 1
+  const applyLongFactor = (amount: number): number =>
+    Math.round(amount * longFactor * 1e6) / 1e6
+
   if (mode === 'per_video' && tier.price_per_video != null) {
     return tier.price_per_video
   }
@@ -129,15 +152,15 @@ export function estimateVideoTierCost(
     const baseSec = tier.base_seconds ?? 4
     const extra = Math.max(0, seconds - baseSec)
     const rampTotal = tier.base_price! + extra * tier.step_price!
-    return Math.round(Math.min(perSecTotal, rampTotal) * 1e6) / 1e6
+    return applyLongFactor(Math.min(perSecTotal, rampTotal))
   }
   if (hasRamp) {
     const baseSec = tier.base_seconds ?? 4
     const extra = Math.max(0, seconds - baseSec)
-    return Math.round((tier.base_price! + extra * tier.step_price!) * 1e6) / 1e6
+    return applyLongFactor(tier.base_price! + extra * tier.step_price!)
   }
   if (hasPerSec) {
-    return Math.round(tier.price_per_second! * Math.max(1, seconds) * 1e6) / 1e6
+    return applyLongFactor(tier.price_per_second! * Math.max(1, seconds))
   }
   if (tier.price_per_video != null) {
     return tier.price_per_video

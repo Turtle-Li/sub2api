@@ -162,6 +162,29 @@ function makeSampleCatalog(): PublicModelCatalog {
           ],
           example: { resolution: '1080p', seconds: 5, amount: 3.0, currency: 'CNY' },
         },
+        {
+          id: 'dh-infinitetalk-fast',
+          label: '数字人 · 灵动口播档',
+          vendor: 'digital_human',
+          category: 'digital_human',
+          recommended: true,
+          tags: ['数字人', '默认推荐'],
+          best_for: '面部表情自然微动、底片/单图均可驱动',
+          pricing_mode: 'per_second',
+          currency: 'CNY',
+          min_seconds: 5,
+          max_seconds: 180,
+          default_seconds: 10,
+          supports_plate_video: true,
+          supports_portrait_image: true,
+          long_clip_threshold_seconds: 60,
+          long_clip_surcharge_multiplier: 1.25,
+          tiers: [
+            { label: '480p', price_per_second: 0.18 },
+            { label: '720p', price_per_second: 0.22 },
+          ],
+          example: { resolution: '480p', seconds: 10, amount: 1.8, currency: 'CNY' },
+        },
       ],
     },
     tts: {
@@ -243,11 +266,12 @@ describe('ModelCatalogContent', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders 5 capability tabs with counts and never shows aggregate bundle cards', async () => {
+  it('renders 6 capability tabs including Digital Human and never shows aggregate bundle cards', async () => {
     const { wrapper } = await mountCatalog()
     expect(wrapper.find('[data-testid="catalog-tab-chat"]').text()).toContain('对话与编程')
     expect(wrapper.find('[data-testid="catalog-tab-image"]').text()).toContain('AI 生图')
     expect(wrapper.find('[data-testid="catalog-tab-video"]').text()).toContain('AI 生视频')
+    expect(wrapper.find('[data-testid="catalog-tab-digital_human"]').text()).toContain('数字人')
     expect(wrapper.find('[data-testid="catalog-tab-tts"]').text()).toContain('语音合成与克隆')
     expect(wrapper.find('[data-testid="catalog-tab-bgm"]').text()).toContain('AI 配乐')
 
@@ -313,6 +337,30 @@ describe('ModelCatalogContent', () => {
     expect(wrapper.find('[data-testid="catalog-bgm-card"]').text()).toContain('¥1.20')
     expect(wrapper.find('[data-testid="catalog-bgm-card"]').text()).toContain('¥0.60')
     expect(wrapper.find('[data-testid="catalog-bgm-preset-banner"]').text()).toContain('6')
+  })
+
+  it('separates Digital Human models into their own tab with 1.25x long-clip estimation and studio CTA', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=video')
+    expect(wrapper.findAll('[data-testid="catalog-video-card"]')).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('dh-infinitetalk-fast')
+
+    await wrapper.find('[data-testid="catalog-tab-digital_human"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="catalog-digital-human-section"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="catalog-video-card"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('数字人 · 灵动口播档')
+    expect(wrapper.text()).toContain('视频底片')
+    expect(wrapper.text()).toContain('单图直出')
+    expect(wrapper.find('[data-testid="catalog-open-digital-human-studio"]').exists()).toBe(true)
+
+    // 10s @ 0.18 = ¥1.80; clicking 120s applies 1.25x long-clip surcharge -> 0.18 * 120 * 1.25 = ¥27.00
+    expect(wrapper.find('[data-testid="video-estimated-cost-dh-infinitetalk-fast"]').text()).toContain('¥1.80')
+    const dhEstimator = wrapper.find('[data-testid="video-estimator-dh-infinitetalk-fast"]')
+    const btn120s = dhEstimator.findAll('button').find((b) => b.text().trim() === '120s')
+    expect(btn120s).toBeTruthy()
+    await btn120s!.trigger('click')
+    expect(wrapper.find('[data-testid="video-estimated-cost-dh-infinitetalk-fast"]').text()).toContain('¥27.00')
+    expect(wrapper.text()).toContain('含 1.25x 长口播系数')
   })
 
   it('offers cross-tab search jump when query matches models in another capability tab', async () => {

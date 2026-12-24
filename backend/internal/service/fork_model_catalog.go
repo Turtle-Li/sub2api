@@ -111,27 +111,32 @@ type PublicCatalogVideo struct {
 }
 
 type PublicVideoModel struct {
-	ID                 string                    `json:"id"`
-	Label              string                    `json:"label"`
-	Vendor             string                    `json:"vendor"`
-	Recommended        bool                      `json:"recommended,omitempty"`
-	Tags               []string                  `json:"tags,omitempty"`
-	BestFor            string                    `json:"best_for,omitempty"`
-	PricingMode        string                    `json:"pricing_mode"` // per_second | base_plus_second | per_video
-	Currency           string                    `json:"currency"`
-	Tiers              []PublicVideoPriceTier    `json:"tiers"`
-	Example            *MediaPlazaExample        `json:"example,omitempty"`
-	MinSeconds         int                       `json:"min_seconds,omitempty"`
-	MaxSeconds         int                       `json:"max_seconds,omitempty"`
-	DefaultSeconds     int                       `json:"default_seconds,omitempty"`
-	Resolutions        []string                  `json:"resolutions,omitempty"`
-	SupportsAudio      bool                      `json:"supports_audio,omitempty"`
-	SupportsFrames     bool                      `json:"supports_frames,omitempty"`
-	SupportsSeed       bool                      `json:"supports_seed,omitempty"`
-	MaxReferenceImages int                       `json:"max_reference_images,omitempty"`
-	MaxReferenceAudios int                       `json:"max_reference_audios,omitempty"`
-	MaxReferenceVideos int                       `json:"max_reference_videos,omitempty"`
-	Official           []MediaPlazaOfficialPrice `json:"official,omitempty"`
+	ID                          string                    `json:"id"`
+	Label                       string                    `json:"label"`
+	Vendor                      string                    `json:"vendor"`
+	Category                    string                    `json:"category,omitempty"` // digital_human for lip-sync / talking-head tiers
+	Recommended                 bool                      `json:"recommended,omitempty"`
+	Tags                        []string                  `json:"tags,omitempty"`
+	BestFor                     string                    `json:"best_for,omitempty"`
+	PricingMode                 string                    `json:"pricing_mode"` // per_second | base_plus_second | per_video
+	Currency                    string                    `json:"currency"`
+	Tiers                       []PublicVideoPriceTier    `json:"tiers"`
+	Example                     *MediaPlazaExample        `json:"example,omitempty"`
+	MinSeconds                  int                       `json:"min_seconds,omitempty"`
+	MaxSeconds                  int                       `json:"max_seconds,omitempty"`
+	DefaultSeconds              int                       `json:"default_seconds,omitempty"`
+	Resolutions                 []string                  `json:"resolutions,omitempty"`
+	SupportsAudio               bool                      `json:"supports_audio,omitempty"`
+	SupportsFrames              bool                      `json:"supports_frames,omitempty"`
+	SupportsSeed                bool                      `json:"supports_seed,omitempty"`
+	SupportsPlateVideo          bool                      `json:"supports_plate_video,omitempty"`
+	SupportsPortraitImage       bool                      `json:"supports_portrait_image,omitempty"`
+	LongClipThresholdSeconds    int                       `json:"long_clip_threshold_seconds,omitempty"`
+	LongClipSurchargeMultiplier float64                   `json:"long_clip_surcharge_multiplier,omitempty"`
+	MaxReferenceImages          int                       `json:"max_reference_images,omitempty"`
+	MaxReferenceAudios          int                       `json:"max_reference_audios,omitempty"`
+	MaxReferenceVideos          int                       `json:"max_reference_videos,omitempty"`
+	Official                    []MediaPlazaOfficialPrice `json:"official,omitempty"`
 }
 
 type PublicVideoPriceTier struct {
@@ -1051,7 +1056,7 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 				defSec = sm.DefaultSeconds
 			}
 
-			byID[modelKey] = PublicVideoModel{
+			item := PublicVideoModel{
 				ID:                 sm.ID,
 				Label:              label,
 				Vendor:             inferCatalogVendor(sm.ID, sm.Provider),
@@ -1074,6 +1079,8 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 				MaxReferenceVideos: maxRefVid,
 				Official:           mat.Official,
 			}
+			applyDigitalHumanCatalogMetadata(&item)
+			byID[modelKey] = item
 			order = append(order, modelKey)
 		}
 	}
@@ -1084,6 +1091,30 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 	}
 	sortByPriority(out, videoDefaultPriority, func(m PublicVideoModel) string { return m.ID }, func(m PublicVideoModel) bool { return m.Recommended })
 	return out
+}
+
+func applyDigitalHumanCatalogMetadata(item *PublicVideoModel) {
+	if item == nil {
+		return
+	}
+	spec, isDH := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(item.ID))]
+	if !isDH {
+		return
+	}
+	item.Category = VideoLaneDigitalHuman
+	item.SupportsPlateVideo = spec.SupportsPlateVideo
+	item.SupportsPortraitImage = spec.SupportsPortraitImage
+	item.LongClipThresholdSeconds = DigitalHumanLongClipThresholdSeconds
+	item.LongClipSurchargeMultiplier = DigitalHumanLongClipSurchargeMultiplier
+	if item.BestFor == "" {
+		item.BestFor = spec.BestFor
+	}
+	if len(item.Tags) == 0 {
+		item.Tags = slices.Clone(spec.Tags)
+	}
+	if !item.Recommended && spec.Recommended {
+		item.Recommended = true
+	}
 }
 
 func effectiveVideoTiers(g *Group, cm *cachedMediaPlazaModel, effectiveRate float64, currencyPolicy PricingCurrencySettings) []PublicVideoPriceTier {

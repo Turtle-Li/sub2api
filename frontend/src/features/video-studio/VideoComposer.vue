@@ -430,6 +430,7 @@ const props = withDefaults(defineProps<{
   reserve: (id: string, pendingJob?: VideoJob) => void
   canvasDraft?: CanvasDraftState
   canReturnCanvas?: boolean
+  requestedMode?: 'standard' | 'digital_human' | null
 }>(), {
   collapsed: false,
   transitionState: 'idle',
@@ -437,6 +438,7 @@ const props = withDefaults(defineProps<{
   submitting: false,
   canvasDraft: () => ({ status: 'none' }),
   canReturnCanvas: false,
+  requestedMode: null,
 })
 const emit = defineEmits<{
   accepted: [job: VideoJob]
@@ -499,7 +501,9 @@ const pickerQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() => 
 const digitalHumanModels = computed<VideoModel[]>(() => sortDigitalHumanModels(models.value.filter(isDigitalHumanVideoModel)))
 const standardModels = computed<VideoModel[]>(() => models.value.filter(item => !isDigitalHumanVideoModel(item)))
 const hasDigitalHumanModels = computed(() => digitalHumanModels.value.length > 0)
-const composerMode = ref<'standard' | 'digital_human'>('standard')
+const composerMode = ref<'standard' | 'digital_human'>(
+  props.requestedMode === 'digital_human' && !canvasActive.value ? 'digital_human' : 'standard'
+)
 const isDigitalHumanMode = computed(() => composerMode.value === 'digital_human' && hasDigitalHumanModels.value)
 const dhCropMode = ref<DigitalHumanCropMode>('avatar_square')
 const lastStandardModelId = ref('')
@@ -1026,7 +1030,11 @@ function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   if (result.enabled && models.value.length > 0) writeCachedVideoModels(props.userId, models.value)
   else clearCachedVideoModels(props.userId)
   emit('modelsLoaded', models.value)
-  if (!standardModels.value.length && digitalHumanModels.value.length > 0) {
+  if (props.requestedMode === 'digital_human' && digitalHumanModels.value.length > 0 && !canvasActive.value) {
+    composerMode.value = 'digital_human'
+  } else if (props.requestedMode === 'standard' && standardModels.value.length > 0 && !canvasActive.value) {
+    composerMode.value = 'standard'
+  } else if (!standardModels.value.length && digitalHumanModels.value.length > 0) {
     composerMode.value = 'digital_human'
   } else if (!digitalHumanModels.value.length && composerMode.value === 'digital_human') {
     composerMode.value = 'standard'
@@ -1088,8 +1096,13 @@ async function loadModels() {
 }
 
 if (initialCachedModels.length > 0) {
+  const preferDH = props.requestedMode === 'digital_human' && !canvasActive.value
+  const initialDH = preferDH
+    ? initialCachedModels.find(m => isDigitalHumanVideoModel(m) && (m.recommended || m.id === 'dh-infinitetalk-fast')) ||
+      initialCachedModels.find(isDigitalHumanVideoModel)
+    : undefined
   const initialStandard = initialCachedModels.find(m => !isDigitalHumanVideoModel(m))
-  const initialSelected = initialStandard || initialCachedModels[0]
+  const initialSelected = initialDH || initialStandard || initialCachedModels[0]
   if (isDigitalHumanVideoModel(initialSelected)) {
     composerMode.value = 'digital_human'
     chooseDigitalHumanModel(initialSelected)
@@ -1098,6 +1111,14 @@ if (initialCachedModels.length > 0) {
   }
   emit('modelsLoaded', initialCachedModels)
 }
+watch(
+  () => props.requestedMode,
+  (next) => {
+    if (!next || canvasActive.value) return
+    if (next === composerMode.value) return
+    switchComposerMode(next)
+  }
+)
 function snapshot(m: VideoModel) {
   const qSec = quoteSeconds(m)
   const refVideo = hasReferenceVideo.value

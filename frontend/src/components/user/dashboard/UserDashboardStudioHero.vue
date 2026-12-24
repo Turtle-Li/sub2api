@@ -61,6 +61,17 @@
               <Icon name="key" size="xs" />
               <span>{{ isEn ? 'API Keys' : '密钥管理' }}</span>
             </router-link>
+            <a
+              v-if="docUrl"
+              :href="docUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-test="hero-docs-entry"
+              class="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-transparent px-4 py-2.5 text-[13px] font-medium text-[#aeb6c8] transition-colors hover:border-white/[0.2] hover:bg-white/[0.05] hover:text-white"
+            >
+              <Icon name="book" size="xs" />
+              <span>{{ isEn ? 'Docs' : '使用文档' }}</span>
+            </a>
           </div>
         </div>
 
@@ -146,19 +157,41 @@
 
       <div
         class="grid grid-cols-1 gap-4 sm:grid-cols-2"
-        :class="studioPosters.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'"
+        :class="
+          studioPosters.length >= 5
+            ? 'md:grid-cols-3 lg:grid-cols-5'
+            : studioPosters.length >= 4
+              ? 'lg:grid-cols-4'
+              : 'lg:grid-cols-3'
+        "
       >
         <router-link
           v-for="item in studioPosters"
           :key="item.key"
           :to="item.to"
           class="group relative flex h-52 flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121622] p-4 text-left transition-all duration-300 hover:-translate-y-0.5 hover:border-violet-400/45 hover:shadow-[0_20px_44px_rgba(0,0,0,0.48)] sm:h-56"
+          @mouseenter="hoveredStudioKey = item.key"
+          @mouseleave="hoveredStudioKey = hoveredStudioKey === item.key ? null : hoveredStudioKey"
+          @focusin="hoveredStudioKey = item.key"
+          @focusout="hoveredStudioKey = hoveredStudioKey === item.key ? null : hoveredStudioKey"
         >
           <img
             :src="item.image"
             :alt="item.title"
             decoding="async"
             class="absolute inset-0 h-full w-full object-cover opacity-78 transition-transform duration-500 ease-out group-hover:scale-[1.04] group-hover:opacity-92"
+          />
+          <video
+            v-if="enableCardPreviewVideo && item.video && hoveredStudioKey === item.key"
+            :src="item.video"
+            :poster="item.image"
+            autoplay
+            muted
+            loop
+            playsinline
+            preload="auto"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-95 transition-opacity duration-300"
           />
           <div
             class="absolute inset-0"
@@ -256,13 +289,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { UserDashboardStats } from '@/api/usage'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
-import { BRAND_MEDIA } from '@/config/brandMedia'
+import { sanitizeUrl } from '@/utils/url'
+import { BRAND_MEDIA, shouldPlayAmbientVideo } from '@/config/brandMedia'
 
 defineProps<{
   stats?: UserDashboardStats | null
@@ -270,7 +305,15 @@ defineProps<{
 }>()
 
 const { locale } = useI18n()
+const appStore = useAppStore()
 const authStore = useAuthStore()
+const enableCardPreviewVideo = ref(false)
+const hoveredStudioKey = ref<string | null>(null)
+const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
+
+onMounted(() => {
+  enableCardPreviewVideo.value = shouldPlayAmbientVideo()
+})
 
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const displayName = computed(() => authStore.user?.username || authStore.user?.email?.split('@')[0] || 'Creator')
@@ -301,6 +344,7 @@ const studioPosters = computed(() => {
     title: string
     desc: string
     image: string
+    video?: string
     to: string | { path: string; query?: Record<string, string> }
   }> = []
 
@@ -311,6 +355,7 @@ const studioPosters = computed(() => {
       title: isEn.value ? 'Creative Canvas' : '创意无限画布',
       desc: isEn.value ? 'Node-based multi-modal workflow' : '节点式图文视频与配乐编排',
       image: BRAND_MEDIA.sceneCanvas,
+      video: BRAND_MEDIA.sceneCanvasVideo,
       to: '/creative-canvas',
     })
   }
@@ -319,8 +364,9 @@ const studioPosters = computed(() => {
     key: 'image',
     badge: isEn.value ? 'Image Gallery' : '图像工坊',
     title: isEn.value ? 'Image Studio' : '生图工作台',
-    desc: 'GPT Image 2.5 · Seedream 5.5',
+    desc: 'GPT Image 2.6 · Seedream 5.5',
     image: BRAND_MEDIA.sceneImage,
+    video: BRAND_MEDIA.sceneImageVideo,
     to: '/image-studio',
   })
 
@@ -329,9 +375,18 @@ const studioPosters = computed(() => {
       key: 'video',
       badge: isEn.value ? 'Cinema Shots' : '视频导演',
       title: isEn.value ? 'Video Studio' : '视频工作台',
-      desc: 'Seedance 2.5 · Kling 4.5',
+      desc: 'Seedance 2.6 · Kling 4.5',
       image: BRAND_MEDIA.sceneVideo,
+      video: BRAND_MEDIA.sceneVideoVideo,
       to: '/video-studio',
+    })
+    cards.push({
+      key: 'digital-human',
+      badge: isEn.value ? 'Lip-Sync' : '数字人口播',
+      title: isEn.value ? 'Digital Human' : '数字人工作台',
+      desc: isEn.value ? 'Fast · Pro · Lite · 5–180s' : '灵动口播 · 旗舰精修 · 5–180s',
+      image: BRAND_MEDIA.sceneAudio,
+      to: { path: '/video-studio', query: { mode: 'digital_human' } },
     })
   }
 
@@ -341,7 +396,7 @@ const studioPosters = computed(() => {
       badge: isEn.value ? 'Live Chat' : '模型调试',
       title: isEn.value ? 'Model Playground' : '在线调试台',
       desc: isEn.value ? 'Multi-model streaming compare' : '网页直连多模型流式实测',
-      image: BRAND_MEDIA.sceneAudio,
+      image: BRAND_MEDIA.scenePlayground,
       to: '/playground',
     })
   } else {
@@ -350,12 +405,12 @@ const studioPosters = computed(() => {
       badge: isEn.value ? 'Live Pricing' : '透明目录',
       title: isEn.value ? 'Model Plaza' : '模型广场',
       desc: isEn.value ? 'Real-time rates & models' : '全线模型能力与实时倍率',
-      image: BRAND_MEDIA.sceneAudio,
+      image: BRAND_MEDIA.scenePlayground,
       to: { path: '/model-plaza', query: { embedded: '1' } },
     })
   }
 
-  return cards.slice(0, 4)
+  return cards.slice(0, 5)
 })
 
 const primaryStudioTarget = computed(() => studioPosters.value[0]?.to || '/image-studio')

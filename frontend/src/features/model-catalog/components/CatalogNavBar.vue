@@ -50,6 +50,16 @@
           >
             {{ t('nav.channelStatus') }}
           </RouterLink>
+          <a
+            v-if="docUrl"
+            :href="docUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-test="catalog-nav-docs"
+            class="rounded-full px-3.5 py-1.5 text-gray-600 transition-colors hover:text-gray-950 dark:text-zinc-400 dark:hover:text-white"
+          >
+            {{ t('modelCatalog.nav.docs') }}
+          </a>
         </nav>
 
         <RouterLink
@@ -93,6 +103,7 @@ const siteLogo = computed(() =>
   sanitizeUrl(settings.value?.site_logo || '', { allowRelative: true, allowDataUrl: true })
 )
 const showModelPlaza = computed(() => settings.value?.model_plaza_enabled !== false)
+const docUrl = computed(() => sanitizeUrl(settings.value?.doc_url || appStore.docUrl || ''))
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/dashboard'))
 const isPlazaRoute = computed(() => route.path.startsWith('/model-plaza'))

@@ -15,6 +15,7 @@ import modelChatVisual from '@/assets/home-showcase/model-chat.webp'
 import modelImageVisual from '@/assets/home-showcase/model-image.webp'
 import modelVideoVisual from '@/assets/home-showcase/model-video.webp'
 import modelAudioVisual from '@/assets/home-showcase/model-audio.webp'
+import sceneAudioVisual from '@/assets/cli-showcase/scene-audio.webp'
 
 export type HeroSceneId = 'product' | 'cinema' | 'luxury' | 'auto'
 
@@ -28,7 +29,7 @@ const showcaseCdnBase = (
 
 /**
  * Resolve Cloudflare R2 / CDN showcase media URL when configured; otherwise
- * serve the Vite-bundled local 480p/WebP showcase asset directly.
+ * serve the Vite-bundled local 720p/WebP showcase asset directly.
  */
 export function resolveHomeShowcaseAsset(relativePath: string, bundledAsset: string): string {
   if (showcaseCdnBase) {
@@ -37,7 +38,7 @@ export function resolveHomeShowcaseAsset(relativePath: string, bundledAsset: str
   return bundledAsset
 }
 
-/** Dedicated 29s multi-scene hero ambient background (decoupled from the 4 showcase cases below) */
+/** Dedicated 14s multi-scene hero ambient showreel (decoupled from the 4 showcase cases below) */
 export const HERO_AMBIENT_REEL = {
   poster: resolveHomeShowcaseAsset('home-showcase/hero-ambient-poster.webp', heroAmbientPoster),
   video: resolveHomeShowcaseAsset('home-showcase/hero-ambient-reel.mp4', heroAmbientReel),
@@ -67,7 +68,7 @@ export interface HeroShowcaseCase {
 export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
   {
     id: 'product',
-    badge: 'Seedance 2.5 · Video Studio',
+    badge: 'Seedance 2.6 · Video Studio',
     tabKey: 'home.ttai.scenes.video.tab',
     titleKey: 'home.ttai.hero.caseProductTitle',
     subtitleKey: 'home.ttai.hero.caseProductSub',
@@ -117,7 +118,8 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
 ]
 
 export interface ModelCategoryItem {
-  id: 'chat' | 'image' | 'video' | 'audio'
+  id: 'chat' | 'image' | 'video' | 'digitalHuman' | 'audio'
+  catalogTab: 'chat' | 'image' | 'video' | 'digital_human' | 'tts'
   titleKey: string
   descKey: string
   image: string
@@ -127,6 +129,7 @@ export interface ModelCategoryItem {
 export const MODEL_MATRIX_CATEGORIES: ModelCategoryItem[] = [
   {
     id: 'chat',
+    catalogTab: 'chat',
     titleKey: 'home.ttai.models.chat.title',
     descKey: 'home.ttai.models.chat.desc',
     image: resolveHomeShowcaseAsset('home-showcase/model-chat.webp', modelChatVisual),
@@ -134,6 +137,7 @@ export const MODEL_MATRIX_CATEGORIES: ModelCategoryItem[] = [
   },
   {
     id: 'image',
+    catalogTab: 'image',
     titleKey: 'home.ttai.models.image.title',
     descKey: 'home.ttai.models.image.desc',
     image: resolveHomeShowcaseAsset('home-showcase/model-image.webp', modelImageVisual),
@@ -141,13 +145,23 @@ export const MODEL_MATRIX_CATEGORIES: ModelCategoryItem[] = [
   },
   {
     id: 'video',
+    catalogTab: 'video',
     titleKey: 'home.ttai.models.video.title',
     descKey: 'home.ttai.models.video.desc',
     image: resolveHomeShowcaseAsset('home-showcase/model-video.webp', modelVideoVisual),
-    models: ['Seedance 2.5', 'Kling', 'MiniMax H3', 'Wan Video'],
+    models: ['Seedance 2.6', 'Kling 4.5', 'MiniMax H3', 'Muse Video 2'],
+  },
+  {
+    id: 'digitalHuman',
+    catalogTab: 'digital_human',
+    titleKey: 'home.ttai.models.digitalHuman.title',
+    descKey: 'home.ttai.models.digitalHuman.desc',
+    image: resolveHomeShowcaseAsset('cli-showcase/scene-audio.webp', sceneAudioVisual),
+    models: ['InfiniteTalk Fast', 'InfiniteTalk Pro', 'LatentSync Lite', '5–180s'],
   },
   {
     id: 'audio',
+    catalogTab: 'tts',
     titleKey: 'home.ttai.models.audio.title',
     descKey: 'home.ttai.models.audio.desc',
     image: resolveHomeShowcaseAsset('home-showcase/model-audio.webp', modelAudioVisual),

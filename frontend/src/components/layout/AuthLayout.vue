@@ -26,16 +26,17 @@
         />
         <video
           v-if="slide.type === 'video' && slide.video && enableAmbientVideo && userTheme !== 'light'"
+          :ref="(el) => setSlideVideoRef(slide.id, el as HTMLVideoElement | null)"
           :src="slide.video"
           :poster="slide.poster"
-          autoplay
+          :autoplay="idx === activeSlideIndex"
           muted
           loop
           playsinline
-          preload="metadata"
+          :preload="idx === activeSlideIndex ? 'auto' : 'metadata'"
           class="absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700"
-          :class="videoReady ? 'opacity-95' : 'opacity-0'"
-          @canplay="videoReady = true"
+          :class="readySlideVideos[slide.id] ? 'opacity-95' : 'opacity-0'"
+          @canplay="markSlideVideoReady(slide.id)"
         />
       </div>
 
@@ -229,7 +230,7 @@
 
 <script setup lang="ts">
 import '@/styles/user-shell.css'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
@@ -243,10 +244,37 @@ const { locale } = useI18n()
 const { userTheme } = useUserShellTheme()
 
 const enableAmbientVideo = ref(false)
-const videoReady = ref(false)
+const readySlideVideos = ref<Record<string, boolean>>({})
+const slideVideoEls = new Map<string, HTMLVideoElement>()
 const activeSlideIndex = ref(0)
 const progressKey = ref(0)
 let slideTimer: ReturnType<typeof setInterval> | null = null
+
+function setSlideVideoRef(id: string, el: HTMLVideoElement | null) {
+  if (el) {
+    slideVideoEls.set(id, el)
+  } else {
+    slideVideoEls.delete(id)
+  }
+}
+
+function markSlideVideoReady(id: string) {
+  if (!readySlideVideos.value[id]) {
+    readySlideVideos.value = { ...readySlideVideos.value, [id]: true }
+  }
+}
+
+function syncActiveSlidePlayback() {
+  const activeId = activeSlide.value?.id
+  const canPlay = enableAmbientVideo.value && userTheme.value !== 'light'
+  for (const [id, video] of slideVideoEls.entries()) {
+    if (canPlay && id === activeId) {
+      Promise.resolve(video.play?.()).catch(() => {})
+    } else {
+      video.pause?.()
+    }
+  }
+}
 
 const activeSlide = computed(() => AUTH_SHOWCASE_SLIDES[activeSlideIndex.value] ?? AUTH_SHOWCASE_SLIDES[0])
 
@@ -286,6 +314,10 @@ function selectSlide(idx: number) {
   startSlideTimer()
 }
 
+watch([activeSlideIndex, enableAmbientVideo, userTheme], () => {
+  void nextTick(syncActiveSlidePlayback)
+})
+
 onMounted(() => {
   if (typeof document !== 'undefined') {
     document.documentElement.classList.add('dark')
@@ -293,9 +325,14 @@ onMounted(() => {
   appStore.fetchPublicSettings()
   enableAmbientVideo.value = shouldPlayAmbientVideo()
   startSlideTimer()
+  void nextTick(syncActiveSlidePlayback)
 })
 
 onBeforeUnmount(() => {
   stopSlideTimer()
+  for (const video of slideVideoEls.values()) {
+    video.pause?.()
+  }
+  slideVideoEls.clear()
 })
 </script>

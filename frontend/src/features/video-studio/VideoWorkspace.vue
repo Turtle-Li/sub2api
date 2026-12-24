@@ -46,7 +46,7 @@
     </nav>
     <VideoComposer ref="composer" :source="source" :user-id="userId" :mobile="mobile" :collapsed="!mobile && railCollapsed" :transition-state="railTransition" :held-id="heldId"
       :held-status="heldStatus" :submitting="Boolean(heldId && inFlightIds.includes(heldId))" :failed="heldStatus === 'failed'" :unconfirmed="Boolean(heldId && unconfirmedOutstanding.includes(heldId))" :example="example" :reserve="reserve"
-      :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
+      :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas" :requested-mode="requestedMode"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
     <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
@@ -139,6 +139,13 @@ const composer = ref<InstanceType<typeof VideoComposer> | null>(null)
 const gallery = ref<InstanceType<typeof VideoGallery> | null>(null)
 const launcher = ref<HTMLButtonElement>()
 const canvasRoute = computed(() => parseCanvasDraftQuery(route?.query as Record<string, unknown> | undefined))
+const requestedMode = computed<'standard' | 'digital_human' | null>(() => {
+  const raw = Array.isArray(route?.query?.mode) ? route.query.mode[0] : route?.query?.mode
+  const normalized = String(raw || '').toLowerCase().trim()
+  if (normalized === 'digital_human' || normalized === 'digital-human') return 'digital_human'
+  if (normalized === 'standard' || normalized === 'video') return 'standard'
+  return null
+})
 const incoming = canvasRoute.value.present ? null : pendingImage(props.userId)
 const source = shallowRef(incoming?.userId === props.userId ? incoming : null)
 const example = '镜头缓慢推近，杯口的蒸汽向窗边飘，杯身的图案保持不变。'

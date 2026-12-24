@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AuthLayout from '../AuthLayout.vue'
+import { AUTH_SHOWCASE_SLIDES } from '@/config/brandMedia'
 
 const mockAppStore = {
   siteName: 'TTAPI',
@@ -47,6 +48,8 @@ describe('AuthLayout', () => {
     expect(wrapper.find('[data-test="login-slot"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="footer-slot"]').exists()).toBe(true)
     expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(AUTH_SHOWCASE_SLIDES).toHaveLength(4)
+    expect(AUTH_SHOWCASE_SLIDES.every((s) => s.type === 'video' && Boolean(s.video) && Boolean(s.poster))).toBe(true)
     wrapper.unmount()
   })
 })

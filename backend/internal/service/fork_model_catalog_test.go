@@ -330,3 +330,26 @@ func TestFormatCatalogVideoLabel_DistinguishesWanVariants(t *testing.T) {
 	require.Equal(t, "通义万相 3.0 Prime", formatCatalogVideoLabel("wan/wan3.0-video-prime", "通义万相视频", ""))
 	require.Equal(t, "可灵 4.5", formatCatalogVideoLabel("kling-4.5", "可灵 4.5", ""))
 }
+
+func TestApplyDigitalHumanCatalogMetadata(t *testing.T) {
+	fast := PublicVideoModel{ID: DigitalHumanModelInfiniteTalkFast}
+	applyDigitalHumanCatalogMetadata(&fast)
+	require.Equal(t, VideoLaneDigitalHuman, fast.Category)
+	require.True(t, fast.SupportsPlateVideo)
+	require.True(t, fast.SupportsPortraitImage)
+	require.True(t, fast.Recommended)
+	require.Equal(t, DigitalHumanLongClipThresholdSeconds, fast.LongClipThresholdSeconds)
+	require.InDelta(t, DigitalHumanLongClipSurchargeMultiplier, fast.LongClipSurchargeMultiplier, 1e-9)
+	require.NotEmpty(t, fast.BestFor)
+
+	lite := PublicVideoModel{ID: DigitalHumanModelLatentSyncLite}
+	applyDigitalHumanCatalogMetadata(&lite)
+	require.Equal(t, VideoLaneDigitalHuman, lite.Category)
+	require.True(t, lite.SupportsPlateVideo)
+	require.False(t, lite.SupportsPortraitImage)
+
+	regular := PublicVideoModel{ID: "seedance-2.5"}
+	applyDigitalHumanCatalogMetadata(&regular)
+	require.Empty(t, regular.Category)
+	require.Zero(t, regular.LongClipThresholdSeconds)
+}

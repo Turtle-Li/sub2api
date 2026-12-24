@@ -112,6 +112,35 @@ function sanitizeHistory(
     .slice(-maxHistoryMessages)
 }
 
+function sanitizeSnippetForUser(raw: string): string {
+  return raw
+    .replace(/^问：.*\n答：/, '')
+    .replace(/^(?:SOURCE_URL|TITLE|URL|UPDATED_AT|CATEGORY|MODULE)\s*:[^\n]*\n?/gim, '')
+    .replace(/^(?:关键词|关键字|keywords?)\s*[：:][^\n]*\n?/gim, '')
+    .replace(/^>\s*摘要\s*[：:]\s*/gim, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/\[图示[：:][^\]]*\]/g, '')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^)]+\)/gi, '')
+    .replace(/(?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^\s)]+/gi, '')
+    .replace(/^#\s+[^\n]+\n+/m, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function truncateAtParagraphBoundary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const cut = text.slice(0, maxChars)
+  const lastDoubleNewline = cut.lastIndexOf('\n\n')
+  if (lastDoubleNewline >= Math.floor(maxChars * 0.55)) {
+    return cut.slice(0, lastDoubleNewline).trim()
+  }
+  const lastNewline = cut.lastIndexOf('\n')
+  if (lastNewline >= Math.floor(maxChars * 0.65)) {
+    return cut.slice(0, lastNewline).trim()
+  }
+  return `${cut.trim()}…`
+}
+
 function buildFallbackMarkdownAnswer(
   profile: KBProjectProfile,
   hits: RetrievalHit[],
@@ -120,30 +149,63 @@ function buildFallbackMarkdownAnswer(
   if (hits.length === 0) {
     const guideUrl = profile.docsOrigin ? `${profile.docsOrigin}${profile.humanSupportGuidePath}` : ''
     return (
-      `暂时未在 **${profile.brandName}** 官方知识库中检索到直接匹配内容。\n\n` +
-      `请提供更具体的关键词，或联系人工支持 **\`${profile.humanSupportContact}\`**` +
-      (guideUrl ? `：[查看支持指南](${guideUrl})。` : '。')
+      `暂时未在 **${profile.brandName}** 官方文档中找到直接匹配的说明。\n\n` +
+      `你可以换个更具体的关键词试试，或联系人工客服微信 **\`${profile.humanSupportContact}\`**` +
+      (guideUrl ? `：[查看排障与支持指南](${guideUrl})。` : '。')
     )
   }
 
-  const top = hits[0]
-  const cleanSnippet = top.content.replace(/^问：.*\n答：/, '').trim()
-  const lines: string[] = [
-    `根据 **${profile.brandName}** 知识库 **「${top.title}」** 为你整理核心解答：\n`,
-    cleanSnippet.slice(0, 520) + (cleanSnippet.length > 520 ? '…' : ''),
-  ]
+  const lines: string[] = []
+  const usedBlocks = new Set<string>()
+  const docLinks: Array<{ title: string; url: string }> = []
+  const seenUrl = new Set<string>()
+  let totalChars = 0
+  const MAX_TOTAL_CHARS = 1150
+
+  for (const hit of hits.slice(0, 3)) {
+    if (hit.url && !seenUrl.has(hit.url)) {
+      seenUrl.add(hit.url)
+      docLinks.push({ title: hit.title, url: hit.url })
+    }
+    const clean = sanitizeSnippetForUser(hit.content)
+    if (!clean) continue
+    const dedupKey = clean.slice(0, 120)
+    if (usedBlocks.has(dedupKey)) continue
+    usedBlocks.add(dedupKey)
+
+    const remaining = MAX_TOTAL_CHARS - totalChars
+    if (remaining < 160) break
+
+    const heading =
+      hit.section && hit.section !== hit.title
+        ? `### ${hit.section}`
+        : lines.length === 0
+          ? `### ${hit.title}`
+          : ''
+    const excerpt = truncateAtParagraphBoundary(clean, lines.length === 0 ? Math.min(820, remaining) : Math.min(420, remaining))
+    if (heading) lines.push(heading)
+    lines.push(excerpt)
+    lines.push('')
+    totalChars += excerpt.length
+  }
 
   if (liveSummaries.length > 0) {
-    lines.push('\n### 线上实时补充')
+    lines.push('### 线上实时补充')
     for (const s of liveSummaries) {
       lines.push(`- ${s.replace(/\n/g, ' ')}`)
     }
+    lines.push('')
   }
 
-  if (top.url) {
-    lines.push(`\n完整说明请查看：[${top.title}](${top.url})`)
+  if (docLinks.length > 0) {
+    const linkLine = docLinks
+      .slice(0, 2)
+      .map((d) => `[${d.title}](${d.url})`)
+      .join(' · ')
+    lines.push(`详细说明可继续查看：${linkLine}`)
   }
-  return lines.join('\n')
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 function encodeSseEvent(event: string, data: unknown): Uint8Array {
@@ -650,6 +712,7 @@ export const onRequestPost = async (context: {
         }
         const upstream = await fetch(apiUrl, {
           method: 'POST',
+          signal: AbortSignal.timeout(25000),
           headers: {
             authorization: `Bearer ${apiKey}`,
             'content-type': 'application/json',
@@ -659,16 +722,23 @@ export const onRequestPost = async (context: {
         })
 
         if (!upstream.ok || !upstream.body) {
+          let apiHost = ''
+          try {
+            apiHost = new URL(apiUrl).host
+          } catch {
+            apiHost = 'invalid'
+          }
+          console.warn('[support-chat] llm_upstream_fallback', {
+            status: upstream.status,
+            model,
+            apiHost,
+          })
           const fallback = buildFallbackMarkdownAnswer(
             profile,
             retrieval.hits,
             liveBlocks.map((b) => b.summary)
           )
-          controller.enqueue(
-            encodeSseEvent('delta', {
-              text: `${fallback}\n\n> 注：当前提问人数较多，已为你直接定位相关官方文档说明。`,
-            })
-          )
+          controller.enqueue(encodeSseEvent('delta', { text: fallback }))
           controller.enqueue(encodeSseEvent('done', { mode: 'fallback_after_upstream_error' }))
           controller.close()
           return
@@ -677,6 +747,7 @@ export const onRequestPost = async (context: {
         const reader = upstream.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        let emittedChars = 0
 
         while (true) {
           const { value, done } = await reader.read()
@@ -694,6 +765,7 @@ export const onRequestPost = async (context: {
               const parsed: any = JSON.parse(dataStr)
               const deltaText = parsed?.choices?.[0]?.delta?.content
               if (typeof deltaText === 'string' && deltaText.length > 0) {
+                emittedChars += deltaText.length
                 controller.enqueue(encodeSseEvent('delta', { text: deltaText }))
               }
             } catch {
@@ -702,9 +774,25 @@ export const onRequestPost = async (context: {
           }
         }
 
+        if (emittedChars === 0) {
+          const fallback = buildFallbackMarkdownAnswer(
+            profile,
+            retrieval.hits,
+            liveBlocks.map((b) => b.summary)
+          )
+          controller.enqueue(encodeSseEvent('delta', { text: fallback }))
+          controller.enqueue(encodeSseEvent('done', { mode: 'fallback_after_empty_stream' }))
+          controller.close()
+          return
+        }
+
         controller.enqueue(encodeSseEvent('done', { mode: 'llm_rag' }))
         controller.close()
-      } catch {
+      } catch (err) {
+        console.warn('[support-chat] llm_exception_fallback', {
+          model,
+          reason: err instanceof Error ? err.name : 'unknown',
+        })
         const fallback = buildFallbackMarkdownAnswer(
           profile,
           retrieval.hits,

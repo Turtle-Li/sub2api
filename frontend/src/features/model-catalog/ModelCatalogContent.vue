@@ -60,7 +60,7 @@
         :feature-options="featureOptions"
         :feature-filter="featureFilter"
         :sort-by="sortBy"
-        :show-sort-toggle="activeTab === 'chat' || activeTab === 'image' || activeTab === 'video'"
+        :show-sort-toggle="activeTab === 'chat' || activeTab === 'image' || activeTab === 'video' || activeTab === 'digital_human'"
         :chat-view-mode="chatViewMode"
         @update:active-tab="setActiveTab"
         @update:vendor="selectedVendor = $event"
@@ -84,6 +84,33 @@
         v-else-if="activeTab === 'video' && filteredVideoModels.length > 0"
         :models="filteredVideoModels"
       />
+      <div
+        v-else-if="activeTab === 'digital_human' && filteredDigitalHumanModels.length > 0"
+        class="space-y-4"
+        data-testid="catalog-digital-human-section"
+      >
+        <div
+          class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-500/20 bg-teal-500/[0.06] px-5 py-4 dark:border-teal-400/20 dark:bg-teal-500/[0.08]"
+        >
+          <div class="min-w-0 flex-1">
+            <h2 class="text-sm font-semibold text-gray-950 dark:text-white">
+              {{ t('modelCatalog.digitalHuman.bannerTitle') }}
+            </h2>
+            <p class="mt-1 text-xs leading-relaxed text-gray-600 dark:text-zinc-300">
+              {{ t('modelCatalog.digitalHuman.bannerDesc') }}
+            </p>
+          </div>
+          <router-link
+            :to="{ path: '/video-studio', query: { mode: 'digital_human' } }"
+            data-testid="catalog-open-digital-human-studio"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-gray-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
+          >
+            <span>{{ t('modelCatalog.digitalHuman.openStudio') }}</span>
+            <span aria-hidden="true">→</span>
+          </router-link>
+        </div>
+        <CatalogVideoSection :models="filteredDigitalHumanModels" />
+      </div>
       <CatalogTTSSection
         v-else-if="activeTab === 'tts' && (filteredTTSModels.length > 0 || showVoiceClone)"
         :models="filteredTTSModels"
@@ -148,7 +175,7 @@ import type {
   PublicTTSModel,
   PublicVideoModel,
 } from './api'
-import { estimateVideoTierCost, getVendorMeta, vendorLabel } from './vendors'
+import { estimateVideoTierCost, getVendorMeta, isDigitalHumanCatalogModel, vendorLabel } from './vendors'
 import CatalogToolbar, {
   type CatalogFeatureOption,
   type CatalogTabOption,
@@ -160,7 +187,7 @@ import CatalogVideoSection from './components/CatalogVideoSection.vue'
 import CatalogTTSSection from './components/CatalogTTSSection.vue'
 import CatalogBGMSection from './components/CatalogBGMSection.vue'
 
-const VALID_TABS: readonly CatalogTabKey[] = ['chat', 'image', 'video', 'tts', 'bgm']
+const VALID_TABS: readonly CatalogTabKey[] = ['chat', 'image', 'video', 'digital_human', 'tts', 'bgm']
 
 const props = defineProps<{
   catalog: PublicModelCatalog | null
@@ -231,13 +258,22 @@ const descriptionHtml = computed(() => {
   return DOMPurify.sanitize(marked.parse(md) as string)
 })
 
+const allStandardVideoModels = computed<PublicVideoModel[]>(() =>
+  (props.catalog?.video?.models ?? []).filter((m) => !isDigitalHumanCatalogModel(m))
+)
+
+const allDigitalHumanModels = computed<PublicVideoModel[]>(() =>
+  (props.catalog?.video?.models ?? []).filter((m) => isDigitalHumanCatalogModel(m))
+)
+
 const totalModelCount = computed(() => {
   const c = props.catalog
   if (!c) return 0
   return (
     (c.chat?.models?.length ?? 0) +
     (c.image?.models?.length ?? 0) +
-    (c.video?.models?.length ?? 0) +
+    allStandardVideoModels.value.length +
+    allDigitalHumanModels.value.length +
     (c.tts?.models?.length ?? 0) +
     (c.bgm?.models?.length ?? 0)
   )
@@ -245,13 +281,15 @@ const totalModelCount = computed(() => {
 
 const tabOptions = computed<CatalogTabOption[]>(() => {
   const c = props.catalog
-  return [
+  const tabs: CatalogTabOption[] = [
     { key: 'chat', label: t('modelCatalog.tabs.chat'), count: c?.chat?.models?.length ?? 0, accent: '#34d399' },
     { key: 'image', label: t('modelCatalog.tabs.image'), count: c?.image?.models?.length ?? 0, accent: '#38bdf8' },
-    { key: 'video', label: t('modelCatalog.tabs.video'), count: c?.video?.models?.length ?? 0, accent: '#a78bfa' },
+    { key: 'video', label: t('modelCatalog.tabs.video'), count: allStandardVideoModels.value.length, accent: '#a78bfa' },
+    { key: 'digital_human', label: t('modelCatalog.tabs.digital_human'), count: allDigitalHumanModels.value.length, accent: '#14b8a6' },
     { key: 'tts', label: t('modelCatalog.tabs.tts'), count: c?.tts?.models?.length ?? 0, accent: '#f59e0b' },
     { key: 'bgm', label: t('modelCatalog.tabs.bgm'), count: c?.bgm?.models?.length ?? 0, accent: '#fb7185' },
   ]
+  return tabs
 })
 
 watch(
@@ -276,7 +314,9 @@ const activeRawVendors = computed<string[]>(() => {
     case 'image':
       return (c.image?.models ?? []).map((m) => m.vendor)
     case 'video':
-      return (c.video?.models ?? []).map((m) => m.vendor)
+      return allStandardVideoModels.value.map((m) => m.vendor)
+    case 'digital_human':
+      return allDigitalHumanModels.value.map((m) => m.vendor)
     case 'tts':
       return (c.tts?.models ?? []).map((m) => m.vendor)
     case 'bgm':
@@ -322,6 +362,13 @@ const featureOptions = computed<CatalogFeatureOption[]>(() => {
         { key: 'audio', label: t('modelCatalog.filters.featureAudio') },
         { key: 'frames', label: t('modelCatalog.filters.featureFrames') },
         { key: 'ref', label: t('modelCatalog.filters.featureMultiRef') },
+      ]
+    case 'digital_human':
+      return [
+        { key: 'all', label: t('modelCatalog.filters.featureAll') },
+        { key: 'recommended', label: t('modelCatalog.filters.featureRecommended') },
+        { key: 'portrait_image', label: t('modelCatalog.filters.featurePortraitImage') },
+        { key: 'plate_video', label: t('modelCatalog.filters.featurePlateVideo') },
       ]
     default:
       return []
@@ -404,7 +451,7 @@ const filteredImageModels = computed<PublicImageModel[]>(() => {
 })
 
 const filteredVideoModels = computed<PublicVideoModel[]>(() => {
-  let list = props.catalog?.video?.models ?? []
+  let list = allStandardVideoModels.value
   if (selectedVendor.value !== 'all') {
     list = list.filter((m) => m.vendor === selectedVendor.value)
   }
@@ -428,6 +475,48 @@ const filteredVideoModels = computed<PublicVideoModel[]>(() => {
       const first = m.tiers[0]
       return first
         ? (estimateVideoTierCost(m.pricing_mode, first, m.default_seconds || m.min_seconds || 5) ??
+            Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY
+    }
+    return [...list].sort((a, b) => score(a) - score(b) || a.id.localeCompare(b.id))
+  }
+  return list
+})
+
+const filteredDigitalHumanModels = computed<PublicVideoModel[]>(() => {
+  let list = allDigitalHumanModels.value
+  if (selectedVendor.value !== 'all') {
+    list = list.filter((m) => m.vendor === selectedVendor.value)
+  }
+  if (featureFilter.value === 'recommended') {
+    list = list.filter((m) => m.recommended)
+  } else if (featureFilter.value === 'portrait_image') {
+    list = list.filter((m) => m.supports_portrait_image ?? m.id !== 'dh-latentsync-lite')
+  } else if (featureFilter.value === 'plate_video') {
+    list = list.filter((m) => m.supports_plate_video !== false)
+  }
+  if (normalizedQuery.value) {
+    list = list.filter((m) =>
+      matchesQuery(normalizedQuery.value, [
+        m.id,
+        m.label,
+        m.best_for,
+        m.tags,
+        '数字人',
+        '口播',
+        '对口型',
+        'digital human',
+        'lip sync',
+        vendorLabel(m.vendor, isEn.value),
+      ])
+    )
+  }
+  if (sortBy.value === 'price_asc') {
+    const score = (m: PublicVideoModel) => {
+      if (m.example?.amount != null) return m.example.amount
+      const first = m.tiers[0]
+      return first
+        ? (estimateVideoTierCost(m.pricing_mode, first, m.default_seconds || m.min_seconds || 10) ??
             Number.POSITIVE_INFINITY)
         : Number.POSITIVE_INFINITY
     }
@@ -482,7 +571,13 @@ const crossTabSearchHits = computed(() => {
   }
   check('chat', (c.chat?.models ?? []).filter((m) => matchesQuery(q, [m.id, m.label, vendorLabel(m.vendor, isEn.value)])).length)
   check('image', (c.image?.models ?? []).filter((m) => matchesQuery(q, [m.id, m.label, m.best_for, m.tags, vendorLabel(m.vendor, isEn.value)])).length)
-  check('video', (c.video?.models ?? []).filter((m) => matchesQuery(q, [m.id, m.label, m.best_for, m.tags, vendorLabel(m.vendor, isEn.value)])).length)
+  check('video', allStandardVideoModels.value.filter((m) => matchesQuery(q, [m.id, m.label, m.best_for, m.tags, vendorLabel(m.vendor, isEn.value)])).length)
+  check(
+    'digital_human',
+    allDigitalHumanModels.value.filter((m) =>
+      matchesQuery(q, [m.id, m.label, m.best_for, m.tags, '数字人', '口播', '对口型', 'digital human', 'lip sync', vendorLabel(m.vendor, isEn.value)])
+    ).length
+  )
   check('tts', (c.tts?.models ?? []).filter((m) => matchesQuery(q, [m.id, m.label, m.best_for, m.tags, vendorLabel(m.vendor, isEn.value)])).length)
   check('bgm', (c.bgm?.models ?? []).filter((m) => matchesQuery(q, [m.id, m.label, m.best_for, m.tags, vendorLabel(m.vendor, isEn.value)])).length)
   return hits

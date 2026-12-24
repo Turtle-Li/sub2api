@@ -13,9 +13,13 @@ import authAmbientVideoAsset from '@/assets/brand-media/auth-ambient.mp4'
 import authAmbientPosterAsset from '@/assets/brand-media/auth-ambient-poster.webp'
 import dashboardHeroBackdropAsset from '@/assets/brand-media/dashboard-hero-bg.webp'
 import sceneImageAsset from '@/assets/cli-showcase/scene-image.webp'
+import sceneImageVideoAsset from '@/assets/cli-showcase/scene-image.mp4'
 import sceneVideoAsset from '@/assets/cli-showcase/scene-video.webp'
+import sceneVideoVideoAsset from '@/assets/cli-showcase/scene-video.mp4'
 import sceneCanvasAsset from '@/assets/cli-showcase/scene-canvas.webp'
+import sceneCanvasVideoAsset from '@/assets/cli-showcase/scene-canvas.mp4'
 import sceneAudioAsset from '@/assets/cli-showcase/scene-audio.webp'
+import scenePlaygroundAsset from '@/assets/cli-showcase/scene-playground.webp'
 
 const rawCdnBase = (import.meta.env.VITE_MEDIA_CDN_BASE as string | undefined)?.trim() || ''
 const normalizedCdnBase = rawCdnBase.replace(/\/+$/, '')
@@ -34,9 +38,13 @@ export const BRAND_MEDIA = {
   authAmbientPoster: resolveBrandMediaUrl('brand-media/auth-ambient-poster.webp', authAmbientPosterAsset),
   dashboardHeroBackdrop: resolveBrandMediaUrl('brand-media/dashboard-hero-bg.webp', dashboardHeroBackdropAsset),
   sceneImage: resolveBrandMediaUrl('cli-showcase/scene-image.webp', sceneImageAsset),
+  sceneImageVideo: resolveBrandMediaUrl('cli-showcase/scene-image.mp4', sceneImageVideoAsset),
   sceneVideo: resolveBrandMediaUrl('cli-showcase/scene-video.webp', sceneVideoAsset),
+  sceneVideoVideo: resolveBrandMediaUrl('cli-showcase/scene-video.mp4', sceneVideoVideoAsset),
   sceneCanvas: resolveBrandMediaUrl('cli-showcase/scene-canvas.webp', sceneCanvasAsset),
+  sceneCanvasVideo: resolveBrandMediaUrl('cli-showcase/scene-canvas.mp4', sceneCanvasVideoAsset),
   sceneAudio: resolveBrandMediaUrl('cli-showcase/scene-audio.webp', sceneAudioAsset),
+  scenePlayground: resolveBrandMediaUrl('cli-showcase/scene-playground.webp', scenePlaygroundAsset),
 } as const
 
 export interface AuthShowcaseSlide {
@@ -53,7 +61,7 @@ export interface AuthShowcaseSlide {
 
 /**
  * Jimeng-style cinematic crossfade showcase slides for AuthLayout.
- * Any slide can be upgraded to a real AI-generated MP4 loop by adding `video` on CDN.
+ * All 4 slides run lightweight 720p H.264 loops on desktop with instant WebP poster fallbacks.
  */
 export const AUTH_SHOWCASE_SLIDES: AuthShowcaseSlide[] = [
   {
@@ -69,28 +77,31 @@ export const AUTH_SHOWCASE_SLIDES: AuthShowcaseSlide[] = [
   },
   {
     id: 'image',
-    type: 'image',
+    type: 'video',
     poster: BRAND_MEDIA.sceneImage,
+    video: BRAND_MEDIA.sceneImageVideo,
     labelZh: '图像创作',
     labelEn: 'Image Studio',
     captionZh: '多模型画廊生成、连续改图与高清超分',
     captionEn: 'Multi-model gallery generation, iterative edits & upscale',
-    models: ['Seedream', 'Image 2.5', 'Wanx'],
+    models: ['Seedream', 'Image 2.6', 'Wanx'],
   },
   {
     id: 'video',
-    type: 'image',
+    type: 'video',
     poster: BRAND_MEDIA.sceneVideo,
-    labelZh: '视频生成',
-    labelEn: 'Video Studio',
-    captionZh: '文生与首尾帧图生视频，会话级镜头管理',
-    captionEn: 'Text & frame-to-video with session storyboard control',
-    models: ['Seedance', 'Wanx Video', 'H3'],
+    video: BRAND_MEDIA.sceneVideoVideo,
+    labelZh: '视频与数字人',
+    labelEn: 'Video & Digital Human',
+    captionZh: '文生、首尾帧视频与 5–180s 数字人口播对口型',
+    captionEn: 'Text/frame video generation plus 5–180s digital human lip-sync',
+    models: ['Seedance 2.6', 'Kling 4.5', 'Digital Human'],
   },
   {
     id: 'canvas',
-    type: 'image',
+    type: 'video',
     poster: BRAND_MEDIA.sceneCanvas,
+    video: BRAND_MEDIA.sceneCanvasVideo,
     labelZh: '画布与直连',
     labelEn: 'Canvas & CLI',
     captionZh: '节点式创意画布，同时兼容 CLI、MCP 与标准 API',

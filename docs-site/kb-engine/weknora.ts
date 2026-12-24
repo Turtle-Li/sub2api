@@ -74,6 +74,13 @@ function stripSyncHeader(content: string): string {
     .replace(/^UPDATED_AT:[^\n]*\n?/gim, '')
     .replace(/^CATEGORY:[^\n]*\n?/gim, '')
     .replace(/^MODULE:[^\n]*\n?/gim, '')
+    .replace(/^(?:关键词|关键字|keywords?)\s*[：:][^\n]*\n?/gim, '')
+    .replace(/^>\s*摘要\s*[：:]\s*/gim, '')
+    // Strip decorative markdown images and bare docs-art image URLs
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/\[图示[：:][^\]]*\]/g, '')
+    .replace(/(?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^\s)]+/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
 

@@ -414,11 +414,13 @@
             </div>
           </div>
 
-          <div class="mt-9 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div
+          <div class="mt-9 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <component
+              :is="showModelPlazaEntry ? 'router-link' : 'div'"
               v-for="(cat, idx) in MODEL_MATRIX_CATEGORIES"
               :key="cat.id"
-              class="tt-model-card group"
+              :to="showModelPlazaEntry ? { path: '/model-plaza', query: { tab: cat.catalogTab } } : undefined"
+              class="tt-model-card group block"
               :class="`tt-model-tone-${cat.id}`"
             >
               <!-- Custom Visual Cover for Instant Modality Recognition -->
@@ -449,7 +451,7 @@
                   </span>
                 </div>
               </div>
-            </div>
+            </component>
           </div>
         </div>
       </section>
@@ -1262,6 +1264,11 @@ onBeforeUnmount(() => {
 .tt-model-tone-video .tt-model-dot {
   background: #38bdf8;
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+}
+
+.tt-model-tone-digitalHuman .tt-model-dot {
+  background: #14b8a6;
+  box-shadow: 0 0 10px rgba(20, 184, 166, 0.72);
 }
 
 .tt-model-tone-audio .tt-model-dot {
