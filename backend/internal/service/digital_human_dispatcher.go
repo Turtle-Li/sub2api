@@ -265,7 +265,7 @@ func dhMayAdvance(e *DigitalHumanError) bool {
 		return false
 	}
 	switch e.Code {
-	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT":
+	case "503", "BOOT_503", "429", "BUDGET_EXHAUSTED", "COOLDOWN", "DISABLED", "UNREACHABLE", "UNSUPPORTED_INPUT", "COLAB_FAILED":
 		return true
 	}
 	return false
@@ -301,7 +301,9 @@ func (d *DigitalHumanDispatcher) Dispatch(ctx context.Context, r DigitalHumanReq
 			if failure == nil {
 				result.Provider, result.Engine, result.FallbackTrace = name, r.Engine, trace
 				if name == "modal" {
-					result.EstimatedCostUSD = result.BilledSec * c.ModalRateUSDPerSec
+					if result.EstimatedCostUSD <= 0 || math.IsNaN(result.EstimatedCostUSD) || math.IsInf(result.EstimatedCostUSD, 0) {
+						result.EstimatedCostUSD = result.BilledSec * c.ModalRateUSDPerSec
+					}
 				}
 				d.finish(name, r.Tier, reserve, result, nil, false)
 				return result, nil

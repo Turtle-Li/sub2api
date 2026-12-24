@@ -334,3 +334,89 @@ func TestDigitalHumanThreeTierContracts(t *testing.T) {
 		require.Equal(t, "INVALID_INPUT", de.Code)
 	}
 }
+
+func TestDigitalHumanColabRuntimeFailureFallsBackToModalWithL4Cost(t *testing.T) {
+	t.Run("colab 500 worker error falls through to modal and preserves modal L4 estimated_cost_usd", func(t *testing.T) {
+		var colabCalls, modalCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/digital-human/lipsync":
+				colabCalls.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+				io.WriteString(w, `{"code":"COLAB_DH_WORKER_ERROR","detail":"Command timed out after 1200 seconds"}`)
+			case "/modal":
+				modalCalls.Add(1)
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				require.Equal(t, "latentsync16", body["engine"])
+				// Modal L4 cost (~$0.00027/s * 100s = $0.027) is ~5x cheaper than H100 default rate.
+				io.WriteString(w, `{"output_url":"https://media.example/out_l4.mp4","billed_sec":100,"duration_sec":10.0,"gpu_name":"L4","estimated_cost_usd":0.027}`)
+			default:
+				t.Fatalf("unexpected path: %s", r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		c := dhTestConfig(srv.URL)
+		c.A1Providers = []string{"colab_l4", "modal", "runninghub"}
+		d, err := NewDigitalHumanDispatcher(c)
+		require.NoError(t, err)
+
+		res, err := d.Dispatch(context.Background(), DigitalHumanRequest{
+			Tier:         DigitalHumanTierA1,
+			VideoURL:     "https://media.example/in.mp4",
+			AudioURL:     "https://media.example/in.wav",
+			OutputPutURL: "https://media.example/out_l4.mp4?sig=1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "modal", res.Provider)
+		require.Equal(t, "L4", res.GPUName)
+		require.Equal(t, []string{"colab_l4:COLAB_FAILED"}, res.FallbackTrace)
+		require.InDelta(t, 0.027, res.EstimatedCostUSD, 1e-9)
+		require.InDelta(t, 0.027, d.Snapshot().ModalSpentUSD, 1e-9)
+		require.Positive(t, d.Snapshot().Providers["colab_l4"].CooldownRemainingSec)
+		require.EqualValues(t, 1, colabCalls.Load())
+		require.EqualValues(t, 1, modalCalls.Load())
+	})
+
+	t.Run("colab 422 skips with zero cooldown and canceled parent context never invokes modal", func(t *testing.T) {
+		var modalCalls atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var mode atomic.Int32 // 0=422, 1=cancel during colab
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/digital-human/lipsync":
+				if mode.Load() == 0 {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					io.WriteString(w, `{"detail":"extra forbidden"}`)
+					return
+				}
+				cancel()
+				w.WriteHeader(http.StatusInternalServerError)
+			case "/modal":
+				modalCalls.Add(1)
+				io.WriteString(w, `{"output_url":"https://media.example/out_b1.mp4","billed_sec":10}`)
+			}
+		}))
+		defer srv.Close()
+
+		c := dhTestConfig(srv.URL)
+		d, err := NewDigitalHumanDispatcher(c)
+		require.NoError(t, err)
+
+		res, err := d.Dispatch(context.Background(), dhTestRequest())
+		require.NoError(t, err)
+		require.Equal(t, "modal", res.Provider)
+		require.Equal(t, []string{"colab_big:UNSUPPORTED_INPUT"}, res.FallbackTrace)
+		require.Zero(t, d.Snapshot().Providers["colab_big"].CooldownRemainingSec)
+		require.EqualValues(t, 1, modalCalls.Load())
+
+		mode.Store(1)
+		_, err = d.Dispatch(ctx, dhTestRequest())
+		var de *DigitalHumanError
+		require.ErrorAs(t, err, &de)
+		require.Equal(t, "CANCELED", de.Code)
+		require.EqualValues(t, 1, modalCalls.Load(), "canceled context must not spill to paid modal")
+	})
+}

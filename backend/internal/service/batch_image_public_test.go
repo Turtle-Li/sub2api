@@ -1120,6 +1120,7 @@ func TestBatchImagePublicServiceRejectsOpenAIAspectRatioThatCannotRemainSource1K
 
 	_, err := svc.validateSubmitRequest(request)
 	require.ErrorIs(t, err, ErrBatchImageInvalidItems)
+	require.Contains(t, err.Error(), "supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4")
 }
 
 func TestBatchImagePublicServiceRejectsProviderModelPlatformMismatch(t *testing.T) {

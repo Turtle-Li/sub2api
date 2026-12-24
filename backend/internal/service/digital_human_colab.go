@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -166,7 +168,25 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 		}
 	}
 	if err != nil {
+		var de *DigitalHumanError
+		if errors.As(err, &de) && de.RetryableNextProvider {
+			return nil, err
+		}
+		if out.id == "" {
+			if out.status == http.StatusUnprocessableEntity {
+				return nil, &DigitalHumanError{Provider: a.name, Code: "UNSUPPORTED_INPUT", RetryableNextProvider: true}
+			}
+			// Self-hosted free Colab has no external billing receipt; allow
+			// server/runtime/transport/auth failures to fall through to Modal/RunningHub.
+			if out.status == 0 || out.status >= http.StatusInternalServerError || out.status == http.StatusRequestTimeout || out.status == http.StatusUnauthorized || out.status == http.StatusForbidden {
+				return nil, a.refusal("COLAB_FAILED")
+			}
+		}
 		return nil, err
 	}
-	return a.workerResult(out, r.OutputPutURL)
+	res, resErr := a.workerResult(out, r.OutputPutURL)
+	if resErr != nil && out.id == "" {
+		return nil, a.refusal("COLAB_FAILED")
+	}
+	return res, resErr
 }

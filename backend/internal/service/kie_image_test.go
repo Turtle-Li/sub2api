@@ -789,6 +789,157 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 			require.Error(t, err)
 			require.Equal(t, 1, calls)
 		})
+
+		t.Run("third-party relay falls back on 524/empty-502/504 and 400 unsupported size", func(t *testing.T) {
+			cases := []struct {
+				name        string
+				statusCode  int
+				contentType string
+				body        string
+				aspectRatio string
+			}{
+				{
+					name:        "cloudflare 524",
+					statusCode:  524,
+					contentType: "text/html",
+					body:        "<html><title>524: A timeout occurred</title></html>",
+					aspectRatio: "1:1",
+				},
+				{
+					name:        "empty 502",
+					statusCode:  http.StatusBadGateway,
+					contentType: "text/plain",
+					body:        "",
+					aspectRatio: "1:1",
+				},
+				{
+					name:        "504 gateway timeout",
+					statusCode:  http.StatusGatewayTimeout,
+					contentType: "text/html",
+					body:        "<html>504 Gateway Time-out</html>",
+					aspectRatio: "1:1",
+				},
+				{
+					name:        "400 unsupported aspect ratio",
+					statusCode:  http.StatusBadRequest,
+					contentType: "application/json",
+					body:        `{"error":{"type":"invalid_request_error","message":"不支持的图片比例"}}`,
+					aspectRatio: "3:2",
+				},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					var hosts []string
+					upstream := &goodPutImageStubUpstream{
+						handler: func(req *http.Request) (*http.Response, error) {
+							hosts = append(hosts, req.URL.Host)
+							if req.URL.Host == "chatgpt.rainflow.foo" {
+								return &http.Response{
+									StatusCode: tc.statusCode,
+									Header:     http.Header{"Content-Type": []string{tc.contentType}},
+									Body:       io.NopCloser(strings.NewReader(tc.body)),
+								}, nil
+							}
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"application/json"}},
+								Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + pngB64 + `","output_format":"png"}]}`)),
+							}, nil
+						},
+					}
+					exec := &GatewayOpenAIImageBatchItemExecutor{
+						Gateway: &OpenAIGatewayService{
+							cfg:          &config.Config{},
+							httpUpstream: upstream,
+							accountRepo:  &rainflowTestAccountRepo{accounts: []Account{rainflow, official}},
+						},
+					}
+					res, err := exec.Execute(t.Context(), &rainflow, OpenAIImageBatchItemRequest{
+						BatchID:     "imgbatch_rf_" + strings.ReplaceAll(tc.name, " ", "_"),
+						GroupID:     &groupID,
+						Model:       "gpt-image-2.6-flare",
+						Prompt:      "a serene coastal cliff",
+						AspectRatio: tc.aspectRatio,
+					}, func() error { return nil })
+					require.NoError(t, err)
+					require.NotNil(t, res)
+					require.Equal(t, []string{"chatgpt.rainflow.foo", "api.openai.com"}, hosts)
+				})
+			}
+		})
+
+		t.Run("does not failover on 400 content policy or official api.openai.com 524/empty-502", func(t *testing.T) {
+			sub := Account{
+				ID:          249,
+				Name:        "sub-249",
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Priority:    5,
+				Concurrency: 5,
+				Credentials: map[string]any{
+					"api_key":       "sk-sub-249",
+					"base_url":      "https://sub249.internal.example/v1",
+					"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+				},
+			}
+			for _, tc := range []struct {
+				name       string
+				start      Account
+				statusCode int
+				body       string
+			}{
+				{
+					name:       "rainflow 400 safety policy",
+					start:      rainflow,
+					statusCode: http.StatusBadRequest,
+					body:       `{"error":{"code":"content_policy_violation","message":"Your request was rejected as a result of our safety system"}}`,
+				},
+				{
+					name:       "official 524 never replays",
+					start:      official,
+					statusCode: 524,
+					body:       "<html>524 timeout</html>",
+				},
+				{
+					name:       "official empty 502 never replays",
+					start:      official,
+					statusCode: http.StatusBadGateway,
+					body:       "",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var calls int
+					upstream := &goodPutImageStubUpstream{
+						handler: func(req *http.Request) (*http.Response, error) {
+							calls++
+							return &http.Response{
+								StatusCode: tc.statusCode,
+								Header:     http.Header{"Content-Type": []string{"application/json"}},
+								Body:       io.NopCloser(strings.NewReader(tc.body)),
+							}, nil
+						},
+					}
+					exec := &GatewayOpenAIImageBatchItemExecutor{
+						Gateway: &OpenAIGatewayService{
+							cfg:          &config.Config{},
+							httpUpstream: upstream,
+							accountRepo:  &rainflowTestAccountRepo{accounts: []Account{rainflow, official, sub}},
+						},
+					}
+					_, err := exec.Execute(t.Context(), &tc.start, OpenAIImageBatchItemRequest{
+						BatchID:     "imgbatch_no_replay",
+						GroupID:     &groupID,
+						Model:       "gpt-image-2.6-flare",
+						Prompt:      "a serene coastal cliff",
+						AspectRatio: "1:1",
+					}, func() error { return nil })
+					require.Error(t, err)
+					require.Equal(t, 1, calls)
+				})
+			}
+		})
 	})
 
 	t.Run("initial batch selection excludes paid_fallback and prefers explicit mapped apikey over unmapped oauth at same priority", func(t *testing.T) {

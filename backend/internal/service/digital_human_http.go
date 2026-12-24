@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -17,6 +19,7 @@ import (
 
 var dhClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var dhJobID = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$`)
+var dhSafeCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
 type dhAdapter struct {
 	cfg               *config.DigitalHumanConfig
@@ -121,6 +124,62 @@ func (ids dhIDs) first() string {
 	return ""
 }
 
+func (a *dhAdapter) safeErrorCode(body []byte, dynamic ...string) string {
+	if len(body) == 0 || len(body) > 1<<20 {
+		return ""
+	}
+	var reply struct {
+		Code      string `json:"code"`
+		ErrorCode string `json:"error_code"`
+		Error     struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &reply) != nil {
+		return ""
+	}
+	c := a.cfg
+	secrets := append([]string{c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...)
+	for _, raw := range []string{reply.Code, reply.ErrorCode, reply.Error.Code} {
+		raw = strings.TrimSpace(raw)
+		if !dhSafeCodePattern.MatchString(raw) {
+			continue
+		}
+		leaked := false
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(raw, secret) {
+				leaked = true
+				break
+			}
+		}
+		if !leaked {
+			return raw
+		}
+	}
+	return ""
+}
+
+func dhTransportErrorKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return "dial"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	return "transport"
+}
+
 // A nonempty acceptedID marks every subsequent call as observation only. A
 // transport error after writing a paid POST is ambiguous, even without an ID.
 func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload any, acceptedID string) (dhResponse, error) {
@@ -147,6 +206,12 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 	}
 	resp, err := dhClient.Do(req)
 	if err != nil {
+		slog.Warn("digital_human.provider_transport_error",
+			"provider", a.name,
+			"method", method,
+			"err_kind", dhTransportErrorKind(err),
+			"has_receipt", acceptedID != "",
+		)
 		var op *net.OpError
 		if acceptedID == "" && errors.As(err, &op) && op.Op == "dial" && ctx.Err() == nil {
 			return out, a.refusal("UNREACHABLE")
@@ -180,6 +245,13 @@ func (a *dhAdapter) call(ctx context.Context, endpoint, token string, payload an
 		out.id = acceptedID
 	}
 	if out.status < 200 || out.status >= 300 {
+		slog.Warn("digital_human.provider_http_error",
+			"provider", a.name,
+			"method", method,
+			"status", out.status,
+			"upstream_code", a.safeErrorCode(out.body, token),
+			"has_receipt", acceptedID != "" || out.id != "",
+		)
 		// A receipt overrides even a conflicting capacity status. A malformed
 		// structured receipt cannot safely be interpreted as a refusal either.
 		if acceptedID == "" && raw == "" && out.location == "" && (parseErr == nil || !bytes.HasPrefix(bytes.TrimSpace(out.body), []byte("{"))) {
@@ -258,7 +330,7 @@ func (a *dhAdapter) workerResult(out dhResponse, fallbackOutputURL string) (*Dig
 	if output == "" && fallbackOutputURL != "" && (v.Duration > 0 || v.Bytes > 0) {
 		output = strings.SplitN(fallbackOutputURL, "?", 2)[0]
 	}
-	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) {
+	if !dhMediaURL(output) || a.name == "modal" && v.Billed == nil || v.Billed != nil && (*v.Billed < 0 || *v.Billed > 86400) || math.IsNaN(v.USD) || math.IsInf(v.USD, 0) || v.USD < 0 || v.USD > 1000 {
 		return nil, a.failure("INVALID_RESPONSE", out.id)
 	}
 	res := &DigitalHumanResult{OutputURL: output, ExternalJobID: out.id, DurationSec: v.Duration, InferMs: v.Infer, GPUName: v.GPU, ColdStart: v.Cold, EstimatedCostUSD: v.USD, EstimatedCostCNY: v.CNY}

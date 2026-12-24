@@ -392,6 +392,64 @@ func IsOpenAICompatibleModelNotFound400(respBody []byte) bool {
 	return isOpenAICompatibleModelNotFound400(respBody)
 }
 
+func isOpenAIImageUnsupportedSize400(respBody []byte) bool {
+	if len(bytes.TrimSpace(respBody)) == 0 {
+		return false
+	}
+	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
+	if strings.Contains(code, "safety") || strings.Contains(code, "policy") || strings.Contains(code, "moderation") {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+	if msg == "" && !gjson.ValidBytes(respBody) {
+		raw := bytes.TrimSpace(respBody)
+		if len(raw) > 512 {
+			raw = raw[:512]
+		}
+		msg = strings.ToLower(string(raw))
+	}
+	if msg == "" {
+		return false
+	}
+	for _, blocked := range []string{"safety", "content_policy", "content policy", "moderation", "nsfw"} {
+		if strings.Contains(msg, blocked) {
+			return false
+		}
+	}
+	for _, marker := range []string{
+		"不支持的图片比例",
+		"不支持的图片尺寸",
+		"不支持的尺寸",
+		"不支持的分辨率",
+		"图片比例不支持",
+		"unsupported size",
+		"unsupported image size",
+		"unsupported aspect ratio",
+		"invalid value for 'size'",
+		"invalid value for \"size\"",
+		"invalid value: 'size'",
+		"size is not supported",
+		"aspect ratio is not supported",
+		"size must be one of",
+		"invalid image size",
+		"invalid aspect ratio",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenAIImageUnsupportedSize400 reports whether a 400 image error indicates
+// an account/relay-specific unsupported size or aspect ratio before generation.
+func IsOpenAIImageUnsupportedSize400(respBody []byte) bool {
+	return isOpenAIImageUnsupportedSize400(respBody)
+}
+
 // OpenAIRequestBodyTooLargeClientMessage is the fixed downstream message used
 // after all account-specific request body limit failovers are exhausted.
 const OpenAIRequestBodyTooLargeClientMessage = "Request payload is too large"

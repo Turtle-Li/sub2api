@@ -580,3 +580,141 @@ func TestOpenAIGatewayHandlerImages_PrefersAPIKeyPriorityTiersBeforeOAuthSubscri
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "aW1hZ2U=")
 }
+
+type openAIImagesUnsupportedSizeUpstream struct {
+	service.HTTPUpstream
+	mu             sync.Mutex
+	accountIDs     []int64
+	rejectAllSizes bool
+}
+
+func (u *openAIImagesUnsupportedSizeUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	u.mu.Unlock()
+	if accountID == 251 || u.rejectAllSizes {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"error":{"type":"invalid_request_error","message":"不支持的图片比例"}}`,
+			)),
+		}, nil
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(
+			`{"created":1710000010,"data":[{"b64_json":"aW1hZ2U="}]}`,
+		)),
+	}, nil
+}
+
+type openAIImagesTrackingAccountRepo struct {
+	openAIImagesFailoverAccountRepo
+	tempUnschedCalls []int64
+	errorCalls       []int64
+}
+
+func (r *openAIImagesTrackingAccountRepo) SetTempUnschedulable(_ context.Context, id int64, _ time.Time, _ string) error {
+	r.tempUnschedCalls = append(r.tempUnschedCalls, id)
+	return nil
+}
+
+func (r *openAIImagesTrackingAccountRepo) SetError(_ context.Context, id int64, _ string) error {
+	r.errorCalls = append(r.errorCalls, id)
+	return nil
+}
+
+func TestOpenAIGatewayHandlerImages_UnsupportedSize400FailsOverWithoutDisablingRelayAndPreserves400WhenExhausted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(45)
+	accounts := []service.Account{
+		{
+			ID:          251,
+			Name:        "free-rainflow",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{
+				"api_key":       "rf-key",
+				"base_url":      "https://chatgpt.rainflow.foo/studio/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6"},
+			},
+		},
+		{
+			ID:          267,
+			Name:        "official-api-key",
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Priority:    2,
+			Credentials: map[string]any{
+				"api_key":       "sk-official",
+				"base_url":      "https://api.openai.com/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"},
+			},
+		},
+	}
+
+	run := func(t *testing.T, rejectAll bool) (*httptest.ResponseRecorder, *openAIImagesUnsupportedSizeUpstream, *openAIImagesTrackingAccountRepo) {
+		t.Helper()
+		repo := &openAIImagesTrackingAccountRepo{
+			openAIImagesFailoverAccountRepo: openAIImagesFailoverAccountRepo{accounts: accounts},
+		}
+		upstream := &openAIImagesUnsupportedSizeUpstream{rejectAllSizes: rejectAll}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		gatewayService := service.NewOpenAIGatewayService(
+			repo, nil, nil, nil, nil, nil, nil, cfg,
+			nil, nil, nil, nil, nil, upstream,
+			nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billingService.Stop)
+		handler := NewOpenAIGatewayHandler(
+			gatewayService,
+			service.NewConcurrencyService(nil),
+			billingService,
+			service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+			nil, nil, nil, nil, cfg,
+		)
+		handler.maxAccountSwitches = 3
+
+		body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"draw a landscape","size":"1008x672"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			ID:      99,
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, AllowImageGeneration: true},
+			User:    &service.User{ID: 100},
+		})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100, Concurrency: 0})
+		handler.Images(c)
+		return rec, upstream, repo
+	}
+
+	t.Run("fails over to official without cooling or disabling relay", func(t *testing.T) {
+		rec, upstream, repo := run(t, false)
+		require.Equal(t, []int64{251, 267}, upstream.accountIDs)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "aW1hZ2U=")
+		require.Empty(t, repo.tempUnschedCalls)
+		require.Empty(t, repo.errorCalls)
+	})
+
+	t.Run("preserves 400 when all accounts reject unsupported size", func(t *testing.T) {
+		rec, upstream, repo := run(t, true)
+		require.Equal(t, []int64{251, 267}, upstream.accountIDs)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "不支持的图片比例")
+		require.Empty(t, repo.tempUnschedCalls)
+		require.Empty(t, repo.errorCalls)
+	})
+}

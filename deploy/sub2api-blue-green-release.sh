@@ -222,6 +222,15 @@ for key in "${DISPATCH_CONTROL_ENV_KEYS[@]}"; do
     DISPATCH_CONTROL_OVERRIDE=true
   fi
 done
+DIGITAL_HUMAN_ENV_KEYS=(
+  DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_MODAL_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY DIGITAL_HUMAN_PPIO_API_KEY DIGITAL_HUMAN_AI302_API_KEY
+)
+DIGITAL_HUMAN_OVERRIDE=false
+for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
+  if [ "${!key+x}" = x ] && [ -n "${!key}" ]; then
+    DIGITAL_HUMAN_OVERRIDE=true
+  fi
+done
 URL_ALLOWLIST_ENV_KEYS=(
   SECURITY_URL_ALLOWLIST_ENABLED
   SECURITY_URL_ALLOWLIST_ALLOW_INSECURE_HTTP
@@ -1363,6 +1372,9 @@ make_runtime_env_file() {
 	  DISPATCH_HMAC_SECRET|DISPATCH_VIDEO_ACCOUNT_ID)
 		[ "$DISPATCH_CONTROL_OVERRIDE" = false ] || continue
 		;;
+	  DIGITAL_HUMAN_COLAB_TOKEN|DIGITAL_HUMAN_MODAL_TOKEN|DIGITAL_HUMAN_RUNNINGHUB_API_KEY|DIGITAL_HUMAN_PPIO_API_KEY|DIGITAL_HUMAN_AI302_API_KEY)
+		[ -n "${!key:-}" ] && continue
+		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET)
 		continue
 		;;
@@ -1427,6 +1439,13 @@ make_runtime_env_file() {
 	fi
 	if [ "$DISPATCH_CONTROL_OVERRIDE" = true ]; then
 	  for key in "${DISPATCH_CONTROL_ENV_KEYS[@]}"; do
+		if [ -n "${!key:-}" ]; then
+		  printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
+		fi
+	  done
+	fi
+	if [ "$DIGITAL_HUMAN_OVERRIDE" = true ]; then
+	  for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
 		if [ -n "${!key:-}" ]; then
 		  printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
 		fi

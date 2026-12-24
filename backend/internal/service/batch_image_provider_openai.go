@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"os"
 	"path"
 	"slices"
@@ -884,6 +885,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 		return nil, ErrBatchImageProviderInvalidInput
 	}
 	triedIDs := map[int64]struct{}{account.ID: {}}
+	lastTriedAccount := account
 	result, recorderCode, recorderBody, err := e.executeSingleAccount(ctx, account, request, beforeUpstream)
 	if err == nil {
 		return result, nil
@@ -910,6 +912,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 			if errors.Is(fbErr, errBatchImageOpenAIAccountBusy) {
 				continue
 			}
+			lastTriedAccount = &candidate
 			recorderCode, recorderBody, err = fbCode, fbBody, fbErr
 			break
 		}
@@ -917,13 +920,21 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 			return nil, err
 		}
 	}
-	if !isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody) {
+	if !isOpenAIImageAccountFailoverEligible(lastTriedAccount, err, recorderCode, recorderBody) {
 		return nil, err
 	}
+	slog.WarnContext(ctx, "batch_image.openai_account_fallback_triggered",
+		"batch_id", request.BatchID,
+		"model", request.Model,
+		"primary_account_id", lastTriedAccount.ID,
+		"third_party_relay", isOpenAIImageThirdPartyRelayAccount(lastTriedAccount),
+		"upstream_status", openAIImageFailoverStatusCode(err, recorderCode),
+	)
 	// When the primary account (e.g. a daily free-quota relay like rainflow)
 	// deterministically rejects the request before producing an image (401/402/
-	// 403/404/405/429, 400 model_not_found, insufficient_balance, pre-connect
-	// unreachable, or explicit unavailable/overloaded 408/502/503), fail over
+	// 403/404/405/429, 400 model_not_found/unsupported_size, insufficient_balance,
+	// pre-connect unreachable, or explicit unavailable/overloaded 408/502/503;
+	// plus 502/503/504/520-524 gateway failures on third-party relays), fail over
 	// within the same group/wallet pool across all remaining schedulable
 	// accounts in priority order (free relay -> gifted API key -> all remaining
 	// subscription accounts), keeping paid_fallback isolated.
@@ -947,7 +958,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 			slog.InfoContext(ctx, "batch_image.openai_account_fallback_succeeded",
 				"batch_id", request.BatchID,
 				"model", request.Model,
-				"primary_account_id", account.ID,
+				"primary_account_id", lastTriedAccount.ID,
 				"fallback_account_id", candidate.ID,
 			)
 			return fallbackRes, nil
@@ -956,7 +967,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 			continue
 		}
 		attempted++
-		if !isDeterministicOpenAIImageAccountRejection(fbErr, fbCode, fbBody) {
+		if !isOpenAIImageAccountFailoverEligible(&candidate, fbErr, fbCode, fbBody) {
 			return nil, fbErr
 		}
 	}
@@ -1066,12 +1077,93 @@ func isOpenAIImageExplicitPreExecutionRejectionBody(status int, body []byte) boo
 		for _, marker := range []string{
 			"throttled", "rate limit", "rate_limit", "too many requests",
 			"overloaded", "no available", "upstream unavailable", "bad gateway",
-			"temporarily unavailable", "无可用",
+			"error 502", "temporarily unavailable", "无可用",
 		} {
 			if strings.Contains(msg, marker) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// isOpenAIImageThirdPartyRelayAccount reports whether an OpenAI API-key account
+// targets a non-official third-party/community relay base_url rather than direct
+// OpenAI/ChatGPT/Azure official endpoints.
+func isOpenAIImageThirdPartyRelayAccount(account *Account) bool {
+	if account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	rawBaseURL := strings.TrimSpace(account.GetCredential("base_url"))
+	if rawBaseURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawBaseURL)
+	if err != nil || u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "api.openai.com" || strings.HasSuffix(host, ".openai.com") ||
+		host == "chatgpt.com" || strings.HasSuffix(host, ".chatgpt.com") ||
+		strings.HasSuffix(host, ".openai.azure.com") {
+		return false
+	}
+	return true
+}
+
+func isOpenAIImageRelayGatewayFailoverStatus(statusCode int) bool {
+	switch statusCode {
+	case http.StatusRequestTimeout,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		520, 521, 522, 523, 524:
+		return true
+	default:
+		return false
+	}
+}
+
+func openAIImageFailoverStatusCode(err error, recorderCode int) int {
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) && failover.StatusCode > 0 {
+		return failover.StatusCode
+	}
+	return recorderCode
+}
+
+func isOpenAIImageAccountFailoverEligible(account *Account, err error, recorderCode int, recorderBody []byte) bool {
+	if isDeterministicOpenAIImageAccountRejection(err, recorderCode, recorderBody) {
+		return true
+	}
+	if !isOpenAIImageThirdPartyRelayAccount(account) {
+		return false
+	}
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchImageOpenAIAccountBusy) {
+		return false
+	}
+	if openAIImageBodyHasResultMarker(recorderBody) {
+		return false
+	}
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) {
+		if openAIImageBodyHasResultMarker(failover.ResponseBody) {
+			return false
+		}
+		// Never misclassify synthetic mid-request transport errors (e.g. io.ErrUnexpectedEOF)
+		// as an upstream HTTP 502 gateway rejection; pre-connect reachability errors are
+		// already handled deterministically via failover.Reason above.
+		if bytes.Equal(failover.ResponseBody, openAITransportFailoverBody) {
+			return false
+		}
+		return isOpenAIImageRelayGatewayFailoverStatus(failover.StatusCode)
+	}
+	var upErr *OpenAIImagesUpstreamError
+	if errors.As(err, &upErr) {
+		return isOpenAIImageRelayGatewayFailoverStatus(upErr.StatusCode)
 	}
 	return false
 }
@@ -1103,7 +1195,7 @@ func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, rec
 			http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 			return true
 		case http.StatusBadRequest:
-			return isOpenAICompatibleModelNotFound400(failover.ResponseBody)
+			return isOpenAICompatibleModelNotFound400(failover.ResponseBody) || isOpenAIImageUnsupportedSize400(failover.ResponseBody)
 		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable:
 			return isOpenAIImageExplicitPreExecutionRejectionBody(failover.StatusCode, failover.ResponseBody)
 		}
@@ -1114,7 +1206,7 @@ func isDeterministicOpenAIImageAccountRejection(err error, recorderCode int, rec
 		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 		return len(recorderBody) > 0
 	case http.StatusBadRequest:
-		return isOpenAICompatibleModelNotFound400(recorderBody)
+		return isOpenAICompatibleModelNotFound400(recorderBody) || isOpenAIImageUnsupportedSize400(recorderBody)
 	}
 	return false
 }

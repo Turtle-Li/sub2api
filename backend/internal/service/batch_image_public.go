@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -1565,7 +1566,13 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 	}
 	if modelPlatform == PlatformOpenAI && bridge == nil {
 		if _, err := batchImageOpenAI1KSizeForAspectRatio(req.AspectRatio); err != nil {
-			return req, ErrBatchImageInvalidItems
+			return req, infraerrors.Newf(
+				http.StatusBadRequest,
+				"BATCH_IMAGE_INVALID_ITEMS",
+				"unsupported aspect ratio %q for %s; supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4",
+				strings.TrimSpace(req.AspectRatio),
+				strings.TrimSpace(req.Model),
+			)
 		}
 	}
 	req.Metadata = sanitizeBatchImageMetadata(req.Metadata)

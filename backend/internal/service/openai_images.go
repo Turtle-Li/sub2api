@@ -952,6 +952,44 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			s.coolOpenAIImagesInsufficientBalance(upstreamCtx, account)
 			return nil, newOpenAIImagesInsufficientBalanceFailoverError(resp.StatusCode, resp.Header, respBody)
 		}
+		if s != nil && s.accountRepo != nil && account != nil && account.Type == AccountTypeAPIKey &&
+			resp.StatusCode == http.StatusBadRequest && !openAIImageBodyHasResultMarker(respBody) &&
+			isOpenAIImageUnsupportedSize400(respBody) {
+			// Relay-specific size/aspect-ratio rejections occur strictly before
+			// generation. Fail over to the next eligible account without cooling
+			// or disabling this account, because standard sizes (e.g. 1:1) still work.
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID:            opsUpstreamProxyID(account),
+				ProxyName:          opsUpstreamProxyName(account),
+				Platform:           account.Platform,
+				AccountID:          account.ID,
+				AccountName:        account.Name,
+				UpstreamStatusCode: resp.StatusCode,
+				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+				Kind:               "failover",
+				Message:            upstreamMsg,
+			})
+			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+		}
+		if s != nil && s.accountRepo != nil && isOpenAIImageThirdPartyRelayAccount(account) &&
+			resp.StatusCode >= 520 && resp.StatusCode <= 524 && !openAIImageBodyHasResultMarker(respBody) {
+			// Cloudflare origin/gateway timeouts on community/third-party relays
+			// (520-524) should seamlessly fail over to the next priority account.
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID:            opsUpstreamProxyID(account),
+				ProxyName:          opsUpstreamProxyName(account),
+				Platform:           account.Platform,
+				AccountID:          account.ID,
+				AccountName:        account.Name,
+				UpstreamStatusCode: resp.StatusCode,
+				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+				Kind:               "failover",
+				Message:            upstreamMsg,
+			})
+			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+		}
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),

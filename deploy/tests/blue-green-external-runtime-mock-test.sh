@@ -951,11 +951,11 @@ rm -f "$(state_path sub2api-green)/env.bak"
 : >"$CALLS"
 for forbidden in SUB2API_RELEASE_PROCESS_MODE FEATURE_PASSWORD FEATURE_API_KEY FEATURE_AUTH_TOKEN FEATURE_SECRET \
   FEATURE_VAULT_AGENT_SOCKET FEATURE_WEBHOOK_URL UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64 \
-  DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY BATCH_IMAGE_DELIVERY_ENABLED BATCH_IMAGE_SHANGHAI_DELIVERY_URL \
+  DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_MODAL_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY BATCH_IMAGE_DELIVERY_ENABLED BATCH_IMAGE_SHANGHAI_DELIVERY_URL \
   DATABASE_HOST SERVER_MAX_REQUEST_BODY_SIZE SUB2API_PROCESS_MODE LD_PRELOAD 'FEATURE_A,FEATURE_A' 'FEATURE_A,' 'FEATURE_A[0]'; do
   if SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS="$forbidden" FEATURE_A=test FEATURE_PASSWORD=private-fixture \
     FEATURE_API_KEY=private-fixture FEATURE_AUTH_TOKEN=private-fixture FEATURE_SECRET=private-fixture \
-    DIGITAL_HUMAN_COLAB_TOKEN=private-fixture DIGITAL_HUMAN_RUNNINGHUB_API_KEY=private-fixture \
+    DIGITAL_HUMAN_COLAB_TOKEN=private-fixture DIGITAL_HUMAN_MODAL_TOKEN=private-fixture DIGITAL_HUMAN_RUNNINGHUB_API_KEY=private-fixture \
     BATCH_IMAGE_DELIVERY_ENABLED=true BATCH_IMAGE_SHANGHAI_DELIVERY_URL=https://example.invalid \
     VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then
     fail 'unsafe release passthrough key accepted'
@@ -1679,5 +1679,19 @@ if ROUTE_CONTRACT_WARN_ONLY=true run_helper >"$OUTPUT" 2>&1; then
 fi
 assert_contains "$OUTPUT" 'route-contract warning mode is reserved for rollback/recovery'
 [ ! -s "$CALLS" ] || fail 'warning-mode guard touched Docker before rejecting an ordinary release'
+
+# Managed Digital Human runtime credentials merge per-key without clobbering
+# inherited sibling provider credentials and never echo values to logs.
+rm -rf "$(state_path sub2api-green)"
+printf '%s\n' 'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture' >>"$(state_path sub2api)/env"
+if ! DIGITAL_HUMAN_MODAL_TOKEN='modal-secret-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  sed -n '1,200p' "$OUTPUT" >&2
+  fail 'managed Digital Human credential override failed'
+fi
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN=modal-secret-fixture'
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture'
+assert_not_contains "$OUTPUT" 'modal-secret-fixture'
+assert_not_contains "$OUTPUT" 'rh-inherited-fixture'
+assert_not_contains "$CALLS" 'modal-secret-fixture'
 
 printf 'Blue-green external runtime mock tests passed.\n'
