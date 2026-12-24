@@ -153,6 +153,7 @@ func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
 		"authorization_endpoint": f.String(), "token_endpoint": origin + "/api/v1/cli/oauth/token",
 		"revocation_endpoint":      origin + "/api/v1/cli/oauth/revoke",
 		"response_types_supported": []string{"code"}, "grant_types_supported": grantTypes,
+		"refresh_recovery_supported":       true,
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
 		"scopes_supported": useraccess.SupportedScopes(),
 	}
@@ -188,7 +189,8 @@ func (h *CLIOAuthHandler) Token(c *gin.Context) {
 		GrantType: form.Get("grant_type"), ClientID: form.Get("client_id"), Code: form.Get("code"),
 		RedirectURI: form.Get("redirect_uri"), CodeVerifier: form.Get("code_verifier"),
 		RefreshToken: form.Get("refresh_token"), DeviceCode: form.Get("device_code"),
-		Resource: form.Get("resource"), Scope: form.Get("scope"),
+		RefreshAttemptID: form.Get("refresh_attempt_id"),
+		Resource:         form.Get("resource"), Scope: form.Get("scope"),
 	}
 	if input.GrantType == service.CLIOAuthDeviceGrantType {
 		// Strict parameter allowlist for RFC 8628 device_code token exchange.

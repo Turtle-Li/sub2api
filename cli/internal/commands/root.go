@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.2.7"
+var Version = "2.2.8"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -426,7 +426,8 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	refreshUncertain := creds.RefreshUncertain || creds.RefreshInFlight
+	recovering := creds.RefreshRecoveryPending(now)
+	refreshUncertain := creds.RefreshUncertain || (creds.RefreshInFlight && !recovering)
 	out := map[string]any{
 		"logged_in":         true,
 		"profile":           profile,
@@ -439,6 +440,9 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		"can_refresh":       strings.TrimSpace(creds.RefreshToken) != "" && !refreshUncertain,
 		"refresh_uncertain": refreshUncertain,
 		"server_verified":   false,
+	}
+	if recovering {
+		out["refresh_recovery_pending"] = true
 	}
 	if pendingSummary != nil {
 		out["pending_login"] = pendingSummary

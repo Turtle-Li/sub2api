@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"sync/atomic"
@@ -110,14 +111,14 @@ func (r *cliOAuthRepository) ListGrants(ctx context.Context, userID int64) ([]*s
 }
 
 func (r *cliOAuthRepository) ExchangeCode(ctx context.Context, hash, grantID string, at time.Time, access, refresh *service.CLIOAuthCredential) error {
-	return r.consumeAndIssue(ctx, hash, grantID, at, access, refresh, false)
+	return r.consumeAndIssue(ctx, hash, grantID, "", at, access, refresh, false)
 }
 
-func (r *cliOAuthRepository) RotateRefresh(ctx context.Context, hash, grantID string, at time.Time, access, refresh *service.CLIOAuthCredential) error {
-	return r.consumeAndIssue(ctx, hash, grantID, at, access, refresh, true)
+func (r *cliOAuthRepository) RotateRefresh(ctx context.Context, hash, grantID, attemptHash string, at time.Time, access, refresh *service.CLIOAuthCredential) error {
+	return r.consumeAndIssue(ctx, hash, grantID, attemptHash, at, access, refresh, true)
 }
 
-func (r *cliOAuthRepository) consumeAndIssue(ctx context.Context, hash, grantID string, at time.Time, access, refresh *service.CLIOAuthCredential, rotating bool) error {
+func (r *cliOAuthRepository) consumeAndIssue(ctx context.Context, hash, grantID, attemptHash string, at time.Time, access, refresh *service.CLIOAuthCredential, rotating bool) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -125,29 +126,84 @@ func (r *cliOAuthRepository) consumeAndIssue(ctx context.Context, hash, grantID 
 	defer func() { _ = tx.Rollback() }()
 	// Always lock the grant first: rotation, code exchange, and revocation
 	// serialize on the same family without code/refresh lock-order inversion.
-	var revokedAt *time.Time
-	var grantExpiry time.Time
-	if err := tx.QueryRowContext(ctx, `SELECT revoked_at,expires_at FROM cli_oauth_grants WHERE id=$1 FOR UPDATE`, grantID).Scan(&revokedAt, &grantExpiry); err != nil {
+	var grant service.CLIOAuthGrant
+	if err := tx.QueryRowContext(ctx, `SELECT revoked_at,expires_at,created_at FROM cli_oauth_grants WHERE id=$1 FOR UPDATE`, grantID).Scan(&grant.RevokedAt, &grant.ExpiresAt, &grant.CreatedAt); err != nil {
 		return cliOAuthSQLError(err)
 	}
-	if revokedAt != nil || !at.Before(grantExpiry) {
+	if grant.RevokedAt != nil || !at.Before(grant.ExpiresAt) {
 		return service.ErrCLIOAuthNotFound
 	}
-	var expiresAt time.Time
-	var usedAt *time.Time
-	query := `SELECT expires_at,consumed_at FROM cli_oauth_codes WHERE code_hash=$1 AND grant_id=$2 FOR UPDATE`
+	var parentHash string
 	if rotating {
-		query = `SELECT expires_at,used_at FROM cli_oauth_credentials WHERE key_hash=$1 AND grant_id=$2 AND kind='refresh' FOR UPDATE`
-	}
-	if err := tx.QueryRowContext(ctx, query, hash, grantID).Scan(&expiresAt, &usedAt); err != nil {
-		return cliOAuthSQLError(err)
-	}
-	if usedAt != nil {
-		if !rotating {
+		if err := consumeCLIRefresh(ctx, tx, hash, grantID, attemptHash, at); err != nil {
+			return err
+		}
+		if access == nil || refresh == nil {
+			return errors.New("CLI refresh requires a replacement credential pair")
+		}
+		parentHash = hash
+		grant = grant.ExtendedForRefresh(at)
+		if _, err := tx.ExecContext(ctx, `UPDATE cli_oauth_grants SET expires_at=$2, last_used_at=$3 WHERE id=$1`, grantID, grant.ExpiresAt, at); err != nil {
+			return err
+		}
+		refresh.ExpiresAt = grant.ExpiresAt
+		if access.ExpiresAt.After(grant.ExpiresAt) {
+			access.ExpiresAt = grant.ExpiresAt
+		}
+	} else {
+		var expiresAt time.Time
+		var consumedAt *time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT expires_at,consumed_at FROM cli_oauth_codes WHERE code_hash=$1 AND grant_id=$2 FOR UPDATE`, hash, grantID).Scan(&expiresAt, &consumedAt); err != nil {
+			return cliOAuthSQLError(err)
+		}
+		if consumedAt != nil || !at.Before(expiresAt) {
 			return service.ErrCLIOAuthNotFound
 		}
-		// Do not return before committing: rolling back here would leave all
-		// newer credentials usable after a detected replay.
+		if _, err := tx.ExecContext(ctx, `UPDATE cli_oauth_codes SET consumed_at=$2 WHERE code_hash=$1`, hash, at); err != nil {
+			return err
+		}
+	}
+	for _, credential := range []*service.CLIOAuthCredential{access, refresh} {
+		if credential == nil {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cli_oauth_credentials (key_hash,grant_id,kind,expires_at,parent_refresh_hash) VALUES ($1,$2,$3,$4,NULLIF($5,''))`, credential.Hash, grantID, credential.Kind, credential.ExpiresAt, parentHash); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// The grant lock serializes all branch changes. A replay must commit revocation
+// here; every other error rolls the entire rotation back in the caller.
+func consumeCLIRefresh(ctx context.Context, tx *sql.Tx, hash, grantID, attemptHash string, at time.Time) error {
+	var expiresAt time.Time
+	var usedAt *time.Time
+	var stored sql.NullString
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT expires_at,used_at,refresh_attempt_hash,recovery_count FROM cli_oauth_credentials WHERE key_hash=$1 AND grant_id=$2 AND kind='refresh' FOR UPDATE`, hash, grantID).Scan(&expiresAt, &usedAt, &stored, &count); err != nil {
+		return cliOAuthSQLError(err)
+	}
+	if usedAt == nil {
+		if !at.Before(expiresAt) {
+			return service.ErrCLIOAuthNotFound
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE cli_oauth_credentials SET used_at=$2, refresh_attempt_hash=NULLIF($3, '') WHERE key_hash=$1`, hash, at, attemptHash)
+		return err
+	}
+	canRecover := attemptHash != "" && stored.Valid && subtle.ConstantTimeCompare([]byte(stored.String), []byte(attemptHash)) == 1 &&
+		!at.Before(*usedAt) && at.Sub(*usedAt) <= service.CLIOAuthRefreshRecoveryWindow &&
+		count < service.CLIOAuthRefreshRecoveryMaxAttempts && at.Before(expiresAt)
+	if canRecover {
+		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+			SELECT 1 FROM cli_oauth_credentials WHERE grant_id=$1 AND kind='refresh' AND (
+				(parent_refresh_hash=$2 AND used_at IS NOT NULL) OR
+				(used_at IS NULL AND (parent_refresh_hash IS NULL OR parent_refresh_hash<>$2))
+			))`, grantID, hash).Scan(&canRecover); err != nil {
+			return err
+		}
+	}
+	if !canRecover {
 		if _, err := tx.ExecContext(ctx, `UPDATE cli_oauth_grants SET revoked_at=$2 WHERE id=$1`, grantID, at); err != nil {
 			return err
 		}
@@ -156,25 +212,11 @@ func (r *cliOAuthRepository) consumeAndIssue(ctx context.Context, hash, grantID 
 		}
 		return service.ErrCLIOAuthNotFound
 	}
-	if !at.Before(expiresAt) {
-		return service.ErrCLIOAuthNotFound
-	}
-	query = `UPDATE cli_oauth_codes SET consumed_at=$2 WHERE code_hash=$1`
-	if rotating {
-		query = `UPDATE cli_oauth_credentials SET used_at=$2 WHERE key_hash=$1`
-	}
-	if _, err := tx.ExecContext(ctx, query, hash, at); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cli_oauth_credentials WHERE grant_id=$1 AND parent_refresh_hash=$2 AND used_at IS NULL`, grantID, hash); err != nil {
 		return err
 	}
-	for _, credential := range []*service.CLIOAuthCredential{access, refresh} {
-		if credential == nil {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO cli_oauth_credentials (key_hash,grant_id,kind,expires_at) VALUES ($1,$2,$3,$4)`, credential.Hash, grantID, credential.Kind, credential.ExpiresAt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	_, err := tx.ExecContext(ctx, `UPDATE cli_oauth_credentials SET recovery_count = recovery_count + 1 WHERE key_hash=$1`, hash)
+	return err
 }
 
 func (r *cliOAuthRepository) TouchGrant(ctx context.Context, id string, at time.Time) error {

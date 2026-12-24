@@ -9,17 +9,22 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	defaultRefreshLeeway = 45 * time.Second
-	defaultLoginTimeout  = 5 * time.Minute
+	defaultRefreshLeeway       = 5 * time.Minute
+	refreshRecoveryWindow      = 10 * time.Minute
+	maxRefreshRecoveryAttempts = 3
+	defaultLoginTimeout        = 5 * time.Minute
 )
 
 // Metadata mirrors GET /api/v1/cli/oauth/metadata.
@@ -32,6 +37,7 @@ type Metadata struct {
 	RevocationEndpoint          string   `json:"revocation_endpoint"`
 	ResponseTypesSupported      []string `json:"response_types_supported"`
 	GrantTypesSupported         []string `json:"grant_types_supported"`
+	RefreshRecoverySupported    bool     `json:"refresh_recovery_supported,omitempty"`
 	CodeChallengeMethods        []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethods    []string `json:"token_endpoint_auth_methods_supported"`
 	ScopesSupported             []string `json:"scopes_supported"`
@@ -378,6 +384,7 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 		if err := a.Store.Save(opts.Profile, creds); err != nil {
 			return err
 		}
+		a.Store.CleanupLegacyProfile(opts.Profile)
 		_ = a.Store.BumpProfileGeneration(opts.Profile)
 		return nil
 	}); err != nil {
@@ -393,9 +400,50 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 	}, nil
 }
 
+var refreshAttemptPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{16,128}$`)
+
+// RefreshRecoveryPending reports whether the same logical refresh can be retried.
+func (c ProfileCredentials) RefreshRecoveryPending(now time.Time) bool {
+	return !c.RefreshUncertain && refreshAttemptPattern.MatchString(c.RefreshAttemptID) && !c.RefreshStartedAt.IsZero() &&
+		!now.Before(c.RefreshStartedAt) && now.Sub(c.RefreshStartedAt) <= refreshRecoveryWindow &&
+		c.RefreshAttemptCount >= 0 && c.RefreshAttemptCount < maxRefreshRecoveryAttempts
+}
+
+func (c *ProfileCredentials) finishRefresh(uncertain bool) {
+	c.RefreshInFlight = false
+	c.RefreshUncertain = uncertain
+	c.RefreshAttemptID = ""
+	c.RefreshAttemptCount = 0
+	c.RefreshStartedAt = time.Time{}
+}
+
+func (c *ProfileCredentials) failRefresh(err error, wroteRequest bool) {
+	c.RefreshInFlight = false
+	var oe *OAuthError
+	errors.As(err, &oe)
+	if !wroteRequest || (oe != nil && oe.StatusCode == http.StatusTooManyRequests) {
+		if c.RefreshAttemptCount <= 1 {
+			c.finishRefresh(false)
+		} else {
+			c.RefreshAttemptCount--
+		}
+		return
+	}
+	if oe != nil {
+		switch oe.Code {
+		case "invalid_grant", "access_denied", "invalid_client", "unauthorized_client", "invalid_scope":
+			c.finishRefresh(true)
+			return
+		}
+	}
+	if c.RefreshAttemptCount >= maxRefreshRecoveryAttempts {
+		c.finishRefresh(true)
+	}
+}
+
 // EnsureAccessToken returns a valid access token for profile, serializing any
 // required refresh rotation under an OS advisory file lock so concurrent CLI
-// invocations never replay a consumed refresh token.
+// invocations only retry an interrupted rotation with its original attempt ID.
 func (a *Authenticator) EnsureAccessToken(ctx context.Context, profile string, forceRefresh bool) (ProfileCredentials, error) {
 	return a.ensureAccessToken(ctx, profile, forceRefresh, "", "", "")
 }
@@ -417,7 +465,7 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 	if creds.RefreshUncertain {
 		return ProfileCredentials{}, ErrRefreshUncertain
 	}
-	if !forceRefresh && !creds.RefreshInFlight && creds.IsAccessValid(a.now(), defaultRefreshLeeway) {
+	if !forceRefresh && !creds.RefreshInFlight && creds.RefreshAttemptID == "" && creds.IsAccessValid(a.now(), defaultRefreshLeeway) {
 		return creds, nil
 	}
 	previousAccess := failedAccessToken
@@ -435,10 +483,13 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 			return ErrRefreshUncertain
 		}
 		// Still in-flight AFTER acquiring the exclusive lock means a previous holder crashed mid-refresh.
-		if latest.RefreshInFlight {
-			latest.RefreshInFlight = false
-			latest.RefreshUncertain = true
-			_ = a.Store.Save(profile, latest)
+		now := a.now()
+		recovering := latest.RefreshRecoveryPending(now)
+		if latest.RefreshInFlight && !recovering {
+			latest.finishRefresh(true)
+			if err := a.Store.Save(profile, latest); err != nil {
+				return errors.Join(ErrRefreshUncertain, err)
+			}
 			return ErrRefreshUncertain
 		}
 		// On 401 retry, verify server and login session continuity before reusing or rotating.
@@ -450,7 +501,7 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 				return ErrProfileChanged
 			}
 		}
-		if latest.IsAccessValid(a.now(), defaultRefreshLeeway) && (!forceRefresh || latest.AccessToken != previousAccess) {
+		if !recovering && latest.IsAccessValid(now, defaultRefreshLeeway) && (!forceRefresh || latest.AccessToken != previousAccess) {
 			updated = latest
 			return nil
 		}
@@ -469,36 +520,43 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 		oldRT := latest.RefreshToken
 		// Mark refresh_in_flight before sending the refresh token so a crash or lost
 		// response never causes a subsequent process to blindly replay a consumed RT.
+		if recovering {
+			latest.RefreshAttemptCount++
+		} else {
+			id, err := randomHexID(16)
+			if err != nil {
+				return err
+			}
+			latest.RefreshAttemptID = id
+			latest.RefreshAttemptCount = 1
+			latest.RefreshStartedAt = now
+		}
 		latest.RefreshInFlight = true
-		latest.RefreshStartedAt = a.now()
 		if markErr := a.Store.Save(profile, latest); markErr != nil {
 			return markErr
 		}
 
-		resp, refreshErr := a.refreshToken(ctx, tokenURL, clientID, latest.Resource, oldRT)
+		resp, wroteRequest, refreshErr := a.refreshToken(ctx, tokenURL, clientID, latest.Resource, oldRT, latest.RefreshAttemptID)
 		if refreshErr != nil {
-			var oe *OAuthError
-			if errors.As(refreshErr, &oe) && oe.StatusCode == http.StatusTooManyRequests {
-				// Pre-exchange rate limit: safe to clear in-flight flag for later retry.
-				latest.RefreshInFlight = false
-				_ = a.Store.Save(profile, latest)
-			} else {
-				// Any invalid_grant, 5xx (including proxy 503), non-JSON error, or transport
-				// failure leaves the old RT unusable or uncertain: forbid blind replay.
-				latest.RefreshInFlight = false
-				latest.RefreshUncertain = true
-				_ = a.Store.Save(profile, latest)
+			latest.failRefresh(refreshErr, wroteRequest)
+			if saveErr := a.Store.Save(profile, latest); saveErr != nil {
+				return errors.Join(refreshErr, saveErr)
 			}
-			// Never blindly retry a refresh token: server revokes the grant family on replay.
 			return fmt.Errorf("refresh cli token (re-run `ttapi login` if revoked): %w", refreshErr)
 		}
 		// Rotating-RT contract: refresh response MUST carry a fresh, distinct refresh_token.
 		newRT := strings.TrimSpace(resp.RefreshToken)
 		if newRT == "" || newRT == oldRT {
-			latest.RefreshInFlight = false
-			latest.RefreshUncertain = true
-			_ = a.Store.Save(profile, latest)
-			_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, resp.AccessToken)
+			latest.finishRefresh(true)
+			saveErr := a.Store.Save(profile, latest)
+			target := resp.AccessToken
+			if strings.TrimSpace(target) == "" {
+				target = oldRT
+			}
+			_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, target)
+			if saveErr != nil {
+				return errors.Join(ErrRefreshUncertain, saveErr)
+			}
 			return ErrRefreshUncertain
 		}
 		latest.AccessToken = resp.AccessToken
@@ -507,14 +565,13 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 		if fields := strings.Fields(resp.Scope); len(fields) > 0 {
 			latest.Scopes = fields
 		}
-		latest.RefreshInFlight = false
-		latest.RefreshUncertain = false
-		latest.RefreshStartedAt = time.Time{}
+		latest.finishRefresh(false)
 		if saveErr := a.Store.Save(profile, latest); saveErr != nil {
 			// Best-effort revoke the newly issued token so it is not left orphaned.
 			_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, newRT)
 			return saveErr
 		}
+		a.Store.CleanupLegacyProfile(profile)
 		updated = latest
 		return nil
 	})
@@ -563,22 +620,30 @@ func (a *Authenticator) exchangeCode(ctx context.Context, tokenEndpoint, clientI
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return a.postTokenForm(ctx, tokenEndpoint, form)
+	return a.postTokenForm(ctx, tokenEndpoint, form, nil)
 }
 
-func (a *Authenticator) refreshToken(ctx context.Context, tokenEndpoint, clientID, resource, refreshToken string) (TokenResponse, error) {
+func (a *Authenticator) refreshToken(ctx context.Context, tokenEndpoint, clientID, resource, refreshToken, attemptID string) (TokenResponse, bool, error) {
 	form := url.Values{
-		"grant_type":    {"refresh_token"},
-		"client_id":     {clientID},
-		"refresh_token": {refreshToken},
+		"grant_type":         {"refresh_token"},
+		"client_id":          {clientID},
+		"refresh_token":      {refreshToken},
+		"refresh_attempt_id": {attemptID},
 	}
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return a.postTokenForm(ctx, tokenEndpoint, form)
+	var wrote atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			wrote.Store(true)
+		}
+	}})
+	resp, err := a.postTokenForm(ctx, tokenEndpoint, form, &wrote)
+	return resp, wrote.Load(), err
 }
 
-func (a *Authenticator) postTokenForm(ctx context.Context, endpoint string, form url.Values) (TokenResponse, error) {
+func (a *Authenticator) postTokenForm(ctx context.Context, endpoint string, form url.Values, wrote *atomic.Bool) (TokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return TokenResponse{}, err
@@ -589,20 +654,33 @@ func (a *Authenticator) postTokenForm(ctx context.Context, endpoint string, form
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	if wrote != nil {
+		// A response is conclusive even when a custom transport omits trace hooks.
+		wrote.Store(true)
+	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return TokenResponse{}, parseOAuthError(resp.StatusCode, nil)
+		}
 		return TokenResponse{}, err
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return TokenResponse{}, fmt.Errorf("unexpected redirect HTTP %d from token endpoint", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return TokenResponse{}, parseOAuthError(resp.StatusCode, body, form.Get("refresh_token"), form.Get("code"), form.Get("code_verifier"), form.Get("device_code"))
+		return TokenResponse{}, parseOAuthError(resp.StatusCode, body, form.Get("refresh_token"), form.Get("refresh_attempt_id"), form.Get("code"), form.Get("code_verifier"), form.Get("device_code"))
 	}
 	var out TokenResponse
 	if err := json.Unmarshal(body, &out); err != nil {
 		return TokenResponse{}, fmt.Errorf("decode token response: %w", err)
+	}
+	if oldRT := form.Get("refresh_token"); oldRT != "" {
+		if newRT := strings.TrimSpace(out.RefreshToken); newRT == "" || newRT == oldRT {
+			// The caller revokes a broken rotation even if the AT is missing too.
+			return out, nil
+		}
 	}
 	if strings.TrimSpace(out.AccessToken) == "" {
 		return TokenResponse{}, errors.New("token response missing access_token")

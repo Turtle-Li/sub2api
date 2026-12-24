@@ -550,7 +550,7 @@ func (s *CLIOAuthService) exchangeDeviceToken(ctx context.Context, input CLIOAut
 	if deviceRepo == nil {
 		return nil, cliOAuthError("unsupported_grant_type", "Device authorization is not enabled")
 	}
-	if input.Code != "" || input.RedirectURI != "" || input.CodeVerifier != "" || input.RefreshToken != "" {
+	if input.Code != "" || input.RedirectURI != "" || input.CodeVerifier != "" || input.RefreshToken != "" || input.RefreshAttemptID != "" {
 		return nil, cliOAuthError("invalid_request", "Unexpected parameters for device_code grant type")
 	}
 	if !IsValidCLIDeviceCode(input.DeviceCode) {

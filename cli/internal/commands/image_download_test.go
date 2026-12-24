@@ -89,7 +89,7 @@ func TestImageDownloadFallsBackToResultFilesArchiveDecodeOn409(t *testing.T) {
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_ok",
 		RefreshToken:    "s2cli_rt_ok",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 		Scopes:          []string{"media:image:read"},
 	})
 

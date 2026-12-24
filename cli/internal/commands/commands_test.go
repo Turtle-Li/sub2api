@@ -15,6 +15,52 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 )
 
+func TestAuthStatusAndDoctorRefreshRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	store := auth.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	app := &App{Auth: auth.NewAuthenticator(store)}
+	app.Auth.Now = func() time.Time { return now }
+	const id = "abcdEFGH01234567"
+	for _, tc := range []struct {
+		name, attempt       string
+		inFlight, uncertain bool
+		age                 time.Duration
+		count               int
+		pending             bool
+	}{
+		{"interrupted", id, true, false, 10 * time.Minute, 2, true},
+		{"pending", id, false, false, time.Minute, 1, true},
+		{"legacy", "", true, false, time.Minute, 0, false},
+		{"expired", id, true, false, 11 * time.Minute, 1, false},
+		{"exhausted", id, true, false, time.Minute, 3, false},
+		{"locked", id, false, true, time.Minute, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+				BaseURL: "https://example.org", RefreshToken: "secret-rt", RefreshInFlight: tc.inFlight,
+				RefreshUncertain: tc.uncertain, RefreshAttemptID: tc.attempt, RefreshStartedAt: now.Add(-tc.age), RefreshAttemptCount: tc.count,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			status, err := app.cmdAuth(auth.DefaultProfile, []string{"status"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check, _ := app.doctorAuthCheck(auth.DefaultProfile)
+			for _, output := range []any{status, check.Details} {
+				fields := output.(map[string]any)
+				if fields["can_refresh"] != tc.pending || fields["refresh_uncertain"] != !tc.pending || (fields["refresh_recovery_pending"] == true) != tc.pending {
+					t.Fatal("incorrect recovery status")
+				}
+				b, err := json.Marshal(output)
+				if err != nil || bytes.Contains(b, []byte(id)) || bytes.Contains(b, []byte("secret-rt")) {
+					t.Fatal("status must not expose credentials or attempt IDs")
+				}
+			}
+		})
+	}
+}
+
 func TestCommandsReadJSONAndDownloadFlow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer s2cli_at_ok" {
@@ -45,7 +91,7 @@ func TestCommandsReadJSONAndDownloadFlow(t *testing.T) {
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_ok",
 		RefreshToken:    "s2cli_rt_ok",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 		Scopes:          []string{"account:read", "canvas:read", "media:video:read", "voice:read"},
 	})
 
@@ -136,7 +182,7 @@ func TestVideoDownloadFollows302DirectCDNWithoutForwardingAuth(t *testing.T) {
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_ok",
 		RefreshToken:    "s2cli_rt_ok",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 		Scopes:          []string{"media:video:read"},
 	})
 

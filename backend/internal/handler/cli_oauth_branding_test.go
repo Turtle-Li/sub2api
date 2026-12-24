@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -57,6 +59,29 @@ func (s *cliBrandingSettingRepoStub) GetAll(_ context.Context) (map[string]strin
 
 func (s *cliBrandingSettingRepoStub) Delete(_ context.Context, _ string) error { return nil }
 
+func TestCLIOAuthTokenRefreshAttemptForm(t *testing.T) {
+	h := NewCLIOAuthHandler(service.NewCLIOAuthService(nil, nil), nil, nil, nil)
+	r := gin.New()
+	r.POST("/token", h.Token)
+	for _, tc := range []struct{ grant, attempt, want string }{
+		{"refresh_token", "short", "invalid_request"},
+		{"refresh_token", "0123456789abcdef ", "invalid_request"},
+		{"refresh_token", "0123456789abcdef", "invalid_grant"}, // missing RT, not an invalid attempt
+		{"authorization_code", "0123456789abcdef", "invalid_request"},
+		{service.CLIOAuthDeviceGrantType, "", "invalid_request"},
+	} {
+		form := url.Values{"client_id": {service.CLIClientID}, "grant_type": {tc.grant}, "refresh_attempt_id": {tc.attempt}}
+		req := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.Equal(t, tc.want, payload["error"], "%+v", tc)
+	}
+}
+
 func TestCLIOAuthMetadataBranding(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -80,6 +105,7 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		var payload map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
 		require.Equal(t, "My Studio", payload["site_name"])
+		require.Equal(t, true, payload["refresh_recovery_supported"])
 		require.NotContains(t, payload, "site_logo")
 	})
 

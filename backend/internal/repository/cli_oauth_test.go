@@ -41,11 +41,9 @@ func TestCLIOAuthRepositoryConsumptionCommitsReplayRevocation(t *testing.T) {
 			now := time.Now().UTC()
 			used := now.Add(-time.Minute)
 			mock.ExpectBegin()
-			mock.ExpectQuery(`SELECT revoked_at,expires_at FROM cli_oauth_grants WHERE id=\$1 FOR UPDATE`).WithArgs("grant").
-				WillReturnRows(sqlmock.NewRows([]string{"revoked_at", "expires_at"}).AddRow(nil, now.Add(time.Hour)))
+			expectCLIGrantLock(mock, nil, now.Add(time.Hour), now)
 			if rotating {
-				mock.ExpectQuery(`SELECT expires_at,used_at FROM cli_oauth_credentials WHERE key_hash=\$1 AND grant_id=\$2 AND kind='refresh' FOR UPDATE`).WithArgs("old-hash", "grant").
-					WillReturnRows(sqlmock.NewRows([]string{"expires_at", "used_at"}).AddRow(now.Add(time.Hour), used))
+				expectCLIRefreshLock(mock, now.Add(time.Hour), &used, nil, 0)
 			} else {
 				mock.ExpectQuery(`SELECT expires_at,consumed_at FROM cli_oauth_codes WHERE code_hash=\$1 AND grant_id=\$2 FOR UPDATE`).WithArgs("old-hash", "grant").
 					WillReturnRows(sqlmock.NewRows([]string{"expires_at", "consumed_at"}).AddRow(now.Add(time.Hour), used))
@@ -58,7 +56,7 @@ func TestCLIOAuthRepositoryConsumptionCommitsReplayRevocation(t *testing.T) {
 				mock.ExpectRollback()
 			}
 			if rotating {
-				err = repo.RotateRefresh(context.Background(), "old-hash", "grant", now, nil, nil)
+				err = repo.RotateRefresh(context.Background(), "old-hash", "grant", "", now, nil, nil)
 			} else {
 				err = repo.ExchangeCode(context.Background(), "old-hash", "grant", now, nil, nil)
 			}
@@ -80,17 +78,19 @@ func TestCLIOAuthRepositoryConsumptionAndIssuanceAreOneTransaction(t *testing.T)
 				access := &service.CLIOAuthCredential{Hash: "access-digest", GrantID: "grant", Kind: "access", ExpiresAt: now.Add(10 * time.Minute)}
 				refresh := &service.CLIOAuthCredential{Hash: "refresh-digest", GrantID: "grant", Kind: "refresh", ExpiresAt: now.Add(time.Hour)}
 				mock.ExpectBegin()
-				mock.ExpectQuery(`SELECT revoked_at,expires_at FROM cli_oauth_grants WHERE id=\$1 FOR UPDATE`).WithArgs("grant").
-					WillReturnRows(sqlmock.NewRows([]string{"revoked_at", "expires_at"}).AddRow(nil, now.Add(time.Hour)))
+				expectCLIGrantLock(mock, nil, now.Add(time.Hour), now)
+				parent, expiry := "", refresh.ExpiresAt
 				if rotating {
-					mock.ExpectQuery(`SELECT expires_at,used_at FROM cli_oauth_credentials`).WithArgs("old-hash", "grant").WillReturnRows(sqlmock.NewRows([]string{"expires_at", "used_at"}).AddRow(now.Add(time.Hour), nil))
-					mock.ExpectExec(`UPDATE cli_oauth_credentials SET used_at=\$2 WHERE key_hash=\$1`).WithArgs("old-hash", now).WillReturnResult(sqlmock.NewResult(0, 1))
+					parent, expiry = "old-hash", now.Add(service.CLIOAuthGrantLifetime)
+					expectCLIRefreshLock(mock, now.Add(time.Hour), nil, nil, 0)
+					mock.ExpectExec(`UPDATE cli_oauth_credentials SET used_at=\$2, refresh_attempt_hash=NULLIF\(\$3, ''\) WHERE key_hash=\$1`).WithArgs("old-hash", now, "digest").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectExec(`UPDATE cli_oauth_grants SET expires_at=\$2, last_used_at=\$3 WHERE id=\$1`).WithArgs("grant", expiry, now).WillReturnResult(sqlmock.NewResult(0, 1))
 				} else {
 					mock.ExpectQuery(`SELECT expires_at,consumed_at FROM cli_oauth_codes`).WithArgs("old-hash", "grant").WillReturnRows(sqlmock.NewRows([]string{"expires_at", "consumed_at"}).AddRow(now.Add(time.Hour), nil))
 					mock.ExpectExec(`UPDATE cli_oauth_codes SET consumed_at=\$2 WHERE code_hash=\$1`).WithArgs("old-hash", now).WillReturnResult(sqlmock.NewResult(0, 1))
 				}
-				mock.ExpectExec(`INSERT INTO cli_oauth_credentials`).WithArgs(access.Hash, "grant", "access", access.ExpiresAt).WillReturnResult(sqlmock.NewResult(0, 1))
-				insert := mock.ExpectExec(`INSERT INTO cli_oauth_credentials`).WithArgs(refresh.Hash, "grant", "refresh", refresh.ExpiresAt)
+				mock.ExpectExec(`INSERT INTO cli_oauth_credentials .*parent_refresh_hash`).WithArgs(access.Hash, "grant", "access", access.ExpiresAt, parent).WillReturnResult(sqlmock.NewResult(0, 1))
+				insert := mock.ExpectExec(`INSERT INTO cli_oauth_credentials .*parent_refresh_hash`).WithArgs(refresh.Hash, "grant", "refresh", expiry, parent)
 				injected := errors.New("database unavailable")
 				if failInsert {
 					insert.WillReturnError(injected)
@@ -100,7 +100,7 @@ func TestCLIOAuthRepositoryConsumptionAndIssuanceAreOneTransaction(t *testing.T)
 					mock.ExpectCommit()
 				}
 				if rotating {
-					err = repo.RotateRefresh(context.Background(), "old-hash", "grant", now, access, refresh)
+					err = repo.RotateRefresh(context.Background(), "old-hash", "grant", "digest", now, access, refresh)
 				} else {
 					err = repo.ExchangeCode(context.Background(), "old-hash", "grant", now, access, refresh)
 				}
@@ -127,13 +127,79 @@ func TestCLIOAuthRepositoryRejectsExpiredAndRevokedFamilies(t *testing.T) {
 			revokedAt, expiry = &now, now.Add(time.Hour)
 		}
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT revoked_at,expires_at FROM cli_oauth_grants WHERE id=\$1 FOR UPDATE`).WithArgs("grant").WillReturnRows(sqlmock.NewRows([]string{"revoked_at", "expires_at"}).AddRow(revokedAt, expiry))
+		expectCLIGrantLock(mock, revokedAt, expiry, now)
 		mock.ExpectRollback()
-		err = repo.RotateRefresh(context.Background(), "old-hash", "grant", now, nil, nil)
+		err = repo.RotateRefresh(context.Background(), "old-hash", "grant", "", now, nil, nil)
 		require.ErrorIs(t, err, service.ErrCLIOAuthNotFound)
 		require.NoError(t, mock.ExpectationsWereMet())
 		mock.ExpectClose()
 		require.NoError(t, db.Close())
+	}
+}
+
+func expectCLIGrantLock(mock sqlmock.Sqlmock, revoked *time.Time, expiry, created time.Time) {
+	mock.ExpectQuery(`SELECT revoked_at,expires_at,created_at FROM cli_oauth_grants WHERE id=\$1 FOR UPDATE`).WithArgs("grant").
+		WillReturnRows(sqlmock.NewRows([]string{"revoked_at", "expires_at", "created_at"}).AddRow(revoked, expiry, created))
+}
+
+func expectCLIRefreshLock(mock sqlmock.Sqlmock, expiry time.Time, used *time.Time, attempt any, count int) {
+	mock.ExpectQuery(`SELECT expires_at,used_at,refresh_attempt_hash,recovery_count FROM cli_oauth_credentials WHERE key_hash=\$1 AND grant_id=\$2 AND kind='refresh' FOR UPDATE`).WithArgs("old-hash", "grant").
+		WillReturnRows(sqlmock.NewRows([]string{"expires_at", "used_at", "refresh_attempt_hash", "recovery_count"}).AddRow(expiry, used, attempt, count))
+}
+
+func TestCLIOAuthRepositoryRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	limit := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name, attempt            string
+		age                      time.Duration
+		count                    int
+		expires                  time.Time
+		checkBranch, recoverable bool
+	}{
+		{"last allowed recovery", "digest", 10 * time.Minute, 2, limit, true, true},
+		{"advanced child or other branch", "digest", time.Minute, 0, limit, true, false},
+		{"wrong attempt", "other", time.Minute, 0, limit, false, false},
+		{"missing attempt", "", time.Minute, 0, limit, false, false},
+		{"clock regression", "digest", -time.Second, 0, limit, false, false},
+		{"outside window", "digest", 10*time.Minute + time.Second, 0, limit, false, false},
+		{"exhausted", "digest", time.Minute, 3, limit, false, false},
+		{"expired parent", "digest", time.Minute, 0, now, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			used := now.Add(-tc.age)
+			mock.ExpectBegin()
+			expectCLIGrantLock(mock, nil, now.Add(time.Minute), limit.Add(-service.CLIOAuthGrantMaxLifetime))
+			expectCLIRefreshLock(mock, tc.expires, &used, "digest", tc.count)
+			if tc.checkBranch {
+				mock.ExpectQuery(`SELECT NOT EXISTS .*kind='refresh'.*parent_refresh_hash=\$2 AND used_at IS NOT NULL.*used_at IS NULL AND \(parent_refresh_hash IS NULL OR parent_refresh_hash<>\$2`).WithArgs("grant", "old-hash").WillReturnRows(sqlmock.NewRows([]string{"safe"}).AddRow(tc.recoverable))
+			}
+			if tc.recoverable {
+				mock.ExpectExec(`DELETE FROM cli_oauth_credentials WHERE grant_id=\$1 AND parent_refresh_hash=\$2 AND used_at IS NULL`).WithArgs("grant", "old-hash").WillReturnResult(sqlmock.NewResult(0, 2))
+				mock.ExpectExec(`UPDATE cli_oauth_credentials SET recovery_count = recovery_count \+ 1 WHERE key_hash=\$1`).WithArgs("old-hash").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`UPDATE cli_oauth_grants SET expires_at=\$2, last_used_at=\$3 WHERE id=\$1`).WithArgs("grant", limit, now).WillReturnResult(sqlmock.NewResult(0, 1))
+				for _, kind := range []string{"access", "refresh"} {
+					mock.ExpectExec(`INSERT INTO cli_oauth_credentials .*parent_refresh_hash`).WithArgs(kind+"-hash", "grant", kind, limit, "old-hash").WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+			} else {
+				mock.ExpectExec(`UPDATE cli_oauth_grants SET revoked_at=\$2 WHERE id=\$1`).WithArgs("grant", now).WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			mock.ExpectCommit()
+			access := &service.CLIOAuthCredential{Kind: "access", Hash: "access-hash", ExpiresAt: now.Add(12 * time.Hour)}
+			refresh := &service.CLIOAuthCredential{Kind: "refresh", Hash: "refresh-hash", ExpiresAt: now.Add(30 * 24 * time.Hour)}
+			err = NewCLIOAuthRepository(db).RotateRefresh(context.Background(), "old-hash", "grant", tc.attempt, now, access, refresh)
+			if tc.recoverable {
+				require.NoError(t, err)
+				require.Equal(t, limit, access.ExpiresAt)
+				require.Equal(t, limit, refresh.ExpiresAt)
+			} else {
+				require.ErrorIs(t, err, service.ErrCLIOAuthNotFound)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
 }
 

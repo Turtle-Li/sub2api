@@ -19,7 +19,13 @@ type cliOAuthMemoryRepo struct {
 	grants      map[string]*CLIOAuthGrant
 	codes       map[string]*CLIOAuthCode
 	credentials map[string]*CLIOAuthCredential
+	rotations   map[string]*cliTestRotation
 	touches     int
+}
+
+type cliTestRotation struct {
+	attemptHash, access, refresh string
+	recoveries                   int
 }
 
 func (r *cliOAuthMemoryRepo) CreateAuthorization(_ context.Context, grant *CLIOAuthGrant, code *CLIOAuthCode, limit int) error {
@@ -68,38 +74,56 @@ func (r *cliOAuthMemoryRepo) GetGrant(_ context.Context, id string) (*CLIOAuthGr
 	return nil, ErrCLIOAuthNotFound
 }
 
-func (r *cliOAuthMemoryRepo) consume(hash, grantID string, now time.Time, access, refresh *CLIOAuthCredential, rotating bool) error {
+func (r *cliOAuthMemoryRepo) consume(hash, grantID, attemptHash string, now time.Time, access, refresh *CLIOAuthCredential, rotating bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	grant := r.grants[grantID]
 	if grant == nil || grant.RevokedAt != nil || !now.Before(grant.ExpiresAt) {
 		return ErrCLIOAuthNotFound
 	}
-	var expiry time.Time
-	var used **time.Time
 	if rotating {
 		old := r.credentials[hash]
 		if old == nil || old.GrantID != grantID || old.Kind != "refresh" {
 			return ErrCLIOAuthNotFound
 		}
-		expiry, used = old.ExpiresAt, &old.UsedAt
+		if r.rotations == nil {
+			r.rotations = make(map[string]*cliTestRotation)
+		}
+		rotation := r.rotations[hash]
+		if old.UsedAt != nil {
+			if rotation == nil || attemptHash == "" || rotation.attemptHash != attemptHash ||
+				now.Before(*old.UsedAt) || now.Sub(*old.UsedAt) > CLIOAuthRefreshRecoveryWindow ||
+				rotation.recoveries >= CLIOAuthRefreshRecoveryMaxAttempts || !now.Before(old.ExpiresAt) ||
+				r.credentials[rotation.refresh].UsedAt != nil {
+				grant.RevokedAt = &now
+				return ErrCLIOAuthNotFound
+			}
+			for key, c := range r.credentials {
+				if c.GrantID == grantID && c.Kind == "refresh" && c.UsedAt == nil && key != rotation.refresh {
+					grant.RevokedAt = &now
+					return ErrCLIOAuthNotFound
+				}
+			}
+			delete(r.credentials, rotation.access)
+			delete(r.credentials, rotation.refresh)
+			rotation.recoveries++
+		} else {
+			if !now.Before(old.ExpiresAt) {
+				return ErrCLIOAuthNotFound
+			}
+			old.UsedAt = &now
+			rotation = &cliTestRotation{attemptHash: attemptHash}
+			r.rotations[hash] = rotation
+		}
+		rotation.access, rotation.refresh = access.Hash, refresh.Hash
+		grant.ExpiresAt, grant.LastUsedAt = refresh.ExpiresAt, &now
 	} else {
 		code := r.codes[hash]
-		if code == nil || code.GrantID != grantID {
+		if code == nil || code.GrantID != grantID || code.ConsumedAt != nil || !now.Before(code.ExpiresAt) {
 			return ErrCLIOAuthNotFound
 		}
-		expiry, used = code.ExpiresAt, &code.ConsumedAt
+		code.ConsumedAt = &now
 	}
-	if *used != nil {
-		if rotating {
-			grant.RevokedAt = &now
-		}
-		return ErrCLIOAuthNotFound
-	}
-	if !now.Before(expiry) {
-		return ErrCLIOAuthNotFound
-	}
-	*used = &now
 	r.credentials[access.Hash] = access
 	if refresh != nil {
 		r.credentials[refresh.Hash] = refresh
@@ -108,11 +132,11 @@ func (r *cliOAuthMemoryRepo) consume(hash, grantID string, now time.Time, access
 }
 
 func (r *cliOAuthMemoryRepo) ExchangeCode(_ context.Context, hash, grantID string, now time.Time, access, refresh *CLIOAuthCredential) error {
-	return r.consume(hash, grantID, now, access, refresh, false)
+	return r.consume(hash, grantID, "", now, access, refresh, false)
 }
 
-func (r *cliOAuthMemoryRepo) RotateRefresh(_ context.Context, hash, grantID string, now time.Time, access, refresh *CLIOAuthCredential) error {
-	return r.consume(hash, grantID, now, access, refresh, true)
+func (r *cliOAuthMemoryRepo) RotateRefresh(_ context.Context, hash, grantID, attemptHash string, now time.Time, access, refresh *CLIOAuthCredential) error {
+	return r.consume(hash, grantID, attemptHash, now, access, refresh, true)
 }
 
 func (r *cliOAuthMemoryRepo) TouchGrant(_ context.Context, id string, now time.Time) error {
@@ -195,7 +219,7 @@ func (f *cliFixture) tokens(t *testing.T) *CLIOAuthTokenResponse {
 	t.Helper()
 	v, err := f.s.Token(context.Background(), f.code(t))
 	require.NoError(t, err)
-	require.EqualValues(t, 600, v.ExpiresIn)
+	require.EqualValues(t, 43200, v.ExpiresIn)
 	require.Equal(t, "account:read", v.Scope)
 	return v
 }
@@ -217,7 +241,8 @@ func TestCLIOAuthRefreshRotationInheritsResourceAndDetectsReplay(t *testing.T) {
 	require.NoError(t, err, "ordinary refresh must preserve in-flight access credentials")
 	_, err = f.s.Authenticate(context.Background(), second.AccessToken)
 	require.NoError(t, err)
-	require.Equal(t, f.r.credentials[hashMCPOAuthSecret(first.RefreshToken)].ExpiresAt, f.r.credentials[hashMCPOAuthSecret(second.RefreshToken)].ExpiresAt)
+	old := f.r.credentials[hashMCPOAuthSecret(first.RefreshToken)]
+	require.Equal(t, old.UsedAt.Add(30*24*time.Hour), f.r.credentials[hashMCPOAuthSecret(second.RefreshToken)].ExpiresAt)
 	_, err = f.s.Token(context.Background(), input)
 	requireCLIOAuthError(t, err, "invalid_grant")
 	_, err = f.s.Authenticate(context.Background(), second.AccessToken)
@@ -225,6 +250,92 @@ func TestCLIOAuthRefreshRotationInheritsResourceAndDetectsReplay(t *testing.T) {
 	input.RefreshToken = second.RefreshToken
 	_, err = f.s.Token(context.Background(), input)
 	requireCLIOAuthError(t, err, "invalid_grant")
+}
+
+func TestCLIOAuthGrantSlidingExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	grant := CLIOAuthGrant{CreatedAt: now.Add(-29 * 24 * time.Hour), ExpiresAt: now.Add(24 * time.Hour)}
+	require.Equal(t, now.Add(30*24*time.Hour), nextCLIOAuthGrantExpiry(&grant, now))
+	grant.ExpiresAt = now.Add(31 * 24 * time.Hour)
+	require.Equal(t, grant.ExpiresAt, nextCLIOAuthGrantExpiry(&grant, now))
+
+	f := newCLIOAuthFixture(t)
+	first := f.tokens(t)
+	parent := f.r.credentials[hashMCPOAuthSecret(first.RefreshToken)]
+	g := f.r.grants[parent.GrantID]
+	limit := now.Add(time.Hour)
+	g.CreatedAt = limit.Add(-180 * 24 * time.Hour)
+	g.ExpiresAt = now.Add(time.Minute)
+	parent.ExpiresAt = g.ExpiresAt
+	pair, err := f.s.Token(context.Background(), CLIOAuthTokenInput{GrantType: "refresh_token", ClientID: CLIClientID, RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	require.Equal(t, limit, g.ExpiresAt)
+	require.Equal(t, int64(limit.Sub(*parent.UsedAt)/time.Second), pair.ExpiresIn)
+	require.Equal(t, limit, f.r.credentials[hashMCPOAuthSecret(pair.AccessToken)].ExpiresAt)
+	require.Equal(t, limit, f.r.credentials[hashMCPOAuthSecret(pair.RefreshToken)].ExpiresAt)
+}
+
+func TestCLIOAuthRefreshAttemptValidation(t *testing.T) {
+	f := newCLIOAuthFixture(t)
+	require.True(t, isValidCLIRefreshAttemptID("abc_ABC-123.0123"))
+	require.True(t, isValidCLIRefreshAttemptID(strings.Repeat("X", 128)))
+	for _, id := range []string{strings.Repeat("a", 15), strings.Repeat("b", 129), "012345678901234/", "012345678901234 ", "012345678901234中"} {
+		_, err := f.s.Token(context.Background(), CLIOAuthTokenInput{GrantType: "refresh_token", ClientID: CLIClientID, RefreshAttemptID: id})
+		requireCLIOAuthError(t, err, "invalid_request")
+	}
+	for _, grant := range []string{"authorization_code", CLIOAuthDeviceGrantType} {
+		_, err := f.s.Token(context.Background(), CLIOAuthTokenInput{GrantType: grant, ClientID: CLIClientID, RefreshAttemptID: "0123456789abcdef"})
+		requireCLIOAuthError(t, err, "invalid_request")
+	}
+}
+
+func TestCLIOAuthRefreshRecovery(t *testing.T) {
+	ctx := context.Background()
+	for _, reason := range []string{"exhausted", "wrong", "missing", "expired window", "consumed child", "other branch"} {
+		t.Run(reason, func(t *testing.T) {
+			f := newCLIOAuthFixture(t)
+			first := f.tokens(t)
+			input := CLIOAuthTokenInput{GrantType: "refresh_token", ClientID: CLIClientID, RefreshToken: first.RefreshToken, RefreshAttemptID: "0123456789abcdef"}
+			pair, err := f.s.Token(ctx, input)
+			require.NoError(t, err)
+			key := hashMCPOAuthSecret(first.RefreshToken)
+			parent := f.r.credentials[key]
+			require.Equal(t, hashMCPOAuthSecret(input.RefreshAttemptID), f.r.rotations[key].attemptHash)
+			switch reason {
+			case "exhausted":
+				used := *parent.UsedAt
+				for i := 0; i < 3; i++ {
+					orphan := pair
+					pair, err = f.s.Token(ctx, input)
+					require.NoError(t, err)
+					require.Equal(t, used, *parent.UsedAt)
+					require.NotContains(t, f.r.credentials, hashMCPOAuthSecret(orphan.AccessToken))
+					require.NotContains(t, f.r.credentials, hashMCPOAuthSecret(orphan.RefreshToken))
+					_, err = f.s.Authenticate(ctx, pair.AccessToken)
+					require.NoError(t, err)
+				}
+			case "wrong":
+				input.RefreshAttemptID = "fedcba9876543210"
+			case "missing":
+				input.RefreshAttemptID = ""
+			case "expired window":
+				used := time.Now().Add(-11 * time.Minute)
+				parent.UsedAt = &used
+			case "consumed child":
+				child := input
+				child.RefreshToken = pair.RefreshToken
+				pair, err = f.s.Token(ctx, child)
+				require.NoError(t, err)
+			case "other branch":
+				f.r.credentials["extra"] = &CLIOAuthCredential{GrantID: parent.GrantID, Kind: "refresh", ExpiresAt: parent.ExpiresAt}
+			}
+			_, err = f.s.Token(ctx, input)
+			requireCLIOAuthError(t, err, "invalid_grant")
+			require.NotNil(t, f.r.grants[parent.GrantID].RevokedAt)
+			_, err = f.s.Authenticate(ctx, pair.AccessToken)
+			require.ErrorIs(t, err, ErrCLIOAuthInvalidToken)
+		})
+	}
 }
 
 func TestCLIOAuthExpiryAndCredentialTypeBoundaries(t *testing.T) {

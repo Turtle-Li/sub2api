@@ -570,6 +570,7 @@ func (a *Authenticator) CompleteDeviceLogin(ctx context.Context, opts DeviceComp
 					_ = a.revokeToken(ctx, revokeTarget, pending.ClientID, tok)
 					return fmt.Errorf("save credentials after device exchange (please verify/revoke in Device Management): %w", saveErr)
 				}
+				a.Store.CleanupLegacyProfile(profile)
 				_ = a.Store.DeletePending(profile)
 				result = DeviceCompleteResult{
 					Profile:         profile,

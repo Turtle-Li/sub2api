@@ -13,13 +13,13 @@ import (
 )
 
 const (
-	DefaultProfile           = "default"
-	DefaultClient            = "ttapi_cli"
-	LegacyTTAIClient         = "ttai_cli"
-	LegacyClient             = "sub2_cli"
-	CLIResourceURN           = "urn:ttapi:cli:v1"
-	LegacyTTAIResourceURN    = "urn:ttai:cli:v1"
-	LegacyCLIResourceURN     = "urn:sub2api:cli:v1"
+	DefaultProfile        = "default"
+	DefaultClient         = "ttapi_cli"
+	LegacyTTAIClient      = "ttai_cli"
+	LegacyClient          = "sub2_cli"
+	CLIResourceURN        = "urn:ttapi:cli:v1"
+	LegacyTTAIResourceURN = "urn:ttai:cli:v1"
+	LegacyCLIResourceURN  = "urn:sub2api:cli:v1"
 )
 
 func IsSupportedClientID(id string) bool {
@@ -62,20 +62,22 @@ var (
 // ProfileCredentials stores rotating OAuth tokens for a single named CLI profile.
 // Secrets are kept strictly in local 0600 storage and must never be printed by CLI output.
 type ProfileCredentials struct {
-	BaseURL          string    `json:"base_url"`
-	ClientID         string    `json:"client_id"`
-	Resource         string    `json:"resource"`
-	DeviceName       string    `json:"device_name,omitempty"`
-	AccessToken      string    `json:"access_token"`
-	RefreshToken     string    `json:"refresh_token"`
-	AccessExpiresAt  time.Time `json:"access_expires_at"`
-	Scopes           []string  `json:"scopes"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	SessionID        string    `json:"session_id,omitempty"`
-	CompletedLoginID string    `json:"completed_login_id,omitempty"`
-	RefreshInFlight  bool      `json:"refresh_in_flight,omitempty"`
-	RefreshUncertain bool      `json:"refresh_uncertain,omitempty"`
-	RefreshStartedAt time.Time `json:"refresh_started_at,omitempty"`
+	BaseURL             string    `json:"base_url"`
+	ClientID            string    `json:"client_id"`
+	Resource            string    `json:"resource"`
+	DeviceName          string    `json:"device_name,omitempty"`
+	AccessToken         string    `json:"access_token"`
+	RefreshToken        string    `json:"refresh_token"`
+	AccessExpiresAt     time.Time `json:"access_expires_at"`
+	Scopes              []string  `json:"scopes"`
+	UpdatedAt           time.Time `json:"updated_at"`
+	SessionID           string    `json:"session_id,omitempty"`
+	CompletedLoginID    string    `json:"completed_login_id,omitempty"`
+	RefreshInFlight     bool      `json:"refresh_in_flight,omitempty"`
+	RefreshUncertain    bool      `json:"refresh_uncertain,omitempty"`
+	RefreshStartedAt    time.Time `json:"refresh_started_at,omitempty"`
+	RefreshAttemptID    string    `json:"refresh_attempt_id,omitempty"`
+	RefreshAttemptCount int       `json:"refresh_attempt_count,omitempty"`
 }
 
 // IsAccessValid reports whether the access token has more than leeway remaining.
@@ -349,6 +351,45 @@ func (s *Store) legacySiblingPaths(filename string) []string {
 		return []string{filepath.Join(parent, "sub2", filename)}
 	default:
 		return nil
+	}
+}
+
+// CleanupLegacyProfile is best-effort after committing fresh credentials. Never
+// use Load/Delete here: fallback could read a different sibling during cleanup.
+func (s *Store) CleanupLegacyProfile(profile string) {
+	if filepath.Base(s.path) != "credentials.json" {
+		return
+	}
+	profile = normalizeProfile(profile)
+	for _, path := range s.legacySiblingPaths("credentials.json") {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		_ = NewStore(path).WithLockContext(ctx, func() error {
+			raw, err := readPrivateFile(path)
+			if err != nil {
+				return err
+			}
+			// Preserve fields belonging to other profiles, even from newer clients.
+			var file, profiles map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &file); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(file["profiles"], &profiles); err != nil {
+				return err
+			}
+			if _, ok := profiles[profile]; !ok {
+				return nil
+			}
+			delete(profiles, profile)
+			file["profiles"], err = json.Marshal(profiles)
+			if err != nil {
+				return err
+			}
+			return writeJSONAtomic(path, file)
+		})
+		cancel()
 	}
 }
 

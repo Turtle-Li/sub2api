@@ -235,7 +235,7 @@ func TestV123ImageGenerateOutAndOutDirAndVideoImplicitWait(t *testing.T) {
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_ok",
 		RefreshToken:    "s2cli_rt_ok",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	run := func(args ...string) (int, string) {
 		var out, errBuf bytes.Buffer
@@ -382,7 +382,7 @@ func TestV124VideoGenerateRetriesTransientVideoNotReadyArchiveWindow(t *testing.
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_ok",
 		RefreshToken:    "s2cli_rt_ok",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	var out, errBuf bytes.Buffer
 	app := &App{Auth: auth.NewAuthenticator(store), Stdout: &out, Stderr: &errBuf}

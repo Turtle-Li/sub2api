@@ -3,6 +3,8 @@ package routes
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +33,7 @@ type routeDeviceMemRepo struct {
 	credentials map[string]*service.CLIOAuthCredential
 	devices     map[string]*service.CLIOAuthDeviceAuthorization
 	users       map[int64]*service.User
+	attemptHash string
 }
 
 func newRouteDeviceMemRepo() *routeDeviceMemRepo {
@@ -82,8 +85,17 @@ func (r *routeDeviceMemRepo) GetGrant(_ context.Context, id string) (*service.CL
 func (r *routeDeviceMemRepo) ExchangeCode(context.Context, string, string, time.Time, *service.CLIOAuthCredential, *service.CLIOAuthCredential) error {
 	return service.ErrCLIOAuthNotFound
 }
-func (r *routeDeviceMemRepo) RotateRefresh(context.Context, string, string, time.Time, *service.CLIOAuthCredential, *service.CLIOAuthCredential) error {
-	return service.ErrCLIOAuthNotFound
+func (r *routeDeviceMemRepo) RotateRefresh(_ context.Context, hash, grantID, attemptHash string, at time.Time, access, refresh *service.CLIOAuthCredential) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	old := r.credentials[hash]
+	if old == nil || old.GrantID != grantID || old.UsedAt != nil || !at.Before(old.ExpiresAt) {
+		return service.ErrCLIOAuthNotFound
+	}
+	old.UsedAt, r.attemptHash = &at, attemptHash
+	r.grants[grantID].ExpiresAt = refresh.ExpiresAt
+	r.credentials[access.Hash], r.credentials[refresh.Hash] = access, refresh
+	return nil
 }
 func (r *routeDeviceMemRepo) TouchGrant(context.Context, string, time.Time) error { return nil }
 func (r *routeDeviceMemRepo) ListGrants(_ context.Context, uid int64) ([]*service.CLIOAuthGrant, error) {
@@ -354,6 +366,7 @@ func TestCLIDeviceFlowEndToEndAndIsolation(t *testing.T) {
 	var tokResp service.CLIOAuthTokenResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &tokResp))
 	require.True(t, strings.HasPrefix(tokResp.AccessToken, service.CLIAccessTokenPrefix))
+	require.EqualValues(t, 43200, tokResp.ExpiresIn)
 
 	// Access /api/v1/cli/v1/me with the exchanged token.
 	meReq := httptest.NewRequest("GET", "/api/v1/cli/v1/me", nil)
@@ -371,6 +384,19 @@ func TestCLIDeviceFlowEndToEndAndIsolation(t *testing.T) {
 	var disabledMeta map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &disabledMeta))
 	require.NotContains(t, disabledMeta, "device_authorization_endpoint")
+	require.Equal(t, true, disabledMeta["refresh_recovery_supported"])
+
+	// Exercise the form binding and verify that only a digest reaches the repository.
+	const attempt = "cli.refresh-test_01"
+	refreshForm := url.Values{"grant_type": {"refresh_token"}, "client_id": {service.CLIClientID}, "refresh_token": {tokResp.RefreshToken}, "refresh_attempt_id": {attempt}}
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/cli/oauth/token", strings.NewReader(refreshForm.Encode()))
+	refreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, refreshReq)
+	require.Equal(t, http.StatusOK, w.Code)
+	digest := sha256.Sum256([]byte(attempt))
+	require.Equal(t, hex.EncodeToString(digest[:]), repo.attemptHash)
+	require.NotContains(t, w.Body.String(), attempt)
 	// Already issued access token remains valid when kill-switch is turned off!
 	meReq2 := httptest.NewRequest("GET", "/api/v1/cli/v1/me", nil)
 	meReq2.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)

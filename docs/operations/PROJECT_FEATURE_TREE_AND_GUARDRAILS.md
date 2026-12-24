@@ -101,7 +101,8 @@ sub2api-src/
 │   ├── 5a. TTAPI CLI 客户端（独立 Go Module）与服务端 OAuth/分发
 │   │     ├── CLI 源码：cli/{VERSION,check-version-bump.sh,cmd/ttapi/,internal/{auth,client,commands,skill}/,skills/ttapi-creative/}
 │   │     ├── Core 后端：backend/internal/server/routes/cli.go, middleware/cli_oauth.go, handler/{cli_oauth*,cli_release,cli_skill*,cli_paid,cli_billing_context,cli_audio*,cli_bgm,cli_tts,cli_director}.go
-│   │     ├── 核心表：cli_oauth_{clients,tokens,device_authorizations}, cli_team_budget_holds
+│   │     ├── 授权与刷新：backend/internal/{service,repository}/cli_oauth{,_device}.go；cli/internal/auth/{oauth,device,store}.go
+│   │     ├── 核心表：cli_oauth_{grants,codes,credentials,device_authorizations}, cli_team_budget_holds
 │   │     └── 前端：frontend/src/views/{auth/CLIOAuth*,user/CLIConnectionsView}.vue
 │   └── 5b. 文档站、WeKnora KB 引擎与客服知识缺口收集
 │         ├── 文档站：docs-site/{docs/,kb-engine/,functions/,deploy/{docs-site,weknora-lite}/}
@@ -127,6 +128,7 @@ sub2api-src/
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| **CLI OAuth 刷新** | 先上 `fork_202612241930_cli_oauth_refresh_recovery.sql` 和 Core，再分发 CLI 2.2.8。Metadata 声明 `refresh_recovery_supported`；`refresh_attempt_id` 仅刷新表单可传（16–128 位 ASCII 字母、数字、点、下划线、短横线）。Access 12 小时，提前 5 分钟刷新；成功刷新续 30 天，不超过授权创建后 180 天。 | 旧 Core 不识别恢复，重试会触发整族吊销；普通 API 请求只更新使用时间，不续期。 |
 | **1. 新增视频 / 数字人 / 生图模型或新家族** | ① `backend/internal/service/cc_video_registry.go`（`validCCFamilyV1`、`cc_happywan_v1` 协议适配器、Capability v5 门禁：`happywan` 家族需全实例具备 v5 能力）& `cc_video_catalog.go`（结构化单位校验与异常证据隔离）<br>② `backend/internal/service/video_studio_unified_group.go`（`VideoStudioUnknownVideoPattern`）& `backend/internal/service/{video_studio.go,cc_video_registry.go,cc_video_request.go}`（参考图上限家族隔离：HappyWan 50 图、Seedance 维持 30 图，且 HappyWan 仅允许固定源站 `https://api.meaicc.com`）<br>③ PostgreSQL 函数 `video_studio_directory_card` 及表级 `CHECK (model IN ...)` 约束（已注册模型走注册表分支，但未注册模型通配仍待统一）<br>④ `backend/internal/server/routes/gateway.go` 与 `handler/video_studio.go` 的车道分发 `switch`<br>⑤ `cli/internal/commands/{video_catalog,video_media}.go` 硬编码模型兜底表<br>⑥ `services/model-dispatch-center/internal/plugins/videocc/` 家族策略、GPT 自愈护栏（仅可收缩能力/生成 L2 提案，严禁绕过原始 L3 屏障、禁止直接改价或越权托管未破地板/无明确时长变化证据的人工价卡） | 价格目录返回 NULL 导致模型不可见、Unified Group 整组失效、DB 插入报 `23514`、旧节点拒认 Capability v5、参考图限额串扰、或采购异常被旧快照掩盖导致亏损 |
 | **2. 新增对象存储 / COS 媒体目录或 MIME** | ① 新对象 key 必须统一放在 `cfg.BatchImage.DeliveryCOSPrefix`（`sub2-batch-image/prod/`）之下（CDN 签名器与上海中继按此根前缀隔离）<br>② 上海中继二级子目录与 MIME 静态白名单已于 `075cddb7d4` 移除，但**单对象体积上限 `MaxObjectBytes = 100MB`**（`shanghaidelivery/protocol.go`），超过 100MB 会自动回退直连 COS 分片上传<br>③ 核对 `media_cloud.go` 配额统计与 300MB 归档上限是否覆盖新目录/新车道<br>④ 核对上传报错是否单独映射为 `503`（严禁复用 `422 video_input_unavailable` 吞掉底层错误） | 大文件静默跨海直传 COS 触发超时、配额漏计、或报错被覆写成“仅支持纯文本生成” |
 | **3. 新增环境变量、配置文件项或 Vault 卷挂载** | ① **蓝绿脚本受管变量与宿主机脚本同步**：`deploy/sub2api-blue-green-release.sh` 支持 `SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS`（非敏感业务变量）与受管凭据白名单（含 `DIGITAL_HUMAN_{COLAB_TOKEN,MODAL_TOKEN,RUNNINGHUB_API_KEY,PPIO_API_KEY,AI302_API_KEY}`，在 `resolve_release_overrides` 中统一计算全 5 键规范期望集合并在容器复用前逐一核验覆盖键、继承 sibling 键与 `SUB2API_DIGITAL_HUMAN_REVOKE_KEYS` 撤销键，拒绝 CR/LF 且历史回滚独立于正向覆盖/吊销）；**注意生产 workflow 执行的是宿主机 `/opt/sub2api/scripts/sub2api-blue-green-release.sh`**，修改蓝绿脚本必须同步安装到东京宿主机并核对 sha256<br>② **请求体限制保留**：蓝绿脚本按“发布值 > 源容器值 > 128MiB 下限”保留请求体限制<br>③ **挂载计数强校验**：`sub2api-blue-green-release.sh` 与 `sub2api-runtime-guard.sh` 共用 `deploy/sub2api-runtime-mount-contract.sh` 精确挂载契约<br>④ **Worker 节点**：`sub2api-worker-release.sh` 剥离 Gateway 专用 Vault 凭据，但**刻意保留 `DIGITAL_HUMAN_*`** 以支持 `StartDigitalHumanReconciler` 后台只读对账（RunningHub/Modal）<br>⑤ 检查东京生产 `/var/lib/docker/volumes/sub2api-candidate-data/_data/config.yaml` 是否显式写死了旧默认值 | 线上配置改了却不生效、宿主机运行旧版蓝绿脚本导致凭据丢失、继承键漂移被误复用、蓝绿切换/自愈被门禁拒止、或 Worker 启动缺少对账凭据 |
@@ -179,6 +181,7 @@ sub2api-src/
 | **M-07** | CLI 内联媒体 `8MiB` / MIME 校验（缺 `mov`/`m4a`/`ogg`/`flac`/`gif`）与后端 `digital_asset.go`、`media_cloud.go` 不对齐；`asset_type` 需 Go + SQL 双改 | `cli/internal/commands/video_media.go:132-178`、`backend/internal/service/digital_asset.go:16-22`、`migrations/fork_202612202355_*.sql:12` | CLI 与 Web/后端支持格式不一致。建议 CLI 大素材优先走资产上传并对齐 MIME 校验。 | 待优化 |
 
 ### Low / 保留为显式文档检查项
+- **CLI 刷新防重放**：先锁授权，再锁 RT；数据库只存摘要。首次消费后 10 分钟内，同一 attempt、父 RT 未过期、子 RT 未消费且无其他活跃分支，才可替换孤儿凭据（服务端最多恢复 3 次）；否则提交整族吊销。CLI 每次命令只发一次，连续 3 次结果不明即停；未写出和 429 不计数。登录或轮换成功后只清理安全旧目录里的同名 profile，不在状态输出中暴露 attempt 或 Token。
 - **Body 读取错误统一报 `413`**：`backend/internal/handler/{cli_paid.go:138-140, video_studio.go:261-263}` 未区分 `http.MaxBytesError` 与客户端断连。
 - **视频目录未命中统一报 `409/403`**：`backend/internal/handler/video_studio.go:448-456`（CC 报报价变化、CLI 报不可委派），无法区分拼写错与策略暂停。
 - **AI 导演模型过滤与思考前缀判断**：`backend/internal/service/{canvas_director_wallet.go:211-255, canvas_director_catalog.go:261-284}`（接入新推理模型家族时需核对）。

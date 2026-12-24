@@ -37,9 +37,15 @@ const (
 	LegacyCLIAuthCodePrefix      = "s2cli_code_"
 	AuditAuthMethodCLIOAuth      = "cli_oauth"
 	CLIOAuthGrantLimit           = 20
-	CLIOAuthAccessLifetime       = 10 * time.Minute
+	CLIOAuthAccessLifetime       = 12 * time.Hour
 	CLIOAuthCodeLifetime         = 5 * time.Minute
 	CLIOAuthGrantLifetime        = 30 * 24 * time.Hour
+	CLIOAuthGrantMaxLifetime     = 180 * 24 * time.Hour
+
+	CLIOAuthRefreshRecoveryWindow      = 10 * time.Minute
+	CLIOAuthRefreshRecoveryMaxAttempts = 3
+	CLIOAuthRefreshAttemptIDMinLen     = 16
+	CLIOAuthRefreshAttemptIDMaxLen     = 128
 	// last_used_at is advisory; writing it once per interval keeps requests read-only.
 	CLIOAuthTouchInterval = time.Minute
 )
@@ -149,15 +155,16 @@ type CLIPrincipal struct {
 	AccessExpiresAt time.Time
 }
 type CLIOAuthTokenInput struct {
-	GrantType    string `json:"grant_type"`
-	ClientID     string `json:"client_id"`
-	Code         string `json:"code"`
-	RedirectURI  string `json:"redirect_uri"`
-	CodeVerifier string `json:"code_verifier"`
-	RefreshToken string `json:"refresh_token"`
-	DeviceCode   string `json:"device_code"`
-	Resource     string `json:"resource"`
-	Scope        string `json:"scope"`
+	GrantType        string `json:"grant_type"`
+	ClientID         string `json:"client_id"`
+	Code             string `json:"code"`
+	RedirectURI      string `json:"redirect_uri"`
+	CodeVerifier     string `json:"code_verifier"`
+	RefreshToken     string `json:"refresh_token"`
+	RefreshAttemptID string `json:"refresh_attempt_id,omitempty"`
+	DeviceCode       string `json:"device_code"`
+	Resource         string `json:"resource"`
+	Scope            string `json:"scope"`
 }
 
 type CLIOAuthTokenResponse struct {
@@ -188,9 +195,9 @@ type CLIOAuthRepository interface {
 	GetCredential(context.Context, string) (*CLIOAuthCredential, error)
 	GetGrant(context.Context, string) (*CLIOAuthGrant, error)
 	// ExchangeCode and RotateRefresh atomically consume and issue credentials.
-	// Refresh replays commit family revocation before returning invalid_grant.
+	// Replays outside bounded same-attempt recovery commit family revocation.
 	ExchangeCode(context.Context, string, string, time.Time, *CLIOAuthCredential, *CLIOAuthCredential) error
-	RotateRefresh(context.Context, string, string, time.Time, *CLIOAuthCredential, *CLIOAuthCredential) error
+	RotateRefresh(ctx context.Context, hash, grantID, attemptHash string, at time.Time, access, refresh *CLIOAuthCredential) error
 	TouchGrant(context.Context, string, time.Time) error
 	ListGrants(context.Context, int64) ([]*CLIOAuthGrant, error)
 	RevokeGrant(context.Context, int64, string, time.Time) error
@@ -308,7 +315,39 @@ func (s *CLIOAuthService) Decide(ctx context.Context, uid int64, input CLIOAuthC
 	return redirect.String(), nil
 }
 
+func nextCLIOAuthGrantExpiry(grant *CLIOAuthGrant, now time.Time) time.Time {
+	expiry := now.Add(CLIOAuthGrantLifetime)
+	if limit := grant.CreatedAt.Add(CLIOAuthGrantMaxLifetime); expiry.After(limit) {
+		expiry = limit
+	}
+	if expiry.Before(grant.ExpiresAt) {
+		return grant.ExpiresAt
+	}
+	return expiry
+}
+
+// ExtendedForRefresh applies the same policy to the issuance snapshot and the locked row.
+func (g CLIOAuthGrant) ExtendedForRefresh(now time.Time) CLIOAuthGrant {
+	g.ExpiresAt = nextCLIOAuthGrantExpiry(&g, now)
+	return g
+}
+
+func isValidCLIRefreshAttemptID(raw string) bool {
+	if len(raw) < CLIOAuthRefreshAttemptIDMinLen || len(raw) > CLIOAuthRefreshAttemptIDMaxLen {
+		return false
+	}
+	for _, c := range raw {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (*CLIOAuthTokenResponse, error) {
+	if input.RefreshAttemptID != "" && (input.GrantType != "refresh_token" || !isValidCLIRefreshAttemptID(input.RefreshAttemptID)) {
+		return nil, cliOAuthError("invalid_request", "Invalid refresh_attempt_id")
+	}
 	if !IsSupportedCLIClientID(input.ClientID) {
 		return nil, cliOAuthError("invalid_client", "Unknown client")
 	}
@@ -377,14 +416,25 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 		return nil, err
 	}
 	now := time.Now().UTC()
-	result, access, refresh, err := newCLIOAuthTokens(grant, now)
+	extendedGrant := *grant
+	if input.GrantType == "refresh_token" {
+		extendedGrant = grant.ExtendedForRefresh(now)
+	}
+	result, access, refresh, err := newCLIOAuthTokens(&extendedGrant, now)
 	if err != nil {
 		return nil, err
 	}
 	if input.GrantType == "authorization_code" {
 		err = s.repo.ExchangeCode(ctx, credentialHash, grant.ID, now, access, refresh)
 	} else {
-		err = s.repo.RotateRefresh(ctx, credentialHash, grant.ID, now, access, refresh)
+		var attemptHash string
+		if input.RefreshAttemptID != "" {
+			attemptHash = hashMCPOAuthSecret(input.RefreshAttemptID)
+		}
+		err = s.repo.RotateRefresh(ctx, credentialHash, grant.ID, attemptHash, now, access, refresh)
+		if err == nil {
+			result.ExpiresIn = int64(access.ExpiresAt.Sub(now) / time.Second)
+		}
 	}
 	if errors.Is(err, ErrCLIOAuthNotFound) {
 		return nil, cliOAuthError("invalid_grant", "Code or refresh token was expired, revoked, or already used")

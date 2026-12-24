@@ -138,21 +138,25 @@ func TestRefreshUncertainPreventsReplay(t *testing.T) {
 	a := NewAuthenticator(store)
 	a.HTTPClient = srv.Client()
 
-	// First call hits server and gets dropped connection -> marks refresh_uncertain.
-	_, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false)
-	if err == nil {
-		t.Fatal("expected error when refresh connection dropped")
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("expected 1 server call, got %d", calls.Load())
+	for i := 1; i <= 3; i++ {
+		if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err == nil || err == ErrRefreshUncertain {
+			t.Fatalf("expected dropped connection on attempt %d, got %v", i, err)
+		}
+		c, err := store.Load(DefaultProfile)
+		if err != nil || c.RefreshInFlight || c.RefreshUncertain != (i == 3) {
+			t.Fatalf("unexpected refresh state after attempt %d: %v", i, err)
+		}
+		if i == 3 && (c.RefreshAttemptID != "" || c.RefreshAttemptCount != 0 || !c.RefreshStartedAt.IsZero()) {
+			t.Fatal("exhausted attempt not cleared")
+		}
 	}
 
-	// Second call must refuse to contact server and return ErrRefreshUncertain.
-	_, err = a.EnsureAccessToken(context.Background(), DefaultProfile, false)
+	// Once exhausted, no further request may reach the server.
+	_, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false)
 	if err != ErrRefreshUncertain {
 		t.Fatalf("expected ErrRefreshUncertain on retry, got %v", err)
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 3 {
 		t.Fatalf("must not replay old refresh token; server calls=%d", calls.Load())
 	}
 }
@@ -449,7 +453,7 @@ func TestCLI2ReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// P1-06 + P2-02: Proxy 503 and missing-RT 200 both lock into RefreshUncertain; concurrent waiter succeeds cleanly during normal refresh.
+	// P1-06 + P2-02: bounded proxy recovery and concurrent waiters.
 	t.Run("P1-06 proxy 503 and P2-02 concurrent waiter", func(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "credentials.json"))
@@ -506,10 +510,15 @@ func TestCLI2ReviewRegressions(t *testing.T) {
 			t.Fatalf("expected strictly 1 refresh hit, got %d", refreshHits.Load())
 		}
 
-		// Now test P1-06: proxy 503 must set RefreshUncertain and forbid replay.
+		// A proxy 503 preserves the same attempt for the next command only.
 		var srv503Hits atomic.Int32
+		attempts := make(chan string, 2)
 		srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			srv503Hits.Add(1)
+			attempts <- r.PostFormValue("refresh_attempt_id")
+			if srv503Hits.Add(1) == 2 {
+				_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "at-new", RefreshToken: "rt-new", ExpiresIn: 43200})
+				return
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("upstream timeout"))
 		}))
@@ -523,11 +532,17 @@ func TestCLI2ReviewRegressions(t *testing.T) {
 		if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err == nil {
 			t.Fatal("expected error on 503")
 		}
-		if _, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err != ErrRefreshUncertain {
-			t.Fatalf("expected ErrRefreshUncertain after proxy 503, got %v", err)
-		}
 		if srv503Hits.Load() != 1 {
-			t.Fatalf("must not replay RT after 503; hits=%d", srv503Hits.Load())
+			t.Fatal("must not retry within the same command")
+		}
+		if c, err := a.EnsureAccessToken(context.Background(), DefaultProfile, false); err != nil || c.RefreshToken != "rt-new" || c.RefreshAttemptID != "" {
+			t.Fatalf("expected recovery after proxy 503, got %v", err)
+		}
+		if srv503Hits.Load() != 2 || len(attempts) != 2 {
+			t.Fatalf("expected two requests, got %d", srv503Hits.Load())
+		}
+		if id := <-attempts; len(id) != 32 || id != <-attempts {
+			t.Fatal("recovery did not reuse refresh_attempt_id")
 		}
 	})
 }

@@ -45,7 +45,7 @@ func TestDoJSONRefreshesOn401AndUnwrapsEnvelope(t *testing.T) {
 		Resource:        auth.CLIResourceURN,
 		AccessToken:     "s2cli_at_stale",
 		RefreshToken:    "s2cli_rt_old",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 		Scopes:          []string{"account:read"},
 	})
 
@@ -87,7 +87,7 @@ func TestDownloadAuthenticatedStripsBearerOnSignedRedirect(t *testing.T) {
 		ClientID:        auth.DefaultClient,
 		AccessToken:     "s2cli_at_valid",
 		RefreshToken:    "s2cli_rt_valid",
-		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 
 	cli := New(auth.NewAuthenticator(store), auth.DefaultProfile)

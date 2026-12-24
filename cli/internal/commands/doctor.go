@@ -362,7 +362,8 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 			Message: fmt.Sprintf("Failed to read local credentials: %v", err),
 		}, ""
 	}
-	refreshUncertain := creds.RefreshUncertain || creds.RefreshInFlight
+	recovering := creds.RefreshRecoveryPending(now)
+	refreshUncertain := creds.RefreshUncertain || (creds.RefreshInFlight && !recovering)
 	details := map[string]any{
 		"logged_in":         true,
 		"server_verified":   false,
@@ -371,6 +372,9 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 		"can_refresh":       strings.TrimSpace(creds.RefreshToken) != "" && !refreshUncertain,
 		"refresh_uncertain": refreshUncertain,
 		"scope_count":       len(creds.Scopes),
+	}
+	if recovering {
+		details["refresh_recovery_pending"] = true
 	}
 	if refreshUncertain {
 		return doctorCheck{
