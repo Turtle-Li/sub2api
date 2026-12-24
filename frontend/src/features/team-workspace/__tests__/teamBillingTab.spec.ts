@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import zhTeam from '@/i18n/locales/zh/fork/team'
 import TeamBillingTab from '../components/TeamBillingTab.vue'
-import type { Team, TeamWallet } from '@/types/team'
+import type { Team, TeamMember, TeamWallet } from '@/types/team'
 
 const {
   paymentAPIMock,
@@ -185,6 +185,30 @@ describe('TeamBillingTab unified recharge & personal balance transfer', () => {
         alipay_force_qrcode: true,
       },
     })
+  })
+
+  it('shows ledger actors from the entry, member directory, user ID or no actor', async () => {
+    teamAPIMock.listWalletLedger.mockResolvedValueOnce([
+      { actor_user_id: 10, actor_username: '操作人', actor_email: 'actor@example.org' },
+      { actor_user_id: 10, actor_username: '', actor_email: 'actor@example.org' },
+      { actor_user_id: 10 },
+      { actor_user_id: 11 },
+      { actor_user_id: 12 },
+      { actor_user_id: null },
+    ].map((actor, id) => ({
+      ...actor, id, entry_type: 'usage_debit', amount: -1, balance_before: 2, balance_after: 1,
+      created_at: '2026-12-24T00:00:00Z', source: 'team_wallet_ledger',
+    })))
+    const wrapper = mountBillingTab()
+    await wrapper.setProps({ members: [
+      { user_id: 10, username: '当前成员', email: 'first@example.org' },
+      { user_id: 11, username: '', email: 'second@example.org' },
+    ] as TeamMember[] })
+    await flushPromises()
+    const table = wrapper.findAll('table').find(table => table.text().includes('成员 / 操作人'))!
+    expect(table.findAll('tbody tr').map(row => row.findAll('td')[2].text())).toEqual([
+      '操作人', 'actor@example.org', '当前成员', 'second@example.org', '#12', '—',
+    ])
   })
 
   it('uses shared PaymentMethodSelector, filters private tiers, sends canonical /payment/result return_url, and opens PaymentStatusPanel', async () => {

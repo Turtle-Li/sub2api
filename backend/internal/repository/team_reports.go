@@ -63,7 +63,7 @@ func (r *TeamWorkspaceRepository) Report(ctx context.Context, teamID, actor int6
 			case "member":
 				dimension = `member_user_id::text`
 			case "api_key":
-				dimension = `api_key_id::text`
+				dimension = `NULLIF(api_key_id, 0)::text`
 			case "project":
 				dimension = `project_id::text`
 			case "cost_center":
@@ -148,7 +148,7 @@ func (r *TeamWorkspaceRepository) ExportReport(ctx context.Context, teamID, acto
 	var cursorAt time.Time
 	var cursorID int64
 	for remaining := count; remaining > 0; {
-		rows, err := tx.QueryContext(ctx, `SELECT created_at,id,request_id,api_key_id,COALESCE(member_user_id::text,''),COALESCE(project_id::text,''),
+		rows, err := tx.QueryContext(ctx, `SELECT created_at,id,request_id,COALESCE(NULLIF(api_key_id, 0)::text, ''),COALESCE(member_user_id::text,''),COALESCE(project_id::text,''),
 			project_code,cost_center,COALESCE(group_id::text,''),platform,model,billing_mode,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,
 			image_count,total_cost::text,actual_cost::text,debited_amount::text FROM team_usage_attributions WHERE `+teamReportConditions+`
 			AND ($7::bigint=0 OR (created_at,id) < ($6::timestamptz,$7::bigint)) ORDER BY created_at DESC,id DESC LIMIT 500`,
@@ -158,14 +158,14 @@ func (r *TeamWorkspaceRepository) ExportReport(ctx context.Context, teamID, acto
 		}
 		n := 0
 		for rows.Next() {
-			var req, member, project, projectCode, center, group, platform, model, mode, raw, actual, debit string
-			var key, input, output, cacheCreate, cacheRead, images int64
+			var req, key, member, project, projectCode, center, group, platform, model, mode, raw, actual, debit string
+			var input, output, cacheCreate, cacheRead, images int64
 			if err = rows.Scan(&cursorAt, &cursorID, &req, &key, &member, &project, &projectCode, &center, &group, &platform, &model, &mode,
 				&input, &output, &cacheCreate, &cacheRead, &images, &raw, &actual, &debit); err != nil {
 				_ = rows.Close()
 				return err
 			}
-			if err = out.Write([]string{strconv.FormatInt(cursorID, 10), cursorAt.UTC().Format(time.RFC3339Nano), teamCSVText(req), strconv.FormatInt(key, 10),
+			if err = out.Write([]string{strconv.FormatInt(cursorID, 10), cursorAt.UTC().Format(time.RFC3339Nano), teamCSVText(req), key,
 				member, project, teamCSVText(projectCode), teamCSVText(center), group, teamCSVText(platform), teamCSVText(model), teamCSVText(mode),
 				strconv.FormatInt(input, 10), strconv.FormatInt(output, 10), strconv.FormatInt(cacheCreate, 10), strconv.FormatInt(cacheRead, 10), strconv.FormatInt(images, 10), raw, actual, debit}); err != nil {
 				_ = rows.Close()

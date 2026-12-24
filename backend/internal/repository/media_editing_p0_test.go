@@ -209,7 +209,7 @@ func TestFinishBGM_InsertsSparePoolMediaMetadataAndEnforcesAudioStatusCAS(t *tes
 	mock.ExpectBegin()
 	mock.ExpectQuery(`UPDATE canvas_bgm_jobs SET state=\$3`).
 		WithArgs("asset-a", int64(10), service.CanvasAudioStatusCompleted, "poll-tok-1").
-		WillReturnRows(sqlmock.NewRows([]string{"hold_amount", "billing_uid", "team_id"}).AddRow(0.5, int64(10), nil))
+		WillReturnRows(sqlmock.NewRows([]string{"hold_amount", "billing_uid", "team_id", "group_id"}).AddRow(0.5, int64(10), nil, int64(7)))
 	mock.ExpectExec(`UPDATE users SET balance=balance\+\$3,frozen_balance=COALESCE\(frozen_balance,0\)-\$2`).
 		WithArgs(int64(10), 0.5, 0.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))

@@ -221,8 +221,15 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 }
 
 func recordCLIGatewayTeamAttributionTx(ctx context.Context, tx *sql.Tx, teamID int64, cmd *service.UsageBillingCommand) error {
-	if teamID <= 0 || cmd == nil || strings.TrimSpace(cmd.RequestID) == "" || cmd.APIKeyID <= 0 {
+	if teamID <= 0 || cmd == nil || strings.TrimSpace(cmd.RequestID) == "" {
 		return nil
+	}
+	requestID, apiKeyID := cmd.RequestID, cmd.APIKeyID
+	if apiKeyID <= 0 {
+		if cmd.BalanceCost <= 0 {
+			return nil
+		}
+		requestID, apiKeyID = cliTeamAttributionRequestID("cli_gateway", requestID), 0
 	}
 	billingMode := strings.TrimSpace(cmd.CLIBillingMode)
 	if billingMode == "" {
@@ -252,8 +259,8 @@ func recordCLIGatewayTeamAttributionTx(ctx context.Context, tx *sql.Tx, teamID i
 		$14, $14
 	) ON CONFLICT (request_id, api_key_id) DO NOTHING`,
 		teamID,
-		cmd.RequestID,
-		cmd.APIKeyID,
+		requestID,
+		apiKeyID,
 		cmd.UserID,
 		cmd.CLIGroupID,
 		strings.TrimSpace(cmd.CLIPlatform),
@@ -582,10 +589,11 @@ func captureBatchImageWallet(ctx context.Context, tx *sql.Tx, cmd *service.Batch
 	}
 	billingUID := cmd.EffectiveBillingUserID()
 	if cmd.TeamID != nil && *cmd.TeamID > 0 && billingUID != cmd.UserID {
-		balance, frozen, err := cliTeamCaptureHoldTx(
+		balance, frozen, err := cliTeamCaptureHoldWithMetaTx(
 			ctx, tx, *cmd.TeamID, billingUID, cmd.UserID,
 			"batch_image:"+cmd.BatchID, cmd.HoldAmount, cmd.ActualAmount,
 			"cli_batch_image", cmd.BatchID,
+			&cliTeamAttributionMeta{GroupID: cmd.GroupID, Platform: cmd.Platform, Model: cmd.Model, BillingMode: "image", ImageCount: cmd.ImageCount},
 		)
 		if err != nil {
 			return nil, err

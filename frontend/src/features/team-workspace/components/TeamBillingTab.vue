@@ -149,6 +149,7 @@
             <tr>
               <th class="px-5 py-3">时间</th>
               <th class="px-4 py-3">类型</th>
+              <th class="whitespace-nowrap px-4 py-3">{{ t('team.billing.ledgerActor') }}</th>
               <th class="px-4 py-3 text-right">变动额</th>
               <th class="px-4 py-3 text-right">余额（前 → 后）</th>
               <th class="px-5 py-3">关联 / 备注</th>
@@ -156,12 +157,15 @@
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
             <tr v-if="ledger.length === 0">
-              <td colspan="5" class="px-5 py-6 text-center text-xs text-gray-400">{{ t('team.common.noData') }}</td>
+              <td colspan="6" class="px-5 py-6 text-center text-xs text-gray-400">{{ t('team.common.noData') }}</td>
             </tr>
             <tr v-for="entry in ledger" :key="`${entry.source}:${entry.id}`">
               <td class="px-5 py-3 text-xs text-gray-500 tabular-nums">{{ formatDateTime(entry.created_at) }}</td>
               <td class="px-4 py-3 text-xs font-medium text-gray-800 dark:text-gray-200">
                 {{ entryTypeLabel(entry.entry_type) }}
+              </td>
+              <td class="max-w-52 break-words px-4 py-3 text-xs text-gray-700 dark:text-gray-300">
+                {{ ledgerActor(entry) }}
               </td>
               <td
                 class="px-4 py-3 text-right font-semibold tabular-nums"
@@ -617,6 +621,7 @@ const localeCode = computed(() => {
 
 const orders = ref<PaymentOrder[]>([])
 const ledger = ref<TeamLedgerEntry[]>([])
+const membersByUserID = computed(() => new Map(props.members?.map(member => [member.user_id, member])))
 const ledgerOffset = ref(0)
 const hasMoreLedger = ref(false)
 const checkoutInfo = ref<CheckoutInfoResponse | null>(null)
@@ -935,6 +940,12 @@ async function loadOrders() {
   } catch {
     orders.value = []
   }
+}
+
+function ledgerActor(entry: TeamLedgerEntry) {
+  if (!entry.actor_user_id) return '—'
+  const member = membersByUserID.value.get(entry.actor_user_id)
+  return entry.actor_username || entry.actor_email || member?.username || member?.email || `#${entry.actor_user_id}`
 }
 
 async function loadLedger(reset: boolean) {

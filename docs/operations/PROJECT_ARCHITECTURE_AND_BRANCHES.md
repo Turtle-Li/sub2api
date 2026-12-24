@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
+
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612241930_cli_oauth_refresh_recovery.sql` 为 `cli_oauth_credentials` 新增刷新尝试和父 RT 的摘要、恢复计数及父代部分索引；不回填旧凭据。
 
 Core 上游前向迁移（2026-12-22，本地合并）：`backend/migrations/253_group_image_price_8k.sql` 原样增加可空的 `groups.image_price_8k`；不重命名历史迁移、不改已有费率，不涉及 Ext 数据库。
@@ -99,6 +101,7 @@ sub2api-src/
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
+| `t3/team-reporting-reconciliation` | 隔离 T3 工作树 `sub2api-src/` | 基于 `b3b740b5c2` | 团队报表、CSV 与流水对账；未推送、未发布 |
 | `t3/cli-oauth-refresh-recovery` | 隔离 T3 工作树 `sub2api-src/` | 基于 `d2d0c4783c` | CLI 2.2.8 授权续期与刷新恢复，本地实现，待独立审核，未推送、未发布 |
 | `t3/merge-upstream-v0231-blue-green` | 隔离工作树 `t3-50c7c4ac-b0cf8b33848f3669/sub2api-src/` | 依次双父合并 `v0.2.31`（`99e844eea9`）+ `v0.2.32`（`998890b2d8`） | 合并上游 v0.2.31（含蓝绿隔离与防丢账加固）与 v0.2.32，待推送 `fork/main` 并触发 CI/蓝绿发布。 |
 | `t3/dispatch-archive-and-throttle` | 隔离 T3 工作树 `sub2api-src/` | 实现至 `b6e5950bd2` + 本台账 | 基于 `ede6296c27`，CC 可用性告警降噪、轮询降频、可逆档位归档与飞书 L2 清理；Core 已独立复核，中心二轮返修待复核及隔离 PostgreSQL 验证，未推送、未发布 |
@@ -189,6 +192,7 @@ sub2api-src/
 | **去上海中继静态白名单 + 数字人上传 503 修复 + 功能分支树与暗雷台账** | `075cddb7d4`..`2c4b0ebc6a`（已推送 `fork/main`，待发布上海中继 + 东京 Core） | 移除 `shanghaidelivery` 二级子目录与窄 MIME 静态白名单、修复数字人暂存上传吞错伪装 422，并建立全仓功能分支树与隐形限制台账 | `shanghaidelivery`/`repository`/`service`/`handler` 定向 `-race`（含 `-tags=unit`）、`cmd/image-delivery` 编译及 `go vet` 全绿；上线须先更新上海节点 `/opt/sub2api-image-delivery/image-delivery`，再蓝绿发布东京 Core。详见 [PROJECT_FEATURE_TREE_AND_GUARDRAILS.md](./PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。 |
 | **隐形白名单与跨层暗雷首批清理（H-01~H-05 / H-07 / M-04 / M-05）** | `f95e808ea0`..`2b51c16b62`（已合入本地 `main`，待推送与发布） | 补齐 CLI `/video/models`、去硬编码 COS/CDN 主机、统一视频错误码/日志/receipt 与数字人网关路由；蓝绿声明式非敏感业务 env 透传、共享精确挂载契约与 Worker 剥离 Gateway Vault | 后端定向 `-race`（含 `-tags=unit`）、`go vet`、`go build ./cmd/server ./cmd/image-delivery` 与部署脚本 `bash -n`、`shellcheck`、3 套专项回归全绿；未改动冻结 `Caddyfile` 与 `compose.proxy.yml`。 |
 | **CLI 2.2.8** | `t3/cli-oauth-refresh-recovery`（基线 `d2d0c4783c`） | OAuth 活跃续期、限时恢复与旧 profile 清理 | Core/CLI 本地单测；未做生产验收 |
+| **团队扣费统一归因** | `t3/team-reporting-reconciliation`（基线 `b3b740b5c2`） | 媒体结算同事务投影、历史回填、无密钥聚合及流水成员展示 | 本地迁移契约、仓储/服务单测及前端组件验证；未做生产验收 |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -198,6 +202,7 @@ sub2api-src/
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
+| 团队报表与对账 | 留 Core | `team_wallet_ledger`、`team_budget_counters`、`team_usage_attributions` | 不新增服务 | `backend/migrations/team_cli_media_attribution_backfill_migration_test.go`、`backend/internal/repository/{cli_team_attribution,team_reconciliation}_test.go`；未做线上 E2E | 未发布 | 保留原扣费与预算规则 |
 | CLI OAuth 刷新 | Core + CLI | `cli_oauth_grants`、`cli_oauth_credentials` 留 Core | 无新增服务 | `backend/migrations/cli_oauth_migration_test.go`、`backend/internal/repository/cli_oauth_test.go`、`cli/internal/auth/refresh_recovery_test.go`；未跑实库 | 未发布 | 保留旧客户端无 attempt 时的重放吊销 |
 | 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`（`fork_202612220100` → `fork_202612230100`） | 独立跨云调度器（Colab/Modal/RunningHub），Ops 只读快照 + RunningHub `review` 自动对账/飞书告警 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（2h TTL）、现有飞书告警与 `asset://` 体系 |
 | 进程级蓝绿与容器自然排空 | Core | Core `groups.image_price_8k`；排空无新表 | Supervisor 限独立 `all`，容器锁定关闭；Ext 不接管请求结算 | [迁移守卫及进程、部署模拟测试](UPSTREAM_V0231_20261222.md#本地验证)，未做线上 E2E | 未发布 | 保留现有路由、后台围栏与四阶段关停 |
@@ -225,6 +230,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- 团队报表待独立审核及发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
 
 - CLI 2.2.8 待独立审核与发布授权。先确保迁移和所有 Core 实例支持刷新恢复，再分发 CLI；仅重试同一刷新尝试，不自动重放业务请求。见[授权护栏](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。
 

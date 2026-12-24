@@ -62,6 +62,10 @@ func buildBatchImageHoldCommand(job *BatchImageJob, requestID string, actualAmou
 	if actualAmount < 0 {
 		actualAmount = 0
 	}
+	groupID := job.StudioGroupID
+	if groupID == nil || *groupID <= 0 {
+		groupID = job.EntryGroupID
+	}
 	return &BatchImageBalanceHoldCommand{
 		RequestID:          requestID,
 		APIKeyID:           *job.APIKeyID,
@@ -70,6 +74,8 @@ func buildBatchImageHoldCommand(job *BatchImageJob, requestID string, actualAmou
 		TeamID:             job.TeamID,
 		BatchID:            job.BatchID,
 		Model:              job.Model,
+		GroupID:            groupID,
+		Platform:           job.Provider,
 		HoldAmount:         holdAmount,
 		ActualAmount:       actualAmount,
 		RequestPayloadHash: strings.TrimSpace(payloadHash),
@@ -123,6 +129,9 @@ func captureBatchImageBalanceHold(
 	cmd, err := buildBatchImageHoldCommand(job, BatchImageCaptureRequestID(job.BatchID), actualAmount, payloadHash)
 	if err != nil {
 		return nil, err
+	}
+	if job.SuccessCount > 0 {
+		cmd.ImageCount = job.SuccessCount
 	}
 	if job.AccountID != nil {
 		cmd.AccountID = *job.AccountID

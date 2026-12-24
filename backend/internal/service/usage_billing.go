@@ -224,6 +224,9 @@ type BatchImageBalanceHoldCommand struct {
 	TeamID                      *int64
 	BatchID                     string
 	Model                       string
+	GroupID                     *int64
+	Platform                    string
+	ImageCount                  int
 	HoldAmount                  float64
 	ActualAmount                float64
 	AccountID                   int64

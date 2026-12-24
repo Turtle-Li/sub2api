@@ -335,6 +335,8 @@ export interface TeamLedgerEntry {
   balance_before: number
   balance_after: number
   actor_user_id: number | null
+  actor_username?: string
+  actor_email?: string
   ref_type: string
   ref_id: string
   metadata: Record<string, unknown>

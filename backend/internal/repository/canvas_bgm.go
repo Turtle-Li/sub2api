@@ -140,7 +140,8 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 	}
 	if isTeam {
 		if a.Metadata.FromSparePool {
-			if _, _, err = cliTeamDirectDebitTx(ctx, tx, *p.TeamID, billingUID, a.UserID, cost, false, true, "cli_bgm", a.ID, "cli:bgm:"+a.ID, a.Model); err != nil {
+			meta := &cliTeamAttributionMeta{GroupID: &p.GroupID, Model: a.Model, BillingMode: "bgm"}
+			if _, _, err = cliTeamDirectDebitWithMetaTx(ctx, tx, *p.TeamID, billingUID, a.UserID, cost, false, true, "cli_bgm", a.ID, "cli:bgm:"+a.ID, a.Model, meta); err != nil {
 				return nil, false, err
 			}
 		} else {
@@ -333,10 +334,11 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 	}
 	var billingUID int64
 	var teamID sql.NullInt64
+	var groupID int64
 	err = tx.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET state=$3,actual_amount=CASE WHEN $3='completed' THEN hold_amount ELSE 0 END,
  poll_token=NULL,updated_at=NOW() WHERE asset_id=$1 AND user_id=$2 AND
  (($4='' AND state='submitting' AND poll_token IS NULL) OR ($4<>'' AND poll_token::text=$4 AND state IN ('submitting','processing','unknown')))
- RETURNING hold_amount, COALESCE(billing_user_id, user_id), team_id`, a.ID, a.UserID, a.Status, token).Scan(&held, &billingUID, &teamID)
+ RETURNING hold_amount, COALESCE(billing_user_id, user_id), team_id, group_id`, a.ID, a.UserID, a.Status, token).Scan(&held, &billingUID, &teamID, &groupID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -345,7 +347,8 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 	}
 	if teamID.Valid && teamID.Int64 > 0 && billingUID != a.UserID {
 		if a.Status == service.CanvasAudioStatusCompleted {
-			if _, _, err = cliTeamCaptureHoldTx(ctx, tx, teamID.Int64, billingUID, a.UserID, "bgm:"+a.ID, held, held, "cli_bgm", a.ID); err != nil {
+			meta := &cliTeamAttributionMeta{GroupID: &groupID, Model: a.Model, BillingMode: "bgm"}
+			if _, _, err = cliTeamCaptureHoldWithMetaTx(ctx, tx, teamID.Int64, billingUID, a.UserID, "bgm:"+a.ID, held, held, "cli_bgm", a.ID, meta); err != nil {
 				return false, err
 			}
 		} else {

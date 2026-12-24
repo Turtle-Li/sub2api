@@ -369,6 +369,26 @@ func TestBatchImageSettlementService_InvalidCountsExhaustsAndReleases(t *testing
 	require.Equal(t, requestHash, billing.releases[0].RequestPayloadHash)
 }
 
+func TestBatchImageCaptureAttributionDoesNotChangeFingerprint(t *testing.T) {
+	job := testSettlingBatchImageJob("imgbatch_metadata")
+	entry, studio, slot := int64(10), int64(20), int64(ImageStudioWalletOwnerSlot)
+	job.AccountID, job.EntryGroupID = nil, &entry
+	cmd, err := buildBatchImageHoldCommand(job, "hold", 0, "hash")
+	require.NoError(t, err)
+	require.Equal(t, &entry, cmd.GroupID)
+	job.StudioGroupID, job.APIKeyID = &studio, &slot
+	billing := &fakeBatchImageBillingRepo{}
+	_, err = captureBatchImageBalanceHold(t.Context(), billing, job, 1, "hash", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, billing.captures, 1)
+	capture := billing.captures[0]
+	require.Equal(t, &studio, capture.GroupID)
+	require.Equal(t, job.Provider, capture.Platform)
+	require.Equal(t, 2, capture.ImageCount)
+	capture.GroupID, capture.Platform, capture.ImageCount = nil, "", 0
+	require.Equal(t, capture.RequestFingerprint, buildBatchImageBalanceHoldFingerprint(capture))
+}
+
 func TestReleaseBatchImageBalanceHold_TreatsFingerprintConflictAsReleased(t *testing.T) {
 	job := testSettlingBatchImageJob("imgbatch_release_conflict")
 	// 历史版本用 manifestHash 释放过一次：同一 request id 再以 RequestHash

@@ -55,6 +55,9 @@ func TestApplyUsageBillingBatchBalance_DefensivelyDebitsTeamPrincipalNotMember(t
 	// 5. team_wallet_ledger audit entry
 	mock.ExpectExec(`INSERT INTO team_wallet_ledger`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO team_usage_attributions`).
+		WithArgs(teamID, "cli_gateway:req-cli-team-1", 0, memberUID, nil, "", "tts-1", "per_request", 0, 0, 0, 0, 0, "0.25").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	tx, err := db.Begin()
@@ -199,6 +202,9 @@ func TestApplyUsageBillingBatchBalance_CapturesPreReservedCLITeamHold(t *testing
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	mock.ExpectExec(`INSERT INTO team_wallet_ledger`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO team_usage_attributions`).
+		WithArgs(teamID, "cli_gateway:req-tts-hold-1", 0, memberUID, nil, "", "qwen3-tts", "per_request", 0, 0, 0, 0, 0, "0.4").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 

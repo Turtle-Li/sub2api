@@ -63,13 +63,14 @@ func (r *TeamWorkspaceRepository) WalletLedger(ctx context.Context, teamID, acto
 		return nil, service.ErrTeamForbidden
 	}
 	return teamJSONRows(ctx, r.db, `SELECT doc FROM (
-		SELECT id,created_at,0 AS source,to_jsonb(l)-'idempotency_key'||'{"source":"team_wallet_ledger"}'::jsonb AS doc
-		FROM team_wallet_ledger l WHERE l.team_id=$1
+		SELECT l.id,l.created_at,0 AS source,to_jsonb(l)-'idempotency_key'||jsonb_build_object(
+		'source','team_wallet_ledger','actor_username',COALESCE(au.username,''),'actor_email',COALESCE(au.email,'')) AS doc
+		FROM team_wallet_ledger l LEFT JOIN users au ON au.id = l.actor_user_id WHERE l.team_id=$1
 		UNION ALL
 		SELECT id,created_at,1 AS source,jsonb_build_object('id',id,'team_id',$1::bigint,'entry_type',event_kind,
 		'balance_before',balance_before,'balance_after',balance_after,'created_at',created_at,'source','wallet_principal_events',
 		'amount',CASE WHEN event_kind='refund_capture' THEN frozen_after-frozen_before ELSE balance_after-balance_before END,
-		'actor_user_id',NULL,'ref_type','wallet_component_version','ref_id',component_version::text,
+		'actor_user_id',NULL,'actor_username','','actor_email','','ref_type','wallet_component_version','ref_id',component_version::text,
 		'metadata',jsonb_build_object('frozen_before',frozen_before,'frozen_after',frozen_after,
 		'available_paid_before',available_paid_before,'available_paid_after',available_paid_after,
 		'frozen_paid_before',frozen_paid_before,'frozen_paid_after',frozen_paid_after)) AS doc

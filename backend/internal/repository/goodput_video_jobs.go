@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 var _ service.GoodPutVideoJobRepository = (*usageBillingRepository)(nil)
@@ -624,7 +625,8 @@ func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx,
 				return err
 			}
 		} else {
-			if _, _, err := cliTeamCaptureHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, debit, "cli_video", job.ID); err != nil {
+			meta := &cliTeamAttributionMeta{GroupID: &job.GroupID, Model: job.Model, BillingMode: "video", TotalCost: decimal.NewFromFloat(settlement.ReferenceAmount)}
+			if _, _, err := cliTeamCaptureHoldWithMetaTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, debit, "cli_video", job.ID, meta); err != nil {
 				return err
 			}
 		}
