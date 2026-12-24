@@ -15,7 +15,7 @@ import (
 
 const (
 	dhReconcileBatchSize            = 20
-	dhReconcilePassTimeout          = 2 * time.Minute
+	dhReconcilePassTimeout          = 15 * time.Minute
 	dhReconcileAlertTimeout         = 5 * time.Second
 	dhReconcileLongRunWarnThreshold = 65 * time.Minute
 	dhReconcileReviewAlertCooldown  = 30 * time.Minute
@@ -147,8 +147,8 @@ func (s *OpenAIGatewayService) StartDigitalHumanReconciler() {
 		return
 	}
 	intervalSec := s.cfg.DigitalHuman.ReconcileIntervalSeconds
-	if intervalSec < 10 {
-		intervalSec = 120
+	if intervalSec < 10 || intervalSec > 60 {
+		intervalSec = 60
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -262,11 +262,16 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 		}
 		job := jobs[0]
 		summary.ReviewScanned++
-		if job.ReviewReason == "execution_expired" {
+		if job.ReviewReason == "execution_expired" || job.ReviewReason == "expired_before_submit" {
 			summary.StalePending++
 		}
 		delay := 15 * time.Minute
-		if job.IsSegmented || job.Seconds > 60 {
+		if job.ReviewReason == "expired_before_submit" && job.NativeID == "" {
+			if applied, err := repo.FailDigitalHumanJob(ctx, job.ID, job.Provider, "", "EXECUTION_EXPIRED", digitalHumanFailureMessage("EXECUTION_EXPIRED")); err == nil && applied {
+				summary.Refunded++
+				s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			}
+		} else if job.IsSegmented || job.Seconds > 60 {
 			s.reconcileDHSegments(ctx, repo, dispatcher, job, &summary)
 		} else if strings.EqualFold(job.Provider, "runninghub") && dhJobID.MatchString(job.NativeID) {
 			before := summary.StillRunning
@@ -301,6 +306,9 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 				}
 			}
 		}
+		if job.ReviewReason == "handoff_poll" {
+			delay = time.Minute
+		}
 		if err := repo.RescheduleDigitalHumanReview(ctx, job.ID, job.NextPollAt, delay); err != nil {
 			slog.Warn("digital human reschedule failed", "job_id", job.ID, "error", err)
 		}
@@ -330,8 +338,27 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 	queryCtx, stopQuery := context.WithTimeout(ctx, 15*time.Second)
 	snap, err := dispatcher.QueryModalTask(queryCtx, job.NativeID)
 	stopQuery()
+	expired := !job.CreatedAt.IsZero() && !now.Before(job.CreatedAt.Add(s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind)+2*time.Hour))
+	if snap != nil && (snap.State == "lost" || snap.State == "unknown" && expired) {
+		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		key, archiveErr := s.recoverLostModal(archiveCtx, job)
+		if archiveErr != nil {
+			return
+		} // storage/network failure is not evidence of absence
+		if key != "" {
+			job.EstimatedCostUSD = dhModalReserveUSD(dispatcher.Config(), dhEngineForTier(job.Tier))
+			s.finishRecoveredDH(archiveCtx, repo, job, key, summary)
+			s.syncModalMonthlySpendFromLedger(archiveCtx, repo, dispatcher, now)
+			return
+		}
+		snap = &ModalTaskSnapshot{State: "failed", Failure: &DigitalHumanError{Provider: "modal", RefundEligible: true, Code: "MODAL_LOST", Stage: "reconcile", UpstreamCode: "MODAL_LOST"}}
+		err = nil
+	}
 	if err != nil || snap == nil || snap.State == "unknown" {
-		s.dhUnknownAlert(ctx, job, summary)
+		if job.ReviewReason != "handoff_poll" {
+			s.dhUnknownAlert(ctx, job, summary)
+		}
 		if err != nil {
 			slog.Warn("digital human modal reconcile query failed", "public_id", job.PublicID, "job_id", job.NativeID, "error", err)
 		}
@@ -353,7 +380,7 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 		}
 		// Never resubmit and never guess paths from external URLs: verify ownership
 		// of the persisted private staging key, validate bytes+SHA256, and archive.
-		archiveCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout+30*time.Second)
+		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		mediaKey, archErr := s.archiveDigitalHumanResult(archiveCtx, *job, snap.Result, stageKey)
 		cancel()
 		if archErr != nil || mediaKey == "" {
@@ -377,7 +404,15 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 	case "failed":
 		settleCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		if applied, fErr := repo.FailDigitalHumanJob(settleCtx, job.ID, "modal", job.NativeID, "JOB_ERROR", digitalHumanFailureMessage("JOB_ERROR")); fErr != nil {
+		failure := snap.Failure
+		if failure == nil {
+			failure = &DigitalHumanError{Code: "JOB_ERROR", Stage: "worker"}
+		}
+		failure.CostUSD = dhModalReserveUSD(dispatcher.Config(), dhEngineForTier(job.Tier))
+		if failure.billedSec > 0 {
+			failure.CostUSD = dhEffectiveModalCostUSD(dispatcher.Config(), dhEngineForTier(job.Tier), failure.billedSec, 0)
+		}
+		if applied, fErr := repo.FailDigitalHumanJob(withDHFailure(settleCtx, failure), job.ID, "modal", job.NativeID, failure.Code, digitalHumanFailureMessage(failure.Code)); fErr != nil {
 			slog.Error("digital human modal reconcile refund failed", "public_id", job.PublicID, "error", fErr)
 			return
 		} else if applied {
@@ -386,6 +421,23 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 			summary.Refunded++
 		}
 	}
+}
+
+// Only an absent/invalid film permits a lost-task refund. A storage outage,
+// ambiguous archive commit or foreign key keeps the hold for the next pass.
+func (s *OpenAIGatewayService) recoverLostModal(ctx context.Context, job *DigitalHumanVideoJob) (string, error) {
+	if job.StagedOutputKey == "" {
+		return "", nil
+	}
+	key, err := s.validateDigitalHumanStagingKeyForJob(*job, job.StagedOutputKey)
+	if err != nil {
+		return "", err
+	}
+	media, err := s.archiveDigitalHumanResult(ctx, *job, nil, key)
+	if errors.Is(err, ErrStudioThumbnailObjectMissing) || errors.Is(err, ErrBatchImageDeliveryObjectMissing) || errors.Is(err, errDHInvalidFilm) {
+		return "", nil
+	}
+	return media, err
 }
 
 func (s *OpenAIGatewayService) validateDigitalHumanStagingKeyForJob(job DigitalHumanVideoJob, rawKey string) (string, error) {
@@ -435,7 +487,7 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 	}
 	switch snap.State {
 	case RunningHubTaskStateSuccess:
-		archiveCtx, cancel := context.WithTimeout(ctx, digitalHumanOutputFetchTimeout+30*time.Second)
+		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		mediaKey, archErr := s.archiveDigitalHumanResult(archiveCtx, *job, &DigitalHumanResult{
 			Provider:      "runninghub",
 			ExternalJobID: job.NativeID,
@@ -612,6 +664,9 @@ func nonEmptyOrDefault(v, fallback string) string {
 }
 
 func (s *OpenAIGatewayService) dhUnknownAlert(ctx context.Context, j *DigitalHumanVideoJob, summary *DigitalHumanReconcileSummary) {
+	if j.ReviewReason == "handoff_poll" {
+		return
+	}
 	label := "RunningHub taskId"
 	if strings.EqualFold(j.Provider, "modal") {
 		label = "Modal jobId"
@@ -632,7 +687,9 @@ func (s *OpenAIGatewayService) recoverDHArchive(ctx context.Context, repo Digita
 	if studioID == "" {
 		studioID = j.ID
 	}
-	m, err := s.mediaCloud.existingDigitalHumanArchive(ctx, VideoStudioJob{ID: studioID, UserID: j.UserID, Receipt: j.PublicID, GroupID: j.GroupID, Model: j.Model, KeyID: j.APIKeyID})
+	archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	m, err := s.mediaCloud.existingDigitalHumanArchive(archiveCtx, VideoStudioJob{ActualDurationMS: int64(j.MasterDurationMS), Size: j.Size, ID: studioID, UserID: j.UserID, Receipt: j.PublicID, GroupID: j.GroupID, Model: j.Model, KeyID: j.APIKeyID})
 	if err != nil {
 		s.dhUnknownAlert(ctx, j, summary)
 		return true
@@ -640,7 +697,12 @@ func (s *OpenAIGatewayService) recoverDHArchive(ctx context.Context, repo Digita
 	if m == nil {
 		return false
 	}
-	s.finishRecoveredDH(ctx, repo, j, m.MediaObjectKey, summary)
+	if j.IsSegmented && j.StitchedStageKey == "" {
+		if repo.RecordDigitalHumanStitch(archiveCtx, j.ID, m.MediaObjectKey) != nil {
+			return true
+		}
+	}
+	s.finishRecoveredDH(archiveCtx, repo, j, m.MediaObjectKey, summary)
 	return true
 }
 func (s *OpenAIGatewayService) finishRecoveredDH(ctx context.Context, repo DigitalHumanVideoJobRepository, j *DigitalHumanVideoJob, key string, summary *DigitalHumanReconcileSummary) {
@@ -664,7 +726,7 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 	var refs []string
 	if err == nil {
 		j.BilledSec, j.EstimatedCostUSD = 0, 0
-		for _, seg := range segments {
+		for i, seg := range segments {
 			j.BilledSec += seg.BilledSec
 			j.EstimatedCostUSD += seg.EstimatedCostUSD
 			if !dhJobID.MatchString(seg.NativeID) {
@@ -712,6 +774,10 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 				case "failed":
 					seg.State = "failed"
 					seg.FailureCode = "JOB_ERROR"
+					if snap.Failure != nil {
+						seg.FailureCode = snap.Failure.Code
+					}
+					seg.EstimatedCostUSD = dhModalReserveUSD(d.Config(), dhEngineForTier(j.Tier))
 				default:
 					continue
 				}
@@ -720,10 +786,37 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 			}
 			if e := repo.SaveDigitalHumanSegment(ctx, j.ID, seg); e != nil {
 				slog.Warn("digital human segment observation failed", "job_id", j.ID, "error", e)
+			} else {
+				segments[i] = seg
 			}
 		}
+		if j.IsSegmented && len(segments) > 0 && j.MasterDurationMS > 0 && s.recoverDHArchive(ctx, repo, j, summary) {
+			return
+		}
+		// Planned rows may hide a crash between POST and receipt persistence.
+		// Only refund from recovery when every segment is durably confirmed failed.
+		allFailed := j.IsSegmented && len(segments) > 0 && j.StitchedStageKey == "" && j.MasterDurationMS > 0
+		code := "JOB_ERROR"
+		for _, seg := range segments {
+			if seg.State != "failed" {
+				allFailed = false
+				break
+			}
+			if c := dhSafeUpstreamCode(seg.FailureCode); c != "" {
+				code = c
+			}
+		}
+		if allFailed {
+			if applied, e := repo.FailDigitalHumanJob(ctx, j.ID, "segmented", "", code, digitalHumanFailureMessage(code)); e == nil && applied {
+				s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
+				summary.Refunded++
+			}
+			return
+		}
 		if j.IsSegmented && j.StitchedStageKey != "" && len(segments) > 0 && j.MasterDurationMS > 0 {
-			key, e := s.archiveDigitalHumanResult(ctx, *j, nil, j.StitchedStageKey)
+			archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+			defer cancel()
+			key, e := s.archiveDigitalHumanResult(archiveCtx, *j, nil, j.StitchedStageKey)
 			if e == nil && key != "" {
 				s.finishRecoveredDH(ctx, repo, j, key, summary)
 				return

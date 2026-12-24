@@ -83,8 +83,9 @@ sub2api-src/
 │   │     ├── 核心表：video_studio_jobs, cc_video_jobs, cc_video_health_signals, hiapi_video_jobs, goodput_video_jobs, workbuddy_video_jobs, muse_studio_video_jobs
 │   │     └── 前端/CLI：frontend/src/features/video-studio/, cli/internal/commands/{video_catalog,video_media}.go
 │   ├── 4c. 数字人（3 档矩阵 dh-latentsync-lite / dh-infinitetalk-fast / dh-infinitetalk-pro + 跨云调度 + 61-180s 分段拼接）
-│   │     ├── Core：backend/internal/config/digital_human.go, handler/digital_human_video.go, service/digital_human_{types,dispatcher,execution,video,reconciler,stitcher,media,http,302ai,runninghub,ppio,modal,colab}.go, repository/digital_human_video_jobs.go
-│   │     ├── 核心表：digital_human_video_jobs, digital_human_video_segments（复用 video_studio_jobs + MediaCloud 3h 每尝试隔离 staging）
+│   │     ├── Core：backend/internal/config/digital_human.go, handler/digital_human_video.go, service/digital_human_{types,dispatcher,execution,video,reconciler,stitcher,media,http,302ai,runninghub,ppio,modal,colab,failure,ingest}.go, repository/digital_human_{video_jobs,upload}.go
+│   │     ├── 上传与归档：server/{routes/gateway,middleware/digital_human_upload}.go, service/media_cloud.go, repository/batch_image_delivery_cos.go, pkg/shanghaidelivery/, deploy/sub2api-blue-green-release.sh
+│   │     ├── 核心表：digital_human_video_jobs, digital_human_video_segments, digital_human_upload_receipts（迁移至 fork_202612250100，复用 video_studio_jobs + MediaCloud 3h 每尝试隔离 staging）
 │   │     ├── 观测：service/digital_human_{trace,observability}.go → repository/media_activity_digital_human.go → 管理员 MediaActivityPanel / DigitalHumanDispatch.vue
 │   │     └── 前端/CLI/文档：frontend/src/features/{video-studio,creative-canvas}/, cli/skills/ttapi-creative/topics/digital_human.md, docs-site/docs/studio/digital-human.md, docs/features/DIGITAL_HUMAN_DISPATCH.md
 │   ├── 4d. Audio Studio、统一多平台 TTS、自定义音色克隆（DashScope 1000 槽位）与 AI BGM（Kie.ai Suno）
@@ -147,13 +148,15 @@ sub2api-src/
 
 ## 四、全仓已知隐形限制与待治理暗雷台账（2026-12-24 全面审计）
 
-- **数字人计费与观测隔离（2026-12-25）**：`active_provider` 是尝试，`provider` 是原账本事实；未受理的 Modal 尝试绝不能覆盖 `provider/native_id`。观测写入也不碰 `updated_at/next_poll_at`，避免续租或延误恢复；预估超时只提示，不能退款、重放或改状态。见[调度说明](../features/DIGITAL_HUMAN_DISPATCH.md)。
+- **数字人计费与观测隔离（2026-12-25）**：`active_provider` 仅用于展示；观测不得将未受理的 Modal 尝试写入 `provider/native_id`。业务提交栅栏可在无回执时写入 `provider` 预留风险敞口，不代表已有受理回执。观测写入也不碰 `updated_at/next_poll_at`，避免续租或延误恢复；预估超时只提示，不能退款、重放或改状态。见[调度说明](../features/DIGITAL_HUMAN_DISPATCH.md)。
 - **数字人运行信息边界**：同一跳后续空回执不能清掉已知 Worker 或冷启动标记，下一跳不继承。相同任务的不同活动记录独立保存调度快照和轨迹，详情探测不得改动其他记录。A1 即使同为 L4 也须区分 Modal 预装容器与 Colab 卡池，避免延误超时提示。
 
 > 说明：凡**已彻底清理**的项标记为 `✅ 已清理`；凡**待后续排期重构/修复**的真暗雷按 `High / Medium / Low` 登记精确 `file:line`，供后续立项逐个拔除；凡属于**有意保留的安全护栏**则标注“保留为文档检查项”。
 
 ### 已清理（2026-12-24）
 - ✅ **上海中继二级子目录与窄 MIME 静态白名单**（提交 `075cddb7d4`）：已从 `backend/internal/pkg/shanghaidelivery/{protocol.go,fetch.go}` 移除 `allowedObjectSubprefixes` 与硬编码 MIME 枚举；`digital-human-staging/`、`digital-assets/` 及未来新目录/合法 MIME 全部自动走上海中继（上线需先更新上海节点 `image-delivery` 再发东京 Core）。
+- **4c 数字人后端可靠性（本地，未发布）**：受理后禁止跨渠道重放；明确失败退费，单段超时 `handoff_poll` 每分钟续查，孤儿须以心跳和提交栅栏区分未派发与可能已付费。Modal 按持久化在途预留守门，账本不可用拒绝准入。分段只停新段，部分成功或不确定保留全单与暂存。活动日志 5→2/3 须同时冲销原创建小时的 review 桶。
+- **4c 上传边界**：仅 `PUT /api/v1/digital-human/upload/:ticket` 独立限长并用 HMAC 鉴权，跨实例防重复提交；不得记录票据、修改普通路由上限或开启 COS 全球加速。上海中继客户端总预算 300s（响应头 270s）。单段同桶 Copy + HEAD 必须保留 SigV4 的 `x-amz-*` 头；源缺失透传，其他复制失败仅回退私有 staging 流式校验，不因归档落库错误重传。合片本地一次归档，RunningHub 复用上海 fetch 开关。启用前另批边缘限额与日志验证；见[调度契约](../features/DIGITAL_HUMAN_DISPATCH.md)。
 - ✅ **数字人素材上传吞错伪装 422**（提交 `075cddb7d4`）：`backend/internal/service/digital_human_video.go`、`handler/{digital_human_video,video_studio}.go` 已拆分“未配置 COS（422）”与“暂存上传失败/超时（记 `digital_human.input_stage_failed` 日志 + 可重试 503）”。
 - ✅ **H-01 / H-04 / H-05 / H-07 / M-04 / M-05（视频通道、动态 COS 主机、错误处理与配额修补）**（提交 `f95e808ea0`）：
   - 补齐 `GET /api/v1/cli/v1/video/models`（返回动态视频/数字人模型限制，对齐 CLI `items` 协议）；

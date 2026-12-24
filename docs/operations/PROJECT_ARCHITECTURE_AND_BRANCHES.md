@@ -99,10 +99,13 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-25：`t3/digital-human-reliability-ingest` 为本地隔离开发，未推送、未执行生产迁移或发布。范围为数字人受理后续查、心跳接管、分段收口、东京票据中转（默认关）与上海同桶归档（S3 兼容 Copy，非缺失错误回退私有暂存读取，中继推送总预算 300s）；不调整前端、冻结边缘或生产记录。
+
 2026-12-22：`main` 已完成[数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md)（含 Web 视频工作台、无限画布、模型广场、管理端定价、CLI/Skill、`digital_human_video_jobs` 迁移与 RunningHub 国际站 V2V/I2V OpenAPI v2 真机闭环验收），合入 `main` 待生产发布；默认关闭，不改变下表生产状态。
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
+| `t3/integrate-reporting-digital-human-reliability` | 隔离 T3 工作树 `t3-bab32bad-04eb97c689bee234/sub2api-src` | `d7998a5c11` + `1138e93ff7`、`07493cb69d`、`b0f2579e42` | 团队报表、数字人活动与可靠性集成；仅本地，未推送、未部署 |
 | `t3/team-reporting-reconciliation` | 隔离 T3 工作树 `sub2api-src/` | 基于 `b3b740b5c2` | 团队报表、CSV 与流水对账；未推送、未发布 |
 | `t3/digital-human-activity-observability` | T3 独立 worktree `t3-f57f91d3-df3d71a8a856ad0d/sub2api-src` | 基线 `b3b740b5c2` → `a4abf5e0b3` + 本批 | 数字人活动分类与管理员算力观测；补修 A1 渠道估时、失败跳次的机器信息保留及同页记录隔离；仅本地，未推送、未部署 |
 | `t3/cli-oauth-refresh-recovery` | 隔离 T3 工作树 `sub2api-src/` | 基于 `d2d0c4783c` | CLI 2.2.8 授权续期与刷新恢复，本地实现，待独立审核，未推送、未发布 |
@@ -196,7 +199,6 @@ sub2api-src/
 | **隐形白名单与跨层暗雷首批清理（H-01~H-05 / H-07 / M-04 / M-05）** | `f95e808ea0`..`2b51c16b62`（已合入本地 `main`，待推送与发布） | 补齐 CLI `/video/models`、去硬编码 COS/CDN 主机、统一视频错误码/日志/receipt 与数字人网关路由；蓝绿声明式非敏感业务 env 透传、共享精确挂载契约与 Worker 剥离 Gateway Vault | 后端定向 `-race`（含 `-tags=unit`）、`go vet`、`go build ./cmd/server ./cmd/image-delivery` 与部署脚本 `bash -n`、`shellcheck`、3 套专项回归全绿；未改动冻结 `Caddyfile` 与 `compose.proxy.yml`。 |
 | **CLI 2.2.8** | `t3/cli-oauth-refresh-recovery`（基线 `d2d0c4783c`） | OAuth 活跃续期、限时恢复与旧 profile 清理 | Core/CLI 本地单测；未做生产验收 |
 | **团队扣费统一归因** | `t3/team-reporting-reconciliation`（基线 `b3b740b5c2`） | 媒体结算同事务投影、历史回填、无密钥聚合及流水成员展示 | 本地迁移契约、仓储/服务单测及前端组件验证；未做生产验收 |
-
 | **数字人活动观测** | `t3/digital-human-activity-observability`（基线 `b3b740b5c2`） | 独立能力 7、异步逐跳记录、管理员只读探针及耗时估算 | 迁移契约、Core 测试、前端面板测试；无生产操作 |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
@@ -210,7 +212,7 @@ sub2api-src/
 | 团队报表与对账 | 留 Core | `team_wallet_ledger`、`team_budget_counters`、`team_usage_attributions` | 不新增服务 | `backend/migrations/team_cli_media_attribution_backfill_migration_test.go`、`backend/internal/repository/{cli_team_attribution,team_reconciliation}_test.go`；未做线上 E2E | 未发布 | 保留原扣费与预算规则 |
 | 数字人媒体活动 | 留 Core | `media_activity_logs/hourly`、数字人任务与分段 | 复用调度器与现有活动 API | `digital_human_activity_observability_migration_test.go`、`digital_human_observability_test.go`、`MediaActivityPanel.spec.ts`；未验生产 | 未发布 | 保留受理回执、账本与恢复路径 |
 | CLI OAuth 刷新 | Core + CLI | `cli_oauth_grants`、`cli_oauth_credentials` 留 Core | 无新增服务 | `backend/migrations/cli_oauth_migration_test.go`、`backend/internal/repository/cli_oauth_test.go`、`cli/internal/auth/refresh_recovery_test.go`；未跑实库 | 未发布 | 保留旧客户端无 attempt 时的重放吊销 |
-| 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`（`fork_202612220100` → `fork_202612230100`） | 独立跨云调度器（Colab/Modal/RunningHub），Ops 只读快照 + RunningHub `review` 自动对账/飞书告警 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（2h TTL）、现有飞书告警与 `asset://` 体系 |
+| 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`、`digital_human_upload_receipts`（前向迁移至 `fork_202612250100`） | 独立跨云调度器（Colab/Modal/RunningHub），脱敏 Ops + Modal/RunningHub 心跳接管与对账 + 东京签名上传/上海 S3 Copy 与私有暂存回退 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（每次尝试重签，3h TTL）、现有飞书告警与 `asset://` 体系 |
 | 进程级蓝绿与容器自然排空 | Core | Core `groups.image_price_8k`；排空无新表 | Supervisor 限独立 `all`，容器锁定关闭；Ext 不接管请求结算 | [迁移守卫及进程、部署模拟测试](UPSTREAM_V0231_20261222.md#本地验证)，未做线上 E2E | 未发布 | 保留现有路由、后台围栏与四阶段关停 |
 | CC 视频可用性与归档生命周期 | Core 控制面 + 独立模型调度中心 | Core 注册表 revision JSONB、分组价卡与健康事件；中心 SQLite `meta`、观测、审批及发件箱 | 纯停售保留配置，恢复与清理分开审批；同模型逐档排队，清理到期不改变上游证据 | 无新增迁移；[契约](../features/MODEL_DISPATCH_CENTER_CONTRACTS.md)、[Core 回归](../../backend/internal/service/dispatch_archive_test.go)、[中心审批回归](../../services/model-dispatch-center/internal/kernel/archive_test.go)、[配置边界](../../services/model-dispatch-center/internal/config/config_test.go)；PG 待实跑 | 仅本地，未切流 | 保留历史视频读链、账户路由及资金保护 |
 | CC 视频交付与冻结处置（含上海直拉 & 5 通道告警） | 留 Core + 上海中转节点 | `cc_video_jobs`、`cc_video_health_signals`、`video_studio_jobs`、`ops_alert_events`、`ops_alert_deliveries` | Core 归档/结算 Worker + 上海 `sub2api-image-delivery` + CLI `v2.2.2` | [隔离 PG/Redis 测试](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[处置与验证](../features/CC_VIDEO_DELIVERY.md)、CI `#50276495410` 6/6 全绿 | ✅ **已于 2026-12-18 随 `bff8dd098a` 上线生产**（上海直拉全量开启 `ENABLED=true`，`worker→上海` 实测 `204`） | 首尾帧与参考素材互斥；禁止上游成功后自动退款；归档凭证先于扣款；5 通道飞书+邮件去重告警与脱敏中文提示 |
@@ -237,12 +239,12 @@ sub2api-src/
 
 ## 五、后续路线图与阶段门禁
 
-- 团队报表待独立审核及发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
+- 团队报表已独立审核，集成后仍待发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
 - 数字人活动切换前须另批验证历史桶、查询计划和迁移锁耗时；先上 `fork_202612250010`，再切换 Core。旧调度器无状态接口时允许只显示候选卡池；不得用推理提交探活。
 
 - CLI 2.2.8 待独立审核与发布授权。先确保迁移和所有 Core 实例支持刷新恢复，再分发 CLI；仅重试同一刷新尝试，不自动重放业务请求。见[授权护栏](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。
 
-- 数字人上线切流前另批：按顺序执行 `fork_202612220100_digital_human_video_jobs.sql` → `fork_202612230100_digital_human_long_clips_and_segments.sql` 迁移，确认网关与后台使用同一新 schema 后，由受控环境变量注入 Colab/Modal/RunningHub 凭据与国际站私有工作流 ID（标清默认 `default` 24GB、720p 自动升 `plus` 48GB）；严禁把进程内估算当成账本或重放不确定付费任务。
+- 数字人上线切流前另批：按顺序执行 `fork_202612220100_digital_human_video_jobs.sql` → `fork_202612230100_digital_human_long_clips_and_segments.sql` → `fork_202612240100_digital_human_staged_output_key.sql` → `fork_202612250010_digital_human_activity_observability.sql` → `fork_202612250100_digital_human_reliability.sql` 迁移，确认网关与后台使用同一新 schema 后，由受控环境变量注入 Colab/Modal/RunningHub 凭据与国际站私有工作流 ID（标清默认 `default` 24GB、720p 自动升 `plus` 48GB）；严禁把进程内估算当成账本或重放不确定付费任务。东京上传默认关闭，启用须先核实 `DIGITAL_HUMAN_TOKYO_INGEST_{ENABLED,BASE_URL,SECRET}` 蓝绿继承/撤销、worker、边缘专用限额与日志脱敏；回滚排空 3h 票据与在途冻结，保留前向表。
 
 - v0.2.31 尚未推送或部署。另获授权后只从审核过的 `main` 发布，先核对全部待发迁移及在途图片任务，再按原容器门禁验 Worker、健康头、旧槽连接与跨版本静态资源。不以进程级 SIGUSR2 代替切槽；回退不删列、不重放不确定的计费任务。
 
@@ -286,7 +288,7 @@ sub2api-src/
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
 | [数字人使用记录与算力观测](../features/DIGITAL_HUMAN_DISPATCH.md) | Core（本批未发布） | `backend/internal/{service,repository,handler}/*{digital_human,media_activity}*`、`internal/server/router.go`、`frontend/src/components/usage/` | Core 与内嵌前端；无 Ext、CLI 二进制变更 |
-| [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 东京 Core（已随 `b01dce1f2a` 上线）+ 上海中继（待升 `075cddb7d4`） | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/internal/pkg/shanghaidelivery/`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 上海 `image-delivery`（先）→ 东京 Core（后）+ CLI |
+| [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 东京 Core（已随 `b01dce1f2a` 上线）+ 上海中继（待升 `075cddb7d4`；可靠性/300 MB 扩容未发布） | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/internal/pkg/shanghaidelivery/`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`backend/migrations/fork_2026122{4,5}0100_digital_human_*.sql`、`backend/migrations/fork_202612250010_digital_human_activity_observability.sql`、`backend/internal/server/middleware/digital_human_upload.go`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 上海 `image-delivery`（先）→ 东京 Core（后）+ CLI |
 | CC 视频档位停售、恢复、到期清理、可用性告警与租约 | 东京 Core gateway/worker + 独立模型调度中心 | `backend/internal/service/{cc_video*,dispatch*}`、`backend/internal/repository/ops_repo_video_incidents.go`、`services/model-dispatch-center/internal/{config,kernel,plugins/videocc,mainclient,feishu,store}` | 先 Core 全实例，再独立调度中心；不改上海交付节点 |
 | CC 视频归档、冻结处置、上海直拉与 5 通道告警 | 东京 Core + 上海分发节点（`srv-image-124222154203`） | `backend/internal/{service,repository}/cc_video*`、`backend/internal/pkg/shanghaidelivery/`、`repository/ops_repo_cc_video.go`、`frontend/src/{components/admin/user,features/video-studio}/`、`cli/internal/commands/` | 东京 Core + 上海 `image-delivery` + CLI |
 | **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`**（若同步改了内部契约，再发东京 Core） |

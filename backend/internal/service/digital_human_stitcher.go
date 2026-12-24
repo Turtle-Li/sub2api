@@ -820,8 +820,11 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 	// 2. Prepare visual source(s) & dispatch segments.
 	segVideoPaths := make([]string, len(windows))
 	segResults := make([]*DigitalHumanResult, len(windows))
+	var generated atomic.Bool
+	var stopNewSegments atomic.Bool
+	var confirmedFailure atomic.Pointer[DigitalHumanError]
 
-	runSingleSegment := func(segIdx int, segWin dhSegmentWindow, visualURL string) (*DigitalHumanResult, string, error) {
+	runSingleSegment := func(segIdx int, segWin dhSegmentWindow, visualURL, visualKey string) (*DigitalHumanResult, string, error) {
 		if err := checkDHScratch(workDir); err != nil {
 			return nil, "", err
 		}
@@ -832,6 +835,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 			}
 			trackStage(key)
 			visualURL = signed
+			visualKey = key
 		}
 		segAudioPath := filepath.Join(workDir, fmt.Sprintf("seg_%02d_audio.wav", segIdx))
 		segDur := math.Max(0.5, segWin.End-segWin.Start)
@@ -855,6 +859,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		if dhReq.onAttempt != nil {
 			segReq.onAttempt = func(ev DigitalHumanAttemptEvent) { ev.SegmentIndex = &segIdx; dhReq.onAttempt(ev) }
 		}
+		segReq.visualStageKey, segReq.audioStageKey = visualKey, audKey
 		segReq.RequestID = fmt.Sprintf("%s_s%02d", job.ID, segIdx)
 		segReq.VideoURL = visualURL
 		segReq.AudioURL = audURL
@@ -872,11 +877,20 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 
 		seg := planned[segIdx]
 		segReq.onSubmission = dhSubmissionRecorder(repo, job.ID, segIdx, accepted)
+		if lease, ok := repo.(dhExecutionLease); ok {
+			segReq.beforeAttempt = func(c context.Context, provider, key string) error {
+				return lease.FenceDigitalHumanAttempt(c, job.ID, segIdx, provider, key)
+			}
+		}
 		save := func() error {
 			return dhPersist(func(writeCtx context.Context) error { return repo.SaveDigitalHumanSegment(writeCtx, job.ID, seg) })
 		}
+		if stopNewSegments.Load() {
+			return nil, "", context.Canceled
+		}
 		res, dispErr := dispatcher.Dispatch(ctx, segReq)
 		if dispErr != nil {
+			stopNewSegments.Store(true)
 			seg.State = "failed"
 			seg.FailureCode = "dispatch_failed"
 			var de *DigitalHumanError
@@ -884,7 +898,10 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 				seg.Provider = de.Provider
 				seg.NativeID = de.ExternalJobID
 				seg.FailureCode = de.Code
-				if de.UncertainPaidSubmission || de.ExternalJobID != "" {
+				if de.RefundEligible {
+					confirmedFailure.CompareAndSwap(nil, de)
+					seg.EstimatedCostUSD = de.CostUSD
+				} else if de.UncertainPaidSubmission || de.ExternalJobID != "" {
 					accepted.Store(true)
 					seg.State = "review"
 				}
@@ -895,6 +912,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 			return nil, "", dispErr
 		}
 		accepted.Store(true)
+		generated.Store(true)
 		seg.Provider = res.Provider
 		seg.NativeID = res.ExternalJobID
 		seg.BilledSec = res.BilledSec
@@ -966,11 +984,11 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 
 	if isPortrait {
 		// I2V Tail-Frame Handoff (sequential to guarantee continuous head pose & expression).
-		curVisualURL := dhReq.VideoURL
+		curVisualURL, curVisualKey := dhReq.VideoURL, dhReq.visualStageKey
 		for i, w := range windows {
-			res, outFile, segErr := runSingleSegment(i, w, curVisualURL)
+			res, outFile, segErr := runSingleSegment(i, w, curVisualURL, curVisualKey)
 			if segErr != nil {
-				return nil, "", extraStaging, segErr
+				return nil, "", extraStaging, dhSegmentOutcome(segErr, generated.Load(), nil, confirmedFailure.Load())
 			}
 			segResults[i] = res
 			segVideoPaths[i] = outFile
@@ -984,7 +1002,7 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 					return nil, "", extraStaging, err
 				}
 				trackStage(imgKey)
-				curVisualURL = imgURL
+				curVisualURL, curVisualKey = imgURL, imgKey
 			}
 		}
 	} else {
@@ -1026,8 +1044,6 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 			firstErr     error
 			uncertainErr *DigitalHumanError
 		)
-		segCtx, cancelSegs := context.WithCancel(ctx)
-		defer cancelSegs()
 
 		for i, w := range windows {
 			wg.Add(1)
@@ -1036,24 +1052,25 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 				select {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
-				case <-segCtx.Done():
+				case <-ctx.Done():
 					return
 				}
-				if segCtx.Err() != nil {
+				if stopNewSegments.Load() || ctx.Err() != nil {
 					return
 				}
-				res, outFile, segErr := runSingleSegment(idx, win, visURL)
+				res, outFile, segErr := runSingleSegment(idx, win, visURL, "")
 				if segErr != nil {
+					stopNewSegments.Store(true)
 					errMu.Lock()
 					var de *DigitalHumanError
-					if errors.As(segErr, &de) && de.UncertainPaidSubmission && uncertainErr == nil {
+					if errors.As(segErr, &de) && !de.RefundEligible && (de.UncertainPaidSubmission || de.ExternalJobID != "") && uncertainErr == nil {
 						uncertainErr = de
 					}
 					if firstErr == nil {
 						firstErr = segErr
 					}
 					errMu.Unlock()
-					cancelSegs()
+
 					return
 				}
 				segResults[idx] = res
@@ -1062,11 +1079,11 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		}
 		wg.Wait()
 
-		if uncertainErr != nil {
-			return nil, "", extraStaging, uncertainErr
-		}
 		if firstErr != nil {
-			return nil, "", extraStaging, firstErr
+			return nil, "", extraStaging, dhSegmentOutcome(firstErr, generated.Load(), uncertainErr, confirmedFailure.Load())
+		}
+		if ctx.Err() != nil {
+			return nil, "", extraStaging, ctx.Err()
 		}
 	}
 
@@ -1081,18 +1098,10 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 	if err := verifyDHFilm(ctx, stitchedPath, job.Size, masterDuration); err != nil {
 		return nil, "", extraStaging, err
 	}
-	// 4. Stage stitched MP4 into MediaCloud staging so archiveDigitalHumanResult picks it up directly.
-	finalStageKey, _, err := s.stageLocalFileForDigitalHuman(ctx, job.UserID, job.ID, "stitched", "video/mp4", stitchedPath)
-	if err != nil {
-		return nil, "", extraStaging, err
-	}
-	trackStage(finalStageKey)
-	job.StitchedStageKey = finalStageKey
-	if err := dhPersist(func(c context.Context) error { return repo.RecordDigitalHumanStitch(c, job.ID, finalStageKey) }); err != nil {
-		return nil, finalStageKey, extraStaging, err
-	}
-
+	// Publish the verified local film once. A durable stitch marker is written only
+	// after the archive CAS; legacy staged films remain readable by reconciliation.
 	agg := &DigitalHumanResult{
+		localFilm:   stitchedPath,
 		Provider:    "segmented",
 		Engine:      dhReq.Engine,
 		DurationSec: masterDuration,
@@ -1107,7 +1116,23 @@ func (s *OpenAIGatewayService) executeSegmentedDigitalHumanJob(
 		agg.EstimatedCostUSD += r.EstimatedCostUSD
 		agg.InferMs += r.InferMs
 	}
-	return agg, finalStageKey, extraStaging, nil
+	return agg, "", extraStaging, nil
+}
+
+func dhSegmentOutcome(first error, generated bool, uncertain, confirmed *DigitalHumanError) error {
+	if uncertain != nil {
+		return uncertain
+	}
+	if generated {
+		return &DigitalHumanError{Provider: "segmented", Code: "PARTIAL_SEGMENTS", Stage: "stitch", UncertainPaidSubmission: true}
+	}
+	if confirmed != nil {
+		copy := *confirmed
+		copy.ExternalJobID = ""
+		copy.Provider = "segmented"
+		return &copy
+	}
+	return first
 }
 
 func verifyDHSegmentFileIntegrity(localPath string, expectedBytes int64, expectedSHA string, required bool) error {

@@ -283,6 +283,7 @@ func TestDigitalHumanR3_07_PresignTo202RestartReconcilePrivateArchiveSettle(t *t
 	}
 	gw1.SetDigitalHumanDispatcher(func() *DigitalHumanDispatcher { return d1 })
 	d1 = gw1.digitalHumanDispatcher()
+	d1.providers["modal"].(*dhAdapter).transientBudget = time.Millisecond
 
 	origPrepare := dhPrepareMaster
 	defer func() { dhPrepareMaster = origPrepare }()
@@ -315,6 +316,10 @@ func TestDigitalHumanR3_07_PresignTo202RestartReconcilePrivateArchiveSettle(t *t
 	require.EqualValues(t, 1, modalPosts.Load())
 	persisted := repo.jobs[job.ID]
 	require.Equal(t, "review", persisted.State)
+	require.Equal(t, "handoff_poll", persisted.ReviewReason)
+	public := DigitalHumanVideoPublic(persisted)
+	require.Contains(t, public["message"], "后台续查")
+	require.Equal(t, false, public["resubmit_allowed"])
 	require.Equal(t, "modal", persisted.Provider)
 	require.Equal(t, "fc-e2e-restart", persisted.NativeID)
 	putMu.Lock()
@@ -594,8 +599,7 @@ func TestDigitalHumanR3_10_StrictPaidDeadlineWindowAndSegmentedSerialBudget(t *t
 	require.Equal(t, "modal", res.Provider)
 	require.EqualValues(t, 1, modalPosts.Load())
 
-	// 180s portrait I2V (5 sequential segments @ 40s target) with Colab 2400s -> Modal 2700s:
-	// outer execution budget must cover 5 * (2400 + 2700) seconds plus stitching/archive headroom.
+	// Sequential worst-case work is bounded by the four-hour handoff limit.
 	cfg := &config.Config{DigitalHuman: config.DefaultDigitalHumanConfig()}
 	cfg.DigitalHuman.Enabled = true
 	cfg.DigitalHuman.ColabEnabled = true
@@ -607,6 +611,5 @@ func TestDigitalHumanR3_10_StrictPaidDeadlineWindowAndSegmentedSerialBudget(t *t
 	cfg.DigitalHuman.SegmentTargetSeconds = 40
 	gw := &OpenAIGatewayService{cfg: cfg}
 	budget := gw.digitalHumanExecuteTimeout(180, DigitalHumanInputPortraitImage)
-	minExpected := 5*time.Duration(2400+2700)*time.Second + 20*time.Minute
-	require.GreaterOrEqual(t, budget, minExpected, "180s 5-segment I2V outer budget must cover worst-case serial Colab->Modal chain per segment")
+	require.Equal(t, 4*time.Hour, budget)
 }

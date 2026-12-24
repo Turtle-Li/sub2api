@@ -152,7 +152,7 @@ func TestCLITeamDigitalHumanAttributionFailureRollsBack(t *testing.T) {
 	now := time.Now()
 	job := []driver.Value{"dh", "public", "native", 42, 900, 7, 0, 18, 0, "dh-model", "lite", 10, "720p", "", "", "",
 		2, 6, 1, "CNY", 1, 0, false, false, 0, "completed", "provider", 10, 0, "", "", "", "object",
-		nil, "studio", now, now, false, "", 0, now, ""}
+		nil, "studio", now, now, false, "", 0, now, "", "", "", ""}
 	mock.ExpectQuery(`UPDATE digital_human_video_jobs`).WillReturnRows(sqlmock.NewRows(make([]string, len(job))).AddRow(job...))
 	expectMediaHold(mock, "video:digital_human_video_jobs:dh", "held", "2")
 	failure := errors.New("attribution unavailable")

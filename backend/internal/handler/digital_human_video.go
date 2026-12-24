@@ -11,6 +11,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func (h *OpenAIGatewayHandler) DigitalHumanUpload(c *gin.Context) {
+	ticket := middleware.DigitalHumanTicket(c.Request.Context())
+	if ticket == "" {
+		ticket = c.Param("ticket")
+	}
+	receipt, status := h.gatewayService.IngestDigitalHumanUpload(c.Request.Context(), ticket, c.Request.Body, c.Request.ContentLength)
+	if status != http.StatusOK {
+		c.AbortWithStatus(status)
+		return
+	}
+	c.JSON(status, receipt)
+}
+
 func (h *OpenAIGatewayHandler) DigitalHumanVideoGeneration(c *gin.Context, rawBody []byte) {
 	key, ok := middleware.GetAPIKeyFromContext(c)
 	if !ok || key == nil {

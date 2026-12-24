@@ -92,6 +92,9 @@ func TestDigitalHumanAcceptedPaidJobNeverReplayed(t *testing.T) {
 				}
 				d, err := NewDigitalHumanDispatcher(c)
 				require.NoError(t, err)
+				if mode == "503" {
+					d.providers[tc.name].(*dhAdapter).transientBudget = time.Millisecond
+				}
 				res, err := d.Dispatch(ctx, dhTestRequest())
 				if mode == "success" {
 					require.NoError(t, err)

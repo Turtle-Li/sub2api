@@ -169,6 +169,9 @@ func (a *dhAdapter) colab(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 		"fps":             fps,
 		"loop_video":      r.LoopVideo,
 	}
+	if extended {
+		body["deadline_sec"] = dhWorkerDeadline(ctx)
+	}
 	if r.Prompt != "" {
 		prompt := r.Prompt
 		if len(prompt) > 2000 {

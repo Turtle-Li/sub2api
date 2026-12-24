@@ -15,6 +15,9 @@ import (
 
 // Credentials are process-only injections, never config-file or JSON fields.
 type DigitalHumanConfig struct {
+	TokyoIngestEnabled bool   `mapstructure:"tokyo_ingest_enabled"`
+	TokyoIngestBaseURL string `mapstructure:"tokyo_ingest_base_url"`
+	TokyoIngestSecret  string `mapstructure:"-" json:"-" yaml:"-"`
 	// Track inherited (not explicitly configured) fields across Config -> ReloadConfig.
 	inheritedOrigin, inheritedSocket, inheritedRef string
 	Enabled                                        bool     `mapstructure:"enabled"`
@@ -110,10 +113,10 @@ func DefaultDigitalHumanConfig() DigitalHumanConfig {
 		A1Providers: []string{"colab_l4", "modal", "runninghub"}, B1Providers: []string{"colab_big", "modal", "runninghub"},
 		DefaultAudioGuideScale: 1.5, DefaultInferenceSteps: 6, DefaultFastInferenceSteps: 4, DefaultFPS: 25,
 		ColabProtocolMode: "compat", ColabChunkSeconds: 20,
-		ColabBigBootTimeoutSeconds: 45, ColabBigCooldownSeconds: 900, ColabL4CooldownSeconds: 120, ColabRequestTimeoutSeconds: 2400,
-		ModalMonthlyFreeBudgetUSD: 28, ModalRateUSDPerSec: 0.001334, ModalTimeoutSeconds: 2700, ModalCooldownSeconds: 120,
+		ColabBigBootTimeoutSeconds: 45, ColabBigCooldownSeconds: 900, ColabL4CooldownSeconds: 120, ColabRequestTimeoutSeconds: 1020,
+		ModalMonthlyFreeBudgetUSD: 28, ModalRateUSDPerSec: 0.001334, ModalTimeoutSeconds: 3300, ModalCooldownSeconds: 120,
 		RunningHubBaseURL: "https://www.runninghub.cn", RunningHubAPIMode: "v1", RunningHubTargetType: "workflow", RunningHubInstanceType: "default", RunningHubPollIntervalMillis: 3000, RunningHubTimeoutSeconds: 3600, RunningHubCooldownSeconds: 60, RunningHubLowCoinsThreshold: 200,
-		ReconcileIntervalSeconds: 120, LongClipThresholdSeconds: 60, LongClipSurchargeMultiplier: 1.25, SegmentTargetSeconds: 40, SegmentOverlapMillis: 400, SegmentMaxConcurrency: 2,
+		ReconcileIntervalSeconds: 60, LongClipThresholdSeconds: 60, LongClipSurchargeMultiplier: 1.25, SegmentTargetSeconds: 40, SegmentOverlapMillis: 400, SegmentMaxConcurrency: 2,
 		PPIOTimeoutSeconds: 3600, PPIOCooldownSeconds: 120,
 		AI302BaseURL: "https://api.302.ai", AI302Model: "wavespeed-ai/infinitetalk-fast/video-to-video", AI302Resolution: "480p", AI302PollIntervalMillis: 3000, AI302TimeoutSeconds: 2400,
 	}
@@ -121,6 +124,8 @@ func DefaultDigitalHumanConfig() DigitalHumanConfig {
 
 func setDigitalHumanDefaults() {
 	c := DefaultDigitalHumanConfig()
+	viper.SetDefault("digital_human.tokyo_ingest_enabled", false)
+	viper.SetDefault("digital_human.tokyo_ingest_base_url", "")
 	viper.SetDefault("digital_human.enabled", false)
 	viper.SetDefault("digital_human.a1_providers", c.A1Providers)
 	viper.SetDefault("digital_human.b1_providers", c.B1Providers)
@@ -207,6 +212,7 @@ func (c *DigitalHumanConfig) loadEnv() {
 	if !c.Enabled {
 		return
 	}
+	c.TokyoIngestSecret = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_TOKYO_INGEST_SECRET"))
 	c.ColabToken = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_COLAB_TOKEN"))
 	c.ModalToken = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_MODAL_TOKEN"))
 	c.RunningHubAPIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_RUNNINGHUB_API_KEY"))
@@ -278,6 +284,9 @@ var dhSHA256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 func (c DigitalHumanConfig) Validate() error {
 	if !c.Enabled {
 		return nil
+	}
+	if c.TokyoIngestEnabled && !c.TokyoIngestReady() {
+		return errors.New("digital_human: invalid Tokyo ingest configuration")
 	}
 	for tier, chain := range [][]string{c.A1Providers, c.B1Providers} {
 		if len(chain) == 0 {
@@ -388,6 +397,11 @@ func (c DigitalHumanConfig) Validate() error {
 		return errors.New("digital_human: invalid ai302 model or resolution")
 	}
 	return nil
+}
+
+func (c DigitalHumanConfig) TokyoIngestReady() bool {
+	u, err := url.Parse(c.TokyoIngestBaseURL)
+	return c.Enabled && c.TokyoIngestEnabled && len(strings.TrimSpace(c.TokyoIngestSecret)) >= 32 && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
 }
 
 func sameColabOrigin(a, b string) bool {

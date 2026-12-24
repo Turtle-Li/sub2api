@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,7 +47,7 @@ const (
 	batchImageCOSMultipartPartMaxRetries = 2
 	batchImageCOSMultipartMaxParts       = 10000
 	batchImageCOSShanghaiPresignTTL      = 300 * time.Second
-	batchImageCOSShanghaiRelayTimeout    = 210 * time.Second
+	batchImageCOSShanghaiRelayTimeout    = 300 * time.Second
 	batchImageCOSShanghaiNotFoundBackoff = 5 * time.Minute
 )
 
@@ -796,6 +797,54 @@ func (s *batchImageCOSDeliveryStore) PresignGet(ctx context.Context, key, filena
 		return "", errors.New("presign COS download failed")
 	}
 	return result.URL, nil
+}
+
+// CopyObject uses the S3-compatible endpoint and signs the native x-amz-*
+// headers. Only a validated key in the configured bucket can be the source.
+func (s *batchImageCOSDeliveryStore) CopyObject(ctx context.Context, src, dst, ct string, metadata map[string]string) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	if !service.ValidDigitalHumanCopy(s.deliveryPrefix, src, dst) || !shanghaidelivery.AllowedObjectKey(s.deliveryPrefix, src) || !shanghaidelivery.AllowedObjectKey(s.deliveryPrefix, dst) {
+		return errors.New("invalid COS copy ownership")
+	}
+	if ct != "video/mp4" && ct != "video/quicktime" && ct != "video/webm" {
+		return errors.New("invalid COS copy type")
+	}
+	digest := service.NormalizeSHA256Hex(metadata["sha256"])
+	if digest == "" {
+		return errors.New("invalid COS copy digest")
+	}
+	source, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &src})
+	if err != nil && isS3ObjectNotFound(err) {
+		return service.ErrBatchImageDeliveryObjectMissing
+	}
+	if err != nil || source.ContentLength == nil || *source.ContentLength <= 0 || *source.ContentLength > shanghaidelivery.MaxObjectBytes || fmt.Sprint(*source.ContentLength) != metadata["bytes"] {
+		return errors.New("COS copy source size mismatch")
+	}
+	for _, key := range []string{"sha256", "sub2-sha256"} {
+		if saved := source.Metadata[key]; saved != "" && !strings.EqualFold(saved, digest) {
+			return errors.New("COS copy source digest mismatch")
+		}
+	}
+	copySource := s.bucket + (&url.URL{Path: "/" + src}).EscapedPath()
+	_, err = s.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:            &s.bucket,
+		Key:               &dst,
+		ContentType:       &ct,
+		CopySource:        &copySource,
+		CopySourceIfMatch: source.ETag,
+		MetadataDirective: s3types.MetadataDirectiveReplace,
+		Metadata:          map[string]string{"sha256": digest},
+	})
+	if err != nil {
+		return batchImageCOSOperationError("copy COS delivery object", err)
+	}
+	n, t, err := s.Head(ctx, dst)
+	if err != nil || n != *source.ContentLength || t != ct {
+		return errors.New("COS copy destination verification failed")
+	}
+	return nil
 }
 
 func (s *batchImageCOSDeliveryStore) Head(ctx context.Context, key string) (int64, string, error) {

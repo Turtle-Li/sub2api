@@ -234,7 +234,7 @@ func TestDigitalHumanMediaBoundsAndTimeouts(t *testing.T) {
 		require.Error(t, err)
 	}
 	gw := &OpenAIGatewayService{cfg: &config.Config{DigitalHuman: config.DefaultDigitalHumanConfig()}}
-	require.Greater(t, gw.digitalHumanExecuteTimeout(180, DigitalHumanInputPortraitImage), 315*time.Minute)
+	require.Equal(t, 4*time.Hour, gw.digitalHumanExecuteTimeout(180, DigitalHumanInputPortraitImage))
 	require.Greater(t, gw.digitalHumanExecuteTimeout(180, DigitalHumanInputPlateVideo), 195*time.Minute)
 	require.Len(t, planDigitalHumanSegments(180.25, nil, 30, .4, 25, true, false), 6)
 	for _, duration := range []float64{8.3, 61, 91.3, 180.25} {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/shanghaidelivery"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -439,7 +440,7 @@ func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...s
 		}
 	}
 
-	return timeout
+	return min(timeout, 4*time.Hour)
 }
 
 func (s *OpenAIGatewayService) StopDigitalHumanJobs(ctx context.Context) error {
@@ -475,6 +476,7 @@ func (s *OpenAIGatewayService) StopDigitalHumanJobs(ctx context.Context) error {
 // DigitalHumanVideoJob extends DurableVideoJob with digital human framing, provider,
 // and cost tracking fields persisted in digital_human_video_jobs.
 type DigitalHumanVideoJob struct {
+	FailureCategory, FailureStage, UpstreamErrorCode string
 	DurableVideoJob
 	Tier             DigitalHumanTier
 	Size             string
@@ -795,6 +797,8 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 	}, nil
 }
 
+const dhHandoffMessage = "数字人任务已移交后台续查，费用仍冻结，请查询原任务，切勿重复提交"
+
 // DigitalHumanVideoPublic formats a DigitalHumanVideoJob into the standard video receipt JSON.
 func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
 	if j == nil {
@@ -836,6 +840,10 @@ func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
 		}
 	case "review":
 		videoReview(out)
+		if j.ReviewReason == "handoff_poll" {
+			out["message"] = dhHandoffMessage
+			out["error"] = gin.H{"code": "handoff_poll", "message": dhHandoffMessage}
+		}
 	}
 	return out
 }
@@ -1091,9 +1099,10 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		Lane:    VideoLaneDigitalHuman,
 		Receipt: job.PublicID,
 	}
+	localFilm := job.IsSegmented && res != nil && res.localFilm != "" && res.Provider == "segmented"
 	if job.IsSegmented || job.Seconds > 60 {
 		prefix := fmt.Sprintf("%s/u%d/%s/stitched_", s.mediaCloud.digitalHumanStagingPrefix(), job.UserID, job.ID)
-		if !job.IsSegmented || job.MasterDurationMS <= 0 || job.StitchedStageKey != outputStageKey || !strings.HasPrefix(outputStageKey, prefix) || strings.ContainsAny(strings.TrimPrefix(outputStageKey, prefix), "/\\") {
+		if !job.IsSegmented || job.MasterDurationMS <= 0 || !localFilm && (job.StitchedStageKey != outputStageKey || !strings.HasPrefix(outputStageKey, prefix) || strings.ContainsAny(strings.TrimPrefix(outputStageKey, prefix), "/\\")) {
 			return "", ErrMediaCloudUnavailable
 		}
 		studioJob.ActualDurationMS = int64(job.MasterDurationMS)
@@ -1102,6 +1111,82 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		return "", lookupErr
 	} else if old != nil {
 		return old.MediaObjectKey, nil
+	}
+	if localFilm {
+		film, e := os.Open(res.localFilm)
+		if e != nil {
+			return "", e
+		}
+		defer func() { _ = film.Close() }()
+		info, e := film.Stat()
+		if e != nil {
+			return "", e
+		}
+		return s.archiveDHFile(ctx, studioJob, film, info.Size(), "video/mp4")
+	}
+	if !job.IsSegmented && res != nil && res.Provider == "runninghub" && outputStageKey == "" && dhMediaURL(res.OutputURL) {
+		if relay := s.ccShanghaiFetcher(job.UserID); relay != nil {
+			// Digital human results always belong to Studio, including API-key submissions.
+			key, err := s.fetchCCArchive(ctx, relay, DurableVideoJob{UserID: job.UserID, ID: job.ID}, &studioJob, res.OutputURL)
+			if err == nil && key != "" {
+				// The Studio CAS has persisted a verified archive. Releasing the relay
+				// receipt now is safe even if billing later needs recovery.
+				ack, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = relay.AckShanghaiFetchObject(ack, key)
+				stop()
+			}
+			if err != nil || key != "" {
+				return key, err
+			}
+		}
+	}
+	var upload DigitalHumanUploadReceipt
+	if !job.IsSegmented && outputStageKey != "" && (res == nil || dhProviderUsesOutputPut(res.Provider)) {
+		if ledger, ok := s.digitalHumanVideoJobs().(dhUploadLedger); ok {
+			var err error
+			upload, err = ledger.DigitalHumanUploadDigest(ctx, outputStageKey)
+			if err != nil {
+				return "", err
+			}
+			if upload.OK {
+				if res == nil {
+					res = &DigitalHumanResult{Provider: job.Provider, OutputBytes: upload.Bytes, OutputSHA256: upload.SHA256}
+				}
+				if upload.StageKey != outputStageKey || upload.Bytes != res.OutputBytes || !strings.EqualFold(upload.SHA256, res.OutputSHA256) {
+					return "", ErrMediaCloudUnavailable
+				}
+			}
+		}
+	}
+	if !job.IsSegmented && outputStageKey != "" && res != nil && dhProviderUsesOutputPut(res.Provider) {
+		if _, ok := s.mediaCloud.objectStore.(dhObjectCopier); ok {
+			if _, err := s.validateDigitalHumanStagingKeyForJob(job, outputStageKey); err != nil {
+				return "", err
+			}
+			if res.OutputBytes <= 0 || res.OutputBytes > digitalHumanOutputDownloadMaxBytes || !dhSHA256Pattern.MatchString(res.OutputSHA256) {
+				return "", ErrMediaCloudUnavailable
+			}
+			ct := "video/mp4"
+			if upload.OK {
+				ct = upload.ContentType
+			}
+			dst := fmt.Sprintf("%s/u%d/%s/video-%s.mp4", s.mediaCloud.cosPrefix(), job.UserID, studioJob.ID, uuid.NewString())
+			if err := s.mediaCloud.CopyObject(ctx, outputStageKey, dst, ct, map[string]string{"bytes": fmt.Sprint(res.OutputBytes), "sha256": res.OutputSHA256}); err != nil {
+				if errors.Is(err, ErrBatchImageDeliveryObjectMissing) {
+					return "", err
+				}
+				slog.Warn("digital human server-side copy failed; streaming from private staging")
+			} else {
+				meta, err := s.mediaCloud.recordVideoArchive(ctx, studioJob, dst, ct, res.OutputBytes, res.OutputSHA256, nil, "", []string{dst})
+				if err != nil {
+					return "", err
+				}
+				if meta == nil {
+					return "", ErrMediaCloudUnavailable
+				}
+				return meta.MediaObjectKey, nil
+			}
+		}
 	}
 	tmp, err := os.CreateTemp("", "dh-output-*.mp4")
 	if err != nil {
@@ -1141,6 +1226,10 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		rc, size, ct, openErr := s.mediaCloud.OpenDigitalHumanStagingObject(ctx, outputStageKey)
 		if openErr != nil {
 			return "", fmt.Errorf("open digital human staging output: %w", openErr)
+		}
+		if size == 0 && res == nil && !job.IsSegmented {
+			_ = rc.Close()
+			return "", errDHInvalidFilm
 		}
 		h := sha256.New()
 		n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(rc, digitalHumanOutputDownloadMaxBytes+1))
@@ -1209,6 +1298,19 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 			return "", err
 		}
 	}
+	if res == nil && !job.IsSegmented {
+		var head [12]byte
+		if _, err := tmp.ReadAt(head[:], 0); err != nil || shanghaidelivery.VideoContainer(head) == "" {
+			return "", errDHInvalidFilm
+		}
+		contentType = shanghaidelivery.VideoContainer(head)
+	}
+	return s.archiveDHFile(ctx, studioJob, tmp, written, contentType)
+}
+
+var errDHInvalidFilm = errors.New("invalid digital human film")
+
+func (s *OpenAIGatewayService) archiveDHFile(ctx context.Context, studioJob VideoStudioJob, tmp *os.File, written int64, contentType string) (string, error) {
 	meta, err := s.mediaCloud.ArchiveVideoWithProbe(ctx, studioJob, tmp, written, contentType, nil, nil)
 	if err != nil || meta == nil || meta.MediaObjectKey == "" {
 		if err == nil {

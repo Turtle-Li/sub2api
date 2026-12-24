@@ -128,6 +128,24 @@ func (r *mediaActivityRepository) InsertBatch(ctx context.Context, entries []ser
 
 const mediaActivitySafeDurationExpr = `CASE WHEN $9 > 0 THEN $9 ELSE LEAST(2147483647, GREATEST(duration_ms, (EXTRACT(EPOCH FROM ($8 - created_at)) * 1000)::BIGINT))::INT END`
 
+// Lock and return the prior bucket in the same statement. A replay after
+// reconciliation no longer matches, so it cannot reverse a review twice.
+func mediaActivityTerminalQuery(predicate, operationExpr string) string {
+	return `WITH prior AS (SELECT id AS old_id,created_at AS old_created,operation AS old_operation,status AS old_status,
+ error_code AS old_code,COALESCE(charged_amount,0)::double precision AS old_charge,duration_ms AS old_duration
+ FROM media_activity_logs WHERE ` + predicate + `
+ AND (status IN (1,4) OR (status=5 AND $1::smallint IN (2,3))) FOR UPDATE)
+ UPDATE media_activity_logs SET status=$1, operation=` + operationExpr + `,
+ http_status=CASE WHEN $2>0 THEN $2 ELSE http_status END,
+ error_code=CASE WHEN old_status=5 OR $3<>'' THEN $3 ELSE error_code END,
+ error_detail=CASE WHEN old_status=5 OR $4<>'' THEN $4 ELSE error_detail END,
+ charged_amount=COALESCE($5,charged_amount),currency=CASE WHEN $6<>'' THEN $6 ELSE currency END,
+ refund_state=$7,finished_at=$8,duration_ms=` + mediaActivitySafeDurationExpr + `,updated_at=NOW()
+ FROM prior WHERE id=old_id AND created_at=old_created AND status=old_status
+ RETURNING source,operation,status,error_code,COALESCE(charged_amount,0)::double precision,duration_ms,created_at,
+ old_status,old_code,old_charge,old_duration,repeat_count,old_operation`
+}
+
 func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updates []service.MediaActivityTerminalUpdate) ([]service.MediaActivityHourlyDelta, error) {
 	if r == nil || r.db == nil || len(updates) == 0 {
 		return nil, nil
@@ -139,18 +157,24 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 		defer func() { _ = rows.Close() }()
 		matched := 0
 		for rows.Next() {
-			var src, op, st int16
+			var src, op, st, oldStatus, oldOperation int16
+			var oldCode string
+			var oldCharge float64
+			var oldDuration, repeat int64
 			var errCode string
 			var charged float64
 			var durMs int32
 			var createdAt time.Time
-			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &createdAt); err != nil {
+			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &createdAt, &oldStatus, &oldCode, &oldCharge, &oldDuration, &repeat, &oldOperation); err != nil {
 				return matched, err
 			}
 			matched++
 			ts := fallbackTime
 			if !createdAt.IsZero() {
 				ts = createdAt.UTC()
+			}
+			if oldStatus == service.MediaActivityStatusReview {
+				deltas = append(deltas, service.MediaActivityHourlyDelta{BucketHour: ts.Truncate(time.Hour), Source: src, Operation: oldOperation, Status: oldStatus, ErrorCode: oldCode, RequestCount: -1, RepeatSum: -repeat, ChargedSum: -oldCharge, DurationMsSum: -max(0, oldDuration)})
 			}
 			deltas = append(deltas, service.MediaActivityHourlyDelta{
 				BucketHour:    ts.Truncate(time.Hour),
@@ -159,7 +183,7 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				Status:        st,
 				ErrorCode:     errCode,
 				RequestCount:  1,
-				RepeatSum:     1,
+				RepeatSum:     repeat,
 				ChargedSum:    charged,
 				DurationMsSum: max(0, int64(durMs)),
 			})
@@ -192,24 +216,10 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 
 		matched := 0
 		if u.OperationID != "" {
-			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
-				SET status=$1,
-				    operation=CASE WHEN $13::smallint=7 THEN 7 ELSE operation END,
-				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
-				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
-				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
-				    charged_amount=COALESCE($5, charged_amount),
-				    currency=CASE WHEN $6 <> '' THEN $6 ELSE currency END,
-				    refund_state=$7,
-				    finished_at=$8,
-				    duration_ms=`+mediaActivitySafeDurationExpr+`,
-				    updated_at=NOW()
-				WHERE operation_id=$10
-				  AND ($13<>7 OR operation IN (7, 2))
+			rows, err := r.db.QueryContext(ctx, mediaActivityTerminalQuery(`operation_id=$10
+				  AND ($13::smallint<>7 OR operation IN (7, 2))
 				  AND ($12::bigint = 0 OR user_id=$12)
-				  AND created_at >= $11
-				  AND status IN (1, 4)
-				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, created_at`,
+				  AND created_at >= $11`, `CASE WHEN $13::smallint=7 THEN 7 ELSE operation END`),
 				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
 				charged, u.Currency, u.RefundState, finished, u.DurationMs,
 				u.OperationID, since, u.UserID, u.Operation)
@@ -226,24 +236,10 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 			matched = n
 		}
 		if matched == 0 && u.ResourceID != "" {
-			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
-				SET status=$1,
-				    operation=$11,
-				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
-				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
-				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
-				    charged_amount=COALESCE($5, charged_amount),
-				    currency=CASE WHEN $6 <> '' THEN $6 ELSE currency END,
-				    refund_state=$7,
-				    finished_at=$8,
-				    duration_ms=`+mediaActivitySafeDurationExpr+`,
-				    updated_at=NOW()
-				WHERE resource_id=$10
+			rows, err := r.db.QueryContext(ctx, mediaActivityTerminalQuery(`resource_id=$10
 				  AND (operation=$11 OR ($11::smallint=7 AND operation IN (7, 2)))
 				  AND ($13::bigint = 0 OR user_id=$13)
-				  AND created_at >= $12
-				  AND status IN (1, 4)
-				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, created_at`,
+				  AND created_at >= $12`, `$11`),
 				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
 				charged, u.Currency, u.RefundState, finished, u.DurationMs,
 				u.ResourceID, u.Operation, since, u.UserID)

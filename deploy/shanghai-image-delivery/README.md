@@ -44,6 +44,16 @@ fetch-and-put. Hosting the video workspace or retaining source URLs is forbidden
   the node, and AWS must hold its existing indexing write permit while issuing
   a publish. Pending bytes must not be manually deleted or recycled on timeout.
 
+## Private object PUT (Tokyo to Shanghai)
+
+`/v1/objects/{id}` accepts up to 300,000,000 bytes per object. The outbound
+COS PUT budget stays at 90 seconds through 100,000,000 bytes, then grows
+linearly to 180 seconds. The relay streams to disk under the existing 2 GiB
+spool and 4,096-slot limits; the 48 MiB image path and systemd MemoryMax=256M
+are unchanged. Upgrade the relay before enabling large Tokyo uploads. Older
+relays may reject large objects; the Core retains its existing fallback.
+This does not widen public ingress, enable global acceleration or turn on fetch.
+
 ## CC video fetch-and-put (independent, default off)
 
 Only the configured AWS Tailnet peer on the control listener may call these

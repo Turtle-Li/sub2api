@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
+	"time"
 )
 
 func (a *dhAdapter) ppio(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
@@ -24,6 +26,9 @@ func (a *dhAdapter) finishOrPollWorker(
 	onSubmission func(provider, nativeID, stageKey string) error,
 ) (*DigitalHumanResult, error) {
 	if out.status != 202 {
+		if out.status == 200 && dhWorkerFailed(dhStatus(out)) {
+			return nil, a.terminalFailure(out)
+		}
 		return a.workerResult(out, fallbackOutputURL)
 	}
 	id := out.id
@@ -57,28 +62,79 @@ func (a *dhAdapter) finishOrPollWorker(
 		}
 		poll = u.String()
 	}
+	if location == "" && a.name == "modal" {
+		base, _ := url.Parse(endpoint)
+		u, _ := base.Parse("/status/" + id)
+		poll = u.String()
+	}
+	delay, budget := a.pollInterval, a.transientBudget
+	if delay <= 0 {
+		delay = 5 * time.Second
+	}
+	if budget <= 0 {
+		budget = 10 * time.Minute
+	}
+	var since time.Time
 	for {
-		out, err := a.call(ctx, poll, token, nil, id)
-		if err != nil {
-			return nil, err
-		}
-		var result struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(out.body, &result) != nil {
-			return nil, a.failure("POLL_ERROR", id)
-		}
-		switch strings.ToLower(strings.TrimSpace(result.Status)) {
-		case "failed", "error", "cancelled", "canceled":
-			return nil, a.failure("JOB_ERROR", id)
-		case "running", "queued", "pending", "processing", "unknown":
-		default:
-			if out.status != 202 {
-				return a.workerResult(out, fallbackOutputURL)
+		timeout := 20 * time.Second
+		if !since.IsZero() {
+			timeout = min(timeout, budget-time.Since(since))
+			if timeout <= 0 {
+				return nil, a.failure("POLL_TIMEOUT", id)
 			}
 		}
-		if err := a.wait(ctx, id, 3000); err != nil {
+		query, cancel := context.WithTimeout(ctx, timeout)
+		reply, err := a.call(query, poll, token, nil, id)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, a.failure("POLL_TIMEOUT", id)
+		}
+		var de *DigitalHumanError
+		transient := reply.status >= 500 || reply.status == 429 || errors.As(err, &de) && de.Code == "TRANSPORT_ERROR"
+		if err != nil && !transient {
 			return nil, err
 		}
+		if err == nil {
+			status := dhStatus(reply)
+			switch {
+			case status == "unknown":
+				transient = true
+			case status == "lost" && a.name == "modal" && reply.status == 200:
+				return nil, a.failure("MODAL_LOST", id)
+			case dhWorkerFailed(status) && reply.status == 200:
+				return nil, a.terminalFailure(reply)
+			case status == "queued" || status == "running" || status == "pending" || status == "uploading" || status == "processing":
+				since = time.Time{}
+			case reply.status != 202:
+				return a.workerResult(reply, fallbackOutputURL)
+			default:
+				transient = true
+			}
+		}
+		wait := delay
+		if transient {
+			if since.IsZero() {
+				since = time.Now()
+			}
+			wait = min(wait, budget-time.Since(since))
+		}
+		if err := a.wait(ctx, id, max(1, int(wait.Milliseconds()))); err != nil {
+			return nil, err
+		}
+		delay = min(delay*2, 15*time.Second)
 	}
+}
+func dhStatus(out dhResponse) string {
+	var v struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(out.body, &v)
+	return strings.ToLower(strings.TrimSpace(v.Status))
+}
+func dhWorkerFailed(status string) bool {
+	switch status {
+	case "failed", "error", "cancelled", "canceled", "no_output":
+		return true
+	}
+	return false
 }

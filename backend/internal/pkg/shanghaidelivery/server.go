@@ -508,7 +508,7 @@ func (s *Server) relayObject(w http.ResponseWriter, r *http.Request) {
 		SHA256:      hex.EncodeToString(sha.Sum(nil)),
 		MD5Base64:   base64.StdEncoding.EncodeToString(md.Sum(nil)),
 	}
-	putCtx, cancel := context.WithTimeout(r.Context(), ObjectPutTimeout)
+	putCtx, cancel := context.WithTimeout(r.Context(), ObjectPutTimeoutForSize(n))
 	defer cancel()
 	if !s.putRelayObject(putCtx, putURL, tmp, receipt) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -584,9 +584,9 @@ func (s *Server) putRelayObject(ctx context.Context, u *url.URL, file *os.File, 
 	req.Header.Set("Content-MD5", receipt.MD5Base64)
 	req.Header.Set("X-Cos-Meta-Sub2-Sha256", receipt.SHA256)
 	client := s.HTTP
-	if client != nil && client.Timeout > 0 && client.Timeout < ObjectPutTimeout {
+	if client != nil && client.Timeout > 0 && client.Timeout < ObjectPutTimeoutForSize(receipt.Bytes) {
 		cloned := *client
-		cloned.Timeout = ObjectPutTimeout
+		cloned.Timeout = ObjectPutTimeoutForSize(receipt.Bytes)
 		client = &cloned
 	}
 	resp, err := client.Do(req) //nolint:gosec // G704: u 已经 objectDestination() 校验为 https+固定 COSHost+受控前缀+短期签名；客户端禁用代理与重定向

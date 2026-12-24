@@ -92,11 +92,25 @@ func TestDigitalHumanActivityTerminalAndReconcile(t *testing.T) {
 	r := &mediaActivityRepository{db: db}
 	now := time.Now().UTC().Add(-time.Hour)
 	uid := int64(8)
-	m.ExpectQuery(`UPDATE media_activity_logs SET status=\$1, operation=\$11, .*operation IN \(7, 2\)`).WillReturnRows(sqlmock.NewRows(strings.Fields("source op status code charged duration created")).AddRow(1, 7, 2, "", 3, 100, now))
+	cols := strings.Fields("source op status code charged duration created old_status old_code old_charge old_duration repeat_count old_operation")
+	m.ExpectQuery(`WITH prior AS .*operation AS old_operation.*resource_id=\$10.*operation IN \(7, 2\).*FOR UPDATE.*UPDATE media_activity_logs SET status=\$1, operation=\$11,`).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(1, 7, 2, "", 3, 100, now, 1, "", 0, 0, 1, 2))
 	delta, err := r.UpdateTerminalBatch(t.Context(), []service.MediaActivityTerminalUpdate{{UserID: uid, Operation: 7, ResourceID: "dhv_test", Status: 2}})
 	require.NoError(t, err)
 	require.Len(t, delta, 1)
 	require.Equal(t, int16(7), delta[0].Operation)
+
+	// A legacy review belongs to the old video bucket, even when the same
+	// statement upgrades its terminal row to digital human.
+	m.ExpectQuery(`WITH prior AS .*operation_id=\$10.*\$13::smallint<>7 OR operation IN \(7, 2\).*status=5 AND \$1::smallint IN \(2,3\).*FOR UPDATE.*operation=CASE WHEN \$13::smallint=7 THEN 7 ELSE operation END`).
+		WithArgs(3, 0, "FAILED", "", nil, "", 0, sqlmock.AnyArg(), 0, "op-dh", sqlmock.AnyArg(), uid, 7).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(1, 7, 3, "FAILED", 0, 200, now, 5, "BILLING_REVIEW", 3, 100, 1, 2))
+	delta, err = r.UpdateTerminalBatch(t.Context(), []service.MediaActivityTerminalUpdate{{UserID: uid, Operation: 7, OperationID: "op-dh", Status: 3, ErrorCode: "FAILED"}})
+	require.NoError(t, err)
+	require.Len(t, delta, 2)
+	require.Equal(t, service.MediaActivityHourlyDelta{BucketHour: now.Truncate(time.Hour), Source: 1, Operation: 2, Status: 5, ErrorCode: "BILLING_REVIEW", RequestCount: -1, RepeatSum: -1, ChargedSum: -3, DurationMsSum: -100}, delta[0])
+	require.Equal(t, service.MediaActivityHourlyDelta{BucketHour: now.Truncate(time.Hour), Source: 1, Operation: 7, Status: 3, ErrorCode: "FAILED", RequestCount: 1, RepeatSum: 1, DurationMsSum: 200}, delta[1])
+
 	m.ExpectQuery(`operation IN \(1, 2, 4, 7\)`).WillReturnRows(sqlmock.NewRows(strings.Fields("id created uid source op rid")).AddRow(1, now, uid, 1, 7, "dhv_test"))
 	m.ExpectQuery("FROM video_studio_jobs").WithArgs(uid, "dhv_test").WillReturnError(sql.ErrNoRows)
 	m.ExpectQuery(`FROM digital_human_video_jobs WHERE user_id=\$1 AND \(studio_request_id::text=\$2 OR public_id=\$2 OR id::text=\$2\)`).WithArgs(uid, "dhv_test").WillReturnRows(sqlmock.NewRows(strings.Fields("state review hold currency")).AddRow("completed", false, 3.5, "CNY"))
