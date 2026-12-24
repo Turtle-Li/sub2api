@@ -122,9 +122,30 @@ function sanitizeSnippetForUser(raw: string): string {
     .replace(/\[图示[：:][^\]]*\]/g, '')
     .replace(/\[([^\]]+)\]\((?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^)]+\)/gi, '')
     .replace(/(?:https?:\/\/docs\.ttapi\.cloud)?\/docs-art\/[^\s)]+/gi, '')
-    .replace(/^#\s+[^\n]+\n+/m, '')
+    .replace(/^#\s+[^\n]+\n*/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+function mergeOverlappingChunk(prev: string, next: string): string {
+  if (!prev) return next
+  // If next starts with an H2/H3 heading that already appears near the end of prev,
+  // trim the partial tail of prev from that heading onward so the full section from next wins cleanly.
+  const firstLine = next.split('\n')[0]?.trim() || ''
+  if (firstLine.length >= 4 && firstLine.startsWith('#')) {
+    const idx = prev.lastIndexOf(firstLine)
+    if (idx >= Math.floor(prev.length * 0.45)) {
+      return `${prev.slice(0, idx).trim()}\n\n${next}`
+    }
+  }
+  // General suffix-prefix overlap check (WeKnora chunk overlap window)
+  const maxOverlap = Math.min(260, prev.length, next.length)
+  for (let len = maxOverlap; len >= 18; len -= 1) {
+    if (prev.endsWith(next.slice(0, len))) {
+      return `${prev}${next.slice(len)}`
+    }
+  }
+  return `${prev}\n\n${next}`
 }
 
 function truncateAtParagraphBoundary(text: string, maxChars: number): string {
@@ -155,17 +176,18 @@ function buildFallbackMarkdownAnswer(
     )
   }
 
-  const lines: string[] = []
+  const docLinkByTitle = new Map<string, string>()
   const usedBlocks = new Set<string>()
-  const docLinks: Array<{ title: string; url: string }> = []
-  const seenUrl = new Set<string>()
-  let totalChars = 0
-  const MAX_TOTAL_CHARS = 1150
+  let mergedBody = ''
+  const MAX_TOTAL_CHARS = 1200
 
   for (const hit of hits.slice(0, 3)) {
-    if (hit.url && !seenUrl.has(hit.url)) {
-      seenUrl.add(hit.url)
-      docLinks.push({ title: hit.title, url: hit.url })
+    if (hit.url && hit.title) {
+      const existing = docLinkByTitle.get(hit.title)
+      const isGenericGuide = /\/guide\/?$/.test(hit.url)
+      if (!existing || (/\/guide\/?$/.test(existing) && !isGenericGuide)) {
+        docLinkByTitle.set(hit.title, hit.url)
+      }
     }
     const clean = sanitizeSnippetForUser(hit.content)
     if (!clean) continue
@@ -173,20 +195,18 @@ function buildFallbackMarkdownAnswer(
     if (usedBlocks.has(dedupKey)) continue
     usedBlocks.add(dedupKey)
 
-    const remaining = MAX_TOTAL_CHARS - totalChars
-    if (remaining < 160) break
+    const sectionPrefix =
+      hit.section && hit.section !== hit.title && !clean.startsWith('#')
+        ? `## ${hit.section}\n\n`
+        : ''
+    mergedBody = mergeOverlappingChunk(mergedBody, `${sectionPrefix}${clean}`)
+    if (mergedBody.length >= MAX_TOTAL_CHARS) break
+  }
 
-    const heading =
-      hit.section && hit.section !== hit.title
-        ? `### ${hit.section}`
-        : lines.length === 0
-          ? `### ${hit.title}`
-          : ''
-    const excerpt = truncateAtParagraphBoundary(clean, lines.length === 0 ? Math.min(820, remaining) : Math.min(420, remaining))
-    if (heading) lines.push(heading)
-    lines.push(excerpt)
-    lines.push('')
-    totalChars += excerpt.length
+  const lines: string[] = []
+  const body = truncateAtParagraphBoundary(mergedBody.trim(), MAX_TOTAL_CHARS)
+  if (body) {
+    lines.push(body, '')
   }
 
   if (liveSummaries.length > 0) {
@@ -197,11 +217,9 @@ function buildFallbackMarkdownAnswer(
     lines.push('')
   }
 
+  const docLinks = [...docLinkByTitle.entries()].slice(0, 2)
   if (docLinks.length > 0) {
-    const linkLine = docLinks
-      .slice(0, 2)
-      .map((d) => `[${d.title}](${d.url})`)
-      .join(' · ')
+    const linkLine = docLinks.map(([title, url]) => `[${title}](${url})`).join(' · ')
     lines.push(`详细说明可继续查看：${linkLine}`)
   }
 
