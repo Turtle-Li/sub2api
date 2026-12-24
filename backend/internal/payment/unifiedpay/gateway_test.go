@@ -535,3 +535,100 @@ func TestGatewayCancellationDistinguishesAcceptedFromUnknown(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayAllowsMultipleReturnURLsAndForwardsMatchedURL(t *testing.T) {
+	privateKey := testPrivateKey()
+	primaryReturnURL := "https://legacy.example.test/payment/result"
+	secondaryReturnURL := "https://primary.example.test/payment/result"
+	unlistedReturnURL := "https://unlisted.example.test/payment/result"
+	var receivedReturnURLs []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		require.NoError(t, err)
+		verifySignedRequest(t, request, body, testPublicKey(t, privateKey))
+		var input createPaymentOrderRequest
+		require.NoError(t, json.Unmarshal(body, &input))
+		require.NotNil(t, input.ReturnURL)
+		receivedReturnURLs = append(receivedReturnURLs, *input.ReturnURL)
+		checkout := server.URL + "/checkout/token"
+		code := "weixin://wxpay/bizpayurl?pr=multi-domain-token"
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(writer).Encode(paymentOrderResponse{
+			Environment: EnvironmentSandbox, OrganizationID: testOrganizationID, ProductID: testProductID,
+			AppID: testAppID, PaymentOrderID: testPaymentOrderID, ProductOrderNo: input.ProductOrderNo,
+			OrderType: input.OrderType, AmountFen: input.AmountFen, Currency: "CNY", PaymentMethod: input.PaymentMethod,
+			Status: StatusPendingPayment, CheckoutURL: &checkout, CheckoutCodeURL: &code, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour),
+		})
+	}))
+	defer server.Close()
+
+	cfg := testConfig(privateKey, server.URL)
+	cfg.ReturnURL = primaryReturnURL
+	cfg.AllowedReturnURLs = []string{secondaryReturnURL, primaryReturnURL}
+	gateway, err := New(cfg)
+	require.NoError(t, err)
+	require.Equal(t, primaryReturnURL, gateway.ReturnURL())
+	require.Equal(t, []string{primaryReturnURL, secondaryReturnURL}, gateway.AllowedReturnURLs())
+	require.True(t, gateway.AllowsReturnURL(primaryReturnURL))
+	require.True(t, gateway.AllowsReturnURL(secondaryReturnURL))
+	require.False(t, gateway.AllowsReturnURL(unlistedReturnURL))
+	require.False(t, gateway.AllowsReturnURL(secondaryReturnURL+"?extra=1"))
+	require.False(t, gateway.AllowsReturnURL(""))
+
+	// Secondary (new primary brand domain) succeeds and forwards exact return_url.
+	result, err := gateway.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+		OrderID: "sub2_20261224newdom01", Amount: "50.00", PaymentType: payment.TypeWxpay,
+		OrderType: "balance", Subject: "Balance recharge", ReturnURL: secondaryReturnURL, ExpiresInSeconds: 1800,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "weixin://wxpay/bizpayurl?pr=multi-domain-token", result.QRCode)
+
+	// Legacy primary domain continues to succeed and forwards its own return_url.
+	_, err = gateway.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+		OrderID: "sub2_20261224olddom01", Amount: "10.00", PaymentType: payment.TypeWxpay,
+		OrderType: "balance", Subject: "Balance recharge", ReturnURL: primaryReturnURL, ExpiresInSeconds: 1800,
+	})
+	require.NoError(t, err)
+
+	// Unlisted domain is rejected locally without sending any remote request.
+	_, err = gateway.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+		OrderID: "sub2_20261224baddom01", Amount: "50.00", PaymentType: payment.TypeWxpay,
+		OrderType: "balance", Subject: "Balance recharge", ReturnURL: unlistedReturnURL, ExpiresInSeconds: 1800,
+	})
+	require.ErrorIs(t, err, ErrInvalidRequest)
+	require.Equal(t, []string{secondaryReturnURL, primaryReturnURL}, receivedReturnURLs)
+}
+
+func TestGatewayRejectsInvalidAllowedReturnURLs(t *testing.T) {
+	privateKey := testPrivateKey()
+	for _, tc := range []struct {
+		name string
+		urls []string
+		env  Environment
+	}{
+		{name: "live http url", urls: []string{"http://primary.example.test/payment/result"}, env: EnvironmentLive},
+		{name: "query string", urls: []string{"https://primary.example.test/payment/result?a=1"}, env: EnvironmentSandbox},
+		{name: "fragment", urls: []string{"https://primary.example.test/payment/result#x"}, env: EnvironmentSandbox},
+		{name: "empty entry", urls: []string{""}, env: EnvironmentSandbox},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(privateKey, "https://pay.example.test")
+			cfg.Environment = tc.env
+			cfg.ReturnURL = "https://legacy.example.test/payment/result"
+			cfg.AllowedReturnURLs = tc.urls
+			_, err := New(cfg)
+			require.ErrorIs(t, err, ErrInvalidConfiguration)
+		})
+	}
+
+	parsed, err := parseAllowedReturnURLs("https://a.example.test/payment/result, https://b.example.test/payment/result")
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://a.example.test/payment/result", "https://b.example.test/payment/result"}, parsed)
+
+	_, err = parseAllowedReturnURLs("https://a.example.test/payment/result,")
+	require.ErrorIs(t, err, ErrInvalidConfiguration)
+	_, err = parseAllowedReturnURLs("https://a.example.test/payment/result,,https://b.example.test/payment/result")
+	require.ErrorIs(t, err, ErrInvalidConfiguration)
+}

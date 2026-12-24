@@ -256,3 +256,31 @@ func TestUnifiedPaymentBindingMutationRequiresAtomicCommitRepository(t *testing.
 }
 
 type bindingReadOnlySettingRepository struct{ SettingRepository }
+
+func TestUnifiedPaymentBindingStatusExposesMultipleReturnURLs(t *testing.T) {
+	s, repo, stored := bindingServiceFixture(t)
+	ctx := context.Background()
+
+	// Manual mode combines primary ReturnURL and configured AllowedReturnURLs.
+	s.cfg.UnifiedPayment.AllowedReturnURLs = "https://new.example.com/payment/result, https://sub2.example.com/payment/result"
+	manualStatus, err := s.GetUnifiedPaymentBindingStatus(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"https://sub2.example.com/payment/result",
+		"https://new.example.com/payment/result",
+	}, manualStatus.ReturnURLs)
+
+	// Synced StoredIntegration exposes the authoritative central return_urls list.
+	stored.Config.ReturnURLs = []string{
+		"https://brand.example.com/payment/result",
+		"https://sub2.example.com/payment/result",
+	}
+	encoded, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(ctx, unifiedPaymentBindingSetting, string(encoded)))
+
+	syncedStatus, err := s.GetUnifiedPaymentBindingStatus(ctx)
+	require.NoError(t, err)
+	require.True(t, syncedStatus.Configured)
+	require.Equal(t, stored.Config.ReturnURLs, syncedStatus.ReturnURLs)
+}

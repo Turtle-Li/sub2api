@@ -5,12 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -40,7 +43,7 @@ func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, p
 	req.IdempotencyKeyHash = HashIdempotencyKey(key)
 	req.OrderType = payment.OrderTypeManualShop
 	if s.unifiedPayment != nil {
-		req.ReturnURL = s.unifiedPayment.ReturnURL()
+		req.ReturnURL = resolveUnifiedShopReturnURL(s.unifiedPayment, req, "", "")
 	}
 	// Never bind secret customer input or short-lived OAuth credentials to checkout.
 	req.OpenID = ""
@@ -119,10 +122,54 @@ func (s *PaymentService) resumeShopCheckout(ctx context.Context, o *dbent.Paymen
 	}
 	req.shopProduct = &p
 	req.Amount = p.Price
-	req.ReturnURL = s.unifiedPayment.ReturnURL()
+	if strings.TrimSpace(req.SrcHost) == "" && strings.TrimSpace(req.SrcURL) == "" {
+		req.SrcHost = o.SrcHost
+		req.SrcURL = psStringValue(o.SrcURL)
+	}
+	req.ReturnURL = resolveUnifiedShopReturnURL(s.unifiedPayment, req, o.SrcHost, psStringValue(o.SrcURL))
 	sel := s.unifiedPayment.Selection(o.PaymentType)
 	if sel == nil {
 		return nil, infraerrors.ServiceUnavailable("SHOP_PAYMENT_UNAVAILABLE", "支付通道暂不可用")
 	}
 	return s.invokeProvider(ctx, o, req, cfg, p.Price, payment.FormatAmountForCurrency(o.PayAmount, "CNY"), o.PayAmount, nil, sel)
+}
+
+func resolveUnifiedShopReturnURL(gw *unifiedpay.Gateway, req CreateOrderRequest, fallbackHost, fallbackURL string) string {
+	if gw == nil {
+		return ""
+	}
+	if strings.TrimSpace(req.ReturnURL) != "" {
+		if canonical, err := CanonicalizeReturnURL(req.ReturnURL, req.SrcHost, req.SrcURL); err == nil && gw.AllowsReturnURL(canonical) {
+			return canonical
+		}
+	}
+	for _, pair := range [][2]string{{req.SrcURL, req.SrcHost}, {fallbackURL, fallbackHost}} {
+		if candidate := matchAllowedUnifiedReturnURLFromOrigin(gw, pair[0], pair[1]); candidate != "" {
+			return candidate
+		}
+	}
+	return gw.ReturnURL()
+}
+
+func matchAllowedUnifiedReturnURLFromOrigin(gw *unifiedpay.Gateway, srcURL, srcHost string) string {
+	if gw == nil {
+		return ""
+	}
+	if trimmed := strings.TrimSpace(srcURL); trimmed != "" {
+		if parsed, err := url.Parse(trimmed); err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != "" {
+			candidate := strings.ToLower(parsed.Scheme) + "://" + parsed.Host + paymentResultReturnPath
+			if gw.AllowsReturnURL(candidate) {
+				return candidate
+			}
+		}
+	}
+	if host := strings.TrimSpace(srcHost); host != "" {
+		for _, scheme := range []string{"https", "http"} {
+			candidate := scheme + "://" + host + paymentResultReturnPath
+			if gw.AllowsReturnURL(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ""
 }

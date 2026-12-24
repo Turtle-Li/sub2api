@@ -22,17 +22,19 @@ import (
 // seam. It exposes the configured native Alipay and WeChat methods without
 // creating local provider credential rows.
 type Gateway struct {
-	enabled        bool
-	client         *client
-	verifier       *webhookVerifier
-	returnURL      string
-	environment    Environment
-	organizationID string
-	productID      string
-	appID          string
-	baseURL        string
-	requestKeyID   string
-	supportedTypes map[string]struct{}
+	enabled              bool
+	client               *client
+	verifier             *webhookVerifier
+	returnURL            string
+	allowedReturnURLs    map[string]struct{}
+	allowedReturnURLList []string
+	environment          Environment
+	organizationID       string
+	productID            string
+	appID                string
+	baseURL              string
+	requestKeyID         string
+	supportedTypes       map[string]struct{}
 }
 
 func NewFromAppConfig(appConfig *config.Config) (*Gateway, error) {
@@ -60,14 +62,34 @@ func NewFromAppConfig(appConfig *config.Config) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowedReturnURLs, err := parseAllowedReturnURLs(raw.AllowedReturnURLs)
+	if err != nil {
+		return nil, err
+	}
 	return New(Config{
 		Enabled: true, BaseURL: strings.TrimSpace(raw.BaseURL), Environment: Environment(strings.TrimSpace(raw.Environment)),
 		SupportedMethods: supportedMethods,
 		OrganizationID:   strings.TrimSpace(raw.OrganizationID), ProductID: strings.TrimSpace(raw.ProductID),
 		AppID: strings.TrimSpace(raw.AppID), RequestKeyID: strings.TrimSpace(raw.RequestKeyID),
 		RequestPrivateKey: ed25519.PrivateKey(privateKeyBytes), WebhookPublicKeys: publicKeys,
-		ReturnURL: strings.TrimSpace(raw.ReturnURL),
+		ReturnURL: strings.TrimSpace(raw.ReturnURL), AllowedReturnURLs: allowedReturnURLs,
 	})
+}
+
+func parseAllowedReturnURLs(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	urls := make([]string, 0, len(parts))
+	for _, part := range parts {
+		candidate := strings.TrimSpace(part)
+		if candidate == "" {
+			return nil, ErrInvalidConfiguration
+		}
+		urls = append(urls, candidate)
+	}
+	return urls, nil
 }
 
 func parseSupportedMethods(raw string) ([]string, error) {
@@ -117,6 +139,19 @@ func New(gatewayConfig Config) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowedReturnURLSet := map[string]struct{}{returnURL: {}}
+	allowedReturnURLList := []string{returnURL}
+	for _, candidate := range gatewayConfig.AllowedReturnURLs {
+		validated, err := validateReturnURL(candidate, gatewayConfig.Environment)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := allowedReturnURLSet[validated]; exists {
+			continue
+		}
+		allowedReturnURLSet[validated] = struct{}{}
+		allowedReturnURLList = append(allowedReturnURLList, validated)
+	}
 	apiClient, err := newClient(gatewayConfig)
 	if err != nil {
 		return nil, err
@@ -139,7 +174,8 @@ func New(gatewayConfig Config) (*Gateway, error) {
 		return nil, ErrInvalidConfiguration
 	}
 	return &Gateway{
-		enabled: true, client: apiClient, verifier: verifier, returnURL: returnURL,
+		enabled: true, client: apiClient, verifier: verifier,
+		returnURL: returnURL, allowedReturnURLs: allowedReturnURLSet, allowedReturnURLList: allowedReturnURLList,
 		environment: gatewayConfig.Environment, organizationID: gatewayConfig.OrganizationID,
 		productID: gatewayConfig.ProductID, appID: gatewayConfig.AppID,
 		baseURL: apiClient.baseURL.String(), requestKeyID: gatewayConfig.RequestKeyID,
@@ -174,6 +210,23 @@ func (g *Gateway) ReturnURL() string {
 		return ""
 	}
 	return g.returnURL
+}
+
+func (g *Gateway) AllowsReturnURL(raw string) bool {
+	if !g.Enabled() || raw == "" {
+		return false
+	}
+	_, ok := g.allowedReturnURLs[raw]
+	return ok
+}
+
+func (g *Gateway) AllowedReturnURLs() []string {
+	if !g.Enabled() || len(g.allowedReturnURLList) == 0 {
+		return nil
+	}
+	out := make([]string, len(g.allowedReturnURLList))
+	copy(out, g.allowedReturnURLList)
+	return out
 }
 
 func (g *Gateway) ScopeMetadata() map[string]string {
@@ -249,7 +302,7 @@ func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRe
 		return nil, ErrDisabled
 	}
 	paymentMethod, supported := PaymentMethodForPaymentType(req.PaymentType)
-	if !supported || !g.SupportsPaymentType(req.PaymentType) || req.ReturnURL != g.returnURL ||
+	if !supported || !g.SupportsPaymentType(req.PaymentType) || !g.AllowsReturnURL(req.ReturnURL) ||
 		!validIdentifier(req.OrderID, 6, 64) || !validLowerIdentifier(strings.TrimSpace(req.OrderType), 3, 64) ||
 		req.ExpiresInSeconds < 300 || req.ExpiresInSeconds > 7200 {
 		return nil, ErrInvalidRequest
@@ -258,7 +311,7 @@ func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRe
 	if err != nil || amountFen < 1 {
 		return nil, ErrInvalidRequest
 	}
-	returnURL := g.returnURL
+	returnURL := req.ReturnURL
 	metadata := map[string]string{"source": "sub2"}
 	if paymentMethod == PaymentMethodAlipay && !req.IsMobile {
 		metadata["checkout_presentation"] = "embedded_qr"

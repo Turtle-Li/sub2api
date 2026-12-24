@@ -110,6 +110,10 @@ type Config struct {
 	RequestPrivateKey ed25519.PrivateKey
 	WebhookPublicKeys map[string]ed25519.PublicKey
 	ReturnURL         string
+	// AllowedReturnURLs optionally registers additional exact return URLs
+	// permitted alongside ReturnURL. Each entry must pass the same strict
+	// validation as ReturnURL.
+	AllowedReturnURLs []string
 	// SupportedMethods is the product-side allow-list. Empty preserves the
 	// original configuration and enables both native CNY methods.
 	SupportedMethods []string

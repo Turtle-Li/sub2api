@@ -162,7 +162,12 @@ type UnifiedPaymentConfig struct {
 	VaultAgentSocket          string `mapstructure:"vault_agent_socket"`
 	WebhookPublicKeysJSON     string `mapstructure:"webhook_public_keys_json"`
 	ReturnURL                 string `mapstructure:"return_url"`
-	WebhookURL                string `mapstructure:"webhook_url"`
+	// AllowedReturnURLs is an optional comma-separated list of additional exact
+	// return URLs permitted alongside ReturnURL (for multi-domain web origins).
+	// When a synced StoredIntegration binding is applied, this is populated from
+	// the central unified payment service's authoritative return_urls allow-list.
+	AllowedReturnURLs string `mapstructure:"allowed_return_urls"`
+	WebhookURL        string `mapstructure:"webhook_url"`
 }
 
 // FeishuPaymentAlertsConfig intentionally exposes only an enable switch. The
@@ -3364,6 +3369,7 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("unified_payment.vault_agent_socket", "")
 	viper.SetDefault("unified_payment.webhook_public_keys_json", "")
 	viper.SetDefault("unified_payment.return_url", "")
+	viper.SetDefault("unified_payment.allowed_return_urls", "")
 	viper.SetDefault("unified_payment.webhook_url", "")
 	viper.SetDefault("feishu_payment_alerts.enabled", false)
 

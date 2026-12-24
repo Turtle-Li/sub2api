@@ -347,6 +347,19 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 		if req.CouponCode != "" {
 			return nil, err
 		}
+		providerKey := ""
+		if sel != nil {
+			providerKey = sel.ProviderKey
+		}
+		slog.Warn("[PaymentService] CreateOrder failed during provider invocation",
+			"order_id", order.ID,
+			"out_trade_no", order.OutTradeNo,
+			"provider", providerKey,
+			"payment_type", req.PaymentType,
+			"order_type", req.OrderType,
+			"src_host", req.SrcHost,
+			"error", err,
+		)
 		_, _ = s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending), paymentorder.PaidAtIsNil()).
 			SetStatus(OrderStatusFailed).
 			Save(ctx)
@@ -2155,7 +2168,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 	}
 	providerReturnURL := canonicalReturnURL
 	if sel.ProviderKey == payment.TypeUnifiedPay {
-		if providerReturnURL == "" || providerReturnURL != s.unifiedPayment.ReturnURL() {
+		if providerReturnURL == "" || !s.unifiedPayment.AllowsReturnURL(providerReturnURL) {
 			return nil, infraerrors.BadRequest("INVALID_RETURN_URL", "return URL must match the configured Sub2 payment result page")
 		}
 	} else {

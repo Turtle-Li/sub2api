@@ -123,7 +123,7 @@ onMounted(load)
    </div>
    <dl class="mt-3 space-y-1 break-all text-xs text-gray-600 dark:text-gray-400">
     <div><dt class="inline font-medium">{{ bindingText('app') }}: </dt><dd class="inline">{{ status.app_id || '—' }} · {{ status.environment || '—' }}</dd></div>
-    <div><dt class="inline font-medium">{{ bindingText('returns') }}: </dt><dd class="inline">{{ status.return_url || '—' }}</dd></div>
+    <div><dt class="inline font-medium">{{ bindingText('returns') }}: </dt><dd class="inline">{{ (status.return_urls?.length ? status.return_urls.join(', ') : status.return_url) || '—' }}</dd></div>
     <div><dt class="inline font-medium">{{ bindingText('webhook') }}: </dt><dd class="inline">{{ status.webhook_url || '—' }}</dd></div>
    </dl>
    <div class="mt-3 flex flex-wrap gap-2">

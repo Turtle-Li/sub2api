@@ -99,3 +99,57 @@ func TestExpectedWebhookURLUsesConfiguredPublicDestination(t *testing.T) {
 	_, err = ExpectedWebhookURL(raw)
 	require.ErrorIs(t, err, ErrInvalidConfiguration)
 }
+
+func TestStoredIntegrationApplyPropagatesMultipleReturnURLs(t *testing.T) {
+	private := testPrivateKey()
+	raw := config.UnifiedPaymentConfig{
+		BaseURL:        "https://pay.example.com",
+		Environment:    "live",
+		OrganizationID: testOrganizationID,
+		ProductID:      testProductID,
+		AppID:          testAppID,
+		RequestKeyID:   testRequestKeyID,
+		ReturnURL:      "https://legacy.example.com/payment/result",
+		WebhookURL:     "https://api.example.com/api/v1/payment/webhook/unified",
+	}
+	stored := StoredIntegration{
+		Version: 1,
+		BaseURL: raw.BaseURL,
+		Config: IntegrationConfig{
+			SchemaVersion:  "payment-integration.v1",
+			Environment:    EnvironmentLive,
+			OrganizationID: testOrganizationID,
+			ProductID:      testProductID,
+			AppID:          testAppID,
+			RequestKeyID:   testRequestKeyID,
+			PaymentMethods: []string{"alipay", "wechat_pay"},
+			ReturnURLs: []string{
+				"https://new.example.com/payment/result",
+				"https://legacy.example.com/payment/result",
+			},
+			WebhookEndpoints: []IntegrationWebhookEndpoint{{
+				URL:          raw.WebhookURL,
+				SigningKeyID: testWebhookKeyID,
+			}},
+			WebhookSigningKeys: []IntegrationWebhookKey{{
+				KeyID:     testWebhookKeyID,
+				Algorithm: "Ed25519",
+				PublicKey: base64.StdEncoding.EncodeToString(testPublicKey(t, private)),
+				Status:    "active",
+			}},
+		},
+	}
+
+	applied, err := stored.Apply(raw)
+	require.NoError(t, err)
+	require.Equal(t, raw.ReturnURL, applied.ReturnURL)
+	require.Equal(t, "https://new.example.com/payment/result,https://legacy.example.com/payment/result", applied.AllowedReturnURLs)
+
+	storedWithComma := stored
+	storedWithComma.Config.ReturnURLs = []string{
+		"https://new.example.com/payment,result",
+		"https://legacy.example.com/payment/result",
+	}
+	_, err = storedWithComma.Apply(raw)
+	require.ErrorIs(t, err, ErrInvalidConfiguration)
+}

@@ -5,6 +5,7 @@ export interface UnifiedPaymentBindingStatus {
  app_id: string
  environment: string
  return_url: string
+ return_urls?: string[]
  webhook_url: string
  revision: number
  configured: boolean

@@ -439,7 +439,7 @@ func (s *PaymentService) invokeResetCardProvider(ctx context.Context, order *dbe
 	}
 	providerReturnURL := canonicalReturnURL
 	if sel.ProviderKey == payment.TypeUnifiedPay {
-		if providerReturnURL == "" || s.unifiedPayment == nil || providerReturnURL != s.unifiedPayment.ReturnURL() {
+		if providerReturnURL == "" || s.unifiedPayment == nil || !s.unifiedPayment.AllowsReturnURL(providerReturnURL) {
 			_, releaseErr := s.releaseResetCardDispatch(ctx, claimed, lease, lease.previouslyUncertain)
 			if releaseErr != nil {
 				return nil, releaseErr

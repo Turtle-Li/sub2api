@@ -9,6 +9,12 @@ function render() { return mount(UnifiedPaymentBinding, { global: { plugins: [cr
 beforeEach(() => { vi.clearAllMocks(); mocks.get.mockResolvedValue({ ...initial }) })
 describe('UnifiedPaymentBinding', () => {
  it('loads exact registered identity, return URL, and webhook endpoint', async () => { const w = render(); await flushPromises(); expect(w.text()).toContain(initial.app_id); expect(w.text()).toContain(initial.return_url); expect(w.text()).toContain(initial.webhook_url); expect(w.find('input[type="password"]').exists()).toBe(true) })
+ it('renders all synced return URLs when multiple web origins are registered', async () => {
+  mocks.get.mockResolvedValue({ ...initial, return_urls: ['https://new.example.com/payment/result', 'https://www.turtleligpt.com/payment/result'] })
+  const w = render()
+  await flushPromises()
+  expect(w.text()).toContain('https://new.example.com/payment/result, https://www.turtleligpt.com/payment/result')
+ })
  it('saves with one stable idempotency key and clears the code after success', async () => {
   mocks.bind.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ ...initial, configured: true, pending_restart: true })
   const w = render(); await flushPromises(); await w.get('#unified-binding-code').setValue('x'.repeat(43))

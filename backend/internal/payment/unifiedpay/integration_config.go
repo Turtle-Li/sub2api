@@ -155,6 +155,9 @@ func (s StoredIntegration) Apply(raw config.UnifiedPaymentConfig) (config.Unifie
 	}
 	found := false
 	for _, u := range s.Config.ReturnURLs {
+		if strings.Contains(u, ",") {
+			return raw, ErrInvalidConfiguration
+		}
 		if u == raw.ReturnURL {
 			found = true
 		}
@@ -179,6 +182,7 @@ func (s StoredIntegration) Apply(raw config.UnifiedPaymentConfig) (config.Unifie
 	raw.BaseURL = s.BaseURL
 	raw.WebhookPublicKeysJSON = string(encoded)
 	raw.PaymentMethods = strings.Join(methods, ",")
+	raw.AllowedReturnURLs = strings.Join(s.Config.ReturnURLs, ",")
 	return raw, nil
 }
 

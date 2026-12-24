@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -52,6 +53,7 @@ type UnifiedPaymentBindingStatus struct {
 	AppID          string     `json:"app_id"`
 	Environment    string     `json:"environment"`
 	ReturnURL      string     `json:"return_url"`
+	ReturnURLs     []string   `json:"return_urls,omitempty"`
 	WebhookURL     string     `json:"webhook_url"`
 	Revision       uint64     `json:"revision"`
 	Configured     bool       `json:"configured"`
@@ -289,6 +291,7 @@ func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingReco
 		AppID:          raw.AppID,
 		Environment:    raw.Environment,
 		ReturnURL:      raw.ReturnURL,
+		ReturnURLs:     configuredUnifiedReturnURLs(raw),
 		WebhookURL:     webhook,
 		Revision:       record.Revision,
 		RuntimeEnabled: raw.Enabled,
@@ -301,8 +304,36 @@ func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingReco
 		}
 		result.Configured = true
 		result.SavedAt = &record.Integration.SavedAt
+		if len(record.Integration.Config.ReturnURLs) > 0 {
+			synced := make([]string, len(record.Integration.Config.ReturnURLs))
+			copy(synced, record.Integration.Config.ReturnURLs)
+			result.ReturnURLs = synced
+		}
 	}
 	return result, nil
+}
+
+func configuredUnifiedReturnURLs(raw config.UnifiedPaymentConfig) []string {
+	seen := make(map[string]struct{})
+	var urls []string
+	appendUnique := func(candidate string) {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" {
+			return
+		}
+		if _, exists := seen[trimmed]; exists {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		urls = append(urls, trimmed)
+	}
+	appendUnique(raw.ReturnURL)
+	if strings.TrimSpace(raw.AllowedReturnURLs) != "" {
+		for _, part := range strings.Split(raw.AllowedReturnURLs, ",") {
+			appendUnique(part)
+		}
+	}
+	return urls
 }
 
 func (s *SettingService) GetUnifiedPaymentBindingStatus(ctx context.Context) (UnifiedPaymentBindingStatus, error) {

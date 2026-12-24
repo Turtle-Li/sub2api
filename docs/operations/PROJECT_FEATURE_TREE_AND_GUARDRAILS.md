@@ -22,6 +22,8 @@
         │         └── :18092 ──► sub2-media-render（无状态 FFmpeg 轻合成 + /analyze-audio，零 DB/Redis）
         ├── ──► Tailnet :18486 ──► 上海中继节点 (srv-image-124222154203 / 100.70.222.94)
         │                          └── sub2api-image-delivery（COS 内网上传中继 + 视频直拉归档）
+        ├── ──► HTTPS (pay-v1 Ed25519) ──► 统一支付独立节点 (totools-pay-live / https://pay.totools.cn)
+        │                                   └── payment.allowed_return_urls（多域名白名单权威源，微信/支付宝收单与 Webhook 回调）
         └── ◄── /api/v1/admin/dispatch/* (HMAC + Lease) ── 独立模型调度中心 (services/model-dispatch-center)
 ```
 
@@ -60,10 +62,11 @@ sub2api-src/
 │   │     ├── 后端：backend/internal/server/routes/{auth,user,admin,custom_admin_keys}.go, middleware/{jwt_auth,admin_auth,step_up,admin_compliance,audit_log}.go, pkg/{adminaccess,useraccess}/
 │   │     └── 前端：frontend/src/views/{auth/,user/ProfileView.vue,admin/{UsersView,AuditLogView,SettingsView}.vue}
 │   ├── 3b. CNY 钱包、冻结余额、统一支付（支付宝/微信/Stripe/Airwallex/易支付）、退款、订阅/重置卡/优惠券/会员/返佣
-│   │     ├── 后端：backend/internal/{payment/,bonusbalance/,server/routes/payment.go,handler/{payment_*,subscription_*,redeem_*,membership_*,admin/{payment_*,finance_ledger,claude_reset,promo,affiliate}_*}.go,service/{billing_*,usage_billing*,pricing_*,finance_ledger,payment_*,admin_user_frozen_holds,membership,affiliate_service}.go}
+│   │     ├── 后端：backend/internal/{payment/,bonusbalance/,server/routes/payment.go,handler/{payment_*,subscription_*,redeem_*,membership_*,admin/{payment_*,finance_ledger,claude_reset,promo,affiliate}_*}.go,service/{billing_*,usage_billing*,pricing_*,finance_ledger,payment_*,setting_unified_payment,admin_user_frozen_holds,membership,affiliate_service}.go}
 │   │     ├── Vault 工具：backend/cmd/sub2api-{vault-agent,payment-vault-request,payment-vault-activate}/
+│   │     ├── 外部权威依赖：统一支付服务（https://pay.totools.cn，payment.allowed_return_urls 为多域名返回地址权威源，经 settings.payment_unified_public_binding_v1 同步至 Core）
 │   │     ├── 核心表：payment_orders, payment_audit_logs, user_bonus_balances, user_frozen_holds, finance_daily_ledger, unified_payment_webhook_inbox, subscription_reset_cards
-│   │     └── 前端：frontend/src/views/user/{Payment*,UserOrders,Subscriptions,Redeem,Membership,Affiliate,Usage}View.vue
+│   │     └── 前端：frontend/src/views/user/{Payment*,UserOrders,Subscriptions,Redeem,Membership,Affiliate,Usage}View.vue, components/payment/{paymentFlow.ts,UnifiedPaymentBinding.vue}
 │   └── 3c. Team Workspace（单团队约束、席位订阅、TM-兑换码、统一团队 Key 钱包策略、团队并发/存储/声纹共享）
 │         ├── 后端：backend/internal/server/routes/team_workspace.go, middleware/team_auth.go, handler/team_*.go, service/{team_*,payment_team,cli_team_billing}.go, repository/{team_*,cli_team_*,usage_log_wallet_scope_filter}.go
 │         ├── 核心表：teams, team_members, team_keys, api_key_wallet_policies, team_wallets, team_wallet_transactions, cli_team_budget_holds, team_voice_{quota,capacity}_requests
@@ -135,6 +138,7 @@ sub2api-src/
 | **4. 新增对外网关路由、CLI 接口或修改 Caddy** | ① `deploy/aws-candidate/Caddyfile` 冻结（默认 `deploy_caddy=false`），外部 API 路由受 allowlist 与 `deploy/verify_image_route_contract.py` 约束，且全 API 入口有 `128MiB` body 硬限<br>② `backend/internal/server/routes/cli.go` 与 `cli/` 命令请求路径需逐条对齐（如 `/video/models`）<br>③ 确认大文件上传路径不要走 `gateway.go:44-50` 的纯文本小上限 | 公网 404/413、或发布 Caddy 校验失败 |
 | **5. 修改跨节点微服务或共享协议** | ① **`services/sub2-ext/`**：硅谷独立部署（必须用 `git archive`，严禁 macOS `tar`）；先升硅谷再发东京 Core；模型白名单勿与 Core 漂移<br>② **`backend/internal/canvasrender/` & `cmd/media-render/`**：改协议需同步重建硅谷 `sub2-media-render`<br>③ **`backend/internal/pkg/shanghaidelivery/` & `cmd/image-delivery/`**：**必须同步编译升级上海节点 `/opt/sub2api-image-delivery/image-delivery`**，再发东京 Core<br>④ **`services/model-dispatch-center/`**：先升东京 Core 全实例注册表能力，再升独立调度中心 | 两端协议错位导致静默回退、跨海超时或 400/502 |
 | **6. 修改 `cli/`、数据库迁移或 Ent/Wire** | ① **CLI 必升门禁**：改 `cli/{cmd,internal,skills,go.mod}` 必须同步递增 `cli/VERSION`、`cli/internal/commands/root.go`、`backend/internal/handler/cli_release.go` 并过 `bash cli/check-version-bump.sh`<br>② **Fork 迁移命名**：必须 `backend/migrations/fork_YYYYMMDDHHMM_*.sql`，严禁改历史迁移，跑 `scripts/fork/check_fork_migrations.py`<br>③ **Ent/Wire**：严禁手改 `ent/` 生成文件，必须跑 `make regen-check`<br>④ **发布分支铁律**：仅 `main -> fork/main` 上生产，推送前跑 `bash scripts/fork/pre-push-fast-check.sh` | CI 门禁失败、CLI 同版本覆盖无法触发升级、或数据库迁移 checksum 冲突 |
+| **7. 新增/切换前端 Web 域名、品牌域名或变更统一支付接入** | ① **统一支付权威白名单**：先在统一支付服务库 `totools-pay-live` 的 `payment.allowed_return_urls` 为对应 `app_id`（生产 `app.sub2.live`）新增 `status='ACTIVE'` 的精确 `https://<domain>/payment/result`（中央下单实时查库，无需重启支付容器）<br>② **Core 绑定同步**：同步 `sub2api-db` 中的 `payment_unified_public_binding_v1`（及匹配的 `payment_unified_public_binding_revision_v1` 原子 CAS，推荐在管理端「绑定与配置同步」触发同步）并在新容器启动后加载；手工模式另可配 `UNIFIED_PAYMENT_ALLOWED_RETURN_URLS`（逗号分隔）；**切勿私改部署锚点 `UNIFIED_PAYMENT_RETURN_URL` 导致蓝绿脚本校验或旧槽回滚失败**<br>③ **全下单入口一致性**：核对个人充值/订阅/团队充值（`payment_order.go:invokeProvider`）、重置卡（`payment_reset_card_dispatch.go`）、商城（`payment_shop.go:resolveUnifiedShopReturnURL`）均通过 `CanonicalizeReturnURL` 同源校验 + `unifiedPayment.AllowsReturnURL` 精确白名单校验并原样透传匹配域名<br>④ **边缘与前端核验**：核对宿主机 Caddyfile 站点与 `www` 301 重定向、前端 `paymentFlow.ts` 拼装 `origin + /payment/result`，**上线后必须用新域名实测个人充值（微信+支付宝）与商城下单** | 新域名下微信/支付宝充值、订阅、团队充值、重置卡与商城下单 100% 报 `HTTP 400 INVALID_RETURN_URL`，本地订单瞬间标 `FAILED` 且请求不到达统一支付服务 |
 
 ---
 
@@ -155,6 +159,9 @@ sub2api-src/
   - 新增 `SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS` 声明式非敏感业务 env 透传（支持 `FEATURE_*`、`GATEWAY_*`、`SERVER_*`、`DIGITAL_HUMAN_*`、`VIDEO_STUDIO_*`、`CC_VIDEO_*`、`MEDIA_*`、`CANVAS_*`、`CLI_*`、`BATCH_IMAGE_*`、`BILLING_*` 等，严格拦截密钥/Token/Key/Socket/Vault 与受管变量）；
   - 三项请求体限制改为“发布值 > 源容器值 > 128 MiB 下限”（不强降级；注意独立 Caddy 模板发布器仍要求匹配 128 MiB 边缘策略）；
   - 蓝绿与 `runtime-guard` 共用 `deploy/sub2api-runtime-mount-contract.sh` 精确挂载契约；Worker 剥离 Gateway 专用 Vault env 并启动前拒绝回注。
+- ✅ **H-08（统一支付多域名返回地址精确白名单、商城同源推导与失败告警日志）**（2026-12-24 修复）：
+  - `config.UnifiedPaymentConfig` 新增 `AllowedReturnURLs`，`unifiedpay.StoredIntegration.Apply` 自动将中央同步的 `return_urls` 列表透传至 `Gateway`，`Gateway.AllowsReturnURL` + `CreatePayment` 按精确白名单校验并原样透传匹配域名（保持旧部署锚点 `UNIFIED_PAYMENT_RETURN_URL` 与回滚槽 100% 兼容）；
+  - `payment_order.go`、`payment_reset_card_dispatch.go` 改为白名单校验，并在建单后调用失败标 `FAILED` 时写入脱敏 `slog.Warn`；`payment_shop.go` 改为按请求/订单来源推导同源白名单返回地址（修复新域名商城下单同源 400）；管理端 `UnifiedPaymentBinding.vue` 展示全部已同步返回地址。
 
 ### High 优先级（建议优先逐项拔除）
 
@@ -167,6 +174,7 @@ sub2api-src/
 | **H-05** | `cc_video` 将上传故障吞成 422；`video_studio.go` 丢弃文案；COS 丢失误报 409；数字人兜底 503 无日志 | `backend/internal/service/cc_video.go`、`handler/{cc_video,video_studio,digital_human_video,video_failure}.go` | 已拆分 422/503、补齐脱敏日志、保留失败 receipt、区分 409/410/503 并仅透传受审本地错误文案。 | ✅ 已清理（`f95e808ea0`） |
 | **H-06** | 动态视频注册表 5 处硬编码模型/家族白名单，且 SQL 未注册通配与 Go 存在漂移（`happywan` 已补齐 Go 注册表 Capability v5、`cc_happywan_v1` 适配器与调度中心支持；已注册模型走数据库注册表分支，但 SQL `video_studio_directory_card` 未注册通配仍缺 `happywan`/`dh-*`） | `backend/internal/service/{cc_video_registry.go, cc_video_catalog.go, video_studio_unified_group.go}`、`migrations/fork_202612220100_digital_human_video_jobs.sql:14-15, 67-73`、`services/model-dispatch-center/internal/plugins/videocc/{video.go, family_policy.go}` | 新增第四家族或未注册 `dh-*` 仍可能多处联动遗漏；待当前 HappyWan 并发改动合入后再统一重构，由注册表能力字段驱动。 | 待重构 |
 | **H-07** | Gateway 视频路由分发遗漏 `dh-*` 且未匹配车道静默 fallback 到 Muse | `backend/internal/server/routes/gateway.go`、`backend/internal/handler/{video_studio,digital_human_video}.go`、`middleware/muse_media_policy.go` | 已补齐 `dh-*` create/status/content 路由，未知视频通道显式报错 `400 unsupported_video_lane`（不再回退 Muse）。 | ✅ 已清理（`f95e808ea0`） |
+| **H-08** | 统一支付仅校验单个 `UNIFIED_PAYMENT_RETURN_URL` 且商城强覆写旧域名，导致新主力域名（如 `ttapi.cloud`）全通道充值/订阅/团队/重置卡/商城下单全部 400 失败 | `backend/internal/payment/unifiedpay/{gateway.go,integration_config.go,types.go}`、`backend/internal/config/config.go`、`backend/internal/service/{payment_order.go,payment_reset_card_dispatch.go,payment_shop.go,setting_unified_payment.go}` | 已改造为由统一支付服务 `payment.allowed_return_urls` → `payment_unified_public_binding_v1`（及可选 `UNIFIED_PAYMENT_ALLOWED_RETURN_URLS`）驱动的多返回地址精确白名单，原样透传匹配域名并修复商城同源推导；新增任何 Web 域名须同步按 §3 第 7 项登记白名单。 | ✅ 已清理（2026-12-24） |
 
 ### Medium 优先级（演进场景易踩坑）
 
