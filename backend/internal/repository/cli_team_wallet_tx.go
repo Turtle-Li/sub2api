@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -387,6 +388,77 @@ func isStrictSyncCLITeamHoldRef(holdRef string) bool {
 	return strings.HasPrefix(holdRef, "tts:") || strings.HasPrefix(holdRef, "voice:")
 }
 
+type cliTeamAttributionMeta struct {
+	GroupID     *int64
+	Platform    string
+	Model       string
+	BillingMode string
+	ImageCount  int
+	TotalCost   decimal.Decimal
+}
+
+func cliTeamAttributionRequestID(refType, refID string) string {
+	refType = strings.TrimSpace(refType)
+	id := refType + ":" + strings.TrimSpace(refID)
+	if len(id) <= 128 {
+		return id
+	}
+	return fmt.Sprintf("%s:%x", truncateString(refType, 32), sha256.Sum256([]byte(id)))
+}
+
+func cliTeamBillingMode(refType string) string {
+	switch refType {
+	case "cli_batch_image":
+		return "image"
+	case "cli_video":
+		return "video"
+	case "cli_bgm":
+		return "bgm"
+	case "cli_tts_reconcile":
+		return "tts"
+	case "cli_voice_reconcile":
+		return "voice_enrollment"
+	default:
+		return "per_request"
+	}
+}
+
+// Gateway debits have their own attribution writer with API key and token details.
+func recordCLITeamAttributionTx(ctx context.Context, tx *sql.Tx, teamID, actorUID int64, refType, refID string, debited decimal.Decimal, meta *cliTeamAttributionMeta) error {
+	refType = strings.TrimSpace(refType)
+	if teamID <= 0 || !debited.IsPositive() || refType == "" || refType == "cli_gateway" || strings.TrimSpace(refID) == "" {
+		return nil
+	}
+	if meta == nil {
+		meta = &cliTeamAttributionMeta{}
+	}
+	mode := truncateString(meta.BillingMode, 20)
+	if mode == "" {
+		mode = cliTeamBillingMode(refType)
+	}
+	var member, group *int64
+	if actorUID > 0 {
+		member = &actorUID
+	}
+	if meta.GroupID != nil && *meta.GroupID > 0 {
+		group = meta.GroupID
+	}
+	total := meta.TotalCost
+	if !total.IsPositive() {
+		total = debited
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO team_usage_attributions (
+		team_id, request_id, api_key_id, member_user_id, group_id, platform, model, billing_mode, image_count,
+		total_cost, actual_cost, debited_amount, billable_amount, wallet_debited, created_at
+	) VALUES (
+		$1, $2, 0, $3, $4, LEFT(COALESCE(NULLIF($5,''), (SELECT platform FROM groups WHERE id = $4), ''), 32),
+		LEFT($6, 120), $7, $8, $9, $10, $10, $10, $10, NOW()
+	) ON CONFLICT (request_id, api_key_id) DO NOTHING`,
+		teamID, cliTeamAttributionRequestID(refType, refID), member, group, strings.TrimSpace(meta.Platform),
+		strings.TrimSpace(meta.Model), mode, meta.ImageCount, total, debited)
+	return err
+}
+
 // cliTeamCaptureHoldTx settles a previously reserved team hold:
 //   - checks/claims cli_team_budget_holds joined with teams first so duplicate settlement is safely idempotent;
 //   - strictly validates persisted team_id, principal_user_id, member_user_id & held_amount;
@@ -400,6 +472,13 @@ func cliTeamCaptureHoldTx(
 	holdRef string,
 	holdAmount, actualAmount float64,
 	refType, refID string,
+) (newBalance, newFrozen float64, err error) {
+	return cliTeamCaptureHoldWithMetaTx(ctx, tx, teamID, principalUID, actorUID, holdRef, holdAmount, actualAmount, refType, refID, nil)
+}
+
+func cliTeamCaptureHoldWithMetaTx(
+	ctx context.Context, tx *sql.Tx, teamID, principalUID, actorUID int64,
+	holdRef string, holdAmount, actualAmount float64, refType, refID string, meta *cliTeamAttributionMeta,
 ) (newBalance, newFrozen float64, err error) {
 	holdDec := quantizeTeamAmount(holdAmount)
 	actualDec := quantizeTeamAmount(actualAmount)
@@ -502,6 +581,9 @@ func cliTeamCaptureHoldTx(
 
 	if actualDec.IsPositive() && heldTeamID > 0 {
 		if err := cliTeamRecordLedgerAndCountersTx(ctx, tx, heldTeamID, heldMemberID, dailyKey, monthlyKey, actualDec, balDec.Add(actualDec), balDec, refType, refID, "cli:"+holdRef); err != nil {
+			return 0, 0, err
+		}
+		if err := recordCLITeamAttributionTx(ctx, tx, heldTeamID, heldMemberID, refType, refID, actualDec, meta); err != nil {
 			return 0, 0, err
 		}
 	} else if hasHoldRow && heldTeamID > 0 {
@@ -660,6 +742,13 @@ func cliTeamDirectDebitTx(
 	checkPolicy bool,
 	refType, refID, idemKey, model string,
 ) (newBalance float64, overdrafted bool, err error) {
+	return cliTeamDirectDebitWithMetaTx(ctx, tx, teamID, principalUID, actorUID, amount, allowOverdraft, checkPolicy, refType, refID, idemKey, model, nil)
+}
+
+func cliTeamDirectDebitWithMetaTx(
+	ctx context.Context, tx *sql.Tx, teamID, principalUID, actorUID int64,
+	amount float64, allowOverdraft, checkPolicy bool, refType, refID, idemKey, model string, meta *cliTeamAttributionMeta,
+) (newBalance float64, overdrafted bool, err error) {
 	requireActive := checkPolicy || !allowOverdraft
 	p, err := lockCLITeamTx(ctx, tx, teamID, principalUID, actorUID, requireActive, checkPolicy)
 	if err != nil {
@@ -708,6 +797,9 @@ func cliTeamDirectDebitTx(
 	}
 
 	if err = cliTeamRecordLedgerAndCountersTx(ctx, tx, teamID, actorUID, dailyKey, monthlyKey, amtDec, beforeBal, afterBal, refType, refID, idemKey); err != nil {
+		return 0, false, err
+	}
+	if err = recordCLITeamAttributionTx(ctx, tx, teamID, actorUID, refType, refID, amtDec, meta); err != nil {
 		return 0, false, err
 	}
 	return afterBal.InexactFloat64(), !sufficient, nil

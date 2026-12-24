@@ -115,10 +115,10 @@ func createTeamWorkspaceFixture(t *testing.T, db *sql.DB, owner int64) (*TeamWor
 func TestTeamWorkspaceMembershipGovernanceAndWallet(t *testing.T) {
 	ctx := t.Context()
 	db := integrationDB
-	owner, _ := teamFixtureUser(t, db, "user", 100)
+	owner, ownerEmail := teamFixtureUser(t, db, "user", 100)
 	member, memberEmail := teamFixtureUser(t, db, "user", 10)
 	unrelated, _ := teamFixtureUser(t, db, "user", 0)
-	admin, _ := teamFixtureUser(t, db, "admin", 0)
+	admin, adminEmail := teamFixtureUser(t, db, "admin", 0)
 	r, team, principal := createTeamWorkspaceFixture(t, db, owner)
 	_, err := r.Get(ctx, team, unrelated, false)
 	require.ErrorIs(t, err, service.ErrTeamNotFound)
@@ -172,6 +172,9 @@ func TestTeamWorkspaceMembershipGovernanceAndWallet(t *testing.T) {
 	ledger, err := r.WalletLedger(ctx, team, owner, false, 0, 20)
 	require.NoError(t, err)
 	require.Len(t, ledger, 2)
+	require.ElementsMatch(t, []any{ownerEmail, adminEmail}, []any{
+		teamFixtureDocument(t, ledger[0])["actor_email"], teamFixtureDocument(t, ledger[1])["actor_email"],
+	})
 	var key int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,key,name) VALUES($1,$2,'fixture') RETURNING id`, principal, "sk-"+uuid.NewString()).Scan(&key))
 	_, err = db.ExecContext(ctx, `INSERT INTO team_api_key_bindings(api_key_id,team_id,member_user_id,created_by_user_id) VALUES($1,$2,$3,$3)`, key, team, member)
@@ -395,7 +398,7 @@ func TestTeamWorkspaceWeightedReportAndCSV(t *testing.T) {
 		debit               int
 	}{{9, 1, 0, "token", 2}, {0, 90, 0, "token", 1}, {5, 95, 1, "image", -3}} {
 		_, err := db.ExecContext(ctx, `INSERT INTO team_usage_attributions(team_id,request_id,api_key_id,model,billing_mode,input_tokens,cache_read_tokens,image_count,debited_amount,created_at)
-		 VALUES($1,$2,10,' +formula',$3,$4,$5,$6,$7,$8)`, team, uuid.NewString(), row.mode, row.input, row.read, row.images, row.debit, now)
+		 VALUES($1,$2,CASE WHEN $6::int > 0 THEN 0 ELSE 10 END,' +formula',$3,$4,$5,$6,$7,$8)`, team, uuid.NewString(), row.mode, row.input, row.read, row.images, row.debit, now)
 		require.NoError(t, err)
 	}
 	q := service.TeamReportFilter{Start: now.Add(-time.Hour), End: now.Add(time.Hour), View: "overview"}
@@ -412,6 +415,13 @@ func TestTeamWorkspaceWeightedReportAndCSV(t *testing.T) {
 	items := teamFixtureDocument(t, raw)["items"].([]any)
 	require.Len(t, items, 1)
 	require.Equal(t, " +formula", items[0].(map[string]any)["key"])
+	q.Dimension = "api_key"
+	raw, err = r.Report(ctx, team, owner, q)
+	require.NoError(t, err)
+	items = teamFixtureDocument(t, raw)["items"].([]any)
+	require.Len(t, items, 2)
+	require.Equal(t, "10", items[0].(map[string]any)["key"])
+	require.Nil(t, items[1].(map[string]any)["key"])
 
 	var output bytes.Buffer
 	q.View = "export"
@@ -420,6 +430,8 @@ func TestTeamWorkspaceWeightedReportAndCSV(t *testing.T) {
 	records, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(output.String(), "\ufeff"))).ReadAll()
 	require.NoError(t, err)
 	require.Len(t, records, 4)
+	require.Empty(t, records[1][3])
+	require.Equal(t, "10", records[2][3])
 	require.Contains(t, records[1], "' +formula")
 	require.Contains(t, records[1], "-3.00000000", "numeric columns must not be escaped as text")
 }

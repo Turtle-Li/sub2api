@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 const digitalHumanVideoTable = "digital_human_video_jobs"
@@ -353,7 +354,8 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 					return false, err
 				}
 			} else {
-				if _, _, err := cliTeamCaptureHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, debit, "cli_video", job.ID); err != nil {
+				meta := &cliTeamAttributionMeta{GroupID: &job.GroupID, Model: job.Model, BillingMode: "video", TotalCost: decimal.NewFromFloat(job.ReferenceAmount)}
+				if _, _, err := cliTeamCaptureHoldWithMetaTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, debit, "cli_video", job.ID, meta); err != nil {
 					return false, err
 				}
 			}

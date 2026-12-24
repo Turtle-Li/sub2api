@@ -69,7 +69,7 @@ sub2api-src/
 │   │     └── 前端：frontend/src/views/user/{Payment*,UserOrders,Subscriptions,Redeem,Membership,Affiliate,Usage}View.vue, components/payment/{paymentFlow.ts,UnifiedPaymentBinding.vue}
 │   └── 3c. Team Workspace（单团队约束、席位订阅、TM-兑换码、统一团队 Key 钱包策略、团队并发/存储/声纹共享）
 │         ├── 后端：backend/internal/server/routes/team_workspace.go, middleware/team_auth.go, handler/team_*.go, service/{team_*,payment_team,cli_team_billing}.go, repository/{team_*,cli_team_*,usage_log_wallet_scope_filter}.go
-│         ├── 核心表：teams, team_members, team_keys, api_key_wallet_policies, team_wallets, team_wallet_transactions, cli_team_budget_holds, team_voice_{quota,capacity}_requests
+│         ├── 核心表：teams, team_members, team_keys, api_key_wallet_policies, team_wallets, team_wallet_transactions, team_usage_attributions, team_budget_counters, team_wallet_ledger, cli_team_budget_holds, team_voice_{quota,capacity}_requests
 │         └── 前端：frontend/src/features/team-workspace/, views/{user/TeamWorkspaceView,admin/TeamsAdminView}.vue
 │
 ├── [4] 创意媒体套件（部署：东京 Core + 上海中继 + 硅谷 media-render）
@@ -131,6 +131,7 @@ sub2api-src/
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| **团队扣费或新增媒体结算入口** | 核对冻结捕获、即时直扣、人工确认及网关专用归因；联查成员预算、钱包流水、总览 Top 5、报表和 CSV。新增 `ref_type` 要核对计费模式、任务元数据、去重键及历史投影范围。 | 只记账不归因会漏统；网关重复投影会双算。 |
 | **CLI OAuth 刷新** | 先上 `fork_202612241930_cli_oauth_refresh_recovery.sql` 和 Core，再分发 CLI 2.2.8。Metadata 声明 `refresh_recovery_supported`；`refresh_attempt_id` 仅刷新表单可传（16–128 位 ASCII 字母、数字、点、下划线、短横线）。Access 12 小时，提前 5 分钟刷新；成功刷新续 30 天，不超过授权创建后 180 天。 | 旧 Core 不识别恢复，重试会触发整族吊销；普通 API 请求只更新使用时间，不续期。 |
 | **1. 新增视频 / 数字人 / 生图模型或新家族** | ① `backend/internal/service/cc_video_registry.go`（`validCCFamilyV1`、`cc_happywan_v1` 协议适配器、Capability v5 门禁：`happywan` 家族需全实例具备 v5 能力）& `cc_video_catalog.go`（结构化单位校验与异常证据隔离）<br>② `backend/internal/service/video_studio_unified_group.go`（`VideoStudioUnknownVideoPattern`）& `backend/internal/service/{video_studio.go,cc_video_registry.go,cc_video_request.go}`（参考图上限家族隔离：HappyWan 50 图、Seedance 维持 30 图，且 HappyWan 仅允许固定源站 `https://api.meaicc.com`）<br>③ PostgreSQL 函数 `video_studio_directory_card` 及表级 `CHECK (model IN ...)` 约束（已注册模型走注册表分支，但未注册模型通配仍待统一）<br>④ `backend/internal/server/routes/gateway.go` 与 `handler/video_studio.go` 的车道分发 `switch`<br>⑤ `cli/internal/commands/{video_catalog,video_media}.go` 硬编码模型兜底表<br>⑥ `services/model-dispatch-center/internal/plugins/videocc/` 家族策略、GPT 自愈护栏（仅可收缩能力/生成 L2 提案，严禁绕过原始 L3 屏障、禁止直接改价或越权托管未破地板/无明确时长变化证据的人工价卡） | 价格目录返回 NULL 导致模型不可见、Unified Group 整组失效、DB 插入报 `23514`、旧节点拒认 Capability v5、参考图限额串扰、或采购异常被旧快照掩盖导致亏损 |
 | **2. 新增对象存储 / COS 媒体目录或 MIME** | ① 新对象 key 必须统一放在 `cfg.BatchImage.DeliveryCOSPrefix`（`sub2-batch-image/prod/`）之下（CDN 签名器与上海中继按此根前缀隔离）<br>② 上海中继二级子目录与 MIME 静态白名单已于 `075cddb7d4` 移除，但**单对象体积上限 `MaxObjectBytes = 100MB`**（`shanghaidelivery/protocol.go`），超过 100MB 会自动回退直连 COS 分片上传<br>③ 核对 `media_cloud.go` 配额统计与 300MB 归档上限是否覆盖新目录/新车道<br>④ 核对上传报错是否单独映射为 `503`（严禁复用 `422 video_input_unavailable` 吞掉底层错误） | 大文件静默跨海直传 COS 触发超时、配额漏计、或报错被覆写成“仅支持纯文本生成” |
@@ -189,6 +190,7 @@ sub2api-src/
 | **M-07** | CLI 内联媒体 `8MiB` / MIME 校验（缺 `mov`/`m4a`/`ogg`/`flac`/`gif`）与后端 `digital_asset.go`、`media_cloud.go` 不对齐；`asset_type` 需 Go + SQL 双改 | `cli/internal/commands/video_media.go:132-178`、`backend/internal/service/digital_asset.go:16-22`、`migrations/fork_202612202355_*.sql:12` | CLI 与 Web/后端支持格式不一致。建议 CLI 大素材优先走资产上传并对齐 MIME 校验。 | 待优化 |
 
 ### Low / 保留为显式文档检查项
+- **团队扣费全链路统一归因契约**：`backend/internal/repository/cli_team_wallet_tx.go` 在团队正额扣费写入预算与流水后，同事务写 `team_usage_attributions`；已结算、释放及零扣费不重复归因。批量生图、视频（含数字人）、BGM、TTS/声纹人工确认使用 `ref_type:ref_id`，超过 128 字节改用类型前缀加完整标识的 SHA-256 十六进制摘要。`cli_gateway` 仅由 `usage_billing_repo.go` 专用路径写入，有密钥保留原键，无密钥正额使用 `cli_gateway:` 命名空间。`api_key_id=0` 只代表无密钥，按 Key 汇总归入未归属，CSV 留空；API 与 CLI 统一统计。`team_wallet.go` 仅向有权读取流水的管理者补充操作人，退款事件不虚构成员。历史回填只写报表投影，不重新扣款、重算预算或改写流水。
 - **CLI 刷新防重放**：先锁授权，再锁 RT；数据库只存摘要。首次消费后 10 分钟内，同一 attempt、父 RT 未过期、子 RT 未消费且无其他活跃分支，才可替换孤儿凭据（服务端最多恢复 3 次）；否则提交整族吊销。CLI 每次命令只发一次，连续 3 次结果不明即停；未写出和 429 不计数。登录或轮换成功后只清理安全旧目录里的同名 profile，不在状态输出中暴露 attempt 或 Token。
 - **Body 读取错误统一报 `413`**：`backend/internal/handler/{cli_paid.go:138-140, video_studio.go:261-263}` 未区分 `http.MaxBytesError` 与客户端断连。
 - **视频目录未命中统一报 `409/403`**：`backend/internal/handler/video_studio.go:448-456`（CC 报报价变化、CLI 报不可委派），无法区分拼写错与策略暂停。

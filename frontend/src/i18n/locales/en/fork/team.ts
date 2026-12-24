@@ -311,6 +311,7 @@ export default {
     transferBtn: 'Confirm Transfer',
     transferSuccess: 'Transferred to team wallet',
     ledgerTitle: 'Team Wallet & Refund Ledger',
+    ledgerActor: 'Member / Operator',
     ordersTitle: 'Team Top-Up Orders & Enterprise Invoices',
     requestInvoice: 'Enterprise Invoice',
     viewInvoice: 'View Invoice',

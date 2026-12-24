@@ -311,6 +311,7 @@ export default {
     transferBtn: '确认划转入账',
     transferSuccess: '个人余额已成功划转至团队钱包',
     ledgerTitle: '团队钱包与退款联合流水',
+    ledgerActor: '成员 / 操作人',
     ordersTitle: '团队直充订单与企业对公发票',
     requestInvoice: '企业开票',
     viewInvoice: '查看发票',

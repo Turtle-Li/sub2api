@@ -406,17 +406,8 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 	if input.Source == service.FrozenHoldSourceCCVideo && input.Action == service.FrozenHoldActionConfirmCaptured {
 		return captureCCFrozenHold(ctx, db, tx, userID, input)
 	}
-	type frozenTransition struct {
-		amount      decimal.Decimal
-		actorUserID int64
-		teamID      int64
-		isTeam      bool
-		holdRef     string
-		refType     string
-		refID       string
-	}
-	var tr frozenTransition
-	var recordID string
+	var tr frozenHoldTransitionMeta
+	var recordID, refType string
 	var isTeamPrincipal bool
 
 	// Lock order MUST match automatic media settlement to prevent circular deadlocks:
@@ -467,15 +458,7 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		if recordID == "" {
 			recordID = input.RecordID
 		}
-		tr = frozenTransition{
-			amount:      res.amount,
-			actorUserID: res.actorUserID,
-			teamID:      res.teamID,
-			isTeam:      res.isTeam,
-			holdRef:     res.holdRef,
-			refType:     "cli_bgm",
-			refID:       recordID,
-		}
+		tr, refType = res, "cli_bgm"
 
 	case service.FrozenHoldSourceCLITeamSync:
 		res, syncErr := releaseCLITeamSyncHoldInTx(ctx, tx, userID, input)
@@ -500,15 +483,7 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		if recordID == "" {
 			recordID = input.RecordID
 		}
-		tr = frozenTransition{
-			amount:      res.amount,
-			actorUserID: res.actorUserID,
-			teamID:      res.teamID,
-			isTeam:      res.isTeam,
-			holdRef:     res.holdRef,
-			refType:     "cli_video",
-			refID:       recordID,
-		}
+		tr, refType = res, "cli_video"
 	}
 
 	releaseAmount := tr.amount
@@ -518,10 +493,10 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		// Release only decrements frozen_balance (and marks cli_team_budget_holds released);
 		// ConfirmCaptured decrements both balance and frozen_balance and records counters/ledger.
 		if input.Action == service.FrozenHoldActionConfirmCaptured {
-			newBalFloat, newFrozenFloat, err = cliTeamCaptureHoldTx(
+			newBalFloat, newFrozenFloat, err = cliTeamCaptureHoldWithMetaTx(
 				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.holdRef,
 				releaseAmount.InexactFloat64(), releaseAmount.InexactFloat64(),
-				tr.refType, tr.refID,
+				refType, recordID, &tr.attribution,
 			)
 		} else {
 			newBalFloat, newFrozenFloat, err = cliTeamReleaseHoldTx(
@@ -596,6 +571,7 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 }
 
 type frozenHoldTransitionMeta struct {
+	attribution cliTeamAttributionMeta
 	canonicalID string
 	amount      decimal.Decimal
 	actorUserID int64
@@ -732,19 +708,21 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 		teamID:      teamID,
 		isTeam:      teamID > 0 && billingUserID != actorUID,
 		holdRef:     fmt.Sprintf("video:%s:%s", spec.table, canonicalID),
+		attribution: cliTeamAttributionMeta{GroupID: &groupID, Model: model, BillingMode: "video"},
 	}, nil
 }
 
 func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, billingUserID int64, input service.ReleaseFrozenHoldInput) (frozenHoldTransitionMeta, error) {
-	var canonicalID, state, holdStr string
+	var canonicalID, state, holdStr, model string
 	var deadline time.Time
-	var actorUID, teamID int64
+	var actorUID, teamID, groupID int64
 	err := tx.QueryRowContext(ctx, `
-		SELECT asset_id::text, state, hold_amount::text, deadline_at, user_id, COALESCE(team_id, 0)
-		FROM canvas_bgm_jobs
-		WHERE asset_id = $1::uuid AND COALESCE(billing_user_id, user_id) = $2
-		FOR UPDATE
-	`, input.RecordID, billingUserID).Scan(&canonicalID, &state, &holdStr, &deadline, &actorUID, &teamID)
+		SELECT j.asset_id::text, j.state, j.hold_amount::text, j.deadline_at, j.user_id, COALESCE(j.team_id, 0),
+		       j.group_id, COALESCE(a.model, '')
+		FROM canvas_bgm_jobs j LEFT JOIN canvas_audio_assets a ON a.id = j.asset_id AND a.user_id = j.user_id
+		WHERE j.asset_id = $1::uuid AND COALESCE(j.billing_user_id, j.user_id) = $2
+		FOR UPDATE OF j
+	`, input.RecordID, billingUserID).Scan(&canonicalID, &state, &holdStr, &deadline, &actorUID, &teamID, &groupID, &model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldNotFound
 	}
@@ -804,6 +782,7 @@ func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, billingUserID int6
 		teamID:      teamID,
 		isTeam:      teamID > 0 && billingUserID != actorUID,
 		holdRef:     "bgm:" + canonicalID,
+		attribution: cliTeamAttributionMeta{GroupID: &groupID, Model: model, BillingMode: "bgm"},
 	}, nil
 }
 
@@ -1088,10 +1067,10 @@ func releaseCLITeamSyncHoldInTx(
 		if isVoice {
 			refType = "cli_voice_reconcile"
 		}
-		newBal, newFrozen, err = cliTeamCaptureHoldTx(
+		newBal, newFrozen, err = cliTeamCaptureHoldWithMetaTx(
 			ctx, tx, teamID, principalUserID, memberUID, holdRef,
 			heldDec.InexactFloat64(), heldDec.InexactFloat64(),
-			refType, op,
+			refType, op, &cliTeamAttributionMeta{BillingMode: cliTeamBillingMode(refType)},
 		)
 	} else {
 		newBal, newFrozen, err = cliTeamReleaseHoldTx(
