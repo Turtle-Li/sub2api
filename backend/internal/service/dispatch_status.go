@@ -19,6 +19,8 @@ const (
 // An internal proof travels atomically with the commit, not with the response.
 // Hash only fields written by this publication (not group names or timestamps).
 type publicationProof struct {
+	MediaPrice *mediaPriceProof `json:"media_price,omitempty"`
+
 	Reverted []string         `json:"reverted,omitempty"`
 	Registry string           `json:"registry,omitempty"`
 	Groups   map[int64]string `json:"groups,omitempty"`
@@ -47,6 +49,12 @@ func provePublication(ctx context.Context, q dispatchDB, site, key string, res d
 	var proof publicationProof
 	if len(raw) > 0 && json.Unmarshal(raw, &proof) != nil {
 		return false, revisionConflict()
+	}
+	if strings.HasPrefix(domain, "media.price:") {
+		if proof.MediaPrice == nil {
+			return false, nil
+		}
+		return proof.MediaPrice.verify(ctx, q, res, false)
 	}
 	if proof.LLM != nil {
 		actual, err := readLLMPublication(ctx, q, proof.LLM, false)

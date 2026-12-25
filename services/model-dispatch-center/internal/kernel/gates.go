@@ -225,7 +225,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 			count++
 			changed, lower, spike := change(o)
-			if spike && !blocked {
+			if spike && !blocked && source != "media.price" {
 				blocked = true
 				alerts = append(alerts, "P0 暴涨隔离 "+o.SKU)
 			}
@@ -237,6 +237,15 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
  quarantined=excluded.quarantined,model=excluded.model,presence_fingerprint=excluded.presence_fingerprint,economic_fingerprint=excluded.economic_fingerprint,capability_fingerprint=excluded.capability_fingerprint,policy_fingerprint=excluded.policy_fingerprint`, source, key, o.Tier, hash, count, first, poll, blocked, o.Model, pr, ec, cap, pol)
 			if e != nil {
 				return e
+			}
+			// This source emits only confirmed floor breaches, never discounts or
+			// new listings. Requiring six samples here would prolong a loss.
+			if source == "media.price" {
+				if !blocked && count >= 2 {
+					o.Risk = max(plugin.L2, o.Risk)
+					ready = append(ready, o)
+				}
+				continue
 			}
 			if !(changed || o.Restore || o.Structural || o.Repair || o.Issue != "") || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
 				continue
@@ -305,7 +314,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 				return e
 			}
 		}
-		if added > 3 || len(models) > 1 {
+		if source != "media.price" && (added > 3 || len(models) > 1) {
 			alerts = append(alerts, "检测到上游一次新增了多个视频模型，系统已自动保持人工审批（L2）模式，不会擅自上架，就绪后将汇总审批。")
 			if _, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+source); e != nil {
 				return e

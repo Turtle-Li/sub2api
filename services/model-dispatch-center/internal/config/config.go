@@ -36,6 +36,7 @@ type Config struct {
 	Rules                        videocc.Rules
 	Names                        *regexp.Regexp
 	PriceWatch                   pricewatch.Config
+	MediaPriceDispatchEnabled    bool
 }
 
 func file(path string) (map[string]string, error) {
@@ -303,6 +304,21 @@ func Load(path string) (c Config, err error) {
 			return c, errors.New("invalid PRICE_WATCH_ENABLED")
 		}
 		c.PriceWatch.Enabled = b
+	}
+	c.MediaPriceDispatchEnabled = c.PriceWatch.Enabled
+	if v := get("MEDIA_PRICE_DISPATCH_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, errors.New("invalid MEDIA_PRICE_DISPATCH_ENABLED")
+		}
+		c.MediaPriceDispatchEnabled = b
+	}
+	if v := get("GOODPUT_WATCH_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, errors.New("invalid GOODPUT_WATCH_ENABLED")
+		}
+		c.PriceWatch.GoodPutDisabled = !b
 	}
 	if v := get("GOODPUT_CATALOG_URL"); v != "" {
 		if _, ok := endpoint(v); !ok {

@@ -82,15 +82,17 @@ type Notifier interface {
 }
 
 type Config struct {
-	Enabled           bool
-	GoodPutCatalogURL string
-	GoodPutInterval   time.Duration
-	GoodPutModels     []string
-	KieDisabled       bool
-	KiePricingURL     string
-	KieDetailBaseURL  string
-	KieInterval       time.Duration
-	KieProxy          string
+	Enabled                    bool
+	SuppressCoveredPriceAlerts bool
+	GoodPutDisabled            bool
+	GoodPutCatalogURL          string
+	GoodPutInterval            time.Duration
+	GoodPutModels              []string
+	KieDisabled                bool
+	KiePricingURL              string
+	KieDetailBaseURL           string
+	KieInterval                time.Duration
+	KieProxy                   string
 }
 
 func (c Config) normalized() Config {
@@ -165,11 +167,9 @@ func (w *Watcher) Run(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		w.runLoop(ctx, "goodput", w.Config.GoodPutInterval, w.CheckGoodPutOnce)
-	}()
+	if !w.Config.GoodPutDisabled {
+		wg.Go(func() { w.runLoop(ctx, "goodput", w.Config.GoodPutInterval, w.CheckGoodPutOnce) })
+	}
 	if !w.Config.KieDisabled {
 		wg.Add(1)
 		go func() {
@@ -222,13 +222,16 @@ type GoodPutSnapshot struct {
 	Models    map[string]GoodPutModelSnapshot `json:"models"`
 }
 
-func (w *Watcher) CheckGoodPutOnce(ctx context.Context) error {
+func (w *Watcher) FetchGoodPutSnapshot(ctx context.Context) (GoodPutSnapshot, error) {
 	raw, err := w.fetchURL(ctx, w.Config.GoodPutCatalogURL, "application/json")
 	if err != nil {
-		w.recordFailure(ctx, "GoodPut 上游价目", &w.goodPutFailures, &w.goodPutDownSent, err)
-		return err
+		return GoodPutSnapshot{}, err
 	}
-	current, err := parseGoodPutSnapshot(raw, w.Config.GoodPutModels, w.now())
+	return parseGoodPutSnapshot(raw, w.Config.GoodPutModels, w.now())
+}
+
+func (w *Watcher) CheckGoodPutOnce(ctx context.Context) error {
+	current, err := w.FetchGoodPutSnapshot(ctx)
 	if err != nil {
 		w.recordFailure(ctx, "GoodPut 上游价目", &w.goodPutFailures, &w.goodPutDownSent, err)
 		return err
@@ -239,15 +242,12 @@ func (w *Watcher) CheckGoodPutOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(prevRaw) == "" {
-		return w.saveJSON(goodPutMetaKey, current)
-	}
 	var prev GoodPutSnapshot
-	if err := json.Unmarshal([]byte(prevRaw), &prev); err != nil || len(prev.Models) == 0 {
-		return w.saveJSON(goodPutMetaKey, current)
+	if json.Unmarshal([]byte(prevRaw), &prev) != nil {
+		prev = GoodPutSnapshot{}
 	}
 
-	changes, highRisk := diffGoodPutSnapshots(prev, current, w.Config.GoodPutModels)
+	changes, highRisk := diffGoodPutSnapshots(prev, current, w.Config.GoodPutModels, w.Config.SuppressCoveredPriceAlerts)
 	if len(changes) > 0 {
 		header := "📊 [上游价目变动] GoodPut 价格/折扣发生变化（仅提醒，未自动改价）"
 		if highRisk {
@@ -334,18 +334,25 @@ func parseGoodPutSnapshot(raw []byte, watched []string, now time.Time) (GoodPutS
 	return snap, nil
 }
 
-func diffGoodPutSnapshots(prev, curr GoodPutSnapshot, order []string) ([]string, bool) {
+func diffGoodPutSnapshots(prev, curr GoodPutSnapshot, order []string, suppressCovered ...bool) ([]string, bool) {
+	suppress := len(suppressCovered) > 0 && suppressCovered[0]
 	var changes []string
 	highRisk := false
 	for _, id := range order {
 		oldM, hasOld := prev.Models[id]
-		newM, hasNew := curr.Models[id]
-		if !hasOld || !hasNew {
-			continue
-		}
-		if oldM.Present && !newM.Present {
+		newM := curr.Models[id]
+		if (!hasOld || oldM.Present) && !newM.Present {
 			highRisk = true
 			changes = append(changes, fmt.Sprintf("%s：模型已从 GoodPut 目录消失/下架", id))
+			continue
+		}
+		meters := goodPutMeters(id)
+		quote := goodPutQuote(id, newM)
+		if newM.Present && meters != nil && quote.UnparsedReason != "" && (!oldM.Present || goodPutQuote(id, oldM).UnparsedReason != quote.UnparsedReason) {
+			highRisk = true
+			changes = append(changes, id+" 价格解析异常："+quote.UnparsedReason)
+		}
+		if !hasOld {
 			continue
 		}
 		if !oldM.Present && newM.Present {
@@ -391,7 +398,13 @@ func diffGoodPutSnapshots(prev, curr GoodPutSnapshot, order []string) ([]string,
 				changes = append(changes, fmt.Sprintf("%s [%s]：新增计费项 ¥%s/%s%s", id, mk, nm.PricePerUnit, nm.Unit, formatDiscountTag(nm.DiscountRatio)))
 				continue
 			}
-			if om.PricePerUnit == nm.PricePerUnit && om.DiscountRatio == nm.DiscountRatio && om.ListPrice == nm.ListPrice && om.Unit == nm.Unit {
+			// A promotion ending (meter_discount -> meter) changes price, not the billing basis.
+			if om.Unit != nm.Unit || strings.TrimSuffix(om.PricingMode, "_discount") != strings.TrimSuffix(nm.PricingMode, "_discount") {
+				highRisk = true
+				changes = append(changes, fmt.Sprintf("%s [%s] 计费单位/模式变更：%s/%s → %s/%s", id, mk, om.Unit, om.PricingMode, nm.Unit, nm.PricingMode))
+				continue
+			}
+			if suppress && meters[mk] != "" && quote.UnparsedReason == "" || om.PricePerUnit == nm.PricePerUnit && om.DiscountRatio == nm.DiscountRatio && om.ListPrice == nm.ListPrice {
 				continue
 			}
 			dir := "变动"
@@ -456,17 +469,17 @@ type KieSnapshot struct {
 }
 
 var (
+	errPageGone           = errors.New("page gone")
 	nextDataScriptPattern = regexp.MustCompile(`(?s)<script\s+id="__NEXT_DATA__"\s+type="application/json"[^>]*>(.*?)</script>`)
 	kieCreditNumPattern   = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?)\s*credits?\b`)
 	kieUSDNumPattern      = regexp.MustCompile(`\$([0-9]+(?:\.[0-9]+)?)`)
 )
 
-func (w *Watcher) CheckKieOnce(ctx context.Context) error {
+func (w *Watcher) FetchKieSnapshot(ctx context.Context) (KieSnapshot, error) {
 	client := w.kieClient()
 	pricingHTML, err := w.fetchURLWithClient(ctx, client, w.Config.KiePricingURL, "text/html")
 	if err != nil {
-		w.recordFailure(ctx, "Kie.ai 上游价目", &w.kieFailures, &w.kieDownSent, err)
-		return err
+		return KieSnapshot{}, err
 	}
 	detailPages := map[string][]byte{}
 	for _, target := range defaultKieDetailTargets {
@@ -474,14 +487,21 @@ func (w *Watcher) CheckKieOnce(ctx context.Context) error {
 			continue
 		}
 		pageHTML, pageErr := w.fetchURLWithClient(ctx, client, w.Config.KieDetailBaseURL+target.PagePath, "text/html")
+		if errors.Is(pageErr, errPageGone) {
+			detailPages[target.PagePath] = nil // Distinct from a transient network failure.
+			continue
+		}
 		if pageErr != nil {
-			w.recordFailure(ctx, "Kie.ai 上游价目", &w.kieFailures, &w.kieDownSent, pageErr)
-			return pageErr
+			return KieSnapshot{}, pageErr
 		}
 		detailPages[target.PagePath] = pageHTML
 	}
 
-	current, err := parseKieSnapshot(pricingHTML, detailPages, w.now())
+	return parseKieSnapshot(pricingHTML, detailPages, w.now())
+}
+
+func (w *Watcher) CheckKieOnce(ctx context.Context) error {
+	current, err := w.FetchKieSnapshot(ctx)
 	if err != nil {
 		w.recordFailure(ctx, "Kie.ai 上游价目", &w.kieFailures, &w.kieDownSent, err)
 		return err
@@ -492,15 +512,12 @@ func (w *Watcher) CheckKieOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(prevRaw) == "" {
-		return w.saveJSON(kieMetaKey, current)
-	}
 	var prev KieSnapshot
-	if err := json.Unmarshal([]byte(prevRaw), &prev); err != nil || len(prev.Items) == 0 {
-		return w.saveJSON(kieMetaKey, current)
+	if json.Unmarshal([]byte(prevRaw), &prev) != nil {
+		prev = KieSnapshot{}
 	}
 
-	changes, highRisk := diffKieSnapshots(prev, current)
+	changes, highRisk := diffKieSnapshots(prev, current, w.Config.SuppressCoveredPriceAlerts)
 	if len(changes) > 0 {
 		header := "📊 [上游价目变动] Kie.ai 定价发生变化（仅提醒，未自动改价）"
 		if highRisk {
@@ -579,6 +596,9 @@ func parseKieSnapshot(pricingHTML []byte, detailPages map[string][]byte, now tim
 	}
 	parsedPages := make(map[string][]groupEntry, len(detailPages))
 	for pagePath, pageHTML := range detailPages {
+		if pageHTML == nil {
+			continue
+		}
 		raw, extractErr := extractNextDataJSON(pageHTML)
 		if extractErr != nil {
 			return KieSnapshot{}, fmt.Errorf("kie detail %s: %w", pagePath, extractErr)
@@ -592,7 +612,7 @@ func parseKieSnapshot(pricingHTML []byte, detailPages map[string][]byte, now tim
 				} `json:"pageProps"`
 			} `json:"props"`
 		}
-		if err := json.Unmarshal(raw, &pageData); err != nil || len(pageData.Props.PageProps.PageData.GroupData) == 0 {
+		if err := json.Unmarshal(raw, &pageData); err != nil {
 			return KieSnapshot{}, fmt.Errorf("kie detail %s: groupData empty or malformed", pagePath)
 		}
 		parsedPages[pagePath] = pageData.Props.PageProps.PageData.GroupData
@@ -635,10 +655,16 @@ func extractKiePricingNumbers(desc string) string {
 	return strings.Join(parts, ",")
 }
 
-func diffKieSnapshots(prev, curr KieSnapshot) ([]string, bool) {
+func diffKieSnapshots(prev, curr KieSnapshot, suppressCovered ...bool) ([]string, bool) {
+	suppress := len(suppressCovered) > 0 && suppressCovered[0]
 	keys := make([]string, 0, len(curr.Items))
 	for k := range curr.Items {
 		keys = append(keys, k)
+	}
+	for k := range prev.Items {
+		if _, ok := curr.Items[k]; !ok {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 
@@ -647,12 +673,26 @@ func diffKieSnapshots(prev, curr KieSnapshot) ([]string, bool) {
 	for _, k := range keys {
 		oldItem, hasOld := prev.Items[k]
 		newItem := curr.Items[k]
-		if !hasOld {
-			continue
+		if newItem.Label == "" {
+			newItem.Label = oldItem.Label
 		}
-		if oldItem.Present && !newItem.Present {
+		if (!hasOld || oldItem.Present) && !newItem.Present {
 			highRisk = true
 			changes = append(changes, fmt.Sprintf("%s：页面条目消失或已下架", newItem.Label))
+			continue
+		}
+		if strings.HasPrefix(k, "detail:") && newItem.Present {
+			q := kieQuote(k, newItem)
+			if q.UnparsedReason != "" && (!oldItem.Present || kieQuote(k, oldItem).UnparsedReason != q.UnparsedReason || oldItem.Numbers != newItem.Numbers) {
+				highRisk = true
+				changes = append(changes, fmt.Sprintf("%s 价格解析异常：%s [%s]", newItem.Label, q.UnparsedReason, newItem.Numbers))
+				continue
+			}
+			if suppress && oldItem.Present && q.UnparsedReason == "" {
+				continue
+			}
+		}
+		if !hasOld {
 			continue
 		}
 		if !oldItem.Present && newItem.Present {
@@ -663,7 +703,11 @@ func diffKieSnapshots(prev, curr KieSnapshot) ([]string, bool) {
 			continue
 		}
 		if strings.HasPrefix(k, "index:") {
-			if oldItem.FromCredits == newItem.FromCredits && oldItem.FromUSD == newItem.FromUSD && oldItem.Unit == newItem.Unit && oldItem.Variants == newItem.Variants {
+			covered := len(kieCoverage[k]) > 0
+			for _, detail := range kieCoverage[k] {
+				covered = covered && curr.Items[detail].Present
+			}
+			if oldItem.Unit == newItem.Unit && (covered || oldItem.FromCredits == newItem.FromCredits && oldItem.FromUSD == newItem.FromUSD) {
 				continue
 			}
 			dir := "变动"
@@ -724,6 +768,9 @@ func (w *Watcher) fetchURLWithClient(ctx context.Context, client *http.Client, r
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, fmt.Errorf("%w: HTTP %d from %s", errPageGone, resp.StatusCode, rawURL)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP status %d from %s", resp.StatusCode, rawURL)
 	}
@@ -788,7 +835,7 @@ func normalizeDecimal(raw string) string {
 	if !ok {
 		return raw
 	}
-	s := r.FloatString(6)
+	s := r.FloatString(18)
 	if strings.Contains(s, ".") {
 		s = strings.TrimRight(s, "0")
 		s = strings.TrimRight(s, ".")

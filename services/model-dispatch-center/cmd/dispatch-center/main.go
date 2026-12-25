@@ -19,6 +19,7 @@ import (
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/llm"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/mediaprice"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/videocc"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/pricewatch"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
@@ -60,6 +61,14 @@ func run(c config.Config) error {
 	sources := map[string]plugin.Source{"video.cc": &videocc.Plugin{HTTP: public, Main: mc, AI: c.Analyzer, Rules: c.Rules, Names: c.Names, ArchiveRetentionDays: c.VideoArchiveRetentionDays, DelistNoticeDays: &c.VideoDelistNoticeDays, DelistConfirmWindow: window}}
 	if c.Ref != "" {
 		sources["llm"] = &llm.Plugin{Main: mc, HTTP: public, Ref: c.Ref, Vendors: c.Vendors}
+	}
+	c.PriceWatch.SuppressCoveredPriceAlerts = c.MediaPriceDispatchEnabled
+	pw := pricewatch.New(public, db, fs, c.PriceWatch)
+	if c.PriceWatch.KieProxy != "" {
+		pw.KieHTTP = mainclient.HTTP(c.PriceWatch.KieProxy)
+	}
+	if c.MediaPriceDispatchEnabled {
+		sources["media.price"] = &mediaprice.Plugin{Watcher: pw, DefaultMarkup: c.Rules.DefaultMarkup}
 	}
 	k := &kernel.Kernel{RequireRecovery: true, DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
 	var workers sync.WaitGroup
@@ -111,10 +120,6 @@ func run(c config.Config) error {
 	})
 	wg.Go(func() { k.Run(ctx, c.Poll) })
 	if c.PriceWatch.Enabled {
-		pw := pricewatch.New(public, db, fs, c.PriceWatch)
-		if c.PriceWatch.KieProxy != "" {
-			pw.KieHTTP = mainclient.HTTP(c.PriceWatch.KieProxy)
-		}
 		wg.Go(func() { pw.Run(ctx) })
 	}
 	if c.FeishuLongConn {
