@@ -269,7 +269,8 @@ func TestHeyGenReadAndTerminalStates(t *testing.T) {
 			})
 			_, err := d.QueryHeyGenTask(t.Context(), "../unsafe")
 			require.Error(t, err)
-			a := d.providers["heygen"].(*dhAdapter)
+			a, ok := d.providers["heygen"].(*dhAdapter)
+			require.True(t, ok)
 			a.transientBudget = 5 * time.Millisecond
 			_, err = a.pollHeyGen(t.Context(), "task", 10)
 			var e *DigitalHumanError
@@ -469,7 +470,9 @@ func TestHeyGenTransportAndHandoff(t *testing.T) {
 	c := d.Config()
 	c.HeyGenLowBalanceUSDThreshold = 0
 	require.NoError(t, d.ReloadConfig(c))
-	d.providers["heygen"].(*dhAdapter).transientBudget = time.Millisecond
+	a, ok := d.providers["heygen"].(*dhAdapter)
+	require.True(t, ok)
+	a.transientBudget = time.Millisecond
 	heygenStubMaster(t)
 	gw, repo, _ := viduTestGateway(t, d)
 	job := DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{ID: "job", PublicID: "dhv_00000000000000000000000000000001", UserID: 42, Model: DigitalHumanModelAria, State: "pending", Seconds: 180, CreatedAt: time.Now()}, Tier: DigitalHumanTierD1, Size: "1080p", InputKind: DigitalHumanInputPortraitImage}

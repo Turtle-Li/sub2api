@@ -498,22 +498,22 @@ type OpenAIGatewayService struct {
 	ccMarginHits     ccMarginBuffer
 	stopDurableVideo func()
 
-	digitalHumanDispatcherFn func() *DigitalHumanDispatcher
-	dhCloseMu                sync.Mutex
-	dhClosed                 bool
-	dhWG                     sync.WaitGroup
-	dhReconcileCancel        context.CancelFunc
-	dhReconcileDone          chan struct{}
-	dhAlertMu                sync.Mutex
-	dhAlertSender            FeishuPaymentTextSender
-	dhAlertedAt              map[string]time.Time
-	dhLastCoinCheckAt        time.Time
-	dhCoinCheckActive        bool
+	digitalHumanDispatcherFn   func() *DigitalHumanDispatcher
+	dhCloseMu                  sync.Mutex
+	dhClosed                   bool
+	dhWG                       sync.WaitGroup
+	dhReconcileCancel          context.CancelFunc
+	dhReconcileDone            chan struct{}
+	dhAlertMu                  sync.Mutex
+	dhAlertSender              FeishuPaymentTextSender
+	dhAlertedAt                map[string]time.Time
+	dhLastCoinCheckAt          time.Time
+	dhCoinCheckActive          bool
 	dhHeyGenBalanceCheckedAt   time.Time
 	dhHeyGenBalanceCheckActive bool
-	dhLastViduCreditCheckAt  time.Time
-	dhViduCreditCheckActive  bool
-	dhNow                    func() time.Time
+	dhLastViduCreditCheckAt    time.Time
+	dhViduCreditCheckActive    bool
+	dhNow                      func() time.Time
 
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository

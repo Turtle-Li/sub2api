@@ -263,7 +263,8 @@ func TestViduTransportAndPollTimeout(t *testing.T) {
 		}
 		w.WriteHeader(503)
 	})
-	a := d.providers["vidu"].(*dhAdapter)
+	a, ok := d.providers["vidu"].(*dhAdapter)
+	require.True(t, ok)
 	a.transientBudget = time.Millisecond
 	_, err := d.Dispatch(t.Context(), viduTestRequest())
 	var e *DigitalHumanError
@@ -509,7 +510,9 @@ func TestViduHandoffResumesWithoutReplay(t *testing.T) {
 	c.ViduLowCreditsThreshold = 0
 	c.ViduDefaultResolution = "540p"
 	require.NoError(t, d.ReloadConfig(c))
-	d.providers["vidu"].(*dhAdapter).transientBudget = time.Millisecond
+	a, ok := d.providers["vidu"].(*dhAdapter)
+	require.True(t, ok)
+	a.transientBudget = time.Millisecond
 	gw, repo, _ := viduTestGateway(t, d)
 	job := DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{ID: "job", PublicID: "dhv_00000000000000000000000000000001", UserID: 42, Model: DigitalHumanModelNova, State: "pending", Seconds: 180, CreatedAt: time.Now()}, Tier: DigitalHumanTierC1, Size: "540p", InputKind: DigitalHumanInputPortraitImage}
 	require.NoError(t, repo.ReserveDigitalHumanJob(t.Context(), job, true))
