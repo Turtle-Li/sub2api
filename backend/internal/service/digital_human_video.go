@@ -1283,10 +1283,10 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 
 	if !job.IsSegmented && res != nil {
 		if (putProvider || res.OutputBytes > 0) && written != res.OutputBytes {
-			return "", fmt.Errorf("digital human output byte mismatch: expected %d, got %d", res.OutputBytes, written)
+			return "", fmt.Errorf("%w: digital human output byte mismatch: expected %d, got %d", errDHInvalidFilm, res.OutputBytes, written)
 		}
 		if (putProvider || res.OutputSHA256 != "") && !strings.EqualFold(actualSHA, res.OutputSHA256) {
-			return "", errors.New("digital human output sha256 mismatch")
+			return "", fmt.Errorf("%w: digital human output sha256 mismatch", errDHInvalidFilm)
 		}
 	}
 

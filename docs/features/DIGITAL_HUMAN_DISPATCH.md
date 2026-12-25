@@ -55,11 +55,12 @@
      - 0 消耗验证 Key 与余量：`DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... go test -tags=manual -v -run TestRunningHubLiveAccountProbe ./internal/service`
      - 单次真机任务实测（消耗算力，需显式二次确认）：`DIGITAL_HUMAN_RUNNINGHUB_LIVE_CONFIRM=1 DIGITAL_HUMAN_RUNNINGHUB_API_KEY=... ... go test -tags=manual -v -run TestRunningHubLiveDispatch ./internal/service`
 3. **防重放铁律、超时保障与自动对账**：
-   - 只有明确未提交或容量拒绝才可切换（如 421 队列满、429、无回执的 Modal 纯文本 500/503、UNSUPPORTED_INPUT）。有回执优先，付费 POST 断连或结果不明绝不重发。Modal/PPIO 受理后每次 GET 独立限时 20s，间隔 5→10→15s；5xx、429、传输异常及 unknown 连续容忍 10min，queued/running/processing/uploading 等有效进度清零。HTTP 200 明确 failed、取消或确认无产出直接退费，不再降级或报待核查。
-   - 默认 `colab_request_timeout_seconds=1020`、`modal_timeout_seconds=3300`、`runninghub_timeout_seconds=3600`。默认三渠道全开单段 2h28m（硬上限 2h51m），长片按批次估算、最多 4h。付费提交前保留完整渠道预算 + 2min，不足则 DEADLINE_INSUFFICIENT。Modal 与 extended Colab 下发剩余时间减 60s 的 `deadline_sec`，旧 compat 保持严格字段集。每次尝试重签私有输入，独立签发 3h 输出 `u<uid>/<jobID>/attempt_<tag>_a<n>_<uuid>.mp4`，禁止把其他尝试的对象或公网 URL 当成私有输出。
+   - 只有明确未提交或容量拒绝才可切换（如 421 队列满、429、无回执的 Modal 纯文本 500/503、UNSUPPORTED_INPUT）。有回执优先，付费 POST 断连或结果不明绝不重发。Modal/PPIO 受理后每次 GET 独立限时 20s，间隔 5→10→15s；5xx、429、传输异常及 unknown 连续容忍 10min，queued/running/processing/uploading 等有效进度清零。HTTP 200 明确 failed、取消或确认无产出且没有 Modal 已上传证据时才直接退费，不再降级。
+   - 默认 `colab_request_timeout_seconds=1020`、`modal_timeout_seconds=3300`、`runninghub_timeout_seconds=3600`。默认三渠道全开单段 2h28m（硬上限 2h51m），长片按批次估算、最多 4h。付费提交前保留完整渠道预算 + 2min，不足则 DEADLINE_INSUFFICIENT。仅 Modal 下发剩余时间减 60s 的 `deadline_sec`。Colab `compat` 和 `extended` 的 `LipsyncRequest` 都禁止此字段；由调度器 `driver.py` 在转发给 daemon 时计算，否则请求会被 422 拒绝。每次尝试重签私有输入，独立签发 3h 输出 `u<uid>/<jobID>/attempt_<tag>_a<n>_<uuid>.mp4`，禁止把其他尝试的对象或公网 URL 当成私有输出。
    - 执行实例每 60s 续约；无心跳超过 5min 时对账器用 FOR UPDATE SKIP LOCKED 接管，旧 NULL 心跳行回退原 next_poll_at / updated_at 判定。只有提交栅栏前且无回执才按未受理退费；已越栅栏而无回执须核查，绝不凭空推断未计费。有回执的单段轮询或执行超时进入 `review_reason=handoff_poll`，保留冻结、提示后台续查，不作故障报警。每分钟回查，禁止回放 POST。
    - `StartDigitalHumanReconciler` 启动即同步账本，默认每 60s 扫描，单轮及单笔领取租约各 15min。补单归档从 WithoutCancel 派生独立 10min 上下文，Copy 最多 60s。常规运行中、查询异常、人工核查按 1/5/15min 退避。余额独立探测，成功后 30min 内不重复，默认不足 200 RH 币提醒。
-   - 单段 RunningHub 与 Modal 受理即落库。RunningHub 回查需所有非空 taskId 一致；成功须有有效视频，明确失败、取消、超时、过期或无冲突且无输出的 1006 才可退款。805、1504、未知错误、冲突或查询异常保留冻结并告警。Modal 明确终态失败退款；`lost` 或 `unknown` 超过 `created_at + executeTimeout + 2h` 时先核对本单私有输出，可信中转摘要可直接复制，否则读取并验证大小、容器、计算 SHA-256。确无有效成片按 `MODAL_LOST` 退费；越权、存储不可用或归档结果不明保留冻结。已有同用户/任务/回执归档优先，校验对象路径、有效期、大小和 SHA-256 后才结算。无有效归档不能交付；数字人成片上限 300 MB。
+   - 单段 RunningHub 与 Modal 受理即落库。RunningHub 回查需所有非空 taskId 一致；成功须有有效视频，明确失败、取消、超时、过期或无冲突且无输出的 1006 才可退款。805、1504、未知错误、冲突或查询异常保留冻结并告警。Modal `lost` 或 `unknown` 超过 `created_at + executeTimeout + 2h` 时先核对本单私有输出，可信中转摘要可直接复制，否则读取并验证大小、容器、计算 SHA-256。只有无已上传证据且确无有效成片时才按 `MODAL_LOST` 退费；越权、存储不可用或归档结果不明保留冻结。已有同用户/任务/回执归档优先，校验对象路径、有效期、大小和 SHA-256 后才结算。无有效归档不能交付；数字人成片上限 300 MB。
+   - **Modal v2 已上传优先**：同步或轮询 HTTP 200 的 `failed/error/cancelled/canceled/no_output` 若带 `output_uploaded:true`，按 `POST_UPLOAD_FAILURE` 保留冻结，回查视为 `unknown`。单段对账不等过期就按持久化 `staged_output_key` 校验并尝试归档，成功后结算并同步月账本。缺失、无效或存储故障均告警待重试；即使原为 `handoff_poll`，也应记录已上传证据，后续 `lost` 不得覆盖该证据或触发退款。
 4. **长视频（61–180 秒）与阶梯定价**：
    - 所有订单派发前以解码后的音频样本核验时长；向上取整不得超过申报秒数，180 秒端点允许 250 ms 容器误差。默认前 60 秒原价，超出部分按 `long_clip_surcharge_multiplier=1.25`；90 秒为 97.5 个计费秒，180 秒为 210 个。倍率 1.0 表示原价。重叠和补帧不另向用户计费。
    - V2V 使用连续正反底片、默认 400 ms 重叠、并发上限默认 2；A1 含重叠的实际窗口按 16 帧补齐。I2V 使用 200 ms 重叠和尾帧接力。按帧裁剪或复制尾帧，依绝对帧位置 `xfade`，使用 `signalstats` 校正亮度，回灌母带音轨，核验音视频时长和目标尺寸。
@@ -67,7 +68,8 @@
 5. **迁移与故障恢复（本轮本地待复审，并非上线记录）**：
    - 另批发布前按顺序核验前向迁移：`fork_202612220100_digital_human_video_jobs.sql` → `fork_202612230100_digital_human_long_clips_and_segments.sql` → `fork_202612240100_digital_human_staged_output_key.sql` → `fork_202612250010_digital_human_activity_observability.sql` → `fork_202612250100_digital_human_reliability.sql`。新版本依赖 owner_instance、heartbeat_at、failure_category、failure_stage、upstream_error_code 和 digital_human_upload_receipts；不可回删旧列或在途回执。
    - 父单保存计划和母带时长，各段单独保存渠道、回执、窗口、成本和暂存键。某段失败只停止新段，等待已派发段收口。零受理，或已受理段全部明确失败且无成功/不确定段，可整单退费；部分成功或仍不确定保留冻结、暂存并告警。补单只读观察子任务，不能凭单个回执结算父单；仅完整合片可交付。
-   - 失败归因限定 upstream_capacity / upstream_runtime / transfer_network / our_code / user_input。Ops 事件和活动日志只记录脱敏渠道、阶段与协议错误码，不保存原始异常、签名或凭据。活动记录允许 review(5) → succeeded(2)/failed(3)，按创建小时冲销旧桶并计入新桶一次；旧视频 2 升为数字人 7 时，冲销归原视频分类，终态归数字人。
+   - 失败归因限定 upstream_capacity / upstream_runtime / transfer_network / our_code / user_input。Modal/Colab v2 只接受 `dhSafeStage`、`dhSafeUpstreamCode` 和 `dhAllowedLogErrorCodes` 的固定枚举，不保存原始异常、签名或凭据。`MODAL_NO_FACE_DETECTED` 属输入问题，提交、查询、状态、管线、权重不可用及 `COLAB_DH_DUPLICATE` 属容量问题；上传下载错误或对应的 `inftalk_*` / `latentsync_*` 阶段属传输问题，推理、编码、OOM、`MODAL_DEADLINE_EXCEEDED` 等默认属运行时问题。
+   - 活动日志保留 open(1/4) 扫描，另按 `idx_media_activity_failures` 顺序有界轮扫近 30 天带资源 ID 的 review(5)，仅限操作 1/2/4/7。业务表明确结案才纠偏到 2/3；未找到、进行中、待核查均跳过，不重写为 `RECONCILE_STALE`。锁定创建时间和 ID 对应的旧 5 行，同一事务按原 UTC 创建小时冲销旧桶并计入新桶（含重复次数、金额、时长）；旧视频 2 升为数字人 7 时冲销归原视频分类。并发已结案行不重复计数。
 
 ## 东京上传与同桶归档（本地实现，默认关闭）
 

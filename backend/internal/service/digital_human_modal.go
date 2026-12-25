@@ -40,11 +40,21 @@ func (a *dhAdapter) modal(ctx context.Context, r DigitalHumanRequest) (*DigitalH
 	return a.finishOrPollWorker(ctx, endpoint, a.cfg.ModalToken, out, r.OutputPutURL, r.outputStageKey, r.onSubmission)
 }
 
+const dhPostUploadFailure = "POST_UPLOAD_FAILURE"
+
+func dhOutputUploaded(out dhResponse) bool {
+	var v struct {
+		Uploaded bool `json:"output_uploaded"`
+	}
+	return json.Unmarshal(out.body, &v) == nil && v.Uploaded
+}
+
 // ModalTaskSnapshot represents a single read-only GET /status/{job_id} observation.
 type ModalTaskSnapshot struct {
-	Failure *DigitalHumanError
-	State   string // "running", "completed", "failed", "lost", "unknown"
-	Result  *DigitalHumanResult
+	OutputUploaded bool
+	Failure        *DigitalHumanError
+	State          string // "running", "completed", "failed", "lost", "unknown"
+	Result         *DigitalHumanResult
 }
 
 // QueryModalTask observes an already-accepted Modal FunctionCall by job ID via
@@ -88,32 +98,33 @@ func (d *DigitalHumanDispatcher) QueryModalTask(ctx context.Context, jobID strin
 	if out.status != http.StatusOK {
 		return &ModalTaskSnapshot{State: "unknown"}, nil
 	}
-	var statusBody struct {
-		Status string `json:"status"`
+	snap := &ModalTaskSnapshot{State: "unknown", OutputUploaded: dhOutputUploaded(out)}
+	status := dhStatus(out)
+	if dhWorkerFailed(status) {
+		if snap.OutputUploaded {
+			snap.Failure = adapter.failure(dhPostUploadFailure, jobID)
+		} else {
+			snap.State, snap.Failure = "failed", adapter.terminalFailure(out)
+		}
+		return snap, nil
 	}
-	if json.Unmarshal(out.body, &statusBody) != nil {
-		return &ModalTaskSnapshot{State: "unknown"}, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(statusBody.Status)) {
+	switch status {
 	case "running", "queued", "pending", "processing", "uploading":
-		return &ModalTaskSnapshot{State: "running"}, nil
-	case "failed", "error", "cancelled", "canceled", "no_output":
-		return &ModalTaskSnapshot{State: "failed", Failure: adapter.terminalFailure(out)}, nil
+		snap.State = "running"
 	case "lost":
-		return &ModalTaskSnapshot{State: "lost"}, nil
+		snap.State = "lost"
 	case "completed", "succeeded", "success":
 		res, parseErr := adapter.workerResult(out, "")
 		if parseErr != nil {
-			return &ModalTaskSnapshot{State: "unknown"}, parseErr
+			return snap, parseErr
 		}
 		res.Provider = "modal"
 		if res.ExternalJobID == "" {
 			res.ExternalJobID = jobID
 		}
-		return &ModalTaskSnapshot{State: "completed", Result: res}, nil
-	default:
-		return &ModalTaskSnapshot{State: "unknown"}, nil
+		snap.State, snap.Result = "completed", res
 	}
+	return snap, nil
 }
 
 func modalBillingURL(endpointURL, explicitBillingURL string) (string, error) {

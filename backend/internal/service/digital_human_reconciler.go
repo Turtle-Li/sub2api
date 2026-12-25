@@ -339,18 +339,50 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 	snap, err := dispatcher.QueryModalTask(queryCtx, job.NativeID)
 	stopQuery()
 	expired := !job.CreatedAt.IsZero() && !now.Before(job.CreatedAt.Add(s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind)+2*time.Hour))
-	if snap != nil && (snap.State == "lost" || snap.State == "unknown" && expired) {
+	// An earlier positive PUT receipt remains evidence even if a later GET loses it.
+	uploaded := job.FailureCode == dhPostUploadFailure || snap != nil && snap.OutputUploaded
+	lost := snap != nil && (snap.State == "lost" || snap.State == "unknown" && expired)
+	markPostUploadReview := func() {
+		// A handoff is no longer routine polling: surface the discrepancy and
+		// retain the receipt across retries, including a subsequent lost status.
+		job.ReviewReason = "dispatch_uncertain"
+		reviewCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		if job.FailureCode != dhPostUploadFailure {
+			if _, saveErr := repo.ReviewDigitalHumanJob(reviewCtx, job.ID, "modal", job.NativeID, job.ReviewReason, dhPostUploadFailure, "数字人任务待核实，费用仍在冻结中，请勿重复提交"); saveErr != nil {
+				slog.Warn("digital human modal upload evidence write failed", "job_id", job.ID, "error", saveErr)
+			}
+		}
+		s.dhUnknownAlert(reviewCtx, job, summary)
+	}
+	if (uploaded || lost) && (snap == nil || snap.State != "completed") {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		defer cancel()
-		key, archiveErr := s.recoverLostModal(archiveCtx, job)
-		if archiveErr != nil {
-			return
-		} // storage/network failure is not evidence of absence
-		if key != "" {
+		var result *DigitalHumanResult
+		if snap != nil {
+			result = snap.Result
+		}
+		key, archiveErr := s.recoverLostModal(archiveCtx, job, result)
+		if archiveErr == nil && key != "" {
 			job.EstimatedCostUSD = dhModalReserveUSD(dispatcher.Config(), dhEngineForTier(job.Tier))
+			if result != nil {
+				job.BilledSec = result.BilledSec
+				job.EstimatedCostUSD = dhEffectiveModalCostUSD(dispatcher.Config(), dhEngineForTier(job.Tier), job.BilledSec, result.EstimatedCostUSD)
+			}
+			beforeRecovered := summary.Recovered
 			s.finishRecoveredDH(archiveCtx, repo, job, key, summary)
+			if summary.Recovered > beforeRecovered && job.StagedOutputKey != "" && s.mediaCloud != nil {
+				s.mediaCloud.DeleteDigitalHumanStaging(context.WithoutCancel(ctx), []string{job.StagedOutputKey})
+			}
 			s.syncModalMonthlySpendFromLedger(archiveCtx, repo, dispatcher, now)
 			return
+		}
+		if uploaded {
+			markPostUploadReview()
+			return
+		}
+		if archiveErr != nil {
+			return // storage/network failure is not evidence of absence
 		}
 		snap = &ModalTaskSnapshot{State: "failed", Failure: &DigitalHumanError{Provider: "modal", RefundEligible: true, Code: "MODAL_LOST", Stage: "reconcile", UpstreamCode: "MODAL_LOST"}}
 		err = nil
@@ -385,6 +417,9 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 		cancel()
 		if archErr != nil || mediaKey == "" {
 			slog.Warn("digital human modal reconcile archive failed", "public_id", job.PublicID, "job_id", job.NativeID, "error", archErr)
+			if uploaded && (errors.Is(archErr, ErrStudioThumbnailObjectMissing) || errors.Is(archErr, ErrBatchImageDeliveryObjectMissing) || errors.Is(archErr, errDHInvalidFilm)) {
+				markPostUploadReview()
+			}
 			return
 		}
 		effectiveCostUSD := dhEffectiveModalCostUSD(dispatcher.Config(), dhEngineForTier(job.Tier), snap.Result.BilledSec, snap.Result.EstimatedCostUSD)
@@ -425,7 +460,7 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 
 // Only an absent/invalid film permits a lost-task refund. A storage outage,
 // ambiguous archive commit or foreign key keeps the hold for the next pass.
-func (s *OpenAIGatewayService) recoverLostModal(ctx context.Context, job *DigitalHumanVideoJob) (string, error) {
+func (s *OpenAIGatewayService) recoverLostModal(ctx context.Context, job *DigitalHumanVideoJob, result *DigitalHumanResult) (string, error) {
 	if job.StagedOutputKey == "" {
 		return "", nil
 	}
@@ -433,7 +468,7 @@ func (s *OpenAIGatewayService) recoverLostModal(ctx context.Context, job *Digita
 	if err != nil {
 		return "", err
 	}
-	media, err := s.archiveDigitalHumanResult(ctx, *job, nil, key)
+	media, err := s.archiveDigitalHumanResult(ctx, *job, result, key)
 	if errors.Is(err, ErrStudioThumbnailObjectMissing) || errors.Is(err, ErrBatchImageDeliveryObjectMissing) || errors.Is(err, errDHInvalidFilm) {
 		return "", nil
 	}

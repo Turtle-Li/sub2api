@@ -2,6 +2,8 @@ package repository
 
 import (
 	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,11 +188,127 @@ func TestReconcileOpenBatchStaleReviewUsesCreatedAtBucket(t *testing.T) {
 	mock.ExpectQuery(`SELECT h\.hold_ref`).WillReturnRows(sqlmock.NewRows([]string{"hold_ref", "team_id", "principal_user_id", "member_user_id", "held_amount"}))
 	mock.ExpectQuery(`SELECT v\.id, v\.public_id`).WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "user_id", "actor_uid", "team_id", "api_key_id", "enrollment_operation_id", "upstream_voice_id", "preferred_name", "target_model"}))
 
+	mock.ExpectQuery(reviewScanPattern).WillReturnRows(reviewRows())
 	r := &mediaActivityRepository{db: db}
 	updated, err := r.ReconcileOpenBatch(t.Context(), 2*time.Minute, 50)
 	require.NoError(t, err)
 	require.Equal(t, 1, updated)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+const reviewScanPattern = `FROM media_activity_logs WHERE status = 5 AND operation IN \(1, 2, 4, 7\) AND resource_id <> '' AND created_at >= NOW\(\) - INTERVAL '30 days'.*ORDER BY operation, created_at DESC, id DESC LIMIT \$4`
+const reviewUpdatePattern = `WITH prior AS .*WHERE created_at=\$10 AND id=\$11 AND status = 5 FOR UPDATE\) UPDATE media_activity_logs SET status=\$1, operation=\$12,.*FROM prior WHERE id=old_id AND created_at=old_created AND status = 5 RETURNING .*old_status,old_code,old_charge,old_duration,repeat_count,old_operation`
+
+func reviewRows() *sqlmock.Rows {
+	return sqlmock.NewRows(strings.Fields("id created uid source op rid raw_op"))
+}
+
+func TestMediaActivityReconcileResolvedReviews(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	r := &mediaActivityRepository{db: db}
+	created := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
+	bucket := created.Truncate(time.Hour)
+	cols := strings.Fields("source op status code charged duration created old_status old_code old_charge old_duration repeat_count old_operation")
+	m.ExpectQuery(`WHERE status IN \(1, 4\)`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	m.ExpectQuery(`SELECT h\.hold_ref`).WillReturnRows(sqlmock.NewRows([]string{"hold_ref"}))
+	m.ExpectQuery(`SELECT v\.id, v\.public_id`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	m.ExpectQuery(reviewScanPattern).WithArgs(0, time.Time{}, 0, 10).WillReturnRows(reviewRows().
+		AddRow(11, created, 89, 1, 7, "studio-ok", 2).
+		AddRow(10, created, 89, 1, 7, "studio-failed", 7).
+		AddRow(9, created, 89, 1, 7, "studio-generic", 7))
+	for _, tc := range []struct {
+		id, oldOp, status, refund  int
+		rid, state, code, currency string
+		charge                     float64
+	}{
+		{11, 2, 2, 0, "studio-ok", "completed", "", "CNY", 3.5},
+		{10, 7, 3, 2, "studio-failed", "failed", "MODAL_NO_FACE_DETECTED", "", 0},
+		{9, 7, 3, 2, "studio-generic", "failed", "JOB_FAILED", "", 0},
+	} {
+		m.ExpectQuery(`FROM video_studio_jobs`).WithArgs(89, tc.rid).WillReturnRows(sqlmock.NewRows(strings.Fields("state review charge currency")).AddRow(tc.state, false, tc.charge, "CNY"))
+		if tc.status == 3 {
+			failure := tc.code
+			if failure == "JOB_FAILED" {
+				failure = ""
+			}
+			m.ExpectQuery(`SELECT failure_code FROM digital_human_video_jobs WHERE user_id=\$1 AND state='failed'`).WithArgs(89, tc.rid).WillReturnRows(sqlmock.NewRows([]string{"failure_code"}).AddRow(failure))
+		}
+		m.ExpectBegin()
+		m.ExpectQuery(reviewUpdatePattern).WithArgs(tc.status, 0, tc.code, "", tc.charge, tc.currency, tc.refund, sqlmock.AnyArg(), 0, created, tc.id, 7).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(1, 7, tc.status, tc.code, tc.charge, 8200, created, 5, "BILLING_REVIEW", 1.25, 4500, 3, tc.oldOp))
+		m.ExpectExec(`INSERT INTO media_activity_hourly .*ON CONFLICT`).WithArgs(
+			bucket, 1, tc.oldOp, 5, "BILLING_REVIEW", -1, -3, -1.25, -4500,
+			bucket, 1, 7, tc.status, tc.code, 1, 3, tc.charge, 8200).WillReturnResult(sqlmock.NewResult(0, 2))
+		m.ExpectCommit()
+	}
+	n, err := r.ReconcileOpenBatch(t.Context(), time.Minute, 10)
+	require.NoError(t, err)
+	require.Equal(t, 3, n)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestMediaActivityReviewSkipsUnresolvedAndAdvances(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	r := &mediaActivityRepository{db: db}
+	created := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	m.ExpectQuery(reviewScanPattern).WithArgs(0, time.Time{}, 0, 5).WillReturnRows(reviewRows().
+		AddRow(5, created, 89, 1, 1, "image", 1).
+		AddRow(4, created, 89, 1, 2, "review", 2).
+		AddRow(3, created, 89, 1, 2, "uncertain", 2).
+		AddRow(2, created, 89, 1, 2, "missing", 2).
+		AddRow(1, created, 89, 1, 7, "dh", 2))
+	m.ExpectQuery("FROM batch_image_jobs").WithArgs(89, "image").WillReturnRows(sqlmock.NewRows(strings.Fields("state err cost currency")).AddRow("running", "", nil, ""))
+	cols := strings.Fields("state review charge currency")
+	m.ExpectQuery("FROM video_studio_jobs").WithArgs(89, "review").WillReturnRows(sqlmock.NewRows(cols).AddRow("failed", true, 0, ""))
+	m.ExpectQuery("FROM video_studio_jobs").WithArgs(89, "uncertain").WillReturnRows(sqlmock.NewRows(cols).AddRow("uncertain", false, nil, ""))
+	m.ExpectQuery("FROM video_studio_jobs").WithArgs(89, "missing").WillReturnError(sql.ErrNoRows)
+	m.ExpectQuery("FROM digital_human_video_jobs").WithArgs(89, "missing").WillReturnError(sql.ErrNoRows)
+	m.ExpectQuery("FROM video_studio_jobs").WithArgs(89, "dh").WillReturnError(sql.ErrNoRows)
+	m.ExpectQuery("FROM digital_human_video_jobs").WithArgs(89, "dh").WillReturnRows(sqlmock.NewRows(cols).AddRow("review", true, 3, "CNY"))
+	m.ExpectQuery(reviewScanPattern).WithArgs(2, created, 1, 5).WillReturnRows(reviewRows().AddRow(6, created, 89, 1, 4, "bgm", 4))
+	m.ExpectQuery("FROM canvas_bgm_jobs").WithArgs(89, "bgm").WillReturnRows(sqlmock.NewRows(strings.Fields("state hold actual currency")).AddRow("unknown", 1, 0, "CNY"))
+	m.ExpectQuery(reviewScanPattern).WithArgs(0, time.Time{}, 0, 5).WillReturnRows(reviewRows())
+	for range 3 {
+		n, err := r.reconcileResolvedReviewBatch(t.Context(), 5)
+		require.NoError(t, err)
+		require.Zero(t, n)
+	}
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestMediaActivityReviewRaceAndRollupFailure(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	r := &mediaActivityRepository{db: db}
+	created := time.Now().UTC().Add(-48 * time.Hour)
+	rollupErr := errors.New("rollup unavailable")
+	for _, raced := range []bool{true, false} {
+		m.ExpectQuery(reviewScanPattern).WillReturnRows(reviewRows().AddRow(1, created, 89, 1, 4, "bgm", 4))
+		m.ExpectQuery("FROM canvas_bgm_jobs").WithArgs(89, "bgm").WillReturnRows(sqlmock.NewRows(strings.Fields("state hold actual currency")).AddRow("completed", 5, 3, "CNY"))
+		m.ExpectBegin()
+		rows := sqlmock.NewRows(strings.Fields("source op status code charged duration created old_status old_code old_charge old_duration repeat_count old_operation"))
+		if !raced {
+			rows.AddRow(1, 4, 2, "", 3, 400, created, 5, "BGM_REVIEW", 0, 20, 1, 4)
+		}
+		m.ExpectQuery(reviewUpdatePattern).WillReturnRows(rows)
+		if !raced {
+			m.ExpectExec(`INSERT INTO media_activity_hourly`).WillReturnError(rollupErr)
+		}
+		m.ExpectRollback()
+		n, err := r.reconcileResolvedReviewBatch(t.Context(), 10)
+		require.Zero(t, n)
+		if raced {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, rollupErr)
+		}
+	}
+	require.NoError(t, m.ExpectationsWereMet())
 }
 
 func TestMediaActivityStats_24hUsesRawExactBounds(t *testing.T) {

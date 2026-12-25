@@ -118,6 +118,7 @@ func TestDigitalHumanActivityTerminalAndReconcile(t *testing.T) {
 	m.ExpectExec("INSERT INTO media_activity_hourly").WithArgs(now.Truncate(time.Hour), 1, 7, 2, "", 1, 1, 3.5, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectQuery(`SELECT h\.hold_ref`).WillReturnRows(sqlmock.NewRows([]string{"hold_ref"}))
 	m.ExpectQuery(`SELECT v\.id, v\.public_id`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	m.ExpectQuery(reviewScanPattern).WillReturnRows(reviewRows())
 	n, err := r.ReconcileOpenBatch(t.Context(), time.Minute, 10)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)

@@ -379,7 +379,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		    provider=COALESCE(NULLIF($3,''), provider),
 		    native_id=COALESCE(NULLIF($4,''), native_id),
 		    media_object_key=COALESCE(NULLIF($5,''), media_object_key),
-		    review_reason=$6, next_poll_at=NOW(),
+		    review_reason=$6, next_poll_at=CASE WHEN state='review' AND $2='review' THEN next_poll_at ELSE NOW() END,
 		    failure_code=$7,
 		    failure_message=$8, failure_category=$11,failure_stage=$12,upstream_error_code=$13,
 		    billed_sec=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.billed_sec) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),billed_sec) WHEN $9::double precision > 0 THEN $9 ELSE billed_sec END,

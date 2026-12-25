@@ -27,6 +27,13 @@ func (a *dhAdapter) finishOrPollWorker(
 ) (*DigitalHumanResult, error) {
 	if out.status != 202 {
 		if out.status == 200 && dhWorkerFailed(dhStatus(out)) {
+			if a.name == "modal" && dhOutputUploaded(out) {
+				// A synchronous reply bypasses the 202 receipt recorder below.
+				if out.id != "" && onSubmission != nil && onSubmission(a.name, out.id, stageKey) != nil {
+					return nil, a.failure("SUBMISSION_PERSIST_FAILED", out.id)
+				}
+				return nil, a.failure(dhPostUploadFailure, out.id)
+			}
 			return nil, a.terminalFailure(out)
 		}
 		return a.workerResult(out, fallbackOutputURL)
@@ -102,6 +109,9 @@ func (a *dhAdapter) finishOrPollWorker(
 			case status == "lost" && a.name == "modal" && reply.status == 200:
 				return nil, a.failure("MODAL_LOST", id)
 			case dhWorkerFailed(status) && reply.status == 200:
+				if a.name == "modal" && dhOutputUploaded(reply) {
+					return nil, a.failure(dhPostUploadFailure, id)
+				}
 				return nil, a.terminalFailure(reply)
 			case status == "queued" || status == "running" || status == "pending" || status == "uploading" || status == "processing":
 				since = time.Time{}

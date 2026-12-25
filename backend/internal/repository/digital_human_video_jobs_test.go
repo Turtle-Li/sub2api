@@ -25,6 +25,13 @@ func TestDigitalHumanReviewLeaseAndReceiptCAS(t *testing.T) {
 	lease := time.Now()
 	mock.ExpectExec(`UPDATE digital_human_video_jobs SET next_poll_at=.*WHERE id=\$1 AND state='review' AND next_poll_at=\$2`).WithArgs("parent", lease, 60.0).WillReturnResult(sqlmock.NewResult(0, 0))
 	require.NoError(t, ledger.RescheduleDigitalHumanReview(ctx, "parent", lease, time.Minute))
+	// Recording new upload evidence must not reset the claimed review lease.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`UPDATE digital_human_video_jobs SET state=\$2,.*next_poll_at=CASE WHEN state='review' AND \$2='review' THEN next_poll_at ELSE NOW\(\) END,.*failure_code=\$7`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectRollback()
+	saved, err := ledger.ReviewDigitalHumanJob(ctx, "parent", "modal", "fc-1", "dispatch_uncertain", "POST_UPLOAD_FAILURE", "")
+	require.NoError(t, err)
+	require.False(t, saved)
 	mock.ExpectExec(`UPDATE digital_human_video_segments SET provider=.*staged_output_key=.*state='planned'`).WithArgs("parent", 1, "runninghub", "part2", "").WillReturnResult(sqlmock.NewResult(0, 0))
 	require.Error(t, ledger.RecordDigitalHumanSubmission(ctx, "parent", 1, "runninghub", "part2", ""))
 	applied, err := ledger.CompleteDigitalHumanJob(ctx, "parent", "runninghub", "part2", "", 0, 0)

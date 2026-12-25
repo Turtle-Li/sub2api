@@ -211,6 +211,41 @@ func TestDigitalHumanClearRefusalsAndMissingConfig(t *testing.T) {
 	require.EqualValues(t, 3, calls.Load())
 }
 
+func TestDigitalHumanColabDeadlineIsSchedulerInternal(t *testing.T) {
+	for _, mode := range []string{"compat", "extended"} {
+		for _, provider := range []string{"colab_big", "colab_l4"} {
+			t.Run(mode+"/"+provider, func(t *testing.T) {
+				bodies := make(chan map[string]any, 1)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					bodies <- body
+					_, _ = io.WriteString(w, `{"duration_sec":5,"bytes":42,"sha256":"`+strings.Repeat("a", 64)+`"}`)
+				}))
+				defer srv.Close()
+				c := dhTestConfig(srv.URL)
+				c.ColabProtocolMode = mode
+				a := &dhAdapter{cfg: &c, name: provider}
+				req := dhTestRequest()
+				if provider == "colab_l4" {
+					req.Engine = DigitalHumanLatentSync
+				}
+				_, err := a.colab(t.Context(), req)
+				require.NoError(t, err)
+				body := <-bodies
+				require.NotContains(t, body, "deadline_sec")
+				if mode == "extended" {
+					require.Contains(t, body, "gpu_tier")
+				} else {
+					require.Contains(t, body, "chunk_seconds")
+				}
+			})
+		}
+	}
+}
+
 func TestDigitalHumanColabLipsyncContractAndA1Defaults(t *testing.T) {
 	var seenA1, seenTimeout atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

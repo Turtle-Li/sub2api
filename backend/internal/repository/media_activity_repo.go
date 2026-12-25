@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,7 +19,14 @@ import (
 )
 
 type mediaActivityRepository struct {
-	db *sql.DB
+	db           *sql.DB
+	reviewCursor atomic.Pointer[mediaActivityReviewCursor]
+}
+
+type mediaActivityReviewCursor struct {
+	operation int16
+	createdAt time.Time
+	id        int64
 }
 
 func NewMediaActivityRepository(db *sql.DB) service.MediaActivityRepository {
@@ -131,19 +139,60 @@ const mediaActivitySafeDurationExpr = `CASE WHEN $9 > 0 THEN $9 ELSE LEAST(21474
 // Lock and return the prior bucket in the same statement. A replay after
 // reconciliation no longer matches, so it cannot reverse a review twice.
 func mediaActivityTerminalQuery(predicate, operationExpr string) string {
+	return mediaActivityTransitionQuery(predicate+` AND (status IN (1,4) OR (status=5 AND $1::smallint IN (2,3)))`, operationExpr, `status=old_status`)
+}
+
+func mediaActivityTransitionQuery(predicate, operationExpr, statusGuard string) string {
 	return `WITH prior AS (SELECT id AS old_id,created_at AS old_created,operation AS old_operation,status AS old_status,
  error_code AS old_code,COALESCE(charged_amount,0)::double precision AS old_charge,duration_ms AS old_duration
- FROM media_activity_logs WHERE ` + predicate + `
- AND (status IN (1,4) OR (status=5 AND $1::smallint IN (2,3))) FOR UPDATE)
+ FROM media_activity_logs WHERE ` + predicate + ` FOR UPDATE)
  UPDATE media_activity_logs SET status=$1, operation=` + operationExpr + `,
  http_status=CASE WHEN $2>0 THEN $2 ELSE http_status END,
  error_code=CASE WHEN old_status=5 OR $3<>'' THEN $3 ELSE error_code END,
  error_detail=CASE WHEN old_status=5 OR $4<>'' THEN $4 ELSE error_detail END,
  charged_amount=COALESCE($5,charged_amount),currency=CASE WHEN $6<>'' THEN $6 ELSE currency END,
  refund_state=$7,finished_at=$8,duration_ms=` + mediaActivitySafeDurationExpr + `,updated_at=NOW()
- FROM prior WHERE id=old_id AND created_at=old_created AND status=old_status
+ FROM prior WHERE id=old_id AND created_at=old_created AND ` + statusGuard + `
  RETURNING source,operation,status,error_code,COALESCE(charged_amount,0)::double precision,duration_ms,created_at,
  old_status,old_code,old_charge,old_duration,repeat_count,old_operation`
+}
+
+func scanMediaActivityTransition(rows *sql.Rows, fallbackTime time.Time, deltas []service.MediaActivityHourlyDelta) ([]service.MediaActivityHourlyDelta, int, error) {
+	defer func() { _ = rows.Close() }()
+	matched := 0
+	for rows.Next() {
+		var src, op, st, oldStatus, oldOperation int16
+		var oldCode string
+		var oldCharge float64
+		var oldDuration, repeat int64
+		var errCode string
+		var charged float64
+		var durMs int32
+		var createdAt time.Time
+		if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &createdAt, &oldStatus, &oldCode, &oldCharge, &oldDuration, &repeat, &oldOperation); err != nil {
+			return deltas, matched, err
+		}
+		matched++
+		ts := fallbackTime
+		if !createdAt.IsZero() {
+			ts = createdAt.UTC()
+		}
+		if oldStatus == service.MediaActivityStatusReview {
+			deltas = append(deltas, service.MediaActivityHourlyDelta{BucketHour: ts.Truncate(time.Hour), Source: src, Operation: oldOperation, Status: oldStatus, ErrorCode: oldCode, RequestCount: -1, RepeatSum: -repeat, ChargedSum: -oldCharge, DurationMsSum: -max(0, oldDuration)})
+		}
+		deltas = append(deltas, service.MediaActivityHourlyDelta{
+			BucketHour:    ts.Truncate(time.Hour),
+			Source:        src,
+			Operation:     op,
+			Status:        st,
+			ErrorCode:     errCode,
+			RequestCount:  1,
+			RepeatSum:     repeat,
+			ChargedSum:    charged,
+			DurationMsSum: max(0, int64(durMs)),
+		})
+	}
+	return deltas, matched, rows.Err()
 }
 
 func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updates []service.MediaActivityTerminalUpdate) ([]service.MediaActivityHourlyDelta, error) {
@@ -152,44 +201,6 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 	}
 	deltas := make([]service.MediaActivityHourlyDelta, 0, len(updates))
 	var lastErr error
-
-	scanReturning := func(rows *sql.Rows, fallbackTime time.Time) (int, error) {
-		defer func() { _ = rows.Close() }()
-		matched := 0
-		for rows.Next() {
-			var src, op, st, oldStatus, oldOperation int16
-			var oldCode string
-			var oldCharge float64
-			var oldDuration, repeat int64
-			var errCode string
-			var charged float64
-			var durMs int32
-			var createdAt time.Time
-			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &createdAt, &oldStatus, &oldCode, &oldCharge, &oldDuration, &repeat, &oldOperation); err != nil {
-				return matched, err
-			}
-			matched++
-			ts := fallbackTime
-			if !createdAt.IsZero() {
-				ts = createdAt.UTC()
-			}
-			if oldStatus == service.MediaActivityStatusReview {
-				deltas = append(deltas, service.MediaActivityHourlyDelta{BucketHour: ts.Truncate(time.Hour), Source: src, Operation: oldOperation, Status: oldStatus, ErrorCode: oldCode, RequestCount: -1, RepeatSum: -repeat, ChargedSum: -oldCharge, DurationMsSum: -max(0, oldDuration)})
-			}
-			deltas = append(deltas, service.MediaActivityHourlyDelta{
-				BucketHour:    ts.Truncate(time.Hour),
-				Source:        src,
-				Operation:     op,
-				Status:        st,
-				ErrorCode:     errCode,
-				RequestCount:  1,
-				RepeatSum:     repeat,
-				ChargedSum:    charged,
-				DurationMsSum: max(0, int64(durMs)),
-			})
-		}
-		return matched, rows.Err()
-	}
 
 	for _, u := range updates {
 		if ctx.Err() != nil {
@@ -228,12 +239,12 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				slog.Warn("media_activity_terminal_update_op_failed", "operation_id", u.OperationID, "error", err)
 				continue
 			}
-			n, scanErr := scanReturning(rows, fallbackBucketTime)
+			var scanErr error
+			deltas, matched, scanErr = scanMediaActivityTransition(rows, fallbackBucketTime, deltas)
 			if scanErr != nil {
 				lastErr = scanErr
 				continue
 			}
-			matched = n
 		}
 		if matched == 0 && u.ResourceID != "" {
 			rows, err := r.db.QueryContext(ctx, mediaActivityTerminalQuery(`resource_id=$10
@@ -248,7 +259,9 @@ func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updat
 				slog.Warn("media_activity_terminal_update_res_failed", "resource_id", u.ResourceID, "error", err)
 				continue
 			}
-			if _, scanErr := scanReturning(rows, fallbackBucketTime); scanErr != nil {
+			var scanErr error
+			deltas, _, scanErr = scanMediaActivityTransition(rows, fallbackBucketTime, deltas)
+			if scanErr != nil {
 				lastErr = scanErr
 				continue
 			}
@@ -261,6 +274,10 @@ func (r *mediaActivityRepository) UpsertHourlyBatch(ctx context.Context, deltas 
 	if r == nil || r.db == nil || len(deltas) == 0 {
 		return nil
 	}
+	return upsertMediaActivityHourly(ctx, r.db, deltas)
+}
+
+func upsertMediaActivityHourly(ctx context.Context, db sqlExecutor, deltas []service.MediaActivityHourlyDelta) error {
 	const cols = 9
 	var sb strings.Builder
 	_, _ = sb.WriteString(`INSERT INTO media_activity_hourly (
@@ -296,7 +313,7 @@ func (r *mediaActivityRepository) UpsertHourlyBatch(ctx context.Context, deltas 
 		duration_ms_sum = media_activity_hourly.duration_ms_sum + EXCLUDED.duration_ms_sum,
 		updated_at = NOW()`)
 
-	_, err := r.db.ExecContext(ctx, sb.String(), args...)
+	_, err := db.ExecContext(ctx, sb.String(), args...)
 	return err
 }
 
@@ -1474,8 +1491,7 @@ func scanMediaActivityRow(scanner mediaActivityRowScanner, adminView bool) (serv
 	return e, nil
 }
 
-// ReconcileOpenBatch scans only the tiny partial index idx_media_activity_open
-// and synchronizes terminal states from authoritative media source tables.
+// ReconcileOpenBatch prioritizes open jobs, then repairs missed review resolutions.
 func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, nil
@@ -1484,7 +1500,6 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 		limit = 100
 	}
 	cutoff := time.Now().UTC().Add(-olderThan)
-	staleCutoff := time.Now().UTC().Add(-24 * time.Hour)
 	// Restrict scan to async operations backed by authoritative job tables so sync/unmapped
 	// operations can never clog the bounded 100-row reconciliation window.
 	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source,
@@ -1499,6 +1514,46 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 	if err != nil {
 		return 0, err
 	}
+	updated, err := r.reconcileActivityRows(ctx, rows, limit, false)
+	if err != nil {
+		return updated, err
+	}
+	if syncReleased, syncErr := r.reconcileStaleCLITeamSyncHolds(ctx, olderThan, limit); syncErr != nil {
+		slog.Warn("reconcile_stale_cli_team_sync_holds_failed", "error", syncErr)
+	} else {
+		updated += syncReleased
+	}
+	if voicesRecovered, voiceErr := r.reconcileBilledPendingVoices(ctx, olderThan, limit); voiceErr != nil {
+		slog.Warn("reconcile_billed_pending_voices_failed", "error", voiceErr)
+	} else {
+		updated += voicesRecovered
+	}
+	resolved, err := r.reconcileResolvedReviewBatch(ctx, limit)
+	return updated + resolved, err
+}
+
+func (r *mediaActivityRepository) reconcileResolvedReviewBatch(ctx context.Context, limit int) (int, error) {
+	// Walk idx_media_activity_failures in index order. Advance even past unresolved
+	// rows so a full page of long-running reviews can't starve the rest forever.
+	var cursor mediaActivityReviewCursor
+	if last := r.reviewCursor.Load(); last != nil {
+		cursor = *last
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source,
+		CASE WHEN operation=2 AND lower(model) LIKE 'dh-%' THEN 7 ELSE operation END, resource_id, operation
+		FROM media_activity_logs
+		WHERE status = 5 AND operation IN (1, 2, 4, 7) AND resource_id <> ''
+		  AND created_at >= NOW() - INTERVAL '30 days'
+		  AND (operation > $1 OR (operation = $1 AND (created_at, id) < ($2, $3)))
+		ORDER BY operation, created_at DESC, id DESC LIMIT $4`, cursor.operation, cursor.createdAt, cursor.id, limit)
+	if err != nil {
+		return 0, err
+	}
+	return r.reconcileActivityRows(ctx, rows, limit, true)
+}
+
+func (r *mediaActivityRepository) reconcileActivityRows(ctx context.Context, rows *sql.Rows, limit int, reviewOnly bool) (int, error) {
+	staleCutoff := time.Now().UTC().Add(-24 * time.Hour)
 	type openRow struct {
 		id         int64
 		createdAt  time.Time
@@ -1508,15 +1563,28 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 		resourceID string
 	}
 	open := make([]openRow, 0, limit)
+	var rawOperation int16
 	for rows.Next() {
 		var o openRow
-		if err := rows.Scan(&o.id, &o.createdAt, &o.userID, &o.source, &o.operation, &o.resourceID); err != nil {
+		dest := []any{&o.id, &o.createdAt, &o.userID, &o.source, &o.operation, &o.resourceID}
+		if reviewOnly {
+			dest = append(dest, &rawOperation)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
 		open = append(open, o)
 	}
 	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var nextReviewCursor *mediaActivityReviewCursor
+	if reviewOnly && len(open) == limit {
+		last := open[len(open)-1]
+		nextReviewCursor = &mediaActivityReviewCursor{rawOperation, last.createdAt, last.id}
+	}
 
 	updated := 0
 	for _, o := range open {
@@ -1563,6 +1631,16 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 					status, charged, currency, matched = service.MediaActivityStatusSucceeded, cost, cur.String, true
 				case st == "failed", st == "expired":
 					status, errCode, refund, matched = service.MediaActivityStatusFailed, "JOB_FAILED", service.MediaActivityRefundFull, true
+					if reviewOnly && st == "failed" {
+						var code string
+						if err := r.db.QueryRowContext(ctx, `SELECT failure_code FROM digital_human_video_jobs
+							WHERE user_id=$1 AND state='failed' AND (studio_request_id::text=$2 OR public_id=$2 OR id::text=$2) LIMIT 1`, o.userID, o.resourceID).Scan(&code); err == nil {
+							o.operation = service.MediaActivityOpDigitalHuman
+							if code = service.SanitizeErrorCode(code, 0); code != "" {
+								errCode = code
+							}
+						}
+					}
 				}
 			}
 		case service.MediaActivityOpBGM:
@@ -1583,6 +1661,20 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 			}
 		}
 
+		if reviewOnly {
+			if status != service.MediaActivityStatusSucceeded && status != service.MediaActivityStatusFailed {
+				continue
+			}
+			if status == service.MediaActivityStatusFailed {
+				charged = sql.NullFloat64{Valid: true} // full refund, never retain a prior review charge
+			}
+			n, err := r.resolveMediaActivityReview(ctx, o.createdAt, o.id, o.operation, status, errCode, errDetail, charged, currency, refund)
+			if err != nil {
+				return updated, err
+			}
+			updated += n
+			continue
+		}
 		if !matched {
 			// Escalate rows older than 24h with no matching terminal source record into review
 			// so orphaned rows never permanently stall the reconciler window.
@@ -1628,17 +1720,36 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 			}
 		}
 	}
-	if syncReleased, syncErr := r.reconcileStaleCLITeamSyncHolds(ctx, olderThan, limit); syncErr != nil {
-		slog.Warn("reconcile_stale_cli_team_sync_holds_failed", "error", syncErr)
-	} else {
-		updated += syncReleased
-	}
-	if voicesRecovered, voiceErr := r.reconcileBilledPendingVoices(ctx, olderThan, limit); voiceErr != nil {
-		slog.Warn("reconcile_billed_pending_voices_failed", "error", voiceErr)
-	} else {
-		updated += voicesRecovered
+	if reviewOnly {
+		r.reviewCursor.Store(nextReviewCursor)
 	}
 	return updated, nil
+}
+
+// Commit the compare-and-set and both bucket deltas together: if the rollup
+// fails the row stays eligible for the next pass. A racing event wins only once.
+func (r *mediaActivityRepository) resolveMediaActivityReview(ctx context.Context, createdAt time.Time, id int64, operation, status int16, code, detail string, charged sql.NullFloat64, currency string, refund int16) (int, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	query := mediaActivityTransitionQuery(`created_at=$10 AND id=$11 AND status = 5`, `$12`, `status = 5`)
+	rows, err := tx.QueryContext(ctx, query, status, 0, code, detail, charged, currency, refund, time.Now().UTC(), 0, createdAt, id, operation)
+	if err != nil {
+		return 0, err
+	}
+	deltas, n, err := scanMediaActivityTransition(rows, createdAt, nil)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := upsertMediaActivityHourly(ctx, tx, deltas); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // reconcileStaleCLITeamSyncHolds safely recovers synchronous CLI team holds (tts:/voice:)

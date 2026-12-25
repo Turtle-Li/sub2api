@@ -9,7 +9,12 @@ import (
 // Only protocol enums cross the trust boundary. Never persist free-form worker diagnostics.
 func dhSafeStage(raw string) string {
 	switch stage := strings.ToLower(strings.TrimSpace(raw)); stage {
-	case "queue", "submit", "poll", "download", "download_input", "prepare", "boot", "load", "inference", "infer", "generate", "encode", "upload", "upload_output", "stitch", "archive", "settlement", "worker", "runtime", "function", "dispatch", "reconcile":
+	case "queue", "submit", "poll", "download", "download_input", "prepare", "boot", "load", "inference", "infer", "generate", "encode", "upload", "upload_output", "stitch", "archive", "settlement", "worker", "runtime", "function", "dispatch", "reconcile",
+		"inftalk_init", "inftalk_download_video", "inftalk_download_audio", "inftalk_prep_audio", "inftalk_prep_video",
+		"inftalk_inference", "inftalk_mux_output", "inftalk_stage_output", "inftalk_upload_output",
+		"latentsync_init", "latentsync_download_video", "latentsync_download_audio", "latentsync_prep_audio", "latentsync_prep_video",
+		"latentsync_prep_chunk", "latentsync_inference", "latentsync_stitch_output", "latentsync_mux_output", "latentsync_stage_output", "latentsync_upload_output",
+		"gpu_running", "uploading", "remote_worker":
 		return stage
 	}
 	return ""
@@ -64,9 +69,10 @@ func (e *DigitalHumanError) normalize() {
 	}
 	code := strings.ToUpper(e.Code)
 	switch {
-	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST":
+	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST", code == "MODAL_NO_FACE_DETECTED":
 		e.Category = "user_input"
-	case code == "429", code == "503", code == "BOOT_503", code == "SUBMIT_REJECTED", strings.Contains(code, "CAPACITY"), strings.Contains(code, "QUOTA"), strings.Contains(code, "OVERLOAD"), strings.Contains(code, "BACKPRESSURE"), strings.Contains(code, "RATE_LIMIT"), strings.Contains(code, "BUDGET"):
+	case code == "MODAL_SUBMIT_FAILED", code == "MODAL_QUERY_UNAVAILABLE", code == "MODAL_STATE_UNAVAILABLE", code == "MODAL_PIPELINE_UNAVAILABLE", code == "MODAL_WEIGHTS_NOT_READY", code == "COLAB_DH_DUPLICATE",
+		code == "429", code == "503", code == "BOOT_503", code == "SUBMIT_REJECTED", strings.Contains(code, "CAPACITY"), strings.Contains(code, "QUOTA"), strings.Contains(code, "OVERLOAD"), strings.Contains(code, "BACKPRESSURE"), strings.Contains(code, "RATE_LIMIT"), strings.Contains(code, "BUDGET"):
 		e.Category = "upstream_capacity"
 	case strings.Contains(code, "UPLOAD"), strings.Contains(code, "DOWNLOAD"), strings.Contains(code, "TRANSPORT"), code == "POLL_TIMEOUT", code == "UNREACHABLE", strings.Contains(e.Stage, "upload"), strings.Contains(e.Stage, "download"):
 		e.Category = "transfer_network"
