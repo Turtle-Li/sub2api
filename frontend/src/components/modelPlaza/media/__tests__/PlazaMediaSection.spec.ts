@@ -357,7 +357,7 @@ describe('PlazaMediaSection', () => {
           rate: { group: 1, user: null, media_independent: null, effective: 1 },
           models: [
             {
-              id: 'dh-infinitetalk-fast',
+              id: 'pulse',
               label: '数字人 · Pulse',
               provider: 'digital_human',
               recommended: true,
@@ -380,7 +380,7 @@ describe('PlazaMediaSection', () => {
               },
             },
             {
-              id: 'dh-latentsync-lite',
+              id: 'echo',
               label: '数字人 · Echo',
               provider: 'digital_human',
               pricing: {
@@ -397,7 +397,7 @@ describe('PlazaMediaSection', () => {
               },
             },
             ...['Nova', 'Aria'].map(name => ({
-              id: 'dh-' + name.toLowerCase(), label: '数字人 · ' + name, provider: 'digital_human',
+              id: name.toLowerCase(), label: '数字人 · ' + name, provider: 'digital_human',
               pricing: {
                 mode: 'per_second' as const, currency: 'CNY', long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
                 tiers: [{ label: '1080p', price_per_second: name === 'Nova' ? 0.48 : 0.68 }],
@@ -419,14 +419,15 @@ describe('PlazaMediaSection', () => {
 
     const cards = wrapper.findAll('[data-testid="plaza-media-model-card"]')
     expect(cards).toHaveLength(4)
+    expect(cards[1].get('p[title="面部表情与头部自然微动，支持标清/高清多画幅与底片/单图直出"]').text()).toBe('面部表情与头部自然微动，支持标清/高清多画幅与底片/单图直出')
     for (const card of cards.slice(2)) {
-      expect(card.text()).toContain('modelCatalog.digitalHuman.nativePortrait')
+      expect(card.text()).toContain('modelCatalog.video.inputPortraitOnly')
       expect(card.text()).not.toContain('modelPlazaMedia.pricing.longClip')
       expect(card.find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(false)
     }
-    expect(cards[0].find('[data-testid="plaza-model-recommended-badge"]').exists()).toBe(true)
-    expect(cards[0].find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(true)
-    expect(cards[0].find('[data-testid="plaza-limit-portrait-image"]').exists()).toBe(true)
-    expect(cards[1].find('[data-testid="plaza-limit-plate-only"]').exists()).toBe(true)
+    expect(cards[1].find('[data-testid="plaza-model-recommended-badge"]').exists()).toBe(true)
+    expect(cards[1].find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(true)
+    expect(cards[1].find('[data-testid="plaza-limit-portrait-image"]').exists()).toBe(true)
+    expect(cards[0].find('[data-testid="plaza-limit-plate-only"]').exists()).toBe(true)
   })
 })

@@ -1,3 +1,4 @@
+import { publicDigitalHumanModel } from './digitalHumanPolicy'
 import { isDigitalHumanVideoId, type VideoDurationMode, type VideoModel, type VideoReferenceKind } from './api'
 import { isCCVideoId } from './legacyCC'
 
@@ -149,9 +150,10 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
 }
 
 function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDisplay {
+  const { id, label } = model.provider === 'digital_human' ? publicDigitalHumanModel(model) : model
   const projected: CachedVideoModelDisplay = {
-    id: model.id,
-    label: model.label,
+    id,
+    label,
     provider: model.provider,
     family: model.family,
     tags: model.tags ?? undefined,

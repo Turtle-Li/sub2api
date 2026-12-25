@@ -353,7 +353,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import digitalAssetAPI, { formatStorageBytes } from '@/api/digitalAsset'
-import { acceptsDigitalHumanSubject, digitalHumanPricing } from './digitalHumanPolicy'
+import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, digitalHumanPricing } from './digitalHumanPolicy'
 import { type DigitalHumanCropMode, type VideoMediaInput, type VideoModel } from './api'
 import { videoQuoteUnitRate } from './quote'
 import {
@@ -446,7 +446,7 @@ const rateFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 
 const formatRate = (value: number) => rateFormatter.format(value)
 
 const tierDisplay = (item: VideoModel) => getDigitalHumanTierDisplay(item)
-const isRecommendedTier = (item: VideoModel) => Boolean(item.recommended || item.id === 'dh-infinitetalk-fast')
+const isRecommendedTier = (item: VideoModel) => Boolean(item.recommended || canonicalDigitalHumanId(item.id) === 'pulse')
 
 function tierRates(item: VideoModel): number[] {
   if (!props.catalogVerified) return []

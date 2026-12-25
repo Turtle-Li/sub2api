@@ -107,12 +107,12 @@
           <article
             v-for="model in group.models"
             :key="`${group.id}-${model.id}`"
-            class="flex flex-col justify-between rounded-xl border p-4 transition-colors"
+            class="flex flex-col rounded-xl border p-4 transition-colors"
             :class="modelCardClass(model)"
             :data-availability="modelAvailability(model)"
             data-testid="plaza-media-model-card"
           >
-            <div class="space-y-3">
+            <div class="flex-1 space-y-3">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-1.5">
@@ -138,10 +138,7 @@
                   <p class="mt-0.5 truncate font-mono text-[11px] text-gray-400 dark:text-zinc-500" :title="model.id">
                     {{ model.id }}
                   </p>
-                  <p v-if="isNativePortraitModel(model.id)" class="mt-1 text-xs text-teal-700 dark:text-teal-300">
-                    {{ t('modelCatalog.digitalHuman.nativePortrait') }}
-                  </p>
-                  <p v-if="model.best_for" class="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                  <p v-if="model.best_for" :title="model.best_for" class="mt-1 break-words text-xs text-gray-500 dark:text-zinc-400">
                     {{ model.best_for }}
                   </p>
                 </div>
@@ -192,14 +189,15 @@
                   </button>
                 </div>
               </div>
-
-              <PlazaMediaPriceCell
-                v-else-if="hasDisplayPricing(model.pricing)"
-                :pricing="model.pricing!"
-                :example="modelAvailability(model) === 'available' ? model.example : undefined"
-                :official="model.official"
-              />
             </div>
+
+            <PlazaMediaPriceCell
+              v-if="modelAvailability(model) !== 'delisted' && hasDisplayPricing(model.pricing)"
+              class="mt-3"
+              :pricing="model.pricing!"
+              :example="modelAvailability(model) === 'available' ? model.example : undefined"
+              :official="model.official"
+            />
 
             <!-- Capability Limits Footer -->
             <div
@@ -224,7 +222,7 @@
                 class="rounded bg-sky-50 px-1.5 py-0.5 font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-200"
                 data-testid="plaza-limit-portrait-image"
               >
-                {{ t('modelPlazaMedia.limits.portraitImage') }}
+                {{ model.limits.supports_plate_video ? t('modelPlazaMedia.limits.portraitImage') : t('modelCatalog.video.inputPortraitOnly') }}
               </span>
               <span
                 v-else-if="model.limits.supports_plate_video && !model.limits.supports_portrait_image"
@@ -275,7 +273,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
+import { digitalHumanOrderIndex, publicDigitalHumanModel } from '@/features/video-studio/digitalHumanPolicy'
 import { useLocaleChange } from '@/composables/useLocaleChange'
 import {
   getModelPlazaMedia,
@@ -382,6 +380,11 @@ const filteredGroups = computed<MediaPlazaGroup[]>(() => {
   ) {
     groups = groups.filter((g) => g.kind === activeFilter.value)
   }
+  groups = groups.map(group => group.kind !== 'digital_human' ? group : {
+    ...group,
+    models: group.models.map(publicDigitalHumanModel)
+      .sort((a, b) => digitalHumanOrderIndex(a.id) - digitalHumanOrderIndex(b.id)),
+  })
   if (!q) return groups
   return groups
     .map((g) => ({

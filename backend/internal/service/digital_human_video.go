@@ -32,14 +32,14 @@ const (
 	DigitalHumanVideoStatus  GrokMediaEndpoint = "digital_human_video_status"
 	DigitalHumanVideoContent GrokMediaEndpoint = "digital_human_video_content"
 
-	DigitalHumanModelAria             = "dh-aria"
-	DigitalHumanModelNova             = "dh-nova"
+	DigitalHumanModelAria             = "aria"
+	DigitalHumanModelNova             = "nova"
 	DigitalHumanSize540P              = "540p"
 	DigitalHumanSize720P              = "720p"
 	DigitalHumanSize1080P             = "1080p"
-	DigitalHumanModelLatentSyncLite   = "dh-latentsync-lite"
-	DigitalHumanModelInfiniteTalkFast = "dh-infinitetalk-fast"
-	DigitalHumanModelInfiniteTalkPro  = "dh-infinitetalk-pro"
+	DigitalHumanModelLatentSyncLite   = "echo"
+	DigitalHumanModelInfiniteTalkFast = "pulse"
+	DigitalHumanModelInfiniteTalkPro  = "aura"
 
 	DigitalHumanMinSeconds                  = 5
 	DigitalHumanMaxSeconds                  = 180
@@ -101,6 +101,14 @@ type DigitalHumanModelSpec struct {
 }
 
 var digitalHumanModelOrder = []string{
+	DigitalHumanModelLatentSyncLite,
+	DigitalHumanModelInfiniteTalkFast,
+	DigitalHumanModelInfiniteTalkPro,
+	DigitalHumanModelNova,
+	DigitalHumanModelAria,
+}
+
+var digitalHumanDefaultPriority = []string{
 	DigitalHumanModelInfiniteTalkFast,
 	DigitalHumanModelInfiniteTalkPro,
 	DigitalHumanModelLatentSyncLite,
@@ -114,8 +122,8 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Aria",
 		Tier:                  DigitalHumanTierD1,
 		Engine:                DigitalHumanHeyGenAvatar6,
-		BestFor:               "原生 1080p 讲解表现，擅长在单张半身/胸像上自然生成讲师手势，机位稳固、唇形精准，支持动作提示词与 5–180 秒单段直出，无长片分段附加费（仅需单张正面人像）",
-		Tags:                  []string{"数字人", "原生1080p", "自然手势", "单段直出"},
+		BestFor:               "原生 1080p 讲解表现，擅长在单张半身或胸像上自然生成讲师手势，机位稳固、唇形精准，5–180 秒单段直出。",
+		Tags:                  []string{"原生1080p", "自然手势", "仅单张人像", "数字人"},
 		Recommended:           false,
 		DisplayPriority:       98,
 		SupportsPlateVideo:    false,
@@ -133,10 +141,10 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Nova",
 		Tier:                  DigitalHumanTierC1,
 		Engine:                DigitalHumanViduS3,
-		BestFor:               "原生 1080p 极速出片，真人与二次元/虚拟角色均具备丰富表情与自然动作表现，支持动作提示词与 5–180 秒单段直出，无长片分段附加费（仅需单张正面人像）",
-		Tags:                  []string{"数字人", "原生1080p", "动作可控", "单段直出"},
+		BestFor:               "原生 1080p 极速出片，真人与虚拟角色皆有丰富表情和自然动作，支持动作提示词，5–180 秒单段直出。",
+		Tags:                  []string{"原生1080p", "动作可控", "仅单张人像", "数字人"},
 		Recommended:           false,
-		DisplayPriority:       97,
+		DisplayPriority:       95,
 		SupportsPlateVideo:    false,
 		SupportsPortraitImage: true,
 		Sizes:                 []string{DigitalHumanSize540P, DigitalHumanSize720P, DigitalHumanSize1080P},
@@ -152,10 +160,10 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Echo",
 		Tier:                  DigitalHumanTierA1,
 		Engine:                DigitalHumanLatentSync,
-		BestFor:               "仅重绘嘴部区域，完整保留原视频分辨率与构图细节，生成最快、单价最低（仅支持视频底片）",
-		Tags:                  []string{"数字人", "原片画质", "极速出片", "仅视频底片"},
+		BestFor:               "仅重绘嘴部区域，完整保留原视频分辨率与构图细节，生成极快、单价最低；适合实拍或 AI 万能口播底片批量换词。",
+		Tags:                  []string{"原片画质", "极速出片", "仅视频底片", "数字人"},
 		Recommended:           false,
-		DisplayPriority:       82,
+		DisplayPriority:       80,
 		SupportsPlateVideo:    true,
 		SupportsPortraitImage: false,
 		Sizes:                 []string{DigitalHumanSizeOriginal},
@@ -171,10 +179,10 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Pulse",
 		Tier:                  DigitalHumanTierB1Fast,
 		Engine:                DigitalHumanInfiniteTalk,
-		BestFor:               "表情与头部微动流畅自然，支持视频底片与单张人像，提供 1:1 头像小窗裁切及多画幅标清/高清选择，兼顾画质与性价比",
-		Tags:                  []string{"数字人", "默认推荐", "多画幅", "底片/单图"},
+		BestFor:               "表情与头部微动流畅自然，支持视频底片与单张人像，提供 1:1 头像小窗与多画幅标清/高清选择，兼顾画质与性价比。",
+		Tags:                  []string{"多画幅", "表情自然", "底片/单图", "数字人"},
 		Recommended:           true,
-		DisplayPriority:       95,
+		DisplayPriority:       85,
 		SupportsPlateVideo:    true,
 		SupportsPortraitImage: true,
 		Sizes: []string{
@@ -215,8 +223,8 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Aura",
 		Tier:                  DigitalHumanTierB1,
 		Engine:                DigitalHumanInfiniteTalk,
-		BestFor:               "精细还原唇齿纹理与面部光影，长段口播稳定不跳帧；支持视频底片与单张人像，可选多画幅与标清/高清输出",
-		Tags:                  []string{"数字人", "细腻唇齿", "稳态长口播", "底片/单图"},
+		BestFor:               "精细还原唇齿纹理与面部光影，长段口播稳定不跳帧；支持视频底片与单张人像，适合商业主推与高质感正片。",
+		Tags:                  []string{"细腻唇齿", "稳态长口播", "底片/单图", "数字人"},
 		Recommended:           false,
 		DisplayPriority:       90,
 		SupportsPlateVideo:    true,
@@ -260,18 +268,96 @@ func digitalHumanPortraitRequired(spec DigitalHumanModelSpec) *DigitalHumanError
 	return &DigitalHumanError{Code: "INVALID_INPUT", publicMessage: strings.Replace(spec.Label, " · ", " ", 1) + " 仅支持单张正面人像图"}
 }
 
+var digitalHumanLegacyIDs = map[string]string{
+	"dh-latentsync-lite":   DigitalHumanModelLatentSyncLite,
+	"dh-infinitetalk-fast": DigitalHumanModelInfiniteTalkFast,
+	"dh-infinitetalk-pro":  DigitalHumanModelInfiniteTalkPro,
+	"dh-nova":              DigitalHumanModelNova,
+	"dh-aria":              DigitalHumanModelAria,
+}
+
+// CanonicalDigitalHumanModel normalizes exact model IDs, never voice names or substrings.
+func CanonicalDigitalHumanModel(model string) string {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if canonical, ok := digitalHumanLegacyIDs[id]; ok {
+		return canonical
+	}
+	return id
+}
+
+// DigitalHumanModelAliases is for lookups only. Public lists use DigitalHumanModels.
+func DigitalHumanModelAliases(model string) []string {
+	id := CanonicalDigitalHumanModel(model)
+	for legacy, canonical := range digitalHumanLegacyIDs {
+		if canonical == id {
+			return []string{id, legacy}
+		}
+	}
+	return nil
+}
+
+func DigitalHumanGroupAllowsModel(group *Group, model string) bool {
+	return group != nil && digitalHumanListContains(group.ModelAllowlist.Models, model)
+}
+
+func digitalHumanListContains(models []string, model string) bool {
+	if !IsDigitalHumanVideoModel(model) {
+		return false
+	}
+	id := CanonicalDigitalHumanModel(model)
+	return slices.ContainsFunc(models, func(entry string) bool {
+		return CanonicalDigitalHumanModel(entry) == id
+	})
+}
+
+func canonicalDigitalHumanListing(ids []string) []string {
+	if !slices.ContainsFunc(ids, IsDigitalHumanVideoModel) {
+		return ids
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if IsDigitalHumanVideoModel(id) {
+			id = CanonicalDigitalHumanModel(id)
+			if slices.Contains(out, id) {
+				continue
+			}
+		}
+		out = append(out, id)
+	}
+	orderDigitalHumanModels(out, func(id string) string { return id })
+	return out
+}
+
+// Keep unrelated models in place when multiple wallets or notices contribute cards.
+func orderDigitalHumanModels[T any](items []T, id func(T) string) {
+	var positions []int
+	var models []T
+	for i, item := range items {
+		if IsDigitalHumanVideoModel(id(item)) {
+			positions = append(positions, i)
+			models = append(models, item)
+		}
+	}
+	slices.SortStableFunc(models, func(a, b T) int {
+		return slices.Index(digitalHumanModelOrder, CanonicalDigitalHumanModel(id(a))) - slices.Index(digitalHumanModelOrder, CanonicalDigitalHumanModel(id(b)))
+	})
+	for i, pos := range positions {
+		items[pos] = models[i]
+	}
+}
+
 func digitalHumanNativeLongClipModel(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
+	model = CanonicalDigitalHumanModel(model)
 	return model == DigitalHumanModelNova || model == DigitalHumanModelAria
 }
 
 func IsDigitalHumanVideoModel(model string) bool {
-	_, ok := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(model))]
+	_, ok := digitalHumanModelSpecs[CanonicalDigitalHumanModel(model)]
 	return ok
 }
 
 func DigitalHumanModelSpecFor(model string) (DigitalHumanModelSpec, bool) {
-	spec, ok := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(model))]
+	spec, ok := digitalHumanModelSpecs[CanonicalDigitalHumanModel(model)]
 	return spec, ok
 }
 
@@ -335,7 +421,7 @@ func isDigitalHumanModelAvailable(cfg *config.Config, model string) bool {
 	if cfg == nil || !cfg.DigitalHuman.Enabled || !IsDigitalHumanVideoModel(model) {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(model)) {
+	switch CanonicalDigitalHumanModel(model) {
 	case DigitalHumanModelAria:
 		return heygenReady(cfg.DigitalHuman)
 	case DigitalHumanModelNova:
@@ -349,7 +435,7 @@ func (s *OpenAIGatewayService) CanSubmitDigitalHumanVideo(group *Group, model st
 	if s == nil || !isDigitalHumanModelAvailable(s.cfg, model) {
 		return false
 	}
-	if group == nil || !slices.Contains(group.ModelAllowlist.Models, model) {
+	if !DigitalHumanGroupAllowsModel(group, model) {
 		return false
 	}
 	return isConfiguredDigitalHumanGroup(s.cfg, group)
@@ -656,7 +742,7 @@ func NormalizeDigitalHumanFraming(model, size, cropMode string) (string, string,
 	}
 	s := strings.ToLower(strings.TrimSpace(size))
 	cm := strings.ToLower(strings.TrimSpace(cropMode))
-	switch model {
+	switch spec.ID {
 	case DigitalHumanModelLatentSyncLite:
 		if s == "" {
 			s = DigitalHumanSizeOriginal
@@ -801,7 +887,7 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, ErrDigitalHumanInvalid
 	}
-	model := strings.ToLower(strings.TrimSpace(raw.Model))
+	model := CanonicalDigitalHumanModel(raw.Model)
 	spec, ok := DigitalHumanModelSpecFor(model)
 	if !ok {
 		return nil, ErrDigitalHumanInvalid
@@ -929,7 +1015,7 @@ func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
 	out := gin.H{
 		"id":         j.PublicID,
 		"object":     "video",
-		"model":      j.Model,
+		"model":      CanonicalDigitalHumanModel(j.Model),
 		"status":     status,
 		"created_at": j.CreatedAt.Unix(),
 		"seconds":    j.Seconds,
@@ -982,6 +1068,9 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled || repo == nil || dispatcher == nil || key == nil || key.GroupID == nil || req == nil || !runtimegate.SharedWorkAllowed() {
 		return nil, ErrDigitalHumanUnavailable
 	}
+	normalized := *req
+	normalized.Model = CanonicalDigitalHumanModel(req.Model)
+	req = &normalized
 	spec, ok := DigitalHumanModelSpecFor(req.Model)
 	if !ok {
 		return nil, ErrDigitalHumanInvalid
@@ -1016,8 +1105,8 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	if !priced {
 		return nil, ErrDigitalHumanQuote
 	}
-	studio, isStudio := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote)
-	if (isStudio || req.QuoteID != "") && req.QuoteID != "" && req.QuoteID != m.QuoteID {
+	studio, _ := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote)
+	if req.QuoteID != "" && !m.AcceptsQuote(req.QuoteID, false) {
 		return nil, ErrDigitalHumanQuote
 	}
 	if !acceptsStudioQuote(ctx, price, m.Currency) {
@@ -1028,7 +1117,7 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	tier := DigitalHumanTierForSize(req.Model, req.Size)
 	rawRate := s.resolveDigitalHumanRawRate(ctx, &k, req.Model, tier)
 	consumption := 1.0
-	if s.resolver != nil && matchGroupModelPricing(k.Group, req.Model) != nil && s.billingService != nil {
+	if s.resolver != nil && videoGroupPricingModel(k.Group, req.Model) != "" && s.billingService != nil {
 		consumption = s.billingService.modelConsumptionMultiplier(req.Model)
 	}
 	longThreshold, longMult := digitalHumanPricingParams(s.cfg, req.Model)
@@ -1445,16 +1534,36 @@ func (s *OpenAIGatewayService) archiveDHFile(ctx context.Context, studioJob Vide
 	return meta.MediaObjectKey, nil
 }
 
-func (s *OpenAIGatewayService) resolveDigitalHumanRawRate(ctx context.Context, k *APIKey, model, tier string) float64 {
-	if k != nil && k.Group != nil {
-		if s != nil && s.resolver != nil && matchGroupModelPricing(k.Group, model) != nil {
-			if r := s.resolveOpenAIChannelPricing(ctx, model, k); r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
-				if rate := resolvedRequestUnitPrice(r, CostInput{SizeTier: tier, Resolver: s.resolver}); finitePositiveVideoCost(rate) {
-					return rate
-				}
+// Resolve the configured card name without changing the model persisted on the job.
+func videoGroupPricingModel(g *Group, model string) string {
+	if IsDigitalHumanVideoModel(model) {
+		for _, id := range DigitalHumanModelAliases(model) {
+			if matchGroupModelPricing(g, id) != nil {
+				return id
 			}
 		}
-		if v := k.Group.GetVideoPriceForModel(model, tier); v != nil && finitePositiveVideoCost(*v) {
+	} else if matchGroupModelPricing(g, model) != nil {
+		return model
+	}
+	return ""
+}
+
+func (s *OpenAIGatewayService) resolveDigitalHumanRawRate(ctx context.Context, k *APIKey, model, tier string) float64 {
+	if k != nil && k.Group != nil {
+		for _, id := range DigitalHumanModelAliases(model) {
+			if s != nil && s.resolver != nil && matchGroupModelPricing(k.Group, id) != nil {
+				if r := s.resolveOpenAIChannelPricing(ctx, id, k); r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+					if rate := resolvedRequestUnitPrice(r, CostInput{SizeTier: tier, Resolver: s.resolver}); finitePositiveVideoCost(rate) {
+						return rate
+					}
+				}
+			}
+			// A flat group rate must not shadow the other spelling's explicit tier.
+			if v := lookupVideoModelPriceExact(k.Group.VideoModelPrices, id, tier); v != nil && finitePositiveVideoCost(*v) {
+				return *v
+			}
+		}
+		if v := k.Group.GetVideoPrice(tier); v != nil && finitePositiveVideoCost(*v) {
 			return *v
 		}
 	}

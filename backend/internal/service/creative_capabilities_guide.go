@@ -46,6 +46,11 @@ var (
 		CCVideo20MiniModel,
 		GoodPutWan27T2VModel,
 		GoodPutWan27I2VModel,
+		DigitalHumanModelLatentSyncLite,
+		DigitalHumanModelInfiniteTalkFast,
+		DigitalHumanModelInfiniteTalkPro,
+		DigitalHumanModelNova,
+		DigitalHumanModelAria,
 	}
 	ttsDefaultPriority = []string{
 		"qwen-audio-3.1-tts-plus",
@@ -185,6 +190,7 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		}
 	case MediaStudioVideo:
 		if spec, ok := DigitalHumanModelSpecFor(id); ok {
+			m.ID = spec.ID
 			// Keep the five selection guides and input limits identical to the public cards.
 			m.Label, m.Tags, m.BestFor = spec.Label, slices.Clone(spec.Tags), spec.BestFor
 			m.Recommended, m.DisplayPriority = spec.Recommended, spec.DisplayPriority

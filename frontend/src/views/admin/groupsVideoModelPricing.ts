@@ -1,3 +1,5 @@
+import { canonicalDigitalHumanId, digitalHumanOrderIndex } from '@/features/video-studio/digitalHumanPolicy'
+
 export const grokVideoPriceResolutions = [
   { key: '480p', label: '480p' },
   { key: '720p', label: '720p' },
@@ -11,28 +13,28 @@ export const grokVideoPriceFamilies = [
 
 export const digitalHumanVideoPriceFamilies = [
   {
-    key: 'dh-latentsync-lite',
-    label: 'dh-latentsync-lite（数字人 · Echo）',
+    key: 'echo',
+    label: 'echo（数字人 · Echo）',
     defaultPrices: { '480p': 0.12 } as Record<string, number>
   },
   {
-    key: 'dh-infinitetalk-fast',
-    label: 'dh-infinitetalk-fast（数字人 · Pulse）',
+    key: 'pulse',
+    label: 'pulse（数字人 · Pulse）',
     defaultPrices: { '480p': 0.18, '720p': 0.22, '1080p': 0.36 } as Record<string, number>
   },
   {
-    key: 'dh-infinitetalk-pro',
-    label: 'dh-infinitetalk-pro（数字人 · Aura）',
+    key: 'aura',
+    label: 'aura（数字人 · Aura）',
     defaultPrices: { '480p': 0.24, '720p': 0.32, '1080p': 0.48 } as Record<string, number>
   },
   {
-    key: 'dh-nova',
-    label: 'dh-nova（数字人 · Nova）',
+    key: 'nova',
+    label: 'nova（数字人 · Nova）',
     defaultPrices: { '480p': 0.24, '720p': 0.36, '1080p': 0.48 } as Record<string, number>
   },
   {
-    key: 'dh-aria',
-    label: 'dh-aria（数字人 · Aria）',
+    key: 'aria',
+    label: 'aria（数字人 · Aria）',
     defaultPrices: { '1080p': 0.68 } as Record<string, number>
   }
 ] as const
@@ -60,7 +62,7 @@ export type VideoModelPrices = Record<string, Record<string, number>>
 export type VideoModelPricesForm = Record<string, Record<string, number | string | null>>
 
 function normalizeFamily(value: string): string {
-  return value.trim().toLowerCase()
+  return canonicalDigitalHumanId(value)
 }
 
 function normalizePrice(value: unknown): number | null {
@@ -83,10 +85,12 @@ export function createVideoModelPricesForm(
   for (const [rawFamily, rawTiers] of Object.entries(prices ?? {})) {
     const family = normalizeFamily(rawFamily)
     if (!family || !rawTiers || typeof rawTiers !== 'object') continue
-    form[family] = emptyTiers()
+    form[family] ??= emptyTiers()
+    const canonical = rawFamily.trim().toLowerCase() === family
     for (const [rawResolution, rawPrice] of Object.entries(rawTiers)) {
       const price = normalizePrice(rawPrice)
-      if (price !== null) form[family][rawResolution.trim().toLowerCase()] = price
+      const resolution = rawResolution.trim().toLowerCase()
+      if (price !== null && (canonical || form[family][resolution] == null)) form[family][resolution] = price
     }
   }
 
@@ -118,7 +122,7 @@ export function videoModelPriceFamilyRows(form: VideoModelPricesForm) {
   const extra = Object.keys(form)
     .map(normalizeFamily)
     .filter((family) => family && !known.has(family))
-    .sort()
+    .sort((a, b) => digitalHumanOrderIndex(a) - digitalHumanOrderIndex(b) || a.localeCompare(b))
     .map((key) => ({ key, label: knownFamilyLabels[key] ?? key }))
   return [...grokVideoPriceFamilies, ...extra]
 }

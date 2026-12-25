@@ -1216,12 +1216,21 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	resolution := videoBillingResolutionForModel(billingModel, result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
 	billedSeconds := float64(durationSeconds)
+	pricingModel := billingModel
 	if IsDigitalHumanVideoModel(billingModel) {
+		billingModel = CanonicalDigitalHumanModel(billingModel)
+		pricingModel = billingModel
+		// A legacy card may still fund new requests, but not ahead of a canonical tier.
+		if apiKey != nil && apiKey.Group != nil && lookupVideoModelPriceExact(apiKey.Group.VideoModelPrices, billingModel, resolution) == nil {
+			if id := videoGroupPricingModel(apiKey.Group, billingModel); id != "" {
+				pricingModel = id
+			}
+		}
 		longThreshold, longMult := digitalHumanPricingParams(s.cfg, billingModel)
 		billedSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, longThreshold, longMult)
 	}
 	videoUnits := float64(videoCount) * billedSeconds
-	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	resolved := s.resolveOpenAIChannelPricing(ctx, pricingModel, apiKey)
 	if billingModel == MuseVideoModel && resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{

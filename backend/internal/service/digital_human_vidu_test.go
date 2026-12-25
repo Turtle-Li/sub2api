@@ -409,6 +409,7 @@ func TestViduReconcileAndCredits(t *testing.T) {
 	for i, id := range []string{"ok", "bad", "running", "mismatch"} {
 		repo.jobs[id] = &DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{ID: id, NativeID: id, PublicID: fmt.Sprintf("dhv_%032d", i+1), UserID: 42, Model: DigitalHumanModelNova, State: "review", Seconds: 180, CreatedAt: now.Add(-70 * time.Minute)}, Provider: "vidu", Size: "720p", Tier: DigitalHumanTierC1}
 	}
+	repo.jobs["ok"].Model = "dh-nova" // An existing native long clip must still be polled, not stitched.
 	summary := gw.ReconcileDigitalHumanJobsOnce(t.Context())
 	require.Equal(t, 4, summary.ReviewScanned)
 	require.Equal(t, 1, summary.Recovered)
@@ -463,6 +464,7 @@ func TestViduLongSingleJob(t *testing.T) {
 	req, err := ParseDigitalHumanVideoRequest(t.Context(), []byte(`{"model":"dh-nova","seconds":180,"prompt":"点头","image_url":"https://media.example/head.jpg","audio_url":"https://media.example/in.wav"}`))
 	require.NoError(t, err)
 	gw.cfg.DigitalHuman.ViduEnabled = false
+	require.Equal(t, "nova", req.Model)
 	require.False(t, gw.CanSubmitDigitalHumanVideo(g, req.Model))
 	gw.cfg.DigitalHuman.ViduEnabled = true
 	job, err := gw.SubmitDigitalHumanVideoJob(t.Context(), key, req)
@@ -476,6 +478,7 @@ func TestViduLongSingleJob(t *testing.T) {
 	require.EqualValues(t, 1, posts.Load())
 	require.Empty(t, repo.segments)
 	require.False(t, repo.jobs[job.ID].IsSegmented)
+	require.Equal(t, "nova", repo.jobs[job.ID].Model)
 	require.InDelta(t, 86.4, repo.jobs[job.ID].HoldAmount, 1e-6)
 	require.InDelta(t, 86.4, repo.jobs[job.ID].ReferenceAmount, 1e-6)
 	require.Equal(t, "native", repo.jobs[job.ID].NativeID)

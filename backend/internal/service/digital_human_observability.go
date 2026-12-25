@@ -9,10 +9,12 @@ import (
 )
 
 func (e *MediaActivityEntry) NormalizeVideoOperation() {
-	if e.Operation == MediaActivityOpVideo && IsDigitalHumanVideoModel(e.Model) {
-		e.Operation = MediaActivityOpDigitalHuman
-		e.OpLabel = MediaActivityOpName(e.Operation)
+	if (e.Operation != MediaActivityOpVideo && e.Operation != MediaActivityOpDigitalHuman) || !IsDigitalHumanVideoModel(e.Model) {
+		return
 	}
+	e.Model = CanonicalDigitalHumanModel(e.Model)
+	e.Operation = MediaActivityOpDigitalHuman
+	e.OpLabel = MediaActivityOpName(e.Operation)
 }
 
 // These projections belong only to the admin activity read model, never to a

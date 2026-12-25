@@ -110,6 +110,13 @@ func (p MediaStudioPolicy) Model(kind MediaStudioKind, model string) MediaStudio
 	case MediaStudioImage:
 		return p.Image[model]
 	case MediaStudioVideo:
+		if IsDigitalHumanVideoModel(model) {
+			for _, id := range DigitalHumanModelAliases(model) {
+				if policy, ok := p.Video[id]; ok {
+					return policy
+				}
+			}
+		}
 		return p.Video[model]
 	case MediaStudioAudio:
 		return p.Audio[model]
@@ -292,6 +299,9 @@ func (s *SettingService) MediaStudioPolicy(ctx context.Context) (MediaStudioPoli
 }
 
 func (s *SettingService) UpdateMediaStudioPolicy(ctx context.Context, change MediaStudioPolicyChange) (MediaStudioPolicySnapshot, error) {
+	if change.Kind == MediaStudioVideo && IsDigitalHumanVideoModel(change.Model) {
+		change.Model = CanonicalDigitalHumanModel(change.Model)
+	}
 	if !change.valid() {
 		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyInvalid
 	}

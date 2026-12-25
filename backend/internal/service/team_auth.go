@@ -178,7 +178,7 @@ func (k *APIKey) AllowsTeamModel(model string) bool {
 		return true
 	}
 	for _, limits := range k.Team.gatewayLimits() {
-		if len(limits.AllowedModels) > 0 && !slices.Contains(limits.AllowedModels, model) {
+		if len(limits.AllowedModels) > 0 && !slices.Contains(limits.AllowedModels, model) && !digitalHumanListContains(limits.AllowedModels, model) {
 			return false
 		}
 	}

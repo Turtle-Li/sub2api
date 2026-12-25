@@ -44,7 +44,7 @@ ttapi video quote --model "$video_model" --prompt "$prompt" --seconds "$seconds"
 ttapi video generate --model "$video_model" --prompt "$prompt" --seconds "$seconds" --ref-image ./shot.png --quote-id "$pricing_revision" --out ./clip.mp4 --json
 ```
 
-仅在 `supports_audio: true` 时使用 `--audio=false`；报价与生成保持一致。数字人口播：Pulse / Aura 支持视频底片或单张人像，Echo 只支持视频底片；Nova（`dh-nova`）与 Aria（`dh-aria`）只支持单张人像加音频，默认 1080p，5–180 秒单段按秒计费，不加收长片费。详细选型与示例见 `ttapi guide --topic digital_human`。独立配音、配乐见 `ttapi guide --topic canvas`。
+仅在 `supports_audio: true` 时使用 `--audio=false`；报价与生成保持一致。数字人口播：Echo（`echo`）只支持视频底片，Pulse（`pulse`，默认推荐）和 Aura（`aura`）支持视频底片或单张人像；Nova（`nova`）与 Aria（`aria`）只支持单张人像加音频，默认 1080p，5–180 秒单段按秒计费，不加收长片费。详细选型与示例见 `ttapi guide --topic digital_human`。独立配音、配乐见 `ttapi guide --topic canvas`。
 
 ```sh
 ttapi video jobs --json

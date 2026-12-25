@@ -215,6 +215,12 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				if ch.IsModelHiddenFromPlaza(m.Name) {
 					continue
 				}
+				if IsDigitalHumanVideoModel(m.Name) {
+					m.Name = CanonicalDigitalHumanModel(m.Name)
+					if ch.IsModelHiddenFromPlaza(m.Name) {
+						continue
+					}
+				}
 				key := modelKey{platform: m.Platform, name: m.Name}
 				if at, seen := idx[key]; seen {
 					// 先见者胜；仅当已存条目无定价而新条目有定价时升级。
@@ -254,6 +260,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
+		orderDigitalHumanModels(pg.Models, func(m PlazaModel) string { return m.Name })
 		if policy != nil {
 			pg.DisplayCurrency, pg.DisplayUSDRate = plazaDisplayCurrency(*policy, g)
 		}

@@ -400,7 +400,7 @@ import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
 import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
-import { digitalHumanPricing, isNativePortraitModel } from './digitalHumanPolicy'
+import { canonicalDigitalHumanId, digitalHumanPricing, isNativePortraitModel } from './digitalHumanPolicy'
 import { digitalHumanDefaultSize, resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
   isAutoOptimalVideoModel,
@@ -973,7 +973,7 @@ function switchComposerMode(next: 'standard' | 'digital_human') {
     composerMode.value = 'digital_human'
     const preferred =
       digitalHumanModels.value.find(item => item.id === lastDigitalHumanModelId.value) ||
-      digitalHumanModels.value.find(item => item.recommended || item.id === 'dh-infinitetalk-fast') ||
+      digitalHumanModels.value.find(item => item.recommended || canonicalDigitalHumanId(item.id) === 'pulse') ||
       digitalHumanModels.value[0]
     if (preferred) chooseDigitalHumanModel(preferred)
     return
@@ -1044,7 +1044,7 @@ function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   const selected =
     (model.value ? activePool.find(m => m.id === model.value?.id) : undefined) ||
     (composerMode.value === 'digital_human'
-      ? activePool.find(m => m.recommended || m.id === 'dh-infinitetalk-fast')
+      ? activePool.find(m => m.recommended || canonicalDigitalHumanId(m.id) === 'pulse')
       : undefined) ||
     activePool[0] ||
     models.value[0]
@@ -1099,7 +1099,7 @@ async function loadModels() {
 if (initialCachedModels.length > 0) {
   const preferDH = props.requestedMode === 'digital_human' && !canvasActive.value
   const initialDH = preferDH
-    ? initialCachedModels.find(m => isDigitalHumanVideoModel(m) && (m.recommended || m.id === 'dh-infinitetalk-fast')) ||
+    ? initialCachedModels.find(m => isDigitalHumanVideoModel(m) && (m.recommended || canonicalDigitalHumanId(m.id) === 'pulse')) ||
       initialCachedModels.find(isDigitalHumanVideoModel)
     : undefined
   const initialStandard = initialCachedModels.find(m => !isDigitalHumanVideoModel(m))
@@ -1384,7 +1384,8 @@ function freshDraft() {
 }
 function reuse(job: VideoJob, trigger?: HTMLElement) {
   if (props.unconfirmed || props.submitting || busy.value) return
-  const target = models.value.find(item => item.id === job.model)
+  const target = models.value.find(item => item.id === job.model) ||
+    digitalHumanModels.value.find(item => canonicalDigitalHumanId(item.id) === canonicalDigitalHumanId(job.model))
   if (!target) { notice.value = '原模型当前不可用，未回填参数。'; return }
   if (props.heldId) emit('newDraft')
   if (canvasActive.value) emit('clearCanvasDraft')

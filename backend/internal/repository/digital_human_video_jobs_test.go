@@ -62,7 +62,7 @@ func TestDigitalHumanDirectAPIArchiveClaimInHoldTransaction(t *testing.T) {
 	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
 	job := service.DigitalHumanVideoJob{DurableVideoJob: service.DurableVideoJob{ID: "parent", PublicID: "dhv_test", UserID: 7, APIKeyID: 8, GroupID: 9, Seconds: 90, Model: service.DigitalHumanModelInfiniteTalkFast, HoldAmount: 17.55}, NextPollAt: time.Now().Add(3 * time.Hour), Size: "480x480"}
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT is_exclusive FROM groups`).WithArgs(9, job.Model).WillReturnRows(sqlmock.NewRows([]string{"exclusive"}).AddRow(true))
+	mock.ExpectQuery(`SELECT is_exclusive FROM groups .*lower\(btrim\(m.id\)\) = ANY\(\$2::text\[\]\).*FOR SHARE`).WithArgs(9, `{"pulse","dh-infinitetalk-fast"}`).WillReturnRows(sqlmock.NewRows([]string{"exclusive"}).AddRow(true))
 	mock.ExpectQuery(`SELECT EXISTS .*FROM team_principals`).WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"team"}).AddRow(false))
 	mock.ExpectExec(`UPDATE users SET balance=balance-`).WithArgs(7, 17.55).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT .*quota_used.*FROM api_keys CROSS JOIN`).WithArgs(8, 7, 9, 17.55).WillReturnRows(sqlmock.NewRows([]string{"allowance"}).AddRow(true))
@@ -71,6 +71,23 @@ func TestDigitalHumanDirectAPIArchiveClaimInHoldTransaction(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO video_studio_jobs .*receipt,state,team_id`).WithArgs(7, job.ID, 8, 9, job.Model, 90, job.Size, job.PublicID, service.VideoLaneDigitalHuman, nil).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 	require.ErrorContains(t, ledger.ReserveDigitalHumanJob(context.Background(), job, true), "no longer writable")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDigitalHumanWalletRechecksBothSpellingsInsideHold(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	job := service.DigitalHumanVideoJob{DurableVideoJob: service.DurableVideoJob{UserID: 7, GroupID: 9, APIKeyID: service.VideoStudioWalletSlot, Model: "dh-latentsync-lite", HoldAmount: 1.2}}
+	const aliases = `{"echo","dh-latentsync-lite"}`
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT is_exclusive FROM groups`).WithArgs(9, aliases).WillReturnRows(sqlmock.NewRows([]string{"exclusive"}).AddRow(false))
+	mock.ExpectQuery(`SELECT EXISTS .*FROM team_principals`).WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"team"}).AddRow(false))
+	mock.ExpectExec(`UPDATE users SET balance=balance-`).WithArgs(7, 1.2).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT EXISTS.*FROM groups g JOIN users.*lower\(btrim\(m.id\)\) = ANY\(\$3::text\[\]\)`).WithArgs(7, 9, aliases, false).WillReturnRows(sqlmock.NewRows([]string{"allowed"}).AddRow(false))
+	mock.ExpectRollback()
+	require.ErrorIs(t, ledger.ReserveDigitalHumanJob(t.Context(), job, true), service.ErrGoodPutVideoGroup)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -95,7 +112,7 @@ func TestDigitalHumanNativeLongClipSettlementGuard(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
 	mock.ExpectBegin()
-	mock.ExpectQuery(`UPDATE digital_human_video_jobs .*NOT is_segmented AND \(seconds<=60 OR model IN \('dh-nova','dh-aria'\)\)\) OR \(is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0\)`).
+	mock.ExpectQuery(`UPDATE digital_human_video_jobs .*NOT is_segmented AND \(seconds<=60 OR model IN \('nova','aria','dh-nova','dh-aria'\)\)\) OR \(is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectRollback()
 	applied, err := ledger.CompleteDigitalHumanJob(t.Context(), "parent", "heygen", "native", "archive", 180, 9)

@@ -12,7 +12,7 @@ type ChannelModelFilter func(string) bool
 // FilterIDs 保留公开别名和原顺序，不修改共享目录切片。
 func (f ChannelModelFilter) FilterIDs(ids []string) []string {
 	if f == nil {
-		return ids
+		return canonicalDigitalHumanListing(ids)
 	}
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -20,7 +20,7 @@ func (f ChannelModelFilter) FilterIDs(ids []string) []string {
 			out = append(out, id)
 		}
 	}
-	return out
+	return canonicalDigitalHumanListing(out)
 }
 
 // ChannelModelFilter 只用于客户端目录，在分组筛选和默认模型补全后执行。

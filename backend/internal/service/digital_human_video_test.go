@@ -390,7 +390,7 @@ func TestDigitalHumanPrivateFailureCodes(t *testing.T) {
 }
 
 func TestDigitalHumanPublicLineup(t *testing.T) {
-	ids := []string{"dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-latentsync-lite", "dh-nova", "dh-aria"}
+	ids := []string{"echo", "pulse", "aura", "nova", "aria"}
 	require.Equal(t, ids, DigitalHumanModels())
 	var studioIDs []string
 	for _, id := range studioCatalogue() {
@@ -399,15 +399,15 @@ func TestDigitalHumanPublicLineup(t *testing.T) {
 		}
 	}
 	require.Equal(t, ids, studioIDs)
-	for i, name := range []string{"Pulse", "Aura", "Echo", "Nova", "Aria"} {
+	for i, name := range []string{"Echo", "Pulse", "Aura", "Nova", "Aria"} {
 		m := studioModel(ids[i])
 		guide := CreativeCapabilityModel{ID: m.ID}
 		enrichCapabilityModelGuide(MediaStudioVideo, &guide)
 		require.Equal(t, "数字人 · "+name, m.Label)
-		require.Equal(t, []int{95, 90, 82, 97, 98}[i], m.DisplayPriority)
-		require.Equal(t, i == 0, m.Recommended)
+		require.Equal(t, []int{80, 85, 90, 95, 98}[i], m.DisplayPriority)
+		require.Equal(t, i == 1, m.Recommended)
 		require.Equal(t, i < 3, m.SupportsPlateVideo)
-		require.Equal(t, i != 2, m.SupportsPortraitImage)
+		require.Equal(t, i != 0, m.SupportsPortraitImage)
 		require.Equal(t, m.Label, guide.Label)
 		require.Equal(t, m.Tags, guide.Tags)
 		require.Equal(t, m.BestFor, guide.BestFor)
@@ -415,6 +415,40 @@ func TestDigitalHumanPublicLineup(t *testing.T) {
 		require.NotEmpty(t, guide.BestFor)
 		require.NotRegexp(t, `(?i)vidu|heygen|infinitetalk|latentsync|runninghub|modal|colab|s3|avatar 6`, guide.Label+guide.BestFor+strings.Join(guide.Tags, " "))
 	}
+}
+
+func TestDigitalHumanLegacyAliasesAndVoiceIsolation(t *testing.T) {
+	for i, legacy := range []string{"dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-nova", "dh-aria"} {
+		id := DigitalHumanModels()[i]
+		input := " " + strings.ToUpper(legacy) + " "
+		require.Equal(t, []string{id, legacy}, DigitalHumanModelAliases(input))
+		require.Equal(t, []string{id, legacy}, DigitalHumanModelAliases(id))
+		spec, ok := DigitalHumanModelSpecFor(input)
+		require.True(t, ok)
+		require.Equal(t, id, spec.ID)
+		require.Equal(t, VideoLaneDigitalHuman, inferCatalogVendor(input, PlatformOpenAI))
+		require.Equal(t, VideoLaneDigitalHuman, videoStudioModelFamily(input))
+		require.Equal(t, id, DigitalHumanVideoPublic(&DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{Model: legacy}})["model"])
+		require.Equal(t, id, (VideoStudioJob{Model: legacy}).Visible(time.Now()).Model)
+		for _, stored := range []string{input, id} {
+			allow := GroupModelAllowlist{Enabled: true, Models: []string{stored}}
+			group := &Group{ID: 77, Platform: PlatformOpenAI, AllowImageGeneration: true, IsExclusive: true, ModelAllowlist: allow}
+			gw := &OpenAIGatewayService{cfg: &config.Config{}}
+			require.True(t, gw.StudioModelGroupForRead(group, legacy))
+			require.False(t, gw.StudioModelGroup(group, id))
+			require.True(t, allow.Allows(legacy))
+			require.True(t, allow.Allows(id))
+			require.Equal(t, []string{id}, allow.FilterForListing([]string{legacy, id}))
+		}
+	}
+	require.Equal(t, "other", CanonicalDigitalHumanModel(" Other "))
+	require.False(t, DigitalHumanGroupAllowsModel(nil, "pulse"))
+	require.False(t, DigitalHumanGroupAllowsModel(&Group{ModelAllowlist: GroupModelAllowlist{Models: []string{"dh-*"}}}, "pulse"))
+	for _, id := range []string{"nova-tts", "echo-1", "dh-unknown", "gemini-3.8-flash-tts"} {
+		require.False(t, IsDigitalHumanVideoModel(id))
+	}
+	require.Equal(t, "Charon", NormalizeGeminiTTSVoice("echo"))
+	require.Equal(t, "Kore", NormalizeGeminiTTSVoice("nova"))
 }
 
 func TestDigitalHumanNativePricingAcrossCatalogAndBilling(t *testing.T) {
@@ -536,6 +570,12 @@ func TestDigitalHumanPricingAndGroupOverride(t *testing.T) {
 	require.True(t, ok)
 	require.InDelta(t, 2.5, fast10, 1e-6)
 	require.NotEqual(t, mBefore.QuoteID, mAfter.QuoteID)
+	require.NotEmpty(t, mBefore.legacyDigitalHumanQuoteID)
+	require.True(t, mBefore.AcceptsQuote(mBefore.legacyDigitalHumanQuoteID, false))
+	require.False(t, mAfter.AcceptsQuote(mBefore.legacyDigitalHumanQuoteID, false))
+	public, err := json.Marshal(mBefore)
+	require.NoError(t, err)
+	require.NotContains(t, string(public), mBefore.legacyDigitalHumanQuoteID)
 
 	mPro := studioModel(DigitalHumanModelInfiniteTalkPro)
 	mPro.KeyID, mPro.GroupID = key.ID, g.ID
@@ -543,9 +583,39 @@ func TestDigitalHumanPricingAndGroupOverride(t *testing.T) {
 	proFull10, ok := mPro.QuoteFor("448x832", 10)
 	require.True(t, ok)
 	require.InDelta(t, 5.2, proFull10, 1e-6)
+
+	flat, legacyCard := 0.99, 0.31
+	g.VideoPrice480P = &flat
+	g.VideoModelPrices = map[string]map[string]float64{"dh-infinitetalk-fast": {"480p": 0.26}}
+	require.Equal(t, 0.26, gw.resolveDigitalHumanRawRate(t.Context(), key, "pulse", "480p"))
+	require.Equal(t, 0.26, billing.getVideoUnitPrice("pulse", "480p", g.VideoPriceConfig()))
+	g.VideoModelPrices["pulse"] = map[string]float64{"480p": 0.27}
+	require.Equal(t, 0.27, gw.resolveDigitalHumanRawRate(t.Context(), key, "dh-infinitetalk-fast", "480p"))
+	g.ModelPricing = []ChannelModelPricing{{Models: []string{"dh-infinitetalk-fast"}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY, Intervals: []PricingInterval{{TierLabel: "480p", PerRequestPrice: &legacyCard}}}}
+	gw.resolver = NewModelPricingResolver(nil, billing)
+	require.Equal(t, 0.27, gw.resolveDigitalHumanRawRate(t.Context(), key, "pulse", "480p"))
+	delete(g.VideoModelPrices, "pulse")
+	// The resolver converts CNY-authored cards to USD reference units before settlement.
+	require.InDelta(t, legacyCard/6.75, gw.resolveDigitalHumanRawRate(t.Context(), key, "pulse", "480p"), 1e-12)
+	old, current := studioModel("dh-infinitetalk-fast"), studioModel("pulse")
+	require.True(t, gw.priceVideoStudioModel(t.Context(), key, &old, 1))
+	require.True(t, gw.priceVideoStudioModel(t.Context(), key, &current, 1))
+	require.Equal(t, current.QuoteID, old.QuoteID)
+	require.Equal(t, current.SizeQuotes, old.SizeQuotes)
+	quoted, ok := current.QuoteFor("480x480", 10)
+	require.True(t, ok)
+	for _, id := range []string{"pulse", "dh-infinitetalk-fast"} {
+		cost := gw.calculateOpenAIVideoCost(t.Context(), id, key, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 10, VideoResolution: "480p"}, 1)
+		require.InDelta(t, 10*legacyCard, cost.ActualCost, 1e-6)
+		finalizeUsageCurrency(cost, key, false)
+		require.Equal(t, quoted, QuantizeUsageBillingAmount(cost.ActualCost))
+	}
 }
 
 func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
+	plate, err := ParseDigitalHumanVideoRequest(context.Background(), []byte(`{"model":"dh-latentsync-lite","video_url":"https://assets.example.com/plate.mp4","audio_url":"https://assets.example.com/audio.wav","seconds":10}`))
+	require.NoError(t, err)
+	require.Equal(t, "echo", plate.Model)
 	wav3s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(3.2))
 	wav12s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(12.1))
 	wav75s := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(makeTestWAV(75.0))
@@ -561,6 +631,7 @@ func TestDigitalHumanRequestValidationAndAudioProbe(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 	require.Equal(t, 5, req.Seconds)
+	require.Equal(t, "pulse", req.Model)
 	require.Equal(t, DigitalHumanInputPortraitImage, req.InputKind)
 	require.Equal(t, "480x480", req.Size)
 	require.Equal(t, "avatar_square", req.CropMode)
@@ -820,8 +891,11 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 7, req.Seconds)
 
+	require.Equal(t, "pulse", req.Model)
+	req.Model = "dh-infinitetalk-fast" // Direct callers can bypass the HTTP parser.
 	job, err := gw.SubmitDigitalHumanVideoJob(context.Background(), key, req)
 	require.NoError(t, err)
+	require.Equal(t, "pulse", job.Model)
 	require.True(t, IsDigitalHumanVideoTaskID(job.PublicID))
 	require.Equal(t, "pending", job.State)
 	require.InDelta(t, 1.26, job.HoldAmount, 1e-6) // 7s * 0.18 CNY
@@ -837,6 +911,7 @@ func TestDigitalHumanAsyncLifecycleAndModalBillingSync(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, finished)
 	require.Equal(t, "completed", finished.State)
+	require.Equal(t, "pulse", finished.Model)
 	require.Equal(t, "modal", finished.Provider)
 	require.NotEmpty(t, finished.MediaObjectKey)
 
@@ -923,6 +998,14 @@ func (r *dhPlazaGroupRepo) GetByIDLite(ctx context.Context, id int64) (*Group, e
 	return r.GetByID(ctx, id)
 }
 
+func (r *dhPlazaGroupRepo) ListActive(context.Context) ([]Group, error) {
+	var groups []Group
+	for _, g := range r.groups {
+		groups = append(groups, *g)
+	}
+	return groups, nil
+}
+
 type dhPlazaAccountRepo struct {
 	AccountRepository
 }
@@ -957,7 +1040,7 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 		RateMultiplier:       1.0,
 		ModelAllowlist: GroupModelAllowlist{
 			Enabled: true,
-			Models:  DigitalHumanModels(),
+			Models:  []string{"dh-aria", "dh-nova", "dh-infinitetalk-pro", "dh-infinitetalk-fast", "dh-latentsync-lite"},
 		},
 	}
 
@@ -1007,12 +1090,42 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 
 	cfg.DigitalHuman.ViduEnabled, cfg.DigitalHuman.HeyGenEnabled = true, true
 	cfg.DigitalHuman.ViduAPIKey, cfg.DigitalHuman.HeyGenAPIKey = "vidu-test", "heygen-test"
+	g.ModelAllowlist.Models = append(g.ModelAllowlist.Models, "nova", "pulse", "echo")
+	g.VideoModelPrices = map[string]map[string]float64{"dh-infinitetalk-fast": {"480p": 0.29}}
 	plaza.InvalidateCache()
 	catalog, err = plaza.Project(t.Context(), nil, false, nil)
 	require.NoError(t, err)
 	require.Len(t, catalog.Groups[0].Models, 5)
-	for _, m := range catalog.Groups[0].Models {
+	want := []string{"echo", "pulse", "aura", "nova", "aria"}
+	for i, m := range catalog.Groups[0].Models {
+		require.Equal(t, want[i], m.ID)
 		byID[m.ID] = m
+	}
+	require.InDelta(t, 2.9, byID["pulse"].Example.Amount, 1e-6)
+	groups := &dhPlazaGroupRepo{groups: map[int64]*Group{91: g}}
+	public, err := NewForkModelCatalogService(groups, nil, nil, plaza, gw, nil, nil, nil, billing, cfg).GetCatalog(t.Context())
+	require.NoError(t, err)
+	require.Len(t, public.Video.Models, len(want))
+	for i, m := range public.Video.Models {
+		require.Equal(t, want[i], m.ID)
+		require.Equal(t, VideoLaneDigitalHuman, m.Vendor)
+		require.Equal(t, i == 1, m.Recommended)
+	}
+	require.InDelta(t, 0.29, *public.Video.Models[1].Tiers[0].PricePerSecond, 1e-6)
+	studio, err := gw.videoStudioModels(t.Context(), []videoCatalogueWallet{{key: &APIKey{GroupID: &g.ID, Group: g}, factor: 1}})
+	require.NoError(t, err)
+	require.Len(t, studio, len(want))
+	video := creativeMediaModule{Enabled: true}
+	for i, m := range studio {
+		require.Equal(t, want[i], m.ID)
+		video.Models = append(video.Models, CreativeCapabilityModel{ID: m.ID, Delegable: true})
+	}
+	video.Models = append(video.Models, CreativeCapabilityModel{ID: "dh-nova"})
+	dh := filterDigitalHumanCapabilityModule(video, true)
+	require.Equal(t, "pulse", dh.DefaultModel)
+	require.Len(t, dh.Models, len(want))
+	for i, m := range dh.Models {
+		require.Equal(t, want[i], m.ID)
 	}
 	for id, rates := range map[string][]float64{DigitalHumanModelNova: {0.24, 0.36, 0.48}, DigitalHumanModelAria: {0.68}} {
 		m := byID[id]

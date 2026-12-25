@@ -46,6 +46,7 @@ func TestDigitalHumanActivityHydration(t *testing.T) {
 		e, err := r.GetDetail(t.Context(), now, 1, nil, admin)
 		require.NoError(t, err)
 		require.Equal(t, "digital_human", e.OpLabel)
+		require.Equal(t, "pulse", e.Model)
 		if admin {
 			require.NotNil(t, e.DigitalHumanDispatch)
 			require.Equal(t, "NVIDIA H100 80GB", e.DigitalHumanDispatch.GPUName)

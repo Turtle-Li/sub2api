@@ -15,7 +15,7 @@ import (
 )
 
 func TestDigitalHumanPortraitFileInput(t *testing.T) {
-	for _, id := range []string{"dh-nova", "dh-aria"} {
+	for _, id := range []string{"nova", "aria"} {
 		lim := legacyVideoLimits(id)
 		image := map[string]any{"type": "reference_image", "url": "asset://da_ct_1#front"}
 		audio := map[string]any{"type": "reference_audio", "url": "asset://da_au_1#audio_file"}
@@ -31,7 +31,7 @@ func TestDigitalHumanPortraitFileInput(t *testing.T) {
 				t.Fatalf("%s accepted invalid media: %v", id, media)
 			}
 		}
-		if id == "dh-aria" && check([]any{image, audio}, "720p") == nil {
+		if id == "aria" && check([]any{image, audio}, "720p") == nil {
 			t.Fatal("Aria must reject 720p")
 		}
 	}
@@ -44,18 +44,18 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/video/models":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[
-				{"id":"dh-infinitetalk-fast","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
-				{"id":"dh-infinitetalk-pro","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
-				{"id":"dh-nova","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
-				{"id":"dh-aria","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
-				{"id":"dh-latentsync-lite","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":0,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000}
+				{"id":"pulse","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
+				{"id":"aura","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
+				{"id":"nova","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
+				{"id":"aria","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
+				{"id":"echo","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":0,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000}
 			]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs/quote":
 			_ = json.NewDecoder(r.Body).Decode(&gotQuote)
-			_, _ = w.Write([]byte(`{"code":0,"data":{"model":"dh-infinitetalk-pro","size":"448x832","crop_mode":"none","duration_seconds":12,"estimated_max_cost":6.96,"currency":"CNY","pricing_revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","billing":{"sufficient":true}}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"model":"aura","size":"448x832","crop_mode":"none","duration_seconds":12,"estimated_max_cost":6.96,"currency":"CNY","pricing_revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","billing":{"sufficient":true}}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs":
 			_ = json.NewDecoder(r.Body).Decode(&gotSubmit)
-			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"dhv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","model":"dh-infinitetalk-pro","status":"running","seconds":12,"size":"448x832"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"dhv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","model":"aura","status":"running","seconds":12,"size":"448x832"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -86,7 +86,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	// 1. Quote without --prompt and --seconds using asset:// URIs + --size + --crop-mode
 	c, out, errOut := run(
 		"video", "quote",
-		"--model", "dh-infinitetalk-pro",
+		"--model", " DH-InfiniteTalk-Pro ",
 		"--size", "448x832",
 		"--crop-mode", "none",
 		"--ref-image", "asset://da_ct_1#front",
@@ -96,7 +96,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	if c != 0 || errOut != "" {
 		t.Fatalf("digital human quote failed: code=%d out=%s err=%s", c, out, errOut)
 	}
-	if gotQuote["model"] != "dh-infinitetalk-pro" || gotQuote["size"] != "448x832" || gotQuote["crop_mode"] != "none" {
+	if gotQuote["model"] != "aura" || gotQuote["size"] != "448x832" || gotQuote["crop_mode"] != "none" {
 		t.Fatalf("unexpected quote payload: %#v", gotQuote)
 	}
 	media, _ := gotQuote["media"].([]any)
@@ -107,7 +107,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	// 2. Generate auto-fetches quote_id and propagates server-resolved duration_seconds
 	c, out, errOut = run(
 		"video", "generate",
-		"--model", "dh-infinitetalk-pro",
+		"--model", "aura",
 		"--size", "448x832",
 		"--crop-mode", "none",
 		"--ref-video", "asset://da_dh_1#plate_video",
@@ -127,17 +127,17 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	// 3. Echo rejects single portrait image locally before hitting server
 	c, _, errOut = run(
 		"video", "quote",
-		"--model", "dh-latentsync-lite",
+		"--model", "echo",
 		"--ref-image", "asset://da_ct_1#front",
 		"--ref-audio", "asset://da_au_1#audio_file",
 		"--json",
 	)
 	if c == 0 {
-		t.Fatalf("expected dh-latentsync-lite portrait image to fail locally")
+		t.Fatalf("expected echo portrait image to fail locally")
 	}
 
 	for _, tc := range []struct{ model, size string }{
-		{"dh-nova", "540p"}, {"dh-nova", "720p"}, {"dh-nova", "1080p"}, {"dh-aria", "1080p"},
+		{"nova", "540p"}, {"nova", "720p"}, {"nova", "1080p"}, {"aria", "1080p"},
 	} {
 		args := []string{"video", "quote", "--model", tc.model, "--size", tc.size, "--ref-image", "asset://da_ct_1#front", "--ref-audio", "asset://da_au_1#audio_file", "--prompt", "自然微笑", "--seconds", "120", "--json"}
 		gotQuote = nil
@@ -167,7 +167,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	gotQuote = nil
 	c, out, errOut = run(
 		"video", "quote",
-		"--model", "dh-infinitetalk-fast",
+		"--model", "pulse",
 		"--ref-video", "asset://da_dh_1#plate_video",
 		"--ref-audio", wavPath,
 		"--json",

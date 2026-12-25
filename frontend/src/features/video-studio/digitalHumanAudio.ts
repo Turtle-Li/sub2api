@@ -1,3 +1,4 @@
+import { canonicalDigitalHumanId } from './digitalHumanPolicy'
 import type { DigitalAsset, DigitalAssetItem } from '@/types/digitalAsset'
 import { buildAssetReferenceURI } from '@/api/digitalAsset'
 import type { DigitalHumanCropMode, VideoModel } from './api'
@@ -15,53 +16,9 @@ export interface DigitalHumanTierDisplay {
 }
 
 const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
-  'dh-infinitetalk-fast': {
-    id: 'dh-infinitetalk-fast',
+  echo: {
+    id: 'echo',
     order: 1,
-    shortTitle: 'Pulse',
-    badge: '默认推荐',
-    shortSummary: '自然表情微动 · 支持视频底片 / 单图直出',
-    effectSummary: '面部表情与头部自然微动，音画同步流畅；支持竖屏/横屏/方形与高清画质，兼顾质感与性价比。',
-    inputHint: '支持视频底片（推荐）或单张人像图',
-    defaultCropMode: 'none',
-    defaultSize: '448x832',
-  },
-  'dh-infinitetalk-pro': {
-    id: 'dh-infinitetalk-pro',
-    order: 2,
-    shortTitle: 'Aura',
-    badge: '细腻稳态',
-    shortSummary: '细腻唇齿与光影 · 支持视频底片 / 单图直出',
-    effectSummary: '注重唇齿纹理与光影细节，适合课程讲解和长段口播。',
-    inputHint: '支持视频底片（推荐）或单张人像图',
-    defaultCropMode: 'none',
-    defaultSize: '720x1280',
-  },
-  'dh-nova': {
-    id: 'dh-nova',
-    order: 3,
-    shortTitle: 'Nova',
-    badge: '1080p 动作',
-    shortSummary: '用提示词控制表情和动作 · 仅单张人像',
-    effectSummary: '适合真人或虚拟角色出镜，按人像原画幅单段输出。',
-    inputHint: '仅支持单张正面人像，建议保留动作空间',
-    defaultCropMode: 'none',
-    defaultSize: '1080p',
-  },
-  'dh-aria': {
-    id: 'dh-aria',
-    order: 4,
-    shortTitle: 'Aria',
-    badge: '1080p 手势',
-    shortSummary: '固定机位，自然手势讲解 · 仅单张人像',
-    effectSummary: '适合半身讲师和演示口播，按人像原画幅单段输出。',
-    inputHint: '仅支持单张正面人像，建议使用手部可见的半身照',
-    defaultCropMode: 'none',
-    defaultSize: '1080p',
-  },
-  'dh-latentsync-lite': {
-    id: 'dh-latentsync-lite',
-    order: 5,
     shortTitle: 'Echo',
     badge: '原画质',
     shortSummary: '保留原视频清晰度 · 仅支持视频底片',
@@ -70,10 +27,54 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
     defaultCropMode: 'none',
     defaultSize: 'original',
   },
+  pulse: {
+    id: 'pulse',
+    order: 2,
+    shortTitle: 'Pulse',
+    badge: '默认推荐',
+    shortSummary: '自然表情微动 · 支持视频底片 / 单图直出',
+    effectSummary: '面部表情与头部自然微动，音画同步流畅；支持竖屏/横屏/方形与高清画质，兼顾质感与性价比。',
+    inputHint: '支持视频底片（推荐）或单张人像图',
+    defaultCropMode: 'none',
+    defaultSize: '448x832',
+  },
+  aura: {
+    id: 'aura',
+    order: 3,
+    shortTitle: 'Aura',
+    badge: '细腻稳态',
+    shortSummary: '细腻唇齿与光影 · 支持视频底片 / 单图直出',
+    effectSummary: '注重唇齿纹理与光影细节，适合课程讲解和长段口播。',
+    inputHint: '支持视频底片（推荐）或单张人像图',
+    defaultCropMode: 'none',
+    defaultSize: '720x1280',
+  },
+  nova: {
+    id: 'nova',
+    order: 4,
+    shortTitle: 'Nova',
+    badge: '1080p 动作',
+    shortSummary: '用提示词控制表情和动作 · 仅单张人像',
+    effectSummary: '适合真人或虚拟角色出镜，按人像原画幅单段输出。',
+    inputHint: '仅支持单张正面人像，建议保留动作空间',
+    defaultCropMode: 'none',
+    defaultSize: '1080p',
+  },
+  aria: {
+    id: 'aria',
+    order: 5,
+    shortTitle: 'Aria',
+    badge: '1080p 手势',
+    shortSummary: '固定机位，自然手势讲解 · 仅单张人像',
+    effectSummary: '适合半身讲师和演示口播，按人像原画幅单段输出。',
+    inputHint: '仅支持单张正面人像，建议使用手部可见的半身照',
+    defaultCropMode: 'none',
+    defaultSize: '1080p',
+  },
 }
 
 export function getDigitalHumanTierDisplay(model: Pick<VideoModel, 'id' | 'label' | 'default_crop_mode' | 'sizes'>): DigitalHumanTierDisplay {
-  const known = TIER_DISPLAY_MAP[model.id.trim().toLowerCase()]
+  const known = TIER_DISPLAY_MAP[canonicalDigitalHumanId(model.id)]
   if (known) return known
   const defaultCrop: DigitalHumanCropMode = model.default_crop_mode === 'avatar_square' ? 'avatar_square' : 'none'
   return {

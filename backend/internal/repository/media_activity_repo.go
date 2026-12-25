@@ -1503,7 +1503,7 @@ func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderT
 	// Restrict scan to async operations backed by authoritative job tables so sync/unmapped
 	// operations can never clog the bounded 100-row reconciliation window.
 	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source,
-		CASE WHEN operation=2 AND lower(model) LIKE 'dh-%' THEN 7 ELSE operation END, resource_id
+		CASE WHEN operation=2 AND (lower(model) IN ('echo','pulse','aura','nova','aria') OR lower(model) LIKE 'dh-%') THEN 7 ELSE operation END, resource_id
 		FROM media_activity_logs
 		WHERE status IN (1, 4)
 		  AND operation IN (1, 2, 4, 7)
@@ -1540,7 +1540,7 @@ func (r *mediaActivityRepository) reconcileResolvedReviewBatch(ctx context.Conte
 		cursor = *last
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT m.id, m.created_at, m.user_id, m.source,
-		CASE WHEN m.operation=2 AND lower(m.model) LIKE 'dh-%' THEN 7 ELSE m.operation END AS normalized_operation,
+		CASE WHEN m.operation=2 AND (lower(m.model) IN ('echo','pulse','aura','nova','aria') OR lower(m.model) LIKE 'dh-%') THEN 7 ELSE m.operation END AS normalized_operation,
 		m.resource_id, m.operation AS raw_operation
 		FROM media_activity_logs m
 		WHERE m.status = 5 AND m.operation IN (1, 2, 4, 7) AND m.resource_id <> ''

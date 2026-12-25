@@ -139,7 +139,7 @@ afterEach(() => {
 })
 
 describe('video-studio catalogueCache safety bounds', () => {
-  it.each(['dh-nova', 'dh-aria'])('restores %s capability flags and linear terms without private prices', id => {
+  it.each(['nova', 'aria'])('restores %s capability flags and linear terms without private prices', id => {
     const model: VideoModel = {
       ...h3, id, label: id, provider: 'digital_human', sizes: ['1080p'], min_seconds: 5, max_seconds: 180,
       supports_plate_video: false, supports_portrait_image: true, long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,

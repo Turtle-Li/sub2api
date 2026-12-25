@@ -54,6 +54,12 @@
       "template_sha256": "df93649dd1ca107f0353496ca427816b839dd48d4f8bb8fba95f3d48e7d6132c",
       "summary": "升级数字人全系为 Echo / Pulse / Aura / Nova / Aria 五代号体系，补齐 Nova 与 Aria 单图 1080p 及原生长片线性计费说明",
       "breaking": false
+    },
+    {
+      "revision": 10,
+      "template_sha256": "deb6bd71d10d1bfd9cf902539bc43baab2a5e63cb35d5d75867e67a89cc4c271",
+      "summary": "数字人公开模型 ID 统一为 echo / pulse / aura / nova / aria，按能力排序，默认推荐 pulse",
+      "breaking": false
     }
   ]
 }

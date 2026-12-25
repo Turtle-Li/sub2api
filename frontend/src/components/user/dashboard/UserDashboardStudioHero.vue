@@ -384,7 +384,7 @@ const studioPosters = computed(() => {
       key: 'digital-human',
       badge: isEn.value ? 'Lip-Sync' : '数字人口播',
       title: isEn.value ? 'Digital Human' : '数字人工作台',
-      desc: 'Pulse · Aura · Nova · Aria · Echo',
+      desc: 'Echo · Pulse · Aura · Nova · Aria',
       image: BRAND_MEDIA.sceneAudio,
       to: { path: '/video-studio', query: { mode: 'digital_human' } },
     })

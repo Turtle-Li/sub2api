@@ -1,3 +1,4 @@
+import { digitalHumanOrderIndex } from '@/features/video-studio/digitalHumanPolicy'
 import type { PublicVideoModel, PublicVideoPriceTier } from './api'
 
 export interface VendorMeta {
@@ -102,7 +103,7 @@ export function isDigitalHumanCatalogModel(model: Pick<PublicVideoModel, 'id' | 
   if (!model) return false
   if (model.category === 'digital_human') return true
   if ((model.vendor || '').toLowerCase().trim() === 'digital_human') return true
-  return (model.id || '').toLowerCase().trim().startsWith('dh-')
+  return digitalHumanOrderIndex(model.id || '') !== 999
 }
 
 export function videoDurationPresets(model: PublicVideoModel): number[] {

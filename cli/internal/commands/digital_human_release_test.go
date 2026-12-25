@@ -8,10 +8,29 @@ import (
 	"testing"
 )
 
+func TestDigitalHumanLegacyAliases(t *testing.T) {
+	for alias, id := range map[string]string{
+		"dh-latentsync-lite":   "echo",
+		"dh-infinitetalk-fast": "pulse",
+		"dh-infinitetalk-pro":  "aura",
+		"dh-nova":              "nova",
+		"dh-aria":              "aria",
+	} {
+		if canonicalDigitalHumanModel(alias) != id || legacyVideoLimits(alias) != legacyVideoLimits(id) {
+			t.Errorf("legacy model must resolve to %s with identical limits", id)
+		}
+	}
+	for _, id := range []string{"pulse-plus", "tts-echo", "nova-voice", "muse-video"} {
+		if isDigitalHumanCLIModel(id) || canonicalDigitalHumanModel(id) != id {
+			t.Errorf("unexpected digital human match: %s", id)
+		}
+	}
+}
+
 func TestDigitalHumanOfflineVideoLimits(t *testing.T) {
-	for _, id := range []string{"dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-nova", "dh-aria"} {
+	for _, id := range []string{"echo", "pulse", "aura", "nova", "aria"} {
 		lim := legacyVideoLimits(id)
-		if (id == "dh-nova" || id == "dh-aria") && (lim.images != 1 || lim.audios != 1 || lim.videos != 0 || !lim.promptOptional) {
+		if (id == "nova" || id == "aria") && (lim.images != 1 || lim.audios != 1 || lim.videos != 0 || !lim.promptOptional) {
 			t.Fatalf("unexpected portrait-only limits for %s: %+v", id, lim)
 		}
 		if lim.minSeconds != 5 || lim.maxSeconds != 180 || lim.requireSeconds {

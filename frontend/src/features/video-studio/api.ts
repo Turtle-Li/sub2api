@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { hasRasterSignature } from '@/utils/batchImageArchive'
 import { fetchDirectVideoBlob, type BatchImageContentURLCapability } from '@/utils/batchImageDirect'
 import type { VideoOfficialPrice } from './quote'
+import { canonicalDigitalHumanId, DIGITAL_HUMAN_CANONICAL_ORDER, DIGITAL_HUMAN_LABELS, publicDigitalHumanModel } from './digitalHumanPolicy'
 import { isCCVideoId } from './legacyCC'
 
 export type VideoReferenceKind = 'image' | 'video' | 'audio' | 'file'
@@ -78,26 +79,21 @@ export function isWanVideoId(id: string): boolean {
   )
 }
 
-export const DIGITAL_HUMAN_VIDEO_MODEL_IDS = [
-  'dh-latentsync-lite',
-  'dh-infinitetalk-fast',
-  'dh-infinitetalk-pro',
-  'dh-nova',
-  'dh-aria',
-] as const
+export const DIGITAL_HUMAN_VIDEO_MODELS = DIGITAL_HUMAN_CANONICAL_ORDER
+export const DIGITAL_HUMAN_VIDEO_MODEL_IDS = DIGITAL_HUMAN_VIDEO_MODELS
 
 export type DigitalHumanVideoModelId = (typeof DIGITAL_HUMAN_VIDEO_MODEL_IDS)[number]
 export type DigitalHumanCropMode = 'avatar_square' | 'none'
 
 export function isDigitalHumanVideoId(id: string): boolean {
-  const normalized = id.trim().toLowerCase()
+  const normalized = canonicalDigitalHumanId(id)
   return (DIGITAL_HUMAN_VIDEO_MODEL_IDS as readonly string[]).includes(normalized)
 }
 
 export function isDigitalHumanVideoModel(
   model: Pick<VideoModel, 'id' | 'provider'> | null | undefined,
 ): boolean {
-  return Boolean(model && (model.provider === 'digital_human' || isDigitalHumanVideoId(model.id)))
+  return Boolean(model && (!model.provider || model.provider === 'digital_human') && isDigitalHumanVideoId(model.id))
 }
 
 export { CC_VIDEO_MODEL_IDS, isCCVideoId } from './legacyCC'
@@ -184,11 +180,7 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'seedance-2.0-mini': 'Seedance 2.0 Mini',
   'kling-4.5': '可灵 4.5',
   'kling-4.5-ref': '可灵 4.5 多图参考',
-  'dh-latentsync-lite': '数字人 · Echo',
-  'dh-infinitetalk-fast': '数字人 · Pulse',
-  'dh-infinitetalk-pro': '数字人 · Aura',
-  'dh-nova': '数字人 · Nova',
-  'dh-aria': '数字人 · Aria',
+  ...DIGITAL_HUMAN_LABELS,
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */
@@ -198,10 +190,10 @@ export function videoModelDisplayName(
 ): string {
   if (typeof model === 'string') {
     const trimmed = model.trim()
-    if (isDigitalHumanVideoId(trimmed)) return canonicalVideoModelLabels[trimmed.toLowerCase()]
+    if (isDigitalHumanVideoId(trimmed)) return canonicalVideoModelLabels[canonicalDigitalHumanId(trimmed)]
     return knownLabels?.[trimmed]?.trim() || canonicalVideoModelLabels[trimmed] || trimmed
   }
-  if (isDigitalHumanVideoId(model.id)) return canonicalVideoModelLabels[model.id.trim().toLowerCase()]
+  if (isDigitalHumanVideoId(model.id)) return canonicalVideoModelLabels[canonicalDigitalHumanId(model.id)]
   const label = typeof model.label === 'string' ? model.label.trim() : ''
   if (label) return label
   return knownLabels?.[model.id]?.trim() || canonicalVideoModelLabels[model.id] || model.id
@@ -370,7 +362,8 @@ export type VideoListScope = 'all' | 'wallet'
 
 export const videoStudio = {
   async models(signal?: AbortSignal) {
-    return (await apiClient.get<{ enabled: boolean; items: VideoModel[]; registry_revision_id?: string }>(`${base}/models`, session(signal))).data
+    const { data } = await apiClient.get<{ enabled: boolean; items: VideoModel[]; registry_revision_id?: string }>(`${base}/models`, session(signal))
+    return { ...data, items: (data.items ?? []).map(model => isDigitalHumanVideoModel(model) ? publicDigitalHumanModel(model) : model) }
   },
   async list(cursor?: string, signal?: AbortSignal, status?: VideoListStatus, scope?: VideoListScope) {
     const params: Record<string, string | undefined> = { cursor }

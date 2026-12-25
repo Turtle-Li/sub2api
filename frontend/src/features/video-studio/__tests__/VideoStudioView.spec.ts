@@ -916,11 +916,11 @@ describe('作品、跟踪、取片与移动端', () => {
     expect(current!.text()).toContain('封面已过期'); expect(video.poster).toHaveBeenCalledTimes(2); expect(video.content).not.toHaveBeenCalled()
     expect(current!.findAll('.vs-stage-play')).toHaveLength(2); expect(current!.find('.vs-card-play').exists()).toBe(false)
   })
-  it('卡片仅保留下载和详情图标，已完成封面直接按需播放', async () => {
+  it('已完成作品提供长期资产、下载和详情入口，封面直接按需播放', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed' })] })
     video.content.mockResolvedValue(new Blob(['\u0000\u0000\u0000\u0018ftypisom'], { type: 'video/mp4' }))
     mountPage(); await flushPromises()
-    expect(current!.findAll('.vs-card-actions button').map(node => node.attributes('aria-label'))).toEqual(['下载', '详情'])
+    expect(current!.findAll('.vs-card-actions button').map(node => node.attributes('aria-label'))).toEqual(['存为长期资产', '下载', '详情'])
     expect(current!.findAll('.vs-card button').filter(node => node.text().trim() === '加载播放')).toHaveLength(0)
     expect(get('.vs-card-stage').attributes('aria-label')).toBe('加载播放')
     await get('.vs-card-stage').trigger('click'); await vi.waitFor(() => expect(current!.find('video').exists()).toBe(true))

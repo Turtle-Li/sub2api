@@ -479,6 +479,9 @@ func (s *ForkModelCatalogService) resolveMediaGroups(
 		MediaPlazaKindTTS:   {},
 	}
 	addGroup := func(kind string, g *Group) {
+		if kind == MediaPlazaKindDigitalHuman {
+			kind = MediaPlazaKindVideo
+		}
 		if g == nil || !g.IsActive() || g.IsSubscriptionType() || bundleGroupIDs[g.ID] || g.IsBundle {
 			return
 		}
@@ -737,7 +740,7 @@ func isVideoCatalogModel(model string) bool {
 	if lower == "" {
 		return false
 	}
-	if IsCCVideoServable(lower) || strings.Contains(lower, "seedance") ||
+	if IsDigitalHumanVideoModel(lower) || IsCCVideoServable(lower) || strings.Contains(lower, "seedance") ||
 		strings.Contains(lower, "kling") ||
 		strings.Contains(lower, "minimax/h3") ||
 		strings.Contains(lower, "minimax-h3") ||
@@ -1012,7 +1015,7 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 		}
 
 		for _, sm := range visible {
-			modelKey := strings.ToLower(strings.TrimSpace(sm.ID))
+			modelKey := CanonicalDigitalHumanModel(sm.ID)
 			if modelKey == "" {
 				continue
 			}
@@ -1097,11 +1100,11 @@ func applyDigitalHumanCatalogMetadata(item *PublicVideoModel, cfg *config.Config
 	if item == nil {
 		return
 	}
-	spec, isDH := digitalHumanModelSpecs[strings.ToLower(strings.TrimSpace(item.ID))]
+	spec, isDH := DigitalHumanModelSpecFor(item.ID)
 	if !isDH {
 		return
 	}
-	item.Category = VideoLaneDigitalHuman
+	item.ID, item.Vendor, item.Category = spec.ID, VideoLaneDigitalHuman, VideoLaneDigitalHuman
 	item.SupportsPlateVideo = spec.SupportsPlateVideo
 	item.SupportsPortraitImage = spec.SupportsPortraitImage
 	item.LongClipThresholdSeconds, item.LongClipSurchargeMultiplier = digitalHumanPricingParams(cfg, item.ID)
@@ -1469,6 +1472,8 @@ func inferCatalogVendor(modelID, platform string) string {
 	p := strings.ToLower(strings.TrimSpace(platform))
 
 	switch {
+	case IsDigitalHumanVideoModel(id):
+		return VideoLaneDigitalHuman
 	case strings.Contains(id, "claude"):
 		return "anthropic"
 	case strings.HasPrefix(id, "gpt-") || strings.HasPrefix(id, "o1") || strings.HasPrefix(id, "o3") || strings.HasPrefix(id, "o4") || strings.Contains(id, "chatgpt") || strings.Contains(id, "codex") || strings.Contains(id, "sora"):

@@ -88,6 +88,9 @@ func (j VideoStudioJob) IsDigitalHumanLane() bool {
 }
 
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
+	if IsDigitalHumanVideoModel(j.Model) {
+		j.Model = CanonicalDigitalHumanModel(j.Model)
+	}
 	j.MediaArchived = false
 	if j.Status == "uncertain" || j.Status == "review" {
 		j.RetryPolicy, j.ResubmitAllowed = "poll_only", new(bool)
@@ -269,6 +272,7 @@ type VideoStudioModel struct {
 	FrameRefExclusive                   bool     `json:"frame_ref_exclusive"`
 	RegistryRevisionID                  string   `json:"registry_revision_id"`
 	quoteBinding                        *ccQuoteBinding
+	legacyDigitalHumanQuoteID           string
 	ReferenceVideoSizeQuotes            map[string]map[int]float64               `json:"reference_video_size_quotes,omitempty"`
 	ReferenceVideoQuoteID               string                                   `json:"reference_video_quote_id,omitempty"`
 	BillingStrategy                     string                                   `json:"billing_strategy,omitempty"`
@@ -319,9 +323,9 @@ var legacyVideoCatalogue = [...]string{
 	GoodPutWan27T2VModel,
 	GoodPutWan27I2VModel,
 	GoodPutWan27R2VModel,
+	DigitalHumanModelLatentSyncLite,
 	DigitalHumanModelInfiniteTalkFast,
 	DigitalHumanModelInfiniteTalkPro,
-	DigitalHumanModelLatentSyncLite,
 	DigitalHumanModelNova,
 	DigitalHumanModelAria,
 }
@@ -410,6 +414,7 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 		m.Sizes = []string{"1280x720", "720x1280", "720x720"}
 	default:
 		if spec, ok := DigitalHumanModelSpecFor(id); ok {
+			m.ID = spec.ID
 			m.Provider = VideoLaneDigitalHuman
 			m.Family = VideoLaneDigitalHuman
 			m.Label = spec.Label
@@ -445,7 +450,7 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 			}
 			m.MaxReferences = 2
 			m.MaxPromptChars = 2000
-			if id == DigitalHumanModelAria {
+			if spec.ID == DigitalHumanModelAria {
 				m.MaxPromptChars = 1200
 			}
 		} else if spec, ok := goodPutWanSpec(id); ok {
@@ -601,6 +606,7 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 			break
 		}
 	}
+	orderDigitalHumanModels(out, func(m VideoStudioModel) string { return m.ID })
 	return out, nil
 }
 
@@ -633,11 +639,13 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 	// No channel fallback or inferred default can create a Studio quote.
 	var card *ResolvedPricing
 	consumption := 1.0
-	if !IsGoodPutWanVideoModel(m.ID) && s.resolver != nil && matchGroupModelPricing(k.Group, m.ID) != nil {
-		r := s.resolveOpenAIChannelPricing(ctx, m.ID, k)
-		if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
-			card = r
-			consumption = s.billingService.modelConsumptionMultiplier(m.ID)
+	if !IsGoodPutWanVideoModel(m.ID) && s.resolver != nil {
+		if id := videoGroupPricingModel(k.Group, m.ID); id != "" {
+			r := s.resolveOpenAIChannelPricing(ctx, id, k)
+			if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+				card = r
+				consumption = s.billingService.modelConsumptionMultiplier(m.ID)
+			}
 		}
 	}
 	policy := s.billingService.currentCurrencyPolicy()
@@ -735,8 +743,15 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 	if err != nil {
 		return false
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%s:%s:%s", k.UserID, k.ID, k.Group.ID, m.ID, m.Currency, prices)))
-	m.QuoteID = hex.EncodeToString(sum[:])
+	quoteID := func(id string) string {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%s:%s:%s", k.UserID, k.ID, k.Group.ID, id, m.Currency, prices)))
+		return hex.EncodeToString(sum[:])
+	}
+	m.QuoteID = quoteID(m.ID)
+	// Recompute old revisions from the same fresh prices and wallet, never trust a stale quote.
+	if aliases := DigitalHumanModelAliases(m.ID); len(aliases) == 2 {
+		m.legacyDigitalHumanQuoteID = quoteID(aliases[1])
+	}
 	return true
 }
 

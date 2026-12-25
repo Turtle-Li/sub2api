@@ -52,6 +52,7 @@ func TestDigitalHumanStudioSubmissionDecodeAndPrepare(t *testing.T) {
 	}`)
 	q, err := decodeStudioSubmissionMode(raw, true)
 	require.NoError(t, err)
+	require.Equal(t, "pulse", q.Model)
 	require.Equal(t, 0, q.Seconds)
 	require.NoError(t, q.prepareDigitalHuman(context.Background(), 0, true))
 	require.Equal(t, 10, q.Seconds)
@@ -86,6 +87,25 @@ func TestDigitalHumanStudioSubmissionDecodeAndPrepare(t *testing.T) {
 	require.Error(t, qTooLong.prepareDigitalHuman(context.Background(), 185_000, true))
 }
 
+func TestDigitalHumanLegacyStudioQuoteAndRead(t *testing.T) {
+	for legacy, canonical := range map[string]string{"dh-latentsync-lite": "echo", "dh-infinitetalk-fast": "pulse", "dh-nova": "nova"} {
+		q, err := decodeStudioSubmissionMode([]byte(`{"model":"`+legacy+`","seconds":10}`), true)
+		require.NoError(t, err)
+		require.NoError(t, q.prepareDigitalHuman(t.Context(), 0, true))
+		require.Equal(t, canonical, q.Model)
+		spec, ok := service.DigitalHumanModelSpecFor(canonical)
+		require.True(t, ok)
+		require.Equal(t, spec.DefaultSize, q.Size)
+		group := &service.Group{ID: 1, Platform: service.PlatformOpenAI, AllowImageGeneration: true, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{canonical}}}
+		key := &service.APIKey{ID: 2, UserID: 3, Group: group, GroupID: &group.ID}
+		job := service.VideoStudioJob{KeyID: 2, UserID: 3, GroupID: 1, Model: legacy, Lane: service.VideoLaneDigitalHuman}
+		require.True(t, matchesStudioReadGrant(key, job))
+		group.ModelAllowlist.Models = []string{legacy}
+		job.Model = canonical
+		require.True(t, matchesStudioGrant(key, job))
+	}
+}
+
 func TestDigitalHumanReceiptStateMapping(t *testing.T) {
 	id := "dhv_0123456789abcdef0123456789abcdef"
 	var res studioResult
@@ -93,7 +113,7 @@ func TestDigitalHumanReceiptStateMapping(t *testing.T) {
 	res.payload.ID = id
 	res.payload.Status = "in_progress"
 
-	state, review := studioReceiptState(service.DigitalHumanModelInfiniteTalkFast, id, res)
+	state, review := studioReceiptState("dh-infinitetalk-fast", id, res)
 	require.Equal(t, "running", state)
 	require.False(t, review)
 

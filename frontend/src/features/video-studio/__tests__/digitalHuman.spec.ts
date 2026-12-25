@@ -2,7 +2,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
-import type { VideoJob, VideoModel } from '../api'
+import { isDigitalHumanVideoModel, videoModelDisplayName, type VideoJob, type VideoModel } from '../api'
+import { DIGITAL_HUMAN_LEGACY_ALIASES, digitalHumanOrderIndex, acceptsDigitalHumanSubject } from '../digitalHumanPolicy'
 import {
   extractDigitalHumanAssetOption,
   parseWavDurationMs,
@@ -11,6 +12,23 @@ import {
 import VideoComposer from '../VideoComposer.vue'
 import VideoDelivery from '../VideoDelivery.vue'
 import { createVideoPosterCache } from '../posterCache'
+
+const legacyNames = new RegExp([...DIGITAL_HUMAN_LEGACY_ALIASES.keys()]
+  .map(alias => alias.split('-').length > 2 ? alias.split('-')[1] : alias).join('|'), 'i')
+
+it('recognizes only exact video IDs, normalizes historical aliases and preserves subject limits', () => {
+  for (const [alias, id] of DIGITAL_HUMAN_LEGACY_ALIASES) {
+    const model = { id: ' ' + alias.toUpperCase() + ' ', provider: 'digital_human' as const }
+    expect(isDigitalHumanVideoModel(model)).toBe(true)
+    expect(videoModelDisplayName(model.id)).toBe('数字人 · ' + id[0].toUpperCase() + id.slice(1))
+    expect(digitalHumanOrderIndex(model.id)).toBe(['echo', 'pulse', 'aura', 'nova', 'aria'].indexOf(id))
+    expect(acceptsDigitalHumanSubject(model, 'image')).toBe(id !== 'echo')
+    expect(acceptsDigitalHumanSubject(model, 'video')).toBe(!['nova', 'aria'].includes(id))
+  }
+  expect(isDigitalHumanVideoModel({ id: 'echo', provider: 'cc' })).toBe(false)
+  expect(isDigitalHumanVideoModel({ id: 'nova-voice', provider: 'digital_human' })).toBe(false)
+  expect(digitalHumanOrderIndex('nova-voice')).toBe(999)
+})
 
 const mocks = vi.hoisted(() => ({
   models: vi.fn(),
@@ -74,7 +92,7 @@ const standardModel: VideoModel = {
 
 const dhModels: VideoModel[] = [
   {
-    id: 'dh-latentsync-lite',
+    id: 'echo',
     label: '数字人 · Echo',
     provider: 'digital_human',
     min_seconds: 5,
@@ -97,7 +115,7 @@ const dhModels: VideoModel[] = [
     quote_id: '1'.repeat(64),
   },
   {
-    id: 'dh-infinitetalk-fast',
+    id: 'pulse',
     label: '数字人 · Pulse',
     provider: 'digital_human',
     recommended: true,
@@ -128,7 +146,7 @@ const dhModels: VideoModel[] = [
     quote_id: '2'.repeat(64),
   },
   {
-    id: 'dh-infinitetalk-pro',
+    id: 'aura',
     label: '数字人 · Aura',
     provider: 'digital_human',
     min_seconds: 5,
@@ -159,8 +177,8 @@ const dhModels: VideoModel[] = [
   },
 ]
 
-function nativeModel(id: 'dh-nova' | 'dh-aria'): VideoModel {
-  const nova = id === 'dh-nova'
+function nativeModel(id: 'nova' | 'aria'): VideoModel {
+  const nova = id === 'nova'
   const quotes = buildPerSecTable(nova ? 0.48 : 0.68, 1)
   return {
     ...dhModels[1], id, label: nova ? '数字人 · Nova' : '数字人 · Aria', recommended: false,
@@ -332,7 +350,7 @@ describe('VideoComposer Digital Human Tab', () => {
   })
 
   it('switches subjects in both directions and uses native resolution quotes above 60 seconds', async () => {
-    mocks.models.mockResolvedValue({ enabled: true, items: [standardModel, ...dhModels, nativeModel('dh-aria'), nativeModel('dh-nova')] })
+    mocks.models.mockResolvedValue({ enabled: true, items: [standardModel, ...dhModels, nativeModel('aria'), nativeModel('nova')] })
     const wrapper = mount(VideoComposer, {
       props: { userId: 42, source: null, mobile: false, heldId: '', unconfirmed: false, failed: false, example: '示例', reserve: vi.fn() },
       global: { stubs: { Icon: true, Teleport: false } },
@@ -341,12 +359,16 @@ describe('VideoComposer Digital Human Tab', () => {
     const byId = (id: string) => wrapper.get('[data-testid="' + id + '"]')
     await byId('vs-mode-tab-digital-human').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.dh-tier-title-wrap strong').map(el => el.text())).toEqual(['Pulse', 'Aura', 'Nova', 'Aria', 'Echo'])
+    expect(wrapper.findAll('.dh-tier-title-wrap strong').map(el => el.text())).toEqual(['Echo', 'Pulse', 'Aura', 'Nova', 'Aria'])
+    const oldAura = [...DIGITAL_HUMAN_LEGACY_ALIASES].find(([, id]) => id === 'aura')![0]
+    wrapper.vm.reuse({ id: 'old-job', model: oldAura, status: 'completed', seconds: 10, size: '448x832', created_at: '2026-12-25T00:00:00Z' })
+    await flushPromises()
+    expect(byId('dh-tier-aura').attributes('aria-checked')).toBe('true')
     await byId('dh-subject-asset-toggle').trigger('click')
     await flushPromises()
     await wrapper.get('.dh-asset-option').trigger('click')
     expect(wrapper.text()).toContain('主播底片 A')
-    await byId('dh-tier-dh-nova').trigger('click')
+    await byId('dh-tier-nova').trigger('click')
     expect(wrapper.text()).not.toContain('主播底片 A')
     expect(byId('dh-input-mode-video').attributes('disabled')).toBeDefined()
     expect(byId('dh-input-mode-image').attributes('aria-pressed')).toBe('true')
@@ -363,14 +385,14 @@ describe('VideoComposer Digital Human Tab', () => {
     Object.defineProperty(input.element, 'files', { value: [new File(['photo'], 'front.jpg', { type: 'image/jpeg' })] })
     await input.trigger('change')
     expect(wrapper.text()).toContain('front.jpg')
-    await byId('dh-tier-dh-aria').trigger('click')
+    await byId('dh-tier-aria').trigger('click')
     expect(wrapper.text()).toContain('1080p 原生画幅直出')
     expect(wrapper.text()).toContain('front.jpg')
     await wrapper.get('.dh-est-range').setValue('120')
     expect(wrapper.get('.vs-price strong').text()).toContain('81.6')
     expect(byId('dh-native-clip-hint').text()).toContain('超过 60 秒不加价')
     expect(wrapper.text()).not.toContain('×1.25')
-    await byId('dh-tier-dh-latentsync-lite').trigger('click')
+    await byId('dh-tier-echo').trigger('click')
     expect(wrapper.text()).not.toContain('front.jpg')
     expect(byId('dh-input-mode-video').attributes('aria-pressed')).toBe('true')
     await wrapper.get('.dh-est-range').setValue('120')
@@ -396,7 +418,8 @@ describe('VideoComposer Digital Human Tab', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dh-long-clip-hint"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('基础价')
-    expect(wrapper.text()).not.toMatch(/×1\.25|InfiniteTalk|LatentSync/i)
+    expect(wrapper.text()).not.toContain('×1.25')
+    expect(wrapper.text()).not.toMatch(legacyNames)
     wrapper.unmount()
   })
 
@@ -437,16 +460,16 @@ describe('VideoComposer Digital Human Tab', () => {
     await dhTab.trigger('click')
     await flushPromises()
 
-    // Default recommended model is dh-infinitetalk-fast and hides underlying algorithm names
-    expect(wrapper.find('[data-testid="dh-tier-dh-infinitetalk-fast"]').attributes('aria-checked')).toBe('true')
-    expect(wrapper.text()).not.toMatch(/InfiniteTalk|LatentSync/i)
+    // Default recommended model is pulse and hides underlying algorithm names
+    expect(wrapper.find('[data-testid="dh-tier-pulse"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).not.toMatch(legacyNames)
 
-    // Switching to dh-latentsync-lite disables single portrait input
-    await wrapper.find('[data-testid="dh-tier-dh-latentsync-lite"]').trigger('click')
+    // Switching to echo disables single portrait input
+    await wrapper.find('[data-testid="dh-tier-echo"]').trigger('click')
     expect((wrapper.find('[data-testid="dh-input-mode-image"]').element as HTMLButtonElement).disabled).toBe(true)
 
-    // Switch to dh-infinitetalk-pro, switch quality to HD 720p and choose 16:9 landscape 1280x720
-    await wrapper.find('[data-testid="dh-tier-dh-infinitetalk-pro"]').trigger('click')
+    // Switch to aura, switch quality to HD 720p and choose 16:9 landscape 1280x720
+    await wrapper.find('[data-testid="dh-tier-aura"]').trigger('click')
     expect((wrapper.find('[data-testid="dh-input-mode-image"]').element as HTMLButtonElement).disabled).toBe(false)
     await wrapper.find('[data-testid="dh-quality-hd"]').trigger('click')
     await wrapper.find('[data-testid="dh-size-1280x720"]').trigger('click')
@@ -470,7 +493,7 @@ describe('VideoComposer Digital Human Tab', () => {
 
     expect(mocks.create).toHaveBeenCalledTimes(1)
     const body = mocks.create.mock.calls[0][0]
-    expect(body.model).toBe('dh-infinitetalk-pro')
+    expect(body.model).toBe('aura')
     expect(body.seconds).toBe(15)
     expect(body.size).toBe('1280x720')
     expect(body.crop_mode).toBe('none')
@@ -491,7 +514,7 @@ describe('VideoDelivery Digital Human Circle Preview & Save Asset', () => {
 
     const dhJob: VideoJob = {
       id: 'dhv-job-001',
-      model: 'dh-infinitetalk-fast',
+      model: 'pulse',
       status: 'completed',
       seconds: 10,
       size: '480x480',
@@ -529,7 +552,7 @@ describe('VideoDelivery Digital Human Circle Preview & Save Asset', () => {
     // Digital human specs rendered without leaking underlying model names
     expect(wrapper.text()).toContain('万能视频底片（V2V）')
     expect(wrapper.text()).toContain('1:1 人像居中裁切（适配圆形画中画）')
-    expect(wrapper.text()).not.toMatch(/InfiniteTalk|LatentSync/i)
+    expect(wrapper.text()).not.toMatch(legacyNames)
 
     // Toggle circle preview
     const circleBtn = wrapper.find('[data-testid="vs-circle-preview-toggle"]')

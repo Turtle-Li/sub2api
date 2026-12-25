@@ -47,25 +47,25 @@ TTAPI 聚合了 **即梦 Seedance 家族**、**可灵 Kling 4.5 系列**与 **Mu
 
 | 模型 | 模型 ID | 人物素材（二选一时只传一种） | 输出规格 | 默认价（元/秒） |
 | --- | --- | --- | --- | --- |
-| Pulse · 默认推荐 | `dh-infinitetalk-fast` | 底片或单张人像 | 标清方形 / 标清横竖屏或高清方形 / 高清横竖屏 | 0.18 / 0.22 / 0.36 |
-| Aura · 细腻稳态 | `dh-infinitetalk-pro` | 底片或单张人像 | 同 Pulse，注重唇齿和光影细节 | 0.24 / 0.32 / 0.48 |
-| Nova · 动作控制 | `dh-nova` | 仅单张人像 | 540p / 720p / 1080p（默认） | 0.24 / 0.36 / 0.48 |
-| Aria · 讲解手势 | `dh-aria` | 仅单张人像 | 仅 1080p | 0.68 |
-| Echo · 原画质 | `dh-latentsync-lite` | 仅视频底片 | `original`，沿用原片分辨率和构图 | 0.12 |
+| Echo · 原画质 | `echo` | 仅视频底片 | `original`，沿用原片分辨率和构图 | 0.12 |
+| Pulse · 默认推荐 | `pulse` | 底片或单张人像 | 标清方形 / 标清横竖屏或高清方形 / 高清横竖屏 | 0.18 / 0.22 / 0.36 |
+| Aura · 细腻稳态 | `aura` | 底片或单张人像 | 同 Pulse，注重唇齿和光影细节 | 0.24 / 0.32 / 0.48 |
+| Nova · 动作控制 | `nova` | 仅单张人像 | 540p / 720p / 1080p（默认） | 0.24 / 0.36 / 0.48 |
+| Aria · 讲解手势 | `aria` | 仅单张人像 | 仅 1080p | 0.68 |
 
-按驱动音频时长向上取整，最低计 5 秒，单次最长 180 秒。Pulse、Aura、Echo 超过 60 秒自动分段拼接，仅超出部分按 ×1.25 计费。Nova、Aria 在 5–180 秒内单段直出，按秒线性计费，超过 60 秒不加价。实际费用以当前分组的实时报价为准。
+按驱动音频时长向上取整，最低计 5 秒，单次最长 180 秒。Echo、Pulse、Aura 超过 60 秒自动分段拼接，仅超出部分按 ×1.25 计费。Nova、Aria 在 5–180 秒内单段直出，按秒线性计费，超过 60 秒不加价。实际费用以当前分组的实时报价为准。
 
 用 CLI 查看 Nova 报价：
 
 ```sh
-ttapi video quote --model dh-nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "自然点头" --json
+ttapi video quote --model nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "自然点头" --json
 ```
 
-先向 `POST /api/v1/cli/v1/video/jobs/quote` 发送以下请求体（替换为自己的资产 ID）。选择 Aria 时将 `model` 改为 `dh-aria`，重新报价。确认费用后，在相同请求体中增加 `quote_id`（本次 `pricing_revision`）和 `request_id`（新的小写 UUID v4），再向 `POST /api/v1/cli/v1/video/jobs` 提交。
+先向 `POST /api/v1/cli/v1/video/jobs/quote` 发送以下请求体（替换为自己的资产 ID）。选择 Aria 时将 `model` 改为 `aria`，重新报价。确认费用后，在相同请求体中增加 `quote_id`（本次 `pricing_revision`）和 `request_id`（新的小写 UUID v4），再向 `POST /api/v1/cli/v1/video/jobs` 提交。
 
 ```json
 {
-  "model": "dh-nova",
+  "model": "nova",
   "size": "1080p",
   "crop_mode": "none",
   "prompt": "面向镜头微笑，讲到重点时轻轻点头",
