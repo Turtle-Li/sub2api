@@ -83,6 +83,14 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		}
 	}
 	budget := httputil.NewBodyMemoryBudget(limit)
+	if h.MediaTools != nil {
+		tools := g.Group("/media-tools", middleware.RequestBodyLimit(h.MediaTools.BodyLimit(), budget))
+		tools.GET("/quota", middleware.RequireCLIScope(useraccess.AccountRead), h.MediaTools.Quota)
+		tools.POST("/remove-bg", middleware.RequireCLIScope(useraccess.ImageCreate), h.MediaTools.RemoveBG)
+		tools.POST("/inpaint", middleware.RequireCLIScope(useraccess.ImageCreate), h.MediaTools.Inpaint)
+		tools.POST("/face-restore", middleware.RequireCLIScope(useraccess.ImageCreate), h.MediaTools.FaceRestore)
+		tools.POST("/transcribe", middleware.RequireCLIScope(useraccess.AudioTTS), h.MediaTools.Transcribe)
+	}
 	if h.CanvasExport != nil {
 		c.POST("/overlays", middleware.RequestBodyLimit(6<<20, budget), h.CanvasExport.UploadOverlay)
 		c.POST("/:id/exports", middleware.RequestBodyLimit(256<<10, budget), h.CanvasExport.CreateExport)

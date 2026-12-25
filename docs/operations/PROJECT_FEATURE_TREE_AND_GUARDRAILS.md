@@ -100,6 +100,8 @@ sub2api-src/
 │   │     ├── 硅谷渲染器：backend/cmd/media-render/, backend/internal/canvasrender/{protocol,ffmpeg,subtitles,analyze,analyze_mp3}.go, deploy/media-render/
 │   │     ├── 核心表：creative_canvases, canvas_audio_assets, canvas_export_jobs, canvas_overlay_assets
 │   │     └── 前端/CLI：frontend/src/features/creative-canvas/, cli/internal/commands/{director,canvas_audio,canvas_export*}.go
+│   ├── 4g. 免费媒体工具箱（Free Media Tools）：handler/media_tools.go、service/media_tools{,_quota}.go，三入口共用用户额度，独立于付费调度和钱包
+│   │     └── CLI 2.2.11：cli/internal/commands/tools.go、ttapi guide --topic tools，在线与离线 Skill revision 10 同步
 │   └── 4f. Digital Assets 资产库（asset://）、MediaCloud 留存清理与媒体活动观测
 │         ├── Core：backend/internal/server/routes/team_workspace.go（/api/v1/assets/*）, gateway.go（/v1/digital-assets/*）, handler/{digital_asset*,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,media_cloud,media_activity_repo}.go
 │         ├── 核心表：digital_assets, digital_asset_items, digital_asset_shares, user_digital_asset_policies, media_activity_logs（按月分区）, media_activity_hourly
@@ -129,6 +131,13 @@ sub2api-src/
 ```
 
 ---
+
+### 4g. 免费媒体工具箱契约
+
+- JWT `/api/v1/media-tools`、CLI OAuth `/api/v1/cli/v1/media-tools`：`GET /quota` 和 multipart `POST /remove-bg`（image）、`/inpaint`（image、mask）、`/face-restore`（image、weight 0–1，默认 0.75）、`/transcribe`（file、engine、language、word_timestamps）。`ttapi tools quota|remove-bg|inpaint|face-restore|transcribe` 同名；CLI 分别复用 AccountRead、ImageCreate、AudioTTS 权限，写操作不向只读授权开放。图片返回 PNG 与 `X-Media-Tools-*` 元数据；转写返回标准 data 和本次预占后的 quota。CLI 本地缓冲单文件保护上限 128 MiB，不改变服务端配额。
+- `POST /v1/audio/transcriptions` 只允许有效 API Key 和已获准的模型（默认 `whisper-turbo-free`，另有 `sensevoice-free`），支持 json/text/srt/verbose_json。仅该 POST 跳过钱包与订阅，不绕过 Key 过期、额度、IP 或分组策略。无付费回退。禁止把上游地址、凭据、异常或原始响应头转给客户端。
+- `MEDIA_TOOLS_ENABLED=false` 默认关闭；`MEDIA_TOOLS_BASE_URL` 仅指向可信服务，`MEDIA_TOOLS_API_KEY_FILE` 优先于 `MEDIA_TOOLS_API_KEY`，禁止将密钥类配置加入发布透传列表。`MEDIA_TOOLS_REQUEST_TIMEOUT_SECONDS=120`、`MEDIA_TOOLS_MAX_CONCURRENT=1`、`MEDIA_TOOLS_MAX_QUEUE=6` 为单进程保护，多副本不能视为同一个信号量。`MEDIA_TOOLS_MAX_IMAGE_BYTES=16777216`（每个图片/蒙版）、`MEDIA_TOOLS_MAX_AUDIO_BYTES=26214400`。关闭开关即可停止新处理。
+- `MEDIA_TOOLS_IMAGE_DAILY_LIMIT=20`（三种图片合计）、`MEDIA_TOOLS_STT_DAILY_LIMIT=10`，`MEDIA_TOOLS_PER_MINUTE_LIMIT=6` 跨工具共享。按用户在 Redis 原子预占 `media_tools:quota:{image|stt}:用户:YYYYMMDD` 和 `media_tools:rl:min:用户:Unix分钟`，北京时间零点重置，日键额外保留一小时，分钟键 90 秒。先验参再排队，满队列不预占；上游传输失败、5xx 退原日键，不退分钟计数。Redis 故障拒绝，只有未注入 Redis 的本地环境用进程内计数。
 
 ## 三、「改什么必须同步检查什么」防踩坑联动矩阵
 

@@ -54,6 +54,12 @@
       "template_sha256": "df93649dd1ca107f0353496ca427816b839dd48d4f8bb8fba95f3d48e7d6132c",
       "summary": "升级数字人全系为 Echo / Pulse / Aura / Nova / Aria 五代号体系，补齐 Nova 与 Aria 单图 1080p 及原生长片线性计费说明",
       "breaking": false
+    },
+    {
+      "revision": 10,
+      "template_sha256": "3cc9643ab58798abb5577fa95bc77c3ab9004c9997cc57d3cec1f7563e8a2644",
+      "summary": "CLI 2.2.11 新增免费媒体工具、共享日配额和兼容语音转写指南",
+      "breaking": false
     }
   ]
 }

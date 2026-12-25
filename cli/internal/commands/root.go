@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.2.9"
+var Version = "2.2.11"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -153,6 +153,8 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		} else {
 			data, err = a.cmdBGM(ctx, profile, rest[1:])
 		}
+	case "tools":
+		data, err = a.cmdTools(ctx, profile, jsonOut, rest[1:])
 	case "tts":
 		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
 			err = authErr
@@ -852,7 +854,8 @@ Read & write commands:
   ttapi assets <list|get <id>|resolve <id>|ephemeral|promote|create|upload <id>|delete <id>> [flags]
   ttapi skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
   ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync]
-  ttapi guide [--topic director|media|audio|canvas | --list-topics] [--offline] [--base-url URL] [--out FILE]
+  ttapi guide [--topic director|media|digital_human|audio|canvas|tools | --list-topics] [--offline] [--base-url URL] [--out FILE]
+  ttapi tools <quota|remove-bg|inpaint|face-restore|transcribe> [flags] [--json]
   ttapi version
 
 Run 'ttapi <command> --help' or 'ttapi <command> <subcommand> --help' for detailed flags.
