@@ -76,6 +76,19 @@ function mount() {
 }
 
 describe('DetailModal', () => {
+  it('mounts the free tools menu inside the dialog and follows the selected original', async () => {
+    const { host, root } = mount()
+    const target = vi.fn()
+    const api = makeAPI()
+    api.originalLocator = (_, index) => ({ route: 0, batchId: 'job-1', itemId: 'item-1', index })
+    await act(async () => root.render(<DetailModal task={makeTask({ item: { image_count: 2 } })} api={api}
+      onToolsTarget={target} close={vi.fn()} edit={vi.fn()} cancel={vi.fn()} />))
+    expect(host.querySelector('dialog footer')?.contains(target.mock.lastCall?.[0])).toBe(true)
+    expect(target.mock.lastCall?.[1].index).toBe(0)
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="下一张"]')!.click())
+    expect(target.mock.lastCall?.[1].index).toBe(1)
+  })
+
   it('closes only Lightbox on first Escape, then closes detail and restores opener focus on second Escape', async () => {
     const opener = document.createElement('button')
     opener.textContent = 'open card'

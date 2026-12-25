@@ -101,6 +101,7 @@ sub2api-src/
 │   │     ├── 核心表：creative_canvases, canvas_audio_assets, canvas_export_jobs, canvas_overlay_assets
 │   │     └── 前端/CLI：frontend/src/features/creative-canvas/, cli/internal/commands/{director,canvas_audio,canvas_export*}.go
 │   ├── 4g. 免费媒体工具箱（Free Media Tools）：handler/media_tools.go、service/media_tools{,_quota}.go，三入口共用用户额度，独立于付费调度和钱包
+│   │     └── Web：frontend/src/views/user/MediaToolsView.vue、api/mediaTools.ts、features/media-tools/；生图详情和画布检查器共用单一分层菜单和原地弹窗
 │   │     └── CLI 2.2.11：cli/internal/commands/tools.go、ttapi guide --topic tools，在线与离线 Skill revision 10 同步
 │   └── 4f. Digital Assets 资产库（asset://）、MediaCloud 留存清理与媒体活动观测
 │         ├── Core：backend/internal/server/routes/team_workspace.go（/api/v1/assets/*）, gateway.go（/v1/digital-assets/*）, handler/{digital_asset*,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,media_cloud,media_activity_repo}.go
@@ -134,6 +135,8 @@ sub2api-src/
 
 ### 4g. 免费媒体工具箱契约
 
+- 登录用户从 `/media-tools`、生图详情、画布节点进入。Web 只读 `/quota` 的开启状态、剩余次数及每文件字节限制；处理超时 130 秒，取消不保证退额，结束后重新查额度，禁止自动重放。原图走原工作台定位及用户校验；转写优先读取绑定旁白，否则读取可用成片（草稿取当前已完成版本）。个人资产为 `reference_media/reference_image`，不是画布的生图定位，不能把对象 URL、个人资产 ID 当作可持久化画布节点。
+- 网关转写可传至多两个 `timestamp_granularities[]`（`word` 或 `segment`，包含 `word` 即请求逐词）。JWT/CLI 只用 `word_timestamps`。新增容器品牌 `qt  `、`M4P `、`mp4a` 和 `3gp4/5/6`，仅识别格式，不保证解码。模型名允许空格、命名空间斜线、版本号与括号，拒绝控制字符、路径穿越、URL、嵌入 IPv4 和私密字段。
 - JWT `/api/v1/media-tools`、CLI OAuth `/api/v1/cli/v1/media-tools`：`GET /quota` 和 multipart `POST /remove-bg`（image）、`/inpaint`（image、mask）、`/face-restore`（image、weight 0–1，默认 0.75）、`/transcribe`（file、engine、language、word_timestamps）。`ttapi tools quota|remove-bg|inpaint|face-restore|transcribe` 同名；CLI 分别复用 AccountRead、ImageCreate、AudioTTS 权限，写操作不向只读授权开放。图片返回 PNG 与 `X-Media-Tools-*` 元数据；转写返回标准 data 和本次预占后的 quota。CLI 本地缓冲单文件保护上限 128 MiB，不改变服务端配额。
 - `POST /v1/audio/transcriptions` 只允许有效 API Key 和已获准的模型（默认 `whisper-turbo-free`，另有 `sensevoice-free`），支持 json/text/srt/verbose_json。仅该 POST 跳过钱包与订阅，不绕过 Key 过期、额度、IP 或分组策略。无付费回退。禁止把上游地址、凭据、异常或原始响应头转给客户端。
 - `MEDIA_TOOLS_ENABLED=false` 默认关闭；`MEDIA_TOOLS_BASE_URL` 仅指向可信服务，`MEDIA_TOOLS_API_KEY_FILE` 优先于 `MEDIA_TOOLS_API_KEY`，禁止将密钥类配置加入发布透传列表。`MEDIA_TOOLS_REQUEST_TIMEOUT_SECONDS=120`、`MEDIA_TOOLS_MAX_CONCURRENT=1`、`MEDIA_TOOLS_MAX_QUEUE=6` 为单进程保护，多副本不能视为同一个信号量。`MEDIA_TOOLS_MAX_IMAGE_BYTES=16777216`（每个图片/蒙版）、`MEDIA_TOOLS_MAX_AUDIO_BYTES=26214400`。关闭开关即可停止新处理。
@@ -145,6 +148,7 @@ sub2api-src/
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
 | **团队扣费或新增媒体结算入口** | 核对冻结捕获、即时直扣、人工确认及网关专用归因；联查成员预算、钱包流水、总览 Top 5、报表和 CSV。新增 `ref_type` 要核对计费模式、任务元数据、去重键及历史投影范围。 | 只记账不归因会漏统；网关重复投影会双算。 |
 | 数字人活动 / 算力 | CLI 与 Web 首次认领、终态、补偿、筛选及 UTC 小时统计使用 `digital_human=7`；蓝绿兼容旧视频 2。只有管理员详情可以单次 GET Colab status，列表只读库；用户不查调度表且剥离整个 `digital_human_dispatch`。 | 混算视频、重复记账、列表触发 N 次探测或向用户泄露渠道与机器 |
 | **CLI OAuth 刷新** | 先上 `fork_202612241930_cli_oauth_refresh_recovery.sql` 和 Core，再分发 CLI 2.2.8。Metadata 声明 `refresh_recovery_supported`；`refresh_attempt_id` 仅刷新表单可传（16–128 位 ASCII 字母、数字、点、下划线、短横线）。Access 12 小时，提前 5 分钟刷新；成功刷新续 30 天，不超过授权创建后 180 天。 | 旧 Core 不识别恢复，重试会触发整族吊销；普通 API 请求只更新使用时间，不续期。 |
@@ -160,6 +164,7 @@ sub2api-src/
 
 ## 四、全仓已知隐形限制与待治理暗雷台账（2026-12-24 全面审计）
 
+- **免费工具（已修复）**：旧的模型名正则会吞掉 BiRefNet 的命名空间或拒绝 Whisper/SenseVoice 的展示名。保留 `TestMediaToolsModelNames` 正反例；模型名不得原样透传私有地址和令牌。
 - **数字人计费与观测隔离（2026-12-25）**：`active_provider` 仅用于展示；观测不得将未受理的 Modal 尝试写入 `provider/native_id`。业务提交栅栏可在无回执时写入 `provider` 预留风险敞口，不代表已有受理回执。观测写入也不碰 `updated_at/next_poll_at`，避免续租或延误恢复；预估超时只提示，不能退款、重放或改状态。见[调度说明](../features/DIGITAL_HUMAN_DISPATCH.md)。
 - **数字人运行信息边界**：同一跳后续空回执不能清掉已知 Worker 或冷启动标记，下一跳不继承。相同任务的不同活动记录独立保存调度快照和轨迹，详情探测不得改动其他记录。A1 即使同为 L4 也须区分 Modal 预装容器与 Colab 卡池，避免延误超时提示。
 

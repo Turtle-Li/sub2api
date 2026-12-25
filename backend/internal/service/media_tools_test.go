@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,24 @@ import (
 )
 
 const mediaPNG = "\x89PNG\r\n\x1a\nfixture"
+
+func TestMediaToolsModelNames(t *testing.T) {
+	cfg := mediaConfig("http://localhost")
+	cfg.MediaTools.APIKey = "private-token"
+	s := NewMediaToolsService(cfg, nil)
+	for _, name := range []string{"ZhengPeng7/BiRefNet", "big-lama", "GFPGANv1.4", "MLX Whisper large-v3-turbo", "SenseVoiceSmall (sherpa-onnx int8)", strings.Repeat("x", 80)} {
+		require.True(t, s.safeModel(name), name)
+	}
+	for _, name := range []string{"https://host/model", "foo 10.0.0.1/bar", "v127.0.0.1x", "test/private-token", "a/../b", "a\nb", "a\tb", strings.Repeat("x", 81)} {
+		require.False(t, s.safeModel(name), name)
+	}
+}
+
+func TestMediaToolsAudioBrands(t *testing.T) {
+	for brand, ext := range map[string]string{"qt  ": "mov", "M4P ": "m4a", "mp4a": "m4a", "3gp4": "3gp", "3gp5": "3gp", "3gp6": "3gp", "heic": ""} {
+		require.Equal(t, ext, mediaExtension([]byte("\x00\x00\x00\x18ftyp"+brand), true), brand)
+	}
+}
 
 func mediaInput() MediaToolsInput { return MediaToolsInput{Tool: "remove-bg", Image: []byte(mediaPNG)} }
 func mediaConfig(base string) *config.Config {

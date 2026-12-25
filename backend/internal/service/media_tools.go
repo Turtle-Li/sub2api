@@ -129,7 +129,7 @@ type MediaToolsResult struct {
 }
 
 var mediaLanguage = regexp.MustCompile(`^([a-zA-Z]{2,3}|[a-zA-Z]{2}-[a-zA-Z]{2})$`)
-var mediaModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*(\.[0-9]+)*$`)
+var mediaModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 ._/\-()]{0,79}$`)
 var mediaSize = regexp.MustCompile(`^[0-9]{1,12}([xX×][0-9]{1,6})?$`)
 var mediaNumber = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,6})?$`)
 
@@ -155,7 +155,11 @@ func mediaExtension(b []byte, audio bool) string {
 		return "wav"
 	case len(b) >= 12 && string(b[4:8]) == "ftyp":
 		switch string(b[8:12]) {
-		case "M4A ", "M4B ":
+		case "qt  ":
+			return "mov"
+		case "3gp4", "3gp5", "3gp6":
+			return "3gp"
+		case "M4A ", "M4B ", "M4P ", "mp4a":
 			return "m4a"
 		case "isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V ", "dash":
 			return "mp4"
@@ -366,7 +370,8 @@ func (s *MediaToolsService) privateResult(text string) bool {
 }
 
 func (s *MediaToolsService) safeModel(name string) bool {
-	return len(name) <= 80 && mediaModel.MatchString(name) && !s.privateResult(name) && !mediaIPv4.MatchString(name)
+	return mediaModel.MatchString(name) && !strings.Contains(name, "://") && !strings.Contains(name, "..") &&
+		!mediaIPv4.MatchString(name) && !s.privateResult(name)
 }
 
-var mediaIPv4 = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
+var mediaIPv4 = regexp.MustCompile(`([0-9]{1,3}\.){3}[0-9]{1,3}`)

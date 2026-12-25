@@ -356,6 +356,7 @@
             :director-busy="director.isRunning.value"
             :prepare-digital-human-bind="prepareDigitalHumanBind"
             @close="closeInspector"
+            @media-tool="openMediaTool"
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
             @update-prompt="handleUpdatePrompt"
@@ -499,6 +500,8 @@
       @open-reel="exportDrawerOpen = false; reelOpen = true"
     />
 
+    <MediaToolsQuickModal v-if="quick" :initial-tool="quick.tool" :source="quick.source" :on-save-to-asset="saveResult"
+      canvas-hint @close="quick = null" />
     <CanvasAssetImportModal
       :open="importModalOpen"
       :initial-tab="importModalTab"
@@ -538,7 +541,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAuthStore } from '@/stores/auth'
-import type { VideoJob } from '@/features/video-studio/api'
+import { videoStudio, type VideoJob } from '@/features/video-studio/api'
+import type { MediaTool } from '@/api/mediaTools'
+import MediaToolsQuickModal from '@/features/media-tools/MediaToolsQuickModal.vue'
+import { originalSource, personalAssetSaver, type QuickTool } from '@/features/media-tools/media'
 import VideoDelivery, { type DeliveryCanvasContext } from '@/features/video-studio/VideoDelivery.vue'
 import { createWorkspaceDurationStore, measuredDurationMs } from '@/features/video-studio/mediaDuration'
 import { createVideoPosterCache } from '@/features/video-studio/posterCache'
@@ -551,7 +557,7 @@ import BoardTopbar, { type SearchableNodeEntry } from '@/features/creative-canva
 import AssemblyExportDrawer, { type AssemblySourceShot } from '@/features/creative-canvas/AssemblyExportDrawer.vue'
 import BatchRenderQueueModal from '@/features/creative-canvas/BatchRenderQueueModal.vue'
 import BatchVoiceoverModal from '@/features/creative-canvas/BatchVoiceoverModal.vue'
-import type { CanvasAudioAsset } from '@/features/creative-canvas/audioApi'
+import { audioStudioApi, type CanvasAudioAsset } from '@/features/creative-canvas/audioApi'
 import BranchCompareModal from '@/features/creative-canvas/BranchCompareModal.vue'
 import CanvasAssetImportModal from '@/features/creative-canvas/CanvasAssetImportModal.vue'
 import CanvasConfirmModal from '@/features/creative-canvas/CanvasConfirmModal.vue'
@@ -802,6 +808,26 @@ const selectedTakes = computed(() =>
     : [],
 )
 
+const quick = shallowRef<QuickTool | null>(null)
+const saveResult = computed(() => authStore.user?.id ? personalAssetSaver() : undefined)
+watch([() => authStore.user?.id, () => editor.board.value?.id], () => { quick.value = null }, { flush: 'sync' })
+
+function openMediaTool(nodeId: string, tool: MediaTool) {
+  const node = selectedNode.value
+  const owner = authStore.user?.id
+  if (!owner || !node || node.id !== nodeId) return
+  const asset = editor.board.value?.assets[nodeId]
+  const audio = node.voiceover_audio_id
+  if (tool !== 'transcribe') {
+    if (node.image && asset?.available) quick.value = { tool, source: originalSource(node.image, owner) }
+  } else if (audio) {
+    quick.value = { tool, source: (_, signal) => audioStudioApi.fetchAssetBlob(audio, signal) }
+  } else {
+    const job = node.kind === 'video-draft' ? selectedTakes.value.find(take => take.isActive && !take.unavailable)?.job : asset?.available && asset.job
+    if (job && job.status === 'completed') quick.value = { tool, source: (_, signal) => videoStudio.content(job.id, signal) }
+  }
+}
+
 const activeBranchSourceId = computed(() => {
   const node = selectedNode.value
   if (!node || node.kind === 'note' || node.kind === 'group') return null
@@ -896,6 +922,7 @@ const assemblySourceShots = computed<readonly AssemblySourceShot[]>(() => {
 
 const hasAnyModalOpen = computed(() =>
   Boolean(
+    quick.value ||
     compareParentId.value ||
       createModalOpen.value ||
       switcherModalOpen.value ||
@@ -2052,6 +2079,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (quick.value) return
   if (typeof document !== 'undefined' && document.querySelector('dialog.vs-delivery-dialog[open]')) {
     return
   }

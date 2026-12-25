@@ -57,7 +57,9 @@ func TestToolsCommands(t *testing.T) {
 		w.Header().Set("X-Media-Tools-Quota-Remaining", "19")
 		w.Header().Set("X-Media-Tools-Quota-Limit", "20")
 		w.Header().Set("X-Media-Tools-Model", "fixture")
-		w.Header().Set("X-Media-Tools-Faces", "2")
+		if r.URL.Path == base+"face-restore" {
+			w.Header().Set("X-Media-Tools-Faces", "2")
+		}
 		_, _ = fmt.Fprint(w, png)
 	}))
 	defer srv.Close()
@@ -97,6 +99,11 @@ func TestToolsCommands(t *testing.T) {
 			t.Fatal(out)
 		}
 		check(dest, png)
+		args[4] = filepath.Join(dir, name+"-plain.png")
+		plain := run(append(args[:5], args[6:]...)...)
+		if strings.Contains(plain, ", faces ") != (name == "face-restore") {
+			t.Fatal(plain)
+		}
 	}
 	txt, srt := filepath.Join(dir, "speech.txt"), filepath.Join(dir, "speech.srt")
 	out := run("transcribe", "--file", src, "--engine", "sensevoice", "--lang", "zh", "--words=true", "--srt", srt, "--out", txt, "--json")

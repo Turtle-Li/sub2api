@@ -393,6 +393,8 @@
     </template>
 
     <div class="cc-node-foot" style="padding-top: 6px; border-top: 1px solid var(--cc-line)">
+      <MediaToolsMenu v-if="imageAvailable || speechAvailable" :key="node.id" :image="imageAvailable" :speech="speechAvailable"
+        @select="tool => node && emit('mediaTool', node.id, tool)" />
       <button
         type="button"
         class="cc-btn is-sm"
@@ -419,6 +421,8 @@
 
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
+import MediaToolsMenu from '@/features/media-tools/MediaToolsMenu.vue'
+import type { MediaTool } from '@/api/mediaTools'
 import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
@@ -472,6 +476,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  mediaTool: [nodeId: string, tool: MediaTool]
   close: []
   locateNode: [nodeId: string]
   updateTitle: [nodeId: string, title: string]
@@ -550,6 +555,8 @@ const activeCompletedJob = computed(() => {
   return cur.job
 })
 
+const speechAvailable = computed(() => Boolean(props.node?.voiceover_audio_id || activeCompletedJob.value ||
+  (videoAvailable.value && props.asset?.job?.status === 'completed')))
 const videoDuration = computed(() => {
   const job = props.asset?.job
   if (!videoAvailable.value || !job) return ''

@@ -99,6 +99,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-26：`feat/free-media-tools` 隔离分支，阶段一 `0ed20e7890`（Core、CLI 2.2.11），阶段二为本地兼容性修正及 Web 工具箱，未推送、未上线。
+
 2026-12-25：`main` 本地工作树将数字人公开目录统一为 Pulse / Aura / Echo / Nova / Aria。前三款 ID 不变；`dh-nova`（Vidu C1）与 `dh-aria`（HeyGen D1）均仅接受一张正面人像 + 音频，默认 1080p，渠道分别默认关闭；未提交、未推送、未发布。
 
 2026-12-25：`t3/digital-human-reliability-ingest` 为本地隔离开发，未推送、未执行生产迁移或发布。范围为数字人受理后续查、心跳接管、分段收口、东京票据中转（默认关）与上海同桶归档（S3 兼容 Copy，非缺失错误回退私有暂存读取，中继推送总预算 300s）；不调整前端、冻结边缘或生产记录。
@@ -125,6 +127,8 @@ sub2api-src/
 | `t3/canvas-ai-storyboard-director` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-canvas-ai-storyboard-cd58627762f97fa9/sub2api-src` | `33063fb31c` | 无限画布 / 分镜优化分支（**按约定解耦期不触碰 `creative_canvas`**） |
 
 ### 3.3 解耦分支 `t3/plugin-decoupling-phase-zero` 分层提交索引（按时间正序）
+
+独立功能分支 `feat/free-media-tools` 从 `0ed20e7890` 续作，不属于插件迁出；参见 [4g 契约](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md#4g-免费媒体工具箱契约)。
 
 | 阶段 | 提交 SHA | 提交说明 | 范围与门禁状态 |
 | --- | --- | --- | --- |
@@ -211,6 +215,7 @@ sub2api-src/
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
+| 免费媒体工具箱 | 留 Core | Redis 按用户限额，无新表 | 复用 Core 鉴权，隔离于付费钱包 | `TestMediaTools*`、`frontend/src/features/media-tools/__tests__/`，仅本机 Mock | 默认关闭，未上线 | 不改变付费调度 |
 | 团队报表与对账 | 留 Core | `team_wallet_ledger`、`team_budget_counters`、`team_usage_attributions` | 不新增服务 | `backend/migrations/team_cli_media_attribution_backfill_migration_test.go`、`backend/internal/repository/{cli_team_attribution,team_reconciliation}_test.go`；未做线上 E2E | 未发布 | 保留原扣费与预算规则 |
 | 数字人 C1 / D1 | 留 Core | `digital_human_video_jobs`、`video_studio_jobs`、`video_studio_price_directory` | 复用现有调度、归档与账本 | 单一前向迁移 `fork_202612250200_digital_human_nova_aria.sql`，本阶段仅本地模拟测试，未执行实库迁移或付费请求 | 未发布 | 5–180 秒单段线性；Nova 540p/720p/1080p 为 0.24/0.36/0.48，Aria 仅 1080p 为 0.68 CNY/秒 |
 | 数字人媒体活动 | 留 Core | `media_activity_logs/hourly`、数字人任务与分段 | 复用调度器与现有活动 API | `digital_human_activity_observability_migration_test.go`、`digital_human_observability_test.go`、`MediaActivityPanel.spec.ts`；未验生产 | 未发布 | 保留受理回执、账本与恢复路径 |
@@ -242,6 +247,7 @@ sub2api-src/
 
 ## 五、后续路线图与阶段门禁
 
+- 免费工具真实服务验收及启用另批，确认源格式支持、双端模型名与北京时间额度重置。禁以真实媒体调用作为常规探活。
 - Nova / Aria 启用前核对[官方参数与本地契约差异](../features/DIGITAL_HUMAN_DISPATCH.md)、Aria 单图限制与无回执 422 退款、隔离库长片结算与蓝绿凭据继承。实际联调及发布须另批。
 
 - 团队报表已独立审核，集成后仍待发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
@@ -292,6 +298,7 @@ sub2api-src/
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
+| 免费媒体工具箱 | Core（未上线） | `backend/internal/{service,handler}/media_tools*.go`、`cli/internal/commands/tools.go`、`frontend/src/features/media-tools/` | Core + 独立 CLI，均须另批 |
 | [数字人使用记录与算力观测](../features/DIGITAL_HUMAN_DISPATCH.md) | Core（本批未发布） | `backend/internal/{service,repository,handler}/*{digital_human,media_activity}*`、`internal/server/router.go`、`frontend/src/components/usage/` | Core 与内嵌前端；无 Ext、CLI 二进制变更 |
 | [数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md) | 东京 Core（已随 `b01dce1f2a` 上线）+ 上海中继（待升 `075cddb7d4`；可靠性/300 MB 扩容未发布） | `backend/internal/{config,service,handler,repository}/digital_human*.go`、`backend/internal/pkg/shanghaidelivery/`、`backend/migrations/fork_202612220100_digital_human_video_jobs.sql`、`backend/migrations/fork_202612230100_digital_human_long_clips_and_segments.sql`、`backend/migrations/fork_2026122{4,5}0100_digital_human_*.sql`、`backend/migrations/fork_202612250010_digital_human_activity_observability.sql`、`backend/internal/server/middleware/digital_human_upload.go`、`frontend/src/features/{video-studio,creative-canvas}/`、`cli/`、`docs-site/docs/studio/digital-human.md` | 上海 `image-delivery`（先）→ 东京 Core（后）+ CLI |
 | CC 视频档位停售、恢复、到期清理、可用性告警与租约 | 东京 Core gateway/worker + 独立模型调度中心 | `backend/internal/service/{cc_video*,dispatch*}`、`backend/internal/repository/ops_repo_video_incidents.go`、`services/model-dispatch-center/internal/{config,kernel,plugins/videocc,mainclient,feishu,store}` | 先 Core 全实例，再独立调度中心；不改上海交付节点 |

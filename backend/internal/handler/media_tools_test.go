@@ -39,7 +39,7 @@ func toolsRouter(t *testing.T, upstream http.HandlerFunc) *gin.Engine {
 	r.POST("/v1/audio/transcriptions", h.OpenAITranscribe)
 	return r
 }
-func toolsRequest(t *testing.T, r http.Handler, path string, fields map[string]string) *httptest.ResponseRecorder {
+func toolsRequest(t *testing.T, r http.Handler, path string, fields map[string]string, granularities ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -54,6 +54,9 @@ func toolsRequest(t *testing.T, r http.Handler, path string, fields map[string]s
 			require.NoError(t, w.WriteField(name, v))
 		}
 	}
+	for _, g := range granularities {
+		require.NoError(t, w.WriteField("timestamp_granularities[]", g))
+	}
 	require.NoError(t, w.Close())
 	method := "POST"
 	if path == "/quota" {
@@ -65,6 +68,29 @@ func toolsRequest(t *testing.T, r http.Handler, path string, fields map[string]s
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestMediaToolsTimestampGranularities(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		words  string
+		status int
+	}{
+		{[]string{"word", "segment"}, "true", 200}, {[]string{"segment", "word"}, "true", 200},
+		{[]string{"segment"}, "false", 200}, {[]string{"foo"}, "", 400},
+		{[]string{"word", "word", "segment"}, "", 400},
+	} {
+		r := toolsRouter(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.FormValue("word_timestamps") != tc.words {
+				t.Error("incorrect word_timestamps")
+			}
+			_, _ = fmt.Fprint(w, `{"model":"MLX Whisper large-v3-turbo","language":"zh","text":"ok"}`)
+		})
+		fields := map[string]string{"file": "ID3music", "word_timestamps": "false"}
+		rec := toolsRequest(t, r, "/v1/audio/transcriptions", fields, tc.values...)
+		require.Equal(t, tc.status, rec.Code, rec.Body.String())
+		require.Equal(t, 400, toolsRequest(t, r, "/transcribe", fields, tc.values...).Code)
+	}
 }
 
 func TestMediaToolsImages(t *testing.T) {

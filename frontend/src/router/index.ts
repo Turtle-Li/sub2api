@@ -274,6 +274,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/media-tools',
+    name: 'MediaTools',
+    component: () => import('@/views/user/MediaToolsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: '媒体工具箱', titleKey: 'mediaTools.title' }
+  },
+  {
     path: '/assets',
     name: 'DigitalAssets',
     component: () => import('@/views/user/DigitalAssetsView.vue'),

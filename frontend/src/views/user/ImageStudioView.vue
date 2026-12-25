@@ -1,6 +1,10 @@
 <template>
   <AppLayout compact>
     <div ref="host" />
+    <Teleport v-if="toolTarget" :to="toolTarget.element">
+      <MediaToolsMenu image studio @select="openMediaTool" />
+    </Teleport>
+    <MediaToolsQuickModal v-if="quick" :initial-tool="quick.tool" :source="quick.source" :on-save-to-asset="saveResult" @close="quick = null" />
     <StudioAgentGuide v-if="auth.isAuthenticated && auth.user" ref="aiGuide" kind="image" hide-trigger />
     <AddToCanvasDialog
       v-if="canvasEnabled && canvasDialogOpen"
@@ -24,6 +28,10 @@ import StudioAgentGuide from '@/features/studio-ui/StudioAgentGuide.vue'
 import { useAuthStore } from '@/stores/auth'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { Studio } from '@/features/image-studio/Studio'
+import MediaToolsMenu from '@/features/media-tools/MediaToolsMenu.vue'
+import MediaToolsQuickModal from '@/features/media-tools/MediaToolsQuickModal.vue'
+import { originalSource, personalAssetSaver, type QuickTool } from '@/features/media-tools/media'
+import type { MediaTool } from '@/api/mediaTools'
 import { isSafeStudioOriginal, type StudioOriginal } from '@/features/image-studio/workspaceAPI'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
@@ -31,6 +39,14 @@ import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/co
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
 
 const host = ref<HTMLElement>()
+const toolTarget = shallowRef<{ element: HTMLSpanElement; original: StudioOriginal; owner: number } | null>(null)
+const quick = shallowRef<QuickTool | null>(null)
+const saveResult = computed(() => auth.user?.id ? personalAssetSaver() : undefined)
+function openMediaTool(tool: MediaTool) {
+  const target = toolTarget.value
+  if (!target || target.owner !== auth.user?.id || tool === 'transcribe') return
+  quick.value = { tool, source: originalSource(target.original, target.owner) }
+}
 const aiGuide = ref<InstanceType<typeof StudioAgentGuide> | null>(null)
 const auth = useAuthStore()
 const router = useRouter()
@@ -95,6 +111,9 @@ function render() {
     key: userId,
     userId,
     onAiGuide: () => aiGuide.value?.openDialog(),
+    onToolsTarget: (element, original) => {
+      toolTarget.value = element && original && auth.user?.id === userId ? { element, original, owner: userId } : null
+    },
     onOpenMembership: () => { void router.push('/membership') },
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
@@ -104,6 +123,7 @@ function render() {
 onMounted(() => { if (host.value) { root = createRoot(host.value); render() } })
 watch([() => auth.user?.id, videoEnabled, canvasEnabled], ([nextUser, , nextCanvas], [prevUser]) => {
   if (!nextCanvas || !nextUser || nextUser !== prevUser) closeCanvasDialog()
+  if (nextUser !== prevUser) { quick.value = null; toolTarget.value = null }
   render()
 }, { flush: 'sync' })
 onBeforeUnmount(() => { closeCanvasDialog(); root?.unmount() })

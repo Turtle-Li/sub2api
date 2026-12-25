@@ -147,7 +147,11 @@ func (a *App) cmdTools(ctx context.Context, profile string, jsonOut bool, args [
 	}
 	get := func(k string) string { return headers.Get("X-Media-Tools-" + k) }
 	if !jsonOut {
-		return plainTextOutput{text: fmt.Sprintf("%s: %s (%s, %s ms, size %s, faces %s) · quota %s/%s remaining\n", tool, out, get("Model"), get("Infer-Ms"), get("Output-Size"), get("Faces"), get("Quota-Remaining"), get("Quota-Limit"))}, nil
+		faces := ""
+		if n := get("Faces"); n != "" {
+			faces = ", faces " + n
+		}
+		return plainTextOutput{text: fmt.Sprintf("%s: %s (%s, %s ms, size %s%s) · quota %s/%s remaining\n", tool, out, get("Model"), get("Infer-Ms"), get("Output-Size"), faces, get("Quota-Remaining"), get("Quota-Limit"))}, nil
 	}
 	remaining, _ := strconv.Atoi(get("Quota-Remaining"))
 	limit, _ := strconv.Atoi(get("Quota-Limit"))

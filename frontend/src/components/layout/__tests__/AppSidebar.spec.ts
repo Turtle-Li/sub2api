@@ -211,6 +211,8 @@ describe('personal studio navigation', () => {
     const wrapper = mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub, VersionBadge: true } } })
     const paths = wrapper.findAllComponents(RouterLinkStub).map(link => link.props('to'))
     expect(paths.includes('/image-studio')).toBe(images)
+    expect(paths).toContain('/media-tools')
+    if (paths.includes('/creative-canvas')) expect(paths.indexOf('/media-tools')).toBe(paths.indexOf('/creative-canvas') + 1)
     expect(paths.includes('/video-studio')).toBe(video === true)
     if (images && video) expect(paths.indexOf('/video-studio')).toBe(paths.indexOf('/image-studio') + 1)
   })

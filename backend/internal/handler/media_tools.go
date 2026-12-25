@@ -72,7 +72,7 @@ func mediaReadError(err error) error {
 	return service.ErrMediaToolsInvalidInput
 }
 
-// Read only the declared fields, once each. Never spill personal files to disk
+// Only the OpenAI granularity array may repeat. Never spill personal files to disk
 // or let a query parameter override a multipart model, language or weight.
 func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (map[string][]byte, error) {
 	limits := map[string]int64{"image": h.imageLimit}
@@ -84,6 +84,7 @@ func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (
 	case "transcribe":
 		limits = map[string]int64{"file": h.audioLimit, "language": 16, "word_timestamps": 8}
 		if openAI {
+			limits["timestamp_granularities[]"] = 7
 			limits["model"] = 128
 			limits["response_format"] = 32
 		} else {
@@ -95,6 +96,7 @@ func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (
 		return nil, service.ErrMediaToolsInvalidInput
 	}
 	values := make(map[string][]byte)
+	granularities := 0
 	for {
 		part, err := r.NextPart()
 		if err == io.EOF {
@@ -122,6 +124,16 @@ func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (
 				return nil, service.ErrMediaToolsFileTooLarge
 			}
 			return nil, service.ErrMediaToolsInvalidInput
+		}
+		if name == "timestamp_granularities[]" {
+			granularities++
+			if granularities > 2 || (string(data) != "word" && string(data) != "segment") {
+				return nil, service.ErrMediaToolsInvalidInput
+			}
+			if string(data) == "word" {
+				values["includeWords"] = data
+			}
+			continue
 		}
 		values[name] = data
 	}
@@ -180,6 +192,7 @@ func (h *MediaToolsHandler) process(c *gin.Context, tool string, openAI bool) {
 	}
 	format := string(fields["response_format"])
 	if openAI {
+		in.WordTimestamps = in.WordTimestamps || fields["includeWords"] != nil
 		model := string(fields["model"])
 		switch model {
 		case "", "whisper-turbo-free":
