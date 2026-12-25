@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/redis/go-redis/v9"
 )
 
 type MediaToolsError struct {
@@ -42,7 +41,7 @@ var (
 type MediaToolsService struct {
 	cfg            config.MediaToolsConfig
 	ready          bool
-	rdb            *redis.Client
+	cache          MediaToolsQuotaCache
 	client         *http.Client
 	slots, running chan struct{}
 	now            func() time.Time
@@ -51,11 +50,11 @@ type MediaToolsService struct {
 	nextSweep      time.Time
 }
 
-func NewMediaToolsService(cfg *config.Config, rdb *redis.Client) *MediaToolsService {
+func NewMediaToolsService(cfg *config.Config, cache MediaToolsQuotaCache) *MediaToolsService {
 	c := cfg.MediaTools
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	c.APIKey = strings.TrimSpace(c.APIKey)
-	s := &MediaToolsService{cfg: c, rdb: rdb, now: time.Now, counts: make(map[string]mediaCounter)}
+	s := &MediaToolsService{cfg: c, cache: cache, now: time.Now, counts: make(map[string]mediaCounter)}
 	if !c.Enabled {
 		return s
 	}
@@ -299,7 +298,7 @@ func (s *MediaToolsService) forward(ctx context.Context, in MediaToolsInput) (*M
 	if err != nil {
 		return nil, ErrMediaToolsUnavailable
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	switch res.StatusCode {
 	case http.StatusOK:
 	case 400, 415, 422:

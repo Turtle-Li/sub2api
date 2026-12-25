@@ -154,7 +154,9 @@ func TestDispatchMediaPriceCatalog(t *testing.T) {
 	mediaTestProcess(mock)
 	capabilities, err := d.Execute(t.Context(), "capabilities", nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, dispatchMap{"l1_allowed": false, "mode": "l2_only"}, capabilities.(dispatchMap)["media_price"])
+	capMap, ok := capabilities.(dispatchMap)
+	require.True(t, ok)
+	require.Equal(t, dispatchMap{"l1_allowed": false, "mode": "l2_only"}, capMap["media_price"])
 	_, g, _ := mediaFixture(KieSeedream55Model, mediaCardStorage)
 	_, video, _ := mediaFixture(GoodPutWanVideoModel, mediaVideoStorage)
 	g.Prices = video.Prices
@@ -167,9 +169,11 @@ func TestDispatchMediaPriceCatalog(t *testing.T) {
 	mock.ExpectQuery(mediaSelect + " ORDER BY g.id").WillReturnRows(mediaTestRows(t, g, extra, dispatchMediaGroup{}))
 	got, err := d.Execute(t.Context(), "catalog", nil, nil)
 	require.NoError(t, err)
-	cat := got.(dispatchMap)
+	cat, ok := got.(dispatchMap)
+	require.True(t, ok)
 	require.Equal(t, 7., cat["usd_to_cny_rate"])
-	views := cat["media_groups"].([]dispatchMediaGroupView)
+	views, ok := cat["media_groups"].([]dispatchMediaGroupView)
+	require.True(t, ok)
 	require.Len(t, views, 2)
 	require.Equal(t, int64(12), views[0].ID)
 	v := views[1]
@@ -333,10 +337,18 @@ func TestDispatchMediaPricePlanApplyReadback(t *testing.T) {
 			mediaTestProcess(mock)
 			mock.ExpectQuery(mediaByID + "$").WithArgs("{50}").WillReturnRows(mediaTestRows(t, g))
 			var saved string
-			mock.ExpectExec("INSERT INTO dispatch_idempotency").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), tierPolicyArg(func(v driver.Value) bool { saved = v.(string); return true })).WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectExec("INSERT INTO dispatch_idempotency").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), tierPolicyArg(func(v driver.Value) bool {
+				s, ok := v.(string)
+				if !ok {
+					return false
+				}
+				saved = s
+				return true
+			})).WillReturnResult(sqlmock.NewResult(1, 1))
 			got, err := d.Execute(ctx, "plan", nil, mediaJSON(t, b))
 			require.NoError(t, err)
-			plan := got.(dispatchPlan)
+			plan, ok := got.(dispatchPlan)
+			require.True(t, ok)
 			require.True(t, plan.Dry, "%v", plan.Blockers)
 			require.False(t, plan.Eligible)
 			require.Equal(t, "L2", plan.Risk)
@@ -360,7 +372,9 @@ func TestDispatchMediaPricePlanApplyReadback(t *testing.T) {
 				g.pricing[0].ManagedBy = "dispatch"
 			}
 			if tc.scenario == "rate" {
-				d.settings.settingRepo.(*mediaTestSettings).rate = `{"settlement_currency":"USD","usd_to_cny_rate":7.01}`
+				st, ok := d.settings.settingRepo.(*mediaTestSettings)
+				require.True(t, ok)
+				st.rate = `{"settlement_currency":"USD","usd_to_cny_rate":7.01}`
 			}
 			mock.ExpectQuery(mediaByID + " FOR UPDATE OF g").WithArgs("{50}").WillReturnRows(mediaTestRows(t, g))
 			if tc.scenario == "drift" || tc.scenario == "rate" {
@@ -386,7 +400,14 @@ func TestDispatchMediaPricePlanApplyReadback(t *testing.T) {
 			}
 			write(12, oldData, newData)
 			var evidence string
-			mock.ExpectExec("INSERT INTO dispatch_idempotency.*verification").WithArgs("write:adjust", "media.price:l2_approved", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "", "site", tierPolicyArg(func(v driver.Value) bool { evidence = v.(string); return true })).WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectExec("INSERT INTO dispatch_idempotency.*verification").WithArgs("write:adjust", "media.price:l2_approved", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "", "site", tierPolicyArg(func(v driver.Value) bool {
+				s, ok := v.(string)
+				if !ok {
+					return false
+				}
+				evidence = s
+				return true
+			})).WillReturnResult(sqlmock.NewResult(1, 1))
 			mock.ExpectExec("LOCK TABLE dispatch_leases").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectQuery("SELECT holder_id,fencing_token").WillReturnRows(sqlmock.NewRows([]string{"holder", "token", "valid"}).AddRow("leader", 7, tc.scenario != "lease"))
 			if tc.scenario == "lease" {
@@ -427,7 +448,8 @@ func TestDispatchMediaPricePlanApplyReadback(t *testing.T) {
 				expectPublicationStatus(mock, publicationVerified)
 				got, err = d.Execute(ctx, "apply", nil, body)
 				require.NoError(t, err)
-				res := got.(dispatchResult)
+				res, ok := got.(dispatchResult)
+				require.True(t, ok)
 				require.True(t, res.Verified && !res.Idempotent)
 				require.Equal(t, int64(13), res.Groups["50:"+tc.model])
 				require.Equal(t, []int64{50}, cache.ids)

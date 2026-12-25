@@ -3,11 +3,15 @@ package service
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
-
-	"github.com/redis/go-redis/v9"
 )
+
+// MediaToolsQuotaCache abstracts shared quota counters so service stays decoupled from Redis.
+type MediaToolsQuotaCache interface {
+	GetUsed(ctx context.Context, imageKey, sttKey string) (imageUsed, sttUsed int, err error)
+	Reserve(ctx context.Context, minuteKey, dailyKey string, perMinuteLimit, dailyLimit int, expireAtUnix int64) (int, error)
+	Refund(ctx context.Context, dailyKey string) error
+}
 
 type MediaToolsAllowance struct {
 	Used      int      `json:"used"`
@@ -62,19 +66,13 @@ func (s *MediaToolsService) QuotaSnapshot(ctx context.Context, userID int64) (Me
 		QueueDepth: max(0, len(s.slots)-cap(s.running)), MaxQueue: cfg.MaxQueue, PerMinuteLimit: cfg.PerMinuteLimit,
 		Image: MediaToolsAllowance{Limit: cfg.ImageDailyLimit, MaxBytes: cfg.MaxImageBytes, Tools: []string{"remove-bg", "inpaint", "face-restore"}},
 		STT:   MediaToolsAllowance{Limit: cfg.STTDailyLimit, MaxBytes: cfg.MaxAudioBytes, Engines: []string{"whisper", "sensevoice"}}}
-	if s.rdb != nil {
-		values, err := s.rdb.MGet(ctx, w.image, w.stt).Result()
-		if err != nil {
+	if s.cache != nil {
+		imgUsed, sttUsed, err := s.cache.GetUsed(ctx, w.image, w.stt)
+		if err != nil || imgUsed < 0 || sttUsed < 0 {
 			return MediaToolsQuota{}, ErrMediaToolsUnavailable
 		}
-		for i, a := range []*MediaToolsAllowance{&q.Image, &q.STT} {
-			if values[i] != nil {
-				a.Used, err = strconv.Atoi(fmt.Sprint(values[i]))
-				if err != nil || a.Used < 0 {
-					return MediaToolsQuota{}, ErrMediaToolsUnavailable
-				}
-			}
-		}
+		q.Image.Used = imgUsed
+		q.STT.Used = sttUsed
 	} else {
 		s.mu.Lock()
 		q.Image.Used = s.counts[w.image].used
@@ -86,24 +84,6 @@ func (s *MediaToolsService) QuotaSnapshot(ctx context.Context, userID int64) (Me
 	return q, nil
 }
 
-// One admission decision for both windows. Refunding the daily slot never
-// refunds the burst counter: an unhealthy upstream must not invite a retry storm.
-var mediaReserve = redis.NewScript(`
-local burst = tonumber(redis.call('GET',KEYS[1]) or '0')
-local used = tonumber(redis.call('GET',KEYS[2]) or '0')
-if burst < 0 or used < 0 then return redis.error_reply('invalid counter') end
-if burst >= tonumber(ARGV[1]) then return -1 end
-if used >= tonumber(ARGV[2]) then return -2 end
-redis.call('INCR',KEYS[1])
-redis.call('EXPIRE',KEYS[1],90)
-local n = redis.call('INCR',KEYS[2])
-redis.call('EXPIREAT',KEYS[2],ARGV[3])
-return n`)
-
-var mediaRefund = redis.NewScript(`
-if tonumber(redis.call('GET',KEYS[1]) or '0') > 0 then return redis.call('DECR',KEYS[1]) end
-return 0`)
-
 func (s *MediaToolsService) reserve(ctx context.Context, userID int64, stt bool) (string, MediaToolsAllowance, error) {
 	w := s.window(userID)
 	key, limit := w.image, s.cfg.ImageDailyLimit
@@ -112,8 +92,8 @@ func (s *MediaToolsService) reserve(ctx context.Context, userID int64, stt bool)
 	}
 	expiry := w.reset.Add(time.Hour)
 	var used int
-	if s.rdb != nil {
-		n, err := mediaReserve.Run(ctx, s.rdb, []string{w.minute, key}, s.cfg.PerMinuteLimit, limit, expiry.Unix()).Int()
+	if s.cache != nil {
+		n, err := s.cache.Reserve(ctx, w.minute, key, s.cfg.PerMinuteLimit, limit, expiry.Unix())
 		if err != nil {
 			return "", MediaToolsAllowance{}, ErrMediaToolsUnavailable
 		}
@@ -151,18 +131,14 @@ func (s *MediaToolsService) reserve(ctx context.Context, userID int64, stt bool)
 }
 
 func (s *MediaToolsService) refund(ctx context.Context, key string) error {
-	if s.rdb != nil {
-		// The HTTP request may already be cancelled. Use the original reservation
-		// key even when inference straddles midnight.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		return mediaRefund.Run(cleanup, s.rdb, []string{key}).Err()
+	if s.cache != nil {
+		return s.cache.Refund(ctx, key)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if c := s.counts[key]; c.used > 0 {
 		c.used--
 		s.counts[key] = c
 	}
+	s.mu.Unlock()
 	return nil
 }

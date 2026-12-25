@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,12 +16,60 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
 const mediaPNG = "\x89PNG\r\n\x1a\nfixture"
+
+type stubMediaToolsQuotaCache struct {
+	mu      sync.Mutex
+	counts  map[string]int
+	expUnix map[string]int64
+	failed  bool
+}
+
+func newStubMediaToolsQuotaCache() *stubMediaToolsQuotaCache {
+	return &stubMediaToolsQuotaCache{counts: make(map[string]int), expUnix: make(map[string]int64)}
+}
+
+func (c *stubMediaToolsQuotaCache) GetUsed(_ context.Context, imageKey, sttKey string) (int, int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed {
+		return 0, 0, errors.New("cache unavailable")
+	}
+	return c.counts[imageKey], c.counts[sttKey], nil
+}
+
+func (c *stubMediaToolsQuotaCache) Reserve(_ context.Context, minuteKey, dailyKey string, perMinuteLimit, dailyLimit int, expireAtUnix int64) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed {
+		return 0, errors.New("cache unavailable")
+	}
+	if c.counts[minuteKey] >= perMinuteLimit {
+		return -1, nil
+	}
+	if c.counts[dailyKey] >= dailyLimit {
+		return -2, nil
+	}
+	c.counts[minuteKey]++
+	c.counts[dailyKey]++
+	c.expUnix[dailyKey] = expireAtUnix
+	return c.counts[dailyKey], nil
+}
+
+func (c *stubMediaToolsQuotaCache) Refund(_ context.Context, dailyKey string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed {
+		return errors.New("cache unavailable")
+	}
+	if c.counts[dailyKey] > 0 {
+		c.counts[dailyKey]--
+	}
+	return nil
+}
 
 func TestMediaToolsModelNames(t *testing.T) {
 	cfg := mediaConfig("http://localhost")
@@ -44,35 +93,28 @@ func mediaInput() MediaToolsInput { return MediaToolsInput{Tool: "remove-bg", Im
 func mediaConfig(base string) *config.Config {
 	return &config.Config{MediaTools: config.MediaToolsConfig{Enabled: true, BaseURL: base, RequestTimeoutSeconds: 5, MaxConcurrent: 1, MaxQueue: 1, ImageDailyLimit: 20, STTDailyLimit: 10, PerMinuteLimit: 6, MaxImageBytes: 128, MaxAudioBytes: 256}}
 }
-func mediaRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
-	db := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: db.Addr(), MaxRetries: -1})
-	t.Cleanup(func() { _ = rdb.Close() })
-	return db, rdb
-}
 
 func TestMediaToolsWindows(t *testing.T) {
 	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprintf("redis=%t", remote), func(t *testing.T) {
+		t.Run(fmt.Sprintf("cache=%t", remote), func(t *testing.T) {
 			ctx := context.Background()
 			now := time.Date(2026, 12, 26, 15, 58, 0, 0, time.UTC)
-			var db *miniredis.Miniredis
-			var rdb *redis.Client
+			var cache *stubMediaToolsQuotaCache
+			var store MediaToolsQuotaCache
 			if remote {
-				db, rdb = mediaRedis(t)
-				db.SetTime(now)
+				cache = newStubMediaToolsQuotaCache()
+				store = cache
 			}
 			cfg := mediaConfig("https://example.invalid")
 			cfg.MediaTools.ImageDailyLimit = 1
 			cfg.MediaTools.PerMinuteLimit = 2
-			s := NewMediaToolsService(cfg, rdb)
+			s := NewMediaToolsService(cfg, store)
 			s.now = func() time.Time { return now }
 			key, _, err := s.reserve(ctx, 7, false)
 			require.NoError(t, err)
 			require.Equal(t, "media_tools:quota:image:7:20261226", key)
 			if remote {
-				require.Equal(t, 62*time.Minute, db.TTL(key))
-				require.Equal(t, 90*time.Second, db.TTL(s.window(7).minute))
+				require.Equal(t, now.Add(62*time.Minute).Unix(), cache.expUnix[key])
 			}
 			_, _, err = s.reserve(ctx, 7, false)
 			require.ErrorIs(t, err, ErrMediaToolsQuotaExceeded)
@@ -106,13 +148,13 @@ func TestMediaToolsWindows(t *testing.T) {
 
 func TestMediaToolsAtomicReservation(t *testing.T) {
 	for _, remote := range []bool{false, true} {
-		var rdb *redis.Client
+		var store MediaToolsQuotaCache
 		if remote {
-			_, rdb = mediaRedis(t)
+			store = newStubMediaToolsQuotaCache()
 		}
 		cfg := mediaConfig("https://example.invalid")
 		cfg.MediaTools.PerMinuteLimit = 100
-		s := NewMediaToolsService(cfg, rdb)
+		s := NewMediaToolsService(cfg, store)
 		var wg sync.WaitGroup
 		var admitted atomic.Int32
 		for range 50 {
@@ -166,14 +208,17 @@ func TestMediaToolsQueueAndCancel(t *testing.T) {
 }
 
 func TestMediaToolsRefundAndFailClosed(t *testing.T) {
-	db, rdb := mediaRedis(t)
+	cache := newStubMediaToolsQuotaCache()
 	ctx := context.Background()
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); http.Error(w, "secret traceback", 503) }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "secret traceback", http.StatusServiceUnavailable)
+	}))
 	defer server.Close()
 	cfg := mediaConfig(server.URL)
 	cfg.MediaTools.PerMinuteLimit = 2
-	s := NewMediaToolsService(cfg, rdb)
+	s := NewMediaToolsService(cfg, cache)
 	for i := 0; i < 2; i++ {
 		_, err := s.Run(ctx, 3, mediaInput())
 		require.ErrorIs(t, err, ErrMediaToolsUnavailable)
@@ -184,7 +229,9 @@ func TestMediaToolsRefundAndFailClosed(t *testing.T) {
 	require.Zero(t, q.Image.Used)
 	_, err = s.Run(ctx, 3, mediaInput())
 	require.ErrorIs(t, err, ErrMediaToolsRateLimited)
-	db.Close()
+	cache.mu.Lock()
+	cache.failed = true
+	cache.mu.Unlock()
 	_, err = s.Run(ctx, 4, mediaInput())
 	require.ErrorIs(t, err, ErrMediaToolsUnavailable)
 	_, err = s.QuotaSnapshot(ctx, 4)
@@ -224,7 +271,7 @@ func TestMediaToolsTokenFileAndRedirect(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer file-value" {
 			t.Error("wrong bearer")
 		}
-		http.Redirect(w, r, "/forbidden", 307)
+		http.Redirect(w, r, "/forbidden", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
 	cfg := mediaConfig(server.URL)

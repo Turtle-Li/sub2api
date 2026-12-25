@@ -193,7 +193,7 @@ func TestMediaToolsTranscriptionFormatsAndSharedQuota(t *testing.T) {
 
 func TestMediaToolsRejectAndRedact(t *testing.T) {
 	r := toolsRouter(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "private-token traceback https://example.invalid", 503)
+		http.Error(w, "private-token traceback https://example.invalid", http.StatusServiceUnavailable)
 	})
 	for _, tc := range []struct {
 		path   string

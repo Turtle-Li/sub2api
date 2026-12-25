@@ -257,7 +257,8 @@ func (p *dispatchPlan) checkMediaPrice(ctx context.Context, q dispatchDB, settin
 		return invalidDispatch()
 	}
 	kind := dispatchMediaKind(m.ModelID)
-	if kind == "" || !(m.Provider == "kie" && kind != "video" || m.Provider == "goodput" && (kind == "video" || m.ModelID == GoodPutWanImageModel)) {
+	allowed := (m.Provider == "kie" && kind != "video") || (m.Provider == "goodput" && (kind == "video" || m.ModelID == GoodPutWanImageModel))
+	if kind == "" || !allowed {
 		return invalidDispatch()
 	}
 	costs := make(map[string]float64, len(m.UpstreamCosts))

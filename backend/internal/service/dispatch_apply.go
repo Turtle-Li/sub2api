@@ -396,7 +396,8 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			}
 		}
 	}
-	if b.Domain == "video.cc" {
+	switch b.Domain {
+	case "video.cc":
 		if err = activate(ctx, tx, old, next, op == "apply"); err != nil {
 			return nil, err
 		}
@@ -419,12 +420,12 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 				return nil, err
 			}
 		}
-	} else if b.Domain == "media.price" {
+	case "media.price":
 		media, err = applyMediaPrice(ctx, tx, b.MediaPrice, live.mediaBefore, &res)
 		if err != nil {
 			return nil, err
 		}
-	} else {
+	default:
 		llmBefore, err = readLLMPublication(ctx, tx, b.LLM, true)
 		if err != nil {
 			return nil, err
