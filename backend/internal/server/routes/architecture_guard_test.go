@@ -183,6 +183,7 @@ func TestArchitectureGuardCLIRoutesRegistered(t *testing.T) {
 	h.CLIOAuth = handler.NewCLIOAuthHandler(service.NewCLIOAuthService(nil, nil), nil, nil, cfg)
 	h.CanvasExport = &handler.CanvasExportHandler{}
 	h.AudioStudio = &handler.AudioStudioHandler{}
+	h.MediaTools = &handler.MediaToolsHandler{}
 	h.TeamWorkspace = &handler.TeamWorkspaceHandler{}
 	RegisterCLIRoutes(r, r.Group("/api/v1"), h, mcpRouteNext, nil, nil, nil, nil, cfg, nil)
 
@@ -199,6 +200,9 @@ func TestArchitectureGuardCLIRoutesRegistered(t *testing.T) {
 		registered[route.Method+" "+normalizeGuardRoutePath(rel)] = true
 	}
 	require.True(t, registered["GET /video/models"], "expected GET /video/models to be registered in routes/cli.go")
+	for _, route := range []string{"GET /media-tools/quota", "POST /media-tools/remove-bg", "POST /media-tools/inpaint", "POST /media-tools/face-restore", "POST /media-tools/transcribe"} {
+		require.True(t, registered[route], "expected %s in routes/cli.go", route)
+	}
 
 	root := architectureGuardRepoRoot(t)
 	cmdDir := filepath.Join(root, "cli", "internal", "commands")

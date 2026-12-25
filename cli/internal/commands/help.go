@@ -10,6 +10,17 @@ import (
 	"strings"
 )
 
+const toolsHelpText = `Free media tools (shared daily quota; no wallet charge):
+  ttapi tools quota [--json]
+  ttapi tools remove-bg --image FILE --out PNG [--json]
+  ttapi tools inpaint --image FILE --mask FILE --out PNG [--json]
+  ttapi tools face-restore --image FILE [--weight 0.75] --out PNG [--json]
+  ttapi tools transcribe --file FILE [--engine whisper|sensevoice] [--lang auto|zh|en|ja] [--words=true] [--srt FILE] [--out FILE] [--json]
+
+Use quota to check current file limits, remaining requests and reset time.
+Transcription writes plain text to --out and subtitles to --srt.
+`
+
 // helpOutput signals App.Execute to print usage text to stdout and exit 0,
 // even when --json is passed alongside -h / --help.
 type helpOutput struct {

@@ -57,8 +57,8 @@
     },
     {
       "revision": 10,
-      "template_sha256": "deb6bd71d10d1bfd9cf902539bc43baab2a5e63cb35d5d75867e67a89cc4c271",
-      "summary": "数字人公开模型 ID 统一为 echo / pulse / aura / nova / aria，按能力排序，默认推荐 pulse",
+      "template_sha256": "52293b07813818eb0f919a03c91d98af663f63b06e7148e116ea8f7235b11c8d",
+      "summary": "统一数字人公开模型 ID 为 echo / pulse / aura / nova / aria（按能力排序、默认推荐 pulse），并随 CLI 2.2.11 新增免费媒体工具、共享日配额与语音转写指南",
       "breaking": false
     }
   ]

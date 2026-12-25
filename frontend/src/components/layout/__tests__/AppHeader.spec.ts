@@ -118,6 +118,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
         cli: zhCli,
         membership: zhMembership,
         rewards: zhRewards,
+        mediaTools: { menu: '免费工具' },
         common: {
           toggleMenu: '切换菜单',
           userMenu: '用户菜单',
@@ -129,6 +130,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
         },
         nav: {
           docs: '文档',
+          mediaTools: '媒体工具箱',
           channelStatus: '模型状态',
           modelPlaza: '模型广场',
           profile: '个人资料',
@@ -143,6 +145,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
         cli: enCli,
         membership: enMembership,
         rewards: enRewards,
+        mediaTools: { menu: 'Free tools' },
         common: {
           toggleMenu: 'Toggle menu',
           userMenu: 'User menu',
@@ -154,6 +157,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
         },
         nav: {
           docs: 'Docs',
+          mediaTools: 'Media tools',
           channelStatus: 'Status',
           modelPlaza: 'Model Plaza',
           profile: 'Profile',
@@ -677,6 +681,7 @@ describe('AppHeader dropdown quick check-in', () => {
 
       // Studio and Developer submenus no longer contain Model Plaza or Model Status
       const studioSubText = wrapper.get('[data-test="top-nav-studio"] .us-top-submenu').text()
+      expect(studioSubText).toContain('媒体工具箱')
       expect(studioSubText).not.toContain('模型广场')
       expect(wrapper.get('[data-test="top-nav-studio"] .us-top-nav-item').classes()).not.toContain('is-active')
 

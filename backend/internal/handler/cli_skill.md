@@ -95,7 +95,7 @@ ttapi me --json
 
 ## 6. 按任务查阅指南
 
-参数先查 `ttapi <cmd> --help`。用 `ttapi guide --topic <director|media|digital_human|audio|canvas>` 联网获取最新指南；`--offline` 读取内置副本。
+参数先查 `ttapi <cmd> --help`。用 `ttapi guide --topic <director|media|digital_human|audio|canvas|tools>` 联网获取最新指南；`--offline` 读取内置副本。
 
 | 主题 | 命令与用途 |
 | --- | --- |
@@ -104,6 +104,7 @@ ttapi me --json
 | `digital_human` | 数字人口播对口型（`echo` / `pulse` / `aura` / `nova` / `aria`）、万能视频底片与单图直出流程 |
 | `audio` | `ttapi tts generate` 配音、`ttapi voice clone` 授权声纹、`ttapi bgm generate` 配乐 |
 | `canvas` | `ttapi canvas create` 建画布、编排与导出，含 `storyboard.json`、`export.json` 最小模板 |
+| `tools` | CLI 2.2.11 起：先查 `ttapi tools quota --json`，免费抠图、局部修补、人脸修复和语音转写不扣余额或积分 |
 
 留意 `meta.notices`、`capabilities.skill` 与 `cli_release`。遇 `CLI_UPDATE_REQUIRED` / `CLI_UPDATE_AVAILABLE` 或 `cli_release.update_available: true` 时，先直接替用户执行 `ttapi update --json` 完成升级再继续（仅在无写权限或升级失败时提示用户手动处理）。
 遇 `SKILL_UPDATED` / `SKILL_BREAKING` 按 `action` 查阅最新指南；需批准的变更先征得用户同意，再用 `ttapi skill sync --json`。

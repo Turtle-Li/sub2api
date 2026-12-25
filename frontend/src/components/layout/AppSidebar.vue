@@ -897,6 +897,7 @@ const DigitalHumanIcon = {
       ]
     ),
 }
+const MediaToolsIcon = { render: () => h(Icon, { name: 'sparkles' }) }
 const CreativeCanvasIcon = {
   render: () =>
     h(
@@ -952,6 +953,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/video-studio?mode=digital_human', label: '数字人工作台', icon: DigitalHumanIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
+    { path: '/media-tools', label: t('nav.mediaTools'), icon: MediaToolsIcon, hideInSimpleMode: true },
     { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     ...channelNavItems(),
@@ -996,6 +998,7 @@ function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
     itemPath === '/video-studio' ||
     itemPath === '/video-studio?mode=digital_human' ||
     itemPath === '/creative-canvas' ||
+    itemPath === '/media-tools' ||
     itemPath === '/assets'
   ) {
     return 'studio'
@@ -1035,6 +1038,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/video-studio': ['视频', 'Video'],
     '/video-studio?mode=digital_human': ['数字人', 'Avatar'],
     '/creative-canvas': ['画布', 'Canvas'],
+    '/media-tools': ['工具', 'Tools'],
     '/assets': ['资产', 'Assets'],
     '/batch-image': ['批量', 'Batch'],
     '/usage': ['用量', 'Usage'],

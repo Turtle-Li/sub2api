@@ -131,6 +131,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 // admitLoadedAPIKey shares authorization and billing admission across key and session credentials.
 func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService apiKeyLastUsedToucher, subscriptionService *service.SubscriptionService, cfg *config.Config) {
 	billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
+	// This exact POST only dispatches free models. Keep key expiry, ACL and
+	// key quota checks; the separate user quota replaces wallet/subscription admission.
+	freeSTT := c.Request.Method == http.MethodPost && c.FullPath() == "/v1/audio/transcriptions"
 	boundVideoRead := isBoundOpenAIVideoTaskRead(c, apiKey)
 	museImageRead := isMuseImageTaskRead(c)
 	scopedMediaRead := c.Request.Method == http.MethodGet && c.GetString(StudioAgentKindKey) != ""
@@ -140,7 +143,7 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
 		isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
-	apiKey, admitted := teamGate.ResolveAPIKey(c, apiKey, apiKeyService, cfg, skipBilling, false)
+	apiKey, admitted := teamGate.ResolveAPIKey(c, apiKey, apiKeyService, cfg, skipBilling || freeSTT, false)
 	if !admitted {
 		return
 	}
@@ -212,7 +215,7 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 
 	// ── 4. SimpleMode → early return ─────────────────────────────
 
-	if cfg.RunMode == config.RunModeSimple {
+	if cfg.RunMode == config.RunModeSimple && !freeSTT {
 		c.Set(string(ContextKeyAPIKey), apiKey)
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:      apiKey.User.ID,
@@ -233,7 +236,7 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 	isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 	// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-	if isSubscriptionType && subscriptionService != nil && !billingInfoRequest {
+	if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !freeSTT {
 		sub, subErr := subscriptionService.GetActiveSubscription(
 			c.Request.Context(),
 			apiKey.User.ID,
@@ -280,7 +283,8 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 			abortWithAPIKeyQuotaError(c)
 			return
 		}
-
+	}
+	if !skipBilling && !freeSTT {
 		// 订阅模式：验证订阅限额
 		if subscription != nil {
 			needsMaintenance, validateErr := subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)

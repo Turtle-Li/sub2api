@@ -70,7 +70,7 @@ func TestCLISkillRevisionLedger(t *testing.T) {
 	require.GreaterOrEqual(t, lines, 80)
 	require.LessOrEqual(t, lines, 120)
 	require.NotContains(t, strings.ToLower(cliSkillMarkdown), "sub2")
-	require.Equal(t, []string{"director", "media", "digital_human", "audio", "canvas"}, cliSkillTopics)
+	require.Equal(t, []string{"director", "media", "digital_human", "audio", "canvas", "tools"}, cliSkillTopics)
 	entries, err := cliSkillTopicsFS.ReadDir("cli_skill_topics")
 	require.NoError(t, err)
 	require.Len(t, entries, len(cliSkillTopics))
@@ -220,7 +220,7 @@ func TestCLISkillTopicAndConditionalGET(t *testing.T) {
 	r := skillTestRouter(t, map[string]string{service.SettingKeySiteName: "My Studio"})
 	main := skillRequest(r, "/cli/skill.md")
 	version := skillDigest(main.Body.Bytes())[:12]
-	for _, topic := range []string{"", "director", "media", "digital_human", "audio", "canvas"} {
+	for _, topic := range []string{"", "director", "media", "digital_human", "audio", "canvas", "tools"} {
 		t.Run("topic="+topic, func(t *testing.T) {
 			path := "/api/v1/cli/skill.md?topic=" + topic
 			w := skillRequest(r, path, `"stale,*,tag"`)

@@ -115,6 +115,7 @@ type Config struct {
 	Idempotency             IdempotencyConfig             `mapstructure:"idempotency"`
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageUpscale            ImageUpscaleConfig            `mapstructure:"image_upscale"`
+	MediaTools              MediaToolsConfig              `mapstructure:"media_tools"`
 	DigitalHuman            DigitalHumanConfig            `mapstructure:"digital_human"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
@@ -423,6 +424,21 @@ const ImageUpscaleAliyunHostAgentSocket = "/run/sub2api-upscale-vault/aliyun/pub
 
 // ImageUpscaleColabHostAgentSocket is the fixed socket for the scheduler token.
 const ImageUpscaleColabHostAgentSocket = "/run/sub2api-upscale-vault/colab/public.sock"
+
+type MediaToolsConfig struct {
+	Enabled               bool   `mapstructure:"enabled"`
+	BaseURL               string `mapstructure:"base_url" json:"-"`
+	APIKey                string `mapstructure:"api_key" json:"-"`
+	APIKeyFile            string `mapstructure:"api_key_file" json:"-"`
+	RequestTimeoutSeconds int    `mapstructure:"request_timeout_seconds"`
+	MaxConcurrent         int    `mapstructure:"max_concurrent"`
+	MaxQueue              int    `mapstructure:"max_queue"`
+	ImageDailyLimit       int    `mapstructure:"image_daily_limit"`
+	STTDailyLimit         int    `mapstructure:"stt_daily_limit"`
+	PerMinuteLimit        int    `mapstructure:"per_minute_limit"`
+	MaxImageBytes         int64  `mapstructure:"max_image_bytes"`
+	MaxAudioBytes         int64  `mapstructure:"max_audio_bytes"`
+}
 
 // ImageUpscaleConfig controls the image post-processing gateways. Secret values
 // come from the memory agents rather than configuration or process environment.
@@ -2875,6 +2891,18 @@ func setDefaults() {
 	viper.SetDefault("batch_image.delivery_cdn_base_url", "")
 	viper.SetDefault("batch_image.delivery_cdn_auth_key", "")
 	viper.SetDefault("batch_image.delivery_cdn_expire_offset_seconds", 0)
+	viper.SetDefault("media_tools.enabled", false)
+	viper.SetDefault("media_tools.base_url", "")
+	viper.SetDefault("media_tools.api_key", "")
+	viper.SetDefault("media_tools.api_key_file", "")
+	viper.SetDefault("media_tools.request_timeout_seconds", 120)
+	viper.SetDefault("media_tools.max_concurrent", 1)
+	viper.SetDefault("media_tools.max_queue", 6)
+	viper.SetDefault("media_tools.image_daily_limit", 20)
+	viper.SetDefault("media_tools.stt_daily_limit", 10)
+	viper.SetDefault("media_tools.per_minute_limit", 6)
+	viper.SetDefault("media_tools.max_image_bytes", int64(16<<20))
+	viper.SetDefault("media_tools.max_audio_bytes", int64(25<<20))
 	viper.SetDefault("image_upscale.enabled", false)
 	viper.SetDefault("image_upscale.aliyun_enabled", false)
 	viper.SetDefault("image_upscale.aliyun_agent_socket", "")

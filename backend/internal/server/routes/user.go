@@ -3,6 +3,7 @@ package routes
 import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -30,6 +31,18 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 	apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config,
 	stepUp middleware.StepUpAuthMiddleware, bridges ...*middleware.ExtBridgeProxy) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	if h.MediaTools != nil {
+		var limit int64
+		if cfg != nil {
+			limit = cfg.Gateway.RequestBodyMemoryBudgetBytes
+		}
+		tools := authenticated.Group("/media-tools", middleware.RequestBodyLimit(h.MediaTools.BodyLimit(), httputil.NewBodyMemoryBudget(limit)))
+		tools.GET("/quota", h.MediaTools.Quota)
+		tools.POST("/remove-bg", h.MediaTools.RemoveBG)
+		tools.POST("/inpaint", h.MediaTools.Inpaint)
+		tools.POST("/face-restore", h.MediaTools.FaceRestore)
+		tools.POST("/transcribe", h.MediaTools.Transcribe)
+	}
 	registerForkUserRoutes(UserScope{Authenticated: authenticated, StepUp: stepUp, Handlers: h, SettingService: settingService,
 		PanelRateLimiter: panelRateLimiter, APIKeyService: apiKeyService, SubscriptionService: subscriptionService, Cfg: cfg, ExtBridge: firstExtBridge(bridges)})
 }

@@ -427,6 +427,9 @@ func RegisterGatewayRoutes(
 	gateway.Use(bundleRoute)
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
+	// The free handler rejects duplicate multipart fields itself. Enforce key,
+	// bundle and group policy without dispatching to a paid composite target.
+	gateway.POST("/audio/transcriptions", requireGroupAnthropic, h.MediaTools.OpenAITranscribe)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
 	gateway.Use(requireGroupAnthropic)

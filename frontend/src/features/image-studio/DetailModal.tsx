@@ -12,6 +12,7 @@ import './detailDialog.css'
 
 type API = ReturnType<typeof workspaceAPI>
 type OriginalAction = (original: StudioOriginal) => Promise<void>
+export type ToolsTarget = (target: HTMLSpanElement | null, original: StudioOriginal | null) => void
 type OutputSize = { readonly width: number; readonly height: number }
 type StatusTone = 'success' | 'running' | 'danger' | 'muted'
 type ImageAssetProps = {
@@ -31,6 +32,7 @@ type DetailProps = {
   readonly cancel: (task: StudioTask) => Promise<void>
   readonly onVideo?: OriginalAction
   readonly onCanvas?: OriginalAction
+  readonly onToolsTarget?: ToolsTarget
   readonly onSaveAsset?: OriginalAction
 }
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
@@ -74,7 +76,7 @@ function ImageAsset({ task, api, image, index, measure, onReadable, onFailed }: 
   }} onError={() => { onReadable?.(null); onFailed?.(index); setSrc(''); setError('无法显示这张图片。') }} />
 }
 
-export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas, onSaveAsset }: DetailProps) {
+export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas, onSaveAsset, onToolsTarget }: DetailProps) {
   const [archive, setArchive] = useState<Awaited<ReturnType<API['archivePreview']>> | null>(null)
   const [openingArchive, setOpeningArchive] = useState(false)
   const archiveRequest = useRef<AbortController | null>(null)
@@ -90,6 +92,10 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas,
   const [viewer, setViewer] = useState('')
   const viewerURL = useRef('')
   const [error, setError] = useState('')
+  // Vue owns the shared menu; its trigger must live inside this native modal's focus boundary.
+  const mountTools = React.useCallback((target: HTMLSpanElement | null) => {
+    onToolsTarget?.(target, target ? api.originalLocator(task, index) : null)
+  }, [api, task, index, onToolsTarget])
   const item = archive ? { ...archive, prompt_preview: task.item.prompt_preview } : task.item
   const displayedTask = { ...task, item }
   const display = taskDisplay(displayedTask)
@@ -103,7 +109,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas,
   const frameStyle: React.CSSProperties & { readonly '--detail-aspect': number } = { '--detail-aspect': aspect }
 
   function hasExternalTopDialog() {
-    return typeof document !== 'undefined' && Boolean(document.querySelector('dialog.cc-add-dialog[open]'))
+    return typeof document !== 'undefined' && Boolean(document.querySelector('dialog.cc-add-dialog[open], dialog.mt-dialog[open]'))
   }
 
   function dismiss() {
@@ -341,6 +347,7 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas,
         <button type="button" className="studio-detail-action-quiet" onClick={() => void download()}><DownloadIcon aria-hidden="true" />下载图片</button>
         <button type="button" className="studio-detail-action-soft" onClick={editCurrent}><EditIcon aria-hidden="true" />引用此图继续修改</button>
         {canCanvas && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openCanvas()}>{handoff === 'canvas' ? '正在加入画布…' : '加入画布'}</button>}
+        {onToolsTarget && !archive && failedIndex !== index && handoff === null && <span ref={mountTools} style={{ display: 'contents' }} />}
         {canSaveAsset && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openSaveAsset()}>{handoff === 'asset' ? '正在打开转存…' : '存为长期资产'}</button>}
         {canVideo && <button type="button" className="studio-detail-action-soft" disabled={handoff !== null} onClick={() => void openVideo()}>{handoff === 'video' ? '正在打开视频工作台…' : '用这张图生成视频'}</button>}
       </>}

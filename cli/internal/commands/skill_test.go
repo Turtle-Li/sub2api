@@ -146,7 +146,7 @@ func TestGuideTopics(t *testing.T) {
 	defer srv.Close()
 	out, _ := runSkillCLI(t, a, 0, "guide", "--list-topics", "--json")
 	var l struct{ Data struct{ Topics []string } }
-	if json.Unmarshal([]byte(out), &l) != nil || !slices.Equal(l.Data.Topics, []string{"director", "media", "digital_human", "audio", "canvas"}) {
+	if json.Unmarshal([]byte(out), &l) != nil || !slices.Equal(l.Data.Topics, []string{"director", "media", "digital_human", "audio", "canvas", "tools"}) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "audio", "--base-url", srv.URL)
