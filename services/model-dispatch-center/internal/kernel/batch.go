@@ -361,7 +361,16 @@ func (k *Kernel) executeItem(parent context.Context, x store.BatchItem, expires 
 	if !plan.Dry || !plan.Gate.OK || len(plan.Errors)+len(plan.Blockers) != 0 {
 		return fail(k.planReason(cur, string(plugin.JSON([]any{plan.Errors, plan.Blockers})), c.Revision))
 	}
-	if plan.SpecHash != x.V.SpecHash || p.Domain == "video.cc" && plan.SpecHash == "" || plan.Risk != x.V.Risk || plugin.Rat(plan.Factor).Cmp(plugin.Rat(x.V.Factor)) != 0 || !sameRaw(plan.Normalized, x.V.Normalized) || !sameChecks(plan.Margin, x.V.Margin) {
+	sameSpec := plan.SpecHash == x.V.SpecHash
+	// Core hashes media CAS fields too. Rebase and the frozen tariff hash above
+	// already matched the before/after prices, active groups, rates and costs.
+	if p.Domain == "media.price" && !bytes.Equal(cur.MediaPrice, p.MediaPrice) {
+		checker, ok := src.(interface {
+			MatchesSpec(plugin.Proposal, string) bool
+		})
+		sameSpec = ok && checker.MatchesSpec(p, x.V.SpecHash) && checker.MatchesSpec(cur, plan.SpecHash)
+	}
+	if !sameSpec || p.Domain == "video.cc" && plan.SpecHash == "" || plan.Risk != x.V.Risk || plugin.Rat(plan.Factor).Cmp(plugin.Rat(x.V.Factor)) != 0 || !sameRaw(plan.Normalized, x.V.Normalized) || !sameChecks(plan.Margin, x.V.Margin) {
 		return fail("重规划规格、价卡、倍率或风险等级与审批快照不一致。")
 	}
 	if src.CheckPlan(cur, plan.Factor) != nil {

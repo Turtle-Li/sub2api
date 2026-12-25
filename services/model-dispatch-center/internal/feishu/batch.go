@@ -101,15 +101,19 @@ func (s *Service) BatchCard(b store.Batch) map[string]any {
 	if len(b.Attention) > 0 {
 		parts = append(parts, attentionElements(b.Attention)...)
 	}
+	title, check := "📦 模型变更批量审批", "路由与毛利底线(≥30%)已预检"
+	if len(b.Items) > 0 && b.Items[0].P.Domain == "media.price" {
+		title, check = "💰 媒体渠道调价审批", "毛利底线(≥30%)通过"
+	}
 	if count > 0 {
-		parts = append(parts, hrElement(), mdElement("<font color='grey'>路由与毛利底线(≥30%)已预检 · 有效至 "+formatExpiry(b.Expires)+"（北京时间）</font>"))
+		parts = append(parts, hrElement(), mdElement("<font color='grey'>"+check+" · 有效至 "+formatExpiry(b.Expires)+"（北京时间）</font>"))
 		if !hasCleanup {
 			buttons("", "✅ 全部通过剩余项", "全部跳过", "all")
 		}
 	} else {
 		color = "grey"
 	}
-	return cardV2(color, fmt.Sprintf("📦 模型变更批量审批（共 %d 项待审）", count), parts)
+	return cardV2(color, fmt.Sprintf("%s（共 %d 项待审）", title, count), parts)
 }
 
 func (s *Service) BatchSnapshot(b store.Batch) []byte {

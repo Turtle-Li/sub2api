@@ -53,7 +53,7 @@ sub2api-src/
 │   │     └── 前端：frontend/src/views/admin/ModelTraceView.vue
 │   └── 2c. 模型调度中心 & 独立公开模型广场（/api/v1/catalog & /api/v1/model-plaza）
 │         ├── Core 侧：backend/internal/server/routes/fork_routes.go, middleware/dispatch.go, handler/{dispatch,media_publish_fork,fork_model_catalog,model_plaza*,admin/ops_dispatch_handler}.go, service/{dispatch_*,ops_dispatch_service,model_plaza_*}.go
-│         ├── 独立服务：services/model-dispatch-center/{cmd/dispatch-center/,internal/{config,kernel,mainclient,plugin,plugins/{llm,videocc},pricewatch,feishu,store}/}（SQLite + Litestream）
+│         ├── 独立服务：services/model-dispatch-center/{cmd/dispatch-center/,internal/{config,kernel,mainclient,plugin,plugins/{llm,mediaprice,videocc},pricewatch,feishu,store}/}（SQLite + Litestream）
 │         ├── 核心表：video_model_registry_{models,revisions,pointer}, dispatch_{price_changes,publications,price_observations,leases,idempotency,probe_ledger}
 │         └── 前端：frontend/src/features/model-catalog/, views/{ModelPlazaView,admin/DispatchMonitorView}.vue
 │
@@ -211,7 +211,7 @@ sub2api-src/
 - **视频目录未命中统一报 `409/403`**：`backend/internal/handler/video_studio.go:448-456`（CC 报报价变化、CLI 报不可委派），无法区分拼写错与策略暂停。
 - **AI 导演模型过滤与思考前缀判断**：`backend/internal/service/{canvas_director_wallet.go:211-255, canvas_director_catalog.go:261-284}`（接入新推理模型家族时需核对）。
 - **会员等级 1..6 配额表双处硬编码**：`backend/internal/repository/media_cloud.go:221-238` 与 `service/digital_asset.go:74-90`（调整等级数时需同步）。
-- **Gateway 纯文本小上限路由表 & Dispatch PriceWatch `wan/*` 清单**：`backend/internal/server/routes/gateway.go:44-50`、`services/model-dispatch-center/internal/pricewatch/watcher.go:36-70`。
+- **Gateway 纯文本小上限路由表 & Dispatch PriceWatch / `media.price` 白名单**：`backend/internal/server/routes/gateway.go:44-50`、`backend/internal/service/dispatch_media_price.go:44-54`（`media.price` L2 调价 11 模型写边界白名单 + `dispatch.apply.media_price` 权限）、`services/model-dispatch-center/internal/pricewatch/{watcher,quotes}.go`（`wan/*` 清单、Kie 详情页精确解析与 `Variants`/外围起价止噪）及 `services/model-dispatch-center/internal/plugins/mediaprice/`（环境变量 `MEDIA_PRICE_DISPATCH_ENABLED`、`GOODPUT_WATCH_ENABLED`；上线须先升 Core 并增授 `dispatch.apply.media_price` 再升调度中心）。
 - **OpenAI Image 同步/批量共用防重放与安全拒绝护栏（有意保留的安全护栏）**：`backend/internal/service/{openai_gateway_upstream_errors.go,openai_images.go,openai_images_responses.go,batch_image_provider_openai.go}` 与 `handler/openai_images.go`（同步 `/v1/images/*` 与批量生图共用 `shouldFailoverOpenAIImageHTTPResponse` + `IsOpenAIImageFailoverAllowed`；中英文安全审核拒绝与含 `data`/`output`/`task_id` 响应永不切换重放；官方按张计费 API Key 的模糊 502/524、截断超长错误体、Admin passthrough 改写状态码与请求发出后的 `io.ErrUnexpectedEOF` 严禁自动重放防双扣费；仅明确第三方中转/公益站完整网关错或 OAuth 订阅流显式无图错误帧允许切号）。
 - **万相混合采购与素材守卫（Capability v6）**：
   - `cc_video_registry.go` / `dispatch_plan.go` / `videocc`：`cc_wan_v1` 的 `wan-3.0` 用 `hybrid_target_model` 绑定 `wan/wan3.0-video`，不单独展示或授权，只读 `hybrid_video_prices`，不改零售价。结构化计费单位缺失或冲突立即隔离；按分组最低有效倍率检查每个 SKU 有盈利窗口，运行时仍逐秒执行 30% 成本加价地板。主站（`dispatch_plan.go`）与调度中心（`watcher.go` / `store.go` / `queue.go`）均已移除每日新增模型 2 项数量上限，新增逻辑模型仍保持稳定窗口与强制 L2 人工审批（SQLite `daily_models` 表结构保留零迁移兼容）。

@@ -25,10 +25,14 @@ func (k *Kernel) applyLocked(ctx context.Context, p plugin.Proposal, v plugin.Pl
 		return k.DB.Move(p.ID, state, "expired")
 	}
 	// Batch items have just been re-fetched and re-planned by executeItem.
-	if p.Cleanup() && p.BatchID == "" {
+	if (p.Cleanup() || p.Domain == "media.price") && p.BatchID == "" {
+		kind := "清理"
+		if p.Domain == "media.price" {
+			kind = "媒体渠道调价"
+		}
 		src := k.Sources[p.Domain]
 		if a == nil || a.Channel != "feishu" || a.Who == "" || a.ID == "" || src == nil || src.CheckPlan(p, v.Factor) != nil {
-			return k.stop(ctx, p, state, "stale", "清理审批依据无效。")
+			return k.stop(ctx, p, state, "stale", kind+"审批依据无效。")
 		}
 		c, err := k.Main.GetCatalog(ctx, "")
 		if err != nil {
@@ -36,13 +40,16 @@ func (k *Kernel) applyLocked(ctx context.Context, p plugin.Proposal, v plugin.Pl
 		}
 		snap, err := src.Fetch(ctx, c)
 		if err != nil {
-			return k.stop(ctx, p, state, "stale", "清理前无法核实上游状态。")
+			return k.stop(ctx, p, state, "stale", kind+"前无法核实上游状态。")
 		}
 		obs, err := src.Normalize(snap)
 		o := p.Observations[0]
 		if err != nil || o.SnapshotHash == "" || !slices.ContainsFunc(obs, func(n plugin.Observation) bool {
 			return n.Model == o.Model && n.CleanupKey == o.CleanupKey && n.SnapshotHash == o.SnapshotHash && n.RetentionDays == o.RetentionDays
 		}) {
+			if p.Domain == "media.price" {
+				return k.stop(ctx, p, state, "stale", "上游成本或价卡依据已变化，已取消调价。")
+			}
 			return k.stop(ctx, p, state, "stale", "上游已恢复或归档证据变化，已取消清理。")
 		}
 	}
@@ -221,6 +228,9 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 		}
 		if p.Domain == "llm" {
 			kind = "目录调价"
+		}
+		if p.Domain == "media.price" {
+			kind = "媒体渠道调价"
 		}
 		k.alert(ctx, fmt.Sprintf("模型 %s 已完成%s，主站回读核验通过。", model, kind))
 		return nil

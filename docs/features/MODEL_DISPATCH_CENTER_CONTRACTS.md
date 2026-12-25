@@ -20,6 +20,7 @@
 | `dispatch.plan` | `POST /dispatch/plan` | 执行视频/LLM 领域发布前检查与方案生成（含 `l1_eligible` 裁决与 `min_effective_factor`） |
 | `dispatch.apply.video` | `POST /dispatch/apply`, `POST /dispatch/rollback`（仅当 `domain == "video.cc"`） | 执行视频动态注册表快照激活、受管分组价格/白名单发布与一键回滚 |
 | `dispatch.apply.llm_observe` | `POST /dispatch/apply`（`domain="llm"`、`execution_mode="l2_approved"`；`mode` 可省略或为 `observe_or_l2_approved`） | 仅限有 `approval_ref` 的 L2 定价提案，传 `llm_payload`，不得混入 `video_payload`，永不允许 L1 |
+| `dispatch.apply.media_price` | `POST /dispatch/apply`（`domain="media.price"`、`execution_mode="l2_approved"`） | 仅限带飞书 `approval_ref` 的 L2 媒体渠道调价提案，传 `media_price_payload`（受控 11 模型白名单），永不允许 L1 或 rollback |
 | `dispatch.probe.run` | `POST /dispatch/probes` | 通过主站 Probe Broker 执行受控探针 |
 
 **强制隔离规则**：
@@ -554,3 +555,20 @@ type DomainPlugin interface {
   - 入口 1：飞书交互审批卡片处理恢复和到期清理，拒绝则保留当前状态；
   - 入口 2：管理后台「媒体模型目录 → 启停与原价」抽屉（随时手动改自动/已下架/立即隐藏、修改推荐替代模型与公示截止日期）。
 - **默认放权**：服务启动默认全量 **L2 模式**（所有常规提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，4 小时过期，审批回调强验签名+审批人白名单+改价不得破 +30% 地板；视频整模型下架与纯档位归档走受限 `auto_unavailable` 静默止损）。
+
+---
+
+## 6. 媒体渠道 L2 调价闭环契约（`media.price`，Kie.ai + GoodPut，无新增 SQL 迁移）
+
+1. **权限与范围**：
+   - 新增细粒度全站权限 `dispatch.apply.media_price`（`POST /api/v1/admin/dispatch/apply`）；强制 `domain="media.price"`、`action="update_media_price"`、`requested_mode="l2"`、`execution_mode="l2_approved"` 及飞书 `approval_ref`，永不允许 `l1`、`auto_unavailable` 或 `rollback`。
+   - 写边界白名单严格限定于 11 个受控媒体模型：`suno-v6`（Kie BGM）、`doubao-seedream-5-5` / `wan2.7-image` / `wan2.7-image-pro`（Kie/GoodPut 生图）、`minimax/h3` / `minimax/h3-fast` / `wan/wan2.7-t2v` / `wan/wan2.7-i2v` / `wan/wan2.7-r2v` / `wan/wan3.0-video` / `wan/wan3.0-video-prime`（GoodPut 视频）。
+2. **`GET /api/v1/admin/dispatch/capabilities` & `/catalog` 增量字段**：
+   - `/capabilities` 新增 `"media_price": {"l1_allowed": false, "mode": "l2_only"}`。
+   - `/catalog` 保留全部旧字段不变，增量输出 `"usd_to_cny_rate"`（绕过 15s 缓存实时读取结算汇率）与 `"media_groups"`（含各组 `pricing_revision`、`min_rate_factor` / `min_image_factor` / `min_video_factor`、`media_price_cards`（含 `card_hash` 与 `locked_until`）、`video_model_prices` 与 `video_model_price_hashes`）。
+3. **Plan / Apply 硬校验与围栏补偿**：
+   - `media_price_payload` 包含 `provider`、`model_id`、`upstream_currency`、`upstream_costs`、`group_updates[]`（每项绑定 `group_id`、`expected_pricing_revision`、`expected_card_hash`、`target_storage` (`model_pricing` | `video_model_prices`)、`billing_mode`、`currency`、`per_request_price` / `tiers`）。
+   - 服务端使用 `math/big.Rat` 精确验算 `target_price * min_effective_factor >= converted_upstream_cost * 1.30`（未通过阻断 `margin_floor_breached`）；`video_model_prices` 强制 `USD` 且仅接受 `LookupVideoBillingResolution` 规范小写分辨率；多模型共享 `ChannelModelPricing` 卡自动拆出目标单模型卡而不改同卡其他模型；事务写入同时校验 `pricing_revision` 与整列 JSONB CAS，提交后立即失效分组与模型广场缓存并回读验证，不一致时按围栏精确补偿。
+4. **独立调度中心止噪与上线顺序**：
+   - `pricewatch` 屏蔽 `index:*` 纯 `Variants` 档位数变动与已被 `detail:*` 覆盖的外围起价变动；`MEDIA_PRICE_DISPATCH_ENABLED=true` 时，受控模型的正常价格变动仅在真实成本击穿 30% 毛利地板并经连续 2 次一致采样后通过 `plugins/mediaprice` 发起飞书 L2 审批卡片，抑制重复纯文本提醒（下架、解析异常与连续采集失败仍发高危纯文本兜底）。
+   - **部署顺序**：先升级东京 Core 并为 `DISPATCH_API_KEY` 增授 `dispatch.apply.media_price` 权限，再升级独立调度中心 `model-dispatch-center`。

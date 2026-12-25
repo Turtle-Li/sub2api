@@ -2,6 +2,7 @@ package pricewatch
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -134,6 +135,7 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 	sunoPrice := "Generate Music costs 12 credits per request (≈ $0.06)."
 	seedreamT2I := "1K and 1.5K images: 3.6 credits per image ($0.018); 2K images: 6.3 credits per image ($0.0315)."
 	wanProFrom := "12"
+	variants, from := "29", "0.4"
 	failMode := false
 
 	wrapNext := func(inner string) string {
@@ -146,6 +148,7 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 		suno := sunoPrice
 		sd := seedreamT2I
 		wp := wanProFrom
+		v, f := variants, from
 		mu.Unlock()
 		if isFail {
 			w.WriteHeader(http.StatusBadGateway)
@@ -157,7 +160,7 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 				{"name":"seedream 5.5","href":"/seedream-5-5","fromUsd":"0.0072","fromCredits":"1.44","unit":"per image","variants":12},
 				{"name":"wan 2.7 image","href":"/wan-2-7-image","fromUsd":"0.024","fromCredits":"4.8","unit":"per image","variants":1},
 				{"name":"wan 2.7 image pro","href":"/wan-2-7-image","fromUsd":"0.06","fromCredits":"` + wp + `","unit":"per image","variants":1},
-				{"name":"Suno","href":"/music-api","fromUsd":"0.002","fromCredits":"0.4","unit":"per request","variants":29}
+				{"name":"Suno","href":"/music-api","fromUsd":"0.002","fromCredits":"` + f + `","unit":"per request","variants":` + v + `}
 			]}}}}`)))
 		case "/seedream-5-5":
 			_, _ = w.Write([]byte(wrapNext(`{"props":{"pageProps":{"pageData":{"groupData":[
@@ -196,6 +199,19 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 	}
 
 	// 2) Pure cosmetic wording edit with same numbers -> no false alert.
+	for _, change := range []func(){func() { variants = "30" }, func() { from = "0.8" }} {
+		mu.Lock()
+		change()
+		mu.Unlock()
+		if err := w.CheckKieOnce(context.Background()); err != nil || len(nt.all()) != 0 {
+			t.Fatalf("index noise: %v %v", err, nt.all())
+		}
+		var snap KieSnapshot
+		raw, _ := st.Meta(kieMetaKey)
+		if json.Unmarshal([]byte(raw), &snap) != nil || snap.Items["index:suno"].Variants != 30 || snap.Items["index:suno"].FromCredits != from {
+			t.Fatal("silent baseline not refreshed")
+		}
+	}
 	mu.Lock()
 	sunoPrice = "Generate Music is priced at 12 credits ($0.06) right now."
 	mu.Unlock()
@@ -226,6 +242,13 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 	}
 
 	// 4) Three consecutive fetch failures trigger failure notice, then recovery triggers recovery notice.
+	w.Config.SuppressCoveredPriceAlerts = true
+	mu.Lock()
+	sunoPrice = "20 credits ($0.10)"
+	mu.Unlock()
+	if err := w.CheckKieOnce(context.Background()); err != nil || len(nt.all()) != 1 {
+		t.Fatal(err, nt.all())
+	}
 	mu.Lock()
 	failMode = true
 	mu.Unlock()
@@ -247,6 +270,91 @@ func TestKiePriceWatchSunoSeedreamWanAndFetchFailureAlert(t *testing.T) {
 	msgs = nt.all()
 	if len(msgs) != 3 || !contains(msgs[2], "恢复") {
 		t.Fatalf("expected recovery alert, got %v", msgs)
+	}
+	mu.Lock()
+	sunoPrice = "20 credits ($1.00)"
+	mu.Unlock()
+	if err := w.CheckKieOnce(context.Background()); err != nil || len(nt.all()) != 4 || !contains(nt.all()[3], "解析异常") {
+		t.Fatal(err, nt.all())
+	}
+}
+
+func TestQuoteDetailsAndCoverage(t *testing.T) {
+	mixed := "WAN-2.7 Image Pro costs 12 credits (≈ $0.06), while WAN-2.7 Image costs 4.8 credits (≈ $0.024)"
+	items := map[string]KieItemSnapshot{}
+	for k, desc := range map[string]string{wan: mixed, wanPro: mixed, suno: "12 credits ($0.06)", seedream: "1K and 1.5K images: 3.6 credits per image ($0.018); 3K images: 9 credits ($0.045); 2K images: 6.3 credits per image ($0.0315)"} {
+		items[k] = KieItemSnapshot{Present: true, PricingText: desc, Label: k, Numbers: extractKiePricingNumbers(desc)}
+	}
+	want := map[string]string{"suno-v6": "0.06", "doubao-seedream-5-5": "0.0315", "wan2.7-image": "0.024", "wan2.7-image-pro": "0.06"}
+	for _, q := range ExtractKieQuotes(KieSnapshot{Items: items}) {
+		if q.UnparsedReason != "" || q.Costs["default"] != want[q.ModelID] || q.UpstreamCurrency != "USD" || q.ModelID == "doubao-seedream-5-5" && (q.Costs["1K"] != "0.018" || q.Costs["2K"] != "0.0315") {
+			t.Fatal(q)
+		}
+		delete(want, q.ModelID)
+	}
+	if len(want) != 0 {
+		t.Fatal(want)
+	}
+	for key, desc := range map[string]string{wan: "WAN-2.7 Image Pro costs 12 credits ($0.06)", seedream: "1K images: 3.6 credits ($0.018); 3K images: 6 credits ($0.03)", suno: "12 credits ($0.0631)"} {
+		if q := kieQuote(key, KieItemSnapshot{Present: true, PricingText: desc}); q.UnparsedReason == "" || q.Costs != nil {
+			t.Fatal(q)
+		}
+	}
+	if pairedUSD("12 credits ($0.063)") != "0.063" {
+		t.Fatal("5% boundary")
+	}
+	prev := KieSnapshot{Items: map[string]KieItemSnapshot{suno: items[suno], "index:suno": {Present: true, Unit: "request"}}}
+	for _, curr := range []KieSnapshot{{Items: map[string]KieItemSnapshot{"index:suno": prev.Items["index:suno"]}}, {Items: map[string]KieItemSnapshot{suno: items[suno], "index:suno": {Present: true, Unit: "minute"}}}} {
+		if changes, high := diffKieSnapshots(prev, curr, true); !high || len(changes) == 0 {
+			t.Fatal(changes)
+		}
+	}
+}
+
+func TestGoodPutCoveredAlerts(t *testing.T) {
+	ids := []string{"minimax/h3"}
+	snap := func(price, unit, mode string) GoodPutSnapshot {
+		return GoodPutSnapshot{Models: map[string]GoodPutModelSnapshot{ids[0]: {Present: true, Currency: "CNY", Mode: "meter", Meters: []GoodPutMeterSnapshot{{Meter: "video_seconds", Unit: unit, PricingMode: mode, PricePerUnit: price}}}}}
+	}
+	prev := snap("0.1", "second", "meter_discount")
+	if changes, _ := diffGoodPutSnapshots(prev, snap("0.5", "second", "meter"), ids, true); len(changes) != 0 {
+		t.Fatal(changes)
+	}
+	for _, curr := range []GoodPutSnapshot{{}, snap("0.5", "minute", "meter"), snap("0.5", "second", "flat"), snap("invalid", "second", "meter")} {
+		if changes, high := diffGoodPutSnapshots(prev, curr, ids, true); !high || len(changes) == 0 {
+			t.Fatal(changes)
+		}
+	}
+}
+
+func TestGoodPutResolutionQuotes(t *testing.T) {
+	for _, id := range DefaultGoodPutModels {
+		m := GoodPutModelSnapshot{Present: true, Currency: "CNY", Meters: []GoodPutMeterSnapshot{
+			{Meter: "images", PricePerUnit: "0.09"}, {Meter: "video_seconds", PricePerUnit: "0.12345678"},
+			{Meter: "video_seconds_1080p", PricePerUnit: "0.5"}, {Meter: "video_seconds_720p", PricePerUnit: "0.3"}, {Meter: "video_seconds_480p", PricePerUnit: "0.1"},
+		}}
+		q := ExtractGoodPutQuotes(GoodPutSnapshot{Models: map[string]GoodPutModelSnapshot{id: m}})[0]
+		if q.Kind() == "" || q.UpstreamCurrency != "CNY" {
+			t.Fatal(q)
+		}
+		switch id {
+		case "wan/wan2.7-image":
+			if q.ModelID != "wan2.7-image" || q.Costs["default"] != "0.09" {
+				t.Fatal(q)
+			}
+		case "minimax/h3", "minimax/h3-fast":
+			if q.Costs["default"] != "0.12345678" {
+				t.Fatal(q)
+			}
+		default:
+			if q.Costs["720p"] != "0.3" || q.Costs["1080p"] != "0.5" || contains(id, "3.0") != (q.Costs["480p"] == "0.1") {
+				t.Fatal(q)
+			}
+			m.Meters = m.Meters[:3]
+			if bad := goodPutQuote(id, m); bad.Costs != nil || bad.UnparsedReason == "" {
+				t.Fatal(bad)
+			}
+		}
 	}
 }
 

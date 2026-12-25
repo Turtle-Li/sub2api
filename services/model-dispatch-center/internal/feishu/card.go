@@ -222,6 +222,8 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 		title = "🔑 价卡托管审批"
 	case "update_llm_default_price":
 		title = "💰 语言模型调价审批"
+	case "update_media_price":
+		title = "💰 媒体渠道调价审批"
 	case "delist_model":
 		title = "⚠️ 模型下架审批"
 	}
@@ -243,6 +245,9 @@ func (s *Service) Snapshot(p plugin.Proposal, v plugin.Plan) []byte {
 	}
 	if p.Action != "delist_model" && p.Action != "archive_model" && p.Domain == "video.cc" && len(v.Margin) > 0 {
 		meta = append(meta, "路由与毛利底线(≥30%)通过")
+	}
+	if p.Domain == "media.price" && len(v.Margin) > 0 {
+		meta = append(meta, "毛利底线(≥30%)通过")
 	}
 	meta = append(meta, "有效至 "+formatExpiry(v.Expires))
 	elements := append([]any{}, display...)

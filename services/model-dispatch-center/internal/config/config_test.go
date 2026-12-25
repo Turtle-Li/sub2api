@@ -139,14 +139,34 @@ func TestConfig(t *testing.T) {
 			t.Fatal("partial callback settings must fail closed")
 		}
 	})
+	t.Run("media dispatch follows price watch unless explicit", func(t *testing.T) {
+		for _, tc := range []struct {
+			watch, override string
+			want            bool
+		}{{"", "", true}, {"false", "", false}, {"false", "true", true}, {"true", "false", false}} {
+			t.Setenv("PRICE_WATCH_ENABLED", tc.watch)
+			t.Setenv("MEDIA_PRICE_DISPATCH_ENABLED", tc.override)
+			if got, e := Load(f); e != nil || got.MediaPriceDispatchEnabled != tc.want {
+				t.Fatal(tc, e, got.MediaPriceDispatchEnabled)
+			}
+		}
+		t.Setenv("MEDIA_PRICE_DISPATCH_ENABLED", "bad")
+		if _, e := Load(f); e == nil {
+			t.Fatal("invalid media dispatch flag")
+		}
+	})
 	t.Run("price watch overrides and bounds", func(t *testing.T) {
 		t.Setenv("PRICE_WATCH_ENABLED", "false")
+		t.Setenv("GOODPUT_WATCH_ENABLED", "false")
 		t.Setenv("KIE_WATCH_ENABLED", "false")
 		t.Setenv("KIE_HTTP_PROXY", "http://127.0.0.1:18921")
 		t.Setenv("GOODPUT_WATCH_INTERVAL", "15m")
 		t.Setenv("KIE_WATCH_INTERVAL", "45m")
 		t.Setenv("GOODPUT_WATCH_MODELS", "minimax/h3,wan/wan2.7-image")
 		c, err := Load(f)
+		if !c.PriceWatch.GoodPutDisabled {
+			t.Fatal("GoodPut still enabled")
+		}
 		if err != nil || c.PriceWatch.Enabled || !c.PriceWatch.KieDisabled || c.PriceWatch.KieProxy != "http://127.0.0.1:18921" || c.PriceWatch.GoodPutInterval != 15*time.Minute || c.PriceWatch.KieInterval != 45*time.Minute || len(c.PriceWatch.GoodPutModels) != 2 {
 			t.Fatalf("unexpected pricewatch config: err=%v cfg=%+v", err, c.PriceWatch)
 		}

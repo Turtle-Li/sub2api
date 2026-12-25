@@ -121,6 +121,7 @@ func capabilities(ctx context.Context, q dispatchDB) (any, error) {
 	}
 	return dispatchMap{"registry_capability_version": RegistryCapability, "min_online_capability_version": gateFor(all, 1).Min, "online_processes": all,
 		"probe_account_refs": refs,
+		"media_price":        dispatchMap{"l1_allowed": false, "mode": "l2_only"},
 		"video_cc":           dispatchMap{"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1", "cc_happywan_v1", "cc_wan_v1"}, "resolutions": registryResolutions, "ratios": ccRatios, "materials": []string{"nv", "all"}, "origins": []string{CCVideoOrigin}, "min_seconds_bound": 1, "max_seconds_bound": 120, "margin_floor_markup": CCVideoMinMarkupFloor, "margin_floor_version": CCVideoMarginFloorVersion}, "llm": dispatchMap{"l1_allowed": false, "mode": "observe_and_l2_only"}}, nil
 }
 
@@ -240,7 +241,19 @@ func (d *DispatchRuntime) catalog(ctx context.Context, i dispatchIdentity, since
 	for _, c := range defaults {
 		llm = append(llm, dispatchMap{"model": c.Model, "spec_hash": ccHash(c), "input_price_per_mtok": c.InputPrice * 1e6, "output_price_per_mtok": c.OutputPrice * 1e6, "updated_at": c.UpdatedAt})
 	}
-	return dispatchMap{"site_instance_id": i.Site, "registry_revision_id": r.id, "pointer_version": i.Version, "changed": since != r.id, "registry": r.payload, "video_groups": out, "llm_pricing_defaults": llm}, nil
+	media, err := dispatchMediaGroups(ctx, d.db, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]dispatchMediaGroupView, 0, len(media))
+	for _, id := range slices.Sorted(maps.Keys(media)) {
+		views = append(views, media[id].view())
+	}
+	rate, err := dispatchMediaRate(ctx, d.settings)
+	if err != nil {
+		return nil, err
+	}
+	return dispatchMap{"site_instance_id": i.Site, "registry_revision_id": r.id, "pointer_version": i.Version, "changed": since != r.id, "registry": r.payload, "video_groups": out, "llm_pricing_defaults": llm, "usd_to_cny_rate": rate, "media_groups": views}, nil
 }
 
 func (d *DispatchRuntime) Execute(ctx context.Context, op string, query url.Values, body []byte) (any, error) {
@@ -297,7 +310,17 @@ func (d *DispatchRuntime) Execute(ctx context.Context, op string, query url.Valu
 		}
 		p := adminaccess.FromContext(ctx)
 		permission := "dispatch.apply.video"
-		if req.Domain == "llm" && op == "apply" {
+		if req.Domain == "media.price" {
+			if op != "apply" {
+				return nil, invalidDispatch()
+			}
+			permission = "dispatch.apply.media_price"
+			if req.Execution != "l2_approved" || req.MediaPrice == nil || req.Video != nil || req.LLM != nil {
+				return nil, reject(403, "FORBIDDEN")
+			}
+		} else if req.MediaPrice != nil {
+			return nil, invalidDispatch()
+		} else if req.Domain == "llm" && op == "apply" {
 			permission = "dispatch.apply.llm_observe"
 			if req.Execution != "l2_approved" || req.Mode != "" && req.Mode != "observe_or_l2_approved" || req.LLM == nil || req.Video != nil {
 				return nil, reject(403, "FORBIDDEN")

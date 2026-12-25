@@ -379,7 +379,7 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	if plan.Site != c.Site() || plan.Domain != p.Domain || !time.Now().Before(plan.Expires) {
 		return v, ErrPaused
 	}
-	if p.Cleanup() && (p.Mode != "l2" || p.Risk != plugin.L2 || plan.Eligible || plan.Risk != "L2" ||
+	if (p.Cleanup() || p.Domain == "media.price") && (p.Mode != "l2" || p.Risk != plugin.L2 || plan.Eligible || plan.Risk != "L2" ||
 		a == nil || a.Channel != "feishu" || a.Who == "" || a.ID == "" || a.At.IsZero()) {
 		return v, ErrPaused
 	}
@@ -415,6 +415,8 @@ func (c *Client) Apply(ctx context.Context, p plugin.Proposal, plan plugin.Plan,
 	} else if p.Domain == "llm" && a != nil && p.Mode == "l2" && p.Risk == plugin.L2 {
 		m["mode"] = "observe_or_l2_approved"
 		m["llm_payload"] = p.LLM
+	} else if p.Domain == "media.price" && a != nil && p.Mode == "l2" && p.Risk == plugin.L2 && p.Action == "update_media_price" && len(p.MediaPrice) > 0 {
+		m["media_price_payload"] = p.MediaPrice
 	} else {
 		return v, ErrPaused
 	}

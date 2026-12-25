@@ -55,14 +55,16 @@ type MainCatalog struct {
 	CatalogState   string          `json:"catalog_state"`
 	PolicyRevision json.RawMessage `json:"policy_revision"`
 	// Local proof of the grants removed by a verified delisting. Never sent as wire fields.
-	PriorDelist json.RawMessage `json:"-"`
-	Site        string          `json:"site_instance_id"`
-	Revision    string          `json:"registry_revision_id"`
-	Pointer     int64           `json:"pointer_version"`
-	Changed     bool            `json:"changed"`
-	Registry    json.RawMessage `json:"registry"`
-	Groups      json.RawMessage `json:"video_groups"`
-	Defaults    json.RawMessage `json:"llm_pricing_defaults"`
+	PriorDelist  json.RawMessage `json:"-"`
+	Site         string          `json:"site_instance_id"`
+	Revision     string          `json:"registry_revision_id"`
+	Pointer      int64           `json:"pointer_version"`
+	Changed      bool            `json:"changed"`
+	Registry     json.RawMessage `json:"registry"`
+	Groups       json.RawMessage `json:"video_groups"`
+	Defaults     json.RawMessage `json:"llm_pricing_defaults"`
+	USDToCNYRate json.Number     `json:"usd_to_cny_rate,omitempty"`
+	MediaGroups  json.RawMessage `json:"media_groups,omitempty"`
 }
 
 type UpstreamSnapshot struct {
@@ -129,6 +131,7 @@ type Proposal struct {
 	Summary                       string
 	Video                         json.RawMessage `json:"video_payload,omitempty"`
 	LLM                           json.RawMessage `json:"llm_payload,omitempty"`
+	MediaPrice                    json.RawMessage `json:"media_price_payload,omitempty"`
 }
 
 func (p Proposal) Cleanup() bool {
@@ -143,6 +146,8 @@ func (p Proposal) Request(site string) (string, []byte, error) {
 		m["video_payload"] = p.Video
 	case "llm":
 		m["llm_payload"] = p.LLM
+	case "media.price":
+		m["media_price_payload"] = p.MediaPrice
 	default:
 		return "", nil, errors.New("unsupported domain")
 	}

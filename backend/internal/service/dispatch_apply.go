@@ -41,6 +41,8 @@ type dispatchApply struct {
 	Target            string            `json:"target_registry_revision_id"`
 	Reason            string            `json:"reason"`
 	Force             bool              `json:"force_override_manual"`
+
+	MediaPrice *dispatchMediaPrice `json:"media_price_payload,omitempty"`
 }
 type dispatchResult struct {
 	Status      string           `json:"status,omitempty"`
@@ -68,6 +70,14 @@ func checkApply(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, l
 
 func checkApplyWithContext(b dispatchApply, i dispatchIdentity, stored savedDispatchPlan, live dispatchPlan, old, next *registrySnapshot, groups map[int64]dispatchGroup) error {
 	p, req := stored.Plan, stored.Proposal
+	if b.Domain == "media.price" {
+		if b.Execution != "l2_approved" || req.Requested != "l2" {
+			return reject(403, "APPROVAL_REQUIRED")
+		}
+		if b.MediaPrice == nil || b.LLM != nil || b.Video != nil || ccHash(b.MediaPrice) != ccHash(req.MediaPrice) {
+			return reject(409, "PLAN_MISMATCH")
+		}
+	}
 	if p.ID != b.PlanID || p.Hash != b.PlanHash || p.Site != i.Site || req.Proposal != b.Proposal || req.Domain != b.Domain || ccHash(b.Video) != ccHash(req.Video) || ccHash(b.LLM) != ccHash(req.LLM) || !time.Now().Before(p.Expires) {
 		return reject(409, "PLAN_MISMATCH")
 	}
@@ -328,6 +338,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	var saved savedDispatchPlan
 	var live dispatchPlan
 	var llmBefore, llmAfter llmPublication
+	var media *mediaPriceProof
 	var reverted []string
 	before, after := map[int64]dispatchGroup{}, map[int64]dispatchGroup{}
 	domain := b.Domain + ":" + b.Execution
@@ -364,7 +375,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if err = tx.QueryRowContext(ctx, `SELECT response_json FROM dispatch_idempotency WHERE idempotency_key=$1 AND domain='plan' AND created_at>now()-interval '4 hours'`, b.PlanID).Scan(&raw); err != nil || json.Unmarshal(raw, &saved) != nil {
 			return nil, reject(409, "PLAN_MISMATCH")
 		}
-		groups, err := dispatchGroups(ctx, tx, true)
+		groups, err := dispatchPlanGroups(ctx, tx, saved.Proposal, true)
 		if err != nil {
 			return nil, err
 		}
@@ -408,6 +419,11 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 				return nil, err
 			}
 		}
+	} else if b.Domain == "media.price" {
+		media, err = applyMediaPrice(ctx, tx, b.MediaPrice, live.mediaBefore, &res)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		llmBefore, err = readLLMPublication(ctx, tx, b.LLM, true)
 		if err != nil {
@@ -425,7 +441,10 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		}
 	}
 	res.Status = publicationPending
-	proof := newPublicationProof(next, after, b.LLM, llmAfter)
+	proof := publicationProof{MediaPrice: media}
+	if media == nil {
+		proof = newPublicationProof(next, after, b.LLM, llmAfter)
+	}
 	proof.Reverted = reverted
 	evidence, err := json.Marshal(proof)
 	if err != nil {
@@ -472,6 +491,23 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			if err = d.compensate(rollbackCtx, old, next, before, after, b.Site, key); err != nil {
 				if e := savePublicationStatus(rollbackCtx, d.db, b.Site, key, publicationRollbackFailed); e != nil {
 					return nil, e
+				}
+				return nil, reject(500, "APPLY_ROLLBACK_FAILED")
+			}
+			return nil, reject(500, "APPLY_VERIFY_ROLLBACK")
+		}
+	} else if media != nil {
+		media.invalidate(verifyCtx, d.publish)
+		if ok, e := media.verify(verifyCtx, d.db, res, false); e != nil || !ok {
+			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer stop()
+			if err = d.compensateMediaPrice(rollbackCtx, media, res, b.Site, key); err != nil {
+				if e := savePublicationStatus(rollbackCtx, d.db, b.Site, key, publicationRollbackFailed); e != nil {
+					return nil, e
+				}
+				var conflict *DispatchError
+				if errors.As(err, &conflict) && conflict.Reason == "REVISION_CONFLICT" {
+					return nil, err
 				}
 				return nil, reject(500, "APPLY_ROLLBACK_FAILED")
 			}

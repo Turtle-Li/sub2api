@@ -53,6 +53,8 @@ type dispatchProposal struct {
 	Required  int            `json:"required_capability"`
 	Video     *dispatchVideo `json:"video_payload,omitempty"`
 	LLM       *dispatchLLM   `json:"llm_payload,omitempty"`
+
+	MediaPrice *dispatchMediaPrice `json:"media_price_payload,omitempty"`
 }
 type dispatchRevisions struct {
 	ID      string                `json:"registry_revision_id"`
@@ -61,6 +63,9 @@ type dispatchRevisions struct {
 	Media   MediaPublishRevisions `json:"media_publish"`
 }
 type dispatchPlan struct {
+	// Only the locked live plan carries these rows; never persist them in a proposal.
+	mediaBefore map[int64]dispatchMediaGroup
+
 	ID        string            `json:"plan_id"`
 	Site      string            `json:"site_instance_id"`
 	Domain    string            `json:"domain"`
@@ -101,7 +106,7 @@ func (d *DispatchRuntime) plan(ctx context.Context, i dispatchIdentity, body []b
 	if err != nil {
 		return nil, err
 	}
-	groups, err := dispatchGroups(ctx, d.db, false)
+	groups, err := dispatchPlanGroups(ctx, d.db, b, false)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +123,12 @@ func (d *DispatchRuntime) plan(ctx context.Context, i dispatchIdentity, body []b
 	}
 	_, err = d.db.ExecContext(ctx, `INSERT INTO dispatch_idempotency(idempotency_key,domain,request_hash,response_json) VALUES($1,'plan',$2,$3::jsonb)`, p.ID, p.Hash, string(raw))
 	return p, err
+}
+func dispatchPlanGroups(ctx context.Context, q dispatchDB, b dispatchProposal, lock bool) (map[int64]dispatchGroup, error) {
+	if b.Domain == "media.price" {
+		return nil, nil // This domain locks only its own targets in checkMediaPrice.
+	}
+	return dispatchGroups(ctx, q, lock)
 }
 func profitMargin(markup, buffer float64) (float64, bool) {
 	g := markup / (1 + markup)
@@ -321,6 +332,15 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 	}
 	if !i.L1 {
 		p.deny("dispatch_l1_enabled_false")
+	}
+	if b.Domain == "media.price" {
+		if err := p.checkMediaPrice(ctx, q, s.settingService, b); err != nil {
+			return p, nil, err
+		}
+		return p, current, nil
+	}
+	if b.MediaPrice != nil {
+		return p, nil, invalidDispatch()
 	}
 	if b.Domain == "llm" {
 		p.checkLLM(b)

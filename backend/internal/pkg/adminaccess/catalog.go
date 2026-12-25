@@ -25,6 +25,7 @@ var definitions = []permissionDefinition{
 	{Permission{"dispatch.plan", "检查调度提案", "调度中心", "global"}, []string{"POST /dispatch/plan"}},
 	{Permission{"dispatch.apply.video", "发布或回滚视频规格", "调度中心", "global"}, []string{"POST /dispatch/apply", "POST /dispatch/rollback"}},
 	{Permission{"dispatch.apply.llm_observe", "应用经审批的语言模型提案", "调度中心", "global"}, []string{"POST /dispatch/apply"}},
+	{Permission{"dispatch.apply.media_price", "应用经审批的媒体渠道价卡调价提案", "调度中心", "global"}, []string{"POST /dispatch/apply"}},
 	{Permission{"dispatch.probe.run", "执行受控探针", "调度中心", "global"}, []string{"POST /dispatch/probes"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
