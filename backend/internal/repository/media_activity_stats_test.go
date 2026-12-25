@@ -196,7 +196,7 @@ func TestReconcileOpenBatchStaleReviewUsesCreatedAtBucket(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-const reviewScanPattern = `FROM media_activity_logs WHERE status = 5 AND operation IN \(1, 2, 4, 7\) AND resource_id <> '' AND created_at >= NOW\(\) - INTERVAL '30 days'.*ORDER BY operation, created_at DESC, id DESC LIMIT \$4`
+const reviewScanPattern = `AS normalized_operation,\s*m\.resource_id,\s*m\.operation AS raw_operation\s+FROM media_activity_logs m WHERE m\.status = 5 AND m\.operation IN \(1, 2, 4, 7\) AND m\.resource_id <> '' AND m\.created_at >= NOW\(\) - INTERVAL '30 days'.*ORDER BY m\.operation, m\.created_at DESC, m\.id DESC LIMIT \$4`
 const reviewUpdatePattern = `WITH prior AS .*WHERE created_at=\$10 AND id=\$11 AND status = 5 FOR UPDATE\) UPDATE media_activity_logs SET status=\$1, operation=\$12,.*FROM prior WHERE id=old_id AND created_at=old_created AND status = 5 RETURNING .*old_status,old_code,old_charge,old_duration,repeat_count,old_operation`
 
 func reviewRows() *sqlmock.Rows {
