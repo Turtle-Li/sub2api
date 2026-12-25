@@ -1216,6 +1216,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
+import { canonicalDigitalHumanId, digitalHumanOrderIndex } from '@/features/video-studio/digitalHumanPolicy'
 import DigitalHumanDispatch from './DigitalHumanDispatch.vue'
 import {
   mediaActivityAPI,
@@ -1340,7 +1341,8 @@ function resolvedItem(item: MediaActivityEntry): MediaActivityEntry {
 
 function normalizeActivity(item: MediaActivityEntry): MediaActivityEntry {
   const row = { ...item }
-  if (row.operation_label === 'video' && /^dh-/i.test(row.model || '')) {
+  if ((row.operation_label === 'video' || row.operation_label === 'digital_human') && row.model && digitalHumanOrderIndex(row.model) !== 999) {
+    row.model = canonicalDigitalHumanId(row.model)
     row.operation_label = 'digital_human'
     row.operation = 7
   }

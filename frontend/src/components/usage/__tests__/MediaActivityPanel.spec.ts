@@ -114,7 +114,7 @@ beforeEach(() => {
 
 describe('MediaActivityPanel', () => {
   const digitalHuman = {
-    id: 41, created_at: '2026-12-25T00:00:00Z', user_id: 9, model: 'dh-latentsync-lite',
+    id: 41, created_at: '2026-12-25T00:00:00Z', user_id: 9, model: 'echo',
     source_label: 'cli', operation: 2, operation_label: 'video', status_label: 'in_progress',
     refund_label: 'none', duration_ms: 0, repeat_count: 1,
     digital_human_dispatch: {

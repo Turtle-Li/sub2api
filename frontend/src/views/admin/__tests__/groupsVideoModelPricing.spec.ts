@@ -1,3 +1,4 @@
+import { DIGITAL_HUMAN_LEGACY_ALIASES } from '@/features/video-studio/digitalHumanPolicy'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,6 +9,14 @@ import {
 } from '../groupsVideoModelPricing'
 
 describe('Grok video model pricing form', () => {
+  it('merges legacy prices without replacing canonical rates and orders digital human rows by capability', () => {
+    const [alias] = DIGITAL_HUMAN_LEGACY_ALIASES.keys()
+    const form = createVideoModelPricesForm({ echo: { '480p': 0.2 }, [alias]: { '480p': 0.1 } })
+    appendDigitalHumanVideoPriceDefaults(form)
+    expect(form.echo['480p']).toBe(0.2)
+    expect(videoModelPriceFamilyRows(form).slice(2).map(r => r.key)).toEqual(['echo', 'pulse', 'aura', 'nova', 'aria'])
+  })
+
   it('provides editable rows for both canonical Grok video families', () => {
     const form = createVideoModelPricesForm()
 
@@ -51,13 +60,13 @@ describe('Grok video model pricing form', () => {
     appendDigitalHumanVideoPriceDefaults(form)
 
     const rows = videoModelPriceFamilyRows(form)
-    expect(rows.find((r) => r.key === 'dh-infinitetalk-fast')?.label).toContain('Pulse')
+    expect(rows.find((r) => r.key === 'pulse')?.label).toContain('Pulse')
     expect(serializeVideoModelPrices(form)).toEqual({
-      'dh-latentsync-lite': { '480p': 0.12 },
-      'dh-infinitetalk-fast': { '480p': 0.18, '720p': 0.22, '1080p': 0.36 },
-      'dh-infinitetalk-pro': { '480p': 0.24, '720p': 0.32, '1080p': 0.48 },
-      'dh-nova': { '480p': 0.24, '720p': 0.36, '1080p': 0.48 },
-      'dh-aria': { '1080p': 0.68 }
+      'echo': { '480p': 0.12 },
+      'pulse': { '480p': 0.18, '720p': 0.22, '1080p': 0.36 },
+      'aura': { '480p': 0.24, '720p': 0.32, '1080p': 0.48 },
+      'nova': { '480p': 0.24, '720p': 0.36, '1080p': 0.48 },
+      'aria': { '1080p': 0.68 }
     })
   })
 })

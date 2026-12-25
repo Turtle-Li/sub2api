@@ -1,3 +1,38 @@
+export const DIGITAL_HUMAN_CANONICAL_ORDER = ['echo', 'pulse', 'aura', 'nova', 'aria'] as const
+
+export const DIGITAL_HUMAN_LABELS: Readonly<Record<string, string>> = {
+  'echo': '数字人 · Echo',
+  'pulse': '数字人 · Pulse',
+  'aura': '数字人 · Aura',
+  'nova': '数字人 · Nova',
+  'aria': '数字人 · Aria',
+}
+
+export const DIGITAL_HUMAN_LEGACY_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['dh-latentsync-lite', 'echo'],
+  ['dh-infinitetalk-fast', 'pulse'],
+  ['dh-infinitetalk-pro', 'aura'],
+  ['dh-nova', 'nova'],
+  ['dh-aria', 'aria'],
+])
+
+export function canonicalDigitalHumanId(id: string): string {
+  const normalized = id.trim().toLowerCase()
+  return DIGITAL_HUMAN_LEGACY_ALIASES.get(normalized) ?? normalized
+}
+
+export function digitalHumanOrderIndex(id: string): number {
+  const index = (DIGITAL_HUMAN_CANONICAL_ORDER as readonly string[]).indexOf(canonicalDigitalHumanId(id))
+  return index < 0 ? 999 : index
+}
+
+// Only call for video models. A voice can independently be named Echo or Nova.
+export function publicDigitalHumanModel<T extends { id: string; label: string }>(model: T): T {
+  const id = canonicalDigitalHumanId(model.id)
+  if (digitalHumanOrderIndex(id) === 999) return model
+  return { ...model, id, label: DIGITAL_HUMAN_LABELS[id] }
+}
+
 // False capability flags may be omitted by older catalogue serializers.
 interface DigitalHumanCapabilities {
   id: string
@@ -9,13 +44,15 @@ interface DigitalHumanCapabilities {
 }
 
 export function isNativePortraitModel(id: string): boolean {
-  return id === 'dh-nova' || id === 'dh-aria'
+  id = canonicalDigitalHumanId(id)
+  return id === 'nova' || id === 'aria'
 }
 
 export function acceptsDigitalHumanSubject(model: DigitalHumanCapabilities, kind: 'video' | 'image'): boolean {
+  const id = canonicalDigitalHumanId(model.id)
   return kind === 'video'
-    ? model.supports_plate_video ?? !isNativePortraitModel(model.id)
-    : model.supports_portrait_image ?? model.id !== 'dh-latentsync-lite'
+    ? !isNativePortraitModel(id) && model.supports_plate_video !== false
+    : id !== 'echo' && model.supports_portrait_image !== false
 }
 
 export function digitalHumanPricing(model: DigitalHumanCapabilities) {

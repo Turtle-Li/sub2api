@@ -132,6 +132,18 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 
 // LookupVideoModelPrice returns a per-second price from a model×resolution map, or nil.
 func LookupVideoModelPrice(prices map[string]map[string]float64, model, resolution string) *float64 {
+	if IsDigitalHumanVideoModel(model) {
+		for _, id := range DigitalHumanModelAliases(model) {
+			if v := lookupVideoModelPriceExact(prices, id, resolution); v != nil {
+				return v
+			}
+		}
+		return nil
+	}
+	return lookupVideoModelPriceExact(prices, model, resolution)
+}
+
+func lookupVideoModelPriceExact(prices map[string]map[string]float64, model, resolution string) *float64 {
 	if len(prices) == 0 {
 		return nil
 	}

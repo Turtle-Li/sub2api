@@ -875,7 +875,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	prompt := fs.String("prompt", "", "Video prompt (optional for digital human models)")
 	seconds := fs.Int("seconds", 0, "Optional target duration in seconds (digital human: 5-180s, auto-detected from audio when omitted)")
 	size := fs.String("size", "", "Output size or ratio (Nova: 540p/720p/1080p; Aria: 1080p; Echo: original; Pulse/Aura: WxH)")
-	cropMode := fs.String("crop-mode", "", "Optional digital human crop: avatar_square (square Pulse/Aura only) or none; omit for Nova/Aria/Echo")
+	cropMode := fs.String("crop-mode", "", "Optional digital human crop: avatar_square (square Pulse/Aura only) or none; omit for Echo/Nova/Aria")
 	videoMode := fs.String("video-mode", "", "Optional Muse reference video mode: edit (edit @Video1 without continuing) or extend (continue from @Video1 tail frame)")
 	var audioFlag optionalBoolFlag
 	fs.Var(&audioFlag, "audio", "Optional audio toggle (--audio=true or --audio=false; omit to use model default)")
@@ -932,7 +932,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		trimmedModel := strings.TrimSpace(*model)
 		trimmedPrompt := strings.TrimSpace(*prompt)
 		if trimmedModel == "" || (!isDigitalHumanCLIModel(trimmedModel) && trimmedPrompt == "") {
-			return nil, errors.New("either --file <json> or both --model and --prompt are required (prompt is optional for dh-* digital human models)")
+			return nil, errors.New("either --file <json> or both --model and --prompt are required (prompt is optional for echo, pulse, aura, nova or aria)")
 		}
 		payload["model"] = trimmedModel
 		if trimmedPrompt != "" || !isDigitalHumanCLIModel(trimmedModel) {
@@ -951,7 +951,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	if cm := strings.ToLower(strings.TrimSpace(*cropMode)); cm != "" {
 		modelName, _ := payload["model"].(string)
 		if !isDigitalHumanCLIModel(modelName) {
-			return nil, errors.New("--crop-mode is only supported for digital human models (dh-*)")
+			return nil, errors.New("--crop-mode is only supported for digital human models (echo, pulse, aura, nova, aria)")
 		}
 		if cm != "avatar_square" && cm != "none" {
 			return nil, errors.New("--crop-mode must be avatar_square or none")
@@ -972,6 +972,10 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	}
 
 	modelID, _ := payload["model"].(string)
+	if canonical := canonicalDigitalHumanModel(modelID); canonical != modelID {
+		modelID = canonical
+		payload["model"] = canonical
+	}
 	limits := api.videoLimits(ctx, modelID)
 	if err := limits.validateDuration(payload, strings.TrimSpace(*filePath) != ""); err != nil {
 		return nil, err

@@ -178,6 +178,9 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 		return q, errStudioSeedanceConflict
 	}
 	isDH := service.IsDigitalHumanVideoModel(q.Model)
+	if isDH {
+		q.Model = service.CanonicalDigitalHumanModel(q.Model)
+	}
 	if !service.IsCCVideoModel(q.Model) && !isDH && (q.Media != nil || len(q.References) > service.VideoStudioMaxReferences) {
 		return q, bad
 	}

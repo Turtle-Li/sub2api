@@ -207,7 +207,7 @@ import {
   type VideoModel,
   type VideoSubmission,
 } from '@/features/video-studio/api'
-import { acceptsDigitalHumanSubject, isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
+import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
 import { videoQuoteAmount, videoQuoteId, videoQuoteUnitRate } from '@/features/video-studio/quote'
 import {
   digitalHumanDefaultSize,
@@ -371,7 +371,7 @@ watch(selectedModel, next => {
 
 watch([subjectInputKind, selectedModel], ([, model]) => {
   if (!model || isCompatible(model)) return
-  const fallback = dhModels.value.find(isCompatible)
+  const fallback = dhModels.value.find(m => isCompatible(m) && isPreferred(m)) || dhModels.value.find(isCompatible)
   if (fallback) selectedModelId.value = fallback.id
 })
 
@@ -400,6 +400,10 @@ watch(
   { immediate: true },
 )
 
+function isPreferred(item: VideoModel) {
+  return item.recommended || canonicalDigitalHumanId(item.id) === 'pulse'
+}
+
 async function loadModels() {
   loadingModels.value = true
   modelsError.value = ''
@@ -411,7 +415,7 @@ async function loadModels() {
       const current = filtered.find(m => m.id === selectedModelId.value)
       const preferred =
         current ||
-        filtered.find(m => m.recommended || m.id === 'dh-infinitetalk-fast') ||
+        filtered.find(isPreferred) ||
         filtered[0]
       selectedModelId.value = preferred.id
       selectedSize.value = canvasDefaultSize(preferred)

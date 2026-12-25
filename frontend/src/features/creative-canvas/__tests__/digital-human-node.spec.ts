@@ -73,7 +73,7 @@ function buildPerSecTable(rate: number): Record<string, number> {
 
 const dhModels: VideoModel[] = [
   {
-    id: 'dh-infinitetalk-fast',
+    id: 'pulse',
     label: '数字人 · Pulse',
     provider: 'digital_human',
     recommended: true,
@@ -101,7 +101,7 @@ const dhModels: VideoModel[] = [
     quote_id: '2'.repeat(64),
   },
   {
-    id: 'dh-latentsync-lite',
+    id: 'echo',
     label: '数字人 · Echo',
     provider: 'digital_human',
     min_seconds: 5,
@@ -192,11 +192,11 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
 
   it('switches incompatible subjects on linked node changes and prices native 1080p linearly', async () => {
     const native: VideoModel = {
-      ...dhModels[0], id: 'dh-nova', label: '数字人 · Nova', supports_plate_video: false, recommended: false,
+      ...dhModels[0], id: 'nova', label: '数字人 · Nova', supports_plate_video: false, recommended: false,
       max_seconds: 180, sizes: ['540p', '720p', '1080p'], long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
       size_quotes: { '540p': buildPerSecTable(0.24), '720p': buildPerSecTable(0.36), '1080p': buildPerSecTable(0.48) },
     }
-    mocks.models.mockResolvedValueOnce({ enabled: true, items: [...dhModels, native, { ...native, id: 'dh-aria', sizes: ['1080p'], supports_plate_video: undefined }] })
+    mocks.models.mockResolvedValueOnce({ enabled: true, items: [...dhModels, native, { ...native, id: 'aria', sizes: ['1080p'], supports_plate_video: undefined }] })
     mocks.getAudioAsset.mockResolvedValueOnce({ duration_ms: 120000 })
     const image: CanvasNodeDoc = { id: 'i', kind: 'image', x: 0, y: 0, image: { route: 0, batchId: 'b1', itemId: 'i1', index: 0 } }
     const wrapper = mount(NodeDigitalHumanSection, { props: {
@@ -206,17 +206,19 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
     await wrapper.get('[data-testid="canvas-dh-toggle"]').trigger('click')
     await flushPromises()
     const model = wrapper.get<HTMLSelectElement>('[data-testid="canvas-dh-model-select"]')
-    expect(model.get('option[value="dh-latentsync-lite"]').attributes('disabled')).toBeDefined()
-    await model.setValue('dh-nova')
+    expect(Array.from(model.element.options, option => option.value)).toEqual(['echo', 'pulse', 'nova', 'aria'])
+    expect(model.element.value).toBe('pulse')
+    expect(model.get('option[value="echo"]').attributes('disabled')).toBeDefined()
+    await model.setValue('nova')
     expect(wrapper.get<HTMLSelectElement>('[data-testid="canvas-dh-size-select"]').element.value).toBe('1080p')
     expect(wrapper.get('[data-testid="canvas-dh-quote"]').text()).toContain('¥57.6')
     expect(wrapper.find('[data-testid="canvas-dh-avatar-crop"]').exists()).toBe(false)
     await wrapper.setProps({ sourceNode: { id: 'v', kind: 'video', x: 0, y: 0, video_id: 'video' } })
-    expect(model.element.value).toBe('dh-infinitetalk-fast')
-    for (const id of ['dh-nova', 'dh-aria']) expect(model.get('option[value="' + id + '"]').attributes('disabled')).toBeDefined()
-    await model.setValue('dh-latentsync-lite')
+    expect(model.element.value).toBe('pulse')
+    for (const id of ['nova', 'aria']) expect(model.get('option[value="' + id + '"]').attributes('disabled')).toBeDefined()
+    await model.setValue('echo')
     await wrapper.setProps({ sourceNode: image })
-    expect(model.element.value).toBe('dh-infinitetalk-fast')
+    expect(model.element.value).toBe('pulse')
     wrapper.unmount()
   })
 
@@ -279,7 +281,7 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
     )
     expect(mocks.create).toHaveBeenCalledTimes(1)
     const body = mocks.create.mock.calls[0][0]
-    expect(body.model).toBe('dh-infinitetalk-fast')
+    expect(body.model).toBe('pulse')
     expect(body.crop_mode).toBe('avatar_square')
     expect(body.seconds).toBe(10)
     expect(body.media).toEqual([

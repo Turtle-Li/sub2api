@@ -162,6 +162,12 @@ func buildMediaPlazaBundleSlots(
 	for _, key := range order {
 		acc := byKey[key]
 		slices.Sort(acc.models)
+		if acc.slot.Capability == "video" {
+			acc.models = canonicalDigitalHumanListing(acc.models)
+			if IsDigitalHumanVideoModel(acc.slot.Pattern) {
+				acc.slot.Pattern = CanonicalDigitalHumanModel(acc.slot.Pattern)
+			}
+		}
 		acc.slot.ModelCount = len(acc.models)
 		previewLen := min(len(acc.models), mediaPlazaBundlePreviewLimit)
 		acc.slot.ModelPreview = slices.Clone(acc.models[:previewLen])

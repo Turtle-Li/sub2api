@@ -99,6 +99,9 @@ func (a GroupModelAllowlist) Allows(model string) bool {
 	if model == "" {
 		return true
 	}
+	if digitalHumanListContains(a.Models, model) {
+		return true
+	}
 	candidates := groupModelAllowlistCandidates(model)
 	for _, entry := range a.Models {
 		entry = strings.TrimSpace(entry)
@@ -168,7 +171,7 @@ func groupModelAllowlistCandidates(model string) []string {
 // 交集不会被枚举为模型 ID，列表可能省略仍可请求的模型。
 func (a GroupModelAllowlist) FilterForListing(source []string) []string {
 	if !a.Enabled {
-		return source
+		return canonicalDigitalHumanListing(source)
 	}
 	if len(a.Models) == 0 {
 		// 开启但为空的配置在管理端已被拒绝；对遗留脏数据保持“看到什么 = 能调什么”，
@@ -215,11 +218,11 @@ func (a GroupModelAllowlist) FilterForListing(source []string) []string {
 			}
 			continue
 		}
-		if allowlistSourcePatternAllowsModel(patterns, entry) {
+		if allowlistSourcePatternAllowsModel(patterns, entry) || digitalHumanListContains(patterns, entry) {
 			add(entry)
 		}
 	}
-	return filtered
+	return canonicalDigitalHumanListing(filtered)
 }
 
 // allowlistSourcePatternAllowsModel 沿用 filterModelsByCustomList 时代的匹配规则：

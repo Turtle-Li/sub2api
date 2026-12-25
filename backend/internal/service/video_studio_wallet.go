@@ -58,14 +58,14 @@ func (s *APIKeyService) videoStudioWalletGrants(ctx context.Context, userID int6
 }
 
 func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
+	if IsDigitalHumanVideoModel(model) {
+		return s != nil && s.CanSubmitDigitalHumanVideo(g, model)
+	}
 	if g == nil || !slices.Contains(g.ModelAllowlist.Models, model) {
 		return false
 	}
 	if IsCCVideoModel(model) {
 		return s != nil && configuredCCGroup(s.cfg, g) && s.cfg.Gateway.CCVideoEnabled
-	}
-	if IsDigitalHumanVideoModel(model) {
-		return s != nil && s.CanSubmitDigitalHumanVideo(g, model)
 	}
 	if s != nil && isConfiguredUnifiedVideoGroup(s.cfg, g) {
 		if IsGoodPutWanVideoModel(model) {
@@ -112,7 +112,7 @@ func (s *OpenAIGatewayService) StudioModelGroupForRead(g *Group, model string) b
 		return true
 	}
 	if IsDigitalHumanVideoModel(model) && s != nil && g != nil &&
-		slices.Contains(g.ModelAllowlist.Models, model) &&
+		DigitalHumanGroupAllowsModel(g, model) &&
 		(isConfiguredUnifiedVideoGroup(s.cfg, g) || (s.cfg != nil && s.cfg.Gateway.DigitalHumanGroupID == g.ID) || IsDigitalHumanVideoGroup(g)) {
 		return true
 	}

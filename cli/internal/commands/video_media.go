@@ -219,7 +219,7 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 		size, _ := payload["size"].(string)
 		crop, _ := payload["crop_mode"].(string)
 		size = strings.ToLower(strings.TrimSpace(size))
-		if size != "" && size != "1080p" && !(modelName == "dh-nova" && (size == "540p" || size == "720p")) {
+		if size != "" && size != "1080p" && !(canonicalDigitalHumanModel(modelName) == "nova" && (size == "540p" || size == "720p")) {
 			return errors.New("unsupported --size: Nova accepts 540p, 720p or 1080p; Aria accepts 1080p only")
 		}
 		if crop != "" && crop != "none" {
@@ -457,7 +457,7 @@ func validateDigitalHumanMedia(modelName string, media []any) error {
 	if isPortraitOnlyDigitalHuman(modelName) && (videos != 0 || images != 1) {
 		return errors.New("Nova and Aria require exactly one portrait (--ref-image), not a video plate")
 	}
-	if modelName == "dh-latentsync-lite" && images > 0 {
+	if canonicalDigitalHumanModel(modelName) == "echo" && images > 0 {
 		return errors.New("Echo only supports video plates (--ref-video); use Pulse, Aura, Nova or Aria for single-photo input")
 	}
 	if videos+images != 1 {

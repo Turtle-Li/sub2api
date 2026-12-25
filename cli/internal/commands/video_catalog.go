@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
@@ -37,13 +38,32 @@ type videoLimits struct {
 	maxPromptChars, maxReferences                          int
 }
 
+// Normalize only known video IDs, preserving unrelated providers' model names.
+func canonicalDigitalHumanModel(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "echo", "dh-latentsync-lite":
+		return "echo"
+	case "pulse", "dh-infinitetalk-fast":
+		return "pulse"
+	case "aura", "dh-infinitetalk-pro":
+		return "aura"
+	case "nova", "dh-nova":
+		return "nova"
+	case "aria", "dh-aria":
+		return "aria"
+	default:
+		return id
+	}
+}
+
 func isPortraitOnlyDigitalHuman(id string) bool {
-	return id == "dh-nova" || id == "dh-aria"
+	id = canonicalDigitalHumanModel(id)
+	return id == "nova" || id == "aria"
 }
 
 func isDigitalHumanCLIModel(id string) bool {
-	switch id {
-	case "dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-nova", "dh-aria":
+	switch canonicalDigitalHumanModel(id) {
+	case "echo", "pulse", "aura", "nova", "aria":
 		return true
 	default:
 		return false
@@ -51,9 +71,10 @@ func isDigitalHumanCLIModel(id string) bool {
 }
 
 func legacyVideoLimits(id string) videoLimits {
+	id = canonicalDigitalHumanModel(id)
 	if isDigitalHumanCLIModel(id) {
 		imgs, videos := 1, 1
-		if id == "dh-latentsync-lite" {
+		if id == "echo" {
 			imgs = 0
 		} else if isPortraitOnlyDigitalHuman(id) {
 			videos = 0
@@ -237,7 +258,7 @@ func (h *apiHelper) videoLimits(ctx context.Context, id string) videoLimits {
 		writeVideoCache(path, rows)
 	}
 	for _, m := range rows {
-		if m.ID != id {
+		if canonicalDigitalHumanModel(m.ID) != canonicalDigitalHumanModel(id) {
 			continue
 		}
 		for _, n := range []*int{m.Images, m.Audios, m.Videos, m.Total} {

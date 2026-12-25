@@ -130,7 +130,7 @@ func (p *ActiveCLITeamProfile) AllowsModel(model string) bool {
 }
 
 func cliModelAllowedByList(allowed []string, model string) bool {
-	if len(allowed) == 0 {
+	if len(allowed) == 0 || digitalHumanListContains(allowed, model) {
 		return true
 	}
 	for _, entry := range allowed {

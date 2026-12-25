@@ -7,6 +7,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDigitalHumanCodenameForwardMigration(t *testing.T) {
+	raw, err := FS.ReadFile("fork_202612260230_digital_human_codename_ids.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	const ids = "'echo','pulse','aura','nova','aria'"
+	const all = ids + ",'dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro','dh-nova','dh-aria'"
+	for _, clause := range []string{
+		"digital_human_video_jobs_model_check CHECK (model IN (" + all + "))",
+		"video_studio_jobs_seconds_check CHECK (", "CASE WHEN model IN (" + all + ")",
+		"THEN seconds BETWEEN 1 AND 180 ELSE seconds BETWEEN 1 AND 120 END",
+		"CREATE OR REPLACE FUNCTION video_studio_directory_card(g groups)", all + "]",
+		"FROM video_model_registry_models", "INSERT INTO video_studio_price_directory",
+		"WHERE (g.models_list_config->'models') ?| ARRAY[" + ids + "]",
+		"WHERE video_studio_price_directory.card IS DISTINCT FROM EXCLUDED.card",
+	} {
+		require.Contains(t, sql, clause)
+	}
+	require.NotRegexp(t, `(?i)UPDATE\s+(groups|digital_human_video_jobs|video_studio_jobs)\b`, sql)
+}
+
 func TestDigitalHumanVideoJobsMigrationEmbedded(t *testing.T) {
 	raw, err := FS.ReadFile("fork_202612220100_digital_human_video_jobs.sql")
 	require.NoError(t, err)

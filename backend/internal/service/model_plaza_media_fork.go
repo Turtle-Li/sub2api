@@ -377,7 +377,7 @@ func (s *ModelPlazaMediaService) Project(
 				dhGroupCopy := *cg.group
 				if len(regular) > 0 {
 					dhGroupCopy.Name = "数字人 / 口播对口型"
-					dhGroupCopy.Description = "支持万能视频底片（推荐）与单张正面人像图直出，按驱动音频向上取整秒数计费（5–60 秒）"
+					dhGroupCopy.Description = "支持视频底片或单张人像，按驱动音频向上取整秒数计费（5–180 秒）"
 				}
 				dhMat := materializeMediaPlazaGroup(&cachedMediaPlazaGroup{group: &dhGroupCopy, kind: MediaPlazaKindDigitalHuman, models: dh}, viaBundleOnly, userRates)
 				if len(dhMat.Models) > 0 {
@@ -764,6 +764,9 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 		baseline[u.ID] = true
 	}
 	for _, id := range g.ModelAllowlist.Models {
+		if IsDigitalHumanVideoModel(id) {
+			id = CanonicalDigitalHumanModel(id)
+		}
 		p := policy.Model(MediaStudioVideo, id)
 		spec, cc := registry.models[id]
 		if seen[id] || spec.HybridTargetModel != "" || p.PlazaStatus == "hidden" || cc && !ccGroup || !cc && !slices.Contains(legacyVideoCatalogue[:], id) {
@@ -807,6 +810,7 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 			}
 		}
 	}
+	orderDigitalHumanModels(out, func(m cachedMediaPlazaModel) string { return m.model.ID })
 	return out, nil
 }
 
@@ -857,8 +861,12 @@ func plazaDelistedVideo(m VideoStudioModel, spec ccModelSpec, p MediaStudioModel
 	if !show {
 		return cachedMediaPlazaModel{}, false
 	}
+	replacement := cmp.Or(p.ReplacementModel, spec.ReplacementModel)
+	if IsDigitalHumanVideoModel(replacement) {
+		replacement = CanonicalDigitalHumanModel(replacement)
+	}
 	model := MediaPlazaModel{ID: m.ID, Label: m.Label, Provider: m.Provider, Availability: MediaPlazaAvailabilityDelisted,
-		ReplacementModel: cmp.Or(p.ReplacementModel, spec.ReplacementModel), Limits: plazaVideoLimits(m, m.Resolutions)}
+		ReplacementModel: replacement, Limits: plazaVideoLimits(m, m.Resolutions)}
 	if spec.DelistedAt != nil {
 		model.DelistedAt = spec.DelistedAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -983,11 +991,13 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	// Non-CC video models (Muse, H3, Kling v3, Wan): derive exact pre-rate parameters matching priceVideoStudioModel.
 	var card *ResolvedPricing
 	consumption := 1.0
-	if !IsGoodPutWanVideoModel(m.ID) && s.openAIGateway.resolver != nil && matchGroupModelPricing(g, m.ID) != nil {
-		r := s.openAIGateway.resolveOpenAIChannelPricing(ctx, m.ID, key)
-		if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
-			card = r
-			consumption = s.openAIGateway.billingService.modelConsumptionMultiplier(m.ID)
+	if !IsGoodPutWanVideoModel(m.ID) && s.openAIGateway.resolver != nil {
+		if id := videoGroupPricingModel(g, m.ID); id != "" {
+			r := s.openAIGateway.resolveOpenAIChannelPricing(ctx, id, key)
+			if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+				card = r
+				consumption = s.openAIGateway.billingService.modelConsumptionMultiplier(m.ID)
+			}
 		}
 	}
 	resolveRawTierRate := func(tier string) float64 {
@@ -1119,7 +1129,7 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 		}
 		return cachedMediaPlazaModel{
 			model: MediaPlazaModel{
-				ID:          m.ID,
+				ID:          spec.ID,
 				Label:       spec.Label,
 				Provider:    VideoLaneDigitalHuman,
 				Recommended: spec.Recommended,

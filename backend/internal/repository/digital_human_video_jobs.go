@@ -86,6 +86,11 @@ func scanDigitalHumanJob(row *sql.Row) (*service.DigitalHumanVideoJob, error) {
 }
 
 func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job service.DigitalHumanVideoJob, publicEnabled bool) error {
+	aliases := service.DigitalHumanModelAliases(job.Model)
+	if len(aliases) == 0 {
+		return service.ErrGoodPutVideoGroup
+	}
+	job.Model = aliases[0]
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -93,7 +98,8 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 	defer func() { _ = tx.Rollback() }()
 
 	if decision, ok := service.BundleDecisionFromContext(ctx); ok {
-		if job.GroupID != decision.LeafGroupID || job.Model != decision.Model || job.APIKeyID <= 0 {
+		// Keep the route's original spelling for the SQL authorization check.
+		if job.GroupID != decision.LeafGroupID || job.Model != service.CanonicalDigitalHumanModel(decision.Model) || job.APIKeyID <= 0 {
 			return service.ErrBundleNoRoute
 		}
 		if err := lockBundleFunding(ctx, tx, job.APIKeyID, decision, false); err != nil {
@@ -106,7 +112,8 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 	err = tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'
 		AND platform='openai' AND subscription_type='standard' AND allow_image_generation
 		AND models_list_config @> '{"enabled":true}'::jsonb
-		AND models_list_config->'models' ? $2::text FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive)
+		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(id)
+		            WHERE lower(btrim(m.id)) = ANY($2::text[])) FOR SHARE`, job.GroupID, pq.Array(aliases)).Scan(&exclusive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	}
@@ -146,10 +153,11 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 			WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
 			AND g.platform='openai' AND g.allow_image_generation
 			AND COALESCE((g.models_list_config->>'enabled')::boolean,false)
-			AND (g.models_list_config->'models') ? $3
+			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(id)
+			            WHERE lower(btrim(m.id)) = ANY($3::text[]))
 			AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups
 				OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`,
-			job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
+			job.UserID, job.GroupID, pq.Array(aliases), job.StudioGroupShared).Scan(&allowed)
 		if err != nil {
 			return err
 		}
@@ -386,7 +394,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		    estimated_cost_usd=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.estimated_cost_usd) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),estimated_cost_usd) WHEN $10::double precision > 0 THEN $10 ELSE estimated_cost_usd END,
 		    updated_at=NOW()
 		WHERE id=$1 AND state IN ('submitting','pending','review')
-		  AND ($2 <> 'completed' OR (NOT is_segmented AND (seconds<=60 OR model IN ('`+service.DigitalHumanModelNova+`','`+service.DigitalHumanModelAria+`'))) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
+		  AND ($2 <> 'completed' OR (NOT is_segmented AND (seconds<=60 OR model IN ('nova','aria','dh-nova','dh-aria'))) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
 		  AND ($2 <> 'failed' OR NOT is_segmented OR NOT EXISTS (
 		    SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND
 		    (state NOT IN ('planned','failed') OR (state='planned' AND (provider<>'' OR native_id<>'' OR billed_sec>0 OR estimated_cost_usd>0)))))

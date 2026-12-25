@@ -58,16 +58,8 @@ func cliTeamModelAllowedJSON(raw []byte, model string) bool {
 	if err := json.Unmarshal(raw, &allowed); err != nil || len(allowed) == 0 {
 		return true
 	}
-	for _, item := range allowed {
-		e := strings.TrimSpace(item)
-		if e == "" {
-			continue
-		}
-		if e == "*" || strings.EqualFold(e, target) {
-			return true
-		}
-	}
-	return false
+	// Match the preflight policy, including exact legacy digital-human aliases.
+	return (&service.ActiveCLITeamProfile{TeamAllowedModels: allowed}).AllowsModel(target)
 }
 
 func quantizeTeamAmount(v float64) decimal.Decimal {

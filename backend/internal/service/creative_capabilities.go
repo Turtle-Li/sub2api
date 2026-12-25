@@ -310,13 +310,17 @@ func filterDigitalHumanCapabilityModule(video creativeMediaModule, dhEnabled boo
 		Operations: slices.Clone(video.Operations),
 		Models:     []CreativeCapabilityModel{},
 	}
-	for _, m := range video.Models {
-		if IsDigitalHumanVideoModel(m.ID) {
-			out.Models = append(out.Models, m)
-			out.Delegable = out.Delegable || m.Delegable
+	for _, id := range digitalHumanModelOrder {
+		for _, m := range video.Models {
+			if CanonicalDigitalHumanModel(m.ID) == id {
+				m.ID = id
+				out.Models = append(out.Models, m)
+				out.Delegable = out.Delegable || m.Delegable
+				break
+			}
 		}
 	}
-	out.DefaultModel = selectDefaultCapabilityModel(out.Models, digitalHumanModelOrder)
+	out.DefaultModel = selectDefaultCapabilityModel(out.Models, digitalHumanDefaultPriority)
 	return out
 }
 

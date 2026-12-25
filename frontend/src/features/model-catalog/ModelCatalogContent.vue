@@ -175,7 +175,7 @@ import type {
   PublicTTSModel,
   PublicVideoModel,
 } from './api'
-import { acceptsDigitalHumanSubject } from '@/features/video-studio/digitalHumanPolicy'
+import { acceptsDigitalHumanSubject, digitalHumanOrderIndex, publicDigitalHumanModel } from '@/features/video-studio/digitalHumanPolicy'
 import { estimateVideoTierCost, getVendorMeta, isDigitalHumanCatalogModel, vendorLabel } from './vendors'
 import CatalogToolbar, {
   type CatalogFeatureOption,
@@ -264,7 +264,8 @@ const allStandardVideoModels = computed<PublicVideoModel[]>(() =>
 )
 
 const allDigitalHumanModels = computed<PublicVideoModel[]>(() =>
-  (props.catalog?.video?.models ?? []).filter((m) => isDigitalHumanCatalogModel(m))
+  (props.catalog?.video?.models ?? []).filter(isDigitalHumanCatalogModel)
+    .map(publicDigitalHumanModel)
 )
 
 const totalModelCount = computed(() => {
@@ -513,17 +514,10 @@ const filteredDigitalHumanModels = computed<PublicVideoModel[]>(() => {
     )
   }
   if (sortBy.value === 'price_asc') {
-    const score = (m: PublicVideoModel) => {
-      if (m.example?.amount != null) return m.example.amount
-      const first = m.tiers[0]
-      return first
-        ? (estimateVideoTierCost(m.pricing_mode, first, m.default_seconds || m.min_seconds || 10) ??
-            Number.POSITIVE_INFINITY)
-        : Number.POSITIVE_INFINITY
-    }
-    return [...list].sort((a, b) => score(a) - score(b) || a.id.localeCompare(b.id))
+    const unitPrice = (m: PublicVideoModel) => Math.min(...m.tiers.map(tier => tier.price_per_second ?? Infinity))
+    return [...list].sort((a, b) => unitPrice(a) - unitPrice(b) || digitalHumanOrderIndex(a.id) - digitalHumanOrderIndex(b.id))
   }
-  return list
+  return [...list].sort((a, b) => digitalHumanOrderIndex(a.id) - digitalHumanOrderIndex(b.id))
 })
 
 const filteredTTSModels = computed<PublicTTSModel[]>(() => {

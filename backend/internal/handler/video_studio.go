@@ -318,6 +318,12 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 404, "视频任务不存在")
 			return
 		}
+		// A pre-cutover request hashed its original model spelling. Verify the
+		// complete old payload too; never replay an already claimed submission.
+		if existing.Fingerprint != fingerprint && service.IsDigitalHumanVideoModel(q.Model) && service.CanonicalDigitalHumanModel(existing.Model) == q.Model {
+			q.Model = existing.Model
+			fingerprint = q.fingerprintForContext(ctx)
+		}
 		if existing.Fingerprint != fingerprint {
 			studioStop(c, 409, "同一任务标识不能用于不同的请求")
 			return
@@ -611,19 +617,22 @@ func studioGrantOwner(key *service.APIKey, job service.VideoStudioJob) bool {
 }
 
 func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
-	if !studioGrantOwner(key, job) || !slices.Contains(key.Group.ModelAllowlist.Models, job.Model) {
+	if !studioGrantOwner(key, job) {
 		return false
 	}
 	g := key.Group
+	if service.IsDigitalHumanVideoModel(job.Model) {
+		return service.DigitalHumanGroupAllowsModel(g, job.Model) && (service.IsDigitalHumanVideoGroup(g) || service.IsUnifiedVideoGroup(g))
+	}
+	if !slices.Contains(g.ModelAllowlist.Models, job.Model) {
+		return false
+	}
 	if job.Model == service.MuseVideoModel {
 		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) &&
 			(g.IsMuseMediaOnly() || service.IsUnifiedVideoGroup(g))
 	}
 	if service.IsCCVideoModel(job.Model) {
 		return service.IsCCVideoGroup(g) || service.IsUnifiedVideoGroup(g)
-	}
-	if service.IsDigitalHumanVideoModel(job.Model) {
-		return service.IsDigitalHumanVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
 	if job.Model == service.KlingVideoModel {
 		return service.IsKlingVideoGroup(g) || service.IsUnifiedVideoGroup(g)

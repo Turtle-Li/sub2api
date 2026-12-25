@@ -33,7 +33,7 @@ func (m VideoStudioModel) quoteDigest(video bool, id string) string {
 	return ccHash([]any{"cc-v3", b.user, m.GroupID, m.ID, video, ccPriceRevision(m.ID, b.prices, b.factor, id), b.route, b.spec})
 }
 func (m VideoStudioModel) AcceptsQuote(hash string, video bool) bool {
-	if m.QuoteID == hash {
+	if m.QuoteID == hash || (hash != "" && m.legacyDigitalHumanQuoteID == hash) {
 		return true
 	}
 	if m.quoteBinding == nil || hash == "" {
