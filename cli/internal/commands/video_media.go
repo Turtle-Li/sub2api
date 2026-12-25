@@ -215,6 +215,17 @@ func mixedVideoMedia(payload map[string]any, first, last string, refs []videoRef
 
 func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
 	modelName, _ := payload["model"].(string)
+	if isPortraitOnlyDigitalHuman(modelName) {
+		size, _ := payload["size"].(string)
+		crop, _ := payload["crop_mode"].(string)
+		size = strings.ToLower(strings.TrimSpace(size))
+		if size != "" && size != "1080p" && !(modelName == "dh-nova" && (size == "540p" || size == "720p")) {
+			return errors.New("unsupported --size: Nova accepts 540p, 720p or 1080p; Aria accepts 1080p only")
+		}
+		if crop != "" && crop != "none" {
+			return errors.New("Nova and Aria preserve portrait framing; omit --crop-mode or use none")
+		}
+	}
 	isMuse := modelName == "muse-video"
 	if isMuse && !lim.supportsFrames && (first != "" || last != "" || payload["first_frame"] != nil || payload["last_frame"] != nil) {
 		return errors.New("muse-video does not support --first-frame/--last-frame; use --ref-image (first image guides opening frame) or --ref-video with --video-mode extend")
@@ -251,7 +262,7 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 				return errors.New("media cannot be combined with legacy media fields")
 			}
 		}
-		return validateCCMedia(media, lim)
+		return lim.validateVideoMedia(modelName, media)
 	}
 	for key, path := range map[string]string{"first_frame": first, "last_frame": last} {
 		if path == "" {
@@ -322,13 +333,8 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 		materials = append(materials, url)
 	}
 	if lim.supportsMedia || lim.perKind {
-		if err := validateCCMedia(media, lim); err != nil {
+		if err := lim.validateVideoMedia(modelName, media); err != nil {
 			return err
-		}
-		if isDigitalHumanCLIModel(modelName) {
-			if err := validateDigitalHumanMedia(modelName, media); err != nil {
-				return err
-			}
 		}
 	}
 	if (remote || isDigitalHumanCLIModel(modelName)) && lim.supportsMedia {
@@ -379,6 +385,15 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 		}
 	}
 	return nil
+}
+
+func (lim videoLimits) validateVideoMedia(modelName string, media []any) error {
+	if isDigitalHumanCLIModel(modelName) {
+		if err := validateDigitalHumanMedia(modelName, media); err != nil {
+			return err
+		}
+	}
+	return validateCCMedia(media, lim)
 }
 
 func validateCCMedia(media []any, lim videoLimits) error {
@@ -439,8 +454,11 @@ func validateDigitalHumanMedia(modelName string, media []any) error {
 	if audios != 1 {
 		return errors.New("digital human models require exactly 1 driving audio via --ref-audio (file, asset:// URI, or HTTPS URL)")
 	}
+	if isPortraitOnlyDigitalHuman(modelName) && (videos != 0 || images != 1) {
+		return errors.New("Nova and Aria require exactly one portrait (--ref-image), not a video plate")
+	}
 	if modelName == "dh-latentsync-lite" && images > 0 {
-		return errors.New("dh-latentsync-lite only supports video plates (--ref-video), not portrait images; use dh-infinitetalk-fast or dh-infinitetalk-pro for single-photo input")
+		return errors.New("Echo only supports video plates (--ref-video); use Pulse, Aura, Nova or Aria for single-photo input")
 	}
 	if videos+images != 1 {
 		return errors.New("digital human models require either 1 video plate (--ref-video) or 1 portrait image (--ref-image), not both")

@@ -157,7 +157,7 @@ export const MODEL_MATRIX_CATEGORIES: ModelCategoryItem[] = [
     titleKey: 'home.ttai.models.digitalHuman.title',
     descKey: 'home.ttai.models.digitalHuman.desc',
     image: resolveHomeShowcaseAsset('cli-showcase/scene-audio.webp', sceneAudioVisual),
-    models: ['InfiniteTalk Fast', 'InfiniteTalk Pro', 'LatentSync Lite', '5–180s'],
+    models: ['Pulse', 'Aura', 'Nova', 'Aria', 'Echo'],
   },
   {
     id: 'audio',

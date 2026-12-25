@@ -27,3 +27,21 @@ func TestDigitalHumanLongClipsMigrationEmbedded(t *testing.T) {
 		require.Contains(t, string(raw), clause)
 	}
 }
+
+func TestDigitalHumanNovaAriaForwardMigration(t *testing.T) {
+	raw, err := FS.ReadFile("fork_202612250200_digital_human_nova_aria.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, clause := range []string{
+		"digital_human_video_jobs_model_check CHECK (model IN ('dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro','dh-nova','dh-aria'))",
+		"digital_human_video_jobs_tier_check CHECK (tier IN ('a1_latentsync','b1_infinitetalk_fast','b1_infinitetalk_v2v','c1_vidu_s3','d1_heygen_avatar6'))",
+		"CASE WHEN model IN ('dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro','dh-nova','dh-aria')",
+		"THEN seconds BETWEEN 1 AND 180 ELSE seconds BETWEEN 1 AND 120 END",
+		"CREATE OR REPLACE FUNCTION video_studio_directory_card(g groups)",
+		"'dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro','dh-nova','dh-aria']",
+		"WHERE (g.models_list_config->'models') ?| ARRAY['dh-nova','dh-aria']",
+		"ON CONFLICT (group_id) DO UPDATE", "WHERE video_studio_price_directory.card IS DISTINCT FROM EXCLUDED.card",
+	} {
+		require.Contains(t, sql, clause)
+	}
+}

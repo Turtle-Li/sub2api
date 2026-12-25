@@ -333,7 +333,7 @@ func TestFormatCatalogVideoLabel_DistinguishesWanVariants(t *testing.T) {
 
 func TestApplyDigitalHumanCatalogMetadata(t *testing.T) {
 	fast := PublicVideoModel{ID: DigitalHumanModelInfiniteTalkFast}
-	applyDigitalHumanCatalogMetadata(&fast)
+	applyDigitalHumanCatalogMetadata(&fast, nil)
 	require.Equal(t, VideoLaneDigitalHuman, fast.Category)
 	require.True(t, fast.SupportsPlateVideo)
 	require.True(t, fast.SupportsPortraitImage)
@@ -343,13 +343,13 @@ func TestApplyDigitalHumanCatalogMetadata(t *testing.T) {
 	require.NotEmpty(t, fast.BestFor)
 
 	lite := PublicVideoModel{ID: DigitalHumanModelLatentSyncLite}
-	applyDigitalHumanCatalogMetadata(&lite)
+	applyDigitalHumanCatalogMetadata(&lite, nil)
 	require.Equal(t, VideoLaneDigitalHuman, lite.Category)
 	require.True(t, lite.SupportsPlateVideo)
 	require.False(t, lite.SupportsPortraitImage)
 
 	regular := PublicVideoModel{ID: "seedance-2.5"}
-	applyDigitalHumanCatalogMetadata(&regular)
+	applyDigitalHumanCatalogMetadata(&regular, nil)
 	require.Empty(t, regular.Category)
 	require.Zero(t, regular.LongClipThresholdSeconds)
 }

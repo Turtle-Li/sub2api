@@ -88,3 +88,18 @@ func TestDigitalHumanHeartbeatAndSubmissionFence(t *testing.T) {
 	require.NoError(t, ledger.FenceDigitalHumanAttempt(t.Context(), "parent", 1, "modal", "seg-key"))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestDigitalHumanNativeLongClipSettlementGuard(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	ledger := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`UPDATE digital_human_video_jobs .*NOT is_segmented AND \(seconds<=60 OR model IN \('dh-nova','dh-aria'\)\)\) OR \(is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectRollback()
+	applied, err := ledger.CompleteDigitalHumanJob(t.Context(), "parent", "heygen", "native", "archive", 180, 9)
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

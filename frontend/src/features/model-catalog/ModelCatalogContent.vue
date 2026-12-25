@@ -175,6 +175,7 @@ import type {
   PublicTTSModel,
   PublicVideoModel,
 } from './api'
+import { acceptsDigitalHumanSubject } from '@/features/video-studio/digitalHumanPolicy'
 import { estimateVideoTierCost, getVendorMeta, isDigitalHumanCatalogModel, vendorLabel } from './vendors'
 import CatalogToolbar, {
   type CatalogFeatureOption,
@@ -491,9 +492,9 @@ const filteredDigitalHumanModels = computed<PublicVideoModel[]>(() => {
   if (featureFilter.value === 'recommended') {
     list = list.filter((m) => m.recommended)
   } else if (featureFilter.value === 'portrait_image') {
-    list = list.filter((m) => m.supports_portrait_image ?? m.id !== 'dh-latentsync-lite')
+    list = list.filter((m) => acceptsDigitalHumanSubject(m, 'image'))
   } else if (featureFilter.value === 'plate_video') {
-    list = list.filter((m) => m.supports_plate_video !== false)
+    list = list.filter((m) => acceptsDigitalHumanSubject(m, 'video'))
   }
   if (normalizedQuery.value) {
     list = list.filter((m) =>

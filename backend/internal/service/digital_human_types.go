@@ -9,11 +9,15 @@ type DigitalHumanTier string
 type DigitalHumanEngine string
 
 const (
-	DigitalHumanTierA1       DigitalHumanTier   = "a1_latentsync"
-	DigitalHumanTierB1Fast   DigitalHumanTier   = "b1_infinitetalk_fast"
-	DigitalHumanTierB1       DigitalHumanTier   = "b1_infinitetalk_v2v"
-	DigitalHumanLatentSync   DigitalHumanEngine = "latentsync16"
-	DigitalHumanInfiniteTalk DigitalHumanEngine = "infinitetalk14b"
+	DigitalHumanTierD1        DigitalHumanTier   = "d1_heygen_avatar6"
+	DigitalHumanHeyGenAvatar6 DigitalHumanEngine = "heygen_avatar6"
+	DigitalHumanTierC1        DigitalHumanTier   = "c1_vidu_s3"
+	DigitalHumanViduS3        DigitalHumanEngine = "vidu_s3"
+	DigitalHumanTierA1        DigitalHumanTier   = "a1_latentsync"
+	DigitalHumanTierB1Fast    DigitalHumanTier   = "b1_infinitetalk_fast"
+	DigitalHumanTierB1        DigitalHumanTier   = "b1_infinitetalk_v2v"
+	DigitalHumanLatentSync    DigitalHumanEngine = "latentsync16"
+	DigitalHumanInfiniteTalk  DigitalHumanEngine = "infinitetalk14b"
 )
 
 // Internal inputs only: media URLs may include short-lived signatures. The
@@ -27,6 +31,7 @@ type DigitalHumanRequest struct {
 	outputStageKey                string
 	isolatedOutputAttempt         bool
 	audioStageKey, visualStageKey string
+	AudioSeconds                  int    `json:"-"`
 	RequestID                     string `json:"-"`
 	Tier                          DigitalHumanTier
 	Engine                        DigitalHumanEngine
@@ -78,6 +83,7 @@ type DigitalHumanResult struct {
 }
 
 type DigitalHumanError struct {
+	publicMessage                         string // Local validation text only; never copy upstream details here.
 	RefundEligible                        bool
 	Stage, UpstreamCode, Category, Detail string
 	CostUSD                               float64
@@ -90,7 +96,12 @@ type DigitalHumanError struct {
 	CooldownHint                          time.Duration
 }
 
-func (e *DigitalHumanError) Error() string { return "digital_human: " + e.Provider + " " + e.Code }
+func (e *DigitalHumanError) Error() string {
+	if e.publicMessage != "" {
+		return e.publicMessage
+	}
+	return "digital_human: " + e.Provider + " " + e.Code
+}
 
 type DigitalHumanProvider interface {
 	Name() string
@@ -120,7 +131,30 @@ type OpsDispatchDigitalHumanEvent struct {
 	UncertainPaidSubmission bool             `json:"uncertain_paid_submission,omitempty"`
 }
 
+type HeyGenAccountStatus struct {
+	BillingType         string
+	Currency            string
+	RemainingBalanceUSD float64
+	SubscriptionCredits float64
+	AutoReloadEnabled   bool
+}
+
+type HeyGenPricingEstimate struct {
+	EstimatedCost float64
+	CostUnit      string
+	NotEstimable  bool
+}
+
+type ViduAccountStatus struct {
+	TotalRemainCredits float64 `json:"total_remain_credits"`
+	TotalCreditAmount  float64 `json:"total_credit_amount"`
+	MaxConcurrency     int     `json:"max_concurrency"`
+	PackageCount       int     `json:"package_count"`
+}
+
 type OpsDispatchDigitalHumanSection struct {
+	D1Providers           []string                                   `json:"d1_providers,omitempty"`
+	C1Providers           []string                                   `json:"c1_providers,omitempty"`
 	Enabled               bool                                       `json:"enabled"`
 	A1Providers           []string                                   `json:"a1_providers"`
 	B1Providers           []string                                   `json:"b1_providers"`

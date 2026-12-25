@@ -83,7 +83,7 @@ export default {
     supportsSeed: '支持 Seed',
     supportsPlateVideo: '视频底片',
     supportsPortraitImage: '单图直出',
-    longClipSurchargeHint: '超过 {seconds}s 按 {multiplier}x 长口播系数计费',
+    longClipSurchargeHint: '仅超过 {seconds}s 的部分按 {multiplier}x 计费',
     longClipAppliedTag: '含 {multiplier}x 长口播系数',
     maxRefImages: '最多 {n} 图参考',
     maxRefAudios: '最多 {n} 音频参考',
@@ -96,7 +96,8 @@ export default {
   },
   digitalHuman: {
     bannerTitle: '数字人口播与精准对口型工作台',
-    bannerDesc: '支持 5–180 秒长口播，覆盖「灵动口播」「旗舰精修」「极速口型」三档模型，支持视频底片或单张人像图直接驱动。',
+    bannerDesc: 'Pulse、Aura 支持视频底片或单张人像，Echo 仅用底片。Nova、Aria 用一张人像生成 5–180 秒连续口播。',
+    nativePortrait: '单张人像 · 原生 1080p · 5–180s 单段直出',
     openStudio: '进入数字人工作台',
   },
   tts: {

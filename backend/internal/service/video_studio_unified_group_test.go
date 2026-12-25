@@ -125,9 +125,18 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 	require.True(t, goodPutWanHasConfiguredPriceForModel(unified, GoodPutWanVideoModel, VideoBillingResolution480P))
 	require.True(t, goodPutWanHasConfiguredPriceForModel(unified, GoodPutWanVideoModel, VideoBillingResolution1080P))
 
+	for _, m := range MediaStudioVideoAdminConfig(cfg).Models {
+		if m.ID == DigitalHumanModelNova || m.ID == DigitalHumanModelAria {
+			require.False(t, m.DispatchEnabled, "global digital human switch alone must not enable %s", m.ID)
+		}
+	}
+	cfg.DigitalHuman = config.DefaultDigitalHumanConfig()
+	cfg.DigitalHuman.Enabled = true
+	cfg.DigitalHuman.ViduEnabled, cfg.DigitalHuman.HeyGenEnabled = true, true
+	cfg.DigitalHuman.ViduAPIKey, cfg.DigitalHuman.HeyGenAPIKey = "vidu-test-key", "heygen-test-key"
 	adminCfg := MediaStudioVideoAdminConfig(cfg)
 	require.True(t, adminCfg.Enabled)
-	require.Len(t, adminCfg.Models, 19)
+	require.Len(t, adminCfg.Models, 21)
 	for _, m := range adminCfg.Models {
 		require.Equal(t, int64(50), m.GroupID, "model %s should point to unified group", m.ID)
 		require.True(t, m.DispatchEnabled, "model %s should be dispatch-enabled", m.ID)

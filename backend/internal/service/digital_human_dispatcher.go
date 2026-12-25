@@ -68,6 +68,8 @@ func (d *DigitalHumanDispatcher) Config() config.DigitalHumanConfig {
 	c := d.cfg
 	c.A1Providers = slices.Clone(c.A1Providers)
 	c.B1Providers = slices.Clone(c.B1Providers)
+	c.C1Providers = slices.Clone(c.C1Providers)
+	c.D1Providers = slices.Clone(c.D1Providers)
 	return c
 }
 
@@ -84,6 +86,8 @@ func (d *DigitalHumanDispatcher) ReloadConfig(c config.DigitalHumanConfig, up ..
 	}
 	c.A1Providers = slices.Clone(c.A1Providers)
 	c.B1Providers = slices.Clone(c.B1Providers)
+	c.C1Providers = slices.Clone(c.C1Providers)
+	c.D1Providers = slices.Clone(c.D1Providers)
 	providers := dhProviders(c)
 	d.colabDefaults = defaults
 	for name := range providers {
@@ -119,6 +123,16 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 	case DigitalHumanTierA1:
 	case DigitalHumanTierB1, DigitalHumanTierB1Fast:
 		chain, engine = c.B1Providers, DigitalHumanInfiniteTalk
+	case DigitalHumanTierD1:
+		chain, engine = c.D1Providers, DigitalHumanHeyGenAvatar6
+		if len(chain) == 0 {
+			chain = []string{"heygen"}
+		}
+	case DigitalHumanTierC1:
+		chain, engine = c.C1Providers, DigitalHumanViduS3
+		if len(chain) == 0 {
+			chain = []string{"vidu"}
+		}
 	default:
 		return nil, &DigitalHumanError{Code: "INVALID_TIER"}
 	}
@@ -183,7 +197,22 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 	if r.CropMode != "" && r.CropMode != "none" && r.CropMode != "avatar_square" {
 		return nil, &DigitalHumanError{Code: "INVALID_INPUT"}
 	}
-	if math.IsNaN(r.CropYRatio) || r.CropYRatio < 0 || r.CropYRatio > 0.5 || !dhValidTargetSize(r.TargetSize) {
+	validSize := dhValidTargetSize(r.TargetSize)
+	if r.Tier == DigitalHumanTierD1 || r.Tier == DigitalHumanTierC1 {
+		model := DigitalHumanModelAria
+		if r.Tier == DigitalHumanTierC1 {
+			model = DigitalHumanModelNova
+		}
+		spec := digitalHumanModelSpecs[model]
+		if r.InputKind != DigitalHumanInputPortraitImage {
+			return nil, digitalHumanPortraitRequired(spec)
+		}
+		if r.CropMode != "" && r.CropMode != DigitalHumanCropNone {
+			return nil, &DigitalHumanError{Code: "INVALID_INPUT"}
+		}
+		validSize = r.TargetSize == "" || slices.Contains(spec.Sizes, r.TargetSize)
+	}
+	if math.IsNaN(r.CropYRatio) || r.CropYRatio < 0 || r.CropYRatio > 0.5 || !validSize {
 		return nil, &DigitalHumanError{Code: "INVALID_INPUT"}
 	}
 	if !dhMediaURL(r.VideoURL) || !dhMediaURL(r.AudioURL) || (r.OutputPutURL != "" && !dhMediaURL(r.OutputPutURL)) || !(r.AudioGuideScale > 0 && r.AudioGuideScale <= 100) || r.InferenceSteps < 1 || r.InferenceSteps > 200 || r.FPS < 1 || r.FPS > 120 {
@@ -309,6 +338,12 @@ func (d *DigitalHumanDispatcher) SyncModalLedger(ctx context.Context) error {
 }
 
 func dhEngineForTier(tier DigitalHumanTier) DigitalHumanEngine {
+	if tier == DigitalHumanTierD1 {
+		return DigitalHumanHeyGenAvatar6
+	}
+	if tier == DigitalHumanTierC1 {
+		return DigitalHumanViduS3
+	}
 	if tier == DigitalHumanTierA1 {
 		return DigitalHumanLatentSync
 	}
@@ -370,6 +405,10 @@ func dhProviderMinRequiredWindow(c config.DigitalHumanConfig, name string) time.
 		provSec = c.RunningHubTimeoutSeconds
 	case "ppio":
 		provSec = c.PPIOTimeoutSeconds
+	case "heygen":
+		provSec = c.HeyGenTimeoutSeconds
+	case "vidu":
+		provSec = c.ViduTimeoutSeconds
 	case "ai302":
 		provSec = c.AI302TimeoutSeconds
 	default:
@@ -636,6 +675,8 @@ func (d *DigitalHumanDispatcher) Snapshot() OpsDispatchDigitalHumanSection {
 		Enabled:               true,
 		A1Providers:           slices.Clone(d.cfg.A1Providers),
 		B1Providers:           slices.Clone(d.cfg.B1Providers),
+		D1Providers:           slices.Clone(d.cfg.D1Providers),
+		C1Providers:           slices.Clone(d.cfg.C1Providers),
 		Providers:             make(map[string]OpsDispatchDigitalHumanProvider),
 		ModalMonthUTC:         d.month,
 		ModalBudgetUSD:        d.cfg.ModalMonthlyFreeBudgetUSD,

@@ -99,6 +99,32 @@ type DigitalHumanConfig struct {
 	PPIOTimeoutSeconds  int    `mapstructure:"ppio_timeout_seconds"`
 	PPIOCooldownSeconds int    `mapstructure:"ppio_cooldown_seconds"`
 
+	D1Providers                  []string `mapstructure:"d1_providers"`
+	HeyGenEnabled                bool     `mapstructure:"heygen_enabled"`
+	HeyGenBaseURL                string   `mapstructure:"heygen_base_url"`
+	HeyGenModel                  string   `mapstructure:"heygen_model"`
+	HeyGenDefaultResolution      string   `mapstructure:"heygen_default_resolution"`
+	HeyGenServiceTier            string   `mapstructure:"heygen_service_tier"`
+	HeyGenMotionExpressiveness   string   `mapstructure:"heygen_motion_expressiveness"`
+	HeyGenPollIntervalMillis     int      `mapstructure:"heygen_poll_interval_millis"`
+	HeyGenTimeoutSeconds         int      `mapstructure:"heygen_timeout_seconds"`
+	HeyGenCooldownSeconds        int      `mapstructure:"heygen_cooldown_seconds"`
+	HeyGenLowBalanceUSDThreshold float64  `mapstructure:"heygen_low_balance_usd_threshold"`
+	HeyGenRateUSDPerSec          float64  `mapstructure:"heygen_rate_usd_per_sec"`
+	HeyGenAPIKey                 string   `mapstructure:"-" json:"-" yaml:"-"`
+
+	C1Providers             []string `mapstructure:"c1_providers"`
+	ViduEnabled             bool     `mapstructure:"vidu_enabled"`
+	ViduBaseURL             string   `mapstructure:"vidu_base_url"`
+	ViduModel               string   `mapstructure:"vidu_model"`
+	ViduDefaultResolution   string   `mapstructure:"vidu_default_resolution"`
+	ViduPollIntervalMillis  int      `mapstructure:"vidu_poll_interval_millis"`
+	ViduTimeoutSeconds      int      `mapstructure:"vidu_timeout_seconds"`
+	ViduCooldownSeconds     int      `mapstructure:"vidu_cooldown_seconds"`
+	ViduLowCreditsThreshold float64  `mapstructure:"vidu_low_credits_threshold"`
+	ViduCreditCNYRate       float64  `mapstructure:"vidu_credit_cny_rate"`
+	ViduAPIKey              string   `mapstructure:"-" json:"-" yaml:"-"`
+
 	AI302Enabled            bool   `mapstructure:"ai302_enabled"`
 	AI302BaseURL            string `mapstructure:"ai302_base_url"`
 	AI302APIKey             string `mapstructure:"-" json:"-" yaml:"-"`
@@ -118,7 +144,29 @@ func DefaultDigitalHumanConfig() DigitalHumanConfig {
 		RunningHubBaseURL: "https://www.runninghub.cn", RunningHubAPIMode: "v1", RunningHubTargetType: "workflow", RunningHubInstanceType: "default", RunningHubPollIntervalMillis: 3000, RunningHubTimeoutSeconds: 3600, RunningHubCooldownSeconds: 60, RunningHubLowCoinsThreshold: 200,
 		ReconcileIntervalSeconds: 60, LongClipThresholdSeconds: 60, LongClipSurchargeMultiplier: 1.25, SegmentTargetSeconds: 40, SegmentOverlapMillis: 400, SegmentMaxConcurrency: 2,
 		PPIOTimeoutSeconds: 3600, PPIOCooldownSeconds: 120,
-		AI302BaseURL: "https://api.302.ai", AI302Model: "wavespeed-ai/infinitetalk-fast/video-to-video", AI302Resolution: "480p", AI302PollIntervalMillis: 3000, AI302TimeoutSeconds: 2400,
+		D1Providers:                  []string{"heygen"},
+		HeyGenEnabled:                false,
+		HeyGenBaseURL:                "https://api.heygen.com",
+		HeyGenModel:                  "heygen-avatar-6-turbo",
+		HeyGenDefaultResolution:      "1080p",
+		HeyGenServiceTier:            "default",
+		HeyGenMotionExpressiveness:   "default",
+		HeyGenPollIntervalMillis:     4000,
+		HeyGenTimeoutSeconds:         900,
+		HeyGenCooldownSeconds:        60,
+		HeyGenLowBalanceUSDThreshold: 5.0,
+		HeyGenRateUSDPerSec:          0.05,
+		C1Providers:                  []string{"vidu"},
+		ViduEnabled:                  false,
+		ViduBaseURL:                  "https://api.vidu.cn",
+		ViduModel:                    "vidu-s3",
+		ViduDefaultResolution:        "1080p",
+		ViduPollIntervalMillis:       4000,
+		ViduTimeoutSeconds:           900,
+		ViduCooldownSeconds:          60,
+		ViduLowCreditsThreshold:      200,
+		ViduCreditCNYRate:            0.03125,
+		AI302BaseURL:                 "https://api.302.ai", AI302Model: "wavespeed-ai/infinitetalk-fast/video-to-video", AI302Resolution: "480p", AI302PollIntervalMillis: 3000, AI302TimeoutSeconds: 2400,
 	}
 }
 
@@ -195,6 +243,28 @@ func setDigitalHumanDefaults() {
 	viper.SetDefault("digital_human.ppio_endpoint_url", "")
 	viper.SetDefault("digital_human.ppio_timeout_seconds", c.PPIOTimeoutSeconds)
 	viper.SetDefault("digital_human.ppio_cooldown_seconds", c.PPIOCooldownSeconds)
+	viper.SetDefault("digital_human.d1_providers", c.D1Providers)
+	viper.SetDefault("digital_human.heygen_enabled", c.HeyGenEnabled)
+	viper.SetDefault("digital_human.heygen_base_url", c.HeyGenBaseURL)
+	viper.SetDefault("digital_human.heygen_model", c.HeyGenModel)
+	viper.SetDefault("digital_human.heygen_default_resolution", c.HeyGenDefaultResolution)
+	viper.SetDefault("digital_human.heygen_service_tier", c.HeyGenServiceTier)
+	viper.SetDefault("digital_human.heygen_motion_expressiveness", c.HeyGenMotionExpressiveness)
+	viper.SetDefault("digital_human.heygen_poll_interval_millis", c.HeyGenPollIntervalMillis)
+	viper.SetDefault("digital_human.heygen_timeout_seconds", c.HeyGenTimeoutSeconds)
+	viper.SetDefault("digital_human.heygen_cooldown_seconds", c.HeyGenCooldownSeconds)
+	viper.SetDefault("digital_human.heygen_low_balance_usd_threshold", c.HeyGenLowBalanceUSDThreshold)
+	viper.SetDefault("digital_human.heygen_rate_usd_per_sec", c.HeyGenRateUSDPerSec)
+	viper.SetDefault("digital_human.c1_providers", c.C1Providers)
+	viper.SetDefault("digital_human.vidu_enabled", c.ViduEnabled)
+	viper.SetDefault("digital_human.vidu_base_url", c.ViduBaseURL)
+	viper.SetDefault("digital_human.vidu_model", c.ViduModel)
+	viper.SetDefault("digital_human.vidu_default_resolution", c.ViduDefaultResolution)
+	viper.SetDefault("digital_human.vidu_poll_interval_millis", c.ViduPollIntervalMillis)
+	viper.SetDefault("digital_human.vidu_timeout_seconds", c.ViduTimeoutSeconds)
+	viper.SetDefault("digital_human.vidu_cooldown_seconds", c.ViduCooldownSeconds)
+	viper.SetDefault("digital_human.vidu_low_credits_threshold", c.ViduLowCreditsThreshold)
+	viper.SetDefault("digital_human.vidu_credit_cny_rate", c.ViduCreditCNYRate)
 	viper.SetDefault("digital_human.ai302_enabled", false)
 	viper.SetDefault("digital_human.ai302_base_url", c.AI302BaseURL)
 	viper.SetDefault("digital_human.ai302_model", c.AI302Model)
@@ -204,7 +274,7 @@ func setDigitalHumanDefaults() {
 }
 
 func (c *DigitalHumanConfig) loadEnv() {
-	for _, chain := range [][]string{c.A1Providers, c.B1Providers} {
+	for _, chain := range [][]string{c.A1Providers, c.B1Providers, c.C1Providers, c.D1Providers} {
 		for i, s := range chain {
 			chain[i] = strings.TrimSpace(s)
 		}
@@ -217,6 +287,8 @@ func (c *DigitalHumanConfig) loadEnv() {
 	c.ModalToken = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_MODAL_TOKEN"))
 	c.RunningHubAPIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_RUNNINGHUB_API_KEY"))
 	c.PPIOAPIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_PPIO_API_KEY"))
+	c.HeyGenAPIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_HEYGEN_API_KEY"))
+	c.ViduAPIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_VIDU_API_KEY"))
 	c.AI302APIKey = strings.TrimSpace(os.Getenv("DIGITAL_HUMAN_AI302_API_KEY"))
 }
 
@@ -300,6 +372,52 @@ func (c DigitalHumanConfig) Validate() error {
 			}
 			seen[name] = true
 		}
+	}
+	if (c.HeyGenEnabled || len(c.D1Providers) > 0) && (len(c.D1Providers) != 1 || c.D1Providers[0] != "heygen") {
+		return errors.New("digital_human: invalid D1 provider chain")
+	}
+	if !validDHURL(c.HeyGenBaseURL, true) || (c.HeyGenModel != "" && !dhModelPath.MatchString(c.HeyGenModel)) {
+		return errors.New("digital_human: invalid heygen origin or model")
+	}
+	if c.HeyGenDefaultResolution != "" && c.HeyGenDefaultResolution != "1080p" {
+		return errors.New("digital_human: invalid heygen resolution")
+	}
+	switch c.HeyGenServiceTier {
+	case "", "default", "fast":
+	default:
+		return errors.New("digital_human: invalid heygen service tier")
+	}
+	switch c.HeyGenMotionExpressiveness {
+	case "", "default", "less":
+	default:
+		return errors.New("digital_human: invalid heygen motion expressiveness")
+	}
+	for _, limit := range []struct{ value, max int }{{c.HeyGenTimeoutSeconds, 10800}, {c.HeyGenCooldownSeconds, 86400}, {c.HeyGenPollIntervalMillis, 60000}} {
+		if (c.HeyGenEnabled || limit.value != 0) && (limit.value < 1 || limit.value > limit.max) {
+			return errors.New("digital_human: heygen timing out of range")
+		}
+	}
+	if !(c.HeyGenLowBalanceUSDThreshold >= 0 && c.HeyGenLowBalanceUSDThreshold <= 1000000 && c.HeyGenRateUSDPerSec >= 0 && c.HeyGenRateUSDPerSec <= 100) {
+		return errors.New("digital_human: invalid heygen billing settings")
+	}
+	if (c.ViduEnabled || len(c.C1Providers) > 0) && (len(c.C1Providers) != 1 || c.C1Providers[0] != "vidu") {
+		return errors.New("digital_human: invalid C1 provider chain")
+	}
+	if !validDHURL(c.ViduBaseURL, true) || (c.ViduModel != "" && !dhModelPath.MatchString(c.ViduModel)) {
+		return errors.New("digital_human: invalid vidu origin or model")
+	}
+	switch c.ViduDefaultResolution {
+	case "", "540p", "720p", "1080p":
+	default:
+		return errors.New("digital_human: invalid vidu resolution")
+	}
+	for _, limit := range []struct{ value, max int }{{c.ViduTimeoutSeconds, 10800}, {c.ViduCooldownSeconds, 86400}, {c.ViduPollIntervalMillis, 60000}} {
+		if (c.ViduEnabled || limit.value != 0) && (limit.value < 1 || limit.value > limit.max) {
+			return errors.New("digital_human: vidu timing out of range")
+		}
+	}
+	if !(c.ViduLowCreditsThreshold >= 0 && c.ViduLowCreditsThreshold <= 10000000 && c.ViduCreditCNYRate >= 0 && c.ViduCreditCNYRate <= 100) {
+		return errors.New("digital_human: invalid vidu credit settings")
 	}
 	if !validDHURL(c.ColabBaseURL, true) || !validDHURL(c.RunningHubBaseURL, true) || !validDHURL(c.AI302BaseURL, true) || !validDHURL(c.ModalEndpointURL, false) || !validDHURL(c.ModalBillingEndpointURL, false) || !validDHURL(c.PPIOEndpointURL, false) || !validDHURL(c.ColabLatentSyncBundleURL, false) {
 		return errors.New("digital_human: invalid HTTPS origin or endpoint")

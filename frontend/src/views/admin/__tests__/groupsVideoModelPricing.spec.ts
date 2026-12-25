@@ -46,16 +46,18 @@ describe('Grok video model pricing form', () => {
     })
   })
 
-  it('appends and serializes digital human 3-tier default prices with readable labels', () => {
+  it('appends and serializes digital human 5-tier default prices with readable labels', () => {
     const form = createVideoModelPricesForm()
     appendDigitalHumanVideoPriceDefaults(form)
 
     const rows = videoModelPriceFamilyRows(form)
-    expect(rows.find((r) => r.key === 'dh-infinitetalk-fast')?.label).toContain('灵动口播档')
+    expect(rows.find((r) => r.key === 'dh-infinitetalk-fast')?.label).toContain('Pulse')
     expect(serializeVideoModelPrices(form)).toEqual({
       'dh-latentsync-lite': { '480p': 0.12 },
       'dh-infinitetalk-fast': { '480p': 0.18, '720p': 0.22, '1080p': 0.36 },
-      'dh-infinitetalk-pro': { '480p': 0.24, '720p': 0.32, '1080p': 0.48 }
+      'dh-infinitetalk-pro': { '480p': 0.24, '720p': 0.32, '1080p': 0.48 },
+      'dh-nova': { '480p': 0.24, '720p': 0.36, '1080p': 0.48 },
+      'dh-aria': { '1080p': 0.68 }
     })
   })
 })

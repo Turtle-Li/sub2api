@@ -99,6 +99,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-25：`main` 本地工作树将数字人公开目录统一为 Pulse / Aura / Echo / Nova / Aria。前三款 ID 不变；`dh-nova`（Vidu C1）与 `dh-aria`（HeyGen D1）均仅接受一张正面人像 + 音频，默认 1080p，渠道分别默认关闭；未提交、未推送、未发布。
+
 2026-12-25：`t3/digital-human-reliability-ingest` 为本地隔离开发，未推送、未执行生产迁移或发布。范围为数字人受理后续查、心跳接管、分段收口、东京票据中转（默认关）与上海同桶归档（S3 兼容 Copy，非缺失错误回退私有暂存读取，中继推送总预算 300s）；不调整前端、冻结边缘或生产记录。
 
 2026-12-22：`main` 已完成[数字人三档产品矩阵与跨云调度](../features/DIGITAL_HUMAN_DISPATCH.md)（含 Web 视频工作台、无限画布、模型广场、管理端定价、CLI/Skill、`digital_human_video_jobs` 迁移与 RunningHub 国际站 V2V/I2V OpenAPI v2 真机闭环验收），合入 `main` 待生产发布；默认关闭，不改变下表生产状态。
@@ -210,6 +212,7 @@ sub2api-src/
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 团队报表与对账 | 留 Core | `team_wallet_ledger`、`team_budget_counters`、`team_usage_attributions` | 不新增服务 | `backend/migrations/team_cli_media_attribution_backfill_migration_test.go`、`backend/internal/repository/{cli_team_attribution,team_reconciliation}_test.go`；未做线上 E2E | 未发布 | 保留原扣费与预算规则 |
+| 数字人 C1 / D1 | 留 Core | `digital_human_video_jobs`、`video_studio_jobs`、`video_studio_price_directory` | 复用现有调度、归档与账本 | 单一前向迁移 `fork_202612250200_digital_human_nova_aria.sql`，本阶段仅本地模拟测试，未执行实库迁移或付费请求 | 未发布 | 5–180 秒单段线性；Nova 540p/720p/1080p 为 0.24/0.36/0.48，Aria 仅 1080p 为 0.68 CNY/秒 |
 | 数字人媒体活动 | 留 Core | `media_activity_logs/hourly`、数字人任务与分段 | 复用调度器与现有活动 API | `digital_human_activity_observability_migration_test.go`、`digital_human_observability_test.go`、`MediaActivityPanel.spec.ts`；未验生产 | 未发布 | 保留受理回执、账本与恢复路径 |
 | CLI OAuth 刷新 | Core + CLI | `cli_oauth_grants`、`cli_oauth_credentials` 留 Core | 无新增服务 | `backend/migrations/cli_oauth_migration_test.go`、`backend/internal/repository/cli_oauth_test.go`、`cli/internal/auth/refresh_recovery_test.go`；未跑实库 | 未发布 | 保留旧客户端无 attempt 时的重放吊销 |
 | 数字人三档产品矩阵与 A1/B1 调度 | 留 Core | `digital_human_video_jobs`、`digital_human_video_segments`、`digital_human_upload_receipts`（前向迁移至 `fork_202612250100`） | 独立跨云调度器（Colab/Modal/RunningHub），脱敏 Ops + Modal/RunningHub 心跳接管与对账 + 东京签名上传/上海 S3 Copy 与私有暂存回退 + 61–180s 防闪烁分段拼接引擎 | [离线/RunningHub/Colab/对账/真 FFmpeg 拼接单测](../../backend/internal/service/digital_human_reconciler_stitcher_test.go)、[迁移测试](../../backend/migrations/digital_human_video_jobs_migration_test.go)、CLI 护栏、前端数字人用例（全量 Vitest 有基线失败） | 本轮修复未发布；先验证 PostgreSQL 前向迁移与领取、归档、结算事务 | 复用 VideoStudio 钱包冻结/结算、`MediaCloud`（每次尝试重签，3h TTL）、现有飞书告警与 `asset://` 体系 |
@@ -238,6 +241,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- Nova / Aria 启用前核对[官方参数与本地契约差异](../features/DIGITAL_HUMAN_DISPATCH.md)、Aria 单图限制与无回执 422 退款、隔离库长片结算与蓝绿凭据继承。实际联调及发布须另批。
 
 - 团队报表已独立审核，集成后仍待发布授权；发布前在隔离 PostgreSQL 核验回填前后流水、预算及余额不变，留意新旧 Core 并存期间旧实例结算的归因缺口。不得重放扣费或重跑历史迁移。
 - 数字人活动切换前须另批验证历史桶、查询计划和迁移锁耗时；先上 `fork_202612250010`，再切换 Core。旧调度器无状态接口时允许只显示候选卡池；不得用推理提交探活。

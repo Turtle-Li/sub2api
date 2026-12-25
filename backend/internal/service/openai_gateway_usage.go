@@ -546,8 +546,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
-		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionOrDefault(result.VideoResolution))
-		videoDurationSeconds := normalizeVideoBillingDurationForModel(firstUsageBillingModel(billingModels), result.VideoDurationSeconds)
+		videoModel := firstUsageBillingModel(billingModels)
+		usageLog.VideoResolution = optionalTrimmedStringPtr(videoBillingResolutionForModel(videoModel, result.VideoResolution))
+		videoDurationSeconds := normalizeVideoBillingDurationForModel(videoModel, result.VideoDurationSeconds)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
@@ -1212,11 +1213,11 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		}
 		return s.billingService.CalculateVideoCost(billingModel, tier, videoCount, result.VideoDurationSeconds, key.Group.VideoPriceConfig(), multiplier)
 	}
-	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
+	resolution := videoBillingResolutionForModel(billingModel, result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
 	billedSeconds := float64(durationSeconds)
 	if IsDigitalHumanVideoModel(billingModel) {
-		longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+		longThreshold, longMult := digitalHumanPricingParams(s.cfg, billingModel)
 		billedSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, longThreshold, longMult)
 	}
 	videoUnits := float64(videoCount) * billedSeconds
@@ -1297,15 +1298,6 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 			return cost
 		}
 		logger.LegacyPrintf("service.openai_gateway", "Calculate video channel cost failed: %v", err)
-	}
-
-	if IsDigitalHumanVideoModel(billingModel) {
-		if rate := DigitalHumanDefaultRateForTier(billingModel, resolution); finitePositiveVideoCost(rate) {
-			cost := mediaUnitCost(rate*videoUnits, multiplier)
-			cost.BillingMode = string(BillingModeVideo)
-			s.billingService.settleCost(cost)
-			return cost
-		}
 	}
 
 	return s.billingService.calculateVideoCostFloat(billingModel, resolution, videoCount, billedSeconds, groupConfig, multiplier)

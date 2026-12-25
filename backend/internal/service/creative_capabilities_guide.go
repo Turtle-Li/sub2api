@@ -185,13 +185,12 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		}
 	case MediaStudioVideo:
 		if spec, ok := DigitalHumanModelSpecFor(id); ok {
-			g = capabilityModelGuide{
-				Label:       spec.Label,
-				Tags:        slices.Clone(spec.Tags),
-				BestFor:     spec.BestFor,
-				Recommended: spec.Recommended,
-			}
-			break
+			// Keep the five selection guides and input limits identical to the public cards.
+			m.Label, m.Tags, m.BestFor = spec.Label, slices.Clone(spec.Tags), spec.BestFor
+			m.Recommended, m.DisplayPriority = spec.Recommended, spec.DisplayPriority
+			m.SupportsPlateVideo, m.SupportsPortraitImage = spec.SupportsPlateVideo, spec.SupportsPortraitImage
+			m.DefaultSize, m.DefaultCropMode = spec.DefaultSize, spec.DefaultCropMode
+			return
 		}
 		switch id {
 		case CCVideoModel:

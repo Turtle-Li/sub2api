@@ -71,7 +71,7 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 	if observe != nil {
 		observe(DigitalHumanAttemptEvent{Phase: "preparing"})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind))
+	ctx, cancel := context.WithTimeout(context.Background(), s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind, job.Model))
 	var heartbeat sync.WaitGroup
 	defer heartbeat.Wait() // Join after cancellation, before closing the observation queue.
 	defer cancel()
@@ -164,7 +164,7 @@ func (s *OpenAIGatewayService) executeDigitalHumanJob(repo DigitalHumanVideoJobR
 		return
 	}
 	threshold, _ := digitalHumanLongClipParams(s.cfg)
-	segmented := job.Seconds > min(60, threshold)
+	segmented := !digitalHumanNativeLongClipModel(job.Model) && job.Seconds > min(60, threshold)
 	if segmented {
 		select {
 		case dhScratchSlots <- struct{}{}:

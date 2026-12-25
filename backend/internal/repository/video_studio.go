@@ -18,7 +18,7 @@ func (r *apiKeyRepository) HasBoundCCVideoHistory(ctx context.Context, user, key
 }
 
 const (
-	videoStudioLegacySQL      = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro'`
+	videoStudioLegacySQL      = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','dh-latentsync-lite','dh-infinitetalk-fast','dh-infinitetalk-pro','dh-nova','dh-aria'`
 	videoStudioKnownModelsSQL = `SELECT unnest(ARRAY[` + videoStudioLegacySQL + `]) UNION ALL SELECT model_id FROM video_model_registry_models WHERE status IN ('active','canary')`
 	videoStudioNonHiAPISQL    = videoStudioKnownModelsSQL + ` AND model_id<>'seedance-2.0-mini'`
 )

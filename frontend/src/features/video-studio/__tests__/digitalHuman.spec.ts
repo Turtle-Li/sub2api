@@ -47,10 +47,10 @@ vi.mock('@/api/digitalAsset', async (importOriginal) => {
   }
 })
 
-function buildPerSecTable(rate: number): Record<string, number> {
+function buildPerSecTable(rate: number, multiplier = 1.25): Record<string, number> {
   const out: Record<string, number> = {}
   for (let s = 5; s <= 180; s += 1) {
-    const effective = s <= 60 ? s : 60 + (s - 60) * 1.25
+    const effective = s <= 60 ? s : 60 + (s - 60) * multiplier
     out[String(s)] = Number((rate * effective).toFixed(4))
   }
   return out
@@ -75,7 +75,7 @@ const standardModel: VideoModel = {
 const dhModels: VideoModel[] = [
   {
     id: 'dh-latentsync-lite',
-    label: '数字人 · 极速口型档',
+    label: '数字人 · Echo',
     provider: 'digital_human',
     min_seconds: 5,
     max_seconds: 180,
@@ -98,7 +98,7 @@ const dhModels: VideoModel[] = [
   },
   {
     id: 'dh-infinitetalk-fast',
-    label: '数字人 · 灵动口播档',
+    label: '数字人 · Pulse',
     provider: 'digital_human',
     recommended: true,
     min_seconds: 5,
@@ -129,7 +129,7 @@ const dhModels: VideoModel[] = [
   },
   {
     id: 'dh-infinitetalk-pro',
-    label: '数字人 · 旗舰精修档',
+    label: '数字人 · Aura',
     provider: 'digital_human',
     min_seconds: 5,
     max_seconds: 180,
@@ -158,6 +158,18 @@ const dhModels: VideoModel[] = [
     quote_id: '3'.repeat(64),
   },
 ]
+
+function nativeModel(id: 'dh-nova' | 'dh-aria'): VideoModel {
+  const nova = id === 'dh-nova'
+  const quotes = buildPerSecTable(nova ? 0.48 : 0.68, 1)
+  return {
+    ...dhModels[1], id, label: nova ? '数字人 · Nova' : '数字人 · Aria', recommended: false,
+    sizes: nova ? ['540p', '720p', '1080p'] : ['1080p'], crop_modes: ['none'], default_crop_mode: 'none',
+    supports_plate_video: nova ? false : undefined, supports_portrait_image: true, reference_kinds: ['image', 'audio'],
+    long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1, quotes,
+    size_quotes: nova ? { '540p': buildPerSecTable(0.24, 1), '720p': buildPerSecTable(0.36, 1), '1080p': quotes } : { '1080p': quotes },
+  }
+}
 
 function makeSyntheticWav(durationSeconds: number, sampleRate = 16000): ArrayBuffer {
   const bytesPerSample = 2
@@ -319,6 +331,53 @@ describe('VideoComposer Digital Human Tab', () => {
     })
   })
 
+  it('switches subjects in both directions and uses native resolution quotes above 60 seconds', async () => {
+    mocks.models.mockResolvedValue({ enabled: true, items: [standardModel, ...dhModels, nativeModel('dh-aria'), nativeModel('dh-nova')] })
+    const wrapper = mount(VideoComposer, {
+      props: { userId: 42, source: null, mobile: false, heldId: '', unconfirmed: false, failed: false, example: '示例', reserve: vi.fn() },
+      global: { stubs: { Icon: true, Teleport: false } },
+    })
+    await flushPromises()
+    const byId = (id: string) => wrapper.get('[data-testid="' + id + '"]')
+    await byId('vs-mode-tab-digital-human').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.dh-tier-title-wrap strong').map(el => el.text())).toEqual(['Pulse', 'Aura', 'Nova', 'Aria', 'Echo'])
+    await byId('dh-subject-asset-toggle').trigger('click')
+    await flushPromises()
+    await wrapper.get('.dh-asset-option').trigger('click')
+    expect(wrapper.text()).toContain('主播底片 A')
+    await byId('dh-tier-dh-nova').trigger('click')
+    expect(wrapper.text()).not.toContain('主播底片 A')
+    expect(byId('dh-input-mode-video').attributes('disabled')).toBeDefined()
+    expect(byId('dh-input-mode-image').attributes('aria-pressed')).toBe('true')
+    expect(byId('dh-size-1080p').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('.dh-crop-toggle').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dh-quality-switch"]').exists()).toBe(false)
+    await wrapper.get('.dh-est-range').setValue('120')
+    expect(wrapper.get('.vs-price strong').text()).toContain('57.6')
+    await byId('dh-size-540p').trigger('click')
+    expect(wrapper.get('.vs-price strong').text()).toContain('28.8')
+    await byId('dh-size-720p').trigger('click')
+    expect(wrapper.get('.vs-price strong').text()).toContain('43.2')
+    const input = byId('dh-subject-file-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['photo'], 'front.jpg', { type: 'image/jpeg' })] })
+    await input.trigger('change')
+    expect(wrapper.text()).toContain('front.jpg')
+    await byId('dh-tier-dh-aria').trigger('click')
+    expect(wrapper.text()).toContain('1080p 原生画幅直出')
+    expect(wrapper.text()).toContain('front.jpg')
+    await wrapper.get('.dh-est-range').setValue('120')
+    expect(wrapper.get('.vs-price strong').text()).toContain('81.6')
+    expect(byId('dh-native-clip-hint').text()).toContain('超过 60 秒不加价')
+    expect(wrapper.text()).not.toContain('×1.25')
+    await byId('dh-tier-dh-latentsync-lite').trigger('click')
+    expect(wrapper.text()).not.toContain('front.jpg')
+    expect(byId('dh-input-mode-video').attributes('aria-pressed')).toBe('true')
+    await wrapper.get('.dh-est-range').setValue('120')
+    expect(byId('dh-long-clip-hint').text()).toContain('×1.25')
+    wrapper.unmount()
+  })
+
   it('keeps a configured 1.0 multiplier on the 180s estimate and labels base rates', async () => {
     mocks.models.mockResolvedValueOnce({
       enabled: true,
@@ -335,13 +394,13 @@ describe('VideoComposer Digital Human Tab', () => {
     expect(estimate.attributes('max')).toBe('180')
     await estimate.setValue('180')
     await flushPromises()
-    expect(wrapper.get('[data-testid="dh-long-clip-hint"]').text()).toContain('×1 ')
+    expect(wrapper.find('[data-testid="dh-long-clip-hint"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('基础价')
     expect(wrapper.text()).not.toMatch(/×1\.25|InfiniteTalk|LatentSync/i)
     wrapper.unmount()
   })
 
-  it('switches to digital human tab, disables single portrait on LatentSync, calculates audio cost and submits typed media', async () => {
+  it('switches to digital human tab, disables single portrait on Echo, calculates audio cost and submits typed media', async () => {
     const reserve = vi.fn()
     mocks.create.mockImplementation(async (body: { request_id: string; model: string; seconds: number; size: string }) => ({
       id: body.request_id,

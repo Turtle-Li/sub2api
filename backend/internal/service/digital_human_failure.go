@@ -25,7 +25,7 @@ func dhSafeUpstreamCode(raw string) string {
 		return code
 	}
 	switch code {
-	case "MODAL_UPLOAD_TIMEOUT", "MODAL_FUNCTION_TIMEOUT", "MODAL_UPLOAD_FAILED", "MODAL_DOWNLOAD_TIMEOUT", "MODAL_DOWNLOAD_FAILED", "MODAL_INFERENCE_FAILED", "MODAL_FUNCTION_FAILED", "MODAL_RUNTIME_ERROR", "MODAL_WORKER_ERROR", "MODAL_OOM", "MODAL_LOST", "MODAL_OUTPUT_INVALID", "MODAL_NO_OUTPUT", "MODAL_OUTPUT_MISSING", "MODAL_REMOTE_ERROR", "MODAL_INPUT_INVALID", "MODAL_INVALID_INPUT", "MODAL_GPU_OOM", "MODAL_CUDA_OOM", "MODAL_INTERNAL_ERROR", "MODAL_UPLOAD_ERROR", "MODAL_DOWNLOAD_ERROR", "MODAL_INFERENCE_TIMEOUT", "MODAL_BOOT_TIMEOUT", "MODAL_FUNCTION_ERROR", "MODAL_WORKER_FAILED", "CUDA_OOM", "UPLOAD_TIMEOUT", "DOWNLOAD_TIMEOUT", "NO_OUTPUT":
+	case "HEYGEN_FAILED", "MODAL_UPLOAD_TIMEOUT", "MODAL_FUNCTION_TIMEOUT", "MODAL_UPLOAD_FAILED", "MODAL_DOWNLOAD_TIMEOUT", "MODAL_DOWNLOAD_FAILED", "MODAL_INFERENCE_FAILED", "MODAL_FUNCTION_FAILED", "MODAL_RUNTIME_ERROR", "MODAL_WORKER_ERROR", "MODAL_OOM", "MODAL_LOST", "MODAL_OUTPUT_INVALID", "MODAL_NO_OUTPUT", "MODAL_OUTPUT_MISSING", "MODAL_REMOTE_ERROR", "MODAL_INPUT_INVALID", "MODAL_INVALID_INPUT", "MODAL_GPU_OOM", "MODAL_CUDA_OOM", "MODAL_INTERNAL_ERROR", "MODAL_UPLOAD_ERROR", "MODAL_DOWNLOAD_ERROR", "MODAL_INFERENCE_TIMEOUT", "MODAL_BOOT_TIMEOUT", "MODAL_FUNCTION_ERROR", "MODAL_WORKER_FAILED", "CUDA_OOM", "UPLOAD_TIMEOUT", "DOWNLOAD_TIMEOUT", "NO_OUTPUT":
 		return code
 	}
 	return ""
@@ -69,10 +69,10 @@ func (e *DigitalHumanError) normalize() {
 	}
 	code := strings.ToUpper(e.Code)
 	switch {
-	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST", code == "MODAL_NO_FACE_DETECTED":
+	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST", code == "MODAL_NO_FACE_DETECTED", code == "AUDIT_REJECTED":
 		e.Category = "user_input"
 	case code == "MODAL_SUBMIT_FAILED", code == "MODAL_QUERY_UNAVAILABLE", code == "MODAL_STATE_UNAVAILABLE", code == "MODAL_PIPELINE_UNAVAILABLE", code == "MODAL_WEIGHTS_NOT_READY", code == "COLAB_DH_DUPLICATE",
-		code == "429", code == "503", code == "BOOT_503", code == "SUBMIT_REJECTED", strings.Contains(code, "CAPACITY"), strings.Contains(code, "QUOTA"), strings.Contains(code, "OVERLOAD"), strings.Contains(code, "BACKPRESSURE"), strings.Contains(code, "RATE_LIMIT"), strings.Contains(code, "BUDGET"):
+		code == "CREDIT_INSUFFICIENT", code == "429", code == "503", code == "BOOT_503", code == "SUBMIT_REJECTED", strings.Contains(code, "CAPACITY"), strings.Contains(code, "QUOTA"), strings.Contains(code, "OVERLOAD"), strings.Contains(code, "BACKPRESSURE"), strings.Contains(code, "RATE_LIMIT"), strings.Contains(code, "BUDGET"):
 		e.Category = "upstream_capacity"
 	case strings.Contains(code, "UPLOAD"), strings.Contains(code, "DOWNLOAD"), strings.Contains(code, "TRANSPORT"), code == "POLL_TIMEOUT", code == "UNREACHABLE", strings.Contains(e.Stage, "upload"), strings.Contains(e.Stage, "download"):
 		e.Category = "transfer_network"

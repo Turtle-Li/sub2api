@@ -150,6 +150,12 @@ func (s *ccJourneyCLI) CanFundCLI(_ context.Context, id int64, amount float64, b
 func TestCLIDigitalHumanModelLimits(t *testing.T) {
 	h, _, _, _ := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, service.GoodPutH3Model)
 	h.cfg.DigitalHuman.Enabled = true
+	h.cfg.DigitalHuman.ViduEnabled = true
+	h.cfg.DigitalHuman.ViduBaseURL = "https://api.vidu.cn"
+	h.cfg.DigitalHuman.ViduAPIKey = "vidu-test-key"
+	h.cfg.DigitalHuman.HeyGenEnabled = true
+	h.cfg.DigitalHuman.HeyGenBaseURL = "https://api.heygen.com"
+	h.cfg.DigitalHuman.HeyGenAPIKey = "heygen-test-key"
 	k, _, _, _ := studioJourney(t, h, service.DigitalHumanModelLatentSyncLite)
 	k.Group.AllowImageGeneration = true
 	k.Group.ModelAllowlist.Models = service.DigitalHumanModels()

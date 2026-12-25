@@ -131,7 +131,7 @@ func TestGuideTopics(t *testing.T) {
 		if r.URL.Path != "/cli/skill.md" || r.Header.Get("Authorization") != "" {
 			t.Error("invalid guide request")
 		}
-		if r.URL.Query().Get("topic") == "media" {
+		if r.URL.Query().Get("topic") == "media" || r.URL.Query().Get("topic") == "digital_human" {
 			http.Error(w, "unavailable", 503)
 			return
 		}
@@ -157,6 +157,12 @@ func TestGuideTopics(t *testing.T) {
 	if !strings.Contains(out, "ttapi video") {
 		t.Fatal(out)
 	}
+	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "digital_human", "--base-url", srv.URL)
+	for _, token := range []string{"Pulse", "Aura", "Echo", "Nova", "Aria", "--model dh-nova --size 1080p --ref-image", "--model dh-aria --size 1080p --ref-image", "超过 60 秒不加价"} {
+		if !strings.Contains(out, token) {
+			t.Fatalf("missing digital human guidance: %s", token)
+		}
+	}
 	// Legacy server without X-TTAPI-Skill-Revision must fall back to embedded topic doc.
 	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "director", "--base-url", srv.URL)
 	if !strings.Contains(out, "ttapi director") || strings.Contains(out, "legacy-main-doc") {
@@ -178,7 +184,7 @@ func TestGuideTopics(t *testing.T) {
 	}
 	t.Setenv("TTAPI_BASE_URL", "")
 	runSkillCLI(t, a, 1, "guide", "--topic", "../bad", "--base-url", srv.URL, "--json")
-	if calls.Load() != 3 {
+	if calls.Load() != 4 {
 		t.Fatal(calls.Load())
 	}
 }
@@ -206,8 +212,8 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 				case "/api/v1/cli/v1/capabilities", "/api/v1/cli/v1/me":
 					w.Header().Set("X-TTAPI-CLI-Min-Version", "8.0.0")
 					w.Header().Set("X-TTAPI-CLI-Latest", "9.0.0")
-					w.Header().Set("X-TTAPI-Skill-Revision", "9")
-					w.Header().Set("X-TTAPI-Skill-Min-Revision", "9")
+					w.Header().Set("X-TTAPI-Skill-Revision", "10")
+					w.Header().Set("X-TTAPI-Skill-Min-Revision", "10")
 					if scenario == "business error" {
 						w.WriteHeader(403)
 						fmt.Fprint(w, `{"error":"forbidden"}`)
@@ -224,7 +230,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 						return
 					}
 					b := strings.ReplaceAll(string(ttapiskill.SkillMD), "<TTAPI_BASE_URL>", "https://studio.example.com")
-					b = strings.Replace(b, `skill_revision: "8"`, `skill_revision: "9"`, 1)
+					b = strings.Replace(b, `skill_revision: "9"`, `skill_revision: "10"`, 1)
 					if scenario == "approval" {
 						b = strings.Replace(b, "name: ttapi-creative", "name: renamed", 1)
 					}
@@ -253,7 +259,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if scenario == "success" && s.MinRevision() != 9 || scenario == "failure" && s.Remote.FailCount != 1 {
+			if scenario == "success" && s.MinRevision() != 10 || scenario == "failure" && s.Remote.FailCount != 1 {
 				t.Fatal(s)
 			}
 			if scenario == "approval" {
@@ -340,7 +346,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		b := strings.ReplaceAll(string(ttapiskill.SkillMD), "<TTAPI_BASE_URL>", "https://studio.example.com")
-		fmt.Fprint(w, strings.Replace(b, `skill_revision: "8"`, `skill_revision: "9"`, 1))
+		fmt.Fprint(w, strings.Replace(b, `skill_revision: "9"`, `skill_revision: "10"`, 1))
 	}))
 	defer srv.Close()
 	t.Setenv("TTAPI_BASE_URL", srv.URL)
@@ -353,7 +359,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "skill", "sync", "--base-url", srv.URL, "--json")
-	if !strings.Contains(out, `"revision": 9`) {
+	if !strings.Contains(out, `"revision": 10`) {
 		t.Fatal(out)
 	}
 	t.Setenv("TTAPI_BASE_URL", "https://ignored.invalid")
@@ -365,7 +371,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 
 func TestOfflineInstallEmitsSyncNoticeOnBusinessCall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-TTAPI-Skill-Revision", "8")
+		w.Header().Set("X-TTAPI-Skill-Revision", "9")
 		w.Header().Set("X-TTAPI-Skill-Min-Revision", "1")
 		fmt.Fprint(w, `{"code":0,"data":{"ok":true}}`)
 	}))

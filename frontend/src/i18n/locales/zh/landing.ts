@@ -203,7 +203,7 @@ export default {
         },
         video: {
           title: 'AI 视频与数字人工作台',
-          desc: '聚合 Seedance 2.6、Kling 4.5、MiniMax H3、Muse Video 2 与数字人口播三档模型，覆盖文生视频、首尾帧运镜与 5–180s 精准对口型。'
+          desc: '聚合 Seedance 2.6、Kling 4.5、MiniMax H3、Muse Video 2 与五款数字人口播模型，覆盖文生视频、首尾帧运镜与 5–180s 精准对口型。'
         },
         image: {
           title: '多模型生图与超分',
@@ -356,7 +356,7 @@ export default {
         },
         digitalHuman: {
           title: '数字人口播与对口型',
-          desc: '灵动口播、旗舰精修与极速口型三档，支持底片与单图 5–180s 口播'
+          desc: '用底片或单张人像制作 5–180 秒口播，支持原生 1080p 输出'
         },
         audio: {
           title: '语音、声纹与配乐',

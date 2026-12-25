@@ -1079,7 +1079,7 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 				MaxReferenceVideos: maxRefVid,
 				Official:           mat.Official,
 			}
-			applyDigitalHumanCatalogMetadata(&item)
+			applyDigitalHumanCatalogMetadata(&item, s.openAIGateway.cfg)
 			byID[modelKey] = item
 			order = append(order, modelKey)
 		}
@@ -1093,7 +1093,7 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 	return out
 }
 
-func applyDigitalHumanCatalogMetadata(item *PublicVideoModel) {
+func applyDigitalHumanCatalogMetadata(item *PublicVideoModel, cfg *config.Config) {
 	if item == nil {
 		return
 	}
@@ -1104,8 +1104,7 @@ func applyDigitalHumanCatalogMetadata(item *PublicVideoModel) {
 	item.Category = VideoLaneDigitalHuman
 	item.SupportsPlateVideo = spec.SupportsPlateVideo
 	item.SupportsPortraitImage = spec.SupportsPortraitImage
-	item.LongClipThresholdSeconds = DigitalHumanLongClipThresholdSeconds
-	item.LongClipSurchargeMultiplier = DigitalHumanLongClipSurchargeMultiplier
+	item.LongClipThresholdSeconds, item.LongClipSurchargeMultiplier = digitalHumanPricingParams(cfg, item.ID)
 	if item.BestFor == "" {
 		item.BestFor = spec.BestFor
 	}

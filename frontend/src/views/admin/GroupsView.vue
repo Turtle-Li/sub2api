@@ -1149,7 +1149,7 @@
                 data-testid="create-append-digital-human-prices"
                 @click="appendDigitalHumanVideoPriceDefaults(createForm.video_model_prices)"
               >
-                + 加载数字人 3 档默认价
+                + 加载数字人 5 档默认价
               </button>
             </div>
             <div class="mt-3 space-y-3">
@@ -2786,7 +2786,7 @@
                 data-testid="edit-append-digital-human-prices"
                 @click="appendDigitalHumanVideoPriceDefaults(editForm.video_model_prices)"
               >
-                + 加载数字人 3 档默认价
+                + 加载数字人 5 档默认价
               </button>
             </div>
             <div class="mt-3 space-y-3">

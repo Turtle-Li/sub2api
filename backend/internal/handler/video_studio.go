@@ -872,7 +872,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	if j.Status == "failed" && j.Receipt != "" && j.IsDigitalHumanLane() {
 		key, _ := middleware.GetAPIKeyFromContext(c)
 		if job, err := h.gatewayService.FindDigitalHumanVideoJob(c.Request.Context(), key, j.Receipt); err == nil && job != nil && job.State == "failed" && job.FailureCode != "" {
-			j.Error = &service.VideoStudioJobError{Code: job.FailureCode, Message: job.FailureMessage}
+			j.Error = job.PublicFailure()
 		}
 	}
 	if j.Receipt == "" || j.Status == "expired" || j.Status == "failed" || (j.Status == "completed" && !j.BillingReview && (j.Model != service.MuseVideoModel || j.MediaObjectKey != "")) {

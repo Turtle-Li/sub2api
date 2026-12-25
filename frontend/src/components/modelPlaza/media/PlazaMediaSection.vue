@@ -138,6 +138,9 @@
                   <p class="mt-0.5 truncate font-mono text-[11px] text-gray-400 dark:text-zinc-500" :title="model.id">
                     {{ model.id }}
                   </p>
+                  <p v-if="isNativePortraitModel(model.id)" class="mt-1 text-xs text-teal-700 dark:text-teal-300">
+                    {{ t('modelCatalog.digitalHuman.nativePortrait') }}
+                  </p>
                   <p v-if="model.best_for" class="mt-1 text-xs text-gray-500 dark:text-zinc-400">
                     {{ model.best_for }}
                   </p>
@@ -224,7 +227,7 @@
                 {{ t('modelPlazaMedia.limits.portraitImage') }}
               </span>
               <span
-                v-else-if="model.limits.supports_plate_video && model.limits.supports_portrait_image === false"
+                v-else-if="model.limits.supports_plate_video && !model.limits.supports_portrait_image"
                 class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-white/[0.06]"
                 data-testid="plaza-limit-plate-only"
               >
@@ -272,6 +275,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
 import { useLocaleChange } from '@/composables/useLocaleChange'
 import {
   getModelPlazaMedia,

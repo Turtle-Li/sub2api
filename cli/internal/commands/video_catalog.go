@@ -37,9 +37,13 @@ type videoLimits struct {
 	maxPromptChars, maxReferences                          int
 }
 
+func isPortraitOnlyDigitalHuman(id string) bool {
+	return id == "dh-nova" || id == "dh-aria"
+}
+
 func isDigitalHumanCLIModel(id string) bool {
 	switch id {
-	case "dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro":
+	case "dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-nova", "dh-aria":
 		return true
 	default:
 		return false
@@ -48,9 +52,11 @@ func isDigitalHumanCLIModel(id string) bool {
 
 func legacyVideoLimits(id string) videoLimits {
 	if isDigitalHumanCLIModel(id) {
-		imgs := 1
+		imgs, videos := 1, 1
 		if id == "dh-latentsync-lite" {
 			imgs = 0
+		} else if isPortraitOnlyDigitalHuman(id) {
+			videos = 0
 		}
 		return videoLimits{
 			ccCLILimits: ccCLILimits{
@@ -60,7 +66,7 @@ func legacyVideoLimits(id string) videoLimits {
 				maxSeconds:       180,
 				images:           imgs,
 				audios:           1,
-				videos:           1,
+				videos:           videos,
 			},
 			supportsMedia:  true,
 			requireSeconds: false,

@@ -65,7 +65,7 @@ vi.mock('@/api/digitalAsset', async (importOriginal) => {
 
 function buildPerSecTable(rate: number): Record<string, number> {
   const out: Record<string, number> = {}
-  for (let s = 5; s <= 60; s += 1) {
+  for (let s = 5; s <= 180; s += 1) {
     out[String(s)] = Number((rate * s).toFixed(4))
   }
   return out
@@ -74,7 +74,7 @@ function buildPerSecTable(rate: number): Record<string, number> {
 const dhModels: VideoModel[] = [
   {
     id: 'dh-infinitetalk-fast',
-    label: '数字人 · 灵动口播档',
+    label: '数字人 · Pulse',
     provider: 'digital_human',
     recommended: true,
     min_seconds: 5,
@@ -102,7 +102,7 @@ const dhModels: VideoModel[] = [
   },
   {
     id: 'dh-latentsync-lite',
-    label: '数字人 · 极速口型档',
+    label: '数字人 · Echo',
     provider: 'digital_human',
     min_seconds: 5,
     max_seconds: 60,
@@ -188,6 +188,36 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
       size: body.size,
       created_at: new Date().toISOString(),
     }))
+  })
+
+  it('switches incompatible subjects on linked node changes and prices native 1080p linearly', async () => {
+    const native: VideoModel = {
+      ...dhModels[0], id: 'dh-nova', label: '数字人 · Nova', supports_plate_video: false, recommended: false,
+      max_seconds: 180, sizes: ['540p', '720p', '1080p'], long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
+      size_quotes: { '540p': buildPerSecTable(0.24), '720p': buildPerSecTable(0.36), '1080p': buildPerSecTable(0.48) },
+    }
+    mocks.models.mockResolvedValueOnce({ enabled: true, items: [...dhModels, native, { ...native, id: 'dh-aria', sizes: ['1080p'], supports_plate_video: undefined }] })
+    mocks.getAudioAsset.mockResolvedValueOnce({ duration_ms: 120000 })
+    const image: CanvasNodeDoc = { id: 'i', kind: 'image', x: 0, y: 0, image: { route: 0, batchId: 'b1', itemId: 'i1', index: 0 } }
+    const wrapper = mount(NodeDigitalHumanSection, { props: {
+      boardId: 'board-1', sourceNode: image,
+      node: { id: 'draft', kind: 'video-draft', x: 0, y: 0, voiceover_audio_id: '11111111-1111-4111-8111-111111111111' },
+    } })
+    await wrapper.get('[data-testid="canvas-dh-toggle"]').trigger('click')
+    await flushPromises()
+    const model = wrapper.get<HTMLSelectElement>('[data-testid="canvas-dh-model-select"]')
+    expect(model.get('option[value="dh-latentsync-lite"]').attributes('disabled')).toBeDefined()
+    await model.setValue('dh-nova')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="canvas-dh-size-select"]').element.value).toBe('1080p')
+    expect(wrapper.get('[data-testid="canvas-dh-quote"]').text()).toContain('¥57.6')
+    expect(wrapper.find('[data-testid="canvas-dh-avatar-crop"]').exists()).toBe(false)
+    await wrapper.setProps({ sourceNode: { id: 'v', kind: 'video', x: 0, y: 0, video_id: 'video' } })
+    expect(model.element.value).toBe('dh-infinitetalk-fast')
+    for (const id of ['dh-nova', 'dh-aria']) expect(model.get('option[value="' + id + '"]').attributes('disabled')).toBeDefined()
+    await model.setValue('dh-latentsync-lite')
+    await wrapper.setProps({ sourceNode: image })
+    expect(model.element.value).toBe('dh-infinitetalk-fast')
+    wrapper.unmount()
   })
 
   it('stays collapsed with zero network requests on mount, then binds and submits digital human job after explicit confirmation', async () => {

@@ -138,9 +138,10 @@ export function estimateVideoTierCost(
   if (!tier) return null
   const threshold = options?.longClipThresholdSeconds ?? 0
   const surcharge = options?.longClipSurchargeMultiplier ?? 1
-  const longFactor = threshold > 0 && surcharge > 1 && seconds > threshold ? surcharge : 1
+  // Only seconds beyond the threshold carry the long-clip surcharge.
+  const extraSeconds = threshold > 0 && surcharge > 1 ? Math.max(0, seconds - threshold) * (surcharge - 1) : 0
   const applyLongFactor = (amount: number): number =>
-    Math.round(amount * longFactor * 1e6) / 1e6
+    Math.round(amount * (1 + extraSeconds / Math.max(1, seconds)) * 1e6) / 1e6
 
   if (mode === 'per_video' && tier.price_per_video != null) {
     return tier.price_per_video

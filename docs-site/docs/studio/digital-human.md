@@ -3,7 +3,7 @@ id: studio-digital-human
 title: 数字人口播创作与调用指南
 category: 创意工作台
 module: studio
-summary: 完整介绍 TTAPI 三档数字人口播与对口型模型矩阵（dh-latentsync-lite / dh-infinitetalk-fast / dh-infinitetalk-pro）、万能视频底片拍摄与转存规范、单图直出说明、按秒定价以及 Web / CLI / API 调用示例。
+summary: Pulse、Aura、Nova、Aria 和 Echo 的输入要求、按秒定价、视频底片与单图用法，以及 Web、CLI 和 API 示例。
 keywords:
   - 数字人
   - 口播
@@ -13,35 +13,41 @@ keywords:
   - dh-latentsync-lite
   - dh-infinitetalk-fast
   - dh-infinitetalk-pro
+  - dh-nova
+  - dh-aria
   - 圆形画中画
 audience: all
-updated_at: 2026-12-22
+updated_at: 2026-12-25
 ai_kb: true
 faq_pairs:
-  - q: 数字人三档模型怎么选？支持单张照片吗？
-    a: 档位 1（dh-latentsync-lite）仅支持视频底片、价格最低，适合大批量底片换口型；档位 2（dh-infinitetalk-fast，默认推荐）与档位 3（dh-infinitetalk-pro）均同时支持万能视频底片与单张正面人像图直出。日常画中画口播推荐 dh-infinitetalk-fast，旗舰全画幅竖屏或极致零跳帧推荐 dh-infinitetalk-pro。
+  - q: 五款数字人模型怎么选？支持单张照片吗？
+    a: 默认选 Pulse，重视唇齿细节选 Aura，两者接受底片或人像。视频保留原画质选 Echo；单张照片需要动作控制选 Nova，需要讲师手势选 Aria。
   - q: 数字人如何计费？单次最长支持多少秒？
-    a: 按驱动音频向上取整秒数计费，最低 5 秒起计，单次最长支持 180 秒（超过 60 秒服务端会在静音换气点自动分段并采用无闪烁交叉融合无缝拼接，超出 60 秒部分默认按 ×1.25 阶梯计费），使用永久余额（或团队公账）预冻结并在成片归档后结算，任务明确失败自动全额退还冻结金额。
+    a: 按驱动音频时长向上取整，最低计 5 秒，单次最长 180 秒。Pulse、Aura、Echo 超过 60 秒自动分段拼接，仅超出部分按 ×1.25 计费。Nova、Aria 在 5–180 秒内单段直出，按秒线性计费，超过 60 秒不加价。
 ---
 
 # 数字人口播创作与调用指南
 
-TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带货口播与品牌虚拟主播场景，提供**三档透明按秒计费模型矩阵**，并与长期数字资产（`digital_human_plate` / `character_turnaround` / `audio_asset`）、[Video Studio](/studio/video-studio)、[无限画布](/studio/creative-canvas) 及 `ttapi` CLI 深度打通。
+TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带货口播与品牌虚拟主播场景，提供**五款按秒计费的模型**，并与长期数字资产（`digital_human_plate` / `character_turnaround` / `audio_asset`）、[Video Studio](/studio/video-studio)、[无限画布](/studio/creative-canvas) 及 `ttapi` CLI 深度打通。
 
-## 一、三档产品矩阵与定价
+## 一、五款模型与定价
 
-所有数字人模型均按**驱动音频向上取整秒数**计费（**最低 5 秒起计，单次最长 180 秒**；超过 60 秒自动静音分段无缝拼接，超出部分默认 ×1.25），费用以实时报价为准（后台支持按分组配置改价与倍率）：
+每次都需要一条驱动音频。以下是基础单价，实际费用以当前分组的实时报价为准。
 
-| 效果档位 | 模型 ID | 输入形态 | 清晰度与画幅选择 | 建议默认单价（CNY/秒） | 典型效果与场景 |
-| --- | --- | --- | --- | --- | --- |
-| 档位 1 · 极速口型档 | `dh-latentsync-lite` | **仅支持视频底片（V2V）** | 沿用原片画幅与清晰度（原片 1080p 即出 1080p） | ¥0.12 / 秒 | 仅重绘嘴部区域，完整保留原视频画质与构图，适合大批量低成本换台词 |
-| **档位 2 · 灵动口播档（推荐）** | `dh-infinitetalk-fast` | 视频底片（推荐）+ 单张人像图（I2V） | 标清：`480×480` / `448×832` / `832×480`<br>高清：`720×720` / `720×1280` / `1280×720`<br>（1:1 方形可选人像居中裁切或原构图） | 标清方形 ¥0.18<br>标清全画幅 / 高清方形 ¥0.22<br>720p 高清全画幅 ¥0.36 | 面部表情与头部自然微动、音画同步流畅，适合知识口播、短视频与画中画讲解 |
-| 档位 3 · 旗舰精修档 | `dh-infinitetalk-pro` | 视频底片（推荐）+ 单张人像图（I2V） | 标清：`480×480` / `448×832` / `832×480`<br>高清：`720×720` / `720×1280` / `1280×720`<br>（1:1 方形可选人像居中裁切或原构图） | 标清方形 ¥0.24<br>标清全画幅 / 高清方形 ¥0.32<br>720p 高清全画幅 ¥0.48 | 高精度精修唇齿纹理与光影细节、长段口播稳定无跳帧，适合商业主推与课程正片 |
+| 模型 | 模型 ID | 人物素材（二选一时只传一种） | 输出规格 | 默认价（元/秒） |
+| --- | --- | --- | --- | --- |
+| Pulse · 默认推荐 | `dh-infinitetalk-fast` | 底片或单张人像 | 标清方形 / 标清横竖屏或高清方形 / 高清横竖屏 | 0.18 / 0.22 / 0.36 |
+| Aura · 细腻稳态 | `dh-infinitetalk-pro` | 底片或单张人像 | 同 Pulse，注重唇齿和光影细节 | 0.24 / 0.32 / 0.48 |
+| Nova · 动作控制 | `dh-nova` | 仅单张人像 | 540p / 720p / 1080p（默认） | 0.24 / 0.36 / 0.48 |
+| Aria · 讲解手势 | `dh-aria` | 仅单张人像 | 仅 1080p | 0.68 |
+| Echo · 原画质 | `dh-latentsync-lite` | 仅视频底片 | `original`，沿用原片分辨率和构图 | 0.12 |
+
+Pulse 和 Aura 标清支持 `480x480`、`448x832`、`832x480`，高清支持 `720x720`、`720x1280`、`1280x720`。只有方形输出可选 `avatar_square` 人像居中裁切；横竖屏使用 `none`。
 
 ::: tip 计费与结算保障
 - 数字人仅使用**永久余额**（或已授权团队公账），不支持赠金抵扣。
 - 提交前系统预冻结对应秒数费用，生成完成并归档至私有云存储后扣款结算；明确失败时自动全额退还。
-- 单次驱动音频支持 **5–180 秒**：60 秒以内按基础按秒单价直出；超过 60 秒自动在自然静音/换气处切分并用连续底片（或尾帧接力）与亮度对齐交叉融合无缝拼接，超出 60 秒部分默认按 ×1.25 计费。超过 180 秒建议分段配音后在无限画布中合片导出。
+- 按驱动音频时长向上取整，最低计 5 秒，单次最长 180 秒。Pulse、Aura、Echo 超过 60 秒自动分段拼接，仅超出部分按 ×1.25 计费。Nova、Aria 在 5–180 秒内单段直出，按秒线性计费，超过 60 秒不加价。例如 120 秒口播，Pulse 标清方形为 0.18 × (60 + 60 × 1.25) = 24.30 元，Nova 1080p 为 0.48 × 120 = 57.60 元。
 :::
 
 ## 二、输入形态：万能视频底片（推荐） vs 单图直出
@@ -52,7 +58,7 @@ TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带�
 **拍摄 / 生成规范建议：**
 - **人物居中、正面平视**：人脸占比适中，头部轻微自然呼吸与眨眼即可，避免大幅转身、低头或频繁手部遮挡嘴部。
 - **光线均匀、背景简洁**：避免逆光剪影或剧烈频闪背景，确保面部轮廓清晰。
-- **静音或闭嘴微动**：实拍时保持自然放松、嘴巴微闭或轻微笑意，不要大声念无关台词，口型贴合度最高。
+- **自然口播**：正面看镜头，保持自然的嘴部动作和眨眼，避免长时间闭嘴或遮住嘴部。
 - **推荐格式**：MP4 / WebM，25fps，清晰度 480p–1080p 均可。
 
 **一键转存为长期底片资产：**
@@ -65,8 +71,8 @@ TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带�
   ttapi assets create --type digital_human_plate --name "实拍主播底片" --file ./anchor_plate.mp4 --slot plate_video --json
   ```
 
-### 2. 零门槛补充：单张正面人像图直出（I2V）
-- **适用档位**：`dh-infinitetalk-fast` 与 `dh-infinitetalk-pro` 原生支持单张正面高清人像图直出；`dh-latentsync-lite` 仅支持视频底片。
+### 2. 单张正面人像图直出（I2V）
+- Pulse、Aura 支持单图和视频底片，Echo 仅支持视频底片。Nova、Aria 只接受一张正面人像（`--ref-image`）和一条驱动音频（`--ref-audio`），不接收视频底片。默认 1080p，保留人像原始宽高比；`--crop-mode` 可省略或填 `none`。`--prompt` 可选，用于描述动作，不代替台词音频。
 - **素材要求**：清晰正面半身或胸像（PNG/JPEG/WebP），无遮挡五官、光线自然，可直接引用角色三视图资产 `asset://<id>#front` 或人像底图 `asset://<id>#portrait_image`。
 - **使用建议**：新手试稿与快速验证推荐单图直出；长期高频商用口播推荐沉淀万能视频底片。
 
@@ -74,8 +80,8 @@ TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带�
 
 1. **Video Studio「数字人口播」模式**：
    - 打开 **Video Studio**，切换到顶部的 **「数字人口播」** Tab；
-   - 选择 3 档之一，上传或从长期资产库一键选取 **视频底片 / 正面人像图**，并上传或从 **音频资产（TTS）** 选取驱动音频；
-   - 选完音频后前端即时显示音频秒数与预估费用，可自由选择 **标清流畅 / 高清精锐（720p）** 清晰度以及 **9:16 竖屏 / 16:9 横屏 / 1:1 方形** 画幅（选 1:1 方形时可按需开关人像居中裁切以适配圆形画中画）；
+   - 从当前账号可用的模型中选择一款，上传或从长期资产库一键选取 **视频底片 / 正面人像图**，并上传或从 **音频资产（TTS）** 选取驱动音频；
+   - 选完音频后查看计费秒数与预估费用。Pulse 和 Aura 可选清晰度、画幅与方形裁切；Nova 可选分辨率，Aria 固定 1080p，Echo 沿用原片画幅。
    - 成片支持直接播放、**小圆形框贴片预览切换**、原片下载及一键转存长期资产。
 2. **无限画布（Creative Canvas）节点串联**：
    - 在画布中可直接新建数字人口播草稿节点，或将上游「角色图 / 底片视频节点」与「TTS 配音音频」连入数字人节点，一键批量生成口播片段并接入整条短片合片导出流水线。
@@ -111,7 +117,7 @@ ttapi video generate \
   --json
 ```
 
-### 3. CLI 单张人像图 + 旗舰全画幅竖屏（448×832）
+### 3. CLI 单张人像图 + Aura 全画幅竖屏（448×832）
 ```sh
 ttapi video quote \
   --model dh-infinitetalk-pro \
@@ -132,17 +138,43 @@ ttapi video generate \
   --json
 ```
 
-### 4. JSON API 请求体结构（`POST /api/v1/cli/v1/video/jobs/quote` 与 `/video/jobs`）
+### 4. CLI 单图原生 1080p
+
+Nova：真人或虚拟角色，按提示调整动作。可把两条命令的分辨率同时改成 540p 或 720p。
+
+```sh
+ttapi video quote --model dh-nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --json
+# 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
+ttapi video generate --model dh-nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --quote-id "$pricing_revision" --out ./nova.mp4 --json
+```
+
+Aria：固定机位的半身讲解，选择手部清晰可见的照片。只支持 1080p。
+
+```sh
+ttapi video quote --model dh-aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --json
+# 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
+ttapi video generate --model dh-aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --quote-id "$pricing_revision" --out ./aria.mp4 --json
+```
+
+### 5. JSON API 报价与提交
+
+先向 `POST /api/v1/cli/v1/video/jobs/quote` 发送以下请求体（替换为自己的资产 ID）。选择 Aria 时将 `model` 改为 `dh-aria`，重新报价。确认费用后，在相同请求体中增加 `quote_id`（本次 `pricing_revision`）和 `request_id`（新的小写 UUID v4），再向 `POST /api/v1/cli/v1/video/jobs` 提交。
+
 ```json
 {
-  "model": "dh-infinitetalk-fast",
-  "size": "480x480",
-  "crop_mode": "avatar_square",
-  "quote_id": "<64-hex pricing_revision>",
-  "request_id": "<lowercase-uuid-v4>",
+  "model": "dh-nova",
+  "size": "1080p",
+  "crop_mode": "none",
+  "prompt": "面向镜头微笑，讲到重点时轻轻点头",
   "media": [
-    { "type": "reference_video", "url": "asset://da_dh_xxx#plate_video" },
-    { "type": "reference_audio", "url": "asset://da_au_xxx#audio_file" }
+    {
+      "type": "reference_image",
+      "url": "asset://da_ct_xxx#front"
+    },
+    {
+      "type": "reference_audio",
+      "url": "asset://da_au_xxx#audio_file"
+    }
   ]
 }
 ```

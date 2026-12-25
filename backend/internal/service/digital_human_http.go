@@ -70,6 +70,9 @@ var dhAllowedLogErrorCodes = map[string]struct{}{
 	"GATEWAY_TIMEOUT":            {},
 	"QUOTA_EXCEEDED":             {},
 	"NOT_FOUND":                  {},
+	"AUDIT_REJECTED":             {},
+	"CREDIT_INSUFFICIENT":        {},
+	"VIDU_FAILED":                {},
 }
 
 type dhAdapter struct {
@@ -100,6 +103,20 @@ func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
 	colab := c.ColabEnabled && c.ColabBaseURL != "" && (c.ColabToken != "" || colabLoader != nil)
 	rh := hasAnyRunningHubRoute(c)
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	viduTimeout, viduCooldown, viduPollMs := c.ViduTimeoutSeconds, c.ViduCooldownSeconds, c.ViduPollIntervalMillis
+	if viduTimeout <= 0 {
+		viduTimeout = 900
+	}
+	if viduCooldown <= 0 {
+		viduCooldown = 60
+	}
+	if viduPollMs <= 0 {
+		viduPollMs = 4000
+	}
+	heygenPollMs := c.HeyGenPollIntervalMillis
+	if heygenPollMs <= 0 {
+		heygenPollMs = 4000
+	}
 	providers := map[string]DigitalHumanProvider{}
 	for _, a := range []*dhAdapter{
 		{&c, "colab_l4", colab, DigitalHumanLatentSync, sec(c.ColabRequestTimeoutSeconds), sec(c.ColabL4CooldownSeconds), 0, 0, colabLoader, (*dhAdapter).colab},
@@ -107,6 +124,8 @@ func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
 		{&c, "modal", c.ModalEnabled && c.ModalEndpointURL != "" && c.ModalToken != "", "", sec(c.ModalTimeoutSeconds), sec(c.ModalCooldownSeconds), 0, 0, nil, (*dhAdapter).modal},
 		{&c, "runninghub", rh, "", sec(c.RunningHubTimeoutSeconds), sec(c.RunningHubCooldownSeconds), 0, 0, nil, (*dhAdapter).runningHub},
 		{&c, "ppio", c.PPIOEnabled && c.PPIOEndpointURL != "" && c.PPIOAPIKey != "", "", sec(c.PPIOTimeoutSeconds), sec(c.PPIOCooldownSeconds), 0, 0, nil, (*dhAdapter).ppio},
+		{&c, "heygen", heygenReady(c), DigitalHumanHeyGenAvatar6, sec(c.HeyGenTimeoutSeconds), sec(c.HeyGenCooldownSeconds), time.Duration(heygenPollMs) * time.Millisecond, 10 * time.Minute, nil, (*dhAdapter).heygen},
+		{&c, "vidu", c.ViduEnabled && c.ViduBaseURL != "" && strings.TrimSpace(c.ViduAPIKey) != "", DigitalHumanViduS3, sec(viduTimeout), sec(viduCooldown), time.Duration(viduPollMs) * time.Millisecond, 10 * time.Minute, nil, (*dhAdapter).vidu},
 		{&c, "ai302", c.AI302Enabled && c.AI302BaseURL != "" && c.AI302APIKey != "", DigitalHumanInfiniteTalk, sec(c.AI302TimeoutSeconds), 0, 0, 0, nil, (*dhAdapter).ai302},
 	} {
 		providers[a.name] = a
@@ -117,6 +136,9 @@ func dhProviders(c config.DigitalHumanConfig) map[string]DigitalHumanProvider {
 func (a *dhAdapter) Name() string  { return a.name }
 func (a *dhAdapter) Enabled() bool { return a.cfg.Enabled && a.enabled }
 func (a *dhAdapter) SupportsEngine(e DigitalHumanEngine) bool {
+	if e == DigitalHumanViduS3 || e == DigitalHumanHeyGenAvatar6 {
+		return a.engine == e
+	}
 	return (e == DigitalHumanLatentSync || e == DigitalHumanInfiniteTalk) && (a.engine == "" || a.engine == e)
 }
 func (a *dhAdapter) Execute(ctx context.Context, r DigitalHumanRequest) (*DigitalHumanResult, error) {
@@ -151,7 +173,7 @@ func (a *dhAdapter) safeID(raw string, dynamic ...string) string {
 		return ""
 	}
 	c := a.cfg
-	for _, secret := range append([]string{c.TokyoIngestSecret, c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey}, dynamic...) {
+	for _, secret := range append([]string{c.TokyoIngestSecret, c.ColabToken, c.ModalToken, c.RunningHubAPIKey, c.PPIOAPIKey, c.AI302APIKey, c.ViduAPIKey, c.HeyGenAPIKey}, dynamic...) {
 		if secret != "" && strings.Contains(raw, secret) {
 			return ""
 		}

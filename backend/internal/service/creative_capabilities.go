@@ -58,6 +58,7 @@ type CreativeCapabilityModel struct {
 	BillingStrategy                     string                               `json:"billing_strategy,omitempty"`
 	ID                                  string                               `json:"id"`
 	Sizes                               []string                             `json:"sizes,omitempty"`
+	DefaultSize                         string                               `json:"default_size,omitempty"`
 	AspectRatios                        []string                             `json:"aspect_ratios,omitempty"`
 	MaxConcurrency                      int                                  `json:"max_concurrency,omitempty"`
 	ConcurrencyScope                    string                               `json:"concurrency_scope,omitempty"`

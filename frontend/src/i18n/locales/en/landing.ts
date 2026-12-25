@@ -203,7 +203,7 @@ export default {
         },
         video: {
           title: 'AI Video & Digital Human Studio',
-          desc: 'Access Seedance 2.6, Kling 4.5, MiniMax H3, Muse Video 2, and 3-tier Digital Human models for frame-locked video and 5–180s lip-sync.'
+          desc: 'Access Seedance 2.6, Kling 4.5, MiniMax H3, Muse Video 2, and five Digital Human models for frame-locked video and 5–180s lip-sync.'
         },
         image: {
           title: 'Image Studio & Batch Generation',
@@ -356,7 +356,7 @@ export default {
         },
         digitalHuman: {
           title: 'Digital Human Lip-Sync',
-          desc: 'Fast, Pro & Lite talking-head tiers supporting 5–180s video or single-portrait lip-sync'
+          desc: 'Create 5–180s talking-head videos from footage or a portrait, with native 1080p options.'
         },
         audio: {
           title: 'Voice, Cloning & Music',

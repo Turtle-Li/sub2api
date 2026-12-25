@@ -177,7 +177,7 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 					if unified > 0 {
 						model.GroupID = unified
 					}
-					model.DispatchEnabled = cfg != nil && cfg.DigitalHuman.Enabled && model.GroupID > 0
+					model.DispatchEnabled = isDigitalHumanModelAvailable(cfg, id) && model.GroupID > 0
 					model.PriceStorage = "video_model_prices"
 					model.PriceTiers = slices.Clone(spec.PriceTiers)
 				} else if _, ok := goodPutWanSpec(id); ok {

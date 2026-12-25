@@ -377,6 +377,86 @@ func (s *dhTestMediaCloudStore) ListUserEvictableMediaAssets(context.Context, in
 	return nil, nil
 }
 
+func TestDigitalHumanPrivateFailureCodes(t *testing.T) {
+	for _, code := range []string{"HEYGEN_FAILED", "VIDU_FAILED", "runninghub_1006", "MODAL_UPLOAD_TIMEOUT", "COLAB_DH_WORKER_ERROR"} {
+		job := &DigitalHumanVideoJob{DurableVideoJob: DurableVideoJob{State: "failed", FailureCode: code, FailureMessage: "private diagnostic"}}
+		body, err := json.Marshal(DigitalHumanVideoPublic(job))
+		require.NoError(t, err)
+		require.Contains(t, string(body), `"code":"digital_human_failed"`)
+		require.NotContains(t, string(body), "private diagnostic")
+		require.NotContains(t, UserSafeMediaActivityError(code, 0), strings.ToUpper(code))
+		require.Equal(t, code, job.FailureCode)
+	}
+}
+
+func TestDigitalHumanPublicLineup(t *testing.T) {
+	ids := []string{"dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-latentsync-lite", "dh-nova", "dh-aria"}
+	require.Equal(t, ids, DigitalHumanModels())
+	var studioIDs []string
+	for _, id := range studioCatalogue() {
+		if IsDigitalHumanVideoModel(id) {
+			studioIDs = append(studioIDs, id)
+		}
+	}
+	require.Equal(t, ids, studioIDs)
+	for i, name := range []string{"Pulse", "Aura", "Echo", "Nova", "Aria"} {
+		m := studioModel(ids[i])
+		guide := CreativeCapabilityModel{ID: m.ID}
+		enrichCapabilityModelGuide(MediaStudioVideo, &guide)
+		require.Equal(t, "数字人 · "+name, m.Label)
+		require.Equal(t, []int{95, 90, 82, 97, 98}[i], m.DisplayPriority)
+		require.Equal(t, i == 0, m.Recommended)
+		require.Equal(t, i < 3, m.SupportsPlateVideo)
+		require.Equal(t, i != 2, m.SupportsPortraitImage)
+		require.Equal(t, m.Label, guide.Label)
+		require.Equal(t, m.Tags, guide.Tags)
+		require.Equal(t, m.BestFor, guide.BestFor)
+		require.Equal(t, m.DefaultSize, guide.DefaultSize)
+		require.NotEmpty(t, guide.BestFor)
+		require.NotRegexp(t, `(?i)vidu|heygen|infinitetalk|latentsync|runninghub|modal|colab|s3|avatar 6`, guide.Label+guide.BestFor+strings.Join(guide.Tags, " "))
+	}
+}
+
+func TestDigitalHumanNativePricingAcrossCatalogAndBilling(t *testing.T) {
+	cfg := &config.Config{DigitalHuman: config.DefaultDigitalHumanConfig()}
+	cfg.DigitalHuman.LongClipThresholdSeconds, cfg.DigitalHuman.LongClipSurchargeMultiplier = 30, 2
+	billing := NewBillingService(cfg, nil)
+	billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 6.75})
+	gw := &OpenAIGatewayService{cfg: cfg, billingService: billing}
+	key := &APIKey{Group: &Group{Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1}}
+	for _, tc := range []struct {
+		model, size string
+		rate        float64
+	}{
+		{DigitalHumanModelNova, "540p", 0.24}, {DigitalHumanModelNova, "720p", 0.36},
+		{DigitalHumanModelNova, "1080p", 0.48}, {DigitalHumanModelNova, "", 0.48},
+		{DigitalHumanModelAria, "1080p", 0.68}, {DigitalHumanModelAria, "", 0.68},
+	} {
+		m := studioModel(tc.model)
+		require.True(t, gw.priceVideoStudioModel(t.Context(), key, &m, 1))
+		pub := PublicVideoModel{ID: tc.model}
+		applyDigitalHumanCatalogMetadata(&pub, cfg)
+		require.Equal(t, 180, m.LongClipThresholdSeconds)
+		require.Equal(t, 1.0, m.LongClipSurchargeMultiplier)
+		require.Equal(t, m.LongClipThresholdSeconds, pub.LongClipThresholdSeconds)
+		require.Equal(t, m.LongClipSurchargeMultiplier, pub.LongClipSurchargeMultiplier)
+		for _, n := range []int{5, 60, 61, 180} {
+			want := float64(n) * tc.rate
+			quote, ok := m.QuoteFor(tc.size, n)
+			require.True(t, ok)
+			require.InDelta(t, want, quote, 1e-6)
+			usage := &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: n, VideoResolution: tc.size}
+			for _, cost := range []*CostBreakdown{
+				billing.CalculateVideoCost(tc.model, tc.size, 1, n, nil, 1),
+				gw.calculateOpenAIVideoCost(t.Context(), tc.model, key, usage, 1),
+			} {
+				finalizeUsageCurrency(cost, key, false)
+				require.InDelta(t, want, cost.ActualCost, 1e-6)
+			}
+		}
+	}
+}
+
 func TestDigitalHumanPricingAndGroupOverride(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.DigitalHuman.Enabled = true
@@ -852,7 +932,7 @@ func (r *dhPlazaAccountRepo) ListSchedulableByGroupIDAndPlatform(context.Context
 }
 
 func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
-	cfg := &config.Config{}
+	cfg := &config.Config{DigitalHuman: config.DefaultDigitalHumanConfig()}
 	cfg.DigitalHuman.Enabled = true
 	cfg.Gateway.VideoStudioEnabled = true
 	cfg.Gateway.DigitalHumanGroupID = 91
@@ -869,7 +949,7 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 	g := &Group{
 		ID:                   91,
 		Name:                 "数字人 / 口播对口型",
-		Description:          "三档数字人模型矩阵",
+		Description:          "数字人模型矩阵",
 		Platform:             PlatformOpenAI,
 		Status:               StatusActive,
 		SubscriptionType:     SubscriptionTypeStandard,
@@ -924,6 +1004,31 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 	require.True(t, lite.Limits.SupportsPlateVideo)
 	require.False(t, lite.Limits.SupportsPortraitImage)
 	require.InDelta(t, 1.2, lite.Example.Amount, 1e-6) // 10s * 0.12 CNY
+
+	cfg.DigitalHuman.ViduEnabled, cfg.DigitalHuman.HeyGenEnabled = true, true
+	cfg.DigitalHuman.ViduAPIKey, cfg.DigitalHuman.HeyGenAPIKey = "vidu-test", "heygen-test"
+	plaza.InvalidateCache()
+	catalog, err = plaza.Project(t.Context(), nil, false, nil)
+	require.NoError(t, err)
+	require.Len(t, catalog.Groups[0].Models, 5)
+	for _, m := range catalog.Groups[0].Models {
+		byID[m.ID] = m
+	}
+	for id, rates := range map[string][]float64{DigitalHumanModelNova: {0.24, 0.36, 0.48}, DigitalHumanModelAria: {0.68}} {
+		m := byID[id]
+		require.NotNil(t, m.Limits)
+		require.False(t, m.Limits.SupportsPlateVideo)
+		require.True(t, m.Limits.SupportsPortraitImage)
+		require.Equal(t, "1080p", m.Limits.DefaultSize)
+		require.Equal(t, 180, m.Pricing.LongClipThresholdSeconds)
+		require.Equal(t, 1.0, m.Pricing.LongClipSurchargeMultiplier)
+		require.Len(t, m.Pricing.Tiers, len(rates))
+		for i, rate := range rates {
+			require.Equal(t, m.Limits.Sizes[i], m.Pricing.Tiers[i].Label)
+			require.InDelta(t, rate, *m.Pricing.Tiers[i].PricePerSecond, 1e-6)
+		}
+		require.InDelta(t, rates[len(rates)-1]*10, m.Example.Amount, 1e-6)
+	}
 
 	// Capabilities module alias normalization
 	mods, err := NormalizeCapabilityModules("video,dh")

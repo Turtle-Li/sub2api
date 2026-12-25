@@ -874,8 +874,8 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	model := fs.String("model", "", "Video model ID")
 	prompt := fs.String("prompt", "", "Video prompt (optional for digital human models)")
 	seconds := fs.Int("seconds", 0, "Optional target duration in seconds (digital human: 5-180s, auto-detected from audio when omitted)")
-	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, e.g. 480x480 or 448x832 for digital human)")
-	cropMode := fs.String("crop-mode", "", "Optional digital human framing mode: avatar_square (circular PiP default) or none (full frame)")
+	size := fs.String("size", "", "Output size or ratio (Nova: 540p/720p/1080p; Aria: 1080p; Echo: original; Pulse/Aura: WxH)")
+	cropMode := fs.String("crop-mode", "", "Optional digital human crop: avatar_square (square Pulse/Aura only) or none; omit for Nova/Aria/Echo")
 	videoMode := fs.String("video-mode", "", "Optional Muse reference video mode: edit (edit @Video1 without continuing) or extend (continue from @Video1 tail frame)")
 	var audioFlag optionalBoolFlag
 	fs.Var(&audioFlag, "audio", "Optional audio toggle (--audio=true or --audio=false; omit to use model default)")
@@ -898,7 +898,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		outPath = fs.String("out", "", "Download completed video to this path (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
-	usageLine := fmt.Sprintf("ttapi video %s (--model ID --prompt TEXT [--seconds N] [--size WxH|RATIO] [--audio=false] | --file JSON)", subcmd)
+	usageLine := fmt.Sprintf("ttapi video %s (--model ID [--prompt TEXT] [--seconds N] [--size WxH|RATIO|RESOLUTION] [--audio=false] | --file JSON)", subcmd)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
 	}

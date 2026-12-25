@@ -436,6 +436,9 @@ func UserSafeMediaActivityError(code string, httpStatus int16) string {
 		if httpStatus >= 500 {
 			return "服务暂时不可用，请稍后重试。"
 		}
+		if digitalHumanPrivateCode.MatchString(code) {
+			return "生成失败，请检查素材或稍后重试。"
+		}
 		return "请求失败（" + strings.ToUpper(strings.TrimSpace(code)) + "）。"
 	}
 }

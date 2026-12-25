@@ -400,7 +400,8 @@ import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
 import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
-import { resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
+import { digitalHumanPricing, isNativePortraitModel } from './digitalHumanPolicy'
+import { digitalHumanDefaultSize, resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
@@ -568,9 +569,11 @@ const priceHint = computed(() => {
   if (!m) return '以当前账号的可用报价为准。'
   if (isDigitalHumanVideoModel(m)) {
     const maxSec = m.max_seconds || 180
-    const threshold = m.long_clip_threshold_seconds || 60
-    const mult = m.long_clip_surcharge_multiplier && Number.isFinite(m.long_clip_surcharge_multiplier) && m.long_clip_surcharge_multiplier >= 1 ? m.long_clip_surcharge_multiplier : 1.25
-    return `按驱动音频向上取整秒数计费（最低 ${m.min_seconds || 5} 秒起，最长 ${maxSec} 秒；超过 ${Math.min(60, threshold)} 秒自动分段拼接，超过 ${threshold} 秒的部分 ×${mult}），生成成功后按确认总价结算。确认失败后退回冻结额度，待核实期间请勿重复提交。`
+    const { threshold, multiplier, hasSurcharge } = digitalHumanPricing(m)
+    const rule = hasSurcharge
+      ? `超过 ${threshold} 秒自动分段拼接，仅超出部分 ×${multiplier}`
+      : isNativePortraitModel(m.id) ? '单段直出，按秒线性计费，超过 60 秒不加价' : '按秒计费，无长片附加费'
+    return `按驱动音频向上取整计费（${m.min_seconds || 5}–${maxSec} 秒；${rule}），生成成功后按确认总价结算。确认失败后退回冻结额度，待核实期间请勿重复提交。`
   }
   if (isCCVideoModel(m)) {
     if (isBasePlusSecondVideoModel(m)) {
@@ -950,9 +953,7 @@ function chooseDigitalHumanModel(target: VideoModel) {
   const previousSize = size.value
   const previousCrop = dhCropMode.value
   choose(target)
-  const preferredDefault = target.sizes?.includes('448x832')
-    ? '448x832'
-    : (target.sizes?.[0] || '')
+  const preferredDefault = digitalHumanDefaultSize(target)
   const effectiveSize = previousSize && target.sizes?.includes(previousSize)
     ? previousSize
     : preferredDefault

@@ -14,6 +14,29 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 )
 
+func TestDigitalHumanPortraitFileInput(t *testing.T) {
+	for _, id := range []string{"dh-nova", "dh-aria"} {
+		lim := legacyVideoLimits(id)
+		image := map[string]any{"type": "reference_image", "url": "asset://da_ct_1#front"}
+		audio := map[string]any{"type": "reference_audio", "url": "asset://da_au_1#audio_file"}
+		plate := map[string]any{"type": "reference_video", "url": "asset://da_dh_1#plate_video"}
+		check := func(media []any, size string) error {
+			return lim.addVideoMedia(map[string]any{"model": id, "size": size, "media": media}, "", "", nil)
+		}
+		if err := check([]any{image, audio}, ""); err != nil {
+			t.Fatalf("%s should accept a portrait with default framing: %v", id, err)
+		}
+		for _, media := range [][]any{{image}, {audio}, {plate, audio}} {
+			if err := check(media, "1080p"); err == nil {
+				t.Fatalf("%s accepted invalid media: %v", id, media)
+			}
+		}
+		if id == "dh-aria" && check([]any{image, audio}, "720p") == nil {
+			t.Fatal("Aria must reject 720p")
+		}
+	}
+}
+
 func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	var gotQuote, gotSubmit map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -21,9 +44,11 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/video/models":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[
-				{"id":"dh-infinitetalk-fast","provider":"digital_human","min_seconds":5,"max_seconds":60,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
-				{"id":"dh-infinitetalk-pro","provider":"digital_human","min_seconds":5,"max_seconds":60,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
-				{"id":"dh-latentsync-lite","provider":"digital_human","min_seconds":5,"max_seconds":60,"supports_media":true,"max_reference_images":0,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000}
+				{"id":"dh-infinitetalk-fast","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
+				{"id":"dh-infinitetalk-pro","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
+				{"id":"dh-nova","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
+				{"id":"dh-aria","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
+				{"id":"dh-latentsync-lite","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":0,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000}
 			]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs/quote":
 			_ = json.NewDecoder(r.Body).Decode(&gotQuote)
@@ -99,7 +124,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 		t.Fatalf("expected duration_seconds=12 propagated from quote, got %#v", gotSubmit["seconds"])
 	}
 
-	// 3. LatentSync Lite rejects single portrait image locally before hitting server
+	// 3. Echo rejects single portrait image locally before hitting server
 	c, _, errOut = run(
 		"video", "quote",
 		"--model", "dh-latentsync-lite",
@@ -109,6 +134,22 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 	)
 	if c == 0 {
 		t.Fatalf("expected dh-latentsync-lite portrait image to fail locally")
+	}
+
+	for _, tc := range []struct{ model, size string }{
+		{"dh-nova", "540p"}, {"dh-nova", "720p"}, {"dh-nova", "1080p"}, {"dh-aria", "1080p"},
+	} {
+		args := []string{"video", "quote", "--model", tc.model, "--size", tc.size, "--ref-image", "asset://da_ct_1#front", "--ref-audio", "asset://da_au_1#audio_file", "--prompt", "自然微笑", "--seconds", "120", "--json"}
+		gotQuote = nil
+		if code, _, stderr := run(args...); code != 0 || stderr != "" || gotQuote["model"] != tc.model || gotQuote["size"] != tc.size || gotQuote["prompt"] != "自然微笑" || gotQuote["crop_mode"] != nil {
+			t.Fatalf("portrait quote %v: code=%d stderr=%q payload=%v", tc, code, stderr, gotQuote)
+		}
+		for _, invalid := range [][]string{{"--crop-mode", "avatar_square"}, {"--ref-video", "asset://da_dh_1#plate_video"}, {"--size", "480x480"}} {
+			gotQuote = nil
+			if code, _, _ := run(append(args, invalid...)...); code == 0 || gotQuote != nil {
+				t.Fatalf("expected local rejection for %v %v", tc, invalid)
+			}
+		}
 	}
 
 	// 4. Local WAV file is preserved in quote when --seconds is omitted so server can probe real duration

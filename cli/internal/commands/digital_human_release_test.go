@@ -9,8 +9,11 @@ import (
 )
 
 func TestDigitalHumanOfflineVideoLimits(t *testing.T) {
-	for _, id := range []string{"dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro"} {
+	for _, id := range []string{"dh-latentsync-lite", "dh-infinitetalk-fast", "dh-infinitetalk-pro", "dh-nova", "dh-aria"} {
 		lim := legacyVideoLimits(id)
+		if (id == "dh-nova" || id == "dh-aria") && (lim.images != 1 || lim.audios != 1 || lim.videos != 0 || !lim.promptOptional) {
+			t.Fatalf("unexpected portrait-only limits for %s: %+v", id, lim)
+		}
 		if lim.minSeconds != 5 || lim.maxSeconds != 180 || lim.requireSeconds {
 			t.Fatalf("unexpected offline limits for %s: %+v", id, lim)
 		}

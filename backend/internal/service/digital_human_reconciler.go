@@ -26,14 +26,18 @@ const (
 // DigitalHumanReconcileSummary reports the actions taken in a single
 // reconciliation sweep for observability and deterministic unit testing.
 type DigitalHumanReconcileSummary struct {
-	ReviewScanned   int
-	Recovered       int
-	Refunded        int
-	StillRunning    int
-	StalePending    int
-	AlertsSent      int
-	RunningHubCoins float64
-	CoinChecked     bool
+	ReviewScanned        int
+	Recovered            int
+	Refunded             int
+	StillRunning         int
+	StalePending         int
+	AlertsSent           int
+	RunningHubCoins      float64
+	CoinChecked          bool
+	HeyGenBalanceUSD     float64
+	HeyGenBalanceChecked bool
+	ViduCredits          float64
+	ViduCreditsChecked   bool
 }
 
 func (s *OpenAIGatewayService) digitalHumanNow() time.Time {
@@ -128,14 +132,14 @@ func (s *OpenAIGatewayService) notifyDigitalHumanReview(ctx context.Context, job
 		return
 	}
 	msg := fmt.Sprintf(
-		"⚠️ [Sub2API 数字人待核实告警]\n任务ID：%s\n模型：%s（%d秒 / %s）\n渠道：%s（上游 taskId：%s）\n原因：%s / %s\n当前状态：review（用户冻结余额未扣死，后台对账任务将自动回查上游状态并完成交付或退费；若 RunningHub 异常扣费可凭 taskId 核对账单）",
+		"⚠️ [Sub2API 数字人待核实告警]\n任务ID：%s\n模型：%s（%d秒 / %s）\n渠道：%s（上游 taskId：%s）\n原因：%s / %s\n当前状态：review（用户冻结余额未扣死，后台对账任务将自动回查上游状态并完成交付或退费；若上游异常扣费可凭 taskId 核对账单）",
 		job.PublicID, job.Model, job.Seconds, job.Size, prov, taskRef, reason, code,
 	)
 	s.sendDigitalHumanAlert(ctx, "review:"+job.ID+":"+code, dhReconcileReviewAlertCooldown, msg)
 }
 
 // StartDigitalHumanReconciler launches the bounded background reconciler loop
-// that queries RunningHub for jobs stuck in `review`, recovers late-finishing
+// that queries provider receipts for jobs stuck in `review`, recovers late-finishing
 // outputs, refunds confirmed upstream terminal failures, and monitors coin balance.
 func (s *OpenAIGatewayService) StartDigitalHumanReconciler() {
 	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled {
@@ -271,8 +275,22 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 				summary.Refunded++
 				s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
 			}
-		} else if job.IsSegmented || job.Seconds > 60 {
+		} else if job.IsSegmented || (!digitalHumanNativeLongClipModel(job.Model) && job.Seconds > 60) {
 			s.reconcileDHSegments(ctx, repo, dispatcher, job, &summary)
+		} else if strings.EqualFold(job.Provider, "heygen") && dhJobID.MatchString(job.NativeID) {
+			before := summary.StillRunning
+			s.reconcileHeyGenReviewJob(ctx, repo, dispatcher, job, now, &summary)
+			delay = 5 * time.Minute
+			if summary.StillRunning > before {
+				delay = time.Minute
+			}
+		} else if strings.EqualFold(job.Provider, "vidu") && dhJobID.MatchString(job.NativeID) {
+			before := summary.StillRunning
+			s.reconcileViduReviewJob(ctx, repo, dispatcher, job, now, &summary)
+			delay = 5 * time.Minute
+			if summary.StillRunning > before {
+				delay = time.Minute
+			}
 		} else if strings.EqualFold(job.Provider, "runninghub") && dhJobID.MatchString(job.NativeID) {
 			before := summary.StillRunning
 			s.reconcileRunningHubReviewJob(ctx, repo, dispatcher, job, now, &summary)
@@ -290,7 +308,7 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 		} else if (job.ReviewReason == "settlement_failed" || job.ReviewReason == "execution_expired") && s.recoverDHArchive(ctx, repo, job, &summary) {
 			// Completed or unsafe to proceed; preserve the normal retry lease.
 		} else {
-			// Non-RunningHub or missing native_id review jobs older than 5 minutes trigger an ops alert.
+			// Unsupported provider or missing native_id review jobs older than 5 minutes trigger an ops alert.
 			if now.Sub(job.UpdatedAt) >= 5*time.Minute {
 				msg := fmt.Sprintf(
 					"⚠️ [Sub2API 数字人人工核查提醒]\n任务ID：%s\n模型：%s（%d秒）\n渠道：%s（上游ID：%s）\n挂起原因：%s / %s\n已停留 review 超过 %d 分钟，请人工确认上游执行状态后解冻或补单。",
@@ -316,6 +334,8 @@ func (s *OpenAIGatewayService) ReconcileDigitalHumanJobsOnce(ctx context.Context
 	// Coin probing owns its deadline even when the review budget expired.
 	if runtimegate.SharedWorkAllowed() {
 		s.checkRunningHubCoinsIfDue(context.WithoutCancel(ctx), dispatcher, now, &summary)
+		s.checkViduCreditsIfDue(context.WithoutCancel(ctx), dispatcher, now, &summary)
+		s.checkHeyGenBalanceIfDue(context.WithoutCancel(ctx), dispatcher, now, &summary)
 	}
 
 	return summary
@@ -329,7 +349,7 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 	now time.Time,
 	summary *DigitalHumanReconcileSummary,
 ) {
-	if job.IsSegmented || job.Seconds > 60 {
+	if job.IsSegmented || (!digitalHumanNativeLongClipModel(job.Model) && job.Seconds > 60) {
 		return
 	}
 	if s.recoverDHArchive(ctx, repo, job, summary) {
@@ -338,7 +358,7 @@ func (s *OpenAIGatewayService) reconcileModalReviewJob(
 	queryCtx, stopQuery := context.WithTimeout(ctx, 15*time.Second)
 	snap, err := dispatcher.QueryModalTask(queryCtx, job.NativeID)
 	stopQuery()
-	expired := !job.CreatedAt.IsZero() && !now.Before(job.CreatedAt.Add(s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind)+2*time.Hour))
+	expired := !job.CreatedAt.IsZero() && !now.Before(job.CreatedAt.Add(s.digitalHumanExecuteTimeout(job.Seconds, job.InputKind, job.Model)+2*time.Hour))
 	// An earlier positive PUT receipt remains evidence even if a later GET loses it.
 	uploaded := job.FailureCode == dhPostUploadFailure || snap != nil && snap.OutputUploaded
 	lost := snap != nil && (snap.State == "lost" || snap.State == "unknown" && expired)
@@ -502,7 +522,7 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 	now time.Time,
 	summary *DigitalHumanReconcileSummary,
 ) {
-	if job.IsSegmented || job.Seconds > 60 {
+	if job.IsSegmented || (!digitalHumanNativeLongClipModel(job.Model) && job.Seconds > 60) {
 		return
 	}
 	if s.recoverDHArchive(ctx, repo, job, summary) {
@@ -593,6 +613,184 @@ func (s *OpenAIGatewayService) reconcileRunningHubReviewJob(
 				summary.AlertsSent++
 			}
 		}
+	}
+}
+
+func (s *OpenAIGatewayService) reconcileHeyGenReviewJob(ctx context.Context, repo DigitalHumanVideoJobRepository, d *DigitalHumanDispatcher, job *DigitalHumanVideoJob, now time.Time, summary *DigitalHumanReconcileSummary) {
+	if s.recoverDHArchive(ctx, repo, job, summary) {
+		return
+	}
+	snap, err := d.QueryHeyGenTask(ctx, job.NativeID)
+	if err != nil || snap == nil {
+		s.dhUnknownAlert(ctx, job, summary)
+		return
+	}
+	alert := func(key, text string) {
+		if s.sendDigitalHumanAlert(ctx, key+":"+job.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("[Sub2API 数字人] %s\n任务ID：%s（%s / %d秒）\nHeyGen video ID：%s", text, job.PublicID, job.Model, job.Seconds, job.NativeID)) {
+			summary.AlertsSent++
+		}
+	}
+	switch snap.State {
+	case HeyGenTaskStateSuccess:
+		cfg := d.Config()
+		result := snap.result(&cfg, job.Seconds)
+		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		key, err := s.archiveDigitalHumanResult(archiveCtx, *job, result, "")
+		cancel()
+		if err != nil || key == "" {
+			alert("archive-retry", "成片补归档失败，保留冻结，稍后重试")
+			return
+		}
+		job.BilledSec, job.EstimatedCostUSD = result.BilledSec, result.EstimatedCostUSD
+		before := summary.Recovered
+		s.finishRecoveredDH(ctx, repo, job, key, summary)
+		if summary.Recovered > before {
+			alert("recovered", "自动补单成功，已归档并完成结算")
+		}
+	case HeyGenTaskStateFailed:
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		failure := snap.terminalError()
+		applied, err := repo.FailDigitalHumanJob(withDHFailure(settleCtx, failure), job.ID, "heygen", job.NativeID, failure.Code, digitalHumanFailureMessage(failure.Code))
+		if err != nil {
+			slog.Error("digital human heygen refund failed", "public_id", job.PublicID)
+			return
+		}
+		if applied {
+			summary.Refunded++
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			alert("refunded", "已确认失败，冻结金额已自动退还："+failure.Code)
+		}
+	case HeyGenTaskStateRunning:
+		summary.StillRunning++
+		if now.Sub(job.CreatedAt) >= dhReconcileLongRunWarnThreshold {
+			alert("long-running", "长时运行，保留冻结，后台持续查询")
+		}
+	default:
+		s.dhUnknownAlert(ctx, job, summary)
+	}
+}
+
+func (s *OpenAIGatewayService) checkHeyGenBalanceIfDue(ctx context.Context, d *DigitalHumanDispatcher, now time.Time, summary *DigitalHumanReconcileSummary) {
+	cfg := d.Config()
+	if !cfg.Enabled || !heygenReady(cfg) || cfg.HeyGenLowBalanceUSDThreshold <= 0 {
+		return
+	}
+	s.dhAlertMu.Lock()
+	if s.dhHeyGenBalanceCheckActive || (!s.dhHeyGenBalanceCheckedAt.IsZero() && now.Sub(s.dhHeyGenBalanceCheckedAt) < dhReconcileCoinCheckInterval) {
+		s.dhAlertMu.Unlock()
+		return
+	}
+	s.dhHeyGenBalanceCheckActive = true
+	s.dhAlertMu.Unlock()
+	defer func() {
+		s.dhAlertMu.Lock()
+		defer s.dhAlertMu.Unlock()
+		s.dhHeyGenBalanceCheckActive = false
+		if summary.HeyGenBalanceChecked {
+			s.dhHeyGenBalanceCheckedAt = now
+		}
+	}()
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	status, err := d.ProbeHeyGenAccount(probeCtx)
+	if err != nil || status == nil {
+		return
+	}
+	summary.HeyGenBalanceChecked = true
+	summary.HeyGenBalanceUSD = status.RemainingBalanceUSD
+	hasBalance := status.BillingType == "wallet" || (status.BillingType == "usage_based" && status.Currency == "USD")
+	if hasBalance && status.RemainingBalanceUSD < cfg.HeyGenLowBalanceUSDThreshold && s.sendDigitalHumanAlert(ctx, "heygen-low-balance", dhReconcileCoinAlertCooldown, fmt.Sprintf("[Sub2API HeyGen 算力余额预警] 剩余 %.2f USD（阈值 %.2f USD），请及时检查余额或用量上限。", status.RemainingBalanceUSD, cfg.HeyGenLowBalanceUSDThreshold)) {
+		summary.AlertsSent++
+	}
+}
+
+func (s *OpenAIGatewayService) reconcileViduReviewJob(ctx context.Context, repo DigitalHumanVideoJobRepository, d *DigitalHumanDispatcher, job *DigitalHumanVideoJob, now time.Time, summary *DigitalHumanReconcileSummary) {
+	if s.recoverDHArchive(ctx, repo, job, summary) {
+		return
+	}
+	snap, err := d.QueryViduTask(ctx, job.NativeID)
+	if err != nil || snap == nil {
+		s.dhUnknownAlert(ctx, job, summary)
+		return
+	}
+	alert := func(key string, cooldown time.Duration, text string) {
+		if s.sendDigitalHumanAlert(ctx, key+":"+job.ID, cooldown, fmt.Sprintf("[Sub2API 数字人] %s\n任务ID：%s（%s / %d秒）\nVidu taskId：%s", text, job.PublicID, job.Model, job.Seconds, job.NativeID)) {
+			summary.AlertsSent++
+		}
+	}
+	switch snap.State {
+	case ViduTaskStateSuccess:
+		if snap.OutputURL == "" {
+			s.dhUnknownAlert(ctx, job, summary)
+			return
+		}
+		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		key, archiveErr := s.archiveDigitalHumanResult(archiveCtx, *job, &DigitalHumanResult{Provider: "vidu", ExternalJobID: job.NativeID, OutputURL: snap.OutputURL}, "")
+		cancel()
+		if archiveErr != nil || key == "" {
+			alert("archive-retry", dhReconcileReviewAlertCooldown, "成片补归档失败，保留冻结，稍后重试")
+			return
+		}
+		before := summary.Recovered
+		s.finishRecoveredDH(ctx, repo, job, key, summary)
+		if summary.Recovered > before {
+			alert("recovered", 24*time.Hour, "自动补单成功，已归档并完成结算")
+		}
+	case ViduTaskStateFailed:
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		failure := &DigitalHumanError{Provider: "vidu", Stage: "poll", Code: snap.ErrorCode, UpstreamCode: snap.ErrorCode, RefundEligible: true}
+		applied, err := repo.FailDigitalHumanJob(withDHFailure(settleCtx, failure), job.ID, "vidu", job.NativeID, snap.ErrorCode, digitalHumanFailureMessage(snap.ErrorCode))
+		if err != nil {
+			slog.Error("digital human vidu refund failed", "public_id", job.PublicID)
+			return
+		}
+		if applied {
+			summary.Refunded++
+			s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
+			alert("refunded", 24*time.Hour, "已确认失败，冻结金额已自动退还："+snap.ErrorCode)
+		}
+	case ViduTaskStateRunning:
+		summary.StillRunning++
+		if now.Sub(job.CreatedAt) >= dhReconcileLongRunWarnThreshold {
+			alert("long-running", dhReconcileReviewAlertCooldown, "长时运行，保留冻结，后台持续查询")
+		}
+	default:
+		s.dhUnknownAlert(ctx, job, summary)
+	}
+}
+
+func (s *OpenAIGatewayService) checkViduCreditsIfDue(ctx context.Context, d *DigitalHumanDispatcher, now time.Time, summary *DigitalHumanReconcileSummary) {
+	cfg := d.Config()
+	if !cfg.ViduEnabled || cfg.ViduLowCreditsThreshold <= 0 {
+		return
+	}
+	s.dhAlertMu.Lock()
+	if s.dhViduCreditCheckActive || (!s.dhLastViduCreditCheckAt.IsZero() && now.Sub(s.dhLastViduCreditCheckAt) < dhReconcileCoinCheckInterval) {
+		s.dhAlertMu.Unlock()
+		return
+	}
+	s.dhViduCreditCheckActive = true
+	s.dhAlertMu.Unlock()
+	defer func() {
+		s.dhAlertMu.Lock()
+		defer s.dhAlertMu.Unlock()
+		s.dhViduCreditCheckActive = false
+		if summary.ViduCreditsChecked {
+			s.dhLastViduCreditCheckAt = now
+		}
+	}()
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	status, err := d.ProbeViduAccount(probeCtx)
+	if err != nil {
+		return
+	}
+	summary.ViduCreditsChecked = true
+	summary.ViduCredits = status.TotalRemainCredits
+	if summary.ViduCredits < cfg.ViduLowCreditsThreshold && s.sendDigitalHumanAlert(ctx, "vidu-low-credits", dhReconcileCoinAlertCooldown, fmt.Sprintf("[Sub2API Vidu 算力余额预警] 剩余 %.2f 积分（阈值 %.2f），最大并发 %d，请及时补充余额。", summary.ViduCredits, cfg.ViduLowCreditsThreshold, status.MaxConcurrency)) {
+		summary.AlertsSent++
 	}
 }
 
@@ -705,6 +903,10 @@ func (s *OpenAIGatewayService) dhUnknownAlert(ctx context.Context, j *DigitalHum
 	label := "RunningHub taskId"
 	if strings.EqualFold(j.Provider, "modal") {
 		label = "Modal jobId"
+	} else if strings.EqualFold(j.Provider, "heygen") {
+		label = "HeyGen video ID"
+	} else if strings.EqualFold(j.Provider, "vidu") {
+		label = "Vidu taskId"
 	}
 	if s.sendDigitalHumanAlert(ctx, "rh-unknown:"+j.ID, dhReconcileReviewAlertCooldown, fmt.Sprintf("数字人回查异常，保留冻结，请核查任务 %s，%s：%s", j.PublicID, label, j.NativeID)) {
 		summary.AlertsSent++

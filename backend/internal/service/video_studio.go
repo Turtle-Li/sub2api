@@ -283,6 +283,7 @@ type VideoStudioModel struct {
 	MaxSeconds                          int                                      `json:"max_seconds"`
 	DefaultSeconds                      int                                      `json:"default_seconds"`
 	Sizes                               []string                                 `json:"sizes"`
+	DefaultSize                         string                                   `json:"default_size,omitempty"`
 	SupportsFrames                      bool                                     `json:"supports_frames"`
 	SupportsCombinedFramesAndReferences bool                                     `json:"supports_combined_frames_and_references"`
 	MaxReferenceImages                  int                                      `json:"max_reference_images"`
@@ -321,6 +322,8 @@ var legacyVideoCatalogue = [...]string{
 	DigitalHumanModelInfiniteTalkFast,
 	DigitalHumanModelInfiniteTalkPro,
 	DigitalHumanModelLatentSyncLite,
+	DigitalHumanModelNova,
+	DigitalHumanModelAria,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
@@ -425,9 +428,15 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 			m.MaxSeconds = DigitalHumanMaxSeconds
 			m.DefaultSeconds = DigitalHumanDefaultSeconds
 			m.Sizes = slices.Clone(spec.Sizes)
+			m.DefaultSize = spec.DefaultSize
+			m.LongClipThresholdSeconds, m.LongClipSurchargeMultiplier = digitalHumanPricingParams(nil, id)
 			m.MaxReferenceVideos = 1
 			m.MaxReferenceAudios = 1
-			if spec.SupportsPortraitImage {
+			if !spec.SupportsPlateVideo {
+				m.MaxReferenceVideos = 0
+				m.MaxReferenceImages = 1
+				m.ReferenceKinds = []string{"image", "audio"}
+			} else if spec.SupportsPortraitImage {
 				m.MaxReferenceImages = 1
 				m.ReferenceKinds = []string{"video", "image", "audio"}
 			} else {
@@ -436,6 +445,9 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 			}
 			m.MaxReferences = 2
 			m.MaxPromptChars = 2000
+			if id == DigitalHumanModelAria {
+				m.MaxPromptChars = 1200
+			}
 		} else if spec, ok := goodPutWanSpec(id); ok {
 			m.Provider = "wan"
 			m.Label = spec.label
@@ -674,7 +686,7 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		m.Quotes = quotes
 		priceTable = []any{strategy, m.Quotes}
 	} else if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
-		longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+		longThreshold, longMult := digitalHumanPricingParams(s.cfg, m.ID)
 		m.LongClipThresholdSeconds = longThreshold
 		m.LongClipSurchargeMultiplier = longMult
 		m.SizeQuotes = make(map[string]map[int]float64, len(spec.Sizes))

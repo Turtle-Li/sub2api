@@ -32,6 +32,11 @@ const (
 	DigitalHumanVideoStatus  GrokMediaEndpoint = "digital_human_video_status"
 	DigitalHumanVideoContent GrokMediaEndpoint = "digital_human_video_content"
 
+	DigitalHumanModelAria             = "dh-aria"
+	DigitalHumanModelNova             = "dh-nova"
+	DigitalHumanSize540P              = "540p"
+	DigitalHumanSize720P              = "720p"
+	DigitalHumanSize1080P             = "1080p"
 	DigitalHumanModelLatentSyncLite   = "dh-latentsync-lite"
 	DigitalHumanModelInfiniteTalkFast = "dh-infinitetalk-fast"
 	DigitalHumanModelInfiniteTalkPro  = "dh-infinitetalk-pro"
@@ -99,16 +104,56 @@ var digitalHumanModelOrder = []string{
 	DigitalHumanModelInfiniteTalkFast,
 	DigitalHumanModelInfiniteTalkPro,
 	DigitalHumanModelLatentSyncLite,
+	DigitalHumanModelNova,
+	DigitalHumanModelAria,
 }
 
 var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
+	DigitalHumanModelAria: {
+		ID:                    DigitalHumanModelAria,
+		Label:                 "数字人 · Aria",
+		Tier:                  DigitalHumanTierD1,
+		Engine:                DigitalHumanHeyGenAvatar6,
+		BestFor:               "原生 1080p 讲解表现，擅长在单张半身/胸像上自然生成讲师手势，机位稳固、唇形精准，支持动作提示词与 5–180 秒单段直出，无长片分段附加费（仅需单张正面人像）",
+		Tags:                  []string{"数字人", "原生1080p", "自然手势", "单段直出"},
+		Recommended:           false,
+		DisplayPriority:       98,
+		SupportsPlateVideo:    false,
+		SupportsPortraitImage: true,
+		Sizes:                 []string{DigitalHumanSize1080P},
+		DefaultSize:           DigitalHumanSize1080P,
+		CropModes:             []string{DigitalHumanCropNone},
+		DefaultCropMode:       DigitalHumanCropNone,
+		SizePriceCNY:          map[string]float64{DigitalHumanSize1080P: 0.68},
+		SizePriceTier:         map[string]string{DigitalHumanSize1080P: VideoBillingResolution1080P},
+		PriceTiers:            []string{VideoBillingResolution1080P},
+	},
+	DigitalHumanModelNova: {
+		ID:                    DigitalHumanModelNova,
+		Label:                 "数字人 · Nova",
+		Tier:                  DigitalHumanTierC1,
+		Engine:                DigitalHumanViduS3,
+		BestFor:               "原生 1080p 极速出片，真人与二次元/虚拟角色均具备丰富表情与自然动作表现，支持动作提示词与 5–180 秒单段直出，无长片分段附加费（仅需单张正面人像）",
+		Tags:                  []string{"数字人", "原生1080p", "动作可控", "单段直出"},
+		Recommended:           false,
+		DisplayPriority:       97,
+		SupportsPlateVideo:    false,
+		SupportsPortraitImage: true,
+		Sizes:                 []string{DigitalHumanSize540P, DigitalHumanSize720P, DigitalHumanSize1080P},
+		DefaultSize:           DigitalHumanSize1080P,
+		CropModes:             []string{DigitalHumanCropNone},
+		DefaultCropMode:       DigitalHumanCropNone,
+		SizePriceCNY:          map[string]float64{DigitalHumanSize540P: 0.24, DigitalHumanSize720P: 0.36, DigitalHumanSize1080P: 0.48},
+		SizePriceTier:         map[string]string{DigitalHumanSize540P: VideoBillingResolution480P, DigitalHumanSize720P: VideoBillingResolution720P, DigitalHumanSize1080P: VideoBillingResolution1080P},
+		PriceTiers:            []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P},
+	},
 	DigitalHumanModelLatentSyncLite: {
 		ID:                    DigitalHumanModelLatentSyncLite,
-		Label:                 "数字人 · 极速口型档",
+		Label:                 "数字人 · Echo",
 		Tier:                  DigitalHumanTierA1,
 		Engine:                DigitalHumanLatentSync,
-		BestFor:               "仅重绘嘴部区域，完整保留原视频清晰度与构图，生成最快、单价最低（仅支持视频底片）",
-		Tags:                  []string{"数字人", "原片清晰度", "极速出片", "仅视频底片"},
+		BestFor:               "仅重绘嘴部区域，完整保留原视频分辨率与构图细节，生成最快、单价最低（仅支持视频底片）",
+		Tags:                  []string{"数字人", "原片画质", "极速出片", "仅视频底片"},
 		Recommended:           false,
 		DisplayPriority:       82,
 		SupportsPlateVideo:    true,
@@ -123,11 +168,11 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 	},
 	DigitalHumanModelInfiniteTalkFast: {
 		ID:                    DigitalHumanModelInfiniteTalkFast,
-		Label:                 "数字人 · 灵动口播档",
+		Label:                 "数字人 · Pulse",
 		Tier:                  DigitalHumanTierB1Fast,
 		Engine:                DigitalHumanInfiniteTalk,
-		BestFor:               "面部表情与头部自然微动、音画同步流畅；支持视频底片与单图直出，可选标清/高清与竖屏/横屏/方形画幅",
-		Tags:                  []string{"数字人", "默认推荐", "多画幅多清晰度", "底片/单图"},
+		BestFor:               "表情与头部微动流畅自然，支持视频底片与单张人像，提供 1:1 头像小窗裁切及多画幅标清/高清选择，兼顾画质与性价比",
+		Tags:                  []string{"数字人", "默认推荐", "多画幅", "底片/单图"},
 		Recommended:           true,
 		DisplayPriority:       95,
 		SupportsPlateVideo:    true,
@@ -167,11 +212,11 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 	},
 	DigitalHumanModelInfiniteTalkPro: {
 		ID:                    DigitalHumanModelInfiniteTalkPro,
-		Label:                 "数字人 · 旗舰精修档",
+		Label:                 "数字人 · Aura",
 		Tier:                  DigitalHumanTierB1,
 		Engine:                DigitalHumanInfiniteTalk,
-		BestFor:               "高精度精修唇齿纹理、长段口播稳定无跳帧；支持视频底片与单图直出，可选标清/高清与竖屏/横屏/方形画幅",
-		Tags:                  []string{"数字人", "旗舰精修", "零跳帧", "多画幅多清晰度"},
+		BestFor:               "精细还原唇齿纹理与面部光影，长段口播稳定不跳帧；支持视频底片与单张人像，可选多画幅与标清/高清输出",
+		Tags:                  []string{"数字人", "细腻唇齿", "稳态长口播", "底片/单图"},
 		Recommended:           false,
 		DisplayPriority:       90,
 		SupportsPlateVideo:    true,
@@ -209,6 +254,15 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 			VideoBillingResolution1080P,
 		},
 	},
+}
+
+func digitalHumanPortraitRequired(spec DigitalHumanModelSpec) *DigitalHumanError {
+	return &DigitalHumanError{Code: "INVALID_INPUT", publicMessage: strings.Replace(spec.Label, " · ", " ", 1) + " 仅支持单张正面人像图"}
+}
+
+func digitalHumanNativeLongClipModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	return model == DigitalHumanModelNova || model == DigitalHumanModelAria
 }
 
 func IsDigitalHumanVideoModel(model string) bool {
@@ -277,8 +331,22 @@ func isConfiguredDigitalHumanGroup(cfg *config.Config, group *Group) bool {
 	return IsDigitalHumanVideoGroup(group) && group.IsExclusive
 }
 
+func isDigitalHumanModelAvailable(cfg *config.Config, model string) bool {
+	if cfg == nil || !cfg.DigitalHuman.Enabled || !IsDigitalHumanVideoModel(model) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case DigitalHumanModelAria:
+		return heygenReady(cfg.DigitalHuman)
+	case DigitalHumanModelNova:
+		return cfg.DigitalHuman.ViduEnabled
+	default:
+		return true
+	}
+}
+
 func (s *OpenAIGatewayService) CanSubmitDigitalHumanVideo(group *Group, model string) bool {
-	if s == nil || s.cfg == nil || !s.cfg.DigitalHuman.Enabled || !IsDigitalHumanVideoModel(model) {
+	if s == nil || !isDigitalHumanModelAvailable(s.cfg, model) {
 		return false
 	}
 	if group == nil || !slices.Contains(group.ModelAllowlist.Models, model) {
@@ -352,6 +420,14 @@ func DigitalHumanEffectiveBilledSeconds(seconds, threshold int, surchargeMultipl
 	return float64(threshold) + float64(seconds-threshold)*surchargeMultiplier
 }
 
+// Native single-take models incur no segment overlap or stitching surcharge.
+func digitalHumanPricingParams(cfg *config.Config, model string) (int, float64) {
+	if digitalHumanNativeLongClipModel(model) {
+		return DigitalHumanMaxSeconds, 1
+	}
+	return digitalHumanLongClipParams(cfg)
+}
+
 func digitalHumanLongClipParams(cfg *config.Config) (int, float64) {
 	threshold := DigitalHumanLongClipThresholdSeconds
 	mult := DigitalHumanLongClipSurchargeMultiplier
@@ -386,6 +462,14 @@ func dhChainSerialTimeoutSeconds(dh config.DigitalHumanConfig, chain []string) i
 			if dh.PPIOEnabled && dh.PPIOTimeoutSeconds > 0 {
 				total += dh.PPIOTimeoutSeconds
 			}
+		case "heygen":
+			if dh.HeyGenEnabled && dh.HeyGenTimeoutSeconds > 0 {
+				total += dh.HeyGenTimeoutSeconds
+			}
+		case "vidu":
+			if dh.ViduEnabled && dh.ViduTimeoutSeconds > 0 {
+				total += dh.ViduTimeoutSeconds
+			}
 		case "ai302":
 			if dh.AI302Enabled && dh.AI302TimeoutSeconds > 0 {
 				total += dh.AI302TimeoutSeconds
@@ -398,12 +482,20 @@ func dhChainSerialTimeoutSeconds(dh config.DigitalHumanConfig, chain []string) i
 // digitalHumanExecuteTimeout guarantees the outer job context is always longer
 // than the worst-case active fallback chain (bounded by the 3h staging TTL) so
 // Sub2API never abandons a live paid render mid-flight.
-func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...string) time.Duration {
+func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, inputKind string, model ...string) time.Duration {
 	timeout := digitalHumanJobExecuteTimeout
 	if s != nil && s.cfg != nil {
 		dh := s.cfg.DigitalHuman
 		maxProvSec := slices.Max([]int{dh.RunningHubTimeoutSeconds, dh.ColabRequestTimeoutSeconds, dh.ModalTimeoutSeconds, dh.PPIOTimeoutSeconds, dh.AI302TimeoutSeconds})
 		chainSec := max(dhChainSerialTimeoutSeconds(dh, dh.A1Providers), dhChainSerialTimeoutSeconds(dh, dh.B1Providers))
+		if dh.HeyGenEnabled {
+			maxProvSec = max(maxProvSec, dh.HeyGenTimeoutSeconds)
+			chainSec = max(chainSec, dhChainSerialTimeoutSeconds(dh, dh.D1Providers))
+		}
+		if dh.ViduEnabled {
+			maxProvSec = max(maxProvSec, dh.ViduTimeoutSeconds)
+			chainSec = max(chainSec, dhChainSerialTimeoutSeconds(dh, dh.C1Providers))
+		}
 		effectiveSec := max(maxProvSec, chainSec)
 		// Cap single-segment execution under the 3h staging presign window while
 		// still keeping room for Colab -> Modal serial failover plus archiving.
@@ -418,14 +510,14 @@ func (s *OpenAIGatewayService) digitalHumanExecuteTimeout(seconds int, kind ...s
 			}
 		}
 		threshold, _ := digitalHumanLongClipParams(s.cfg)
-		if seconds > min(60, threshold) {
+		if (len(model) == 0 || !digitalHumanNativeLongClipModel(model[0])) && seconds > min(60, threshold) {
 			target := dh.SegmentTargetSeconds
 			if target < 15 {
 				target = 40
 			}
 			segs := max(2, int(math.Ceil(float64(seconds)/float64(target))))
 			parallel := 1
-			if len(kind) > 0 && kind[0] == DigitalHumanInputPlateVideo {
+			if inputKind == DigitalHumanInputPlateVideo {
 				parallel = dh.SegmentMaxConcurrency
 				if parallel <= 0 {
 					parallel = 2
@@ -570,13 +662,27 @@ func NormalizeDigitalHumanFraming(model, size, cropMode string) (string, string,
 			s = DigitalHumanSizeOriginal
 		}
 		if s != DigitalHumanSizeOriginal {
-			return "", "", errors.New("原画换口型保持原视频底片画幅（size 仅支持 original 或留空）")
+			return "", "", errors.New("数字人 Echo 保持原视频底片画幅（size 仅支持 original 或留空）")
 		}
 		if cm == "" {
 			cm = DigitalHumanCropNone
 		}
 		if cm != DigitalHumanCropNone {
-			return "", "", errors.New("原画换口型仅支持原画幅换口型（crop_mode 仅支持 none 或留空）")
+			return "", "", errors.New("数字人 Echo 仅支持原画幅换口型（crop_mode 仅支持 none 或留空）")
+		}
+		return s, cm, nil
+	case DigitalHumanModelAria:
+		s = firstNonEmpty(s, spec.DefaultSize)
+		cm = firstNonEmpty(cm, spec.DefaultCropMode)
+		if !slices.Contains(spec.Sizes, s) || cm != DigitalHumanCropNone {
+			return "", "", errors.New("数字人 Aria 仅支持 1080p，crop_mode 仅支持 none 或留空")
+		}
+		return s, cm, nil
+	case DigitalHumanModelNova:
+		s = firstNonEmpty(s, spec.DefaultSize)
+		cm = firstNonEmpty(cm, spec.DefaultCropMode)
+		if !slices.Contains(spec.Sizes, s) || cm != DigitalHumanCropNone {
+			return "", "", errors.New("数字人 Nova 仅支持 540p / 720p / 1080p，crop_mode 仅支持 none 或留空")
 		}
 		return s, cm, nil
 	case DigitalHumanModelInfiniteTalkFast, DigitalHumanModelInfiniteTalkPro:
@@ -730,7 +836,7 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 		case "reference_audio", "reference_voice":
 			audios = append(audios, u)
 		default:
-			return nil, fmt.Errorf("数字人不支持 %s 素材类型", m.Type)
+			return nil, errors.New("数字人素材仅支持视频底片、正面人像图或驱动音频")
 		}
 	}
 	if len(audios) != 1 {
@@ -738,6 +844,9 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 	}
 	if !validDigitalHumanSourceURL(audios[0], "audio") {
 		return nil, errors.New("驱动音频须为有效的 HTTPS 链接或支持的音频文件（MP3/WAV/M4A/OGG/FLAC）")
+	}
+	if !spec.SupportsPlateVideo && (len(videos) != 0 || len(images) != 1) {
+		return nil, digitalHumanPortraitRequired(spec)
 	}
 	if len(videos) > 1 || len(images) > 1 || (len(videos) == 0 && len(images) == 0) || (len(videos) > 0 && len(images) > 0) {
 		return nil, errors.New("请提供 1 段视频底片（推荐）或 1 张正面人像图（二选一，不可同时传入）")
@@ -752,7 +861,7 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 		visualSource = videos[0]
 	} else {
 		if !spec.SupportsPortraitImage {
-			return nil, errors.New("极速省钱档仅支持视频底片，不支持单张人像图；单图直出请切换至灵动口播档或旗舰精修档")
+			return nil, errors.New("数字人 Echo 仅支持视频底片；单图直出可选择 Pulse、Aura、Nova 或 Aria")
 		}
 		if !validDigitalHumanSourceURL(images[0], "image") {
 			return nil, errors.New("人像图须为有效的 HTTPS 链接或 PNG/JPEG/WebP 图片")
@@ -799,6 +908,15 @@ func ParseDigitalHumanVideoRequest(ctx context.Context, body []byte) (*DigitalHu
 
 const dhHandoffMessage = "数字人任务已移交后台续查，费用仍冻结，请查询原任务，切勿重复提交"
 
+// PublicFailure keeps provider-specific codes and persisted diagnostics out of both receipt APIs.
+func (j *DigitalHumanVideoJob) PublicFailure() *VideoStudioJobError {
+	code := j.FailureCode
+	if code == "" || digitalHumanPrivateCode.MatchString(code) {
+		code = "digital_human_failed"
+	}
+	return &VideoStudioJobError{Code: code, Message: digitalHumanFailureMessage(j.FailureCode)}
+}
+
 // DigitalHumanVideoPublic formats a DigitalHumanVideoJob into the standard video receipt JSON.
 func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
 	if j == nil {
@@ -825,16 +943,10 @@ func DigitalHumanVideoPublic(j *DigitalHumanVideoJob) gin.H {
 		out["usage"] = gin.H{"duration_seconds": j.Seconds}
 		out["video_url"] = "/v1/videos/" + j.PublicID + "/content"
 	case "failed":
-		code := j.FailureCode
-		if code == "" {
-			code = "digital_human_failed"
-		}
-		msg := j.FailureMessage
-		if msg == "" {
-			msg = VideoFailedMessage
-		}
-		out["error"] = gin.H{"code": code, "message": msg}
-		if code == "upstream_rate_limited" || code == "submission_not_sent" || code == "503" || code == "429" || code == "DISABLED" {
+		failure := j.PublicFailure()
+		code := failure.Code
+		out["error"] = gin.H{"code": code, "message": failure.Message}
+		if code == "upstream_rate_limited" || code == "submission_not_sent" || code == "503" || code == "429" || code == "DISABLED" || code == "QUOTA_EXCEEDED" {
 			out["retry_policy"] = "retry_after_delay"
 			out["charged"] = false
 		}
@@ -873,6 +985,9 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	spec, ok := DigitalHumanModelSpecFor(req.Model)
 	if !ok {
 		return nil, ErrDigitalHumanInvalid
+	}
+	if !spec.SupportsPlateVideo && req.InputKind != DigitalHumanInputPortraitImage {
+		return nil, digitalHumanPortraitRequired(spec)
 	}
 
 	k := *key
@@ -916,7 +1031,7 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	if s.resolver != nil && matchGroupModelPricing(k.Group, req.Model) != nil && s.billingService != nil {
 		consumption = s.billingService.modelConsumptionMultiplier(req.Model)
 	}
-	longThreshold, longMult := digitalHumanLongClipParams(s.cfg)
+	longThreshold, longMult := digitalHumanPricingParams(s.cfg, req.Model)
 	effectiveSec := DigitalHumanEffectiveBilledSeconds(req.Seconds, longThreshold, longMult)
 	refAmount, _ := quoteVideoTierAmountFloat(rawRate, effectiveSec, 1.0, consumption, s.billingService.currentCurrencyPolicy(), &k)
 	if !finitePositiveVideoCost(refAmount) {
@@ -982,7 +1097,7 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 		CropMode:   req.CropMode,
 		InputKind:  req.InputKind,
 		UpdatedAt:  now,
-		NextPollAt: now.Add(s.digitalHumanExecuteTimeout(req.Seconds, req.InputKind) + 15*time.Minute),
+		NextPollAt: now.Add(s.digitalHumanExecuteTimeout(req.Seconds, req.InputKind, req.Model) + 15*time.Minute),
 	}
 
 	publicEnabled := isConfiguredUnifiedVideoGroup(s.cfg, k.Group) ||
@@ -996,7 +1111,8 @@ func (s *OpenAIGatewayService) SubmitDigitalHumanVideoJob(ctx context.Context, k
 	s.invalidateGoodPutWallet(context.WithoutCancel(ctx), job.EffectiveBillingUserID())
 
 	dhReq := DigitalHumanRequest{
-		RequestID: job.ID, audioStageKey: audioStageKey, visualStageKey: visualStageKey,
+		AudioSeconds: req.Seconds,
+		RequestID:    job.ID, audioStageKey: audioStageKey, visualStageKey: visualStageKey,
 		Tier:         spec.Tier,
 		Engine:       spec.Engine,
 		InputKind:    req.InputKind,
@@ -1100,7 +1216,7 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		Receipt: job.PublicID,
 	}
 	localFilm := job.IsSegmented && res != nil && res.localFilm != "" && res.Provider == "segmented"
-	if job.IsSegmented || job.Seconds > 60 {
+	if job.IsSegmented || (!digitalHumanNativeLongClipModel(job.Model) && job.Seconds > 60) {
 		prefix := fmt.Sprintf("%s/u%d/%s/stitched_", s.mediaCloud.digitalHumanStagingPrefix(), job.UserID, job.ID)
 		if !job.IsSegmented || job.MasterDurationMS <= 0 || !localFilm && (job.StitchedStageKey != outputStageKey || !strings.HasPrefix(outputStageKey, prefix) || strings.ContainsAny(strings.TrimPrefix(outputStageKey, prefix), "/\\")) {
 			return "", ErrMediaCloudUnavailable
@@ -1290,7 +1406,7 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		}
 	}
 
-	if job.IsSegmented || job.Seconds > 60 {
+	if job.IsSegmented || (!digitalHumanNativeLongClipModel(job.Model) && job.Seconds > 60) {
 		if !loadedFromStage || outputStageKey == "" || job.StitchedStageKey != outputStageKey {
 			return "", ErrMediaCloudUnavailable
 		}
@@ -1345,13 +1461,23 @@ func (s *OpenAIGatewayService) resolveDigitalHumanRawRate(ctx context.Context, k
 	return DigitalHumanDefaultRateForTier(model, tier)
 }
 
+var digitalHumanPrivateCode = regexp.MustCompile(`(?i)vidu|heygen|infinitetalk|latentsync|runninghub|modal|colab|avatar[_ -]?6|\bs3\b`)
+
 func digitalHumanFailureMessage(code string) string {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
-	case "DISABLED", "BUDGET_EXHAUSTED":
+	case "SERVICE_SHUTTING_DOWN":
+		return "服务正在重启，未提交推理，费用已退回"
+	case "VIDU_FAILED":
+		return "数字人 Nova 生成失败，已自动退还冻结金额"
+	case "HEYGEN_FAILED":
+		return "数字人 Aria 生成失败，已自动退还冻结金额"
+	case "AUDIT_REJECTED":
+		return "素材或动作指令未通过上游安全审核，已自动释放冻结金额"
+	case "DISABLED", "BUDGET_EXHAUSTED", "CREDIT_INSUFFICIENT":
 		return "数字人算力当前不可用，本次未扣费，请稍后重试"
-	case "COOLDOWN", "503", "BOOT_503", "429", "UNREACHABLE":
+	case "COOLDOWN", "503", "BOOT_503", "429", "UNREACHABLE", "QUOTA_EXCEEDED":
 		return "数字人推理节点当前繁忙，已自动释放冻结金额，请稍后重试"
-	case "INVALID_INPUT", "INVALID_TIER", "INVALID_ENGINE":
+	case "BAD_REQUEST", "INVALID_INPUT", "INVALID_TIER", "INVALID_ENGINE":
 		return "数字人输入参数或素材不符合要求，未扣费"
 	case "CANCELED":
 		return "数字人任务已取消，已释放冻结金额"

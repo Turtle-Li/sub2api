@@ -1709,7 +1709,7 @@ assert_not_contains "$OUTPUT" "$tokyo_fixture"
 # Managed Digital Human runtime credentials merge per-key without clobbering
 # inherited sibling provider credentials and never echo values to logs.
 rm -rf "$(state_path sub2api-green)"
-printf '%s\n' 'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture' >>"$(state_path sub2api)/env"
+printf '%s\n'  'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture' 'DIGITAL_HUMAN_VIDU_API_KEY=vidu-inherited-fixture' 'DIGITAL_HUMAN_HEYGEN_API_KEY=heygen-inherited-fixture' >>"$(state_path sub2api)/env"
 if ! DIGITAL_HUMAN_MODAL_TOKEN='modal-secret-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
   sed -n '1,200p' "$OUTPUT" >&2
   fail 'managed Digital Human credential override failed'
@@ -1719,6 +1719,21 @@ assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_RUNNINGHUB_API_
 assert_not_contains "$OUTPUT" 'modal-secret-fixture'
 assert_not_contains "$OUTPUT" 'rh-inherited-fixture'
 assert_not_contains "$CALLS" 'modal-secret-fixture'
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_VIDU_API_KEY=vidu-inherited-fixture'
+assert_not_contains "$OUTPUT" 'vidu-inherited-fixture'
+if DIGITAL_HUMAN_MODAL_TOKEN='modal-secret-fixture' DIGITAL_HUMAN_VIDU_API_KEY='vidu-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'precreated container with stale Vidu credential was reused'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" 'vidu-rotated-fixture'
+
+assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_HEYGEN_API_KEY=heygen-inherited-fixture'
+assert_not_contains "$OUTPUT" 'heygen-inherited-fixture'
+if DIGITAL_HUMAN_MODAL_TOKEN='modal-secret-fixture' DIGITAL_HUMAN_HEYGEN_API_KEY='heygen-rotated-fixture' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+  fail 'precreated container with stale HeyGen credential was reused'
+fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$OUTPUT" 'heygen-rotated-fixture'
 
 # CR/LF injection in Digital Human credentials must fail closed before touching Docker and never echo secrets.
 : >"$CALLS"
@@ -1779,18 +1794,21 @@ assert_not_contains "$OUTPUT" 'modal-rotated-fixture'
 
 # Explicit revocation via SUB2API_DIGITAL_HUMAN_REVOKE_KEYS refuses stale reuse and strips on recreate.
 printf '%s\n' 'DIGITAL_HUMAN_MODAL_TOKEN=modal-old-source-fixture' >>"$(state_path sub2api)/env"
-if SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+if SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN,DIGITAL_HUMAN_VIDU_API_KEY,DIGITAL_HUMAN_HEYGEN_API_KEY' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
   fail 'precreated container retaining revoked Digital Human token was mistakenly reused'
 fi
 assert_contains "$OUTPUT" 'existing external precreated target does not match'
 rm -rf "$(state_path sub2api-green)"
 : >"$CALLS"
-if ! SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+if ! SUB2API_DIGITAL_HUMAN_REVOKE_KEYS='DIGITAL_HUMAN_MODAL_TOKEN,DIGITAL_HUMAN_VIDU_API_KEY,DIGITAL_HUMAN_HEYGEN_API_KEY' PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
   sed -n '1,200p' "$OUTPUT" >&2
   fail 'explicit Digital Human credential revocation failed'
 fi
 assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_MODAL_TOKEN='
 assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_RUNNINGHUB_API_KEY=rh-inherited-fixture'
+
+assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_VIDU_API_KEY='
+assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_HEYGEN_API_KEY='
 
 # Historical isolated recovery must ignore forward Digital Human overrides/revocations.
 make_state sub2api sub2api:old true unless-stopped "$absent_target_env" "$absent_target_mounts"

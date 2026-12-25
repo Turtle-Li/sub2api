@@ -67,6 +67,9 @@
           {{ model.best_for }}
         </p>
 
+        <p v-if="isNativePortraitModel(model.id)" class="mt-2 text-xs text-teal-700 dark:text-teal-300">
+          {{ t('modelCatalog.digitalHuman.nativePortrait') }}
+        </p>
         <div class="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
           <span
             v-if="model.supports_plate_video"
@@ -218,7 +221,7 @@
               </span>
             </div>
             <p
-              v-if="longClipThreshold(model) > 0 && longClipMultiplier(model) > 1"
+              v-if="longClipThreshold(model) > 0 && longClipThreshold(model) < (model.max_seconds || 180) && longClipMultiplier(model) > 1"
               class="mt-1.5 text-[10.5px] text-gray-400 dark:text-zinc-500"
             >
               {{
@@ -266,6 +269,7 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { digitalHumanPricing, isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
 import type { PublicVideoModel, PublicVideoPriceTier } from '../api'
 import {
   estimateVideoTierCost,
@@ -331,14 +335,14 @@ function longClipThreshold(model: PublicVideoModel): number {
   if (model.long_clip_threshold_seconds && model.long_clip_threshold_seconds > 0) {
     return model.long_clip_threshold_seconds
   }
-  return isDigitalHumanCatalogModel(model) ? 60 : 0
+  return isDigitalHumanCatalogModel(model) ? digitalHumanPricing(model).threshold : 0
 }
 
 function longClipMultiplier(model: PublicVideoModel): number {
-  if (model.long_clip_surcharge_multiplier && model.long_clip_surcharge_multiplier > 1) {
+  if (typeof model.long_clip_surcharge_multiplier === 'number' && Number.isFinite(model.long_clip_surcharge_multiplier) && model.long_clip_surcharge_multiplier >= 1) {
     return model.long_clip_surcharge_multiplier
   }
-  return isDigitalHumanCatalogModel(model) ? 1.25 : 1
+  return isDigitalHumanCatalogModel(model) ? digitalHumanPricing(model).multiplier : 1
 }
 
 function isLongClipSurchargeApplied(model: PublicVideoModel): boolean {

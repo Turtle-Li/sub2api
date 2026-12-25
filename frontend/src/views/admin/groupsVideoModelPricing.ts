@@ -12,18 +12,28 @@ export const grokVideoPriceFamilies = [
 export const digitalHumanVideoPriceFamilies = [
   {
     key: 'dh-latentsync-lite',
-    label: 'dh-latentsync-lite（数字人 · 极速口型档）',
+    label: 'dh-latentsync-lite（数字人 · Echo）',
     defaultPrices: { '480p': 0.12 } as Record<string, number>
   },
   {
     key: 'dh-infinitetalk-fast',
-    label: 'dh-infinitetalk-fast（数字人 · 灵动口播档）',
+    label: 'dh-infinitetalk-fast（数字人 · Pulse）',
     defaultPrices: { '480p': 0.18, '720p': 0.22, '1080p': 0.36 } as Record<string, number>
   },
   {
     key: 'dh-infinitetalk-pro',
-    label: 'dh-infinitetalk-pro（数字人 · 旗舰精修档）',
+    label: 'dh-infinitetalk-pro（数字人 · Aura）',
     defaultPrices: { '480p': 0.24, '720p': 0.32, '1080p': 0.48 } as Record<string, number>
+  },
+  {
+    key: 'dh-nova',
+    label: 'dh-nova（数字人 · Nova）',
+    defaultPrices: { '480p': 0.24, '720p': 0.36, '1080p': 0.48 } as Record<string, number>
+  },
+  {
+    key: 'dh-aria',
+    label: 'dh-aria（数字人 · Aria）',
+    defaultPrices: { '1080p': 0.68 } as Record<string, number>
   }
 ] as const
 

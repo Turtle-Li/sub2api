@@ -39,7 +39,7 @@
               v-for="m in dhModels"
               :key="m.id"
               :value="m.id"
-              :disabled="subjectInputKind === 'image' && m.supports_portrait_image === false"
+              :disabled="!isCompatible(m)"
             >
               {{ tierLabelWithPrice(m) }}
             </option>
@@ -162,6 +162,9 @@
           </div>
         </div>
 
+        <p v-if="selectedModel && isNativePortraitModel(selectedModel.id)" class="cc-dh-hint">
+          仅单张人像 · 5–180s 单段直出，按秒线性计费，超过 60 秒不加价。
+        </p>
         <!-- Quote & Validation -->
         <div class="cc-vo-quote-line" data-testid="canvas-dh-quote">
           <span>
@@ -204,8 +207,10 @@ import {
   type VideoModel,
   type VideoSubmission,
 } from '@/features/video-studio/api'
+import { acceptsDigitalHumanSubject, isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
 import { videoQuoteAmount, videoQuoteId, videoQuoteUnitRate } from '@/features/video-studio/quote'
 import {
+  digitalHumanDefaultSize,
   digitalHumanFramingChoices,
   extractDigitalHumanAssetOption,
   getDigitalHumanTierDisplay,
@@ -286,6 +291,14 @@ const subjectInputKind = computed<'video' | 'image' | null>(() => {
   return null
 })
 
+function canvasDefaultSize(model: VideoModel): string {
+  return isNativePortraitModel(model.id) ? digitalHumanDefaultSize(model) : model.sizes?.[0] || getDigitalHumanTierDisplay(model).defaultSize
+}
+
+function isCompatible(model: VideoModel): boolean {
+  return !subjectInputKind.value || acceptsDigitalHumanSubject(model, subjectInputKind.value)
+}
+
 const selectedModel = computed(() => dhModels.value.find(m => m.id === selectedModelId.value) ?? dhModels.value[0] ?? null)
 const framingOptions = computed(() => (selectedModel.value ? digitalHumanFramingChoices(selectedModel.value) : []))
 
@@ -299,13 +312,13 @@ const billedInfo = computed(() =>
   resolveDigitalHumanBilledSeconds(
     activeAudioDurationMs.value,
     selectedModel.value?.min_seconds || 5,
-    selectedModel.value?.max_seconds || 60,
+    selectedModel.value?.max_seconds || 180,
   ),
 )
 
 const estimatedAmount = computed(() => {
   if (!selectedModel.value) return null
-  const size = selectedSize.value || selectedModel.value.sizes?.[0] || ''
+  const size = selectedSize.value || canvasDefaultSize(selectedModel.value)
   return videoQuoteAmount(selectedModel.value, size, billedInfo.value.seconds, false)
 })
 
@@ -317,7 +330,7 @@ const estimatedCostText = computed(() => {
 
 function tierLabelWithPrice(m: VideoModel): string {
   const display = getDigitalHumanTierDisplay(m)
-  const size = m.sizes?.[0] || display.defaultSize
+  const size = canvasDefaultSize(m)
   const rate = videoQuoteUnitRate(m, size, Math.max(m.min_seconds || 5, m.default_seconds || 10))
   const sym = m.currency === 'USD' ? '$' : '¥'
   const priceTag = rate !== null ? ` (${sym}${Number(rate.toFixed(4))}/s)` : ''
@@ -327,14 +340,14 @@ function tierLabelWithPrice(m: VideoModel): string {
 const validationError = computed(() => {
   if (!selectedModel.value) return ''
   if (!subjectInputKind.value) return '请先连入上游图片/视频节点，或选择一项长期资产作为人物底片/人像。'
-  if (subjectInputKind.value === 'image' && selectedModel.value.supports_portrait_image === false) {
-    return '当前「极速口型档」仅支持视频底片，请切换「灵动口播档」或「旗舰精修档」。'
+  if (!isCompatible(selectedModel.value)) {
+    return subjectInputKind.value === 'image' ? '当前模型仅支持视频底片，请切换模型或更换素材。' : '当前模型仅支持单张人像，请切换模型或更换素材。'
   }
   if (!pickedAudioAsset.value && !voiceoverAudioId.value) {
     return '请先在上方为本镜生成 TTS 配音，或选择一项长期音频资产作为口播音频。'
   }
   if (billedInfo.value.exceedsMax) {
-    return `驱动音频时长 ${billedInfo.value.actualSeconds?.toFixed(1)} 秒超出 60 秒上限，请精简文案后重新配音。`
+    return `驱动音频时长 ${billedInfo.value.actualSeconds?.toFixed(1)} 秒超出 ${selectedModel.value.max_seconds || 180} 秒上限，请精简文案后重新配音。`
   }
   if (estimatedAmount.value === null) return '当前所选档位与画幅暂无有效报价，请刷新重试。'
   return ''
@@ -352,15 +365,14 @@ const canSubmit = computed(() => Boolean(
 watch(selectedModel, next => {
   if (!next) return
   if (!next.sizes?.includes(selectedSize.value)) {
-    selectedSize.value = next.sizes?.[0] || getDigitalHumanTierDisplay(next).defaultSize
+    selectedSize.value = canvasDefaultSize(next)
   }
 })
 
-watch(subjectInputKind, kind => {
-  if (kind === 'image' && selectedModel.value?.supports_portrait_image === false) {
-    const fallback = dhModels.value.find(m => m.supports_portrait_image !== false)
-    if (fallback) selectedModelId.value = fallback.id
-  }
+watch([subjectInputKind, selectedModel], ([, model]) => {
+  if (!model || isCompatible(model)) return
+  const fallback = dhModels.value.find(isCompatible)
+  if (fallback) selectedModelId.value = fallback.id
 })
 
 watch(() => props.node.id, () => {
@@ -402,7 +414,7 @@ async function loadModels() {
         filtered.find(m => m.recommended || m.id === 'dh-infinitetalk-fast') ||
         filtered[0]
       selectedModelId.value = preferred.id
-      selectedSize.value = preferred.sizes?.[0] || getDigitalHumanTierDisplay(preferred).defaultSize
+      selectedSize.value = canvasDefaultSize(preferred)
     }
   } catch (err) {
     modelsError.value = getApiErrorMessage(err, '无法读取数字人模型与实时报价。')
@@ -504,10 +516,10 @@ async function submitDigitalHuman() {
       throw new Error('视频工作台生成服务当前已暂停。')
     }
     const freshModel = (catalog.items || []).find(m => m.id === selectedModel.value?.id)
-    if (!freshModel) {
+    if (!freshModel || !isCompatible(freshModel)) {
       throw new Error('所选数字人档位当前不可用，请刷新后重试。')
     }
-    const effectiveSize = selectedSize.value || freshModel.sizes?.[0] || getDigitalHumanTierDisplay(freshModel).defaultSize
+    const effectiveSize = selectedSize.value || canvasDefaultSize(freshModel)
     const cropMode = resolveDigitalHumanCropMode(freshModel, effectiveSize, preferAvatarCrop.value)
     const quoteId = videoQuoteId(freshModel, false)
     if (!quoteId || videoQuoteAmount(freshModel, effectiveSize, billedInfo.value.seconds, false) === null) {

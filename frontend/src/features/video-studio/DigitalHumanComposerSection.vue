@@ -40,7 +40,7 @@
     <!-- 2. Framing & Quality Selector -->
     <section v-if="framingOptions.length" class="vs-field wb-field dh-section" data-testid="dh-framing-section">
       <div class="vs-label-row wb-label-row dh-head-with-seg">
-        <span class="wb-label">输出画幅</span>
+        <span class="wb-label">{{ resolutionOnly ? '输出分辨率' : '输出画幅' }}</span>
         <div
           v-if="!isOriginalOnly && hasQualitySwitch"
           class="dh-mini-seg"
@@ -69,7 +69,8 @@
             高清 720p
           </button>
         </div>
-        <small v-else class="wb-label-meta">沿用原片分辨率</small>
+        <small v-else-if="isOriginalOnly" class="wb-label-meta">沿用原片分辨率</small>
+        <small v-else-if="resolutionOnly" class="wb-label-meta">保留人像原始宽高比</small>
       </div>
 
       <template v-if="isOriginalOnly">
@@ -79,8 +80,11 @@
         </div>
       </template>
 
+      <div v-else-if="resolutionOnly && framingOptions.length === 1" class="dh-original-card">
+        <strong>{{ framingOptions[0].label }}</strong>
+      </div>
       <template v-else>
-        <div class="dh-ratio-grid" role="group" aria-label="选择输出画幅比例">
+        <div class="dh-ratio-grid" role="group" :aria-label="resolutionOnly ? '选择输出分辨率' : '选择输出画幅比例'">
           <button
             v-for="opt in visibleRatioOptions"
             :key="opt.size"
@@ -91,9 +95,9 @@
             :data-testid="`dh-size-${opt.size}`"
             @click="pickFraming(opt)"
           >
-            <span class="dh-ratio-glyph" :class="`is-${opt.ratio.replace(':', '-')}`" aria-hidden="true" />
-            <span class="dh-ratio-title">{{ opt.ratioLabel }}</span>
-            <span class="dh-ratio-px">{{ opt.pixelLabel }}</span>
+            <span v-if="!resolutionOnly" class="dh-ratio-glyph" :class="`is-${opt.ratio.replace(':', '-')}`" aria-hidden="true" />
+            <span class="dh-ratio-title">{{ resolutionOnly ? opt.pixelLabel : opt.ratioLabel }}</span>
+            <span v-if="!resolutionOnly" class="dh-ratio-px">{{ opt.pixelLabel }}</span>
             <span v-if="framingUnitRate(opt.size) !== null" class="dh-ratio-rate">
               基础价 {{ formatRate(framingUnitRate(opt.size)!) }} 点/秒
             </span>
@@ -132,7 +136,8 @@
             class="dh-mini-seg-btn"
             :aria-pressed="inputKind === 'video'"
             data-testid="dh-input-mode-video"
-            :disabled="disabled"
+            :disabled="disabled || !supportsPlateVideo"
+            :title="supportsPlateVideo ? '上传视频底片' : portraitOnlyHint"
             @click="switchInputKind('video')"
           >
             视频底片
@@ -142,7 +147,7 @@
             class="dh-mini-seg-btn"
             :aria-pressed="inputKind === 'image'"
             :disabled="disabled || !supportsPortraitImage"
-            :title="supportsPortraitImage ? '上传单张正面清晰人像图直接开口说话' : '当前极速口型档仅支持视频底片，请切换灵动口播档或旗舰精修档'"
+            :title="supportsPortraitImage ? '上传单张正面清晰人像图直接开口说话' : 'Echo 仅支持视频底片，单图请切换 Pulse / Aura / Nova / Aria'"
             data-testid="dh-input-mode-image"
             @click="switchInputKind('image')"
           >
@@ -151,8 +156,9 @@
         </div>
       </div>
 
-      <p v-if="!supportsPortraitImage" class="vs-hint dh-inline-note">
-        极速口型档仅支持视频底片；单图直出请切换灵动或旗舰档。
+      <p v-if="!supportsPlateVideo" class="vs-hint dh-inline-note">{{ portraitOnlyHint }}</p>
+      <p v-else-if="!supportsPortraitImage" class="vs-hint dh-inline-note">
+        Echo 仅支持视频底片；单图请切换 Pulse / Aura / Nova / Aria。
       </p>
 
       <div v-if="subjectSelection" class="dh-picked-card" data-testid="dh-subject-picked">
@@ -315,8 +321,11 @@
         音频时长 {{ billingInfo.actualSeconds?.toFixed(1) }} 秒超过单次上限 {{ maxSeconds }} 秒，请裁剪或分段后重试。
       </p>
       <p v-else-if="audioError" class="vs-error" role="alert">{{ audioError }}</p>
+      <p v-else-if="resolutionOnly && !pricing.hasSurcharge" class="vs-hint dh-long-clip-hint" data-testid="dh-native-clip-hint">
+        {{ minSeconds }}–{{ maxSeconds }}s 单段直出，按秒线性计费，超过 60 秒不加价。
+      </p>
       <p v-else-if="isLongClip" class="vs-hint dh-long-clip-hint" data-testid="dh-long-clip-hint">
-        超过 {{ Math.min(60, longClipThreshold) }}s 自动分段拼接（超过 {{ longClipThreshold }}s 的部分按 ×{{ longClipMultiplier }} 计费，底部已实时换算总价）
+        超过 {{ pricing.threshold }}s 自动分段拼接（超过 {{ pricing.threshold }}s 的部分按 ×{{ pricing.multiplier }} 计费，底部已实时换算总价）
       </p>
     </section>
 
@@ -344,9 +353,11 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import digitalAssetAPI, { formatStorageBytes } from '@/api/digitalAsset'
+import { acceptsDigitalHumanSubject, digitalHumanPricing } from './digitalHumanPolicy'
 import { type DigitalHumanCropMode, type VideoMediaInput, type VideoModel } from './api'
 import { videoQuoteUnitRate } from './quote'
 import {
+  digitalHumanDefaultSize,
   digitalHumanFramingChoices,
   extractDigitalHumanAssetOption,
   fileToDataURL,
@@ -403,16 +414,14 @@ const emit = defineEmits<{
 }>()
 
 const sortedModels = computed(() => sortDigitalHumanModels(props.models))
-const supportsPortraitImage = computed(() => props.selectedModel?.supports_portrait_image !== false)
+const portraitOnlyHint = 'Nova / Aria 仅支持单张正面人像；如需使用视频底片请切换 Echo / Pulse / Aura。'
+const supportsPlateVideo = computed(() => !props.selectedModel || acceptsDigitalHumanSubject(props.selectedModel, 'video'))
+const supportsPortraitImage = computed(() => !props.selectedModel || acceptsDigitalHumanSubject(props.selectedModel, 'image'))
 const minSeconds = computed(() => Math.max(1, props.selectedModel?.min_seconds || 5))
 const maxSeconds = computed(() => Math.max(minSeconds.value, props.selectedModel?.max_seconds || 180))
-const longClipThreshold = computed(() => Math.max(minSeconds.value, props.selectedModel?.long_clip_threshold_seconds || 60))
-const longClipMultiplier = computed(() => {
-  const mult = props.selectedModel?.long_clip_surcharge_multiplier
-  return typeof mult === 'number' && Number.isFinite(mult) && mult >= 1 ? mult : 1.25
-})
+const pricing = computed(() => digitalHumanPricing(props.selectedModel ?? { id: '' }))
 const effectiveSeconds = computed(() => (billingInfo.value.actualSeconds !== null ? billingInfo.value.seconds : props.seconds))
-const isLongClip = computed(() => effectiveSeconds.value > Math.min(60, longClipThreshold.value))
+const isLongClip = computed(() => pricing.value.hasSurcharge && effectiveSeconds.value > pricing.value.threshold)
 
 const preferAvatarCrop = ref(true)
 const inputKind = ref<'video' | 'image'>('video')
@@ -470,6 +479,7 @@ function tierRateText(item: VideoModel): string {
 }
 
 const framingOptions = computed(() => (props.selectedModel ? digitalHumanFramingChoices(props.selectedModel) : []))
+const resolutionOnly = computed(() => framingOptions.value.length > 0 && framingOptions.value.every(opt => opt.quality === 'native'))
 const isOriginalOnly = computed(() =>
   framingOptions.value.length > 0 && framingOptions.value.every(opt => opt.quality === 'original'),
 )
@@ -490,7 +500,7 @@ const visibleRatioOptions = computed(() => {
 
 function framingUnitRate(targetSize: string): number | null {
   if (!props.selectedModel || !props.catalogVerified) return null
-  return videoQuoteUnitRate(props.selectedModel, targetSize, Math.min(props.selectedModel.default_seconds || minSeconds.value, longClipThreshold.value))
+  return videoQuoteUnitRate(props.selectedModel, targetSize, Math.min(props.selectedModel.default_seconds || minSeconds.value, pricing.value.threshold))
 }
 
 function selectQuality(nextQuality: 'sd' | 'hd') {
@@ -519,15 +529,10 @@ const billingInfo = computed(() =>
   resolveDigitalHumanBilledSeconds(audioSelection.value?.durationMs ?? null, minSeconds.value, maxSeconds.value),
 )
 
-watch(supportsPortraitImage, allowed => {
-  if (!allowed && inputKind.value === 'image') {
-    inputKind.value = 'video'
-    if (subjectSelection.value?.kind === 'image') {
-      subjectSelection.value = null
-      subjectError.value = ''
-    }
-  }
-})
+watch([supportsPlateVideo, supportsPortraitImage], ([video, image]) => {
+  if (!video) switchInputKind('image')
+  else if (!image) switchInputKind('video')
+}, { immediate: true })
 
 watch(
   () => [audioSelection.value?.durationMs, minSeconds.value, maxSeconds.value] as const,
@@ -542,11 +547,12 @@ watch(
 )
 
 function switchInputKind(next: 'video' | 'image') {
+  if (next === 'video' && !supportsPlateVideo.value) return
   if (next === 'image' && !supportsPortraitImage.value) return
   if (inputKind.value === next) return
   inputKind.value = next
-  subjectSelection.value = null
-  subjectError.value = ''
+  clearSubject()
+  subjectAssetError.value = ''
   subjectPickerOpen.value = false
   subjectAssets.value = []
 }
@@ -602,8 +608,10 @@ async function toggleSubjectAssets() {
   loadingSubjectAssets.value = true
   subjectAssetError.value = ''
   try {
-    const assetType = inputKind.value === 'video' ? 'digital_human_plate' : 'character_turnaround'
+    const kind = inputKind.value
+    const assetType = kind === 'video' ? 'digital_human_plate' : 'character_turnaround'
     const items = await digitalAssetAPI.listUsable({ type: assetType, limit: 30 })
+    if (kind !== inputKind.value) return
     subjectAssets.value = items
       .map(asset => extractDigitalHumanAssetOption(asset, inputKind.value))
       .filter((item): item is DigitalHumanAssetOption => Boolean(item))
@@ -704,7 +712,7 @@ const ready = computed(() => {
   if (!subjectSelection.value || !audioSelection.value) return false
   if (probingAudio.value) return false
   if (billingInfo.value.exceedsMax) return false
-  if (subjectSelection.value.kind === 'image' && !supportsPortraitImage.value) return false
+  if (!acceptsDigitalHumanSubject(props.selectedModel, subjectSelection.value.kind)) return false
   return true
 })
 
@@ -739,7 +747,7 @@ async function prepare(): Promise<{
     ? audioSelection.value.assetUri!
     : await fileToDataURL(audioSelection.value.file!)
 
-  const effectiveSize = props.size || props.selectedModel.sizes?.[0] || tierDisplay(props.selectedModel).defaultSize
+  const effectiveSize = props.size || digitalHumanDefaultSize(props.selectedModel)
   const effectiveCropMode = isDigitalHumanSquareSize(effectiveSize)
     ? props.cropMode
     : 'none'

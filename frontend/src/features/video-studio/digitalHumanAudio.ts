@@ -18,8 +18,8 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
   'dh-infinitetalk-fast': {
     id: 'dh-infinitetalk-fast',
     order: 1,
-    shortTitle: '灵动口播档',
-    badge: '推荐',
+    shortTitle: 'Pulse',
+    badge: '默认推荐',
     shortSummary: '自然表情微动 · 支持视频底片 / 单图直出',
     effectSummary: '面部表情与头部自然微动，音画同步流畅；支持竖屏/横屏/方形与高清画质，兼顾质感与性价比。',
     inputHint: '支持视频底片（推荐）或单张人像图',
@@ -29,18 +29,40 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
   'dh-infinitetalk-pro': {
     id: 'dh-infinitetalk-pro',
     order: 2,
-    shortTitle: '旗舰精修档',
-    badge: '零跳帧',
-    shortSummary: '精修唇齿纹理 · 支持视频底片 / 单图直出',
-    effectSummary: '高精度精修唇齿纹理与光影细节，长段口播稳定无跳帧；适合商业主推、课程与高质感口播成片。',
+    shortTitle: 'Aura',
+    badge: '细腻稳态',
+    shortSummary: '细腻唇齿与光影 · 支持视频底片 / 单图直出',
+    effectSummary: '注重唇齿纹理与光影细节，适合课程讲解和长段口播。',
     inputHint: '支持视频底片（推荐）或单张人像图',
     defaultCropMode: 'none',
     defaultSize: '720x1280',
   },
+  'dh-nova': {
+    id: 'dh-nova',
+    order: 3,
+    shortTitle: 'Nova',
+    badge: '1080p 动作',
+    shortSummary: '用提示词控制表情和动作 · 仅单张人像',
+    effectSummary: '适合真人或虚拟角色出镜，按人像原画幅单段输出。',
+    inputHint: '仅支持单张正面人像，建议保留动作空间',
+    defaultCropMode: 'none',
+    defaultSize: '1080p',
+  },
+  'dh-aria': {
+    id: 'dh-aria',
+    order: 4,
+    shortTitle: 'Aria',
+    badge: '1080p 手势',
+    shortSummary: '固定机位，自然手势讲解 · 仅单张人像',
+    effectSummary: '适合半身讲师和演示口播，按人像原画幅单段输出。',
+    inputHint: '仅支持单张正面人像，建议使用手部可见的半身照',
+    defaultCropMode: 'none',
+    defaultSize: '1080p',
+  },
   'dh-latentsync-lite': {
     id: 'dh-latentsync-lite',
-    order: 3,
-    shortTitle: '极速口型档',
+    order: 5,
+    shortTitle: 'Echo',
     badge: '原画质',
     shortSummary: '保留原视频清晰度 · 仅支持视频底片',
     effectSummary: '仅精准重绘嘴部区域，完整保留原视频清晰度与构图，出片最快、单价最低；仅支持视频底片。',
@@ -71,7 +93,7 @@ export function sortDigitalHumanModels(models: readonly VideoModel[]): VideoMode
   return [...models].sort((a, b) => getDigitalHumanTierDisplay(a).order - getDigitalHumanTierDisplay(b).order)
 }
 
-export type DigitalHumanQuality = 'sd' | 'hd' | 'original'
+export type DigitalHumanQuality = 'sd' | 'hd' | 'original' | 'native'
 export type DigitalHumanAspectRatio = '9:16' | '16:9' | '1:1' | 'original'
 
 export interface DigitalHumanFramingChoice {
@@ -86,7 +108,23 @@ export interface DigitalHumanFramingChoice {
   readonly hint: string
 }
 
+export function digitalHumanDefaultSize(model: VideoModel): string {
+  const preferred = getDigitalHumanTierDisplay(model).defaultSize
+  return model.sizes?.includes(preferred) ? preferred : model.sizes?.[0] || preferred
+}
+
+function nativeFraming(resolution: string): Omit<DigitalHumanFramingChoice, 'size'> {
+  return {
+    quality: 'native', ratio: 'original', cropMode: 'none', isSquare: false,
+    ratioLabel: '原生画幅', pixelLabel: resolution,
+    label: resolution + ' 原生画幅直出', hint: '保留人像原始宽高比，不裁剪',
+  }
+}
+
 const FRAMING_CATALOG: Readonly<Record<string, Omit<DigitalHumanFramingChoice, 'size'>>> = {
+  '540p': nativeFraming('540p'),
+  '720p': nativeFraming('720p'),
+  '1080p': nativeFraming('1080p'),
   '448x832': {
     quality: 'sd',
     ratio: '9:16',

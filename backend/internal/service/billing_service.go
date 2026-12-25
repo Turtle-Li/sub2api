@@ -2908,7 +2908,7 @@ func (s *BillingService) CalculateVideoCost(model string, resolution string, vid
 	durationSeconds = normalizeVideoBillingDurationForModel(model, durationSeconds)
 	effectiveSeconds := float64(durationSeconds)
 	if IsDigitalHumanVideoModel(model) {
-		threshold, mult := digitalHumanLongClipParams(s.cfg)
+		threshold, mult := digitalHumanPricingParams(s.cfg, model)
 		effectiveSeconds = DigitalHumanEffectiveBilledSeconds(durationSeconds, threshold, mult)
 	}
 	return s.calculateVideoCostFloat(model, resolution, videoCount, effectiveSeconds, groupConfig, rateMultiplier)
@@ -2919,7 +2919,7 @@ func (s *BillingService) calculateVideoCostFloat(model string, resolution string
 	if videoCount <= 0 || effectiveSeconds <= 0 {
 		return &CostBreakdown{}
 	}
-	resolution = NormalizeVideoBillingResolutionOrDefault(resolution)
+	resolution = videoBillingResolutionForModel(model, resolution)
 
 	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)
 	totalCost := perSecondPrice * effectiveSeconds * float64(videoCount)
@@ -3047,6 +3047,9 @@ func getDefaultGeminiNanoBanana3ImagePrice(model string, imageSize string) (floa
 }
 
 func (s *BillingService) getDefaultVideoPrice(model string, resolution string) float64 {
+	if rate := DigitalHumanDefaultRateForTier(model, resolution); rate > 0 {
+		return rate
+	}
 	if price, ok := getDefaultGrokImagineVideoPrice(model, resolution); ok {
 		return price
 	}

@@ -33,6 +33,8 @@ interface CachedVideoModelDisplay extends Pick<VideoModel,
   readonly default_crop_mode?: string
   readonly supports_plate_video?: boolean
   readonly supports_portrait_image?: boolean
+  readonly long_clip_threshold_seconds?: number
+  readonly long_clip_surcharge_multiplier?: number
   readonly recommended?: boolean
   readonly max_references: number
   readonly max_reference_images?: number
@@ -124,6 +126,9 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   if (value.default_crop_mode !== undefined && (typeof value.default_crop_mode !== 'string' || value.default_crop_mode.length > 32)) return false
   if (value.supports_plate_video !== undefined && typeof value.supports_plate_video !== 'boolean') return false
   if (value.supports_portrait_image !== undefined && typeof value.supports_portrait_image !== 'boolean') return false
+  if (value.long_clip_threshold_seconds !== undefined && !isBoundedInt(value.long_clip_threshold_seconds, 1, 600)) return false
+  const multiplier = value.long_clip_surcharge_multiplier
+  if (multiplier !== undefined && (typeof multiplier !== 'number' || !Number.isFinite(multiplier) || multiplier < 1)) return false
   if (value.recommended !== undefined && typeof value.recommended !== 'boolean') return false
   if (!isBoundedInt(value.max_references, 0, 64)) return false
   if (value.max_reference_images !== undefined && !isBoundedInt(value.max_reference_images, 0, 64)) return false
@@ -174,6 +179,8 @@ function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDi
     ...(model.default_crop_mode ? { default_crop_mode: model.default_crop_mode } : {}),
     ...(model.supports_plate_video !== undefined ? { supports_plate_video: model.supports_plate_video } : {}),
     ...(model.supports_portrait_image !== undefined ? { supports_portrait_image: model.supports_portrait_image } : {}),
+    ...(model.long_clip_threshold_seconds !== undefined ? { long_clip_threshold_seconds: model.long_clip_threshold_seconds } : {}),
+    ...(model.long_clip_surcharge_multiplier !== undefined ? { long_clip_surcharge_multiplier: model.long_clip_surcharge_multiplier } : {}),
     ...(model.recommended !== undefined ? { recommended: model.recommended } : {}),
     max_references: model.max_references,
     ...(model.max_reference_images !== undefined ? { max_reference_images: model.max_reference_images } : {}),

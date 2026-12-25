@@ -42,7 +42,7 @@
             </span>
           </template>
         </span>
-        <small v-if="pricing.long_clip_threshold_seconds && pricing.long_clip_surcharge_multiplier" class="basis-full text-gray-500 dark:text-zinc-400">
+        <small v-if="pricing.long_clip_threshold_seconds && (pricing.long_clip_surcharge_multiplier ?? 1) > 1" class="basis-full text-gray-500 dark:text-zinc-400">
           {{ t('modelPlazaMedia.pricing.longClip', { seconds: pricing.long_clip_threshold_seconds, multiplier: pricing.long_clip_surcharge_multiplier }) }}
         </small>
       </div>

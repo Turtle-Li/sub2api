@@ -2,7 +2,7 @@
 name: ttapi-creative
 description: 使用本机 ttapi CLI 登录 TTAPI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "8"
+  skill_revision: "9"
   min_cli_version: "2.2.3"
 ---
 
@@ -101,7 +101,7 @@ ttapi me --json
 | --- | --- |
 | `director` | `ttapi director storyboard` 规划分镜，`optimize` 优化提示词，`assist` 诊断画布 |
 | `media` | `ttapi image generate` 生图、`ttapi video generate` 生视频、查任务与下载 |
-| `digital_human` | `dh-*` 三档数字人口播对口型、万能视频底片资产与单图直出流程 |
+| `digital_human` | `dh-*` 数字人口播对口型（Echo / Pulse / Aura / Nova / Aria）、万能视频底片与单图直出流程 |
 | `audio` | `ttapi tts generate` 配音、`ttapi voice clone` 授权声纹、`ttapi bgm generate` 配乐 |
 | `canvas` | `ttapi canvas create` 建画布、编排与导出，含 `storyboard.json`、`export.json` 最小模板 |
 

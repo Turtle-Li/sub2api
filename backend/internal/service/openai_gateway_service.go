@@ -509,6 +509,10 @@ type OpenAIGatewayService struct {
 	dhAlertedAt              map[string]time.Time
 	dhLastCoinCheckAt        time.Time
 	dhCoinCheckActive        bool
+	dhHeyGenBalanceCheckedAt   time.Time
+	dhHeyGenBalanceCheckActive bool
+	dhLastViduCreditCheckAt  time.Time
+	dhViduCreditCheckActive  bool
 	dhNow                    func() time.Time
 
 	accountRepo           AccountRepository

@@ -386,7 +386,7 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 		    estimated_cost_usd=CASE WHEN is_segmented THEN COALESCE((SELECT SUM(seg.estimated_cost_usd) FROM digital_human_video_segments seg WHERE seg.parent_job_id=$1),estimated_cost_usd) WHEN $10::double precision > 0 THEN $10 ELSE estimated_cost_usd END,
 		    updated_at=NOW()
 		WHERE id=$1 AND state IN ('submitting','pending','review')
-		  AND ($2 <> 'completed' OR (NOT is_segmented AND seconds<=60) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
+		  AND ($2 <> 'completed' OR (NOT is_segmented AND (seconds<=60 OR model IN ('`+service.DigitalHumanModelNova+`','`+service.DigitalHumanModelAria+`'))) OR (is_segmented AND stitched_stage_key<>'' AND master_duration_ms>0))
 		  AND ($2 <> 'failed' OR NOT is_segmented OR NOT EXISTS (
 		    SELECT 1 FROM digital_human_video_segments WHERE parent_job_id=$1 AND
 		    (state NOT IN ('planned','failed') OR (state='planned' AND (provider<>'' OR native_id<>'' OR billed_sec>0 OR estimated_cost_usd>0)))))

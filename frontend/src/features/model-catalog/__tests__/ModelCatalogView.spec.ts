@@ -164,7 +164,7 @@ function makeSampleCatalog(): PublicModelCatalog {
         },
         {
           id: 'dh-infinitetalk-fast',
-          label: '数字人 · 灵动口播档',
+          label: '数字人 · Pulse',
           vendor: 'digital_human',
           category: 'digital_human',
           recommended: true,
@@ -185,6 +185,13 @@ function makeSampleCatalog(): PublicModelCatalog {
           ],
           example: { resolution: '480p', seconds: 10, amount: 1.8, currency: 'CNY' },
         },
+        ...['Nova', 'Aria'].map(name => ({
+          id: 'dh-' + name.toLowerCase(), label: '数字人 · ' + name, vendor: 'digital_human',
+          category: 'digital_human' as const, pricing_mode: 'per_second' as const, currency: 'CNY',
+          min_seconds: 5, max_seconds: 180, default_seconds: 10, supports_portrait_image: true,
+          long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
+          tiers: [{ label: '1080p', price_per_second: name === 'Nova' ? 0.48 : 0.68 }],
+        })),
       ],
     },
     tts: {
@@ -347,19 +354,26 @@ describe('ModelCatalogContent', () => {
     await wrapper.find('[data-testid="catalog-tab-digital_human"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="catalog-digital-human-section"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="catalog-video-card"]')).toHaveLength(1)
-    expect(wrapper.text()).toContain('数字人 · 灵动口播档')
+    expect(wrapper.findAll('[data-testid="catalog-video-card"]')).toHaveLength(3)
+    expect(wrapper.text()).toContain('单张人像 · 原生 1080p · 5–180s 单段直出')
+    for (const [id, cost] of [['dh-nova', '¥57.60'], ['dh-aria', '¥81.60']]) {
+      const estimator = wrapper.get('[data-testid="video-estimator-' + id + '"]')
+      await estimator.findAll('button').find(btn => btn.text().trim() === '120s')!.trigger('click')
+      expect(wrapper.get('[data-testid="video-estimated-cost-' + id + '"]').text()).toContain(cost)
+      expect(estimator.text()).not.toContain('长口播系数')
+    }
+    expect(wrapper.text()).toContain('数字人 · Pulse')
     expect(wrapper.text()).toContain('视频底片')
     expect(wrapper.text()).toContain('单图直出')
     expect(wrapper.find('[data-testid="catalog-open-digital-human-studio"]').exists()).toBe(true)
 
-    // 10s @ 0.18 = ¥1.80; clicking 120s applies 1.25x long-clip surcharge -> 0.18 * 120 * 1.25 = ¥27.00
+    // 10s @ 0.18 = ¥1.80; clicking 120s applies 1.25x long-clip surcharge -> 0.18 * (60 + 60 * 1.25) = ¥24.30
     expect(wrapper.find('[data-testid="video-estimated-cost-dh-infinitetalk-fast"]').text()).toContain('¥1.80')
     const dhEstimator = wrapper.find('[data-testid="video-estimator-dh-infinitetalk-fast"]')
     const btn120s = dhEstimator.findAll('button').find((b) => b.text().trim() === '120s')
     expect(btn120s).toBeTruthy()
     await btn120s!.trigger('click')
-    expect(wrapper.find('[data-testid="video-estimated-cost-dh-infinitetalk-fast"]').text()).toContain('¥27.00')
+    expect(wrapper.find('[data-testid="video-estimated-cost-dh-infinitetalk-fast"]').text()).toContain('¥24.30')
     expect(wrapper.text()).toContain('含 1.25x 长口播系数')
   })
 

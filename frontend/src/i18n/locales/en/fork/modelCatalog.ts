@@ -83,7 +83,7 @@ export default {
     supportsSeed: 'Seed Control',
     supportsPlateVideo: 'Plate Video',
     supportsPortraitImage: 'Portrait Image',
-    longClipSurchargeHint: 'Clips over {seconds}s billed at {multiplier}x',
+    longClipSurchargeHint: 'Only seconds beyond {seconds}s cost {multiplier}x',
     longClipAppliedTag: 'incl. {multiplier}x long-clip rate',
     maxRefImages: 'Up to {n} ref imgs',
     maxRefAudios: 'Up to {n} ref audio',
@@ -96,7 +96,8 @@ export default {
   },
   digitalHuman: {
     bannerTitle: 'Digital Human & Lip-Sync Studio',
-    bannerDesc: 'Create 5–180s talking-head videos across Fast, Pro, and LatentSync Lite tiers from either plate video or a single portrait photo.',
+    bannerDesc: 'Pulse and Aura accept a photo or video. Echo uses video only. Nova and Aria turn one portrait into a single 5–180s clip.',
+    nativePortrait: 'Single portrait · Native 1080p · 5–180s single shot',
     openStudio: 'Open Digital Human Studio',
   },
   tts: {

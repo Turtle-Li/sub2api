@@ -48,6 +48,12 @@
       "template_sha256": "a4ea8f5f7a30e7fe478015be0942dec6105cea206cb10d88bcd70c634c291efe",
       "summary": "新增数字人口播对口型专题指南（digital_human），覆盖三档模型选型、万能视频底片资产与单图直出调用规范",
       "breaking": false
+    },
+    {
+      "revision": 9,
+      "template_sha256": "df93649dd1ca107f0353496ca427816b839dd48d4f8bb8fba95f3d48e7d6132c",
+      "summary": "升级数字人全系为 Echo / Pulse / Aura / Nova / Aria 五代号体系，补齐 Nova 与 Aria 单图 1080p 及原生长片线性计费说明",
+      "breaking": false
     }
   ]
 }

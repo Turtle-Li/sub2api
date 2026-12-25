@@ -152,6 +152,7 @@ type MediaPlazaLimits struct {
 	DefaultSeconds        int      `json:"default_seconds,omitempty"`
 	Resolutions           []string `json:"resolutions,omitempty"`
 	Sizes                 []string `json:"sizes,omitempty"`
+	DefaultSize           string   `json:"default_size,omitempty"`
 	CropModes             []string `json:"crop_modes,omitempty"`
 	SupportsPlateVideo    bool     `json:"supports_plate_video,omitempty"`
 	SupportsPortraitImage bool     `json:"supports_portrait_image,omitempty"`
@@ -525,7 +526,7 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	revInputs := make([]any, 0, 8)
 	revInputs = append(revInputs, policy.Revision, imageWallet, audioWallet, projCfg, videoRevision)
 	if s.cfg != nil {
-		revInputs = append(revInputs, s.cfg.DigitalHuman.Enabled, s.cfg.Gateway.DigitalHumanGroupID)
+		revInputs = append(revInputs, s.cfg.DigitalHuman.Enabled, s.cfg.Gateway.DigitalHumanGroupID, s.cfg.DigitalHuman.ViduEnabled, heygenReady(s.cfg.DigitalHuman))
 	}
 	if hasGraph {
 		revInputs = append(revInputs, graph.RevisionDigest())
@@ -881,6 +882,7 @@ func plazaVideoLimits(m VideoStudioModel, resolutions []string) *MediaPlazaLimit
 	}
 	if IsDigitalHumanVideoModel(m.ID) {
 		l.Sizes = slices.Clone(m.Sizes)
+		l.DefaultSize = m.DefaultSize
 		l.CropModes = slices.Clone(m.CropModes)
 	}
 	return l
@@ -1070,11 +1072,21 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 	}
 
 	if spec, ok := DigitalHumanModelSpecFor(m.ID); ok {
-		threshold, mult := digitalHumanLongClipParams(s.openAIGateway.cfg)
+		if !isDigitalHumanModelAvailable(s.openAIGateway.cfg, m.ID) {
+			return cachedMediaPlazaModel{}, false
+		}
+		threshold, mult := digitalHumanPricingParams(s.openAIGateway.cfg, m.ID)
 		tiers := make([]MediaPlazaPricingTier, 0, len(spec.PriceTiers))
 		var exRawRate float64
 		exRes := spec.DefaultSize
 		dhTierLabel := func(tierKey string) string {
+			if digitalHumanNativeLongClipModel(m.ID) {
+				for _, size := range spec.Sizes {
+					if spec.SizePriceTier[size] == tierKey {
+						return size
+					}
+				}
+			}
 			if len(spec.Sizes) == 1 && spec.Sizes[0] == DigitalHumanSizeOriginal {
 				return "原片无损画幅"
 			}
@@ -1108,8 +1120,8 @@ func (s *ModelPlazaMediaService) buildCachedVideoModel(
 		return cachedMediaPlazaModel{
 			model: MediaPlazaModel{
 				ID:          m.ID,
-				Label:       m.Label,
-				Provider:    m.Provider,
+				Label:       spec.Label,
+				Provider:    VideoLaneDigitalHuman,
 				Recommended: spec.Recommended,
 				Tags:        slices.Clone(spec.Tags),
 				BestFor:     spec.BestFor,

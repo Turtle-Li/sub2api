@@ -143,6 +143,12 @@ func dhFixedGPU(provider string, engine DigitalHumanEngine, configured, size str
 func dhDurationRange(tier DigitalHumanTier, resolution, provider, gpu string, seconds float64) (float64, float64, string) {
 	rate := func(setup, perSec float64) float64 { return setup + perSec*seconds }
 	fixed := func(s float64) (float64, float64, string) { return s, s, gpu }
+	if tier == DigitalHumanTierD1 {
+		return rate(30, 1.5), rate(90, 3), "HeyGen Avatar 6 参考区间"
+	}
+	if tier == DigitalHumanTierC1 {
+		return rate(45, 1.5), rate(90, 2.5), "Vidu S3 参考区间"
+	}
 	card := strings.ToUpper(gpu)
 	if tier == DigitalHumanTierA1 {
 		switch {
@@ -221,7 +227,7 @@ func EstimateDigitalHumanDuration(d MediaActivityDigitalHumanDispatch, now time.
 	p := d.ActiveProvider
 	d.ProviderLabel = map[string]string{
 		"colab_l4": "Google Colab (通用池)", "colab_big": "Google Colab (大卡池)",
-		"modal": "Modal", "runninghub": "RunningHub", "ppio": "PPIO", "ai302": "302.ai",
+		"modal": "Modal", "runninghub": "RunningHub", "ppio": "PPIO", "ai302": "302.ai", "vidu": "Vidu Official (S3)", "heygen": "HeyGen Official (Avatar 6)",
 	}[p]
 	d.GPUName = cmp.Or(d.GPUName, dhFixedGPU(p, dhEngineForTier(d.Tier), "", d.Size))
 	d.GPUConfirmed = d.GPUName != ""
@@ -244,7 +250,7 @@ func EstimateDigitalHumanDuration(d MediaActivityDigitalHumanDispatch, now time.
 	lo, hi, basis := dhDurationRange(d.Tier, d.Resolution, p, d.GPUName, float64(d.Seconds))
 	d.EstimateBasis = fmt.Sprintf("%s · %s · %ds · %s", basis, d.Tier, d.Seconds, d.Resolution)
 	elapsed := d.ElapsedSec
-	if d.IsSegmented || d.Seconds > 60 {
+	if d.IsSegmented || (!digitalHumanNativeLongClipModel(d.Model) && d.Seconds > 60) {
 		// Use actual windows (including overlap) when available. Before planning,
 		// approximate the stitcher's default 40s windows and two V2V slots.
 		n := len(d.Segments)
