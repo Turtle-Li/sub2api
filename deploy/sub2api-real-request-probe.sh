@@ -94,7 +94,7 @@ RESPONSE_FILE="$PROBE_DIR/response.json"
 ERROR_FILE="$PROBE_DIR/curl.error"
 
 cat >"$BODY_FILE" <<EOF
-{"model":"$MODEL","input":[{"role":"user","content":[{"type":"input_text","text":"sub2api release probe"}]}],"max_output_tokens":1,"stream":false}
+{"model":"$MODEL","input":[{"role":"user","content":[{"type":"input_text","text":"sub2api release probe"}]}],"max_output_tokens":16,"stream":false}
 EOF
 chmod 600 "$BODY_FILE"
 
