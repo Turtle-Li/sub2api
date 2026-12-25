@@ -426,10 +426,10 @@ func RegisterGatewayRoutes(
 	gateway.Use(gatewayMediaBodyLimits)
 	gateway.Use(bundleRoute)
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	// Enforce key, bundle, group allowlist, and conflicting-field policy without
+	// dispatching the free transcription route to a paid composite target.
+	gateway.POST("/audio/transcriptions", groupModelAllowlist, rejectConflictingFields, requireGroupAnthropic, h.MediaTools.OpenAITranscribe)
 	gateway.Use(groupModelAllowlist)
-	// The free handler rejects duplicate multipart fields itself. Enforce key,
-	// bundle and group policy without dispatching to a paid composite target.
-	gateway.POST("/audio/transcriptions", requireGroupAnthropic, h.MediaTools.OpenAITranscribe)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
 	gateway.Use(requireGroupAnthropic)
