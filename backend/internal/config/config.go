@@ -447,6 +447,7 @@ type MediaToolsConfig struct {
 	MaxConcurrent         int    `mapstructure:"max_concurrent"`
 	MaxQueue              int    `mapstructure:"max_queue"`
 	ImageDailyLimit       int    `mapstructure:"image_daily_limit"`
+	UpscaleDailyLimit     int    `mapstructure:"upscale_daily_limit"`
 	STTDailyLimit         int    `mapstructure:"stt_daily_limit"`
 	PerMinuteLimit        int    `mapstructure:"per_minute_limit"`
 	MaxImageBytes         int64  `mapstructure:"max_image_bytes"`
@@ -2921,6 +2922,7 @@ func setDefaults() {
 	viper.SetDefault("media_tools.max_concurrent", 1)
 	viper.SetDefault("media_tools.max_queue", 6)
 	viper.SetDefault("media_tools.image_daily_limit", 20)
+	viper.SetDefault("media_tools.upscale_daily_limit", 10)
 	viper.SetDefault("media_tools.stt_daily_limit", 10)
 	viper.SetDefault("media_tools.per_minute_limit", 6)
 	viper.SetDefault("media_tools.max_image_bytes", int64(16<<20))

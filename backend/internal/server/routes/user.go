@@ -31,6 +31,16 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 	apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config,
 	stepUp middleware.StepUpAuthMiddleware, bridges ...*middleware.ExtBridgeProxy) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	// Browser-only: never mount paid enrollment on the private MCP dispatcher.
+	if h.CLIOAuth != nil && h.OpenAIGateway != nil {
+		limit := service.PlaygroundBodyBudgetBytes
+		if cfg != nil && cfg.Gateway.RequestBodyMemoryBudgetBytes > 0 {
+			limit = cfg.Gateway.RequestBodyMemoryBudgetBytes
+		}
+		voices := authenticated.Group("/user/custom-voices", middleware.RequestBodyLimit(16<<20, httputil.NewBodyMemoryBudget(limit)))
+		voices.POST("/enroll/quote", h.CLIOAuth.WebEnroll(h.OpenAIGateway, true))
+		voices.POST("", handler.CLIMediaActivityMiddleware(), h.CLIOAuth.WebEnroll(h.OpenAIGateway, false))
+	}
 	if h.Library != nil {
 		library := authenticated.Group("/library")
 		library.GET("/meta", h.Library.MetaWithDirector(h.OpenAIGateway, settingService))
@@ -49,6 +59,7 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 		tools := authenticated.Group("/media-tools", middleware.RequestBodyLimit(h.MediaTools.BodyLimit(), httputil.NewBodyMemoryBudget(limit)))
 		tools.GET("/quota", h.MediaTools.Quota)
 		tools.POST("/remove-bg", h.MediaTools.RemoveBG)
+		tools.POST("/upscale", h.MediaTools.Upscale)
 		tools.POST("/inpaint", h.MediaTools.Inpaint)
 		tools.POST("/face-restore", h.MediaTools.FaceRestore)
 		tools.POST("/transcribe", h.MediaTools.Transcribe)

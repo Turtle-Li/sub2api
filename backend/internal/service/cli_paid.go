@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
+
+const WebVoiceEnrollOperation = "web:voice:enroll"
 
 type CLIPaidKey struct {
 	UserID                                   int64
@@ -15,7 +18,11 @@ type CLIPaidKey struct {
 }
 
 func (k CLIPaidKey) OperationID() string {
-	digest := sha256.Sum256([]byte(k.GrantID + ":" + k.Operation + ":" + k.KeyHash))
+	owner := k.GrantID
+	if k.Operation == WebVoiceEnrollOperation {
+		owner = strconv.FormatInt(k.UserID, 10)
+	}
+	digest := sha256.Sum256([]byte(owner + ":" + k.Operation + ":" + k.KeyHash))
 	return hex.EncodeToString(digest[:])
 }
 

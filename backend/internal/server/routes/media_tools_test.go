@@ -20,6 +20,28 @@ import (
 
 type mediaRouteKeys struct{ *keyBillingRouteAPIKeyRepo }
 
+func TestStudioWorkbenchJWTOnly(t *testing.T) {
+	cfg := &config.Config{}
+	h := mcpRouteHandlers()
+	h.OpenAIGateway = &handler.OpenAIGatewayHandler{}
+	h.CLIOAuth = handler.NewCLIOAuthHandler(nil, nil, nil, cfg)
+	h.MediaTools = handler.NewMediaToolsHandler(service.NewMediaToolsService(cfg, nil), cfg)
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	auth := func(c *gin.Context) { c.AbortWithStatus(401) }
+	RegisterUserRoutes(v1, h, auth, mcpRouteNext, nil, nil, nil, nil, cfg)
+	RegisterDirectorWalletRoutes(v1, h, auth, nil, nil, nil, cfg, nil)
+	for _, path := range []string{"/user/custom-voices", "/user/custom-voices/enroll/quote", "/media-tools/upscale", "/studio-prompt/optimize", "/studio-prompt/describe", "/studio-prompt/capabilities"} {
+		method := "POST"
+		if path == "/studio-prompt/capabilities" {
+			method = "GET"
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(method, "/api/v1"+path, nil))
+		require.Equal(t, 401, rec.Code, path)
+	}
+}
+
 func (*mediaRouteKeys) UpdateLastUsed(context.Context, int64, time.Time) error { return nil }
 
 func TestCLIMediaToolsShareGatewayQuota(t *testing.T) {

@@ -75,6 +75,8 @@ type CanvasAudioMetadata struct {
 	Prompt         string             `json:"prompt,omitempty"`
 	Mood           string             `json:"mood,omitempty"`
 	Instrumental   *bool              `json:"instrumental,omitempty"`
+	Lyrics         string             `json:"lyrics,omitempty"`
+	VocalGender    string             `json:"vocal_gender,omitempty"`
 	ProviderID     string             `json:"provider_id,omitempty"`
 	UpstreamTask   string             `json:"upstream_task_id,omitempty"`
 	NodeID         string             `json:"node_id,omitempty"`
@@ -231,17 +233,18 @@ type AudioStudioPresetTrack struct {
 }
 
 type AudioStudioCatalog struct {
-	BGMPresetTags   []AudioStudioBGMPresetTag `json:"bgm_preset_tags"`
-	TTSEnabled      bool                      `json:"tts_enabled"`
-	BGMEnabled      bool                      `json:"bgm_enabled"`
-	Models          []AudioStudioModel        `json:"models"`
-	SystemVoices    []AudioStudioVoiceOption  `json:"system_voices"`
-	CustomVoices    []AudioStudioVoiceOption  `json:"custom_voices"`
-	PresetBGMTracks []AudioStudioPresetTrack  `json:"preset_bgm_tracks"`
-	BGMModels       []AudioStudioModel        `json:"bgm_models"`
-	UserBalance     float64                   `json:"user_balance"`
-	MaxTextRunes    int                       `json:"max_text_runes"`
-	MaxUploadBytes  int64                     `json:"max_upload_bytes"`
+	BGMPresetTags    []AudioStudioBGMPresetTag `json:"bgm_preset_tags"`
+	TTSEnabled       bool                      `json:"tts_enabled"`
+	BGMEnabled       bool                      `json:"bgm_enabled"`
+	VocalSongEnabled bool                      `json:"vocal_song_enabled"`
+	Models           []AudioStudioModel        `json:"models"`
+	SystemVoices     []AudioStudioVoiceOption  `json:"system_voices"`
+	CustomVoices     []AudioStudioVoiceOption  `json:"custom_voices"`
+	PresetBGMTracks  []AudioStudioPresetTrack  `json:"preset_bgm_tracks"`
+	BGMModels        []AudioStudioModel        `json:"bgm_models"`
+	UserBalance      float64                   `json:"user_balance"`
+	MaxTextRunes     int                       `json:"max_text_runes"`
+	MaxUploadBytes   int64                     `json:"max_upload_bytes"`
 }
 
 // BGMGenerationRequest is the standardized request contract for future AI BGM providers (M4).
@@ -256,9 +259,11 @@ type BGMGenerationRequest struct {
 	DurationSec  int
 	Instrumental bool
 	Lyrics       string
-	Mood         string
-	UserID       int64
-	RequestID    string
+	// Omit when unset: the serialized request is also the historical idempotency digest input.
+	VocalGender string `json:"vocal_gender,omitempty"`
+	Mood        string
+	UserID      int64
+	RequestID   string
 }
 
 type BGMTaskStatus struct {
@@ -614,6 +619,15 @@ func (s *AudioStudioService) SubmitBGM(ctx context.Context, userID int64, boardI
 	if s.bgmRegistry == nil || !s.bgmRegistry.Enabled() {
 		return nil, ErrBGMProviderNotConfigured
 	}
+	if req.VocalGender != "" || (!req.Instrumental && req.Lyrics != "") {
+		req.Title = title
+		var err error
+		req, err = normalizeBGMRequest(req)
+		if err != nil {
+			return nil, err
+		}
+		title = req.Title
+	}
 	if userID <= 0 || strings.TrimSpace(req.Prompt) == "" {
 		return nil, ErrAudioAssetInvalid
 	}
@@ -655,6 +669,8 @@ func (s *AudioStudioService) SubmitBGM(ctx context.Context, userID int64, boardI
 			Prompt:       strings.TrimSpace(req.Prompt),
 			Mood:         strings.TrimSpace(req.Mood),
 			Instrumental: &inst,
+			Lyrics:       req.Lyrics,
+			VocalGender:  req.VocalGender,
 			ProviderID:   provider.ID(),
 			UpstreamTask: upstreamID,
 		},

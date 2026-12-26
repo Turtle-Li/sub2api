@@ -200,6 +200,10 @@ func TestAudioStudioUploadRangeIsolationAndReservedBGM(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &catResp))
 	require.False(t, catResp.Data.BGMEnabled)
+	require.Contains(t, w.Body.String(), `"vocal_song_enabled":false`)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/audio-studio/bgm", bytes.NewBufferString(`{"instrumental":false,"lyrics":"星光","vocal_gender":"invalid"}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.NotEmpty(t, catResp.Data.SystemVoices)
 
 	// 2. Reserved BGM endpoint responds 501 when no BGM provider is registered.

@@ -324,6 +324,9 @@ func (p *KieSunoBGMProvider) Submit(ctx context.Context, r BGMGenerationRequest)
 		}
 		body := map[string]any{"customMode": true, "instrumental": r.Instrumental, "model": model, "style": style,
 			"title": firstBGMRuneString(r.Title, 80), "prompt": prompt, "negativeTags": negative, "callBackUrl": callback}
+		if !r.Instrumental && r.VocalGender != "" {
+			body["vocalGender"] = r.VocalGender
+		}
 		if r.DurationSec >= 10 {
 			body["duration"] = r.DurationSec
 		}

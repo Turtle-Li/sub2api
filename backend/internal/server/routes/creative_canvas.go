@@ -70,9 +70,22 @@ func RegisterDirectorWalletRoutes(
 		}
 	}
 	gate := httputil.NewLargeRequestBodyGate(max(threshold, 1), max(maxActive, 1), maxWaiters, wait)
+	budget := httputil.NewBodyMemoryBudget(budgetBytes)
+	prompt := v1.Group("/studio-prompt", gin.HandlerFunc(jwtAuth), middleware.BackendModeUserGuard(settings))
+	if rateLimiter != nil {
+		prompt.Use(rateLimiter.Global())
+	}
+	prompt.GET("/capabilities", h.OpenAIGateway.StudioPromptCapabilities(settings))
+	paid := prompt.Group("",
+		middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute),
+		middleware.PlaygroundConcurrencyGuard(redisClient, service.PlaygroundMaxConcurrentRuns, 10*time.Minute),
+		middleware.PlaygroundRequestID(),
+	)
+	paid.POST("/optimize", middleware.RequestBodyLimit(handler.StudioPromptJSONLimit, budget), h.OpenAIGateway.StudioPrompt(settings, false))
+	paid.POST("/describe", middleware.RequestBodyLimit(handler.StudioPromptFormLimit, budget), h.OpenAIGateway.StudioPrompt(settings, true))
 	invokeChain := []gin.HandlerFunc{
 		middleware.PlaygroundExposeHeaders(),
-		middleware.PlaygroundBodyLimit(cfg, httputil.NewBodyMemoryBudget(budgetBytes), gate),
+		middleware.PlaygroundBodyLimit(cfg, budget, gate),
 	}
 	if rateLimiter != nil {
 		invokeChain = append(invokeChain, middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute))

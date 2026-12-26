@@ -23,14 +23,15 @@ type MediaToolsAllowance struct {
 }
 
 type MediaToolsQuota struct {
-	Enabled        bool                `json:"enabled"`
-	Available      bool                `json:"available"`
-	ResetAt        time.Time           `json:"reset_at"`
-	QueueDepth     int                 `json:"queue_depth"`
-	MaxQueue       int                 `json:"max_queue"`
-	PerMinuteLimit int                 `json:"per_minute_limit"`
-	Image          MediaToolsAllowance `json:"image"`
-	STT            MediaToolsAllowance `json:"stt"`
+	Upscale        *MediaToolsUpscaleQuota `json:"upscale,omitempty"`
+	Enabled        bool                    `json:"enabled"`
+	Available      bool                    `json:"available"`
+	ResetAt        time.Time               `json:"reset_at"`
+	QueueDepth     int                     `json:"queue_depth"`
+	MaxQueue       int                     `json:"max_queue"`
+	PerMinuteLimit int                     `json:"per_minute_limit"`
+	Image          MediaToolsAllowance     `json:"image"`
+	STT            MediaToolsAllowance     `json:"stt"`
 }
 
 var mediaToolsZone = func() *time.Location {
@@ -42,8 +43,8 @@ var mediaToolsZone = func() *time.Location {
 }()
 
 type mediaWindow struct {
-	now, reset         time.Time
-	image, stt, minute string
+	now, reset                  time.Time
+	image, stt, upscale, minute string
 }
 
 func (s *MediaToolsService) window(userID int64) mediaWindow {
@@ -51,7 +52,8 @@ func (s *MediaToolsService) window(userID int64) mediaWindow {
 	suffix := fmt.Sprintf("%d:%s", userID, now.Format("20060102"))
 	return mediaWindow{now: now, reset: time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, mediaToolsZone),
 		image: "media_tools:quota:image:" + suffix, stt: "media_tools:quota:stt:" + suffix,
-		minute: fmt.Sprintf("media_tools:rl:min:%d:%d", userID, now.Unix()/60)}
+		upscale: "media_tools:quota:upscale:" + suffix,
+		minute:  fmt.Sprintf("media_tools:rl:min:%d:%d", userID, now.Unix()/60)}
 }
 
 type mediaCounter struct {
@@ -66,6 +68,13 @@ func (s *MediaToolsService) QuotaSnapshot(ctx context.Context, userID int64) (Me
 		QueueDepth: max(0, len(s.slots)-cap(s.running)), MaxQueue: cfg.MaxQueue, PerMinuteLimit: cfg.PerMinuteLimit,
 		Image: MediaToolsAllowance{Limit: cfg.ImageDailyLimit, MaxBytes: cfg.MaxImageBytes, Tools: []string{"remove-bg", "inpaint", "face-restore"}},
 		STT:   MediaToolsAllowance{Limit: cfg.STTDailyLimit, MaxBytes: cfg.MaxAudioBytes, Engines: []string{"whisper", "sensevoice"}}}
+	if s.upscaleEnabled || (cfg.Enabled && cfg.UpscaleDailyLimit > 0) {
+		q.Upscale = &MediaToolsUpscaleQuota{
+			Enabled: s.upscaleEnabled, Available: s.ToolAvailability("upscale") == nil,
+			MaxDimension: imageUpscaleMaxSourceDimension, MaxPixels: imageUpscaleMaxSourcePixels, Scales: []int{2, 4},
+			MediaToolsAllowance: MediaToolsAllowance{Limit: cfg.UpscaleDailyLimit, MaxBytes: min(cfg.MaxImageBytes, imageUpscaleMaxSourceBytes)},
+		}
+	}
 	if s.cache != nil {
 		imgUsed, sttUsed, err := s.cache.GetUsed(ctx, w.image, w.stt)
 		if err != nil || imgUsed < 0 || sttUsed < 0 {
@@ -73,21 +82,44 @@ func (s *MediaToolsService) QuotaSnapshot(ctx context.Context, userID int64) (Me
 		}
 		q.Image.Used = imgUsed
 		q.STT.Used = sttUsed
+		if s.upscaleEnabled {
+			used, _, err := s.cache.GetUsed(ctx, w.upscale, w.image)
+			if err != nil || used < 0 {
+				return MediaToolsQuota{}, ErrMediaToolsUnavailable
+			}
+			q.Upscale.Used = used
+		}
 	} else {
 		s.mu.Lock()
 		q.Image.Used = s.counts[w.image].used
 		q.STT.Used = s.counts[w.stt].used
+		if q.Upscale != nil {
+			q.Upscale.Used = s.counts[w.upscale].used
+		}
 		s.mu.Unlock()
 	}
 	q.Image.Remaining = max(0, q.Image.Limit-q.Image.Used)
 	q.STT.Remaining = max(0, q.STT.Limit-q.STT.Used)
+	if q.Upscale != nil {
+		q.Upscale.Remaining = max(0, q.Upscale.Limit-q.Upscale.Used)
+	}
 	return q, nil
 }
 
 func (s *MediaToolsService) reserve(ctx context.Context, userID int64, stt bool) (string, MediaToolsAllowance, error) {
+	if stt {
+		return s.reserveTool(ctx, userID, "transcribe")
+	}
+	return s.reserveTool(ctx, userID, "image")
+}
+
+func (s *MediaToolsService) reserveTool(ctx context.Context, userID int64, tool string) (string, MediaToolsAllowance, error) {
 	w := s.window(userID)
 	key, limit := w.image, s.cfg.ImageDailyLimit
-	if stt {
+	switch tool {
+	case "upscale":
+		key, limit = w.upscale, s.cfg.UpscaleDailyLimit
+	case "transcribe":
 		key, limit = w.stt, s.cfg.STTDailyLimit
 	}
 	expiry := w.reset.Add(time.Hour)

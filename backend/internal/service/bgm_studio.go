@@ -265,7 +265,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	expiry := now.Add(AudioStudioDefaultRetention)
 	inst := r.Instrumental
 	a := &CanvasAudioAsset{ID: uuid.NewString(), UserID: userID, BoardID: boardID, Kind: CanvasAudioKindBGM, Source: CanvasAudioSourceAIBGMGenerated, Title: r.Title, MimeType: "audio/mpeg", Model: r.Model, Status: CanvasAudioStatusProcessing, BillingRequestID: &reqID, CreatedAt: now, UpdatedAt: now, ExpiresAt: &expiry,
-		Metadata: &CanvasAudioMetadata{Model: r.Model, Prompt: r.Prompt, Mood: r.Mood, Instrumental: &inst, ProviderID: kieBGMProviderID, PresetTag: r.PresetTag, BGMMode: r.Mode}}
+		Metadata: &CanvasAudioMetadata{Model: r.Model, Prompt: r.Prompt, Mood: r.Mood, Instrumental: &inst, Lyrics: r.Lyrics, VocalGender: r.VocalGender, ProviderID: kieBGMProviderID, PresetTag: r.PresetTag, BGMMode: r.Mode}}
 	if r.Mode == BGMModeCustomDual {
 		a.Metadata.BatchID = uuid.NewString()
 		a.Metadata.TakeLabel = "A"

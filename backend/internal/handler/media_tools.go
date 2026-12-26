@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -14,8 +15,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type mediaToolsRunner interface {
+	ToolAvailability(string) error
+	QuotaSnapshot(context.Context, int64) (service.MediaToolsQuota, error)
+	Run(context.Context, int64, service.MediaToolsInput) (*service.MediaToolsResult, error)
+}
+
 type MediaToolsHandler struct {
-	svc                    *service.MediaToolsService
+	svc                    mediaToolsRunner
 	imageLimit, audioLimit int64
 }
 
@@ -59,6 +66,7 @@ func (h *MediaToolsHandler) Quota(c *gin.Context) {
 }
 
 func (h *MediaToolsHandler) RemoveBG(c *gin.Context)         { h.process(c, "remove-bg", false) }
+func (h *MediaToolsHandler) Upscale(c *gin.Context)          { h.process(c, "upscale", false) }
 func (h *MediaToolsHandler) Inpaint(c *gin.Context)          { h.process(c, "inpaint", false) }
 func (h *MediaToolsHandler) FaceRestore(c *gin.Context)      { h.process(c, "face-restore", false) }
 func (h *MediaToolsHandler) Transcribe(c *gin.Context)       { h.process(c, "transcribe", false) }
@@ -77,6 +85,8 @@ func mediaReadError(err error) error {
 func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (map[string][]byte, error) {
 	limits := map[string]int64{"image": h.imageLimit}
 	switch tool {
+	case "upscale":
+		limits["scale"] = 1
 	case "inpaint":
 		limits["mask"] = h.imageLimit
 	case "face-restore":
@@ -91,6 +101,10 @@ func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (
 			limits["engine"] = 32
 		}
 	}
+	return readMediaMultipart(c, limits)
+}
+
+func readMediaMultipart(c *gin.Context, limits map[string]int64) (map[string][]byte, error) {
 	r, err := c.Request.MultipartReader()
 	if err != nil {
 		return nil, service.ErrMediaToolsInvalidInput
@@ -137,6 +151,10 @@ func (h *MediaToolsHandler) readForm(c *gin.Context, tool string, openAI bool) (
 		}
 		values[name] = data
 	}
+	// Count chunked epilogues against the wire limit before any paid call.
+	if _, err = io.Copy(io.Discard, c.Request.Body); err != nil {
+		return nil, mediaReadError(err)
+	}
 	return values, nil
 }
 
@@ -160,7 +178,7 @@ func (h *MediaToolsHandler) process(c *gin.Context, tool string, openAI bool) {
 		fail(service.ErrMediaToolsDisabled)
 		return
 	}
-	if err := h.svc.Availability(); err != nil {
+	if err := h.svc.ToolAvailability(tool); err != nil {
 		fail(err)
 		return
 	}
@@ -170,6 +188,16 @@ func (h *MediaToolsHandler) process(c *gin.Context, tool string, openAI bool) {
 		return
 	}
 	in := service.MediaToolsInput{Tool: tool, Image: fields["image"], Mask: fields["mask"], File: fields["file"], Weight: 0.75, Engine: "whisper", Language: "auto"}
+	if tool == "upscale" {
+		in.Scale = 2
+		if b, ok := fields["scale"]; ok {
+			if string(b) != "2" && string(b) != "4" {
+				fail(service.ErrMediaToolsInvalidInput)
+				return
+			}
+			in.Scale = int(b[0] - '0')
+		}
+	}
 	if b, ok := fields["weight"]; ok {
 		in.Weight, err = strconv.ParseFloat(string(b), 64)
 		if err != nil {
@@ -224,7 +252,10 @@ func (h *MediaToolsHandler) process(c *gin.Context, tool string, openAI bool) {
 	c.Header("X-Media-Tools-Quota-Remaining", strconv.Itoa(result.Quota.Remaining))
 	c.Header("X-Media-Tools-Quota-Limit", strconv.Itoa(result.Quota.Limit))
 	if tool != "transcribe" {
-		c.Header("Access-Control-Expose-Headers", "X-Media-Tools-Model, X-Media-Tools-Infer-Ms, X-Media-Tools-Output-Size, X-Media-Tools-Faces, X-Media-Tools-Quota-Remaining, X-Media-Tools-Quota-Limit")
+		c.Header("Access-Control-Expose-Headers", "X-Media-Tools-Model, X-Media-Tools-Infer-Ms, X-Media-Tools-Output-Size, X-Media-Tools-Faces, X-Media-Tools-Scale, X-Media-Tools-Quota-Remaining, X-Media-Tools-Quota-Limit")
+		if tool == "upscale" {
+			c.Header("X-Media-Tools-Scale", strconv.Itoa(in.Scale))
+		}
 		c.Header("X-Media-Tools-Model", result.Model)
 		c.Header("X-Media-Tools-Infer-Ms", result.InferMS)
 		c.Header("X-Media-Tools-Output-Size", result.OutputSize)

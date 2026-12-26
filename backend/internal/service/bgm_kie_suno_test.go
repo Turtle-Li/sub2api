@@ -35,6 +35,56 @@ func mockKieBGMAccount(id int64, priority int) Account {
 	return Account{ID: id, Priority: priority, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": fmt.Sprint("fixture-", id), "model_mapping": map[string]any{"suno-v6": "V6"}}, Extra: map[string]any{"bgm_provider": kieBGMProviderID}}
 }
 
+func TestBGMVocalSong(t *testing.T) {
+	legacy := BGMGenerationRequest{Model: "suno-v6", Prompt: "demo", Instrumental: true}
+	require.Equal(t, "23f8ce212bb6efa3bbba319a939359ddea6c4e6650af3dc0244ed33e0a437bcb", bgmRequestDigest(legacy, nil))
+	lyrics := "[Verse 1]\r\n\n [Chorus] \n" + strings.Repeat("风", 25)
+	r, err := normalizeBGMRequest(BGMGenerationRequest{Lyrics: lyrics, VocalGender: " F ", Mode: BGMModePresetPool})
+	require.NoError(t, err)
+	require.Equal(t, "pop vocal song", r.Prompt)
+	require.Equal(t, strings.Repeat("风", 24), r.Title)
+	require.Equal(t, BGMModeCustomSingle, r.Mode)
+	require.Equal(t, "f", r.VocalGender)
+	svc := NewAudioStudioService(newMemAudioAssetStore(), newMemAudioBlobStore(), NewBGMProviderRegistry(&stubBGMProvider{id: "suno", taskID: "vocal"}))
+	asset, err := svc.SubmitBGM(t.Context(), 1, nil, "", BGMGenerationRequest{Model: "suno-v5", Lyrics: lyrics, VocalGender: " F "})
+	require.NoError(t, err)
+	require.Equal(t, r.Title, asset.Title)
+	encoded, err := MarshalCanvasAudioMetadata(asset.Metadata)
+	require.NoError(t, err)
+	meta := UnmarshalCanvasAudioMetadata(encoded)
+	require.Equal(t, lyrics, meta.Lyrics)
+	require.Equal(t, "f", meta.VocalGender)
+	for _, change := range []func(*BGMGenerationRequest){func(x *BGMGenerationRequest) { x.VocalGender = "m" }, func(x *BGMGenerationRequest) { x.Lyrics += "!" }, func(x *BGMGenerationRequest) { x.Instrumental = true }} {
+		other := r
+		change(&other)
+		require.NotEqual(t, bgmRequestDigest(r, nil), bgmRequestDigest(other, nil))
+	}
+	_, err = normalizeBGMRequest(BGMGenerationRequest{Prompt: "pop", VocalGender: "other"})
+	require.ErrorIs(t, err, ErrAudioAssetInvalid)
+	p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(1, 1)}}
+	p.api = &http.Client{Transport: bgmRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return bgmMockResponse(req, 200, `{"code":200,"data":80}`), nil
+		}
+		require.Equal(t, "/api/v1/generate", req.URL.Path)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+		if body["instrumental"] == true {
+			require.NotContains(t, body, "vocalGender")
+		} else {
+			require.Equal(t, "f", body["vocalGender"])
+			require.Equal(t, lyrics, body["prompt"])
+			require.Equal(t, r.Prompt, body["style"])
+		}
+		return bgmMockResponse(req, 200, `{"code":200,"data":{"taskId":"vocal"}}`), nil
+	})}
+	_, err = p.Submit(t.Context(), r)
+	require.NoError(t, err)
+	r.Instrumental = true
+	_, err = p.Submit(t.Context(), r)
+	require.NoError(t, err)
+}
+
 func TestKieSunoBGMSchedulingAffinityAndTakes(t *testing.T) {
 	as := bgmMockAccounts{mockKieBGMAccount(22, 2), mockKieBGMAccount(11, 1), mockKieBGMAccount(33, 0)}
 	as[2].Status = "disabled"

@@ -39,6 +39,8 @@ var (
 
 // MediaToolsService deliberately has no wallet, billing or paid dispatch dependency.
 type MediaToolsService struct {
+	upscaler       mediaToolsUpscaler
+	upscaleEnabled bool
 	cfg            config.MediaToolsConfig
 	ready          bool
 	cache          MediaToolsQuotaCache
@@ -54,7 +56,11 @@ func NewMediaToolsService(cfg *config.Config, cache MediaToolsQuotaCache) *Media
 	c := cfg.MediaTools
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	c.APIKey = strings.TrimSpace(c.APIKey)
-	s := &MediaToolsService{cfg: c, cache: cache, now: time.Now, counts: make(map[string]mediaCounter)}
+	s := &MediaToolsService{cfg: c, cache: cache, now: time.Now, counts: make(map[string]mediaCounter), upscaler: SharedImageUpscaleService(cfg), upscaleEnabled: cfg.ImageUpscale.Enabled}
+	if c.MaxConcurrent > 0 && c.MaxQueue >= 0 && c.MaxConcurrent <= math.MaxInt-c.MaxQueue {
+		s.slots = make(chan struct{}, c.MaxConcurrent+c.MaxQueue)
+		s.running = make(chan struct{}, c.MaxConcurrent)
+	}
 	if !c.Enabled {
 		return s
 	}
@@ -83,13 +89,12 @@ func NewMediaToolsService(cfg *config.Config, cache MediaToolsQuotaCache) *Media
 		Timeout:       time.Duration(c.RequestTimeoutSeconds) * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	s.slots = make(chan struct{}, c.MaxConcurrent+c.MaxQueue)
-	s.running = make(chan struct{}, c.MaxConcurrent)
 	s.ready = true
 	return s
 }
 
 type MediaToolsInput struct {
+	Scale             int
 	Tool              string
 	Image, Mask, File []byte
 	Weight            float64
@@ -178,6 +183,16 @@ func (s *MediaToolsService) validate(in MediaToolsInput) error {
 		return ErrMediaToolsFileTooLarge
 	}
 	switch in.Tool {
+	case "upscale":
+		if in.Scale != 2 && in.Scale != 4 {
+			return ErrMediaToolsInvalidInput
+		}
+		if _, _, _, err := validateUpscaleSource(in.Image); err != nil {
+			if upscaleFailureCode(err) == "SOURCE_LIMIT_EXCEEDED" {
+				return ErrMediaToolsUpscaleSize
+			}
+			return ErrMediaToolsInvalidInput
+		}
 	case "transcribe":
 		if mediaExtension(in.File, true) == "" || (in.Engine != "whisper" && in.Engine != "sensevoice") ||
 			(in.Language != "auto" && !mediaLanguage.MatchString(in.Language)) {
@@ -212,8 +227,21 @@ func (s *MediaToolsService) Availability() error {
 	return nil
 }
 
+func (s *MediaToolsService) ToolAvailability(tool string) error {
+	if tool != "upscale" {
+		return s.Availability()
+	}
+	if !s.upscaleEnabled {
+		return ErrMediaToolsDisabled
+	}
+	if s.upscaler == nil || !s.upscaler.Active() || s.slots == nil || s.cfg.MaxImageBytes <= 0 || s.cfg.PerMinuteLimit <= 0 || s.cfg.UpscaleDailyLimit < 0 {
+		return ErrMediaToolsUnavailable
+	}
+	return nil
+}
+
 func (s *MediaToolsService) Run(ctx context.Context, userID int64, in MediaToolsInput) (*MediaToolsResult, error) {
-	if err := s.Availability(); err != nil {
+	if err := s.ToolAvailability(in.Tool); err != nil {
 		return nil, err
 	}
 	if userID <= 0 {
@@ -237,11 +265,16 @@ func (s *MediaToolsService) Run(ctx context.Context, userID int64, in MediaTools
 	if ctx.Err() != nil {
 		return nil, ErrMediaToolsUnavailable
 	}
-	key, allowance, err := s.reserve(ctx, userID, in.Tool == "transcribe")
+	key, allowance, err := s.reserveTool(ctx, userID, in.Tool)
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.forward(ctx, in)
+	var result *MediaToolsResult
+	if in.Tool == "upscale" {
+		result, err = s.upscale(ctx, in)
+	} else {
+		result, err = s.forward(ctx, in)
+	}
 	if err != nil {
 		if err != ErrMediaToolsInvalidInput && err != ErrMediaToolsFileTooLarge {
 			if refundErr := s.refund(ctx, key); refundErr != nil {
@@ -365,7 +398,7 @@ func (s *MediaToolsService) forward(ctx context.Context, in MediaToolsInput) (*M
 }
 
 func (s *MediaToolsService) privateResult(text string) bool {
-	return strings.Contains(text, s.cfg.BaseURL) || (s.cfg.APIKey != "" && strings.Contains(text, s.cfg.APIKey)) || strings.Contains(text, "Traceback (most recent call last)")
+	return (s.cfg.BaseURL != "" && strings.Contains(text, s.cfg.BaseURL)) || (s.cfg.APIKey != "" && strings.Contains(text, s.cfg.APIKey)) || strings.Contains(text, "Traceback (most recent call last)")
 }
 
 func (s *MediaToolsService) safeModel(name string) bool {

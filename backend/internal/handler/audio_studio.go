@@ -245,17 +245,18 @@ func (h *AudioStudioHandler) Catalog(c *gin.Context) {
 	}
 
 	response.Success(c, service.AudioStudioCatalog{
-		TTSEnabled:      len(models) > 0 && h.getTTSDispatcher() != nil,
-		BGMEnabled:      bgmEnabled,
-		Models:          models,
-		SystemVoices:    service.AudioStudioSystemVoices(),
-		CustomVoices:    customVoiceOpts,
-		PresetBGMTracks: presetTracks,
-		BGMModels:       bgmModels,
-		BGMPresetTags:   h.audioService.BGMPresetTags(ctx),
-		UserBalance:     balance,
-		MaxTextRunes:    service.AudioStudioMaxTTSTextRunes,
-		MaxUploadBytes:  service.AudioStudioMaxUploadBytes,
+		TTSEnabled:       len(models) > 0 && h.getTTSDispatcher() != nil,
+		BGMEnabled:       bgmEnabled,
+		VocalSongEnabled: bgmEnabled,
+		Models:           models,
+		SystemVoices:     service.AudioStudioSystemVoices(),
+		CustomVoices:     customVoiceOpts,
+		PresetBGMTracks:  presetTracks,
+		BGMModels:        bgmModels,
+		BGMPresetTags:    h.audioService.BGMPresetTags(ctx),
+		UserBalance:      balance,
+		MaxTextRunes:     service.AudioStudioMaxTTSTextRunes,
+		MaxUploadBytes:   service.AudioStudioMaxUploadBytes,
 	})
 }
 
@@ -618,6 +619,7 @@ type audioStudioBGMRequest struct {
 	DurationSec  int    `json:"duration_sec,omitempty"`
 	Instrumental *bool  `json:"instrumental,omitempty"`
 	Lyrics       string `json:"lyrics,omitempty"`
+	VocalGender  string `json:"vocal_gender,omitempty"`
 	Mood         string `json:"mood,omitempty"`
 	BoardID      string `json:"board_id,omitempty"`
 	Title        string `json:"title,omitempty"`
@@ -636,6 +638,12 @@ func (h *AudioStudioHandler) parseBGMRequest(c *gin.Context, userID int64) (audi
 		response.BadRequest(c, "BGM 生成参数无效")
 		return req, nil, false
 	}
+	gender, err := service.NormalizeBGMVocalGender(req.VocalGender)
+	if err != nil {
+		response.BadRequest(c, "vocal_gender 仅支持 m 或 f")
+		return req, nil, false
+	}
+	req.VocalGender = gender
 	board := strings.TrimSpace(req.BoardID)
 	if board == "" {
 		return req, nil, true
@@ -657,7 +665,7 @@ func (h *AudioStudioHandler) parseBGMRequest(c *gin.Context, userID int64) (audi
 
 func (r audioStudioBGMRequest) generationRequest() service.BGMGenerationRequest {
 	inst := r.Instrumental == nil || *r.Instrumental
-	return service.BGMGenerationRequest{Model: r.Model, PresetTag: r.PresetTag, Prompt: r.Prompt, Mode: r.Mode, DurationSec: r.DurationSec, Instrumental: inst, Lyrics: r.Lyrics, Mood: r.Mood, RequestID: r.RequestID}
+	return service.BGMGenerationRequest{Model: r.Model, PresetTag: r.PresetTag, Prompt: r.Prompt, Mode: r.Mode, DurationSec: r.DurationSec, Instrumental: inst, Lyrics: r.Lyrics, VocalGender: r.VocalGender, Mood: r.Mood, RequestID: r.RequestID}
 }
 
 func (h *AudioStudioHandler) QuoteBGM(c *gin.Context) {
