@@ -58,8 +58,8 @@ func breakdownDecode(c *gin.Context, v any, optional bool) bool {
 	return true
 }
 func (h *VideoBreakdownHandler) Capabilities(c *gin.Context) {
-	if breakdownUser(c) > 0 {
-		response.Success(c, h.svc.Capabilities(c.Request.Context()))
+	if uid := breakdownUser(c); uid > 0 {
+		response.Success(c, h.svc.CapabilitiesForUser(c.Request.Context(), uid))
 	}
 }
 func (h *VideoBreakdownHandler) Quote(c *gin.Context) {

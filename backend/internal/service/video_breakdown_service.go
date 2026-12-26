@@ -103,14 +103,45 @@ func (s *VideoBreakdownService) private(text string) bool {
 func (s *VideoBreakdownService) publicModel(p config.VideoBreakdownProviderConfig) bool {
 	return !s.private(strings.Join(append([]string{p.ID, p.Label}, p.Tags...), " "))
 }
-func (s *VideoBreakdownService) Capabilities(_ context.Context) map[string]any {
+func (s *VideoBreakdownService) Capabilities(ctx context.Context) map[string]any {
+	return s.CapabilitiesForUser(ctx, 0)
+}
+func (s *VideoBreakdownService) CapabilitiesForUser(ctx context.Context, uid int64) map[string]any {
 	models := []VideoBreakdownModel{}
 	for _, p := range s.providers {
 		if s.publicModel(p) {
-			models = append(models, VideoBreakdownModel{ID: p.ID, Label: p.Label, AdapterTier: p.AdapterTier, SupportsAudio: p.SupportsAudio, EstimatedCreditsPerMin: p.EstimatedCreditsPerMin, MaxDurationSeconds: p.MaxDurationSeconds, Tags: append([]string{}, p.Tags...), Available: p.Enabled})
+			notes := p.Notes
+			if s.private(notes) {
+				notes = ""
+			}
+			models = append(models, VideoBreakdownModel{
+				ID: p.ID, Label: p.Label, Driver: p.Driver, AdapterTier: p.AdapterTier,
+				SupportsAudio: p.SupportsAudio, EstimatedCreditsPerMin: p.EstimatedCreditsPerMin,
+				MaxDurationSeconds: p.MaxDurationSeconds, Priority: p.Priority,
+				Tags: append([]string{}, p.Tags...), Notes: notes, Available: p.Enabled,
+			})
 		}
 	}
-	return map[string]any{"enabled": s.cfg.Enabled, "models": models, "max_video_bytes": s.cfg.MaxVideoBytes, "max_duration_seconds": s.cfg.MaxDurationSeconds, "daily_limit": s.cfg.DailyLimit, "per_minute_limit": s.cfg.PerMinuteLimit, "max_concurrent": s.cfg.MaxConcurrent, "max_queue": s.cfg.MaxQueue, "job_ttl_minutes": s.cfg.JobTTLMinutes, "use_media_tools_asr": s.cfg.UseMediaToolsASR}
+	remaining := s.cfg.DailyLimit
+	if uid > 0 && s.store != nil {
+		if used, err := s.store.used(ctx, uid); err == nil {
+			remaining = max(0, s.cfg.DailyLimit-used)
+		}
+	}
+	return map[string]any{
+		"enabled":              s.cfg.Enabled,
+		"models":               models,
+		"default_model":        "auto",
+		"max_video_bytes":      s.cfg.MaxVideoBytes,
+		"max_duration_seconds": s.cfg.MaxDurationSeconds,
+		"daily_limit":          s.cfg.DailyLimit,
+		"remaining_today":      remaining,
+		"per_minute_limit":     s.cfg.PerMinuteLimit,
+		"max_concurrent":       s.cfg.MaxConcurrent,
+		"max_queue":            s.cfg.MaxQueue,
+		"job_ttl_minutes":      s.cfg.JobTTLMinutes,
+		"use_media_tools_asr":  s.cfg.UseMediaToolsASR,
+	}
 }
 
 // Only explicitly linked providers may receive a fallback upload. Priority selects
@@ -179,7 +210,27 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 		low = min(low, alt.EstimatedCreditsPerMin)
 		high = math.Max(high, alt.EstimatedCreditsPerMin)
 	}
-	return map[string]any{"resolved_provider_id": p.ID, "adapter_tier": p.AdapterTier, "estimated_credits_min": math.Floor(low*q.DurationSeconds/60*100) / 100, "estimated_credits_max": math.Ceil(high*q.DurationSeconds/60*100) / 100, "daily_remaining": max(0, s.cfg.DailyLimit-used), "estimated_seconds": int(math.Ceil(q.DurationSeconds)) + 15, "charged": false}, nil
+	reqModel := strings.TrimSpace(q.Model)
+	if reqModel == "" {
+		reqModel = "auto"
+	}
+	remaining := max(0, s.cfg.DailyLimit-used)
+	estSec := int(math.Ceil(q.DurationSeconds)) + 15
+	return map[string]any{
+		"requested_model":        reqModel,
+		"resolved_provider_id":   p.ID,
+		"resolved_model_id":      p.ID,
+		"resolved_label":         p.Label,
+		"adapter_tier":           p.AdapterTier,
+		"supports_audio":         p.SupportsAudio,
+		"estimated_credits_min":  math.Floor(low*q.DurationSeconds/60*100) / 100,
+		"estimated_credits_max":  math.Ceil(high*q.DurationSeconds/60*100) / 100,
+		"daily_remaining":        remaining,
+		"remaining_today":        remaining,
+		"estimated_seconds":      estSec,
+		"estimated_seconds_hint": estSec,
+		"charged":                false,
+	}, nil
 }
 
 var breakdownIdempotency = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)

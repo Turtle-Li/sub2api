@@ -94,11 +94,14 @@ type VideoBreakdownQuoteRequest struct {
 type VideoBreakdownModel struct {
 	ID                     string   `json:"id"`
 	Label                  string   `json:"label"`
+	Driver                 string   `json:"driver"`
 	AdapterTier            string   `json:"adapter_tier"`
 	SupportsAudio          bool     `json:"supports_audio"`
 	EstimatedCreditsPerMin float64  `json:"estimated_credits_per_min"`
 	MaxDurationSeconds     int      `json:"max_duration_seconds"`
+	Priority               int      `json:"priority"`
 	Tags                   []string `json:"tags"`
+	Notes                  string   `json:"notes,omitempty"`
 	Available              bool     `json:"available"`
 }
 

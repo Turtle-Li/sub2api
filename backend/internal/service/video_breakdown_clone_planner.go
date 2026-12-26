@@ -17,6 +17,7 @@ type VideoBreakdownCloneRequest struct {
 	TargetCharacter     string `json:"target_character"`
 	BrandTone           string `json:"brand_tone"`
 	PreferredVideoModel string `json:"preferred_video_model"`
+	UseSourceVideoRef   *bool  `json:"use_source_video_ref"`
 	ReferenceAssets     struct {
 		ProductImage      any   `json:"product_image"`
 		CharacterImage    any   `json:"character_image"`
@@ -27,6 +28,9 @@ type VideoBreakdownCloneRequest struct {
 
 type VideoBreakdownCloneShot struct {
 	ShotID                    int                  `json:"shot_id"`
+	StartMS                   int                  `json:"start_ms"`
+	EndMS                     int                  `json:"end_ms"`
+	DurationMS                int                  `json:"duration_ms"`
 	RecommendedModel          string               `json:"recommended_model"`
 	RecommendedLane           string               `json:"recommended_lane"`
 	ReferenceStrategy         string               `json:"reference_strategy"`
@@ -38,13 +42,18 @@ type VideoBreakdownCloneShot struct {
 type VideoBreakdownClonePlan struct {
 	JobID               string                       `json:"job_id"`
 	Style               string                       `json:"style"`
+	Summary             string                       `json:"summary"`
 	Shots               []VideoBreakdownCloneShot    `json:"shots"`
 	StoryboardBlueprint CanvasStoryboardApplyRequest `json:"storyboard_blueprint"`
 }
 
 func breakdownShotModel(models []VideoStudioModel, shot VideoBreakdownShot, q VideoBreakdownCloneRequest) (string, string, string) {
 	talking := shot.Narration != "" && regexpTalking.MatchString(shot.SourceType+" "+shot.SubjectAction)
-	ref := shot.CloneBlueprint.VideoRefRecommended && (q.ReferenceAssets.UseSourceVideoRef == nil || *q.ReferenceAssets.UseSourceVideoRef)
+	useRef := q.ReferenceAssets.UseSourceVideoRef
+	if useRef == nil {
+		useRef = q.UseSourceVideoRef
+	}
+	ref := shot.CloneBlueprint.VideoRefRecommended && (useRef == nil || *useRef)
 	lane, strategy := "image_to_video", "首帧或首尾帧控制产品外观"
 	if ref {
 		lane, strategy = "video_image_reference", "参考视频提取运镜，参考图锁定主体"
@@ -143,7 +152,7 @@ func (s *VideoBreakdownService) BuildClonePlan(ctx context.Context, uid int64, i
 	if q.BrandTone != "" {
 		direction += "；品牌语气：" + q.BrandTone
 	}
-	plan := &VideoBreakdownClonePlan{JobID: id, Style: q.Style, StoryboardBlueprint: CanvasStoryboardApplyRequest{GraphVersion: CanvasAudioVersion, Revision: 1, Title: "爆款复刻"}}
+	plan := &VideoBreakdownClonePlan{JobID: id, Style: q.Style, Summary: direction, StoryboardBlueprint: CanvasStoryboardApplyRequest{GraphVersion: CanvasAudioVersion, Revision: 1, Title: "爆款复刻"}}
 	for i, shot := range j.Breakdown.Shots {
 		model, lane, strategy := breakdownShotModel(models, shot, q)
 		if s.private(model) {
@@ -169,17 +178,18 @@ func (s *VideoBreakdownService) BuildClonePlan(ctx context.Context, uid int64, i
 		first := direction + "。" + shot.CloneBlueprint.FirstFramePrompt
 		video := direction + "。" + shot.CloneBlueprint.VideoPrompt
 		storyboard := breakdownStoryboard(shot, j.SourceMeta, first, video, narration)
-		plan.Shots = append(plan.Shots, VideoBreakdownCloneShot{shot.ShotID, model, lane, strategy, first, video, narration, storyboard})
+		plan.Shots = append(plan.Shots, VideoBreakdownCloneShot{shot.ShotID, shot.StartMS, shot.EndMS, shot.DurationMS, model, lane, strategy, first, video, narration, storyboard})
 		plan.StoryboardBlueprint.Shots = append(plan.StoryboardBlueprint.Shots, storyboard)
 	}
 	return plan, nil
 }
 
 type VideoBreakdownCanvasRequest struct {
-	BoardID   string                   `json:"board_id"`
-	Title     string                   `json:"title"`
-	ClonePlan *VideoBreakdownClonePlan `json:"clone_plan"`
-	Shots     []VideoBreakdownShot     `json:"shots"`
+	BoardID      string                   `json:"board_id"`
+	Title        string                   `json:"title"`
+	UseClonePlan bool                     `json:"use_clone_plan"`
+	ClonePlan    *VideoBreakdownClonePlan `json:"clone_plan"`
+	Shots        []VideoBreakdownShot     `json:"shots"`
 }
 type VideoBreakdownCanvasResult struct {
 	BoardID   string `json:"board_id"`

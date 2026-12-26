@@ -47,11 +47,14 @@ type breakdownFailure struct {
 var breakdownHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // Never propagate HTTP errors (they may include the private host), response bodies or headers.
-func breakdownPost(ctx context.Context, endpoint, auth, key, contentType string, body io.Reader, maxBytes int64, out any) *breakdownFailure {
+func breakdownPost(ctx context.Context, endpoint, auth, key, contentType string, body io.Reader, contentLength, maxBytes int64, out any) *breakdownFailure {
 	invalid := &breakdownFailure{"upstream_error", false}
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, body)
 	if err != nil {
 		return invalid
+	}
+	if contentLength > 0 {
+		req.ContentLength = contentLength
 	}
 	req.Header.Set("Content-Type", contentType)
 	if key != "" {
@@ -117,8 +120,9 @@ func (s *VideoBreakdownService) preprocess(ctx context.Context, in VideoBreakdow
 		return nil, &breakdownFailure{"invalid_input", false}
 	}
 	body := io.MultiReader(bytes.NewReader(b.Bytes()[:split]), bytes.NewReader(in.File), bytes.NewReader(b.Bytes()[split:]))
+	totalLen := int64(b.Len()) + int64(len(in.File))
 	var m breakdownMedia
-	if fail := breakdownPost(ctx, s.cfg.PreprocessURL+"/v1/preprocess", "bearer", s.cfg.PreprocessAPIKey, w.FormDataContentType(), body, 128<<20, &m); fail != nil {
+	if fail := breakdownPost(ctx, s.cfg.PreprocessURL+"/v1/preprocess", "bearer", s.cfg.PreprocessAPIKey, w.FormDataContentType(), body, totalLen, 128<<20, &m); fail != nil {
 		return nil, fail
 	}
 	if m.SourceMeta.DurationMS <= 0 || m.SourceMeta.DurationMS > s.cfg.MaxDurationSeconds*1000 || len(m.Shots) == 0 || m.ContactSheet == "" || len(m.ContactSheet) > 12<<20 {
@@ -145,5 +149,5 @@ func postBreakdownJSON(ctx context.Context, p config.VideoBreakdownProviderConfi
 	if err != nil {
 		return &breakdownFailure{"invalid_input", false}
 	}
-	return breakdownPost(ctx, p.BaseURL+path, p.AuthMode, p.APIKey, "application/json", bytes.NewReader(raw), 4<<20, out)
+	return breakdownPost(ctx, p.BaseURL+path, p.AuthMode, p.APIKey, "application/json", bytes.NewReader(raw), int64(len(raw)), 4<<20, out)
 }

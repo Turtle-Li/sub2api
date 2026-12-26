@@ -51,7 +51,13 @@
         @locate-node="handleLocateNode"
         @menu-opened="stageRef?.closeContextMenu()"
         @open-library="handleOpenLibrary"
-      />
+      >
+        <template #video-breakdown="{ boardId }">
+          <RouterLink class="cc-more-item" role="menuitem" :to="{ path: '/video-breakdown', query: { board: boardId } }">
+            {{ $t('videoBreakdown.entry') }} ↗
+          </RouterLink>
+        </template>
+      </BoardTopbar>
 
       <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
 

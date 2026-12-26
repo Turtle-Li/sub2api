@@ -1,0 +1,2 @@
+-r requirements.txt
+mlx-vlm==0.8.6 ; sys_platform == 'darwin' and platform_machine == 'arm64'
