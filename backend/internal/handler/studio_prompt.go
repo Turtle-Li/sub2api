@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -269,12 +272,8 @@ func (h *OpenAIGatewayHandler) StudioPrompt(settings *service.SettingService, de
 			return
 		}
 		text, _, err := service.ExtractOpenAIResponsesText(exec.Body)
-		var result struct {
-			Prompt       string   `json:"prompt"`
-			NegativeHint string   `json:"negative_hint"`
-			Tags         []string `json:"tags"`
-		}
-		if err != nil || json.Unmarshal([]byte(text), &result) != nil || strings.TrimSpace(result.Prompt) == "" {
+		var result studioPromptResult
+		if err != nil || !parseStudioPromptJSON(text, &result) || strings.TrimSpace(result.Prompt) == "" {
 			studioPromptFailure(c, service.ErrDirectorInvalidOutput)
 			return
 		}
@@ -287,4 +286,38 @@ func (h *OpenAIGatewayHandler) StudioPrompt(settings *service.SettingService, de
 		}
 		response.Success(c, out)
 	}
+}
+
+type studioPromptResult struct {
+	Prompt       string   `json:"prompt"`
+	NegativeHint string   `json:"negative_hint"`
+	Tags         []string `json:"tags"`
+}
+
+func parseStudioPromptJSON(raw string, out *studioPromptResult) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if json.Unmarshal([]byte(trimmed), out) == nil {
+		return true
+	}
+	// Strip optional ```json ... ``` markdown fences emitted by lightweight models.
+	if strings.HasPrefix(trimmed, "```") {
+		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+			body := trimmed[nl+1:]
+			if end := strings.LastIndex(body, "```"); end >= 0 {
+				body = strings.TrimSpace(body[:end])
+				if json.Unmarshal([]byte(body), out) == nil {
+					return true
+				}
+			}
+		}
+	}
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start >= 0 && end > start {
+		return json.Unmarshal([]byte(trimmed[start:end+1]), out) == nil
+	}
+	return false
 }

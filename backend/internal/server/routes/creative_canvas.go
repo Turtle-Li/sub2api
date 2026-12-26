@@ -76,11 +76,15 @@ func RegisterDirectorWalletRoutes(
 		prompt.Use(rateLimiter.Global())
 	}
 	prompt.GET("/capabilities", h.OpenAIGateway.StudioPromptCapabilities(settings))
-	paid := prompt.Group("",
-		middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute),
-		middleware.PlaygroundConcurrencyGuard(redisClient, service.PlaygroundMaxConcurrentRuns, 10*time.Minute),
-		middleware.PlaygroundRequestID(),
-	)
+	paidChain := make([]gin.HandlerFunc, 0, 3)
+	if rateLimiter != nil {
+		paidChain = append(paidChain, middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute))
+	}
+	if redisClient != nil {
+		paidChain = append(paidChain, middleware.PlaygroundConcurrencyGuard(redisClient, service.PlaygroundMaxConcurrentRuns, 10*time.Minute))
+	}
+	paidChain = append(paidChain, middleware.PlaygroundRequestID())
+	paid := prompt.Group("", paidChain...)
 	paid.POST("/optimize", middleware.RequestBodyLimit(handler.StudioPromptJSONLimit, budget), h.OpenAIGateway.StudioPrompt(settings, false))
 	paid.POST("/describe", middleware.RequestBodyLimit(handler.StudioPromptFormLimit, budget), h.OpenAIGateway.StudioPrompt(settings, true))
 	invokeChain := []gin.HandlerFunc{

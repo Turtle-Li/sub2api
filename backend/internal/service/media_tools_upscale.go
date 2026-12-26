@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var ErrMediaToolsUpscaleSize = &MediaToolsError{400, "media_tools_image_too_large_for_upscale", "超分原图最长边不能超过 2048 像素，且总像素不能超过 2,097,152，请先缩小图片"}
+var ErrMediaToolsUpscaleSize = &MediaToolsError{400, "media_tools_image_too_large_for_upscale", "高清修复原图最长边不能超过 2048 像素，且总像素不能超过 2,097,152，请先缩小图片"}
 
 type mediaToolsUpscaler interface {
 	Active() bool

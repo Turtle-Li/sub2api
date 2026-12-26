@@ -201,3 +201,24 @@ func TestStudioPromptModesAndModelPriority(t *testing.T) {
 		require.Equal(t, id, defaultStudioPromptModel(w))
 	}
 }
+
+func TestParseStudioPromptJSON(t *testing.T) {
+	var out studioPromptResult
+	require.True(t, parseStudioPromptJSON(`{"prompt":"cinematic rain","negative_hint":"blur"}`, &out))
+	require.Equal(t, "cinematic rain", out.Prompt)
+	require.Equal(t, "blur", out.NegativeHint)
+
+	out = studioPromptResult{}
+	require.True(t, parseStudioPromptJSON("```json\n{\"prompt\":\"neon alley\",\"tags\":[\"cyberpunk\",\"night\"]}\n```", &out))
+	require.Equal(t, "neon alley", out.Prompt)
+	require.Equal(t, []string{"cyberpunk", "night"}, out.Tags)
+
+	out = studioPromptResult{}
+	require.True(t, parseStudioPromptJSON("Here is the JSON:\n{\"prompt\":\"misty river\"}\nThanks!", &out))
+	require.Equal(t, "misty river", out.Prompt)
+
+	for _, invalid := range []string{"", "   ", "plain text without braces", "```json\nnot json\n```", "{broken}"} {
+		out = studioPromptResult{}
+		require.False(t, parseStudioPromptJSON(invalid, &out), "expected parse failure for %q", invalid)
+	}
+}
