@@ -347,6 +347,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				presentReqTier[tierKey] = true
 			}
 			at, retired := m.ArchivedResolutions[x.Res]
+			reenable := !retired && m.Status != "delisted" && x.Status == "disabled"
 			restoreTier := retired && x.Status == "archived" && x.ArchivedAt != nil && x.ArchivedAt.Equal(at)
 			if restoreTier && archivedTierRequiresAll[tierKey] && !archivedTierHasLiveAll[tierKey] {
 				// Keep the entire archived tier (including sibling `nv` SKUs) quietly
@@ -356,7 +357,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			if conflicts[id] {
 				// Record model-level raw L3 conflict without emitting a phantom row
 				// or marking the SKU as ordinarily Unavailable.
-				if m.Status != "delisted" && (!retired || restoreTier) && (restoreTier || x.Status == "active" || x.Status == "canary") {
+				if m.Status != "delisted" && (!retired || restoreTier) && (reenable || restoreTier || x.Status == "active" || x.Status == "canary") {
 					if _, has := rawL3Issue[x.Model]; !has {
 						issue := conflictIssue[id]
 						if issue == "" {
@@ -367,7 +368,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				}
 				continue
 			}
-			if m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && x.Status != "active" && x.Status != "canary" {
+			if m.Status == "delisted" && (!known || retired) || retired && !restoreTier || !restoreTier && !reenable && x.Status != "active" && x.Status != "canary" {
 				continue
 			}
 			o := plugin.Observation{Model: x.Model, SKU: id, Tier: tierKey, NewModel: !exists, Risk: plugin.L1, Costs: []N{row.cost}, Restore: m.Status == "delisted"}
@@ -397,17 +398,14 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				o.Previous = []N{x.Cost}
 				o.Structural = x.Material != "" && x.Material != material || !durationOK || (skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max))
 				o.Repair = m.Status != "delisted" && needsRepair(m)
+				if reenable {
+					o.ReenableSKU, o.Structural, o.Risk = true, true, plugin.L2
+				}
 				if restoreTier {
 					o.RestoreRes, o.Structural, o.Risk = x.Res, true, plugin.L2
-					if material != x.Material {
-						o.Risk = plugin.L3
-						o.Issue = "归档通道素材能力变化，需人工核实。"
-					} else if !durationOK {
+					if !durationOK {
 						o.Risk = plugin.L3
 						o.Issue = fmt.Sprintf("归档通道时长限制与模型区间（%d–%d 秒）无交集，需人工核实。", m.Min, m.Max)
-					} else if skuMin > 0 && skuMax >= skuMin && (skuMin != x.Min || skuMax != x.Max) {
-						o.Risk = plugin.L3
-						o.Issue = fmt.Sprintf("归档通道时长范围变化（%d–%d 秒 → %d–%d 秒），需人工核实。", x.Min, x.Max, skuMin, skuMax)
 					}
 				}
 			}
@@ -447,7 +445,10 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			o.Detail = plugin.JSON(detail{SKU: x, Description: row.Description, Descriptions: mergedDescriptions[id], Family: family})
 			x.Cost = ""
-			o.Capability = plugin.Hash(plugin.JSON([]any{x, row.Description, row.Unit, row.Billing, psUnit, m}))
+			// A sibling approval may change the registered spec or tariff without
+			// changing this offer. Reset stability, but not its quarantine decision.
+			o.Capability = plugin.Hash(plugin.JSON([]any{mergedDescriptions[id], row.material, row.Unit, row.Billing, psUnit}))
+			o.Policy = plugin.Hash(plugin.JSON([]any{x, m}))
 			out = append(out, o)
 		}
 	}
@@ -537,12 +538,12 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				out[i].Internal = false
 				out[i].Structural = true
 				out[i].Risk = max(out[i].Risk, plugin.L2)
-				out[i].Capability = plugin.Hash(plugin.JSON([]any{out[i].Capability, "per_second_degraded"}))
+				out[i].Policy = plugin.Hash(plugin.JSON([]any{out[i].Policy, "per_second_degraded"}))
 			} else if needsRepriceTier[tierKey] && !out[i].NewModel && !out[i].Restore && out[i].RestoreRes == "" {
 				out[i].Internal = false
 				out[i].Structural = true
 				out[i].Risk = max(out[i].Risk, plugin.L2)
-				out[i].Capability = plugin.Hash(plugin.JSON([]any{out[i].Capability, "tariff_reprice_needed", v.Rules.Floor(), v.Rules.OverpriceRequest()}))
+				out[i].Policy = plugin.Hash(plugin.JSON([]any{out[i].Policy, "tariff_reprice_needed", v.Rules.Floor(), v.Rules.OverpriceRequest()}))
 			}
 		}
 	}
@@ -603,7 +604,7 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			}
 			policies[o.Model] = plugin.Hash(plugin.JSON(projection))
 		}
-		out[i].Policy = policies[o.Model]
+		out[i].Policy = plugin.Hash(plugin.JSON([]any{o.Policy, policies[o.Model]}))
 	}
 	// Stability gates may select just one changed SKU. Preserve the full model's
 	// evidence (including any raw L3 risk on sibling SKUs) so an absent channel

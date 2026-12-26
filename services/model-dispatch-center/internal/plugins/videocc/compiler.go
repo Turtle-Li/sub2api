@@ -90,10 +90,12 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			p, err = v.delistProposal(list[0], reg.Models, groups)
 		case list[0].Restore:
-			p, err = restore(list, base, c.PriorDelist)
+			if err = spikeBlocker(list); err == nil {
+				p, err = restore(list, base, c.PriorDelist)
+			}
 		default:
 			if !slices.ContainsFunc(list, func(o plugin.Observation) bool {
-				return o.Repair || o.Structural || o.Risk >= plugin.L3 || len(o.Previous) != 1 || len(o.Costs) != 1 || materialCostChange(o.Previous[0], o.Costs[0])
+				return o.PriceSpike || o.ReenableSKU || o.Repair || o.Structural || o.Risk >= plugin.L3 || len(o.Previous) != 1 || len(o.Costs) != 1 || materialCostChange(o.Previous[0], o.Costs[0])
 			}) {
 				continue
 			}
@@ -143,13 +145,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				if caps != nil {
 					remProp, ok, deferred, aiNote := v.remediateInternal(ctx, list, reg, base, *caps, err.Error())
 					if deferred {
-						out = append(out, plugin.Proposal{
-							Domain:       v.Domain(),
-							Observations: list,
-							Deferred:     true,
-							Remediated:   true,
-							Reason:       aiNote,
-						})
+						out = append(out, remProp)
 						continue
 					}
 					if ok {
@@ -181,6 +177,18 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 	return out, nil
 }
 
+func spikeBlocker(list []plugin.Observation) error {
+	for _, o := range list {
+		if o.PriceSpike {
+			if len(o.Previous) != 1 || len(o.Costs) != 1 {
+				return policyReason("P0 暴涨隔离 %s：成本依据不完整。", o.SKU)
+			}
+			return policyReason("P0 暴涨隔离 %s：SKU %s 采购价暴涨 ≥50%%（%s → %s），已触发暴涨保护，等待 AI 仲裁保持隔离或重定价恢复。", o.SKU, o.SKU, money(o.Previous[0]), money(o.Costs[0]))
+		}
+	}
+	return nil
+}
+
 func (v *Plugin) compile(ctx context.Context, list []plugin.Observation, models []Spec, b baseline, c mainclient.Capabilities) (plugin.Proposal, error) {
 	return v.compileWith(ctx, list, models, b, c, nil)
 }
@@ -191,6 +199,20 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 	m.PreDelist = ""
 	fresh := m.ID == ""
 	p := plugin.Proposal{Domain: v.Domain(), Action: "update_price", Kind: "调价", Risk: plugin.L1, Observations: list}
+	if adj == nil {
+		if err := spikeBlocker(list); err != nil {
+			return p, err
+		}
+	} else {
+		p.ApprovedSpikeSKUs = slices.Clone(adj.AllowSpikeSKUs)
+		p.QuarantinedSKUs = slices.Clone(adj.KeepQuarantinedSKUs)
+		if len(p.QuarantinedSKUs) > 0 {
+			p.Reason = adj.Reasoning
+		}
+		if len(p.ApprovedSpikeSKUs) > 0 {
+			p.Mode, p.Risk = "l2", plugin.L2
+		}
+	}
 	if fresh != list[0].NewModel || !fresh && m.Status != "active" && m.Status != "canary" {
 		return p, policyReason("注册状态 %q 与新模型标记 %t 冲突。", m.Status, list[0].NewModel)
 	}
@@ -236,9 +258,8 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		old := &payload.SKUs[idx]
 		if o.RestoreRes != "" {
 			at, ok := m.ArchivedResolutions[o.RestoreRes]
-			if !ok || old.Res != o.RestoreRes || old.Status != "archived" || old.ArchivedAt == nil || !at.Equal(*old.ArchivedAt) || old.Material != d.SKU.Material ||
-				(d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min && (old.Min != d.SKU.Min || old.Max != d.SKU.Max)) {
-				return p, policyReason("归档档位与恢复依据（素材或时长范围）不一致。")
+			if !ok || old.Res != o.RestoreRes || old.Status != "archived" || old.ArchivedAt == nil || !at.Equal(*old.ArchivedAt) {
+				return p, policyReason("归档档位与恢复依据不一致。")
 			}
 			if !slices.Contains(restored, old.Res) {
 				restored = append(restored, old.Res)
@@ -247,19 +268,27 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		if len(o.Previous) != 1 || rat(old.Cost).Cmp(rat(o.Previous[0])) != 0 || old.Unit != d.SKU.Unit {
 			return p, policyReason("%s 的 SKU %s 基线不一致：登记成本 %s（观测基线 %v），单位 %s → %s。", o.Tier, o.SKU, old.Cost, o.Previous, old.Unit, d.SKU.Unit)
 		}
+		if o.ReenableSKU {
+			if old.Status != "disabled" || !slices.Contains(m.Res, old.Res) {
+				return p, policyReason("%s 的停用状态已变化。", o.SKU)
+			}
+			old.Status = m.Status
+		}
+		if o.PriceSpike && (!slices.Contains(p.ApprovedSpikeSKUs, o.SKU) || len(o.Costs) != 1 || rat(d.SKU.Cost).Cmp(rat(o.Costs[0])) != 0) {
+			return p, policyReason("%s 暴涨未获明确复核。", o.SKU)
+		}
 		// A metadata repair cannot bypass the five-percent pricing gate.
-		if !o.Repair || materialCostChange(old.Cost, d.SKU.Cost) {
+		if !o.Repair || o.ReenableSKU || o.RestoreRes != "" || materialCostChange(old.Cost, d.SKU.Cost) {
 			old.Cost = d.SKU.Cost
 			// If a confirmed price drop/update moves cost outside the legacy baseline window,
 			// refresh [baseline_cost_min, baseline_cost_max] under L2 so Core lifts price_anomaly quarantine.
-			if plugin.Positive(old.Low) && rat(old.Cost).Cmp(rat(old.Low)) < 0 || plugin.Positive(old.High) && rat(old.Cost).Cmp(rat(old.High)) > 0 {
+			if o.PriceSpike || plugin.Positive(old.Low) && rat(old.Cost).Cmp(rat(old.Low)) < 0 || plugin.Positive(old.High) && rat(old.Cost).Cmp(rat(old.High)) > 0 {
 				old.Low = ceil(mul(rat(old.Cost), rat("0.5")), 100)
 				old.High = ceil(mul(rat(old.Cost), rat("2")), 100)
 			}
 		}
 		old.Material = d.SKU.Material
-		// Do not couple SKU duration mutations into an archive restore proposal.
-		if o.RestoreRes == "" && d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min {
+		if d.SKU.Min > 0 && d.SKU.Max >= d.SKU.Min {
 			old.Min = d.SKU.Min
 			old.Max = d.SKU.Max
 		}
@@ -321,7 +350,7 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 	}
 	// The site forbids coupling a capability repair to a resolution expansion.
 	// Re-observe the outstanding additions against the repaired revision.
-	if !fresh && len(removed)+len(restored) == 0 && needsRepair(m) && familyDrift(m) {
+	if !fresh && len(removed)+len(restored) == 0 && needsRepair(m) && familyDrift(m) && len(p.ApprovedSpikeSKUs) == 0 && !slices.ContainsFunc(list, func(o plugin.Observation) bool { return o.ReenableSKU }) {
 		additions = nil
 		payload.SKUs = slices.Clone(b.SKUs)
 	}
@@ -356,7 +385,7 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		// Keep active/canary SKU duration windows inside the narrowed model bounds
 		// (skip archived and newly-removed resolutions whose SKUs must remain unmodified).
 		for i, x := range payload.SKUs {
-			if x.Status == "archived" || slices.Contains(removed, x.Res) {
+			if x.Status == "archived" && !slices.Contains(restored, x.Res) || slices.Contains(removed, x.Res) {
 				continue
 			}
 			if x.Min < m.Min {
@@ -498,6 +527,8 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 			p.Kind = "档位恢复"
 		case added:
 			p.Kind = "扩档"
+		case slices.ContainsFunc(list, func(o plugin.Observation) bool { return o.ReenableSKU }):
+			p.Kind = "通道恢复"
 		case p.Kind == "调价":
 			p.Kind = "路由更新"
 		}
@@ -570,6 +601,10 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		}
 		if len(adj.DropIncompatibleAdditions) > 0 {
 			aiNotes = append(aiNotes, fmt.Sprintf("**暂缓不兼容新增**：`%s`", strings.Join(adj.DropIncompatibleAdditions, "`, `")))
+		}
+		for _, note := range arbitrationNotes(p) {
+			aiNotes = append(aiNotes, note)
+			summary.WriteString(note + "\n")
 		}
 		p.View.Notes = append(aiNotes, p.View.Notes...)
 		if adj.Reasoning != "" {

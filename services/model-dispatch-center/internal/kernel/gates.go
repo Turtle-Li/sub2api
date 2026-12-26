@@ -42,18 +42,7 @@ type ObserveOptions struct {
 }
 
 func fingerprints(o plugin.Observation) (string, string, string, string) {
-	economic := []string{}
-	for _, costs := range [][]json.Number{o.Costs, o.Previous} {
-		for _, n := range costs {
-			economic = append(economic, plugin.Rat(n).RatString())
-		}
-		economic = append(economic, "|")
-	}
-	cap := o.Capability
-	if cap == "" {
-		cap = plugin.Hash(o.Detail)
-	}
-	return o.Presence, plugin.Hash(plugin.JSON(economic)), cap, o.Policy
+	return o.Presence, o.EconomicFingerprint(), o.CapabilityFingerprint(), o.Policy
 }
 
 // Observe commits a full poll as a unit. An absent SKU or an interrupted poll breaks the streak.
@@ -225,7 +214,20 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 			count++
 			changed, lower, spike := change(o)
-			if spike && !blocked && source != "media.price" {
+			// Quarantine is persistent even while the L2-only arbitration window matures.
+			held := false
+			if source == "video.cc" {
+				if spike {
+					o.PriceSpike, o.Risk = true, max(o.Risk, plugin.L2)
+				}
+				if spike || blocked || o.RestoreRes != "" {
+					held, e = store.MatchSpikeDecision(tx, source, key, ec, cap, spike || o.RestoreRes != "")
+					if e != nil {
+						return e
+					}
+					blocked = spike || held
+				}
+			} else if spike && !blocked && source != "media.price" {
 				blocked = true
 				alerts = append(alerts, "P0 暴涨隔离 "+o.SKU)
 			}
@@ -247,7 +249,8 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 				}
 				continue
 			}
-			if !(changed || o.Restore || o.Structural || o.Repair || o.Issue != "") || blocked || count < 2 || (fresh || o.Restore || o.Structural || o.Repair) && count < 6 || now.Unix()-first < 3600 {
+			longWindow := fresh || o.Restore || o.Structural || o.Repair || o.PriceSpike || o.ReenableSKU
+			if !(changed || longWindow || o.Issue != "") || held || blocked && !o.PriceSpike || count < 2 || longWindow && count < 6 || now.Unix()-first < 3600 {
 				continue
 			}
 			// Retail direction is only known after compiling against each card.

@@ -513,6 +513,12 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 		if !slices.ContainsFunc(v.SKUs, func(x SKU) bool {
 			want := s
 			if was && !now {
+				if x.Min >= v.Model.Min && x.Max <= v.Model.Max && x.Min <= x.Max {
+					want.Min, want.Max = x.Min, x.Max
+				}
+				if x.Material == "all" || x.Material == "nv" {
+					want.Material = x.Material
+				}
 				want.Cost = x.Cost
 				want.Low = x.Low
 				want.High = x.High

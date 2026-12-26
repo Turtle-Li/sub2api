@@ -9,6 +9,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDispatchRestoreTierRefreshBounds(t *testing.T) {
+	at := time.Now().UTC()
+	old := ccModelSpec{MinSeconds: 4, MaxSeconds: 30, Resolutions: []string{"720p"}, ArchivedResolutions: map[string]time.Time{"1080p": at, "4k": at}}
+	next := ccModelSpec{MinSeconds: 5, MaxSeconds: 30, Resolutions: []string{"720p", "1080p"}, ArchivedResolutions: map[string]time.Time{"4k": at}}
+	archived := ccSKU{ID: "cc-sd2.6-1080", Resolution: "1080p", MinSeconds: 4, MaxSeconds: 30, Material: "nv", Status: "archived", ArchivedAt: &at}
+	kept := archived
+	kept.ID, kept.Resolution, kept.MinSeconds = "cc-sd2.6-4k", "4k", 5
+	before := []ccSKU{archived, kept}
+	restored := archived
+	restored.MinSeconds, restored.Material, restored.Status, restored.ArchivedAt = 5, "all", "active", nil
+	validate := func(x, y ccSKU) error {
+		return validateTierLifecycle(old, before, &next, []ccSKU{x, y}, "upsert_model", at)
+	}
+	require.NoError(t, validate(restored, kept))
+	for _, change := range []func(*ccSKU){
+		func(s *ccSKU) { s.MinSeconds = 3 },
+		func(s *ccSKU) { s.MaxSeconds = 31 },
+		func(s *ccSKU) { s.MaxSeconds = 3 },
+		func(s *ccSKU) { s.Material = "other" },
+		func(s *ccSKU) { s.UpstreamUnit = "request" },
+	} {
+		bad := restored
+		change(&bad)
+		require.Error(t, validate(bad, kept))
+	}
+	kept.Material = "all"
+	require.Error(t, validate(restored, kept))
+	// An unchanged archived bound can still be illegal under the new model.
+	reg, _, req := returningTierFixture(t, "active")
+	req.Video.SKUs[1].MinSeconds = 4
+	_, err := candidateRegistry(reg, req)
+	require.Error(t, err)
+}
+
 func TestDispatchTierArchiveRoundTrip(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	id := CCVideoKling45RefModel

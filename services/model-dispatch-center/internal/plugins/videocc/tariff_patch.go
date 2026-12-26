@@ -238,12 +238,15 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			}
 		}
 		hadLiveSecBefore := slices.ContainsFunc(b.SKUs, func(s SKU) bool {
-			return s.Res == res && s.Unit == "second" && (live(s) || (restoring && s.Status == "archived"))
+			return s.Res == res && s.Unit == "second" && live(s)
 		})
 		hasLiveSecNow := slices.ContainsFunc(z.SKUs, func(s SKU) bool {
 			return s.Res == res && s.Unit == "second" && live(s)
 		})
-		degradedToReq := !added && hadLiveSecBefore && !hasLiveSecNow && sup.ReqFull
+		hadArchivedSec := restoring && slices.ContainsFunc(b.SKUs, func(s SKU) bool { return s.Res == res && s.Unit == "second" && s.Status == "archived" })
+		secRecovered := !added && !hadLiveSecBefore && !hadArchivedSec && hasLiveSecNow
+		degradedToReq := !added && (hadLiveSecBefore || hadArchivedSec) && !hasLiveSecNow && sup.ReqFull
+		approvedSpike := slices.ContainsFunc(z.SKUs, func(s SKU) bool { return s.Res == res && slices.Contains(p.ApprovedSpikeSKUs, s.ID) })
 		rising := had && prev.Unit == x.Unit && rat(x.Cost).Cmp(rat(prev.Cost)) > 0 && (!restoring || materialCostChange(prev.Cost, x.Cost))
 
 		for i := range z.Updates {
@@ -265,7 +268,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			needHybridShift := sup.SecFull && sup.ReqFull && target.IsHybrid() && cur.Shape() == "per_second" && overpriced
 			needDegradeReprice := degradedToReq && cur.Shape() != "base_plus_second"
 			if !floorOK || needDegradeReprice {
-				if structural && rising && !restoring && !needDegradeReprice {
+				if structural && rising && !restoring && !needDegradeReprice && !approvedSpike && !secRecovered {
 					// Defer rising cost on unrelated tier during structural expansion.
 					continue
 				}
@@ -281,10 +284,17 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				}
 				continue
 			}
+			canOptimize := card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock))
+			if secRecovered && cur.Shape() == "base_plus_second" {
+				if canOptimize && sup.SecFull && (overpriced || rat(cur.At(m.Min)).Cmp(rat(target.At(m.Min))) > 0) {
+					repriceNeeded[gt], repriceReason[gt], resNeedsAdvisor[res] = true, "per_sec_recovered", true
+					continue
+				}
+			}
 			if rising {
 				atTarget := rat(cur.At(m.Min)).Cmp(rat(target.At(m.Min))) >= 0 && rat(cur.At(m.Max)).Cmp(rat(target.At(m.Max))) >= 0
 				if !atTarget {
-					if structural && !restoring {
+					if structural && !restoring && !approvedSpike {
 						for j, s := range z.SKUs {
 							if s.Res != res || s.Unit != x.Unit {
 								continue
@@ -308,7 +318,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			}
 			// Break old "raise-only" lock: allow L2 repricing on dispatch-managed cards when
 			// existing or post-drop tariff exceeds overprice guardrails or requires hybrid ramp shift.
-			if card.Owner == "dispatch" && !structural && (needHybridShift || overpriced) {
+			if canOptimize && !structural && (needHybridShift || overpriced) {
 				repriceNeeded[gt] = true
 				repriceReason[gt] = "overprice_or_drop"
 				resNeedsAdvisor[res] = true

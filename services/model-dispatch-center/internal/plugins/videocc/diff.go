@@ -91,6 +91,30 @@ func money(n N) string {
 	return "¥" + a + "." + d
 }
 
+func arbitrationNotes(p plugin.Proposal) []string {
+	var notes []string
+	if len(p.ApprovedSpikeSKUs) > 0 {
+		notes = append(notes, "⚠️ 暴涨复核放行（待 L2 审批）："+strings.Join(p.ApprovedSpikeSKUs, "、"))
+	}
+	if len(p.QuarantinedSKUs) > 0 {
+		notes = append(notes, "🛡️ 继续隔离暴涨/归档通道："+strings.Join(p.QuarantinedSKUs, "、"))
+	}
+	return notes
+}
+
+func recoveryDetail(prev, x SKU) string {
+	if !live(x) {
+		return ""
+	}
+	if prev.Status == "disabled" {
+		return fmt.Sprintf("恢复启用 %s 通道 %s（disabled → %s，%d–%d 秒，%s%s）", x.Res, x.ID, x.Status, x.Min, x.Max, money(x.Cost), unitLabel(x.Unit))
+	}
+	if prev.Status == "archived" && (prev.Min != x.Min || prev.Max != x.Max) {
+		return fmt.Sprintf("归档恢复 %s 通道 %s 时长：%d–%d 秒 → %d–%d 秒", x.Res, x.ID, prev.Min, prev.Max, x.Min, x.Max)
+	}
+	return ""
+}
+
 func delta(a, b N) string {
 	if !plugin.Positive(a) || rat(a).Cmp(rat(b)) == 0 {
 		return ""
@@ -488,6 +512,9 @@ func cardView(b baseline, z Payload) *plugin.CardView {
 			continue
 		}
 		prev := b.SKUs[i]
+		if note := recoveryDetail(prev, x); note != "" {
+			added = append(added, note)
+		}
 		if live(prev) && x.Status == "disabled" && slices.Contains(m.Res, x.Res) {
 			rem := skuNames(z.SKUs, x.Res)
 			if rem == "" {
@@ -598,6 +625,9 @@ func diff(b baseline, z Payload) string {
 		i := slices.IndexFunc(b.SKUs, func(y SKU) bool { return y.ID == x.ID })
 		if i >= 0 {
 			prev := b.SKUs[i]
+			if note := recoveryDetail(prev, x); note != "" {
+				d.added = append(d.added, note)
+			}
 			if live(prev) && x.Status == "disabled" && slices.Contains(z.Model.Res, x.Res) {
 				rem := skuNames(z.SKUs, x.Res)
 				if rem == "" {

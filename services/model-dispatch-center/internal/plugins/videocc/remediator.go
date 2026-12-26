@@ -17,16 +17,17 @@ import (
 )
 
 type remediationAdjustments struct {
-	ArchiveResolutions        []string
-	DropIncompatibleAdditions []string
-	SetMaxReferenceVideos     *int
-	SetMinSeconds             *int
-	SetMaxSeconds             *int
-	DisableSKUs               []string
-	FailureReason             string
-	Reasoning                 string
-	AIModel                   string
-	AIEffort                  string
+	KeepQuarantinedSKUs, AllowSpikeSKUs []string
+	ArchiveResolutions                  []string
+	DropIncompatibleAdditions           []string
+	SetMaxReferenceVideos               *int
+	SetMinSeconds                       *int
+	SetMaxSeconds                       *int
+	DisableSKUs                         []string
+	FailureReason                       string
+	Reasoning                           string
+	AIModel                             string
+	AIEffort                            string
 }
 
 type remediationModelSummary struct {
@@ -56,6 +57,9 @@ type remediationSKUSummary struct {
 }
 
 type remediationObsSummary struct {
+	ReenableSKU bool   `json:"reenable_sku,omitempty"`
+	PriceSpike  bool   `json:"price_spike,omitempty"`
+	SpikePct    string `json:"spike_pct,omitempty"`
 	SKU         string `json:"sku"`
 	Res         string `json:"resolution,omitempty"`
 	IsNewSKU    bool   `json:"is_new_sku,omitempty"`
@@ -80,7 +84,17 @@ type remediationGroupSummary struct {
 	CurrentTierKeys map[string]N `json:"current_tiers"`
 }
 
+type remediationPeerSummary struct {
+	ID          string                  `json:"id"`
+	Status      string                  `json:"status"`
+	Resolutions []string                `json:"resolutions"`
+	MinSeconds  int                     `json:"min_seconds"`
+	MaxSeconds  int                     `json:"max_seconds"`
+	TierCosts   []remediationSKUSummary `json:"tier_costs"`
+}
+
 type remediationRequest struct {
+	FamilyPeers     []remediationPeerSummary  `json:"family_peers"`
 	Model           remediationModelSummary   `json:"model"`
 	RegisteredSKUs  []remediationSKUSummary   `json:"registered_skus"`
 	Observations    []remediationObsSummary   `json:"observations"`
@@ -92,7 +106,9 @@ type remediationRequest struct {
 }
 
 type remediationResponse struct {
-	Decision                  string   `json:"decision"` // remediate_spec | adopt_manual_card | defer_additions | escalate
+	Decision                  string   `json:"decision"`
+	KeepQuarantinedSKUs       []string `json:"keep_quarantined_skus"`
+	AllowSpikeSKUs            []string `json:"allow_spike_skus"`
 	ArchiveResolutions        []string `json:"archive_resolutions"`
 	DropIncompatibleAdditions []string `json:"drop_incompatible_additions"`
 	SetMaxReferenceVideos     *int     `json:"set_max_reference_videos"`
@@ -100,6 +116,11 @@ type remediationResponse struct {
 	SetMaxSeconds             *int     `json:"set_max_seconds"`
 	DisableSKUs               []string `json:"disable_skus"`
 	Reasoning                 string   `json:"reasoning"`
+}
+
+func (r remediationResponse) hasSpecOrSKUEdits() bool {
+	return len(r.ArchiveResolutions) > 0 || len(r.DropIncompatibleAdditions) > 0 || len(r.DisableSKUs) > 0 ||
+		r.SetMaxReferenceVideos != nil || r.SetMinSeconds != nil || r.SetMaxSeconds != nil
 }
 
 func (a Analyzer) adviseRemediation(ctx context.Context, req remediationRequest) (remediationResponse, error) {
@@ -111,8 +132,10 @@ func (a Analyzer) adviseRemediation(ctx context.Context, req remediationRequest)
 		"properties": map[string]any{
 			"decision": map[string]any{
 				"type": "string",
-				"enum": []string{"remediate_spec", "adopt_manual_card", "defer_additions", "escalate"},
+				"enum": []string{"remediate_spec", "adopt_manual_card", "defer_additions", "keep_quarantined", "escalate"},
 			},
+			"keep_quarantined_skus": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"allow_spike_skus":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"archive_resolutions": map[string]any{
 				"type":  "array",
 				"items": map[string]any{"type": "string"},
@@ -137,6 +160,7 @@ func (a Analyzer) adviseRemediation(ctx context.Context, req remediationRequest)
 			"reasoning": map[string]any{"type": "string"},
 		},
 		"required": []string{
+			"keep_quarantined_skus", "allow_spike_skus",
 			"decision",
 			"archive_resolutions",
 			"drop_incompatible_additions",
@@ -162,6 +186,9 @@ func (a Analyzer) adviseRemediation(ctx context.Context, req remediationRequest)
 		"5. Any manual price card (card_owner='manual') cannot have its prices edited directly, and if card_has_base_step=true, changing min_seconds is also forbidden while manual. Use decision='adopt_manual_card' first when a manual card blocks necessary repricing or min_seconds adjustment (unless card_locked=true).",
 		"",
 		"Strategic playbook:",
+		"- For every price_spike (>=50%), compare family_peers, current alternatives, materials and billing units. If a legacy tier is no longer competitive (e.g. 2.5 vs cheaper flagship 2.6), choose keep_quarantined listing ALL spike/restore SKUs in keep_quarantined_skus with no other edits. Never swallow routine changes: for mixed batches use remediate_spec with keep_quarantined_skus instead.",
+		"- For a commercially valuable flagship or essential tier at its new sustained cost, choose remediate_spec with allow_spike_skus for deterministic repricing and human L2 approval. Assign every spike exactly once to keep or allow; only spikes can be allowed, only spikes or archived returns can be held. Return [] for unused arrays.",
+		"- For archive returns narrowing 4-30s to 5-30s and reenable_sku per-second savings, weigh losing 4s against restoring 1080p/4k and cheaper routing. Prefer remediate_spec with set_min_seconds=5 if justified, adopt_manual_card first for blocking manual base+step. Otherwise hold unwanted archive returns until facts change.",
 		"- Upstream per-second SKU raised min_seconds (e.g. 4-45s -> 10-45s) causing short clips to lose money on per-request fallback: if no manual card has card_has_base_step=true, prefer decision='remediate_spec' with set_min_seconds=10 so all durations run profitably on per-second SKUs without raising user prices. Otherwise adopt_manual_card first.",
 		"- Model is portrait/no-video oriented (primary per-second SKUs are all nv / 0视频, only a legacy per-request SKU was 'all' causing short-clip margin failure): prefer decision='remediate_spec' with set_max_reference_videos=0 to keep all tiers healthy at current retail prices.",
 		"- Upstream simultaneously removed some tiers (e.g. 1080p/4k unavailable) AND downgraded another tier (e.g. 480p) to 0视频(nv) while a core tier (e.g. 720p) keeps 10视频(all): ALWAYS archive the unavailable tiers; for the nv tier, decide whether to (a) archive the nv tier too so the model preserves reference-video capability, OR (b) set_max_reference_videos=0 so the cheap nv tier stays online. Explain the tradeoff clearly.",
@@ -253,6 +280,7 @@ func parseRemediationJSON(content string) (remediationResponse, error) {
 		return remediationResponse{}, fmt.Errorf("invalid remediation JSON: %w", err)
 	}
 	required := []string{
+		"keep_quarantined_skus", "allow_spike_skus",
 		"decision",
 		"archive_resolutions",
 		"drop_incompatible_additions",
@@ -270,7 +298,7 @@ func parseRemediationJSON(content string) (remediationResponse, error) {
 			return remediationResponse{}, fmt.Errorf("invalid remediation JSON: missing required field %q", k)
 		}
 	}
-	for _, arrKey := range []string{"archive_resolutions", "drop_incompatible_additions", "disable_skus"} {
+	for _, arrKey := range []string{"archive_resolutions", "drop_incompatible_additions", "disable_skus", "keep_quarantined_skus", "allow_spike_skus"} {
 		val := strings.TrimSpace(string(rawMap[arrKey]))
 		if val == "null" || !strings.HasPrefix(val, "[") {
 			return remediationResponse{}, fmt.Errorf("invalid remediation JSON: field %q must be an array", arrKey)
@@ -304,15 +332,22 @@ func parseRemediationJSON(content string) (remediationResponse, error) {
 	out.ArchiveResolutions = dedupeStrings(out.ArchiveResolutions)
 	out.DropIncompatibleAdditions = dedupeStrings(out.DropIncompatibleAdditions)
 	out.DisableSKUs = dedupeStrings(out.DisableSKUs)
+	for _, ids := range [][]string{out.KeepQuarantinedSKUs, out.AllowSpikeSKUs} {
+		if len(ids) != len(dedupeStrings(ids)) {
+			return remediationResponse{}, errors.New("invalid remediation JSON: duplicate or empty arbitration SKU")
+		}
+	}
+	if out.Decision != "remediate_spec" && (len(out.AllowSpikeSKUs) > 0 || out.Decision != "keep_quarantined" && len(out.KeepQuarantinedSKUs) > 0) {
+		return remediationResponse{}, errors.New("invalid remediation JSON: unexpected arbitration edits")
+	}
 	if out.Reasoning == "" {
 		return remediationResponse{}, errors.New("invalid remediation JSON: reasoning must be non-empty")
 	}
 	switch out.Decision {
 	case "remediate_spec":
 		return out, nil
-	case "adopt_manual_card", "escalate":
-		if len(out.ArchiveResolutions) > 0 || len(out.DropIncompatibleAdditions) > 0 || len(out.DisableSKUs) > 0 ||
-			out.SetMaxReferenceVideos != nil || out.SetMinSeconds != nil || out.SetMaxSeconds != nil {
+	case "adopt_manual_card", "escalate", "keep_quarantined":
+		if out.hasSpecOrSKUEdits() {
 			return remediationResponse{}, fmt.Errorf("invalid remediation JSON: decision %q must not carry spec/SKU edits", out.Decision)
 		}
 		return out, nil
@@ -338,7 +373,7 @@ func specPricedResolutions(m Spec) []string {
 	return out
 }
 
-func buildRemediationRequest(obs []plugin.Observation, b baseline, failure string) remediationRequest {
+func buildRemediationRequest(obs []plugin.Observation, b baseline, failure string, reg Registry) remediationRequest {
 	m := b.Model
 	archived := make([]string, 0, len(m.ArchivedResolutions))
 	for r := range m.ArchivedResolutions {
@@ -362,11 +397,27 @@ func buildRemediationRequest(obs []plugin.Observation, b baseline, failure strin
 		},
 		FailureReason: failure,
 	}
-	for _, s := range b.SKUs {
-		req.RegisteredSKUs = append(req.RegisteredSKUs, remediationSKUSummary{
+	summarize := func(s SKU) remediationSKUSummary {
+		return remediationSKUSummary{
 			ID: s.ID, Res: s.Res, Unit: s.Unit, Cost: string(s.Cost),
 			Material: s.Material, Min: s.Min, Max: s.Max, Status: s.Status,
-		})
+		}
+	}
+	for _, s := range b.SKUs {
+		req.RegisteredSKUs = append(req.RegisteredSKUs, summarize(s))
+	}
+	req.FamilyPeers = []remediationPeerSummary{}
+	for _, peer := range reg.Models {
+		if peer.ID == m.ID || peer.Family != m.Family || peer.Status != "active" && peer.Status != "canary" {
+			continue
+		}
+		x := remediationPeerSummary{ID: peer.ID, Status: peer.Status, Resolutions: peer.Res, MinSeconds: peer.Min, MaxSeconds: peer.Max}
+		for _, s := range reg.SKUs {
+			if s.Model == peer.ID && live(s) && slices.Contains(peer.Res, s.Res) {
+				x.TierCosts = append(x.TierCosts, summarize(s))
+			}
+		}
+		req.FamilyPeers = append(req.FamilyPeers, x)
 	}
 	if len(obs) > 0 {
 		req.UnavailableSKUs = slices.Clone(obs[0].Unavailable)
@@ -375,6 +426,7 @@ func buildRemediationRequest(obs []plugin.Observation, b baseline, failure strin
 	hasNewIncompatible := false
 	for _, o := range obs {
 		row := remediationObsSummary{
+			ReenableSKU: o.ReenableSKU, PriceSpike: o.PriceSpike,
 			SKU:        o.SKU,
 			IsNewSKU:   !o.NewModel && o.ShrinkRes == "" && o.RestoreRes == "" && len(o.Previous) == 0,
 			ShrinkRes:  o.ShrinkRes,
@@ -397,6 +449,23 @@ func buildRemediationRequest(obs []plugin.Observation, b baseline, failure strin
 			row.Description = d.Description
 			if row.IsNewSKU && (d.SKU.Min > m.Min || (d.SKU.Max > 0 && d.SKU.Max < m.Max)) {
 				hasNewIncompatible = true
+			}
+		}
+		if o.PriceSpike && len(o.Costs) == 1 && len(o.Previous) == 1 && plugin.Positive(o.Previous[0]) {
+			diff := rat(o.Costs[0])
+			diff.Sub(diff, rat(o.Previous[0]))
+			row.SpikePct = mul(diff.Quo(diff, rat(o.Previous[0])), rat("100")).FloatString(1) + "%"
+			req.Hints = append(req.Hints, fmt.Sprintf("%s 暴涨 ≥50%%（%s），请对照同族主力仲裁。", o.SKU, row.SpikePct))
+		}
+		if o.ReenableSKU {
+			req.Hints = append(req.Hints, fmt.Sprintf("disabled 通道 %s 回归，%d–%d 秒。", o.SKU, row.MinSeconds, row.MaxSeconds))
+		}
+		if o.RestoreRes != "" {
+			for _, old := range b.SKUs {
+				if old.ID == o.SKU {
+					req.Hints = append(req.Hints, fmt.Sprintf("归档恢复 %s：%d–%d 秒 → %d–%d 秒。", o.SKU, old.Min, old.Max, row.MinSeconds, row.MaxSeconds))
+					break
+				}
 			}
 		}
 		req.Observations = append(req.Observations, row)
@@ -578,7 +647,9 @@ func observationsRequireMinSecondsShift(obs []plugin.Observation, b baseline) bo
 		unavail = obs[0].Unavailable
 	}
 	obsDetail := map[string]detail{}
+	returning := map[string]bool{}
 	for _, o := range obs {
+		returning[o.SKU] = o.ReenableSKU || o.RestoreRes != ""
 		var d detail
 		if json.Unmarshal(o.Detail, &d) == nil && d.SKU.ID != "" {
 			obsDetail[o.SKU] = d
@@ -586,7 +657,7 @@ func observationsRequireMinSecondsShift(obs []plugin.Observation, b baseline) bo
 	}
 	seen := map[string]bool{}
 	for _, s := range b.SKUs {
-		if !live(s) || slices.Contains(unavail, s.ID) {
+		if !live(s) && !returning[s.ID] || slices.Contains(unavail, s.ID) {
 			continue
 		}
 		if d, ok := obsDetail[s.ID]; ok && d.SKU.Min > 0 {
@@ -596,7 +667,7 @@ func observationsRequireMinSecondsShift(obs []plugin.Observation, b baseline) bo
 		seen[s.ID] = true
 	}
 	for _, o := range obs {
-		if seen[o.SKU] {
+		if seen[o.SKU] || slices.Contains(unavail, o.SKU) {
 			continue
 		}
 		if d, ok := obsDetail[o.SKU]; ok && d.SKU.Res != "" && d.SKU.Min > 0 {
@@ -719,7 +790,7 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 	if v.AI.Base == "" || v.AI.Model == "" || v.AI.HTTP == nil {
 		return plugin.Proposal{}, false, false, ""
 	}
-	req := buildRemediationRequest(list, b, failure)
+	req := buildRemediationRequest(list, b, failure, reg)
 	resp, err := v.AI.adviseRemediation(ctx, req)
 	aiTag := formatAITag(v.AI.Model, v.AI.ReasoningEffort)
 	if err != nil {
@@ -727,6 +798,23 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 	}
 	reasonText := compactOneLine(resp.Reasoning, 180)
 
+	if resp.Decision == "keep_quarantined" || resp.Decision == "remediate_spec" {
+		if err := validateArbitration(list, resp.KeepQuarantinedSKUs, resp.AllowSpikeSKUs); err != nil {
+			return plugin.Proposal{}, false, false, err.Error()
+		}
+		allHeld := !slices.ContainsFunc(list, func(o plugin.Observation) bool {
+			return !slices.Contains(resp.KeepQuarantinedSKUs, o.SKU)
+		})
+		if resp.Decision == "keep_quarantined" && !allHeld {
+			return plugin.Proposal{}, false, false, "AI 不得以整批隔离忽略其他变更。"
+		}
+		if allHeld {
+			if resp.Decision == "remediate_spec" && resp.hasSpecOrSKUEdits() {
+				return plugin.Proposal{}, false, false, "AI 全量隔离时不得同时修改规格或 SKU。"
+			}
+			return plugin.Proposal{Domain: v.Domain(), Observations: list, Reason: reasonText, Remediated: true, Deferred: true, HoldUntilChange: true, QuarantinedSKUs: slices.Clone(resp.KeepQuarantinedSKUs)}, false, true, reasonText
+		}
+	}
 	switch resp.Decision {
 	case "escalate":
 		if reasonText != "" {
@@ -767,10 +855,11 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 		if len(matched) != len(allNew) {
 			return plugin.Proposal{}, false, false, fmt.Sprintf("AI 仅指定暂缓部分新增通道（%d/%d），请改用 remediate_spec 局部剔除而非整批暂缓（%s）。", len(matched), len(allNew), reasonText)
 		}
-		return plugin.Proposal{}, false, true, reasonText
+		return plugin.Proposal{Domain: v.Domain(), Observations: list, Reason: reasonText, Remediated: true, Deferred: true}, false, true, reasonText
 
 	case "remediate_spec":
 		adj := &remediationAdjustments{
+			KeepQuarantinedSKUs: resp.KeepQuarantinedSKUs, AllowSpikeSKUs: resp.AllowSpikeSKUs,
 			ArchiveResolutions:        resp.ArchiveResolutions,
 			DropIncompatibleAdditions: resp.DropIncompatibleAdditions,
 			SetMaxReferenceVideos:     resp.SetMaxReferenceVideos,
@@ -801,10 +890,35 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 				return plugin.Proposal{}, false, false, fmt.Sprintf("AI 方案（%s：%s）未通过通道覆盖校验：%s", aiTag, reasonText, uerr.Error())
 			}
 		}
+		// Retain held observations as verification evidence, never as compiler inputs.
+		for _, o := range list {
+			if slices.Contains(prop.QuarantinedSKUs, o.SKU) {
+				prop.Observations = append(prop.Observations, o)
+			}
+		}
 		return prop, true, false, ""
 	default:
 		return plugin.Proposal{}, false, false, ""
 	}
+}
+
+func validateArbitration(list []plugin.Observation, keep, allow []string) error {
+	for _, id := range keep {
+		if !slices.ContainsFunc(list, func(o plugin.Observation) bool { return o.SKU == id && (o.PriceSpike || o.RestoreRes != "") }) {
+			return policyReason("AI 试图隔离非暴涨、非归档恢复通道 %s。", id)
+		}
+	}
+	for _, id := range allow {
+		if !slices.ContainsFunc(list, func(o plugin.Observation) bool { return o.SKU == id && o.PriceSpike }) {
+			return policyReason("AI 试图放行非暴涨通道 %s。", id)
+		}
+	}
+	for _, o := range list {
+		if o.PriceSpike && slices.Contains(keep, o.SKU) == slices.Contains(allow, o.SKU) {
+			return policyReason("暴涨通道 %s 必须且只能指定一种仲裁结果。", o.SKU)
+		}
+	}
+	return nil
 }
 
 func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observation, models []Spec, b baseline, c mainclient.Capabilities, adj *remediationAdjustments) (plugin.Proposal, []plugin.Observation, error) {
@@ -827,7 +941,7 @@ func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observatio
 	}
 	filtered := make([]plugin.Observation, 0, len(list))
 	for _, o := range list {
-		if !dropSet[o.SKU] {
+		if !dropSet[o.SKU] && !slices.Contains(adj.KeepQuarantinedSKUs, o.SKU) {
 			filtered = append(filtered, o)
 		}
 	}
@@ -894,6 +1008,9 @@ func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observatio
 	// even on archived SKUs, while validateTierLifecycle forbids mutating archived SKU fields.
 	if nextMin != m.Min || nextMax != m.Max {
 		for _, s := range b.SKUs {
+			if slices.ContainsFunc(filtered, func(o plugin.Observation) bool { return o.RestoreRes == s.Res }) {
+				continue
+			}
 			if (s.Status == "archived" || slices.Contains(allRemoved, s.Res)) && (s.Min < nextMin || s.Max > nextMax) {
 				return plugin.Proposal{}, nil, policyReason("存在归档 SKU %s（%d–%d 秒），无法直接收缩模型时长至 %d–%d 秒。", s.ID, s.Min, s.Max, nextMin, nextMax)
 			}
@@ -990,7 +1107,7 @@ func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observatio
 	}
 
 	// Must actually change something compared to plain compile.
-	if len(extraArchive) == 0 && len(dropSet) == 0 && nextVideos == m.Videos && nextMin == m.Min && nextMax == m.Max && len(cleanDisable) == 0 {
+	if len(adj.KeepQuarantinedSKUs)+len(adj.AllowSpikeSKUs) == 0 && len(extraArchive) == 0 && len(dropSet) == 0 && nextVideos == m.Videos && nextMin == m.Min && nextMax == m.Max && len(cleanDisable) == 0 {
 		return plugin.Proposal{}, nil, policyReason("AI 未给出任何实质调整动作。")
 	}
 
@@ -998,6 +1115,24 @@ func (v *Plugin) compileRemediated(ctx context.Context, list []plugin.Observatio
 	cleanAdj.ArchiveResolutions = extraArchive
 	cleanAdj.DisableSKUs = cleanDisable
 	p, err := v.compileWith(ctx, filtered, models, b, c, &cleanAdj)
+	if err == nil && len(adj.KeepQuarantinedSKUs)+len(adj.AllowSpikeSKUs) > 0 {
+		// A sibling's tier restore must not reactivate a held channel. Conversely,
+		// never clear a spike if compilation deferred the cost or disabled the SKU.
+		var z Payload
+		if json.Unmarshal(p.Video, &z) != nil {
+			return plugin.Proposal{}, nil, policyReason("仲裁结果缺少可核验方案。")
+		}
+		for _, x := range z.SKUs {
+			if slices.Contains(adj.KeepQuarantinedSKUs, x.ID) && !slices.ContainsFunc(b.SKUs, func(s SKU) bool { return s.ID == x.ID && slices.Equal(plugin.JSON(s), plugin.JSON(x)) }) {
+				return plugin.Proposal{}, nil, policyReason("隔离通道 %s 不得随其他变更修改。", x.ID)
+			}
+			if slices.Contains(adj.AllowSpikeSKUs, x.ID) && (!live(x) || !slices.ContainsFunc(filtered, func(o plugin.Observation) bool {
+				return o.SKU == x.ID && len(o.Costs) == 1 && rat(x.Cost).Cmp(rat(o.Costs[0])) == 0
+			})) {
+				return plugin.Proposal{}, nil, policyReason("暴涨通道 %s 未按新成本恢复。", x.ID)
+			}
+		}
+	}
 	return p, filtered, err
 }
 
@@ -1029,13 +1164,7 @@ func (v *Plugin) Remediate(ctx context.Context, obs []plugin.Observation, c plug
 	}
 	prop, ok, deferred, aiNote := v.remediateInternal(ctx, obs, reg, base, caps, failure)
 	if deferred {
-		return plugin.Proposal{
-			Domain:       v.Domain(),
-			Observations: obs,
-			Deferred:     true,
-			Remediated:   true,
-			Reason:       aiNote,
-		}, true, nil
+		return prop, true, nil
 	}
 	if !ok {
 		return plugin.Proposal{Reason: aiNote}, false, nil

@@ -280,6 +280,24 @@ func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time, delistedA
 		if e := one(tx.Exec("UPDATE proposals SET status='verified' WHERE id=? AND status='applied'", p.ID)); e != nil {
 			return e
 		}
+		if len(p.ApprovedSpikeSKUs)+len(p.QuarantinedSKUs) > 0 {
+			if p.Domain != "video.cc" || len(p.Observations) == 0 {
+				return Conflict
+			}
+			model := p.Observations[0].Model
+			for _, id := range p.ApprovedSpikeSKUs {
+				key := model + "|" + id
+				if _, e := tx.Exec(`UPDATE sku_stability_state SET quarantined=0 WHERE source=? AND sku=?`, p.Domain, key); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`DELETE FROM meta WHERE key=?`, spikeKey(p.Domain, key)); e != nil {
+					return e
+				}
+			}
+			if _, e := recordSpikeQuarantines(tx, p.Domain, model, p.Observations, p.QuarantinedSKUs, p.Reason, now); e != nil {
+				return e
+			}
+		}
 		if p.Action == "delist_model" && len(delistedAt) > 0 {
 			if _, e := tx.Exec(`INSERT OR REPLACE INTO delist_proofs VALUES(?,?,?)`, p.Observations[0].Model, delistedAt[0], p.Video); e != nil {
 				return e

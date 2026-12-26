@@ -129,6 +129,29 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 	return k.stop(ctx, p, from, "retry_wait", "主站暂不可用，稍后自动重试。")
 }
 
+func (k *Kernel) deferProposal(ctx context.Context, id int64, p plugin.Proposal) error {
+	if len(p.QuarantinedSKUs) > 0 {
+		if p.Domain != "video.cc" || len(p.Observations) == 0 {
+			return store.Conflict
+		}
+		model := p.Observations[0].Model
+		fresh, err := k.DB.RecordSpikeQuarantines(p.Domain, model, p.Observations, p.QuarantinedSKUs, p.Reason, time.Now())
+		if err != nil {
+			return err
+		}
+		if len(fresh) > 0 {
+			k.alert(ctx, fmt.Sprintf("模型 %s：继续隔离暴涨/归档通道 %s。AI 判断：%s。若后续上游降价或规格变化将自动重新评估。", model, strings.Join(fresh, "、"), p.Reason))
+		}
+	}
+	if id == 0 {
+		return nil
+	}
+	if p.HoldUntilChange {
+		return k.DB.HoldDeferred(id, p.Reason)
+	}
+	return k.DB.Defer(id, p.Reason, 24*time.Hour)
+}
+
 func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCatalog) error {
 	if !k.Ready() || c.Site != k.Main.Site() {
 		return mainclient.ErrPaused
@@ -136,6 +159,9 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	src := k.Sources[p.Domain]
 	if src == nil || len(p.Observations) == 0 {
 		return store.Conflict
+	}
+	if p.Deferred {
+		return k.deferProposal(ctx, p.IntentID, p)
 	}
 	p.ID = "prop_" + plugin.ID()
 	p.Risk = max(src.Classify(p), p.Risk)
@@ -208,13 +234,11 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 			return false, alt.Reason, nil
 		}
 		if alt.Deferred {
-			if e := k.DB.Transition(p.ID, "draft", "stale", "AI 决定暂缓本次新增通道"); e != nil {
+			if e := k.DB.Transition(p.ID, "draft", "stale", alt.Reason); e != nil {
 				return true, "", e
 			}
-			if p.IntentID > 0 {
-				if e := k.DB.Defer(p.IntentID, alt.Reason, 24*time.Hour); e != nil {
-					return true, "", e
-				}
+			if e := k.deferProposal(ctx, p.IntentID, alt); e != nil {
+				return true, "", e
 			}
 			return true, "", stopped(alt.Reason)
 		}

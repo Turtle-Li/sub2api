@@ -79,6 +79,7 @@ type Evidence struct {
 }
 
 type Observation struct {
+	ReenableSKU, PriceSpike            bool     `json:",omitempty"`
 	RestoreRes, CleanupKey, CleanupRes string   `json:",omitempty"`
 	RetentionDays                      int      `json:",omitempty"`
 	ArchiveSeen                        []string `json:",omitempty"`
@@ -99,6 +100,24 @@ type Observation struct {
 	Lower                              bool
 }
 
+func (o Observation) CapabilityFingerprint() string {
+	if o.Capability != "" {
+		return o.Capability
+	}
+	return Hash(o.Detail)
+}
+
+func (o Observation) EconomicFingerprint() string {
+	var economic []string
+	for _, costs := range [][]json.Number{o.Costs, o.Previous} {
+		for _, n := range costs {
+			economic = append(economic, Rat(n).RatString())
+		}
+		economic = append(economic, "|")
+	}
+	return Hash(JSON(economic))
+}
+
 type CardRow struct {
 	Tier   string `json:"tier"`
 	Before string `json:"before"`
@@ -114,24 +133,26 @@ type CardView struct {
 }
 
 type Proposal struct {
-	BatchID, Diff, Reason         string          `json:",omitempty"`
-	RetailTiers                   []string        `json:",omitempty"`
-	LadderTiers                   []string        `json:",omitempty"`
-	PureArchive                   bool            `json:",omitempty"`
-	Remediated                    bool            `json:",omitempty"`
-	Deferred                      bool            `json:",omitempty"`
-	Required                      int             `json:",omitempty"`
-	IntentID                      int64           `json:",omitempty"`
-	Kind, StructureHash, CostHash string          `json:",omitempty"`
-	Before                        json.RawMessage `json:",omitempty"`
-	View                          *CardView       `json:",omitempty"`
-	ID, Domain, Action, Mode      string
-	Observations                  []Observation
-	Risk                          RiskLevel
-	Summary                       string
-	Video                         json.RawMessage `json:"video_payload,omitempty"`
-	LLM                           json.RawMessage `json:"llm_payload,omitempty"`
-	MediaPrice                    json.RawMessage `json:"media_price_payload,omitempty"`
+	HoldUntilChange                    bool            `json:",omitempty"`
+	QuarantinedSKUs, ApprovedSpikeSKUs []string        `json:",omitempty"`
+	BatchID, Diff, Reason              string          `json:",omitempty"`
+	RetailTiers                        []string        `json:",omitempty"`
+	LadderTiers                        []string        `json:",omitempty"`
+	PureArchive                        bool            `json:",omitempty"`
+	Remediated                         bool            `json:",omitempty"`
+	Deferred                           bool            `json:",omitempty"`
+	Required                           int             `json:",omitempty"`
+	IntentID                           int64           `json:",omitempty"`
+	Kind, StructureHash, CostHash      string          `json:",omitempty"`
+	Before                             json.RawMessage `json:",omitempty"`
+	View                               *CardView       `json:",omitempty"`
+	ID, Domain, Action, Mode           string
+	Observations                       []Observation
+	Risk                               RiskLevel
+	Summary                            string
+	Video                              json.RawMessage `json:"video_payload,omitempty"`
+	LLM                                json.RawMessage `json:"llm_payload,omitempty"`
+	MediaPrice                         json.RawMessage `json:"media_price_payload,omitempty"`
 }
 
 func (p Proposal) Cleanup() bool {

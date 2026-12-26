@@ -106,6 +106,12 @@ func validateTierLifecycle(old ccModelSpec, before []ccSKU, m *ccModelSpec, skus
 		if !cleanup && slices.Contains(ended, want.Resolution) {
 			// Cost and verified baseline bounds updates are audited by the L2 plan against live routes and tariffs.
 			want.UpstreamCost = s.UpstreamCost
+			if s.MinSeconds >= m.MinSeconds && s.MaxSeconds <= m.MaxSeconds && s.MinSeconds <= s.MaxSeconds {
+				want.MinSeconds, want.MaxSeconds = s.MinSeconds, s.MaxSeconds
+			}
+			if s.Material == "all" || s.Material == "nv" {
+				want.Material = s.Material
+			}
 			if s.BaselineCostMin > 0 && s.BaselineCostMax >= s.BaselineCostMin &&
 				s.UpstreamCost >= s.BaselineCostMin && s.UpstreamCost <= s.BaselineCostMax {
 				want.BaselineCostMin = s.BaselineCostMin

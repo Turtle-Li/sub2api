@@ -533,7 +533,7 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("third_review_P1-03_archive_restore_duration_drift_quarantines_to_L3", func(t *testing.T) {
+	t.Run("archive_restore_duration_drift_reaches_policy_but_cannot_publish_without_coverage", func(t *testing.T) {
 		at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 		b := legacy("seedance-2.5", "per_second", 0, map[string]N{"480p": "0.33", "720p:base": "7.60", "720p:step": "0.12"}, "480p")
 		b.Model.Min, b.Model.Max, b.Model.Default = 5, 30, 5
@@ -566,14 +566,14 @@ func TestPricingV2CodexSecondReviewRegressions(t *testing.T) {
 				drifted = o
 			}
 		}
-		if drifted.Risk != plugin.L3 || !strings.Contains(drifted.Issue, "时长范围变化") {
-			t.Fatalf("expected L3 observation on restore duration drift, got %+v", drifted)
+		if drifted.Risk != plugin.L2 || drifted.RestoreRes != "720p" || drifted.ModelHasRawL3 || !drifted.Structural {
+			t.Fatalf("expected L2 restoration on duration drift, got %+v", drifted)
 		}
 		props, err := plg.Propose(context.Background(), obs, cat)
 		if err != nil || len(props) != 1 {
 			t.Fatalf("expected single L3 quarantine proposal, err=%v len=%d", err, len(props))
 		}
-		if props[0].Risk != plugin.L3 || props[0].Action != "" || !strings.Contains(props[0].Reason, "时长范围变化") {
+		if props[0].Risk != plugin.L3 || props[0].Action != "" || !strings.Contains(props[0].Reason, "覆盖") {
 			t.Fatalf("expected L3 duration-drift quarantine proposal, got %+v", props[0])
 		}
 	})

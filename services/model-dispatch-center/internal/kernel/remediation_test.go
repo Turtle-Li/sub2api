@@ -226,6 +226,27 @@ func TestKernelDeferredIntentPersistsAndDoesNotLoop(t *testing.T) {
 		t.Fatalf("expected intent state=deferred after post-plan defer, got state=%q reason=%q err=%v", st, reason, err)
 	}
 
+	// A changed quote can also lead to indefinite quarantine after a Plan failure.
+	obs2[0].PriceSpike = true
+	obs2[0].Previous = []json.Number{"0.05"}
+	if err := k.DB.Transaction(func(tx *sql.Tx) error { return store.SyncIntents(tx, "video.cc", obs2, now) }); err != nil {
+		t.Fatal(err)
+	}
+	remSrc.fixedProposal.HoldUntilChange = true
+	remSrc.fixedProposal.QuarantinedSKUs = []string{obs2[0].SKU}
+	remSrc.fixedProposal.Reason = "主力模型更有性价比"
+	initial.Observations = obs2
+	if err := k.Publish(ctx, initial, c); !errors.As(err, &stop) {
+		t.Fatalf("expected stopped after post-plan hold, got %v", err)
+	}
+	var due int64
+	if err := k.DB.QueryRow(`SELECT state,due FROM change_intents WHERE id=?`, in.ID).Scan(&st, &due); err != nil || st != "deferred" || due != 0 {
+		t.Fatalf("post-plan hold: state=%q due=%d err=%v", st, due, err)
+	}
+	if raw, err := k.DB.Meta("spike-decision:video.cc:" + in.Model + "|" + obs2[0].SKU); err != nil || !strings.Contains(raw, obs2[0].EconomicFingerprint()) || len(site.alerts) != 1 {
+		t.Fatalf("post-plan quarantine: decision=%s alerts=%v err=%v", raw, site.alerts, err)
+	}
+
 	// 3. R2 P2-01: post-Plan Remediate declining with diagnostic Reason preserves the AI diagnostic on blocked_policy!
 	obsDiag := []plugin.Observation{{Model: "seedance-2.7", SKU: "cc-sd2.7-720", Tier: "seedance-2.7:720p", Costs: []json.Number{"0.2"}, Risk: plugin.L2}}
 	if err := k.DB.Transaction(func(tx *sql.Tx) error { return store.SyncIntents(tx, "video.cc", obsDiag, now.Add(time.Minute)) }); err != nil {

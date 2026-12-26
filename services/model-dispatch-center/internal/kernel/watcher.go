@@ -238,7 +238,7 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 		}
 		p := ps[0]
 		if p.Deferred {
-			if e = k.DB.Defer(i.ID, p.Reason, 24*time.Hour); e != nil {
+			if e = k.deferProposal(ctx, i.ID, p); e != nil {
 				return e
 			}
 			continue

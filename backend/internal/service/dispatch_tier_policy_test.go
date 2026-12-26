@@ -258,10 +258,48 @@ func tierPolicyFixture(t *testing.T, id string) (*registrySnapshot, dispatchGrou
 	return old, g, req
 }
 
+func returningTierFixture(t *testing.T, status string) (*registrySnapshot, dispatchGroup, dispatchProposal) {
+	t.Helper()
+	_, g, req := tierPolicyFixture(t, "seedance-2.6")
+	g.Canary = status == "canary"
+	v := req.Video
+	v.Model.Status = status
+	v.Model.MinSeconds = 5
+	v.SKUs[0].Status = status
+	v.SKUs[0].UpstreamCost, v.SKUs[0].BaselineCostMin, v.SKUs[0].BaselineCostMax = .16, .08, .32
+	for i := 1; i < len(v.SKUs); i++ {
+		v.SKUs[i].Status = "active"
+	}
+	backup := v.SKUs[0]
+	backup.ID, backup.UpstreamUnit, backup.BillingGranularity = "cc-sd2.6-t-720", "request", "per_request"
+	backup.UpstreamCost, backup.BaselineCostMin, backup.BaselineCostMax = 1, .5, 2
+	v.SKUs = append(v.SKUs, backup)
+	at := time.Now().UTC().Add(-24 * time.Hour)
+	m := v.Model
+	m.MinSeconds, m.Resolutions, m.ArchivedResolutions = 4, []string{"720p"}, map[string]time.Time{"1080p": at, "4k": at}
+	before := slices.Clone(v.SKUs)
+	for i := range before {
+		s := &before[i]
+		s.MinSeconds = 4
+		if s.Resolution != "720p" {
+			s.Status, s.ArchivedAt, s.Material = "archived", &at, "nv"
+		}
+	}
+	before[0].Status, before[0].Material, before[0].MaxSeconds = "disabled", "nv", 25
+	before[0].UpstreamCost, before[0].BaselineCostMin, before[0].BaselineCostMax = .4, .2, .8
+	old, err := compileRegistry("return-"+status, 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 4, Models: []ccModelSpec{m}, SKUs: before})
+	require.NoError(t, err)
+	g = patchDispatchGroup(g, m, v.Updates[0])
+	g.Cards[0].ManagedBy = "dispatch"
+	v.Updates[0].Expected = g.Revision
+	req.Required = 4
+	return old, g, req
+}
+
 // The DB boundary is mocked; run the real planner, lease-fenced transaction,
 // registry refresh, account routing, post-commit tariff audit and receipt.
 func TestDispatchTierPolicyPublish(t *testing.T) {
-	for _, id := range []string{CCVideoKling45RefModel, CCVideoFlashModel, "seedance-2.6", CCVideo20Model, "recovered-before-commit"} {
+	for _, id := range []string{CCVideoKling45RefModel, CCVideoFlashModel, "seedance-2.6", CCVideo20Model, "recovered-before-commit", "return-active", "return-canary"} {
 		t.Run(id, func(t *testing.T) {
 			resetCCVideoCatalogForTest(t)
 			original := currentRegistry()
@@ -270,7 +308,16 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			if recoverTier {
 				id = CCVideoKling45RefModel
 			}
-			old, g, req := tierPolicyFixture(t, id)
+			returning := id == "return-active" || id == "return-canary"
+			var old *registrySnapshot
+			var g dispatchGroup
+			var req dispatchProposal
+			if returning {
+				old, g, req = returningTierFixture(t, id[len("return-"):])
+				id = req.Video.Model.ID
+			} else {
+				old, g, req = tierPolicyFixture(t, id)
+			}
 			installRegistry(old)
 			next, err := candidateRegistry(old, req)
 			require.NoError(t, err)
@@ -305,7 +352,7 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 						continue
 					}
 					mock.ExpectQuery("SELECT EXISTS.*dispatch_price_observations").WithArgs(x.ID, x.UpstreamCost).WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(true))
-					if x.Status == "canary" {
+					if !slices.ContainsFunc(old.skus[id], func(s ccSKU) bool { return s.ID == x.ID }) {
 						mock.ExpectQuery("SELECT EXISTS.*dispatch_probe_ledger").WillReturnRows(sqlmock.NewRows([]string{"passed"}).AddRow(true))
 					}
 				}
@@ -329,7 +376,10 @@ func TestDispatchTierPolicyPublish(t *testing.T) {
 			if id == CCVideoKling45RefModel {
 				require.Contains(t, p.Denials, "tier_shrink_requires_l2")
 			}
-			if id == "seedance-2.6" {
+			if returning {
+				require.Contains(t, p.Denials, "sku_change_requires_l2")
+				require.False(t, isAutoUnavailableAction(old, next, req, map[int64]dispatchGroup{g.ID: g}))
+			} else if id == "seedance-2.6" {
 				require.Contains(t, p.Denials, "tier_ladder_reprice_requires_l2")
 			}
 			if id == CCVideo20Model {

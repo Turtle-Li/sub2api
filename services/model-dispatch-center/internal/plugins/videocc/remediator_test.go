@@ -15,6 +15,12 @@ import (
 
 func mockAIPlugin(t *testing.T, resp remediationResponse) (*Plugin, *int) {
 	t.Helper()
+	if resp.KeepQuarantinedSKUs == nil {
+		resp.KeepQuarantinedSKUs = []string{}
+	}
+	if resp.AllowSpikeSKUs == nil {
+		resp.AllowSpikeSKUs = []string{}
+	}
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -535,7 +541,7 @@ func TestRemediatorLiveProductionCases(t *testing.T) {
 
 func TestRemediationSecurityAndContractHardening(t *testing.T) {
 	t.Run("P2-02_strict_json_schema_validator", func(t *testing.T) {
-		valid := `{"decision":"remediate_spec","archive_resolutions":["480p","480p"],"drop_incompatible_additions":[],"set_max_reference_videos":0,"set_min_seconds":null,"set_max_seconds":null,"disable_skus":[],"reasoning":"原因说明"}`
+		valid := `{"decision":"remediate_spec","archive_resolutions":["480p","480p"],"drop_incompatible_additions":[],"set_max_reference_videos":0,"set_min_seconds":null,"set_max_seconds":null,"disable_skus":[],"keep_quarantined_skus":[],"allow_spike_skus":[],"reasoning":"原因说明"}`
 		got, err := parseRemediationJSON(valid)
 		if err != nil || len(got.ArchiveResolutions) != 1 || got.ArchiveResolutions[0] != "480p" {
 			t.Fatalf("valid JSON rejected or not deduped: err=%v got=%+v", err, got)
@@ -553,8 +559,37 @@ func TestRemediationSecurityAndContractHardening(t *testing.T) {
 			"extra_unknown_field":  `{"decision":"escalate","archive_resolutions":[],"drop_incompatible_additions":[],"set_max_reference_videos":null,"set_min_seconds":null,"set_max_seconds":null,"disable_skus":[],"reasoning":"ok","extra":1}`,
 		}
 		for name, raw := range invalidPayloads {
+			raw = strings.Replace(raw, `{"decision":`, `{"keep_quarantined_skus":[],"allow_spike_skus":[],"decision":`, 1)
 			if _, err := parseRemediationJSON(raw); err == nil {
 				t.Fatalf("P2-02 expected %s to fail strict JSON validation", name)
+			}
+		}
+		for _, field := range []string{"keep_quarantined_skus", "allow_spike_skus"} {
+			key := `"` + field + `":`
+			for _, bad := range []string{"null", `[null]`, `[42]`, `["x","x"]`, `[],` + key + `[]`} {
+				if _, err := parseRemediationJSON(strings.Replace(valid, key+`[]`, key+bad, 1)); err == nil {
+					t.Fatalf("accepted %s%s", key, bad)
+				}
+			}
+			if _, err := parseRemediationJSON(strings.Replace(valid, key+`[],`, "", 1)); err == nil {
+				t.Fatalf("accepted missing %s", field)
+			}
+		}
+		hold := arbitration("keep_quarantined", []string{"x"}, []string{})
+		if _, err := parseRemediationJSON(string(plugin.JSON(hold))); err != nil {
+			t.Fatal(err)
+		}
+		min := 5
+		for _, edit := range []func(*remediationResponse){
+			func(r *remediationResponse) { r.SetMinSeconds = &min },
+			func(r *remediationResponse) { r.ArchiveResolutions = []string{"720p"} },
+			func(r *remediationResponse) { r.DisableSKUs = []string{"x"} },
+			func(r *remediationResponse) { r.AllowSpikeSKUs = []string{"y"} },
+		} {
+			bad := hold
+			edit(&bad)
+			if _, err := parseRemediationJSON(string(plugin.JSON(bad))); err == nil {
+				t.Fatalf("accepted keep_quarantined with edits: %+v", bad)
 			}
 		}
 	})
@@ -706,7 +741,7 @@ func TestRemediationSecurityAndContractHardening(t *testing.T) {
 		}
 
 		// P2-03: archived tier 480p holds base+step keys on manual card -> narrowing MinSeconds must be detected early!
-		req := buildRemediationRequest(nil, bUnlocked, "test")
+		req := buildRemediationRequest(nil, bUnlocked, "test", Registry{})
 		if len(req.Groups) == 0 || !req.Groups[0].CardHasBaseStep {
 			t.Fatalf("P2-03: buildRemediationRequest missed archived-tier base+step key: %+v", req.Groups)
 		}
