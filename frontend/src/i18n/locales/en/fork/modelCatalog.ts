@@ -84,6 +84,7 @@ export default {
     inputPlateOnly: 'Plate video only',
     inputPlateOrPortrait: 'Plate / Portrait',
     inputPortraitOnly: 'Single portrait only',
+    inputPortraitOrAnimatedVideo: 'Portrait / Animated Video',
     nativeSingleTakeHint: '5–180s native single take, no >60s surcharge',
     supportsPlateVideo: 'Plate Video',
     supportsPortraitImage: 'Portrait Image',
@@ -100,7 +101,7 @@ export default {
   },
   digitalHuman: {
     bannerTitle: 'Digital Human & Lip-Sync Studio',
-    bannerDesc: 'Echo preserves plate video quality; Pulse and Aura accept a plate video or single portrait; Nova and Aria render native 1080p single-take 5–180s clips from one portrait.',
+    bannerDesc: 'Echo preserves plate video quality; Pulse and Aura accept a plate video or single portrait; Nova renders native 1080p 5–180s clips from one portrait, while Aria accepts one portrait or an animated/stylized reference video (no real human video).',
     nativePortrait: 'Single portrait · Native 1080p · 5–180s single shot',
     openStudio: 'Open Digital Human Studio',
   },

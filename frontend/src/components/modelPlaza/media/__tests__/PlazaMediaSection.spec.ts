@@ -402,7 +402,7 @@ describe('PlazaMediaSection', () => {
                 mode: 'per_second' as const, currency: 'CNY', long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
                 tiers: [{ label: '1080p', price_per_second: name === 'Nova' ? 0.48 : 0.68 }],
               },
-              limits: { min_seconds: 5, max_seconds: 180, sizes: ['1080p'], supports_portrait_image: true },
+              limits: { min_seconds: 5, max_seconds: 180, sizes: ['1080p'], supports_plate_video: name === 'Aria', supports_portrait_image: true },
             })),
           ],
         },
@@ -420,11 +420,12 @@ describe('PlazaMediaSection', () => {
     const cards = wrapper.findAll('[data-testid="plaza-media-model-card"]')
     expect(cards).toHaveLength(4)
     expect(cards[1].get('p[title="面部表情与头部自然微动，支持标清/高清多画幅与底片/单图直出"]').text()).toBe('面部表情与头部自然微动，支持标清/高清多画幅与底片/单图直出')
-    for (const card of cards.slice(2)) {
-      expect(card.text()).toContain('modelCatalog.video.inputPortraitOnly')
-      expect(card.text()).not.toContain('modelPlazaMedia.pricing.longClip')
-      expect(card.find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(false)
-    }
+    expect(cards[2].text()).toContain('modelCatalog.video.inputPortraitOnly')
+    expect(cards[2].text()).not.toContain('modelPlazaMedia.pricing.longClip')
+    expect(cards[2].find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(false)
+    expect(cards[3].get('[data-testid="plaza-limit-plate-video"]').text()).toContain('modelPlazaMedia.limits.animatedPlateVideo')
+    expect(cards[3].find('[data-testid="plaza-limit-portrait-image"]').exists()).toBe(true)
+    expect(cards[3].text()).not.toContain('modelPlazaMedia.pricing.longClip')
     expect(cards[1].find('[data-testid="plaza-model-recommended-badge"]').exists()).toBe(true)
     expect(cards[1].find('[data-testid="plaza-limit-plate-video"]').exists()).toBe(true)
     expect(cards[1].find('[data-testid="plaza-limit-portrait-image"]').exists()).toBe(true)

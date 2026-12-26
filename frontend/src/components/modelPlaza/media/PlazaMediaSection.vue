@@ -215,7 +215,7 @@
                 class="rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-200"
                 data-testid="plaza-limit-plate-video"
               >
-                {{ t('modelPlazaMedia.limits.plateVideo') }}
+                {{ isStylizedVideoOnlyModel(model.id) ? t('modelPlazaMedia.limits.animatedPlateVideo') : t('modelPlazaMedia.limits.plateVideo') }}
               </span>
               <span
                 v-if="model.limits.supports_portrait_image"
@@ -273,7 +273,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { digitalHumanOrderIndex, publicDigitalHumanModel } from '@/features/video-studio/digitalHumanPolicy'
+import { digitalHumanOrderIndex, isStylizedVideoOnlyModel, publicDigitalHumanModel } from '@/features/video-studio/digitalHumanPolicy'
 import { useLocaleChange } from '@/composables/useLocaleChange'
 import {
   getModelPlazaMedia,

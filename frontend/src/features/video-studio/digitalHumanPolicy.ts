@@ -43,20 +43,28 @@ interface DigitalHumanCapabilities {
   max_seconds?: number
 }
 
-export function isNativePortraitModel(id: string): boolean {
+export function isNativeLongClipModel(id: string): boolean {
   id = canonicalDigitalHumanId(id)
   return id === 'nova' || id === 'aria'
+}
+
+export function isPortraitOnlyModel(id: string): boolean {
+  return canonicalDigitalHumanId(id) === 'nova'
+}
+
+export function isStylizedVideoOnlyModel(id: string): boolean {
+  return canonicalDigitalHumanId(id) === 'aria'
 }
 
 export function acceptsDigitalHumanSubject(model: DigitalHumanCapabilities, kind: 'video' | 'image'): boolean {
   const id = canonicalDigitalHumanId(model.id)
   return kind === 'video'
-    ? !isNativePortraitModel(id) && model.supports_plate_video !== false
+    ? !isPortraitOnlyModel(id) && model.supports_plate_video !== false
     : id !== 'echo' && model.supports_portrait_image !== false
 }
 
 export function digitalHumanPricing(model: DigitalHumanCapabilities) {
-  const native = isNativePortraitModel(model.id)
+  const native = isNativeLongClipModel(model.id)
   const threshold = model.long_clip_threshold_seconds || (native ? 180 : 60)
   const value = model.long_clip_surcharge_multiplier
   const multiplier = typeof value === 'number' && Number.isFinite(value) && value >= 1 ? value : native ? 1 : 1.25

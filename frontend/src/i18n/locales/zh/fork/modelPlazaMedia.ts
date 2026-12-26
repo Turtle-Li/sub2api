@@ -56,6 +56,7 @@ export default {
     duration: '{min}–{max}s',
     maxRefImages: '最多 {n} 张参考图',
     plateVideo: '视频底片 V2V',
+    animatedPlateVideo: '动画视频底片（不支持真人）',
     portraitImage: '单图直出 I2V',
     plateOnly: '仅视频底片',
     framingSizes: '画幅 {sizes}',

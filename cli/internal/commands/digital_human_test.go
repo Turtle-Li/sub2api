@@ -26,9 +26,20 @@ func TestDigitalHumanPortraitFileInput(t *testing.T) {
 		if err := check([]any{image, audio}, ""); err != nil {
 			t.Fatalf("%s should accept a portrait with default framing: %v", id, err)
 		}
-		for _, media := range [][]any{{image}, {audio}, {plate, audio}} {
-			if err := check(media, "1080p"); err == nil {
-				t.Fatalf("%s accepted invalid media: %v", id, media)
+		if id == "aria" {
+			if err := check([]any{plate, audio}, "1080p"); err != nil {
+				t.Fatalf("aria should accept a stylized reference video: %v", err)
+			}
+			for _, media := range [][]any{{image}, {audio}, {image, plate, audio}} {
+				if err := check(media, "1080p"); err == nil {
+					t.Fatalf("aria accepted invalid media: %v", media)
+				}
+			}
+		} else {
+			for _, media := range [][]any{{image}, {audio}, {plate, audio}} {
+				if err := check(media, "1080p"); err == nil {
+					t.Fatalf("%s accepted invalid media: %v", id, media)
+				}
 			}
 		}
 		if id == "aria" && check([]any{image, audio}, "720p") == nil {
@@ -47,7 +58,7 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 				{"id":"pulse","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
 				{"id":"aura","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000},
 				{"id":"nova","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
-				{"id":"aria","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":0,"max_references":2},
+				{"id":"aria","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":1,"max_reference_audios":1,"max_reference_videos":1,"max_references":2},
 				{"id":"echo","provider":"digital_human","min_seconds":5,"max_seconds":180,"supports_media":true,"max_reference_images":0,"max_reference_audios":1,"max_reference_videos":1,"max_references":2,"max_prompt_chars":2000}
 			]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs/quote":
@@ -150,6 +161,12 @@ func TestDigitalHumanCLIVideoQuoteAndGenerate(t *testing.T) {
 				t.Fatalf("expected local rejection for %v %v", tc, invalid)
 			}
 		}
+	}
+
+	// Aria also accepts a single stylized reference video (--ref-video) without --ref-image
+	gotQuote = nil
+	if code, _, stderr := run("video", "quote", "--model", "aria", "--size", "1080p", "--ref-video", "asset://da_dh_1#plate_video", "--ref-audio", "asset://da_au_1#audio_file", "--prompt", "自然讲解", "--seconds", "120", "--json"); code != 0 || stderr != "" || gotQuote["model"] != "aria" || gotQuote["size"] != "1080p" {
+		t.Fatalf("aria stylized video quote failed: code=%d stderr=%q payload=%v", code, stderr, gotQuote)
 	}
 
 	// 4. Local WAV file is preserved in quote when --seconds is omitted so server can probe real duration

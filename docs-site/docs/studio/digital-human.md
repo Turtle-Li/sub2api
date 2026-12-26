@@ -21,7 +21,7 @@ updated_at: 2026-12-25
 ai_kb: true
 faq_pairs:
   - q: 五款数字人模型怎么选？支持单张照片吗？
-    a: 视频保留原画质选 Echo。默认选 Pulse，重视唇齿细节选 Aura，两者接受底片或人像。单张照片需要动作控制选 Nova，需要讲师手势选 Aria。
+    a: 视频保留原画质选 Echo。默认选 Pulse，重视唇齿细节选 Aura，两者接受真人/虚拟视频底片或单张人像。单张照片需要动作控制选 Nova；需要半身讲师手势，或用动画/虚拟角色参考视频（不支持真人视频）直出 1080p 选 Aria。
   - q: 数字人如何计费？单次最长支持多少秒？
     a: 按驱动音频时长向上取整，最低计 5 秒，单次最长 180 秒。Echo、Pulse、Aura 超过 60 秒自动分段拼接，仅超出部分按 ×1.25 计费。Nova、Aria 在 5–180 秒内单段直出，按秒线性计费，超过 60 秒不加价。
 ---
@@ -40,7 +40,7 @@ TTAPI 数字人口播能力面向短视频讲解、课程录屏画中画、带�
 | Pulse · 默认推荐 | `pulse` | 底片或单张人像 | 标清方形 / 标清横竖屏或高清方形 / 高清横竖屏 | 0.18 / 0.22 / 0.36 |
 | Aura · 细腻稳态 | `aura` | 底片或单张人像 | 同 Pulse，注重唇齿和光影细节 | 0.24 / 0.32 / 0.48 |
 | Nova · 动作控制 | `nova` | 仅单张人像 | 540p / 720p / 1080p（默认） | 0.24 / 0.36 / 0.48 |
-| Aria · 讲解手势 | `aria` | 仅单张人像 | 仅 1080p | 0.68 |
+| Aria · 讲解手势 | `aria` | 单张人像，或动画/虚拟角色视频（≥2s，不支持真人视频） | 仅 1080p | 0.68 |
 
 Pulse 和 Aura 标清支持 `480x480`、`448x832`、`832x480`，高清支持 `720x720`、`720x1280`、`1280x720`。只有方形输出可选 `avatar_square` 人像居中裁切；横竖屏使用 `none`。
 
@@ -71,8 +71,8 @@ Pulse 和 Aura 标清支持 `480x480`、`448x832`、`832x480`，高清支持 `72
   ttapi assets create --type digital_human_plate --name "实拍主播底片" --file ./anchor_plate.mp4 --slot plate_video --json
   ```
 
-### 2. 单张正面人像图直出（I2V）
-- Echo 仅支持视频底片，Pulse、Aura 支持单图和视频底片。Nova、Aria 只接受一张正面人像（`--ref-image`）和一条驱动音频（`--ref-audio`），不接收视频底片。默认 1080p，保留人像原始宽高比；`--crop-mode` 可省略或填 `none`。`--prompt` 可选，用于描述动作，不代替台词音频。
+### 2. 单张正面人像图直出（I2V）与 Aria 动画参考视频
+- Echo 仅支持视频底片，Pulse、Aura 支持真人/虚拟视频底片与单图。Nova 只接受一张正面人像（`--ref-image`）和一条驱动音频（`--ref-audio`），不接收视频底片。Aria 支持单张正面人像（真人或虚拟角色均可），也支持**动画 / 二次元 / 风格化角色参考视频**（`--ref-video`，须 ≥ 2 秒、≤ 50 MB），**不支持真人视频底片**（真人视频底片请选用 Echo / Pulse / Aura，或改传单张正面人像图）。两者均默认 1080p，保留输入素材原始宽高比；`--crop-mode` 可省略或填 `none`。`--prompt` 可选，用于描述动作，不代替台词音频。
 - **素材要求**：清晰正面半身或胸像（PNG/JPEG/WebP），无遮挡五官、光线自然，可直接引用角色三视图资产 `asset://<id>#front` 或人像底图 `asset://<id>#portrait_image`。
 - **使用建议**：新手试稿与快速验证推荐单图直出；长期高频商用口播推荐沉淀万能视频底片。
 
@@ -138,9 +138,9 @@ ttapi video generate \
   --json
 ```
 
-### 4. CLI 单图原生 1080p
+### 4. CLI 原生 1080p 单段直出（Nova / Aria）
 
-Nova：真人或虚拟角色，按提示调整动作。可把两条命令的分辨率同时改成 540p 或 720p。
+Nova：真人或虚拟角色单图直出，按提示调整动作。可把两条命令的分辨率同时改成 540p 或 720p。
 
 ```sh
 ttapi video quote --model nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --json
@@ -148,12 +148,20 @@ ttapi video quote --model nova --size 1080p --ref-image ./portrait.jpg --ref-aud
 ttapi video generate --model nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --quote-id "$pricing_revision" --out ./nova.mp4 --json
 ```
 
-Aria：固定机位的半身讲解，选择手部清晰可见的照片。只支持 1080p。
+Aria（单张正面人像）：固定机位的半身讲解，真人或虚拟角色均可，选择手部清晰可见的照片。只支持 1080p。
 
 ```sh
 ttapi video quote --model aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --json
 # 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
 ttapi video generate --model aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --quote-id "$pricing_revision" --out ./aria.mp4 --json
+```
+
+Aria（动画 / 虚拟角色参考视频，≥ 2 秒，不支持真人视频）：只支持 1080p，传 `--ref-video` 与 `--ref-audio`。
+
+```sh
+ttapi video quote --model aria --size 1080p --ref-video ./anime_character.mp4 --ref-audio ./speech.wav --prompt "保持生动表情与自然手势讲解" --json
+# 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
+ttapi video generate --model aria --size 1080p --ref-video ./anime_character.mp4 --ref-audio ./speech.wav --prompt "保持生动表情与自然手势讲解" --quote-id "$pricing_revision" --out ./aria_anime.mp4 --json
 ```
 
 ### 5. JSON API 报价与提交

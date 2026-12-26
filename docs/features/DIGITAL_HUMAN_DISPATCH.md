@@ -30,7 +30,7 @@
 | Pulse / `pulse` | 底片或单图，日常口播 | 480×480 为 0.18；448×832、832×480、720×720 为 0.22；720×1280、1280×720 为 0.36 | 默认超过 60 秒部分 ×1.25 |
 | Aura / `aura` | 底片或单图，唇齿光影精修 | 同 Pulse 的三组尺寸，依次 0.24 / 0.32 / 0.48 | 同 Pulse |
 | Nova / `nova` | 仅单张正面人像，真人或虚拟角色动作 | 540p / 720p / 默认 1080p，依次 0.24 / 0.36 / 0.48 | 单段线性 |
-| Aria / `aria` | 仅单张正面人像，半身讲师手势 | 仅 1080p，0.68 | 单段线性 |
+| Aria / `aria` | 单张正面人像（真人/虚拟），或动画/虚拟角色参考视频（≥2s，不支持真人视频） | 仅 1080p，0.68 | 单段线性 |
 
 两款单段模型均支持动作提示词。`digitalHumanPricingParams` 为其返回 `180, 1`，工作台、能力接口、模型广场与公共目录均按模型返回阈值和倍率。180 秒默认画质参考金额分别为 86.40 和 122.40 CNY。
 
@@ -74,7 +74,7 @@ DIGITAL_HUMAN_VIDU_LIVE_CONFIRM=1 go test -count=1 -tags=manual -timeout 20m -v 
 
 ## Aria：HeyGen v3 Avatar 6（D1，默认关闭）
 
-`aria` → `d1_heygen_avatar6` → `heygen_avatar6`，仅走 `DIGITAL_HUMAN_D1_PROVIDERS=heygen`。总开关、渠道、端点、密钥和分组授权均满足才可下单。Aria 仅接受单张正面人像及驱动音频；请求解析、调度和构造载荷均禁用视频底片；仅 1080p、`crop_mode=none`，5–180 秒原生单段。零售参考 0.68 CNY/秒，报价、冻结、参考金额及用量均不追加长片倍率（180 秒参考 122.40 CNY）。两款原生长片共用非分段归档与账本结算分支；其他超过 60 秒的任务仍须验证合片。
+`aria` → `d1_heygen_avatar6` → `heygen_avatar6`，仅走 `DIGITAL_HUMAN_D1_PROVIDERS=heygen`。总开关、渠道、端点、密钥和分组授权均满足才可下单。Aria 支持单张正面人像（真人/虚拟均可，构造 `reference_images`）及动画/虚拟/风格化角色参考视频（≥2s、≤50 MB，构造 `reference_videos`，与单图二选一，且不支持真人视频底片）；仅 1080p、`crop_mode=none`，5–180 秒原生单段。零售参考 0.68 CNY/秒，报价、冻结、参考金额及用量均不追加长片倍率（180 秒参考 122.40 CNY）。两款原生长片共用非分段归档与账本结算分支；其他超过 60 秒的任务仍须验证合片。
 
 | 环境变量（以下均加 `DIGITAL_HUMAN_HEYGEN_` 前缀） | 默认与边界 |
 | --- | --- |
@@ -88,7 +88,7 @@ DIGITAL_HUMAN_VIDU_LIVE_CONFIRM=1 go test -count=1 -tags=manual -timeout 20m -v 
 - `X-Api-Key` 鉴权。`POST /v3/models/avatars` 只发一次，`motion_prompt` 上限 1200 字、`motion_expressiveness` 仅允许 `default`/`less`；非 2xx 仍先核回执，所有非空 ID 必须安全且一致，持久化后才轮询。提交返回 HTTP 422 且明确无回执时，无论 JSON 或纯文本都按 `submit / BAD_REQUEST` 释放冻结；有回执先持久化续查，冲突或疑似残缺回执仍按不确定处理。429 的整数 Retry-After 限 1–600 秒。上传后断连、歧义回执、落库失败、无效成片 URL 均不得重放或盲退。
 - `GET /v3/models/videos/{video_id}` 单次上限 20 秒，连续异常预算 10 分钟，超时转后台续查。对账先查归档，再按原 ID 只读查询；确认失败才退，冲突保留冻结。管理员 ETA 为音频 s 秒对应 30+1.5s 至 90+3s 秒的参考范围，不作为超时或退款依据。
 - `GET /v3/users/me` 仅解析计费信息；独立 10 秒超时与 30 分钟成功节流，钱包或有上限的 usage_based 低于阈值触发飞书告警，不把订阅积分或无上限账号当作零美元。`POST /v3/pricing/estimate` 携带 `type`、`duration_seconds` 与原 `body`，`not_estimable` 不等于免费，不触发生成。
-- **线上零消耗预检已验证（2026-12-25）**：`GET /v3/users/me` 返回 `wallet` USD 余额结构；`POST /v3/pricing/estimate` 已实测 `heygen-avatar-6-turbo` 1080p（单图与视频底片同价）为 `0.05 api_credit/s`（fast 翻倍为 `0.10`）、`heygen-avatar-6` 1080p 为 `0.10 api_credit/s`；估价通过不代表可以生成。标准账户实测真人 `reference_videos` 返回 422，故仅提交 `reference_images`。
+- **线上零消耗预检已验证（2026-12-25）**：`GET /v3/users/me` 返回 `wallet` USD 余额结构；`POST /v3/pricing/estimate` 已实测 `heygen-avatar-6-turbo` 1080p（单图与视频底片同价）为 `0.05 api_credit/s`（fast 翻倍为 `0.10`）、`heygen-avatar-6` 1080p 为 `0.10 api_credit/s`；估价通过不代表可以生成。标准账户实测真人 `reference_videos` 返回 422（`realistic_human_reference_not_allowed`），适配器将其映射为受审错误码 `REALISTIC_HUMAN_VIDEO_NOT_ALLOWED` 自动释放冻结并提示仅支持动画/虚拟角色参考视频，不向前端透传上游原文。
 
 ### Manual 联调（另行授权）
 

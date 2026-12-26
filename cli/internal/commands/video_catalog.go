@@ -57,6 +57,10 @@ func canonicalDigitalHumanModel(id string) string {
 }
 
 func isPortraitOnlyDigitalHuman(id string) bool {
+	return canonicalDigitalHumanModel(id) == "nova"
+}
+
+func isNativeLongClipDigitalHuman(id string) bool {
 	id = canonicalDigitalHumanModel(id)
 	return id == "nova" || id == "aria"
 }

@@ -275,7 +275,7 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { acceptsDigitalHumanSubject, digitalHumanPricing } from '@/features/video-studio/digitalHumanPolicy'
+import { acceptsDigitalHumanSubject, digitalHumanPricing, isStylizedVideoOnlyModel } from '@/features/video-studio/digitalHumanPolicy'
 import type { PublicVideoModel, PublicVideoPriceTier } from '../api'
 import {
   estimateVideoTierCost,
@@ -295,10 +295,11 @@ const { t, locale } = useI18n()
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 
 const maxTierCount = computed(() => Math.max(0, ...props.models.map(model => model.tiers.length)))
-const redundantTags = new Set(['数字人', '仅视频底片', '底片/单图', '仅单张人像', '默认推荐'])
+const redundantTags = new Set(['数字人', '仅视频底片', '底片/单图', '仅单张人像', '人像/动画底片', '默认推荐'])
 
 function inputModeLabel(model: PublicVideoModel): string {
   if (!acceptsDigitalHumanSubject(model, 'video')) return t('modelCatalog.video.inputPortraitOnly')
+  if (isStylizedVideoOnlyModel(model.id)) return t('modelCatalog.video.inputPortraitOrAnimatedVideo')
   return acceptsDigitalHumanSubject(model, 'image')
     ? t('modelCatalog.video.inputPlateOrPortrait')
     : t('modelCatalog.video.inputPlateOnly')

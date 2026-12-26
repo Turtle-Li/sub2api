@@ -57,9 +57,9 @@ func TestHeyGenRouting(t *testing.T) {
 	require.Equal(t, 17*time.Minute, dhProviderMinRequiredWindow(c, "heygen"))
 	require.Equal(t, 900, dhChainSerialTimeoutSeconds(c, []string{"heygen"}))
 	m := studioModel(DigitalHumanModelAria)
-	require.True(t, m.SupportsPortraitImage && !m.SupportsPlateVideo && isVideoStudioCatalogueModel(m.ID))
-	require.Equal(t, []string{"image", "audio"}, m.ReferenceKinds)
-	require.Zero(t, m.MaxReferenceVideos)
+	require.True(t, m.SupportsPortraitImage && m.SupportsPlateVideo && isVideoStudioCatalogueModel(m.ID))
+	require.Equal(t, []string{"video", "image", "audio"}, m.ReferenceKinds)
+	require.Equal(t, 1, m.MaxReferenceVideos)
 	require.Equal(t, []string{"1080p"}, m.Sizes)
 	require.Equal(t, 0.68, DigitalHumanDefaultRateForTier(m.ID, VideoBillingResolution1080P))
 	for _, bad := range []func(*DigitalHumanRequest){
@@ -76,17 +76,42 @@ func TestHeyGenRouting(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestHeyGenRejectsPlateBeforeSubmission(t *testing.T) {
-	const message = "数字人 Aria 仅支持单张正面人像图"
-	_, err := ParseDigitalHumanVideoRequest(t.Context(), []byte(`{"model":"dh-aria","seconds":180,"video_url":"https://media.example/plate.mp4","audio_url":"https://media.example/in.wav"}`))
-	require.EqualError(t, err, message)
+func TestHeyGenAcceptsStylizedPlateAndMapsRealisticHuman422(t *testing.T) {
+	parsed, err := ParseDigitalHumanVideoRequest(t.Context(), []byte(`{"model":"dh-aria","seconds":180,"video_url":"https://media.example/anime-plate.mp4","audio_url":"https://media.example/in.wav"}`))
+	require.NoError(t, err)
+	require.Equal(t, DigitalHumanModelAria, parsed.Model)
+	require.Equal(t, DigitalHumanInputPlateVideo, parsed.InputKind)
+	require.Equal(t, "https://media.example/anime-plate.mp4", parsed.VisualSource)
+
 	r := heygenRequest()
-	r.InputKind, r.VideoURL = DigitalHumanInputPlateVideo, "https://media.example/plate.mp4"
+	r.InputKind, r.VideoURL = DigitalHumanInputPlateVideo, "https://media.example/anime-plate.mp4"
 	c := config.DefaultDigitalHumanConfig()
 	_, err = r.prepare(c)
-	require.EqualError(t, err, message)
-	_, err = buildHeyGenAvatarPayload(&c, r)
-	require.EqualError(t, err, message)
+	require.NoError(t, err)
+	payload, err := buildHeyGenAvatarPayload(&c, r)
+	require.NoError(t, err)
+	require.Nil(t, payload["reference_images"])
+	require.Equal(t, []map[string]any{{"type": "url", "url": "https://media.example/anime-plate.mp4"}}, payload["reference_videos"])
+
+	d := heygenTestDispatcher(t, func(w http.ResponseWriter, req *http.Request) {
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+		require.Nil(t, body["reference_images"])
+		require.Equal(t, []any{map[string]any{"type": "url", "url": r.VideoURL}}, body["reference_videos"])
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"error":{"code":"realistic_human_reference_not_allowed","message":"real human video is not allowed"}}`)
+	})
+	_, err = d.Dispatch(t.Context(), r)
+	var de *DigitalHumanError
+	require.ErrorAs(t, err, &de)
+	require.Equal(t, "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED", de.Code)
+	require.Equal(t, "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED", de.UpstreamCode)
+	require.True(t, de.RefundEligible)
+	require.Equal(t, "user_input", de.Category)
+	msg := digitalHumanFailureMessage(de.Code)
+	require.Contains(t, msg, "动画")
+	require.Contains(t, msg, "不支持真人视频")
+	require.NotRegexp(t, `(?i)heygen`, msg)
 }
 
 func TestHeyGenSubmitAndPoll(t *testing.T) {

@@ -406,7 +406,7 @@ func TestDigitalHumanPublicLineup(t *testing.T) {
 		require.Equal(t, "数字人 · "+name, m.Label)
 		require.Equal(t, []int{80, 85, 90, 95, 98}[i], m.DisplayPriority)
 		require.Equal(t, i == 1, m.Recommended)
-		require.Equal(t, i < 3, m.SupportsPlateVideo)
+		require.Equal(t, ids[i] != DigitalHumanModelNova, m.SupportsPlateVideo)
 		require.Equal(t, i != 0, m.SupportsPortraitImage)
 		require.Equal(t, m.Label, guide.Label)
 		require.Equal(t, m.Tags, guide.Tags)
@@ -1130,7 +1130,7 @@ func TestModelPlazaMediaDigitalHumanProjection(t *testing.T) {
 	for id, rates := range map[string][]float64{DigitalHumanModelNova: {0.24, 0.36, 0.48}, DigitalHumanModelAria: {0.68}} {
 		m := byID[id]
 		require.NotNil(t, m.Limits)
-		require.False(t, m.Limits.SupportsPlateVideo)
+		require.Equal(t, id == DigitalHumanModelAria, m.Limits.SupportsPlateVideo)
 		require.True(t, m.Limits.SupportsPortraitImage)
 		require.Equal(t, "1080p", m.Limits.DefaultSize)
 		require.Equal(t, 180, m.Pricing.LongClipThresholdSeconds)

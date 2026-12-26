@@ -50,18 +50,22 @@ func (d *DigitalHumanDispatcher) heygenReader() (*dhAdapter, error) {
 }
 
 func buildHeyGenAvatarPayload(c *config.DigitalHumanConfig, r DigitalHumanRequest) (map[string]any, error) {
-	if r.InputKind != DigitalHumanInputPortraitImage {
-		return nil, digitalHumanPortraitRequired(digitalHumanModelSpecs[DigitalHumanModelAria])
+	if r.InputKind != DigitalHumanInputPortraitImage && r.InputKind != DigitalHumanInputPlateVideo {
+		return nil, &DigitalHumanError{Provider: "heygen", Code: "INVALID_INPUT"}
 	}
 	resolution := firstNonEmpty(r.TargetSize, c.HeyGenDefaultResolution, DigitalHumanSize1080P)
 	if !dhMediaURL(r.VideoURL) || !dhMediaURL(r.AudioURL) || resolution != DigitalHumanSize1080P || (r.CropMode != "" && r.CropMode != DigitalHumanCropNone) {
 		return nil, &DigitalHumanError{Provider: "heygen", Code: "INVALID_INPUT"}
 	}
+	refField := "reference_images"
+	if r.InputKind == DigitalHumanInputPlateVideo {
+		refField = "reference_videos"
+	}
 	payload := map[string]any{
-		"model":            firstNonEmpty(c.HeyGenModel, "heygen-avatar-6-turbo"),
-		"audio":            map[string]any{"type": "url", "url": r.AudioURL},
-		"reference_images": []map[string]any{{"type": "url", "url": r.VideoURL}},
-		"resolution":       resolution,
+		"model":      firstNonEmpty(c.HeyGenModel, "heygen-avatar-6-turbo"),
+		"audio":      map[string]any{"type": "url", "url": r.AudioURL},
+		refField:     []map[string]any{{"type": "url", "url": r.VideoURL}},
+		"resolution": resolution,
 	}
 	if prompt := []rune(strings.TrimSpace(r.Prompt)); len(prompt) > 0 {
 		payload["motion_prompt"] = string(prompt[:min(1200, len(prompt))])
@@ -163,6 +167,8 @@ func heygenFailureCode(raw string) string {
 		return "CREDIT_INSUFFICIENT"
 	case strings.Contains(code, "moderation"), strings.Contains(code, "safety"), strings.Contains(code, "audit"), strings.Contains(code, "policy"):
 		return "AUDIT_REJECTED"
+	case strings.Contains(code, "realistic_human"):
+		return "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED"
 	case strings.Contains(code, "invalid_"), strings.Contains(code, "bad_request"):
 		return "BAD_REQUEST"
 	default:
@@ -183,6 +189,7 @@ func (a *dhAdapter) heygenSubmitError(status int, raw string, retry time.Duratio
 		return a.failure("INVALID_RESPONSE", "")
 	case status >= 500 && status != 503:
 		return a.failure("SUBMIT_FAILED", "")
+	case code == "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED":
 	case status == http.StatusUnprocessableEntity:
 		// The caller has already ruled out a receipt, even on non-2xx responses.
 		code = "BAD_REQUEST"

@@ -19,7 +19,7 @@ ttapi assets list --type audio_asset --json
 2. **没有底片时，主动引导用户在以下三条路线中选择一条**：
    - **路线 A｜真人实拍底片（真人度最高，有条件优先推荐）**：引导用户用手机固定机位、穿深色有质感上衣、坐书桌/办公场景（可放麦克风或电脑作前景）、拉自然侧光，实拍 **15–30 秒自然口播或轻微点头微笑的 1080p 正面半身视频**，入库为 `digital_human_plate` 后反复低价换台词。
    - **路线 B｜AI 万能底片三步法（无实拍条件时的默认主力推荐）**：**① 先用生图模型生成“单反实拍感”场景人像底图（用户确认像真拍） → ② 用旗舰 AI 视频模型（非数字人）生成 10–15 秒 1080p“自然口播态”万能底片（用户确认自然并转存） → ③ 再用数字人模型（`echo` 纯改口型，或 `pulse` / `aura` 改面部表情+口型）驱动配音成片**。
-   - **路线 C｜单图直出**：已有高质量正面人像时，多画幅或小头像选 Pulse，重视唇齿细节选 Aura。需要 1080p 单段长口播时，真人或虚拟角色自然动作选 Nova，半身讲师手势选 Aria。先查目录确认可用。
+   - **路线 C｜单图直出 / 动画角色参考视频**：已有高质量正面人像时，多画幅或小头像选 Pulse，重视唇齿细节选 Aura；需要 1080p 单段长口播时，真人或虚拟角色动作控制选 Nova（仅单图），半身讲师手势或**动画/二次元/风格化角色参考视频（≥2s，不支持真人视频）**选 Aria。先查目录确认可用。
 3. **证件照/大头照强制拦截引导**：当用户只发了一张**纯白底证件照、大头自拍或惨白平光照**，却希望做出半身口播、知识分享或演播室出镜效果时，**必须主动告知用户风险并引导改走路线 B**：直接拿白底证件照硬扩图或直接对口型会出现严重的“平光抠图贴纸感”和僵硬感；应先保留人脸特征重绘成真实演播室/书房场景实拍感静图，确认后再做 AI 视频底片与对口型。
 
 ## 2. AI 万能底片标准三步法（生图 → 旗舰 AI 视频底片 → 数字人换口型）
@@ -108,12 +108,13 @@ ttapi assets promote \
 | **Pulse（默认推荐）** | `pulse` | 视频底片（推荐）或单张正面人像图 | 标清：`480x480` / `448x832` / `832x480`；高清：`720x720` / `720x1280` / `1280x720`；1:1 方形可选 `avatar_square` 或 `none` | 随音频驱动面部表情与头部自然微动，适合知识分享、短视频口播、课程讲解与画中画头像 |
 | Aura | `aura` | 视频底片（推荐）或单张正面人像图 | 标清：`480x480` / `448x832` / `832x480`；高清：`720x720` / `720x1280` / `1280x720`；1:1 方形可选 `avatar_square` 或 `none` | 高精度精修唇齿纹理、长段口播稳定无跳帧，适合商业主推与高质感正片 |
 | Nova | `nova` | 仅单张正面人像 | 540p / 720p / 默认 1080p；`crop_mode: none` | 真人和虚拟角色，动作提示词控制表情与动作，5–180 秒单段直出 |
-| Aria | `aria` | 仅单张正面人像 | 仅 1080p；`crop_mode: none` | 半身或胸像讲师，固定机位、自然手势，支持动作提示词，5–180 秒单段直出 |
+| Aria | `aria` | 单张正面人像（真人/虚拟），或**动画/虚拟角色参考视频（≥2s，不支持真人视频）** | 仅 1080p；`crop_mode: none` | 半身讲师自然手势，或动画/二次元/风格化角色口播；支持动作提示词，5–180 秒单段直出；**严禁传真人视频底片** |
 
-默认基础价（元/秒）：Echo 原画质 0.12。Pulse 为 0.18 / 0.22 / 0.36，Aura 为 0.24 / 0.32 / 0.48，依次对应标清方形、标清横竖屏或高清方形、高清横竖屏。Nova 的 540p / 720p / 1080p 分别为 0.24 / 0.36 / 0.48；Aria 的 1080p 为 0.68。以当前账号实时报价为准。
+默认基础价（元/秒）：Echo 原画质 0.12。Pulse 为 0.18 / 0.22 / 0.36，Aura 为 0.24 / 0.32 / 0.48，依次对应标清方形、标清横竖屏或高清方形、高清横竖屏。Nova 的 540p / 720p / 1080p 分别为 0.24 / 0.36 / 0.48；Aria 的 1080p 为 0.68（单图与动画参考视频同价）。以当前账号实时报价为准。
 
 选型与画幅红线：
-- Nova、Aria 只接受一张正面人像（`--ref-image`）和一条驱动音频（`--ref-audio`），不接收视频底片。默认 1080p，保留人像原始宽高比；`--crop-mode` 可省略或填 `none`。`--prompt` 可选，用于描述动作，不代替台词音频。
+- **Nova**：只接受一张正面人像（`--ref-image`）和一条驱动音频（`--ref-audio`），不接收视频底片。默认 1080p，保留人像原始宽高比；`--crop-mode` 可省略或填 `none`。`--prompt` 可选，用于描述动作，不代替台词音频。
+- **Aria**：接受一张正面人像（`--ref-image`，真人或虚拟角色均可），或一段**动画 / 二次元 / 风格化角色参考视频**（`--ref-video`，须 ≥ 2 秒、≤ 50 MB，与 `--ref-image` 二选一），并搭配一条驱动音频（`--ref-audio`）。**严禁向 Aria 传入真人视频底片**（上游将直接拦截并自动释放冻结金额；真人视频底片请使用 `echo` / `pulse` / `aura`，或改传单张正面人像图）。仅支持 `1080p`，保留素材原始宽高比，`--crop-mode` 可省略或填 `none`。
 - **仅 Pulse / Aura：严禁省略半身口播的 `--size` 与 `--crop-mode none`**：`pulse` / `aura` 默认值为 `480x480` + `crop_mode=avatar_square`（居中裁切为方形小头像，仅适合角落圆形/方形画中画）。凡是**半身出镜、全屏竖屏/横屏主画面或左右分屏大窗**，必须显式传入高清全画幅与 `--crop-mode none`（如 `--size 720x1280 --crop-mode none`、`--size 1280x720 --crop-mode none` 或 `--size 720x720 --crop-mode none`），防止被裁成糊掉的大头方框。
 - 视频底片（`--ref-video`）与单张人像图（`--ref-image`）**二选一**，不可同时传入；驱动音频（`--ref-audio`）为必传项（1 条）。
 - 切勿把单张图片传给 `echo`；也不要先用普通 I2V 把一张白底大头照做成“只会眨眼的无声视频”再去喂 `pulse` / `aura`（既多花钱又二次损画质、锁死头部律动）。
@@ -182,9 +183,9 @@ ttapi video generate \
   --json
 ```
 
-### 单图原生 1080p（两种方案任选其一）
+### 原生 1080p 单段直出（Nova / Aria）
 
-Nova：真人或虚拟角色，按提示调整动作。可把两条命令的分辨率同时改成 540p 或 720p。
+Nova：真人或虚拟角色单图直出，按提示调整动作。可把两条命令的分辨率同时改成 540p 或 720p。
 
 ```sh
 ttapi video quote --model nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --json
@@ -192,12 +193,20 @@ ttapi video quote --model nova --size 1080p --ref-image ./portrait.jpg --ref-aud
 ttapi video generate --model nova --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "面向镜头微笑，讲到重点时轻轻点头" --quote-id "$pricing_revision" --out ./nova.mp4 --json
 ```
 
-Aria：固定机位的半身讲解，选择手部清晰可见的照片。只支持 1080p。
+Aria（单张正面人像）：固定机位的半身讲解，真人或虚拟角色均可，选择手部清晰可见的照片。只支持 1080p。
 
 ```sh
 ttapi video quote --model aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --json
 # 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
 ttapi video generate --model aria --size 1080p --ref-image ./portrait.jpg --ref-audio ./speech.wav --prompt "正面讲解，用自然的小幅手势强调重点" --quote-id "$pricing_revision" --out ./aria.mp4 --json
+```
+
+Aria（动画 / 虚拟角色参考视频，≥ 2 秒，不支持真人视频）：只支持 1080p，传 `--ref-video` 与 `--ref-audio`（勿同时传 `--ref-image`）。
+
+```sh
+ttapi video quote --model aria --size 1080p --ref-video ./anime_character.mp4 --ref-audio ./speech.wav --prompt "保持生动表情与自然手势讲解" --json
+# 核对本次金额、时长和 billing，经用户确认后，将该报价的 pricing_revision 赋给同名变量。
+ttapi video generate --model aria --size 1080p --ref-video ./anime_character.mp4 --ref-audio ./speech.wav --prompt "保持生动表情与自然手势讲解" --quote-id "$pricing_revision" --out ./aria_anime.mp4 --json
 ```
 
 ## 5. 音频时长、成片交付与故障红线

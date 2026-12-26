@@ -30,8 +30,11 @@ func TestDigitalHumanLegacyAliases(t *testing.T) {
 func TestDigitalHumanOfflineVideoLimits(t *testing.T) {
 	for _, id := range []string{"echo", "pulse", "aura", "nova", "aria"} {
 		lim := legacyVideoLimits(id)
-		if (id == "nova" || id == "aria") && (lim.images != 1 || lim.audios != 1 || lim.videos != 0 || !lim.promptOptional) {
+		if id == "nova" && (lim.images != 1 || lim.audios != 1 || lim.videos != 0 || !lim.promptOptional) {
 			t.Fatalf("unexpected portrait-only limits for %s: %+v", id, lim)
+		}
+		if id == "aria" && (lim.images != 1 || lim.audios != 1 || lim.videos != 1 || !lim.promptOptional) {
+			t.Fatalf("unexpected portrait/animated-video limits for %s: %+v", id, lim)
 		}
 		if lim.minSeconds != 5 || lim.maxSeconds != 180 || lim.requireSeconds {
 			t.Fatalf("unexpected offline limits for %s: %+v", id, lim)

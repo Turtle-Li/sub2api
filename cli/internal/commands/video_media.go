@@ -215,7 +215,7 @@ func mixedVideoMedia(payload map[string]any, first, last string, refs []videoRef
 
 func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
 	modelName, _ := payload["model"].(string)
-	if isPortraitOnlyDigitalHuman(modelName) {
+	if isNativeLongClipDigitalHuman(modelName) {
 		size, _ := payload["size"].(string)
 		crop, _ := payload["crop_mode"].(string)
 		size = strings.ToLower(strings.TrimSpace(size))
@@ -223,7 +223,7 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 			return errors.New("unsupported --size: Nova accepts 540p, 720p or 1080p; Aria accepts 1080p only")
 		}
 		if crop != "" && crop != "none" {
-			return errors.New("Nova and Aria preserve portrait framing; omit --crop-mode or use none")
+			return errors.New("Nova and Aria preserve source framing; omit --crop-mode or use none")
 		}
 	}
 	isMuse := modelName == "muse-video"
@@ -455,7 +455,7 @@ func validateDigitalHumanMedia(modelName string, media []any) error {
 		return errors.New("digital human models require exactly 1 driving audio via --ref-audio (file, asset:// URI, or HTTPS URL)")
 	}
 	if isPortraitOnlyDigitalHuman(modelName) && (videos != 0 || images != 1) {
-		return errors.New("Nova and Aria require exactly one portrait (--ref-image), not a video plate")
+		return errors.New("Nova requires exactly one portrait (--ref-image), not a video plate")
 	}
 	if canonicalDigitalHumanModel(modelName) == "echo" && images > 0 {
 		return errors.New("Echo only supports video plates (--ref-video); use Pulse, Aura, Nova or Aria for single-photo input")

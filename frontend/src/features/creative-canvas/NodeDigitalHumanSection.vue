@@ -162,8 +162,13 @@
           </div>
         </div>
 
-        <p v-if="selectedModel && isNativePortraitModel(selectedModel.id)" class="cc-dh-hint">
-          仅单张人像 · 5–180s 单段直出，按秒线性计费，超过 60 秒不加价。
+        <p v-if="selectedModel && isNativeLongClipModel(selectedModel.id)" class="cc-dh-hint">
+          <template v-if="isStylizedVideoOnlyModel(selectedModel.id)">
+            支持单张正面人像（真人/虚拟）或动画/虚拟角色视频（≥2s，不支持真人视频）· 5–180s 单段直出，按秒线性计费，超过 60 秒不加价。
+          </template>
+          <template v-else>
+            仅单张人像 · 5–180s 单段直出，按秒线性计费，超过 60 秒不加价。
+          </template>
         </p>
         <!-- Quote & Validation -->
         <div class="cc-vo-quote-line" data-testid="canvas-dh-quote">
@@ -207,7 +212,7 @@ import {
   type VideoModel,
   type VideoSubmission,
 } from '@/features/video-studio/api'
-import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, isNativePortraitModel } from '@/features/video-studio/digitalHumanPolicy'
+import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, isNativeLongClipModel, isStylizedVideoOnlyModel } from '@/features/video-studio/digitalHumanPolicy'
 import { videoQuoteAmount, videoQuoteId, videoQuoteUnitRate } from '@/features/video-studio/quote'
 import {
   digitalHumanDefaultSize,
@@ -292,7 +297,7 @@ const subjectInputKind = computed<'video' | 'image' | null>(() => {
 })
 
 function canvasDefaultSize(model: VideoModel): string {
-  return isNativePortraitModel(model.id) ? digitalHumanDefaultSize(model) : model.sizes?.[0] || getDigitalHumanTierDisplay(model).defaultSize
+  return isNativeLongClipModel(model.id) ? digitalHumanDefaultSize(model) : model.sizes?.[0] || getDigitalHumanTierDisplay(model).defaultSize
 }
 
 function isCompatible(model: VideoModel): boolean {

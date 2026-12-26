@@ -400,7 +400,7 @@ import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
 import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
-import { canonicalDigitalHumanId, digitalHumanPricing, isNativePortraitModel } from './digitalHumanPolicy'
+import { canonicalDigitalHumanId, digitalHumanPricing, isNativeLongClipModel } from './digitalHumanPolicy'
 import { digitalHumanDefaultSize, resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
   isAutoOptimalVideoModel,
@@ -572,7 +572,7 @@ const priceHint = computed(() => {
     const { threshold, multiplier, hasSurcharge } = digitalHumanPricing(m)
     const rule = hasSurcharge
       ? `超过 ${threshold} 秒自动分段拼接，仅超出部分 ×${multiplier}`
-      : isNativePortraitModel(m.id) ? '单段直出，按秒线性计费，超过 60 秒不加价' : '按秒计费，无长片附加费'
+      : isNativeLongClipModel(m.id) ? '单段直出，按秒线性计费，超过 60 秒不加价' : '按秒计费，无长片附加费'
     return `按驱动音频向上取整计费（${m.min_seconds || 5}–${maxSec} 秒；${rule}），生成成功后按确认总价结算。确认失败后退回冻结额度，待核实期间请勿重复提交。`
   }
   if (isCCVideoModel(m)) {

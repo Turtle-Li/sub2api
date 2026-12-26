@@ -23,7 +23,7 @@ it('recognizes only exact video IDs, normalizes historical aliases and preserves
     expect(videoModelDisplayName(model.id)).toBe('数字人 · ' + id[0].toUpperCase() + id.slice(1))
     expect(digitalHumanOrderIndex(model.id)).toBe(['echo', 'pulse', 'aura', 'nova', 'aria'].indexOf(id))
     expect(acceptsDigitalHumanSubject(model, 'image')).toBe(id !== 'echo')
-    expect(acceptsDigitalHumanSubject(model, 'video')).toBe(!['nova', 'aria'].includes(id))
+    expect(acceptsDigitalHumanSubject(model, 'video')).toBe(id !== 'nova')
   }
   expect(isDigitalHumanVideoModel({ id: 'echo', provider: 'cc' })).toBe(false)
   expect(isDigitalHumanVideoModel({ id: 'nova-voice', provider: 'digital_human' })).toBe(false)
@@ -183,7 +183,7 @@ function nativeModel(id: 'nova' | 'aria'): VideoModel {
   return {
     ...dhModels[1], id, label: nova ? '数字人 · Nova' : '数字人 · Aria', recommended: false,
     sizes: nova ? ['540p', '720p', '1080p'] : ['1080p'], crop_modes: ['none'], default_crop_mode: 'none',
-    supports_plate_video: nova ? false : undefined, supports_portrait_image: true, reference_kinds: ['image', 'audio'],
+    supports_plate_video: nova ? false : true, supports_portrait_image: true, reference_kinds: nova ? ['image', 'audio'] : ['video', 'image', 'audio'],
     long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1, quotes,
     size_quotes: nova ? { '540p': buildPerSecTable(0.24, 1), '720p': buildPerSecTable(0.36, 1), '1080p': quotes } : { '1080p': quotes },
   }
@@ -388,6 +388,8 @@ describe('VideoComposer Digital Human Tab', () => {
     await byId('dh-tier-aria').trigger('click')
     expect(wrapper.text()).toContain('1080p 原生画幅直出')
     expect(wrapper.text()).toContain('front.jpg')
+    expect(byId('dh-input-mode-video').attributes('disabled')).toBeUndefined()
+    expect(byId('dh-aria-stylized-video-hint').text()).toContain('不支持真人视频')
     await wrapper.get('.dh-est-range').setValue('120')
     expect(wrapper.get('.vs-price strong').text()).toContain('81.6')
     expect(byId('dh-native-clip-hint').text()).toContain('超过 60 秒不加价')

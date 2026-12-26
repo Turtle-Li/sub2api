@@ -39,13 +39,18 @@ func heygenTestEnv(k string) string {
 
 func heygenLiveRequest(t *testing.T) DigitalHumanRequest {
 	t.Helper()
+	video := heygenTestEnv("VIDEO_URL")
 	image := heygenTestEnv("IMAGE_URL")
-	if image == "" || heygenTestEnv("AUDIO_URL") == "" {
-		t.Skip("require a test portrait image and test audio")
+	if (video == "" && image == "") || heygenTestEnv("AUDIO_URL") == "" {
+		t.Skip("require a test portrait image (or stylized reference video) and test audio")
 	}
 	seconds, err := strconv.Atoi(firstNonEmpty(heygenTestEnv("SECONDS"), "5"))
 	require.True(t, err == nil && seconds >= DigitalHumanMinSeconds && seconds <= DigitalHumanMaxSeconds)
-	r := DigitalHumanRequest{Tier: DigitalHumanTierD1, InputKind: DigitalHumanInputPortraitImage, VideoURL: image, AudioURL: heygenTestEnv("AUDIO_URL"), AudioSeconds: seconds, Prompt: heygenTestEnv("PROMPT")}
+	kind, visual := DigitalHumanInputPortraitImage, image
+	if video != "" {
+		kind, visual = DigitalHumanInputPlateVideo, video
+	}
+	r := DigitalHumanRequest{Tier: DigitalHumanTierD1, InputKind: kind, VideoURL: visual, AudioURL: heygenTestEnv("AUDIO_URL"), AudioSeconds: seconds, Prompt: heygenTestEnv("PROMPT")}
 	require.True(t, dhMediaURL(r.AudioURL) && dhMediaURL(r.VideoURL))
 	return r
 }

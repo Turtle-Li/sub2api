@@ -122,11 +122,11 @@ var digitalHumanModelSpecs = map[string]DigitalHumanModelSpec{
 		Label:                 "数字人 · Aria",
 		Tier:                  DigitalHumanTierD1,
 		Engine:                DigitalHumanHeyGenAvatar6,
-		BestFor:               "原生 1080p 讲解表现，擅长在单张半身或胸像上自然生成讲师手势，机位稳固、唇形精准，5–180 秒单段直出。",
-		Tags:                  []string{"原生1080p", "自然手势", "仅单张人像", "数字人"},
+		BestFor:               "原生 1080p 讲解表现，支持单张正面人像（真人/虚拟均可）或动画/虚拟角色参考视频（≥2s，不支持真人视频底片）；擅长自然讲师手势、机位稳固、唇形精准，5–180 秒单段直出。",
+		Tags:                  []string{"原生1080p", "自然手势", "人像/动画底片", "数字人"},
 		Recommended:           false,
 		DisplayPriority:       98,
-		SupportsPlateVideo:    false,
+		SupportsPlateVideo:    true,
 		SupportsPortraitImage: true,
 		Sizes:                 []string{DigitalHumanSize1080P},
 		DefaultSize:           DigitalHumanSize1080P,
@@ -1586,6 +1586,8 @@ func digitalHumanFailureMessage(code string) string {
 		return "数字人算力当前不可用，本次未扣费，请稍后重试"
 	case "COOLDOWN", "503", "BOOT_503", "429", "UNREACHABLE", "QUOTA_EXCEEDED":
 		return "数字人推理节点当前繁忙，已自动释放冻结金额，请稍后重试"
+	case "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED":
+		return "数字人 Aria 视频底片仅支持动画或虚拟角色（不支持真人视频）；真人视频底片请改用 Echo / Pulse / Aura，或改传单张正面人像图。本次未扣费，已自动释放冻结金额"
 	case "BAD_REQUEST", "INVALID_INPUT", "INVALID_TIER", "INVALID_ENGINE":
 		return "数字人输入参数或素材不符合要求，未扣费"
 	case "CANCELED":

@@ -194,7 +194,8 @@ function makeSampleCatalog(): PublicModelCatalog {
         ...['Nova', 'Aria'].map(name => ({
           id: name.toLowerCase(), label: '数字人 · ' + name, vendor: 'digital_human',
           category: 'digital_human' as const, pricing_mode: 'per_second' as const, currency: 'CNY',
-          min_seconds: 5, max_seconds: 180, default_seconds: 10, supports_portrait_image: true,
+          min_seconds: 5, max_seconds: 180, default_seconds: 10,
+          supports_plate_video: name === 'Aria', supports_portrait_image: true,
           long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
           tiers: [{ label: '1080p', price_per_second: name === 'Nova' ? 0.48 : 0.68 }],
         })),
@@ -379,6 +380,7 @@ describe('ModelCatalogContent', () => {
     expect(wrapper.text()).toContain('数字人 · Pulse')
     expect(cards[0].text()).toContain('仅视频底片')
     expect(cards[3].text()).toContain('仅单张人像')
+    expect(cards[4].text()).toContain('人像 / 动画视频')
     expect(wrapper.find('[data-testid="catalog-open-digital-human-studio"]').exists()).toBe(true)
 
     // 10s @ 0.18 = ¥1.80; clicking 120s applies 1.25x long-clip surcharge -> 0.18 * (60 + 60 * 1.25) = ¥24.30

@@ -196,7 +196,7 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
       max_seconds: 180, sizes: ['540p', '720p', '1080p'], long_clip_threshold_seconds: 180, long_clip_surcharge_multiplier: 1,
       size_quotes: { '540p': buildPerSecTable(0.24), '720p': buildPerSecTable(0.36), '1080p': buildPerSecTable(0.48) },
     }
-    mocks.models.mockResolvedValueOnce({ enabled: true, items: [...dhModels, native, { ...native, id: 'aria', sizes: ['1080p'], supports_plate_video: undefined }] })
+    mocks.models.mockResolvedValueOnce({ enabled: true, items: [...dhModels, native, { ...native, id: 'aria', sizes: ['1080p'], supports_plate_video: true }] })
     mocks.getAudioAsset.mockResolvedValueOnce({ duration_ms: 120000 })
     const image: CanvasNodeDoc = { id: 'i', kind: 'image', x: 0, y: 0, image: { route: 0, batchId: 'b1', itemId: 'i1', index: 0 } }
     const wrapper = mount(NodeDigitalHumanSection, { props: {
@@ -215,7 +215,10 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
     expect(wrapper.find('[data-testid="canvas-dh-avatar-crop"]').exists()).toBe(false)
     await wrapper.setProps({ sourceNode: { id: 'v', kind: 'video', x: 0, y: 0, video_id: 'video' } })
     expect(model.element.value).toBe('pulse')
-    for (const id of ['nova', 'aria']) expect(model.get('option[value="' + id + '"]').attributes('disabled')).toBeDefined()
+    expect(model.get('option[value="nova"]').attributes('disabled')).toBeDefined()
+    expect(model.get('option[value="aria"]').attributes('disabled')).toBeUndefined()
+    await model.setValue('aria')
+    expect(wrapper.text()).toContain('不支持真人视频')
     await model.setValue('echo')
     await wrapper.setProps({ sourceNode: image })
     expect(model.element.value).toBe('pulse')

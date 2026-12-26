@@ -70,7 +70,7 @@
           </button>
         </div>
         <small v-else-if="isOriginalOnly" class="wb-label-meta">沿用原片分辨率</small>
-        <small v-else-if="resolutionOnly" class="wb-label-meta">保留人像原始宽高比</small>
+        <small v-else-if="resolutionOnly" class="wb-label-meta">保留素材原始宽高比</small>
       </div>
 
       <template v-if="isOriginalOnly">
@@ -137,7 +137,7 @@
             :aria-pressed="inputKind === 'video'"
             data-testid="dh-input-mode-video"
             :disabled="disabled || !supportsPlateVideo"
-            :title="supportsPlateVideo ? '上传视频底片' : portraitOnlyHint"
+            :title="supportsPlateVideo ? (isStylizedVideoOnly ? '上传动画或虚拟角色参考视频（≥2s，不支持真人视频）' : '上传视频底片') : portraitOnlyHint"
             @click="switchInputKind('video')"
           >
             视频底片
@@ -159,6 +159,9 @@
       <p v-if="!supportsPlateVideo" class="vs-hint dh-inline-note">{{ portraitOnlyHint }}</p>
       <p v-else-if="!supportsPortraitImage" class="vs-hint dh-inline-note">
         Echo 仅支持视频底片；单图请切换 Pulse / Aura / Nova / Aria。
+      </p>
+      <p v-else-if="isStylizedVideoOnly" class="vs-hint dh-inline-note" data-testid="dh-aria-stylized-video-hint">
+        {{ inputKind === 'video' ? ariaVideoHint : ariaImageHint }}
       </p>
 
       <div v-if="subjectSelection" class="dh-picked-card" data-testid="dh-subject-picked">
@@ -353,7 +356,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import digitalAssetAPI, { formatStorageBytes } from '@/api/digitalAsset'
-import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, digitalHumanPricing } from './digitalHumanPolicy'
+import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, digitalHumanPricing, isStylizedVideoOnlyModel } from './digitalHumanPolicy'
 import { type DigitalHumanCropMode, type VideoMediaInput, type VideoModel } from './api'
 import { videoQuoteUnitRate } from './quote'
 import {
@@ -414,7 +417,10 @@ const emit = defineEmits<{
 }>()
 
 const sortedModels = computed(() => sortDigitalHumanModels(props.models))
-const portraitOnlyHint = 'Nova / Aria 仅支持单张正面人像；如需使用视频底片请切换 Echo / Pulse / Aura。'
+const portraitOnlyHint = 'Nova 仅支持单张正面人像；如需使用视频底片请切换 Echo / Pulse / Aura（动画角色视频亦可选 Aria）。'
+const ariaVideoHint = 'Aria 视频底片仅支持动画 / 二次元 / 风格化角色（建议 ≥2s、≤50 MB），不支持真人视频；真人视频底片请切换 Echo / Pulse / Aura，或改用「单张人像」。'
+const ariaImageHint = 'Aria 支持单张正面人像（真人或虚拟均可，建议手部可见的半身照）；视频底片仅支持动画/虚拟角色，不支持真人视频。'
+const isStylizedVideoOnly = computed(() => Boolean(props.selectedModel && isStylizedVideoOnlyModel(props.selectedModel.id)))
 const supportsPlateVideo = computed(() => !props.selectedModel || acceptsDigitalHumanSubject(props.selectedModel, 'video'))
 const supportsPortraitImage = computed(() => !props.selectedModel || acceptsDigitalHumanSubject(props.selectedModel, 'image'))
 const minSeconds = computed(() => Math.max(1, props.selectedModel?.min_seconds || 5))

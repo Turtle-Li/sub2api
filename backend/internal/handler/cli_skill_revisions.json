@@ -60,6 +60,12 @@
       "template_sha256": "52293b07813818eb0f919a03c91d98af663f63b06e7148e116ea8f7235b11c8d",
       "summary": "统一数字人公开模型 ID 为 echo / pulse / aura / nova / aria（按能力排序、默认推荐 pulse），并随 CLI 2.2.11 新增免费媒体工具、共享日配额与语音转写指南",
       "breaking": false
+    },
+    {
+      "revision": 11,
+      "template_sha256": "3ee700eec306153be2a2e4c44fbdbcc596fd062ba4901c0efe2ee4ff71d29096",
+      "summary": "随 CLI 2.2.12 开放数字人 Aria 动画/虚拟角色参考视频输入（≥2s，不支持真人视频），同步更新数字人选型矩阵与调用示例",
+      "breaking": false
     }
   ]
 }

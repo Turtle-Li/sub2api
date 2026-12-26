@@ -56,6 +56,7 @@ export default {
     duration: '{min}–{max}s',
     maxRefImages: 'Up to {n} ref images',
     plateVideo: 'Video Plate (V2V)',
+    animatedPlateVideo: 'Animated Video Ref (No Real Humans)',
     portraitImage: 'Single Portrait (I2V)',
     plateOnly: 'Video Plate Only',
     framingSizes: 'Sizes {sizes}',

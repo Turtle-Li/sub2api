@@ -82,7 +82,7 @@ sub2api-src/
 │   │     ├── Core：backend/internal/server/routes/video_studio.go, handler/{video_studio*,video_failure,cc_video,seedance,hiapi_video,goodput_video,workbuddy_video,muse_video}.go, service/{video_studio*,video_billing*,cc_video*,hiapi_video*,goodput_video*,workbuddy_video*,muse_video}.go, repository/{video_studio*,cc_video_shanghai,ops_repo_*video*}.go
 │   │     ├── 核心表：video_studio_jobs, cc_video_jobs, cc_video_health_signals, hiapi_video_jobs, goodput_video_jobs, workbuddy_video_jobs, muse_studio_video_jobs
 │   │     └── 前端/CLI：frontend/src/features/video-studio/, cli/internal/commands/{video_catalog,video_media}.go
-│   ├── 4c. 数字人（echo → pulse（默认推荐）→ aura → nova → aria；Nova / Aria 仅单图 + 音频，5–180s 原生单段；A1/B1 长片仍拼接）
+│   ├── 4c. 数字人（echo → pulse（默认推荐）→ aura → nova → aria；Nova 仅单图 + 音频，Aria 支持单图或动画/虚拟角色参考视频（不支持真人视频，422 `realistic_human_reference_not_allowed` 映射为 `REALISTIC_HUMAN_VIDEO_NOT_ALLOWED` 自动退费），两者均 5–180s 原生单段；A1/B1 长片仍拼接）
 │   │     ├── Core：backend/internal/config/digital_human.go, handler/digital_human_video.go, service/digital_human_{types,dispatcher,execution,video,reconciler,stitcher,media,http,302ai,runninghub,ppio,modal,colab,failure,ingest}.go, repository/digital_human_{video_jobs,upload}.go
 │   │     ├── 官方 Vidu S3：service/digital_human_vidu.go；DIGITAL_HUMAN_VIDU_ENABLED=false，受管凭据 DIGITAL_HUMAN_VIDU_API_KEY；C1 只走 vidu，不允许其他双引擎 worker 接单
 │   │     ├── HeyGen v3：service/digital_human_heygen.go；d1_heygen_avatar6 仅走 heygen，DIGITAL_HUMAN_HEYGEN_ENABLED=false，受管凭据 DIGITAL_HUMAN_HEYGEN_API_KEY

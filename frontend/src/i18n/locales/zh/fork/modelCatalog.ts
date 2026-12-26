@@ -84,6 +84,7 @@ export default {
     inputPlateOnly: '仅视频底片',
     inputPlateOrPortrait: '底片 / 单图',
     inputPortraitOnly: '仅单张人像',
+    inputPortraitOrAnimatedVideo: '人像 / 动画视频',
     nativeSingleTakeHint: '5–180s 原生单段直出，超 60s 不加价',
     supportsPlateVideo: '视频底片',
     supportsPortraitImage: '单图直出',
@@ -100,7 +101,7 @@ export default {
   },
   digitalHuman: {
     bannerTitle: '数字人口播与精准对口型工作台',
-    bannerDesc: 'Echo 保留原片画质（仅底片），Pulse、Aura 支持底片或单张人像，Nova、Aria 支持单张人像 5–180 秒原生 1080p 单段直出。',
+    bannerDesc: 'Echo 保留原片画质（仅底片），Pulse、Aura 支持底片或单张人像，Nova 支持单张人像、Aria 支持单张人像或动画/虚拟角色参考视频（不支持真人视频），两者均支持 5–180 秒原生 1080p 单段直出。',
     nativePortrait: '单张人像 · 原生 1080p · 5–180s 单段直出',
     openStudio: '进入数字人工作台',
   },

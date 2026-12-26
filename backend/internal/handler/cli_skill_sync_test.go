@@ -130,7 +130,7 @@ func checkSkillHeaders(t *testing.T, w *httptest.ResponseRecorder, version strin
 	t.Helper()
 	require.Equal(t, CLILatestVersionFallback, w.Header().Get("X-TTAPI-CLI-Latest"))
 	require.Equal(t, version, w.Header().Get("X-TTAPI-Skill-Version"))
-	require.Equal(t, "10", w.Header().Get("X-TTAPI-Skill-Revision"))
+	require.Equal(t, "11", w.Header().Get("X-TTAPI-Skill-Revision"))
 	require.Equal(t, "1", w.Header().Get("X-TTAPI-Skill-Min-Revision"))
 	require.Empty(t, w.Header().Get("X-TTAI-Skill-Version"))
 	require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
@@ -168,7 +168,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		var m cliPublicManifest
 		require.NoError(t, json.Unmarshal(manifest.Body.Bytes(), &m))
 		require.Equal(t, version, m.SkillVersion)
-		require.Equal(t, 10, m.SkillRevision)
+		require.Equal(t, 11, m.SkillRevision)
 		require.Equal(t, 1, m.SkillMinRevision)
 		require.Equal(t, latestCLISkill.Summary, m.SkillSummary)
 		require.Equal(t, cliSkillTopics, m.SkillTopics)

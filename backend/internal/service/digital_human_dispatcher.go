@@ -204,7 +204,7 @@ func (r *DigitalHumanRequest) prepare(c config.DigitalHumanConfig) ([]string, er
 			model = DigitalHumanModelNova
 		}
 		spec := digitalHumanModelSpecs[model]
-		if r.InputKind != DigitalHumanInputPortraitImage {
+		if !spec.SupportsPlateVideo && r.InputKind != DigitalHumanInputPortraitImage {
 			return nil, digitalHumanPortraitRequired(spec)
 		}
 		if r.CropMode != "" && r.CropMode != DigitalHumanCropNone {

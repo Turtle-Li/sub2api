@@ -69,7 +69,7 @@ func (e *DigitalHumanError) normalize() {
 	}
 	code := strings.ToUpper(e.Code)
 	switch {
-	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST", code == "MODAL_NO_FACE_DETECTED", code == "AUDIT_REJECTED":
+	case strings.Contains(code, "INVALID_INPUT"), strings.Contains(code, "INVALID_REQUEST"), code == "UNSUPPORTED_INPUT", code == "BAD_REQUEST", code == "MODAL_NO_FACE_DETECTED", code == "AUDIT_REJECTED", code == "REALISTIC_HUMAN_VIDEO_NOT_ALLOWED":
 		e.Category = "user_input"
 	case code == "MODAL_SUBMIT_FAILED", code == "MODAL_QUERY_UNAVAILABLE", code == "MODAL_STATE_UNAVAILABLE", code == "MODAL_PIPELINE_UNAVAILABLE", code == "MODAL_WEIGHTS_NOT_READY", code == "COLAB_DH_DUPLICATE",
 		code == "CREDIT_INSUFFICIENT", code == "429", code == "503", code == "BOOT_503", code == "SUBMIT_REJECTED", strings.Contains(code, "CAPACITY"), strings.Contains(code, "QUOTA"), strings.Contains(code, "OVERLOAD"), strings.Contains(code, "BACKPRESSURE"), strings.Contains(code, "RATE_LIMIT"), strings.Contains(code, "BUDGET"):

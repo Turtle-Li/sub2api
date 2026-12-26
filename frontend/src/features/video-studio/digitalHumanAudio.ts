@@ -65,9 +65,9 @@ const TIER_DISPLAY_MAP: Readonly<Record<string, DigitalHumanTierDisplay>> = {
     order: 5,
     shortTitle: 'Aria',
     badge: '1080p 手势',
-    shortSummary: '固定机位，自然手势讲解 · 仅单张人像',
-    effectSummary: '适合半身讲师和演示口播，按人像原画幅单段输出。',
-    inputHint: '仅支持单张正面人像，建议使用手部可见的半身照',
+    shortSummary: '固定机位，自然手势讲解 · 人像 / 动画参考视频',
+    effectSummary: '适合半身讲师和演示口播，按素材原画幅单段输出；视频底片仅支持动画或虚拟角色（不支持真人视频）。',
+    inputHint: '支持单张正面人像（真人/虚拟），或动画/虚拟角色参考视频（≥2s，不支持真人视频）',
     defaultCropMode: 'none',
     defaultSize: '1080p',
   },
@@ -118,7 +118,7 @@ function nativeFraming(resolution: string): Omit<DigitalHumanFramingChoice, 'siz
   return {
     quality: 'native', ratio: 'original', cropMode: 'none', isSquare: false,
     ratioLabel: '原生画幅', pixelLabel: resolution,
-    label: resolution + ' 原生画幅直出', hint: '保留人像原始宽高比，不裁剪',
+    label: resolution + ' 原生画幅直出', hint: '保留输入素材原始宽高比，不裁剪',
   }
 }
 
