@@ -1,0 +1,356 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+)
+
+type VideoBreakdownService struct {
+	cfg               config.VideoBreakdownConfig
+	providers         []config.VideoBreakdownProviderConfig
+	store             *breakdownStore
+	media             *MediaToolsService
+	admitted, running chan struct{}
+	canvas            CreativeCanvasStore
+	directory         func(context.Context, int64, *User) ([]VideoStudioModel, error)
+}
+
+func NewVideoBreakdownService(cfg *config.Config, rdb *redis.Client, media *MediaToolsService, canvas CreativeCanvasStore, gateway *OpenAIGatewayService, keys *APIKeyService, settings *SettingService) *VideoBreakdownService {
+	s := &VideoBreakdownService{cfg: cfg.VideoBreakdown, media: media}
+	var err error
+	s.providers, err = s.cfg.Resolve()
+	s.cfg.ProvidersJSON = ""
+	if err != nil {
+		slog.Warn("video breakdown disabled: invalid configuration")
+		s.cfg.Enabled = false
+	}
+	if !s.cfg.Enabled {
+		return s
+	}
+	s.store = &breakdownStore{redis: rdb, ttl: time.Duration(s.cfg.JobTTLMinutes) * time.Minute, jobs: map[string]VideoBreakdownJob{}, receipts: map[string]string{}, counts: map[string]int{}}
+	s.admitted = make(chan struct{}, s.cfg.MaxConcurrent+s.cfg.MaxQueue)
+	s.running = make(chan struct{}, s.cfg.MaxConcurrent)
+	if cfg.Gateway.CreativeCanvasEnabled {
+		s.canvas = canvas
+	}
+	if cfg.Gateway.VideoStudioEnabled && gateway != nil && keys != nil && settings != nil {
+		s.directory = func(ctx context.Context, uid int64, cliUser *User) ([]VideoStudioModel, error) {
+			store := keys.VideoStudioStore()
+			if store == nil {
+				return nil, ErrBreakdownUnavailable
+			}
+			policy, e := settings.CurrentMediaCatalogueDisplay(ctx)
+			if e != nil {
+				return nil, e
+			}
+			var models []VideoStudioModel
+			if cliUser != nil {
+				if cliUser.ID != uid {
+					return nil, ErrBreakdownUnavailable
+				}
+				models, e = gateway.CLIVideoDirectory(ctx, store, cliUser)
+			} else {
+				models, e = gateway.VideoStudioDirectory(ctx, store, uid, nil)
+			}
+			if e != nil {
+				return nil, e
+			}
+			return policy.Models.VideoCatalogue(models), nil
+		}
+	}
+	return s
+}
+
+func (s *VideoBreakdownService) MaxBytes() int64 { return s.cfg.MaxVideoBytes }
+func (s *VideoBreakdownService) Enabled() bool   { return s.cfg.Enabled }
+
+var breakdownPrivate = regexp.MustCompile(`(?i)://|localhost|\.internal\b|\.local\b|\b(?:api[_-]?key|base_url|authorization|bearer|raw_response|upstream_response)\b|\[?::1\]?|(?:fc|fd|fe80)[0-9a-f]{0,2}:`)
+
+func containsBreakdownSecret(text, key string) bool {
+	if key == "" {
+		return false
+	}
+	if strings.Contains(text, key) {
+		return true
+	}
+	encoded, _ := json.Marshal(key)
+	return strings.Contains(text, string(encoded[1:len(encoded)-1]))
+}
+
+func (s *VideoBreakdownService) private(text string) bool {
+	if mediaIPv4.MatchString(text) || breakdownPrivate.MatchString(text) || containsBreakdownSecret(text, s.cfg.PreprocessAPIKey) {
+		return true
+	}
+	for _, p := range s.providers {
+		if containsBreakdownSecret(text, p.APIKey) {
+			return true
+		}
+	}
+	return false
+}
+func (s *VideoBreakdownService) publicModel(p config.VideoBreakdownProviderConfig) bool {
+	return !s.private(strings.Join(append([]string{p.ID, p.Label}, p.Tags...), " "))
+}
+func (s *VideoBreakdownService) Capabilities(_ context.Context) map[string]any {
+	models := []VideoBreakdownModel{}
+	for _, p := range s.providers {
+		if s.publicModel(p) {
+			models = append(models, VideoBreakdownModel{ID: p.ID, Label: p.Label, AdapterTier: p.AdapterTier, SupportsAudio: p.SupportsAudio, EstimatedCreditsPerMin: p.EstimatedCreditsPerMin, MaxDurationSeconds: p.MaxDurationSeconds, Tags: append([]string{}, p.Tags...), Available: p.Enabled})
+		}
+	}
+	return map[string]any{"enabled": s.cfg.Enabled, "models": models, "max_video_bytes": s.cfg.MaxVideoBytes, "max_duration_seconds": s.cfg.MaxDurationSeconds, "daily_limit": s.cfg.DailyLimit, "per_minute_limit": s.cfg.PerMinuteLimit, "max_concurrent": s.cfg.MaxConcurrent, "max_queue": s.cfg.MaxQueue, "job_ttl_minutes": s.cfg.JobTTLMinutes, "use_media_tools_asr": s.cfg.UseMediaToolsASR}
+}
+
+// Only explicitly linked providers may receive a fallback upload. Priority selects
+// the initial auto provider; an explicit model never silently switches on admission.
+func (s *VideoBreakdownService) chain(model string, seconds float64) ([]config.VideoBreakdownProviderConfig, error) {
+	if !s.cfg.Enabled {
+		return nil, ErrBreakdownUnavailable
+	}
+	available := map[string]config.VideoBreakdownProviderConfig{}
+	auto := ""
+	for _, p := range s.providers {
+		if !s.publicModel(p) {
+			continue
+		}
+		if !p.Enabled {
+			if p.ID == model {
+				return nil, ErrBreakdownUnavailable
+			}
+			continue
+		}
+		if seconds <= float64(p.MaxDurationSeconds) {
+			available[p.ID] = p
+			if auto == "" {
+				auto = p.ID
+			}
+		}
+	}
+	if model == "" || model == "auto" {
+		model = auto
+		if auto == "" {
+			return nil, ErrBreakdownUnavailable
+		}
+	}
+	var out []config.VideoBreakdownProviderConfig
+	queue := []string{model}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if p, ok := available[id]; ok {
+			delete(available, id)
+			out = append(out, p)
+			queue = append(queue, p.FallbackTo...)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrBreakdownInput
+	}
+	return out, nil
+}
+
+func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBreakdownQuoteRequest) (map[string]any, error) {
+	if uid <= 0 || q.DurationSeconds <= 0 || math.IsNaN(q.DurationSeconds) || q.DurationSeconds > float64(s.cfg.MaxDurationSeconds) {
+		return nil, ErrBreakdownInput
+	}
+	chain, e := s.chain(q.Model, q.DurationSeconds)
+	if e != nil {
+		return nil, e
+	}
+	used, e := s.store.used(ctx, uid)
+	if e != nil {
+		return nil, e
+	}
+	p := chain[0]
+	low, high := p.EstimatedCreditsPerMin, p.EstimatedCreditsPerMin
+	for _, alt := range chain[1:] {
+		low = min(low, alt.EstimatedCreditsPerMin)
+		high = math.Max(high, alt.EstimatedCreditsPerMin)
+	}
+	return map[string]any{"resolved_provider_id": p.ID, "adapter_tier": p.AdapterTier, "estimated_credits_min": math.Floor(low*q.DurationSeconds/60*100) / 100, "estimated_credits_max": math.Ceil(high*q.DurationSeconds/60*100) / 100, "daily_remaining": max(0, s.cfg.DailyLimit-used), "estimated_seconds": int(math.Ceil(q.DurationSeconds)) + 15, "charged": false}, nil
+}
+
+var breakdownIdempotency = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in VideoBreakdownInput) (*VideoBreakdownJob, error) {
+	if !s.cfg.Enabled {
+		return nil, ErrBreakdownUnavailable
+	}
+	if int64(len(in.File)) > s.cfg.MaxVideoBytes {
+		return nil, ErrBreakdownTooLarge
+	}
+	if in.Model == "" {
+		in.Model = "auto"
+	}
+	if in.Detector == "" {
+		in.Detector = "histogram"
+	}
+	if in.IdempotencyKey == "" {
+		in.IdempotencyKey = uuid.NewString()
+	}
+	if uid <= 0 || breakdownExtension(in.File) == "" || !breakdownIdempotency.MatchString(in.IdempotencyKey) || (in.Detector != "histogram" && in.Detector != "content") {
+		return nil, ErrBreakdownInput
+	}
+	if _, e := s.chain(in.Model, 0); e != nil {
+		return nil, e
+	}
+	asr := s.cfg.UseMediaToolsASR && (in.Transcribe == nil || *in.Transcribe)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%t:%x", in.Model, in.Detector, asr, sha256.Sum256(in.File)))))
+	now := time.Now()
+	j := VideoBreakdownJob{JobID: uuid.NewString(), UserID: uid, RequestedModel: in.Model, Status: "queued", FailoverTrace: []VideoBreakdownTrace{}, CreatedAt: now, UpdatedAt: now}
+	space := false
+	select {
+	case s.admitted <- struct{}{}:
+		space = true
+	default:
+	}
+	id, e := s.reserve(ctx, j, fmt.Sprintf("%x", sha256.Sum256([]byte(in.IdempotencyKey))), digest, space)
+	if e != nil || id != j.JobID {
+		if space {
+			<-s.admitted
+		}
+		if e != nil {
+			return nil, e
+		}
+		return s.GetJob(ctx, uid, id)
+	}
+	go s.run(j, in, asr)
+	return &j, nil
+}
+
+func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput, asr bool) {
+	// Leave time to commit the failure and refund before the reservation expires.
+	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(s.store.ttl-15*time.Second))
+	defer cancel()
+	defer func() {
+		defer func() { <-s.admitted }()
+		if recover() != nil || j.Status != "completed" {
+			j.Status = "failed"
+			if j.ErrorCode == "" {
+				j.ErrorCode = "analysis_failed"
+			}
+			j.ErrorMessage = "视频拆解失败，请检查视频或稍后再试"
+		}
+		j.ProgressPct = 100
+		if s.store.save(j) != nil {
+			slog.Warn("video breakdown final state unavailable")
+		}
+	}()
+	select {
+	case s.running <- struct{}{}:
+		defer func() { <-s.running }()
+	case <-ctx.Done():
+		return
+	}
+	j.Status = "preprocessing"
+	j.ProgressPct = 10
+	if s.store.save(j) != nil {
+		return
+	}
+	m, failure := s.preprocess(ctx, in)
+	in.File = nil
+	if failure != nil {
+		j.ErrorCode = "preprocess_failed"
+		return
+	}
+	j.SourceMeta = m.SourceMeta
+	chain, e := s.chain(j.RequestedModel, float64(m.SourceMeta.DurationMS)/1000)
+	if e != nil {
+		j.ErrorCode = "model_unavailable"
+		return
+	}
+	if asr && m.SourceMeta.HasAudio && s.media != nil && s.media.Availability() == nil {
+		j.Status = "transcribing"
+		j.ProgressPct = 35
+		if s.store.save(j) != nil {
+			return
+		}
+		if data, e := base64.StdEncoding.DecodeString(m.Analysis); e == nil {
+			r, e := s.media.Run(ctx, j.UserID, MediaToolsInput{Tool: "transcribe", Engine: "sensevoice", Language: "auto", File: data})
+			if e == nil && r != nil && !s.private(r.Transcript.Text) {
+				m.Transcript = r.Transcript.Text
+			}
+		}
+	}
+	for _, p := range chain {
+		j.Status = "analyzing"
+		j.ProgressPct = 60
+		j.ResolvedProviderID = p.ID
+		if s.store.save(j) != nil {
+			return
+		}
+		result, fail := s.analyze(ctx, p, m)
+		if fail == nil {
+			j.Breakdown = result
+			j.ContactSheetB64 = m.ContactSheet
+			j.renderMarkdown()
+			j.Status = "completed"
+			return
+		}
+		if !fail.RetryableFailover || ctx.Err() != nil {
+			j.ErrorCode = fail.Reason
+			return
+		}
+		j.FailoverTrace = append(j.FailoverTrace, VideoBreakdownTrace{p.ID, fail.Reason})
+	}
+	j.ErrorCode = "providers_exhausted"
+}
+
+func (s *VideoBreakdownService) analyze(ctx context.Context, p config.VideoBreakdownProviderConfig, m *breakdownMedia) (*VideoBreakdown, *breakdownFailure) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.TimeoutSeconds)*time.Second)
+	defer cancel()
+	var result *VideoBreakdown
+	var fail *breakdownFailure
+	switch p.Driver {
+	case "gemini_native":
+		result, fail = geminiBreakdown(ctx, p, m)
+	case "openai_compat":
+		result, fail = openAIBreakdown(ctx, p, m)
+	case "local_mlx":
+		result, fail = mlxBreakdown(ctx, p, m)
+	}
+	if fail != nil {
+		return nil, fail
+	}
+	if result == nil || result.SchemaVersion != VideoBreakdownSchema || result.GlobalProfile == nil || len(result.Shots) != len(m.Shots) {
+		return nil, invalidBreakdownOutput
+	}
+	result.SourceMeta = m.SourceMeta
+	for i, shot := range result.Shots {
+		cut := m.Shots[i]
+		if shot.ShotID != cut.ShotID || shot.StartMS != cut.StartMS || shot.EndMS != cut.EndMS || shot.DurationMS != cut.DurationMS || strings.TrimSpace(shot.CloneBlueprint.VideoPrompt) == "" || strings.TrimSpace(shot.CloneBlueprint.FirstFramePrompt) == "" {
+			return nil, invalidBreakdownOutput
+		}
+	}
+	raw, e := json.Marshal(result)
+	if e != nil || s.private(string(raw)) {
+		return nil, invalidBreakdownOutput
+	}
+	return result, nil
+}
+
+func (j *VideoBreakdownJob) renderMarkdown() {
+	profile, _ := json.MarshalIndent(j.Breakdown.GlobalProfile, "", "  ")
+	j.VideoMD = fmt.Sprintf("# 视频拆解\n\n%d × %d · %d ms · %d 镜\n\n```json\n%s\n```\n\n[分镜时间线](timeline.md)\n", j.SourceMeta.Width, j.SourceMeta.Height, j.SourceMeta.DurationMS, len(j.Breakdown.Shots), profile)
+	var timeline strings.Builder
+	timeline.WriteString("# 分镜时间线\n\n")
+	j.ShotMarkdowns = map[string]string{}
+	for _, shot := range j.Breakdown.Shots {
+		name := fmt.Sprintf("shot_%02d.md", shot.ShotID)
+		fmt.Fprintf(&timeline, "- [%02d](shots/%s) %d–%d ms · %s · %s\n", shot.ShotID, name, shot.StartMS, shot.EndMS, shot.SubjectAction, shot.TransitionOut)
+		j.ShotMarkdowns[name] = fmt.Sprintf("# 分镜 %02d · %d–%d ms\n\n%s · %s · %s · %s\n\n%s\n\n光色：%s\n\n字幕：%s\n\n旁白：%s\n\n音效：%s\n\n## 首帧\n%s\n\n## 视频\n%s\n", shot.ShotID, shot.StartMS, shot.EndMS, shot.SourceType, shot.ShotSize, shot.CameraAngle, shot.CameraMovement, shot.SubjectAction, shot.LightingColor, shot.OnScreenText, shot.Narration, shot.SFXCue, shot.CloneBlueprint.FirstFramePrompt, shot.CloneBlueprint.VideoPrompt)
+	}
+	j.TimelineMD = timeline.String()
+}

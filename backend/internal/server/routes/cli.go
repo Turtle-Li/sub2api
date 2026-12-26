@@ -83,6 +83,17 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		}
 	}
 	budget := httputil.NewBodyMemoryBudget(limit)
+	if b := h.VideoBreakdown; b != nil {
+		v := g.Group("/video-breakdown")
+		v.GET("/capabilities", middleware.RequireCLIScope(useraccess.AccountRead), b.Capabilities)
+		v.POST("/quote", middleware.RequireCLIScope(useraccess.AccountRead), b.Quote)
+		v.POST("/jobs", middleware.RequireCLIScope(useraccess.VideoCreate), middleware.RequestBodyLimit(b.BodyLimit(), budget), b.Submit)
+		v.GET("/jobs", middleware.RequireCLIScope(useraccess.AccountRead), b.List)
+		v.GET("/jobs/:id", middleware.RequireCLIScope(useraccess.AccountRead), b.Get)
+		v.GET("/jobs/:id/markdown", middleware.RequireCLIScope(useraccess.AccountRead), b.Markdown)
+		v.POST("/jobs/:id/clone-plan", middleware.RequireCLIScope(useraccess.CanvasDirector), b.ClonePlan)
+		v.POST("/jobs/:id/to-canvas", middleware.RequireCLIScope(useraccess.CanvasWrite), b.ToCanvas)
+	}
 	if h.MediaTools != nil {
 		tools := g.Group("/media-tools", middleware.RequestBodyLimit(h.MediaTools.BodyLimit(), budget))
 		tools.GET("/quota", middleware.RequireCLIScope(useraccess.AccountRead), h.MediaTools.Quota)

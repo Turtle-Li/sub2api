@@ -18,6 +18,8 @@ import (
 
 //nolint:unused // The wireinject build consumes this set when generating wire_gen.go.
 var forkProviderSet = wire.NewSet(
+	service.NewVideoBreakdownService,
+	handler.NewVideoBreakdownHandler,
 	provideForkWorkers,
 	NewRedisInternalNonceStore,
 	ProvideInternalAuthHandler,
