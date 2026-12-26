@@ -131,8 +131,12 @@ func libraryCached[T any](ctx context.Context, s *LibraryService, key string, lo
 		e, ok := s.cache[key]
 		return e.value, ok && time.Now().Before(e.until)
 	}
+	var zero T
 	if v, ok := get(); ok {
-		return v.(T), nil
+		if typed, ok := v.(T); ok {
+			return typed, nil
+		}
+		return zero, errLibraryUnavailable
 	}
 	ch := s.flight.DoChan(key, func() (any, error) {
 		if v, ok := get(); ok {
@@ -157,7 +161,6 @@ func libraryCached[T any](ctx context.Context, s *LibraryService, key string, lo
 		s.cache[key] = libraryCacheEntry{v, time.Now().Add(time.Duration(s.cfg.CacheTTLSeconds) * time.Second)}
 		return v, nil
 	})
-	var zero T
 	select {
 	case <-ctx.Done():
 		return zero, ctx.Err()
@@ -165,7 +168,11 @@ func libraryCached[T any](ctx context.Context, s *LibraryService, key string, lo
 		if result.Err != nil {
 			return zero, result.Err
 		}
-		return result.Val.(T), nil
+		typed, ok := result.Val.(T)
+		if !ok {
+			return zero, errLibraryUnavailable
+		}
+		return typed, nil
 	}
 }
 
@@ -216,12 +223,12 @@ func (s *LibraryService) read(ctx context.Context, rel string, catalog bool) ([]
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, errLibraryUnavailable
 		}
 		body = resp.Body
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil || int64(len(b)) > limit {
 		return nil, errLibraryUnavailable

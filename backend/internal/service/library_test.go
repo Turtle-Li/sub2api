@@ -115,8 +115,13 @@ func TestLibraryRemoteConcurrentCache(t *testing.T) {
 	for range 20 {
 		wg.Go(func() {
 			d, err := s.GetItem(t.Context(), "ad:1")
-			if err != nil || d.ContentMarkdown != "# Report" || d.Item["media_urls"].(map[string]any)["thumb"] != srv.URL+"/media/a.jpg" {
+			if err != nil || d.ContentMarkdown != "# Report" {
 				t.Errorf("detail: %v %v", d, err)
+				return
+			}
+			mediaURLs, ok := d.Item["media_urls"].(map[string]any)
+			if !ok || mediaURLs["thumb"] != srv.URL+"/media/a.jpg" {
+				t.Errorf("detail media_urls: %v", d.Item["media_urls"])
 			}
 		})
 	}
@@ -145,9 +150,9 @@ func TestLibraryRemoteLimitsAndRedirect(t *testing.T) {
 		case "/catalog_skills.json":
 			fmt.Fprint(w, `{"items":[]}`, strings.Repeat(" ", 16<<20))
 		case "/catalog_aso.json":
-			http.Redirect(w, r, "/catalog_ads.json", 302)
+			http.Redirect(w, r, "/catalog_ads.json", http.StatusFound)
 		default:
-			http.Error(w, "private diagnostic", 500)
+			http.Error(w, "private diagnostic", http.StatusInternalServerError)
 		}
 	}))
 	defer srv.Close()

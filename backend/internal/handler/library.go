@@ -50,7 +50,7 @@ func (h *LibraryHandler) Media(c *gin.Context) {
 		response.NotFound(c, "未找到参考素材")
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		response.NotFound(c, "未找到参考素材")
