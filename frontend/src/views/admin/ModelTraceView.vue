@@ -607,10 +607,12 @@
           <label class="block text-sm font-medium text-gray-900 dark:text-white">
             {{ t('admin.modelTrace.reasoningEffort') }}
           </label>
-          <select v-model="globalForm.reasoning_effort" class="input mt-1">
+          <select id="modeltrace-reasoning-effort" v-model="globalForm.reasoning_effort" class="input mt-1">
             <option value="low">{{ t('admin.modelTrace.lowRecommendation') }}</option>
             <option value="medium">medium</option>
             <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
           </select>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {{ t('admin.modelTrace.reasoningEffortHelp') }}

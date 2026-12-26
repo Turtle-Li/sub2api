@@ -245,8 +245,11 @@ func TestModelTraceOmitsReasoningEffortForGPT4Models(t *testing.T) {
 	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"model_mapping": map[string]any{"public-gpt": "gpt-4o"}}}
 	require.Empty(t, modelTraceReasoningEffortFor(account, "public-gpt", "low"))
-	require.Empty(t, modelTraceReasoningEffortFor(account, "gpt-4.1", "low"))
+	require.Empty(t, modelTraceReasoningEffortFor(account, "gpt-4.1", "xhigh"))
 	require.Equal(t, "low", modelTraceReasoningEffortFor(account, "gpt-5.4", "low"))
+	require.Equal(t, "xhigh", modelTraceReasoningEffortFor(account, "gpt-5.4", "max"))
+	require.Equal(t, "xhigh", modelTraceReasoningEffortFor(account, "gpt-6.3-astra", "xhigh"))
+	require.Equal(t, "max", modelTraceReasoningEffortFor(account, "gpt-6.3-astra", "max"))
 }
 
 func TestModelTraceStatusIgnoresTransportPorts(t *testing.T) {

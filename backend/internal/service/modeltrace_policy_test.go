@@ -216,8 +216,16 @@ func TestModelTracePolicyConfigRoundTripAndBounds(t *testing.T) {
 	cfg.AllowedDetections = map[string][]string{"gpt-6.1-sol": {"unknown-fingerprint"}}
 	require.Error(t, svc.UpdateGlobalConfig(context.Background(), cfg))
 
-	// LM Detector 84-model bank entries (including gpt-6.3-astra and gpt-6.2-astra) must be accepted.
+	// LM Detector 89-model bank entries (including gpt-6.3-astra and gpt-6.2-astra) must be accepted.
 	cfg.AllowedDetections = map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}, "gpt-6.3-astra": {"gpt-6.3-astra"}}
+	for _, effort := range []string{"low", "medium", "high", "xhigh", "max"} {
+		cfg.ReasoningEffort = effort
+		require.NoError(t, svc.UpdateGlobalConfig(context.Background(), cfg))
+		require.Equal(t, effort, svc.GetGlobalConfig(context.Background()).ReasoningEffort)
+	}
+	cfg.ReasoningEffort = "invalid-effort"
+	require.Error(t, svc.UpdateGlobalConfig(context.Background(), cfg))
+	cfg.ReasoningEffort = "xhigh"
 	require.NoError(t, svc.UpdateGlobalConfig(context.Background(), cfg))
 	require.Equal(t, map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}, "gpt-6.3-astra": {"gpt-6.3-astra"}}, svc.GetGlobalConfig(context.Background()).AllowedDetections)
 }

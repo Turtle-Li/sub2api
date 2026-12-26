@@ -5,54 +5,62 @@ integration. It is research for the target port; it does not authorize copying
 the upstream account, usage, or platform behavior without the differences in
 `MODELTRACE.md`.
 
-## Active Detector Pin: 2026-12-12 (`sdk/go/v0.2.2` + bank `dbd87fdc57`)
+## Active Detector Pin: 2026-12-26 (`sdk/go/v0.4.0` + bank `fec1f13a4a`)
 
 - Repository: https://github.com/Ikaleio/dubias (renamed from
   `Ikaleio/lm-detector` in `560411ac9f33`).
-  - Go SDK module: unmodified `github.com/Ikaleio/dubias/sdk/go` remains pinned
-    to tag `sdk/go/v0.2.2` (`f5eab0c409da9a8253b311f84d742cb5b993cd48`) with
-    `go.sum` checksums. Between `f5eab0c4` and `dbd87fdc`, `sdk/go` only added
-    six extra non-CN/EN prompt languages in `templates.json` and a comment edit
-    in `lmfpd.go`; parser, ranker, calibration, and binary-data loader
-    (`data.go`, `analysis.go`, `features.go`, `ranker.go`) are unchanged.
+  - Go SDK module: unmodified `github.com/Ikaleio/dubias/sdk/go` upgraded to
+    tag `sdk/go/v0.4.0` (`103600fbfaab6fc03487810d52a11ab918a3ee0b`) with
+    `go.sum` checksums. Compared to `v0.2.2`, `v0.3.0` added shortlist
+    reranking on complete 3-sample groups and `v0.4.0` added equal per-model
+    reference weighting, sequence transition features (lagged pairs,
+    consecutive triples, step reversals), and native pure-Go reranking
+    (`rerank.go`, `rerank_context.go`, `rerank_sequence.go`). Between
+    `103600fbfa` and `fec1f13a4a`, `sdk/go/` has zero code changes.
   - Reference bank data: updated to upstream `main` revision
-    `dbd87fdc57e20a7f4409e54f24009154968ee680` (`2026-12-11T19:22:39Z`,
-    `feat(data): enroll GPT-6.3 Astra from OpenRouter`).
+    `fec1f13a4a747eddbe6b787dd07d4d70a6eb5c08` (latest `data/` revision
+    `18aa67f4e0`, bank built `2026-12-22T07:32:45.044Z`).
 - Source and contract: `sdk/go/lmfpd.go` (`GenerateChallenges`, `Analyze`),
   `sdk/go/challenge.go`, `sdk/go/templates.json`, `sdk/go/analysis.go`,
-  `sdk/go/features.go` (ranks the first `expected_count` valid numbers to match
-  enrollment truncation introduced in `3a6fb592a3`), `sdk/go/ranker.go`,
+  `sdk/go/features.go`, `sdk/go/ranker.go`, `sdk/go/rerank*.go`,
   `sdk/go/data.go` (single local-directory `Load`).
   Parity runner: `sdk/go/cmd/conformance/main.go`, verified against
   `sdk/conformance/analyze.json` (SHA-256
-  `c1afb10680224f74947b6d8ce05ff9a8ff37e086295acb6d595954c8b5e71659`) plus the
-  frozen data in `data/` at `dbd87fdc57e20a7f4409e54f24009154968ee680`.
+  `4b57e92bc81c729d19425ae1e177fbeb959f44cfef25b079c867aefe32a549d3`) using the
+  bundled `backend/internal/pkg/lmdetector/data/` directory
+  (`ok analyze=14 parse=11 requests=49 streams=13`).
 - Bundled data in `backend/internal/pkg/lmdetector/data/`: `shared_detector.bin`
-  is copied unchanged (6,950,756 bytes), SHA-256
-  `0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236`.
+  is copied unchanged (13,127,708 bytes), SHA-256
+  `3910a6041914fdcee18b55bbd7e210a1d59164087365d81e934023549a8b0a82`.
   Upstream `data/unified_bank.json` SHA-256 is
-  `b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845`;
-  the bundled JSON (10,026 bytes, SHA-256
-  `bc818f29ccf39b5859bbe1a64260643fdd05342fac2a1f2a62d65701104d2964`) keeps only
+  `1968cc40427d4f6b437c7630975fe60e58eb010bd53ae15e325bf34eaaae7899`;
+  the bundled JSON (10,647 bytes, SHA-256
+  `ea115b990f72a76b352e7be2204df6b7b84944e074ae56f35d03116a4469cb9d`) keeps only
   `built_at` and each model's `id`, `display_name`, `family`, `family_name`,
   and `response_count`, in upstream order. The SDK validates the build ID,
   model order, and reference counts against the binary.
-- Adoption: upstream prompts, number parsing, validity diagnostics, ranking
-  and calibration. Local differences: continue to use Sub2API's selected
-  account transport, manual queue, cron, and history; keep stored/UI detector
-  key `"lm-detector"` for backward compatibility; never call SDK `Detect`
-  or remote data sources. Both entry points share the same detector and
-  evidence-only verdicts. The legacy pin and policy remain for rollback, not
-  as a second probe or an automatic fallback.
-- Limits: bank built `2026-12-11T19:13:40.366Z`, 84 labels (expanded from 81:
-  added `qwen4-35b-a3b`, `muse-ember-1.1`, `gpt-6.3-astra`; includes
-  `gpt-6.3-astra`, `gpt-6.2-sol`, and `gpt-6.2-astra`, still not `gpt-6.1-sol`).
-  `gpt-6.3-astra` (36 reference answers via OpenRouter Responses API
-  `openai/gpt-6.3-astra-20261211`) and both 6.2 references were collected with
-  `low` reasoning. Calibrated probabilities are closed-set, not proof of routing
-  across providers or reasoning efforts. Keep results evidence-only; automatic
-  actions require a separately approved mismatch policy validated with
-  representative same-route responses.
+- Adoption: upstream prompts, number parsing, validity diagnostics, shortlist
+  reranking, and calibration. Local differences: continue to use Sub2API's
+  selected account transport, manual queue, cron, and history; keep stored/UI
+  detector key `"lm-detector"` for backward compatibility; never call SDK
+  `Detect` or remote data sources; global `reasoning_effort` now accepts `low`,
+  `medium`, `high`, `xhigh`, and `max` (default remains `low`), with legacy
+  GPT-5 models downgrading `max` → `xhigh` and GPT-4-era models omitting
+  reasoning effort. The legacy pin and policy remain for rollback, not as a
+  second probe or an automatic fallback.
+- Limits: bank built `2026-12-22T07:32:45.044Z`, 89 labels (expanded from 84:
+  added `deepseek-v4.1-flash-1214`, `gemini-helium`, `claude-opus-5.6`,
+  `claude-sonnet-5.6`, `mistral-5-flash`, `mistral-5-nano`, `kimi-k3.2-flash`;
+  retired `openpangu-2.0-pro` and `openpangu-2.0-flash`; still does not include
+  `gpt-6.1-sol`). `gpt-6-astra` (72 → 216), `gpt-6.2-sol` (36 → 108),
+  `gpt-6.2-astra` (36 → 108), and `gpt-6.3-astra` (36 → 108) now include
+  `xhigh` and `max` reasoning effort reference batches alongside `low`.
+  Offline evaluation on upstream `gpt-6.3-astra` triples showed the old
+  `v0.2.2 + dbd87fdc` pin dropped to 6/12 (50%) on both `xhigh` and `max`
+  (misclassifying samples as `gpt-4o`, `gpt-6.2-sol`, or `gpt-6.2-astra`),
+  whereas `v0.4.0 + fec1f13a4a` scores 12/12 across `low`, `xhigh`, and `max`.
+  Calibrated probabilities remain closed-set statistical evidence, not proof of
+  routing across providers.
 - License: MIT, Copyright (c) 2026 xqy2006. Preserve the upstream notice in
   source and redistributions. The original `LICENSE` (SHA-256
   `238afb57e498990742f84b9ce6167b4e256ac06104a9938ce953bc41c14bea51`) accompanies

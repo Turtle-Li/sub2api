@@ -41,9 +41,14 @@ Task: MODELTRACE-20261013 (feature). Source baseline: Turtle-Li/sub2api
   Adopt the challenge generation, integer parsing, robust statistical classifier
   and fixed fingerprint bank; do not replace them with invented quality scores.
 - Manual and scheduled probes: `Ikaleio/dubias` (formerly `Ikaleio/lm-detector`),
-  using the unmodified upstream Go SDK (`github.com/Ikaleio/dubias/sdk/go v0.2.2`,
-  `f5eab0c409da9a8253b311f84d742cb5b993cd48`) and the frozen 84-model reference
-  data from `dbd87fdc57e20a7f4409e54f24009154968ee680` (including `gpt-6.3-astra`).
+  using the unmodified upstream Go SDK (`github.com/Ikaleio/dubias/sdk/go v0.4.0`,
+  `103600fbfaab6fc03487810d52a11ab918a3ee0b`) and the frozen 89-model reference
+  data from `fec1f13a4a747eddbe6b787dd07d4d70a6eb5c08` (bank built
+  `2026-12-22T07:32:45.044Z`, including `gpt-6.3-astra` / `gpt-6.2-sol` /
+  `gpt-6.2-astra` / `gpt-6-astra` `low` + `xhigh` + `max` samples, plus
+  `claude-opus-5.6`, `claude-sonnet-5.6`, `gemini-helium`,
+  `deepseek-v4.1-flash-1214`, `kimi-k3.2-flash`, `mistral-5-flash`, and
+  `mistral-5-nano`).
   See `MODELTRACE_UPSTREAM.md` for source/test paths, asset hashes, and license.
   The legacy detector is retained for rollback, not run as a fallback in either
   entry point.
@@ -90,8 +95,11 @@ by local implementation.
 - `extra.modeltrace` is server-owned: account edits keep the stored value,
   account DTOs omit it, and duplicates drop it. Saving monitoring data does not
   rebuild the scheduler; the optional mismatch pause uses the existing
-  `SetSchedulable(false)` path. GPT-4-era mapped models are probed without a
-  reasoning effort.
+  `SetSchedulable(false)` path. Global `reasoning_effort` accepts `low`,
+  `medium`, `high`, `xhigh`, and `max` (default `low`): GPT-4-era mapped models
+  are probed without a reasoning effort, and legacy GPT-5 models that reject
+  `max` automatically downgrade `max` to `xhigh` via
+  `normalizeOpenAIReasoningEffortForModel`.
 - Do not reproduce upstream's removal of probe deadlines.
 - Observational probes bypass the optional OpenAI plugin transport because its
   current protocol has no TLS-profile or probe-pool fields. They use the
@@ -130,7 +138,7 @@ Use the same model and reasoning effort when comparing accounts. Scores from
 different detectors are not directly comparable.
 
 When `notify_on_mismatch` / `pause_on_mismatch` are enabled in global settings,
-LM Detector probes evaluate the shared mismatch policy (using the 84-model
+LM Detector probes evaluate the shared mismatch policy (using the 89-model
 bundled bank plus `allowed_detections`) for calibrated `mismatch` verdicts, and
 send Feishu alerts (without auto-pausing) after 2 consecutive probe failures or
 suspected uncalibrated degradation (`partial` unexpected model). Switching

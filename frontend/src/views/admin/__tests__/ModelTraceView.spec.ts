@@ -127,6 +127,7 @@ describe('ModelTrace explicit monitoring setup', () => {
     const settings = wrapper.findAll('button').find(button => button.text() === 'admin.modelTrace.globalSettings')
     expect(settings).toBeDefined()
     await settings?.trigger('click')
+    await wrapper.get('#modeltrace-reasoning-effort').setValue('xhigh')
     await wrapper.get('#modeltrace-notify').setValue(true)
     await wrapper.get('#modeltrace-pause').setValue(true)
     await wrapper.get('#modeltrace-auto-recover').setValue(true)
@@ -139,6 +140,7 @@ describe('ModelTrace explicit monitoring setup', () => {
     await flushPromises()
     expect(mocks.updateGlobalConfig).toHaveBeenCalledWith(expect.objectContaining({
       enabled: false,
+      reasoning_effort: 'xhigh',
       notify_on_mismatch: true,
       pause_on_mismatch: true,
       auto_recover_paused_account: true,

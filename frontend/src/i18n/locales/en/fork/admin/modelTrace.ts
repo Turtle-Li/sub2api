@@ -97,7 +97,7 @@ export default {
     intervalSeconds: 'Probe Interval (seconds)',
     intervalSecondsHelp: 'Delay between successive probe rounds to respect rate limits',
     reasoningEffort: 'Reasoning Effort',
-    reasoningEffortHelp: 'Recommended set to low for minimal latency and cost',
+    reasoningEffortHelp: 'Defaults to low for minimal latency and cost; xhigh / max are also supported for GPT-6.x (higher latency and token usage), with legacy models downgraded automatically.',
     cronExpression: 'Global Cron Schedule',
     toggleAccountSuccess: 'Account monitoring status updated',
     toggleAccountFailed: 'Failed to update account monitoring status',

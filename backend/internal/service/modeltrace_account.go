@@ -47,7 +47,8 @@ func modelTraceCoolingDown(account *Account) bool {
 }
 
 // modelTraceReasoningEffortFor drops the reasoning parameter for GPT-4-era
-// chat models, which reject it with HTTP 400.
+// chat models (which reject it with HTTP 400) and downgrades max to xhigh on
+// legacy GPT-5 models that do not accept max.
 func modelTraceReasoningEffortFor(account *Account, requestedModel, effort string) string {
 	mapped := strings.ToLower(strings.TrimSpace(requestedModel))
 	if account != nil {
@@ -58,7 +59,7 @@ func modelTraceReasoningEffortFor(account *Account, requestedModel, effort strin
 			return ""
 		}
 	}
-	return effort
+	return normalizeOpenAIReasoningEffortForModel(effort, mapped)
 }
 
 func modelTraceAccountSupported(account *Account) bool {

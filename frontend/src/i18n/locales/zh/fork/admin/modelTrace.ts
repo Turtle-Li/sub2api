@@ -97,7 +97,7 @@ export default {
     intervalSeconds: '探测间隔（秒）',
     intervalSecondsHelp: '多轮探测之间的等待间隔，保护上游速率限制',
     reasoningEffort: '思考强度 (Reasoning Effort)',
-    reasoningEffortHelp: '建议设置为 low 以减少推理耗时和成本',
+    reasoningEffortHelp: '默认 low 耗时与消耗最低；GPT-6.x 亦支持 xhigh / max 档位（会增加思考耗时与 Token 消耗），不支持 max 的旧型号将自动降级。',
     cronExpression: '全局调度周期',
     toggleAccountSuccess: '账号监控状态已更新',
     toggleAccountFailed: '更新账号监控状态失败',

@@ -341,6 +341,7 @@ func (s *ModelTraceService) UpdateGlobalConfig(ctx context.Context, cfg ModelTra
 	if cfg.IntervalSeconds < 0 {
 		cfg.IntervalSeconds = 1
 	}
+	cfg.ReasoningEffort = strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
 	if cfg.ReasoningEffort == "" {
 		cfg.ReasoningEffort = "low"
 	}
@@ -353,7 +354,9 @@ func (s *ModelTraceService) UpdateGlobalConfig(ctx context.Context, cfg ModelTra
 	if cfg.ProbeCount > 10 || cfg.IntervalSeconds > 60 {
 		return infraerrors.BadRequest("MODELTRACE_CONFIG_INVALID", "probe_count must be at most 10 and interval_seconds at most 60")
 	}
-	if cfg.ReasoningEffort != "low" && cfg.ReasoningEffort != "medium" && cfg.ReasoningEffort != "high" {
+	switch cfg.ReasoningEffort {
+	case "low", "medium", "high", "xhigh", "max":
+	default:
 		return infraerrors.BadRequest("MODELTRACE_CONFIG_INVALID", "invalid reasoning effort")
 	}
 	if err := normalizeModelTracePolicy(&cfg); err != nil {
