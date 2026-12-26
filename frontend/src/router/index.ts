@@ -262,6 +262,18 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: '视频工作台' }
   },
   {
+    path: '/audio-studio',
+    name: 'AudioStudio',
+    component: () => import('@/views/user/AudioStudioView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: '音频工坊',
+      titleKey: 'nav.audioStudio',
+      requiresCreativeCanvas: true
+    }
+  },
+  {
     path: '/creative-canvas',
     name: 'CreativeCanvas',
     component: () => import('@/views/user/CreativeCanvasView.vue'),

@@ -6,8 +6,8 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useAuthStore } from '@/stores/auth'
 import { observeVideoOwner } from '@/features/video-studio/api'
 import { assertSessionOwner } from '@/api/client'
-import { imageTools, runFaceRestore, runInpaint, runRemoveBg, runTranscribe,
-  type Engine, type ImageResult, type MediaTool, type Transcript } from '@/api/mediaTools'
+import { imageTools, runFaceRestore, runInpaint, runRemoveBg, runTranscribe, runUpscale,
+  type Engine, type ImageResult, type MediaTool, type Transcript, type UpscaleScale } from '@/api/mediaTools'
 import { download, errorKey, usePreview, useQuota, type Source, type SaveAction } from './media'
 import MaskEditor from './MaskEditor.vue'
 import MediaToolsGuide from './MediaToolsGuide.vue'
@@ -25,12 +25,29 @@ const { t } = useI18n()
 const owner = useAuthStore().user?.id
 const { copyToClipboard, copied } = useClipboard()
 const modes = [...imageTools, 'transcribe'] as const
-const models = { 'remove-bg': 'BiRefNet', inpaint: 'LaMa', 'face-restore': 'GFPGAN', transcribe: 'Whisper Turbo / SenseVoice' }
+const models = { 'remove-bg': 'BiRefNet', inpaint: 'LaMa', 'face-restore': 'GFPGAN', upscale: 'Real-ESRGAN', transcribe: 'Whisper Turbo / SenseVoice' }
 const engines = { whisper: 'Whisper Turbo', sensevoice: 'SenseVoice' }
 const mode = ref<MediaTool>(props.initialTool ?? 'remove-bg')
 const speech = computed(() => mode.value === 'transcribe')
+const isUpscale = computed(() => mode.value === 'upscale')
 const { quota, loading, status, refresh, stop } = useQuota()
-const allowance = computed(() => speech.value ? quota.value?.stt : quota.value?.image)
+const allowance = computed(() => {
+  if (speech.value) return quota.value?.stt
+  if (isUpscale.value) return quota.value?.upscale
+  return quota.value?.image
+})
+const modeStatus = computed(() => {
+  if (status.value) return status.value
+  if (!quota.value) return ''
+  if (isUpscale.value) {
+    if (!quota.value.upscale?.enabled) return 'upscaleDisabled'
+    if (!quota.value.upscale?.available) return 'unavailable'
+    return ''
+  }
+  if (!quota.value.enabled) return 'disabled'
+  if (!quota.value.available) return 'unavailable'
+  return ''
+})
 const file = shallowRef<Blob>()
 const filename = computed(() => file.value instanceof File ? file.value.name : '')
 const image = shallowRef<ImageResult>()
@@ -39,6 +56,9 @@ const originalUrl = usePreview(() => speech.value ? undefined : file.value)
 const outputUrl = usePreview(() => image.value?.blob)
 const background = ref('checks')
 const weight = ref(0.75)
+const upscaleScale = ref<UpscaleScale>(2)
+const compareMode = ref<'slider' | 'side'>('slider')
+const compareSplit = ref(50)
 const brush = ref(24)
 const editor = ref<InstanceType<typeof MaskEditor>>()
 const engine = ref<Engine>('whisper')
@@ -51,8 +71,8 @@ const saved = ref(false)
 const busy = computed(() => reading.value || running.value || saving.value)
 const message = ref('')
 const exhausted = computed(() => allowance.value?.remaining === 0)
-const issue = computed(() => status.value || message.value || (exhausted.value ? 'exhausted' : ''))
-const blocked = computed(() => !file.value || !!status.value || loading.value || exhausted.value || busy.value ||
+const issue = computed(() => modeStatus.value || message.value || (exhausted.value ? 'exhausted' : ''))
+const blocked = computed(() => !file.value || !!modeStatus.value || loading.value || exhausted.value || busy.value ||
   (mode.value === 'inpaint' && !editor.value?.painted))
 const sizeLabel = (bytes: number) => bytes >= 1048576 ? `${+(bytes / 1048576).toFixed(2)} MiB` : `${bytes.toLocaleString()} B`
 const count = (q: { remaining: number; limit: number }) => `${q.remaining}/${q.limit}`
@@ -132,6 +152,7 @@ async function run() {
         if (mask.size > allowance.value.max_bytes) { message.value = 'tooLarge'; return }
         result = await runInpaint(input, mask, signal)
       } else if (mode.value === 'face-restore') result = await runFaceRestore(input, weight.value, signal)
+      else if (mode.value === 'upscale') result = await runUpscale(input, upscaleScale.value, signal)
       else result = await runRemoveBg(input, signal)
       if (!signal.aborted) image.value = result
     }
@@ -160,7 +181,11 @@ function exportSrt() {
   <div class="media-tools wb-root" :class="{ 'is-quick': source }">
     <header v-if="!source" class="mt-head">
       <h1>{{ t('mediaTools.title') }}</h1><span class="mt-free">{{ t('mediaTools.free') }}</span>
-      <span v-if="quota && !status" class="mt-summary">{{ t('mediaTools.quota', { image: count(quota.image), stt: count(quota.stt) }) }}</span>
+      <span v-if="quota && !status" class="mt-summary">
+        {{ quota.upscale?.enabled
+          ? t('mediaTools.quotaWithUpscale', { image: count(quota.image), upscale: count(quota.upscale), stt: count(quota.stt) })
+          : t('mediaTools.quota', { image: count(quota.image), stt: count(quota.stt) }) }}
+      </span>
       <MediaToolsGuide />
     </header>
     <div v-if="!source" class="mt-nav">
@@ -203,6 +228,21 @@ function exportSrt() {
           <label v-else-if="mode === 'face-restore'">{{ t('mediaTools.strength') }} · {{ weight.toFixed(2) }}
             <input v-model.number="weight" type="range" min="0.1" max="1" step="0.05" />
           </label>
+          <template v-else-if="mode === 'upscale'">
+            <legend>{{ t('mediaTools.upscaleScale') }}</legend>
+            <div class="mt-scales">
+              <button
+                v-for="s in (quota?.upscale?.scales?.length ? quota.upscale.scales : [2, 4] as UpscaleScale[])"
+                :key="s"
+                type="button"
+                :aria-pressed="upscaleScale === s"
+                @click="upscaleScale = s"
+              >
+                {{ s === 4 ? t('mediaTools.upscaleScale4') : t('mediaTools.upscaleScale2') }}
+              </button>
+            </div>
+            <small>{{ t('mediaTools.upscaleLimitNote') }}</small>
+          </template>
           <template v-else>
             <label>{{ t('mediaTools.engine') }}
               <select v-model="engine"><option v-for="(label, value) in engines" :key="value" :value="value">{{ label }}</option></select>
@@ -223,7 +263,31 @@ function exportSrt() {
       <section class="mt-panel mt-stage" :aria-busy="reading || running">
         <div v-if="running || reading" class="mt-loading" role="status">{{ t(reading ? 'mediaTools.reading' : 'mediaTools.running') }}</div>
         <template v-if="!speech">
-          <div class="mt-pair">
+          <div v-if="mode === 'upscale' && originalUrl && outputUrl" class="mt-compare-bar">
+            <button type="button" :aria-pressed="compareMode === 'slider'" @click="compareMode = 'slider'">滑块对比</button>
+            <button type="button" :aria-pressed="compareMode === 'side'" @click="compareMode = 'side'">并排对比</button>
+            <small v-if="compareMode === 'slider'">{{ t('mediaTools.compareSlider') }}</small>
+          </div>
+          <div v-if="mode === 'upscale' && originalUrl && outputUrl && compareMode === 'slider'" class="mt-compare-stage">
+            <img :src="outputUrl" :alt="t('mediaTools.result')" class="mt-compare-base" />
+            <div class="mt-compare-clip" :style="{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }">
+              <img :src="originalUrl" :alt="t('mediaTools.original')" />
+            </div>
+            <div class="mt-compare-divider" :style="{ left: `${compareSplit}%` }" aria-hidden="true">
+              <span class="mt-compare-knob">↔</span>
+            </div>
+            <span class="mt-compare-tag is-left">{{ t('mediaTools.original') }}</span>
+            <span class="mt-compare-tag is-right">{{ upscaleScale }}x {{ t('mediaTools.result') }}</span>
+            <input
+              v-model.number="compareSplit"
+              type="range"
+              min="0"
+              max="100"
+              class="mt-compare-range"
+              :aria-label="t('mediaTools.compareSlider')"
+            />
+          </div>
+          <div v-else class="mt-pair">
             <figure>
               <figcaption>{{ t('mediaTools.original') }}</figcaption>
               <div class="mt-frame">

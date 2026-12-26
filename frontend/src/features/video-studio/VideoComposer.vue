@@ -266,6 +266,19 @@
             <textarea ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
               placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
           </label>
+          <PromptAssistantBar
+            :prompt="prompt"
+            target="video"
+            :disabled="busy || !!heldId"
+            :has-current-image="Boolean(materials?.hasUsableMaterial)"
+            :resolve-current-image="resolveComposerPrimaryImage"
+            @apply-prompt="prompt = $event"
+          />
+          <CameraPresetPicker
+            :prompt="prompt"
+            :disabled="busy || !!heldId"
+            @update-prompt="prompt = $event"
+          />
           <p v-if="tooLong" class="vs-error" role="alert">{{ promptLimit.unit === 'chars' ? `描述超过 ${promptLimit.max} 字，请缩短文字。` : `描述超过 ${promptLimit.max} 字节，请缩短文字。` }}</p>
           <VideoMaterials
             v-if="model && supportsMaterials"
@@ -414,6 +427,8 @@ import {
 } from './quote'
 import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
+import CameraPresetPicker from './CameraPresetPicker.vue'
+import PromptAssistantBar from '@/features/studio-ui/PromptAssistantBar.vue'
 import './composer.css'
 
 const props = withDefaults(defineProps<{
@@ -1487,7 +1502,40 @@ onBeforeUnmount(() => {
   picker.value?.close()
   close()
 })
-defineExpose({ open, close, useExample, applyLibraryPrompt, reuse })
+async function resolveComposerPrimaryImage(): Promise<File | null> {
+  return (await materials.value?.primaryImageFile()) ?? null
+}
+
+async function continueFromFrame(job: VideoJob, file: File, label = '尾帧', trigger?: HTMLElement) {
+  if (props.unconfirmed || props.submitting || busy.value) return
+  if (props.heldId) emit('newDraft')
+  if (canvasActive.value) emit('clearCanvasDraft')
+  materials.value?.reset()
+  digitalHumanSection.value?.reset()
+  draftCleared.value = true
+  composerMode.value = 'standard'
+  const direct = standardModels.value.find(item => item.id === job.model && (item.supports_frames || videoReferenceLimit(item, 'image') > 0))
+  const fallback = standardModels.value.find(item => item.supports_frames) ?? standardModels.value.find(item => videoReferenceLimit(item, 'image') > 0) ?? standardModels.value[0]
+  const target = direct ?? fallback
+  if (!target) {
+    notice.value = '当前没有支持图生视频的模型可用于续写，请稍后再试。'
+    open(trigger)
+    return
+  }
+  choose(target)
+  if (!isAutomatic(target) && secondsOptions(target).includes(job.seconds)) seconds.value = job.seconds
+  if (job.size && target.sizes.includes(job.size)) size.value = job.size
+  await nextTick()
+  const attached = await materials.value?.setFirstFrameFile(file)
+  prompt.value = ''
+  notice.value = attached
+    ? `已提取上一条成片的${label}并自动载入首帧，直接描述下一段镜头剧情即可无缝续拍。`
+    : `已切换至 ${videoModelDisplayName(target.id)}，但未能自动载入${label}，请手动检查首帧素材。`
+  open(trigger)
+  void nextTick(() => promptInput.value?.focus())
+}
+
+defineExpose({ open, close, useExample, applyLibraryPrompt, reuse, continueFromFrame })
 </script>
 
 <style scoped>

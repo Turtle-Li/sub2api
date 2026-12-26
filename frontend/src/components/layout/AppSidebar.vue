@@ -918,6 +918,22 @@ const DigitalHumanIcon = {
     ),
 }
 const MediaToolsIcon = { render: () => h(Icon, { name: 'sparkles' }) }
+const AudioStudioIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.65' },
+      [
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M9 18V5l12-2v13',
+        }),
+        h('circle', { cx: '6', cy: '18', r: '3' }),
+        h('circle', { cx: '18', cy: '16', r: '3' }),
+      ]
+    ),
+}
 const CreativeCanvasIcon = {
   render: () =>
     h(
@@ -972,6 +988,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/image-studio', label: '生图工作台', icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/video-studio?mode=digital_human', label: '数字人工作台', icon: DigitalHumanIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
+    { path: '/audio-studio', label: t('nav.audioStudio'), icon: AudioStudioIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
     { path: '/media-tools', label: t('nav.mediaTools'), icon: MediaToolsIcon, hideInSimpleMode: true },
     { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },

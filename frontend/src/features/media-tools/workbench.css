@@ -50,6 +50,19 @@
 .mt-swatches { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .mt-swatches button { justify-content: flex-start; font-size: 12px; padding: 8px; }
 .mt-swatches span { width: 19px; height: 19px; border: 1px solid var(--lg-border); border-radius: 5px; }
+.mt-scales { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mt-scales button { font-size: 12.5px; padding: 9px 10px; }
+.mt-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mt-compare-bar button { padding: 5px 11px; font-size: 12.5px; }
+.mt-compare-stage { position: relative; min-height: clamp(280px, 46vh, 520px); max-height: 60vh; display: flex; align-items: center; justify-content: center; background: var(--lg-field); border: 1px solid var(--lg-border); border-radius: 12px; overflow: hidden; user-select: none; }
+.mt-compare-base, .mt-compare-clip img { display: block; width: 100%; height: 100%; max-height: 60vh; object-fit: contain; pointer-events: none; }
+.mt-compare-clip { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.mt-compare-divider { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 10px rgb(0 0 0 / 45%); transform: translateX(-1px); pointer-events: none; }
+.mt-compare-knob { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 999px; background: var(--lg-surface-elevated); color: var(--lg-ink); border: 1.5px solid #fff; box-shadow: 0 4px 12px rgb(0 0 0 / 35%); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+.mt-compare-tag { position: absolute; top: 10px; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: rgb(15 23 42 / 72%); color: #fff; pointer-events: none; }
+.mt-compare-tag.is-left { left: 10px; }
+.mt-compare-tag.is-right { right: 10px; }
+.mt-compare-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
 .mt-run { min-height: 44px; }
 .mt-progress strong { float: right; }
 .mt-progress progress { display: block; width: 100%; height: 6px; margin-top: 8px; appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--lg-border); }

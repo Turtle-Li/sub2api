@@ -17,6 +17,8 @@ export interface CanvasAudioMetadata {
   readonly prompt?: string
   readonly mood?: string
   readonly instrumental?: boolean
+  readonly lyrics?: string
+  readonly vocal_gender?: 'm' | 'f' | ''
   readonly node_id?: string
   readonly billable_chars?: number
   readonly preset_tag?: string
@@ -79,6 +81,7 @@ export interface AudioStudioBGMPayload {
   readonly duration_sec?: number
   readonly instrumental?: boolean
   readonly lyrics?: string
+  readonly vocal_gender?: 'm' | 'f' | ''
   readonly board_id?: string
   readonly title?: string
   readonly request_id?: string
@@ -161,6 +164,7 @@ export interface AudioStudioPresetTrack {
 export interface AudioStudioCatalog {
   readonly tts_enabled: boolean
   readonly bgm_enabled: boolean
+  readonly vocal_song_enabled?: boolean
   readonly models: readonly AudioStudioModel[]
   readonly system_voices: readonly AudioStudioVoiceOption[]
   readonly custom_voices: readonly AudioStudioVoiceOption[]
