@@ -1,5 +1,6 @@
 <template>
   <AppLayout compact>
+    <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
     <div ref="host" />
     <Teleport v-if="toolTarget" :to="toolTarget.element">
       <MediaToolsMenu image studio @select="openMediaTool" />
@@ -37,6 +38,8 @@ import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
+import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
+import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
 
 const host = ref<HTMLElement>()
 const toolTarget = shallowRef<{ element: HTMLSpanElement; original: StudioOriginal; owner: number } | null>(null)
@@ -55,6 +58,7 @@ const canvasEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.creativeC
 const canvasDialogOpen = ref(false)
 const canvasPayload = shallowRef<AddToCanvasPayload | null>(null)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
+const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
 let root: Root | undefined
 
 function closeCanvasDialog() {
@@ -120,7 +124,10 @@ function render() {
     onSaveAsset: (original: StudioOriginal) => openSaveAsset(userId, original),
   }) : null)
 }
-onMounted(() => { if (host.value) { root = createRoot(host.value); render() } })
+onMounted(() => {
+  libraryHandoff.value = consumeLibraryWorkbenchHandoff()
+  if (host.value) { root = createRoot(host.value); render() }
+})
 watch([() => auth.user?.id, videoEnabled, canvasEnabled], ([nextUser, , nextCanvas], [prevUser]) => {
   if (!nextCanvas || !nextUser || nextUser !== prevUser) closeCanvasDialog()
   if (nextUser !== prevUser) { quick.value = null; toolTarget.value = null }

@@ -1292,6 +1292,11 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     desc: isEn ? 'Voices, turnarounds & digital humans' : '声纹 · 角色三视图 · 数字人底片',
     to: '/assets',
   })
+  studioChildren.push({
+    label: isEn ? 'Inspiration Library' : '灵感与实测库',
+    desc: isEn ? 'Visual cases, skills & playbooks' : '视觉案例、Skill 与实战拆解',
+    to: '/library',
+  })
   if (isFeatureFlagEnabled(FeatureFlags.playground)) {
     studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
   }
@@ -1365,6 +1370,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/creative-canvas') ||
         p.startsWith('/media-tools') ||
         p.startsWith('/assets') ||
+        p.startsWith('/library') ||
         p.startsWith('/batch-image') ||
         p.startsWith('/playground'),
       children: studioChildren,

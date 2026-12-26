@@ -52,6 +52,8 @@
         @menu-opened="stageRef?.closeContextMenu()"
       />
 
+      <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
+
       <div v-if="editor.conflict.value" class="cc-banner" role="alert">
         <span>此画布在另一处更新 · 本次修改已保留，未覆盖服务端新版本。</span>
         <button type="button" class="cc-btn is-sm" :disabled="editor.busy.value || editor.saving.value" @click="handleReloadBoard">
@@ -609,11 +611,14 @@ import {
   type BatchRenderStartInput,
 } from '@/features/creative-canvas/useCanvasBatchRender'
 import { useCanvasEditor } from '@/features/creative-canvas/useCanvasEditor'
+import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
+import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const editor = useCanvasEditor()
+const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
 
 const posterCache = shallowRef(createVideoPosterCache())
 const durations = createWorkspaceDurationStore()
@@ -2223,6 +2228,7 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
 onBeforeRouteLeave(async () => await confirmDiscardIfDirty())
 
 onMounted(() => {
+  libraryHandoff.value = consumeLibraryWorkbenchHandoff()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
   window.addEventListener('beforeunload', onBeforeUnload)

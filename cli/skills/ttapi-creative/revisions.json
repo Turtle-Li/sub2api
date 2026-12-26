@@ -66,6 +66,12 @@
       "template_sha256": "3ee700eec306153be2a2e4c44fbdbcc596fd062ba4901c0efe2ee4ff71d29096",
       "summary": "随 CLI 2.2.12 开放数字人 Aria 动画/虚拟角色参考视频输入（≥2s，不支持真人视频），同步更新数字人选型矩阵与调用示例",
       "breaking": false
+    },
+    {
+      "revision": 12,
+      "template_sha256": "88416bcd8c1ca20536422066f6fbdbeccc57b9e570e9bf79a1fde39ab250c181",
+      "summary": "随 CLI 2.2.13 新增灵感与实测库检索、参考素材下载及第三方 Skill 安装预检和零安装指南",
+      "breaking": false
     }
   ]
 }

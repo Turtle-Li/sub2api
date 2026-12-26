@@ -290,6 +290,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/library/:tab(skills|ads|aso|playbooks|directions)?',
+    name: 'Library',
+    component: () => import('@/views/user/LibraryView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: '灵感与实测库'
+    }
+  },
+  {
     path: '/batch-image',
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',

@@ -62,6 +62,7 @@ type Handlers struct {
 	MCPOAuth         *MCPOAuthHandler
 	CLIOAuth         *CLIOAuthHandler
 	MediaTools       *MediaToolsHandler
+	Library          *LibraryHandler
 	MediaActivity    *MediaActivityHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler

@@ -116,6 +116,7 @@ type Config struct {
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageUpscale            ImageUpscaleConfig            `mapstructure:"image_upscale"`
 	MediaTools              MediaToolsConfig              `mapstructure:"media_tools"`
+	Library                 LibraryConfig                 `mapstructure:"library"`
 	DigitalHuman            DigitalHumanConfig            `mapstructure:"digital_human"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
@@ -424,6 +425,15 @@ const ImageUpscaleAliyunHostAgentSocket = "/run/sub2api-upscale-vault/aliyun/pub
 
 // ImageUpscaleColabHostAgentSocket is the fixed socket for the scheduler token.
 const ImageUpscaleColabHostAgentSocket = "/run/sub2api-upscale-vault/colab/public.sock"
+
+type LibraryConfig struct {
+	Enabled         bool   `mapstructure:"enabled"`
+	CatalogBaseURL  string `mapstructure:"catalog_base_url"`
+	MediaBaseURL    string `mapstructure:"media_base_url"`
+	LocalDir        string `mapstructure:"local_dir" json:"-"`
+	CacheTTLSeconds int    `mapstructure:"cache_ttl_seconds"`
+	HTTPTimeoutSec  int    `mapstructure:"http_timeout_sec"`
+}
 
 type MediaToolsConfig struct {
 	Enabled               bool   `mapstructure:"enabled"`
@@ -2891,6 +2901,12 @@ func setDefaults() {
 	viper.SetDefault("batch_image.delivery_cdn_base_url", "")
 	viper.SetDefault("batch_image.delivery_cdn_auth_key", "")
 	viper.SetDefault("batch_image.delivery_cdn_expire_offset_seconds", 0)
+	viper.SetDefault("library.enabled", false)
+	viper.SetDefault("library.catalog_base_url", "")
+	viper.SetDefault("library.media_base_url", "")
+	viper.SetDefault("library.local_dir", "")
+	viper.SetDefault("library.cache_ttl_seconds", 300)
+	viper.SetDefault("library.http_timeout_sec", 15)
 	viper.SetDefault("media_tools.enabled", false)
 	viper.SetDefault("media_tools.base_url", "")
 	viper.SetDefault("media_tools.api_key", "")

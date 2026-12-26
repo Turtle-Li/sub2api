@@ -1,5 +1,6 @@
 <template>
   <AppLayout compact>
+    <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
     <VideoWorkspace
       v-if="auth.isAuthenticated && auth.user && !sessionChanged"
       :key="auth.user.id"
@@ -27,10 +28,13 @@ import { clearCachedVideoModels } from '@/features/video-studio/catalogueCache'
 import { clearImage } from '@/features/video-studio/source'
 import VideoWorkspace from '@/features/video-studio/VideoWorkspace.vue'
 import { useAuthStore } from '@/stores/auth'
+import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
+import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
 
 const auth = useAuthStore()
 const sessionChanged = ref(false)
 const aiGuide = ref<InstanceType<typeof StudioAgentGuide> | null>(null)
+const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
 watch(() => auth.user?.id, (nextId, prevId) => {
   if (prevId !== undefined && nextId !== prevId) {
     clearCachedVideoModels(prevId)
@@ -49,6 +53,9 @@ function onStorage(e: StorageEvent) {
     sessionChanged.value = true
   }
 }
-onMounted(() => window.addEventListener('storage', onStorage))
+onMounted(() => {
+  libraryHandoff.value = consumeLibraryWorkbenchHandoff()
+  window.addEventListener('storage', onStorage)
+})
 onBeforeUnmount(() => window.removeEventListener('storage', onStorage))
 </script>

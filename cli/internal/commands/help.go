@@ -10,6 +10,18 @@ import (
 	"strings"
 )
 
+const libraryHelpText = `Inspiration and field-tested resources (account:read):
+  ttapi library meta [--json]
+  ttapi library search [query] [--tab skills|ads|aso|playbooks|directions] [--cat CAT] [--tag TAG] [--tier T1|T2] [--worth] [--ab] [--kind KIND] [--badge BADGE] [--limit N] [--page N] [--json]
+  ttapi library show <ref_id> [--json]
+  ttapi library install <skill:slug> [--host claude|codex|cursor|auto] [--zero-prompt] [--out FILE] [--dry-run] [--json]
+  ttapi library fetch <ref_id> --out DIR [--include-video] [--json]
+
+Use install --dry-run to inspect the exact npx command first. --zero-prompt prints
+the prompt or saves it to --out FILE without executing an installer. Fetch saves
+metadata, Markdown and same-origin images; videos are opt-in. Existing files are not overwritten.
+`
+
 const toolsHelpText = `Free media tools (shared daily quota; no wallet charge):
   ttapi tools quota [--json]
   ttapi tools remove-bg --image FILE --out PNG [--json]

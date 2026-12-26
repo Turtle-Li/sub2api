@@ -31,6 +31,15 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 	apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config,
 	stepUp middleware.StepUpAuthMiddleware, bridges ...*middleware.ExtBridgeProxy) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	if h.Library != nil {
+		library := authenticated.Group("/library")
+		library.GET("/meta", h.Library.Meta)
+		library.GET("/items", h.Library.ListItems)
+		library.GET("/items/:id", h.Library.GetItem)
+		if h.Library.LocalMode() {
+			library.GET("/media/*filepath", h.Library.Media)
+		}
+	}
 	if h.MediaTools != nil {
 		var limit int64
 		if cfg != nil {

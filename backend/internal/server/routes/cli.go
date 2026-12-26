@@ -149,6 +149,12 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 }
 func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config) {
 	account := g.Group("", middleware.RequireCLIScope(useraccess.AccountRead))
+	if h.Library != nil {
+		library := account.Group("/library")
+		library.GET("/meta", h.Library.Meta)
+		library.GET("/items", h.Library.ListItems)
+		library.GET("/items/:id", h.Library.GetItem)
+	}
 	account.GET("/me", h.CLIOAuth.Me)
 	account.GET("/capabilities", h.CLIOAuth.Capabilities)
 	account.GET("/director/capabilities", h.CLIOAuth.CLIDirectorCapabilities(h.OpenAIGateway))

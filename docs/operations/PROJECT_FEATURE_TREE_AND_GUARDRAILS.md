@@ -103,6 +103,10 @@ sub2api-src/
 │   ├── 4g. 免费媒体工具箱（Free Media Tools）：handler/media_tools.go、service/media_tools{,_quota}.go，三入口共用用户额度，独立于付费调度和钱包
 │   │     └── Web：frontend/src/views/user/MediaToolsView.vue、api/mediaTools.ts、features/media-tools/；生图详情和画布检查器共用单一分层菜单和原地弹窗
 │   │     └── CLI 2.2.11：cli/internal/commands/tools.go、ttapi guide --topic tools，在线与离线 Skill revision 10 同步
+│   ├── 4h. 灵感与实测库（Inspiration Library，/library）：登录可见的视觉实测画廊（Skills / Ads / ASO / Playbooks / Directions）
+│   │     ├── Core：backend/internal/{config/config.go(LibraryConfig),service/library.go,handler/library.go,server/routes/{user,cli}.go}（Web JWT /api/v1/library/* 与 CLI OAuth /api/v1/cli/v1/library/* 只读，AccountRead 权限，无 DB 迁移）
+│   │     ├── Web：frontend/src/{api/library.ts,views/user/LibraryView.vue,features/library/{formatters.ts,handoff.ts,LibraryMedia.vue,LibraryDetailModal.vue,LibraryHandoffBanner.vue}}，挂入 AppHeader/AppSidebar studio 分组与三大创作工作台交接条
+│   │     └── CLI 2.2.13：cli/internal/commands/library.go（meta/search/show/install/fetch）、cli/skills/ttapi-creative/topics/library.md 与后端 cli_skill_topics/library.md 字节一致（Skill revision 12）
 │   └── 4f. Digital Assets 资产库（asset://）、MediaCloud 留存清理与媒体活动观测
 │         ├── Core：backend/internal/server/routes/team_workspace.go（/api/v1/assets/*）, gateway.go（/v1/digital-assets/*）, handler/{digital_asset*,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,media_cloud,media_activity_repo}.go
 │         ├── 核心表：digital_assets, digital_asset_items, digital_asset_shares, user_digital_asset_policies, media_activity_logs（按月分区）, media_activity_hourly
@@ -142,6 +146,14 @@ sub2api-src/
 - `MEDIA_TOOLS_ENABLED=false` 默认关闭；`MEDIA_TOOLS_BASE_URL` 仅指向可信服务，`MEDIA_TOOLS_API_KEY_FILE` 优先于 `MEDIA_TOOLS_API_KEY`，禁止将密钥类配置加入发布透传列表。`MEDIA_TOOLS_REQUEST_TIMEOUT_SECONDS=120`、`MEDIA_TOOLS_MAX_CONCURRENT=1`、`MEDIA_TOOLS_MAX_QUEUE=6` 为单进程保护，多副本不能视为同一个信号量。`MEDIA_TOOLS_MAX_IMAGE_BYTES=16777216`（每个图片/蒙版）、`MEDIA_TOOLS_MAX_AUDIO_BYTES=26214400`。关闭开关即可停止新处理。
 - `MEDIA_TOOLS_IMAGE_DAILY_LIMIT=20`（三种图片合计）、`MEDIA_TOOLS_STT_DAILY_LIMIT=10`，`MEDIA_TOOLS_PER_MINUTE_LIMIT=6` 跨工具共享。按用户在 Redis 原子预占 `media_tools:quota:{image|stt}:用户:YYYYMMDD` 和 `media_tools:rl:min:用户:Unix分钟`，北京时间零点重置，日键额外保留一小时，分钟键 90 秒。先验参再排队，满队列不预占；上游传输失败、5xx 退原日键，不退分钟计数。Redis 故障拒绝，只有未注入 Redis 的本地环境用进程内计数。
 
+### 4h. 灵感与实测库（`/library`）契约
+
+- 强制登录门禁：Web 路由 `/library/:tab(skills|ads|aso|playbooks|directions)?`（`meta.requiresAuth: true`）与后端 `GET /api/v1/library/{meta,items,items/:id}` 均要求用户 JWT；CLI 路由 `GET /api/v1/cli/v1/library/{meta,items,items/:id}` 仅要求 `useraccess.AccountRead` 只读权限，绝不触发计费/钱包写操作。
+- 零硬编码存储域名：`LIBRARY_ENABLED=false` 默认关闭；通过 `LIBRARY_CATALOG_BASE_URL`、`LIBRARY_MEDIA_BASE_URL`、`LIBRARY_LOCAL_DIR`、`LIBRARY_CACHE_TTL_SECONDS`（默认 300）、`LIBRARY_HTTP_TIMEOUT_SEC`（默认 15）注入。严禁在源码、默认值或测试中硬编码生产 R2 域名或桶名（受 `TestArchitectureGuardNoHardcodedProdStorageHosts` 守卫）。生产蓝绿发布通过 `SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS` 放行 `LIBRARY_*` 非敏感命名空间，但明确禁止透传 `LIBRARY_LOCAL_DIR`。仅本地目录模式暴露鉴权只读媒体预览 `/api/v1/library/media/*filepath`（严格防路径穿越与符号链接逃逸，响应附加 `Content-Security-Policy: sandbox`）。
+- 请求与缓存边界：规范 ID 严格匹配 `^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$`；目录单响应上限 16 MiB、Markdown 正文上限 1 MiB；缓存击穿由 singleflight 防护；错误响应不泄露上游诊断信息。
+- CLI 安全执行边界：`ttapi library install` 默认仅放行白名单 `^npx skills(?:@latest)? add <owner>/<repo>(?: --skill <name>)?$`，通过 `exec.CommandContext("npx", argv...)` 无 shell 参数数组执行，其余命令严格拒绝并引导 `--zero-prompt`；`ttapi library fetch` 仅允许下载与 `media_base_url` 同源的公开 HTTPS 媒体，拒绝重定向、路径穿越和携带 OAuth 凭据，默认跳过视频且不覆盖已有文件。
+- 前端与工作台流转：点击「送入工作台」写入一次性 `sessionStorage['ttapi:library-handoff:v1']`（含 `ref_id/title/tab/prompt/reference_image_urls`）并附带 `?from_library=<ref_id>` 跳转至 `/image-studio`、`/video-studio` 或 `/creative-canvas`，由目标页 `LibraryHandoffBanner` 消费展示并清空。
+
 ## 三、「改什么必须同步检查什么」防踩坑联动矩阵
 
 每次准备改代码、加新功能或做发布前，按改动类型对照下表逐项核对，避免撞上隐藏限制：
@@ -149,6 +161,7 @@ sub2api-src/
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
 | 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
+| **灵感与实测库（`/library`）频道、字段或存储配置** | ① 核对后端 `service/library.go`、`frontend/src/api/library.ts`、`features/library/formatters.ts` 与 CLI `commands/library.go` 四端契约一致；② 严禁在业务代码中硬编码 R2 生产桶名或域名；③ 改 CLI 同步过 `check-version-bump.sh` 与 `cli_skill_sync_test.go`；④ 线上启用时需确认 `LIBRARY_*` 非敏感变量已随发布配置正确注入容器（不混用已备案国内域名） | 卡片指标空显示、架构守卫阻断、CLI 路由失配或线上配置未透传导致页面显示“尚未开启” |
 | **团队扣费或新增媒体结算入口** | 核对冻结捕获、即时直扣、人工确认及网关专用归因；联查成员预算、钱包流水、总览 Top 5、报表和 CSV。新增 `ref_type` 要核对计费模式、任务元数据、去重键及历史投影范围。 | 只记账不归因会漏统；网关重复投影会双算。 |
 | 数字人活动 / 算力 | CLI 与 Web 首次认领、终态、补偿、筛选及 UTC 小时统计使用 `digital_human=7`；蓝绿兼容旧视频 2。只有管理员详情可以单次 GET Colab status，列表只读库；用户不查调度表且剥离整个 `digital_human_dispatch`。 | 混算视频、重复记账、列表触发 N 次探测或向用户泄露渠道与机器 |
 | **CLI OAuth 刷新** | 先上 `fork_202612241930_cli_oauth_refresh_recovery.sql` 和 Core，再分发 CLI 2.2.8。Metadata 声明 `refresh_recovery_supported`；`refresh_attempt_id` 仅刷新表单可传（16–128 位 ASCII 字母、数字、点、下划线、短横线）。Access 12 小时，提前 5 分钟刷新；成功刷新续 30 天，不超过授权创建后 180 天。 | 旧 Core 不识别恢复，重试会触发整族吊销；普通 API 请求只更新使用时间，不续期。 |

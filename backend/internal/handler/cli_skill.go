@@ -27,7 +27,7 @@ var cliSkillRevisionsJSON []byte
 //go:embed cli_skill_topics/*.md
 var cliSkillTopicsFS embed.FS
 
-var cliSkillTopics = []string{"director", "media", "digital_human", "audio", "canvas", "tools"}
+var cliSkillTopics = []string{"director", "media", "digital_human", "audio", "canvas", "tools", "library"}
 
 type cliSkillRevision struct {
 	Revision       int    `json:"revision"`

@@ -17,7 +17,7 @@ import (
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "2.2.12"
+	CLILatestVersionFallback = "2.2.13"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "2.2.3"
 	defaultCLIDistDir      = "/app/cli-dist"
@@ -396,7 +396,7 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 				"严禁读取、打印、上传或复制 credentials.json、device-pending.json 或任何令牌；严禁向外部签名 URL 发送 Authorization 头。",
 				"director、video、audio_tts、audio_bgm、voice_enroll 仅支持永久余额，仅 llm 与 image 支持赠金；当 ttapi me 的 billing_mode 为 team 时，permanent_balance 仅代表个人余额（为 0 属正常），严禁据此判断余额不足，实际可支付状态以 billing_context 与 quote.billing 为准。",
 				"遇到 poll_only 或提交后超时结果不明时，严禁更换 Idempotency-Key 或 request_id 重提。",
-				"生图画幅、视频规格与并发上限（默认单并发）一律以 capabilities 实时返回为准，不凭旧记忆硬填；制作数字人前必先执行 ttapi guide --topic digital_human 引导用户走“实拍底片或生图→AI视频口播底片→对口型”标准流程，其他专题按需执行 ttapi guide --topic <director|media|audio|canvas>。",
+				"生图画幅、视频规格与并发上限（默认单并发）一律以 capabilities 实时返回为准，不凭旧记忆硬填；制作数字人前必先执行 ttapi guide --topic digital_human 引导用户走“实拍底片或生图→AI视频口播底片→对口型”标准流程，其他专题按需执行 ttapi guide --topic <director|media|audio|canvas|tools|library>。",
 				"CLI 支持删除自己的画布、画布音频资产与个人声纹（删除声纹会同步向上游清理；团队声纹不可经 CLI 删除），执行删除前必须先向用户确认目标与影响。",
 			},
 		},

@@ -27,7 +27,7 @@ const maxSize = 64 << 10
 
 var errTooLarge = errors.New("skill exceeds 64 KiB")
 var errUnavailable = errors.New("skill service unavailable")
-var Topics = []string{"director", "media", "digital_human", "audio", "canvas", "tools"}
+var Topics = []string{"director", "media", "digital_human", "audio", "canvas", "tools", "library"}
 
 type ledger struct {
 	MinRevision int `json:"min_revision"`

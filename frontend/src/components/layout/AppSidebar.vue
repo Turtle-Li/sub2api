@@ -852,6 +852,20 @@ const flagVideoStudio = makeSidebarFlag(FeatureFlags.videoStudio)
 const flagCreativeCanvas = makeSidebarFlag(FeatureFlags.creativeCanvas)
 const flagTeamWorkspace = makeSidebarFlag(FeatureFlags.teamWorkspace)
 const flagPlayground = makeSidebarFlag(FeatureFlags.playground)
+const LibraryGalleryIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
+      [
+        h('rect', { x: '3', y: '3.5', width: '7.5', height: '7.5', rx: '1.75' }),
+        h('rect', { x: '13.5', y: '3.5', width: '7.5', height: '7.5', rx: '1.75' }),
+        h('rect', { x: '3', y: '13.5', width: '7.5', height: '7.5', rx: '1.75' }),
+        h('rect', { x: '13.5', y: '13.5', width: '7.5', height: '7.5', rx: '1.75' })
+      ]
+    )
+}
+
 const MembershipIcon = { render: () => h(Icon, { name: 'badge' }) }
 const RewardsCheckinIcon = {
   render: () =>
@@ -955,6 +969,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
     { path: '/media-tools', label: t('nav.mediaTools'), icon: MediaToolsIcon, hideInSimpleMode: true },
     { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },
+    { path: '/library', label: '灵感与实测库', icon: LibraryGalleryIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     ...channelNavItems(),
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
@@ -999,7 +1014,8 @@ function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
     itemPath === '/video-studio?mode=digital_human' ||
     itemPath === '/creative-canvas' ||
     itemPath === '/media-tools' ||
-    itemPath === '/assets'
+    itemPath === '/assets' ||
+    itemPath === '/library'
   ) {
     return 'studio'
   }
@@ -1040,6 +1056,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/creative-canvas': ['画布', 'Canvas'],
     '/media-tools': ['工具', 'Tools'],
     '/assets': ['资产', 'Assets'],
+    '/library': ['灵感', 'Library'],
     '/batch-image': ['批量', 'Batch'],
     '/usage': ['用量', 'Usage'],
     '/available-channels': ['渠道', 'Routes'],

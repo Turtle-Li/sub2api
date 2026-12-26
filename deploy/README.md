@@ -72,9 +72,9 @@ Only non-secret application namespaces (`FEATURE_*`, `APP_FEATURE_*`,
 `VIDEO_STUDIO_*`, `CC_VIDEO_*`, `MEDIA_*`, `CANVAS_*`, `CLI_*`,
 `BATCH_IMAGE_*`, `BILLING_*`, `CONCURRENCY_*`, `RATE_LIMIT_*`, `PRICING_*`,
 `DASHBOARD_*`, `OPS_*`, `LOG_*`, `GEMINI_*`, `IDEMPOTENCY_*`,
-`USAGE_CLEANUP_*`) are eligible. Never list credentials, host controls, or
+`USAGE_CLEANUP_*`, `LIBRARY_*`) are eligible. Never list credentials, host controls, or
 separately managed profiles (`BATCH_IMAGE_DELIVERY_*`, `BATCH_IMAGE_SHANGHAI_*`,
-Vault references, sockets, etc.), which retain their own validation.
+`LIBRARY_LOCAL_DIR`, Vault references, sockets, etc.), which retain their own validation.
 Missing, empty, multiline, duplicate or forbidden entries abort release. Listed
 values replace inherited values and must match on reuse. Removing a name stops
 overriding it, not inheriting it: explicitly disable a feature before delisting.
