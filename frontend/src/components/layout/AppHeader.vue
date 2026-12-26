@@ -45,6 +45,12 @@
                 :class="{ 'is-active': tab.active }"
               >
                 <span>{{ tab.label }}</span>
+                <span
+                  v-if="tab.badge"
+                  class="ml-1 rounded-full border border-emerald-400/35 bg-emerald-400/15 px-1.5 py-[1px] font-mono text-[9px] font-semibold leading-none tracking-[0.04em] text-emerald-300"
+                >
+                  {{ tab.badge }}
+                </span>
                 <ReminderBadge
                   v-if="topNavTabReminderCount(tab) > 0"
                   :count="topNavTabReminderCount(tab)"
@@ -1265,6 +1271,7 @@ interface TopNavChild {
 interface TopNavTab {
   key: string
   label: string
+  badge?: string
   to: string | { path: string; query?: Record<string, string> }
   active: boolean
   children?: TopNavChild[]
@@ -1292,14 +1299,32 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     desc: isEn ? 'Voices, turnarounds & digital humans' : '声纹 · 角色三视图 · 数字人底片',
     to: '/assets',
   })
-  studioChildren.push({
-    label: isEn ? 'Inspiration Library' : '灵感与实测库',
-    desc: isEn ? 'Visual cases, skills & playbooks' : '视觉案例、Skill 与实战拆解',
-    to: '/library',
-  })
   if (isFeatureFlagEnabled(FeatureFlags.playground)) {
     studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
   }
+
+  const libraryChildren: TopNavChild[] = [
+    {
+      label: isEn ? 'Tested Design Skills' : '设计 Skill 实测库',
+      desc: isEn ? '735+ skills with 60fps ON/OFF clips' : '735+ 实测对比 · 动态预览与一键安装',
+      to: '/library/skills',
+    },
+    {
+      label: isEn ? 'Viral Video Ads' : '爆款广告原片库',
+      desc: isEn ? '1,606 short-video & evergreen ad breakdowns' : '1,606 爆款原片 · 钩子结构与复刻配方',
+      to: '/library/ads',
+    },
+    {
+      label: isEn ? 'ASO App Screens' : '商店页设计 & ASO',
+      desc: isEn ? '788 App Store galleries at 1290×2796' : '788 款应用三连屏高清截图与拆解',
+      to: '/library/aso',
+    },
+    {
+      label: isEn ? 'Growth Playbooks' : '实战指南 & 方向',
+      desc: isEn ? '148 visual, ad & product growth guides' : '148 篇选品、创意与增长指南',
+      to: '/library/playbooks',
+    },
+  ]
 
   const modelsChildren: TopNavChild[] = []
   if (modelPlazaEnabled.value) {
@@ -1370,10 +1395,17 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/creative-canvas') ||
         p.startsWith('/media-tools') ||
         p.startsWith('/assets') ||
-        p.startsWith('/library') ||
         p.startsWith('/batch-image') ||
         p.startsWith('/playground'),
       children: studioChildren,
+    },
+    {
+      key: 'library',
+      label: isEn ? 'Library' : '灵感库',
+      badge: 'NEW',
+      to: '/library',
+      active: p.startsWith('/library'),
+      children: libraryChildren,
     },
   ]
 

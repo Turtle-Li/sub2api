@@ -1365,6 +1365,14 @@ function useExample(trigger: HTMLElement) {
   if (!props.heldId && !busy.value && !prompt.value.includes(props.example)) prompt.value = [prompt.value.trimEnd(), props.example].filter(Boolean).join('\n')
   open(trigger)
 }
+function applyLibraryPrompt(text: string, force = false): boolean {
+  const clean = text.trim()
+  if (!clean || props.heldId || busy.value || canvasActive.value) return false
+  if (!force && prompt.value.trim()) return false
+  prompt.value = clean
+  void nextTick(() => promptInput.value?.focus())
+  return true
+}
 function clearDraft() {
   draftCleared.value = true
   materials.value?.reset()
@@ -1479,7 +1487,7 @@ onBeforeUnmount(() => {
   picker.value?.close()
   close()
 })
-defineExpose({ open, close, useExample, reuse })
+defineExpose({ open, close, useExample, applyLibraryPrompt, reuse })
 </script>
 
 <style scoped>

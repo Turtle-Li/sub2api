@@ -427,6 +427,9 @@ const ImageUpscaleAliyunHostAgentSocket = "/run/sub2api-upscale-vault/aliyun/pub
 const ImageUpscaleColabHostAgentSocket = "/run/sub2api-upscale-vault/colab/public.sock"
 
 type LibraryConfig struct {
+	RecommendAPIURL string `mapstructure:"recommend_api_url" json:"-"`
+	RecommendAPIKey string `mapstructure:"recommend_api_key" json:"-"`
+	RecommendModel  string `mapstructure:"recommend_model"`
 	Enabled         bool   `mapstructure:"enabled"`
 	CatalogBaseURL  string `mapstructure:"catalog_base_url"`
 	MediaBaseURL    string `mapstructure:"media_base_url"`
@@ -2907,6 +2910,9 @@ func setDefaults() {
 	viper.SetDefault("library.local_dir", "")
 	viper.SetDefault("library.cache_ttl_seconds", 300)
 	viper.SetDefault("library.http_timeout_sec", 15)
+	viper.SetDefault("library.recommend_api_url", "")
+	viper.SetDefault("library.recommend_api_key", "")
+	viper.SetDefault("library.recommend_model", "")
 	viper.SetDefault("media_tools.enabled", false)
 	viper.SetDefault("media_tools.base_url", "")
 	viper.SetDefault("media_tools.api_key", "")

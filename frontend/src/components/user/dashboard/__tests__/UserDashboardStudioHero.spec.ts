@@ -1,14 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import UserDashboardStudioHero from '../UserDashboardStudioHero.vue'
 import { BRAND_MEDIA } from '@/config/brandMedia'
 
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    locale: { value: 'zh' },
-    t: (key: string) => key,
-  }),
+const mockGetLibraryMeta = vi.fn()
+const mockListLibraryItems = vi.fn()
+
+vi.mock('@/api/library', () => ({
+  getLibraryMeta: (...args: unknown[]) => mockGetLibraryMeta(...args),
+  listLibraryItems: (...args: unknown[]) => mockListLibraryItems(...args),
 }))
+
+vi.mock('vue-i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-i18n')>()
+  return {
+    ...actual,
+    useI18n: () => ({
+      locale: { value: 'zh' },
+      t: (key: string) => key,
+    }),
+  }
+})
 
 const mockAuthStore = {
   user: {
@@ -50,6 +62,10 @@ vi.mock('@/utils/featureFlags', () => ({
 describe('UserDashboardStudioHero', () => {
   beforeEach(() => {
     mockAuthStore.user.frozen_balance = 3.5
+    mockGetLibraryMeta.mockReset()
+    mockListLibraryItems.mockReset()
+    mockGetLibraryMeta.mockResolvedValue({ enabled: false, counts: {} })
+    mockListLibraryItems.mockResolvedValue({ enabled: false, tab: 'skills', total: 0, page: 1, page_size: 4, has_more: false, items: [] })
   })
 
   it('renders clean studio showcase and direct CLI/Team entries without placeholder command snippets', () => {
@@ -98,5 +114,80 @@ describe('UserDashboardStudioHero', () => {
     expect(playgroundImg.exists()).toBe(true)
     expect(playgroundImg.attributes('src')).toBe(BRAND_MEDIA.scenePlayground)
     expect(playgroundImg.attributes('src')).not.toBe(BRAND_MEDIA.sceneAudio)
+    // Library showcase stays hidden when disabled
+    expect(wrapper.find('[data-test="dashboard-library-showcase"]').exists()).toBe(false)
+  })
+
+  it('renders live inspiration library showcase with channel switching when LIBRARY_ENABLED=true', async () => {
+    mockGetLibraryMeta.mockResolvedValue({
+      enabled: true,
+      counts: { skills: 735, ads: 1606, aso: 788, playbooks: 58, directions: 90 },
+    })
+    mockListLibraryItems.mockImplementation(async (params: { tab: string }) => {
+      if (params.tab === 'ads') {
+        return {
+          enabled: true,
+          tab: 'ads',
+          total: 1606,
+          page: 1,
+          page_size: 4,
+          has_more: true,
+          items: [
+            {
+              id: 'ad:viral-hook',
+              title: '3秒反差开场带货短视频',
+              platform: 'tiktok',
+              plays: 420000,
+              media_urls: { thumb: 'https://cdn.example.test/ad.jpg', video: 'https://cdn.example.test/ad.mp4' },
+            },
+          ],
+        }
+      }
+      return {
+        enabled: true,
+        tab: 'skills',
+        total: 735,
+        page: 1,
+        page_size: 4,
+        has_more: true,
+        items: [
+          {
+            id: 'skill:impeccable',
+            name: 'Impeccable',
+            cat: 'UI',
+            stars: 124000,
+            verdict: '先定视觉母题再展开排版配色。',
+            media_urls: { thumb: 'https://cdn.example.test/s.jpg', loop: 'https://cdn.example.test/s.mp4' },
+          },
+        ],
+      }
+    })
+
+    const wrapper = mount(UserDashboardStudioHero, {
+      props: { stats: null, loadingStats: false },
+      global: {
+        stubs: {
+          Icon: { template: '<i />' },
+          RouterLink: {
+            props: ['to'],
+            template: '<a :data-to="typeof to === \'string\' ? to : to?.path"><slot /></a>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const showcase = wrapper.get('[data-test="dashboard-library-showcase"]')
+    expect(showcase.text()).toContain('灵感与实测库')
+    expect(showcase.text()).toContain('3,277 实测案例')
+    expect(showcase.text()).toContain('Impeccable')
+
+    await wrapper.get('[data-test="dashboard-library-tab-ads"]').trigger('click')
+    await flushPromises()
+    expect(mockListLibraryItems).toHaveBeenCalledWith(
+      expect.objectContaining({ tab: 'ads', page: 1, page_size: 4, has_video: true }),
+      expect.anything(),
+    )
+    expect(showcase.text()).toContain('3秒反差开场带货短视频')
   })
 })

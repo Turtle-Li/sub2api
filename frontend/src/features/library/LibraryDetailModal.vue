@@ -202,6 +202,21 @@
                 </figure>
               </div>
 
+              <!-- Single Loop Video Preview (when Skill has animated loop but no split compare) -->
+              <div v-else-if="detail.item.media_urls?.loop" class="lib-single-stage">
+                <LibraryMedia
+                  kind="video"
+                  :src="detail.item.media_urls.loop"
+                  :poster="primarySingleImage"
+                  :alt="modalTitle"
+                  fit="contain"
+                  position="center"
+                  autoplay
+                  muted
+                  loop
+                />
+              </div>
+
               <!-- Single Preview Fallback -->
               <div v-else class="lib-single-stage is-clickable" @click="lightboxImages.length && openLightbox(0)">
                 <LibraryMedia
@@ -400,6 +415,17 @@
                   </span>
                   <span v-if="categoryLabel" class="lib-cat-pill">{{ categoryLabel }}</span>
                   <span v-if="statLabel" class="lib-stat-pill">{{ statLabel }}</span>
+                  <button
+                    type="button"
+                    class="lib-fav-pill"
+                    :class="{ 'is-active': favorited }"
+                    :aria-pressed="favorited"
+                    data-test="modal-favorite-btn"
+                    @click="$emit('toggle-favorite', detail.item.id)"
+                  >
+                    <span aria-hidden="true">{{ favorited ? '★' : '☆' }}</span>
+                    <span>{{ favorited ? '已收藏' : '收藏' }}</span>
+                  </button>
                 </div>
 
                 <h2 class="lib-info-title">{{ modalTitle }}</h2>
@@ -412,17 +438,17 @@
 
               <!-- Skills Structured Verdict Cards -->
               <section v-if="detail.tab === 'skills' && hasSkillDecisionNotes" class="lib-notes-grid">
-                <div v-if="detail.item.visual_vibe" class="lib-note-card">
+                <div v-if="visualVibeText" class="lib-note-card">
                   <span class="lib-note-label">视觉风格</span>
-                  <p>{{ detail.item.visual_vibe }}</p>
+                  <p>{{ visualVibeText }}</p>
                 </div>
-                <div v-if="detail.item.best_for" class="lib-note-card is-positive">
+                <div v-if="bestForList.length" class="lib-note-card is-positive">
                   <span class="lib-note-label">最适合场景</span>
-                  <p>{{ detail.item.best_for }}</p>
+                  <p v-for="(line, idx) in bestForList" :key="`bf-${idx}`">· {{ line }}</p>
                 </div>
-                <div v-if="detail.item.avoid_when" class="lib-note-card is-caution">
+                <div v-if="avoidWhenList.length" class="lib-note-card is-caution">
                   <span class="lib-note-label">避坑提醒</span>
-                  <p>{{ detail.item.avoid_when }}</p>
+                  <p v-for="(line, idx) in avoidWhenList" :key="`aw-${idx}`">· {{ line }}</p>
                 </div>
               </section>
 
@@ -627,12 +653,14 @@ const props = defineProps<{
   loading: boolean
   error: string
   detail: LibraryDetail | null
+  favorited?: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'retry'): void
   (event: 'handoff-workbench', route: string): void
+  (event: 'toggle-favorite', id: string): void
 }>()
 
 const { copyToClipboard } = useClipboard()
@@ -669,9 +697,20 @@ const isReadingOnly = computed(() => {
 const hasImgCompare = computed(() => (props.detail ? hasSkillCompareImages(props.detail.item) : false))
 const hasVideoCompare = computed(() => (props.detail ? hasSkillCompareVideos(props.detail.item) : false))
 
+function toStringList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+  }
+  if (typeof value === 'string' && value.trim()) return [value.trim()]
+  return []
+}
+
+const visualVibeText = computed(() => toStringList(props.detail?.item.visual_vibe).join(' · '))
+const bestForList = computed(() => toStringList(props.detail?.item.best_for))
+const avoidWhenList = computed(() => toStringList(props.detail?.item.avoid_when))
+
 const hasSkillDecisionNotes = computed(() => {
-  const item = props.detail?.item
-  return Boolean(item?.visual_vibe || item?.best_for || item?.avoid_when)
+  return Boolean(visualVibeText.value || bestForList.value.length || avoidWhenList.value.length)
 })
 
 const primarySingleImage = computed(() => {
@@ -1906,5 +1945,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   .lib-video-compare {
     grid-template-columns: 1fr;
   }
+}
+
+.lib-fav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--us-border-subtle, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: var(--us-text-secondary, #aeb6c8);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.lib-fav-pill:hover {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fbbf24;
+}
+
+.lib-fav-pill.is-active {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
 }
 </style>

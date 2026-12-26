@@ -115,12 +115,28 @@ export default {
     ttai: {
       nav: {
         studios: 'Studios',
+        library: 'Library',
         cli: 'AI CLI',
         team: 'Teams',
         models: 'Models',
         keyUsage: 'Key Usage',
         toggleUiNext: 'Try New UI',
         toggleUiClassic: 'Classic UI'
+      },
+      library: {
+        eyebrow: 'INSPIRATION LIBRARY',
+        title: 'Tested Design Skills, Viral Ads & ASO Gallery',
+        desc: 'Browse 60fps ON/OFF design skill tests, viral video ad breakdowns, and App Store screens, then send any reference straight into Image/Video Studio or AI CLI.',
+        ctaAuthed: 'Browse All',
+        ctaGuest: 'Browse All',
+        statSkills: 'Tested Skills',
+        statSkillsSub: 'Live ON/OFF motion previews',
+        statAds: 'Viral Video Ads',
+        statAdsSub: 'Short-video & evergreen hooks',
+        statAso: 'ASO App Screens',
+        statAsoSub: 'High-res App Store teardowns',
+        statGuides: 'Growth Playbooks',
+        statGuidesSub: 'Visual & creative teardowns'
       },
       hero: {
         kicker: 'TTAPI · UNIFIED AI WORKBENCH',

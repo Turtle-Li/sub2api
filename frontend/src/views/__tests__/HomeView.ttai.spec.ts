@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
+import type { LibraryPublicPreview } from '@/api/library'
+
+const mockGetLibraryPublicPreview = vi.fn<() => Promise<LibraryPublicPreview>>()
+
+vi.mock('@/api/library', () => ({
+  getLibraryPublicPreview: () => mockGetLibraryPublicPreview(),
+}))
 
 const { appStore, authStore } = vi.hoisted(() => ({
   appStore: {
@@ -61,6 +68,49 @@ describe('HomeView TTAI redesign', () => {
     appStore.siteName = 'Sub2API'
     appStore.siteLogo = ''
     localStorage.clear()
+    mockGetLibraryPublicPreview.mockResolvedValue({
+      enabled: true,
+      counts: { skills: 735, ads: 1606, aso: 788 },
+      tabs: {
+        skills: [
+          {
+            id: 'skill:impeccable',
+            tab: 'skills',
+            name: 'Impeccable',
+            title: '去 AI 味营销页设计规范',
+            category: 'UI',
+            badge: '值得装',
+            stars: 124422,
+            summary: '先定主意再排版，彻底告别模板感',
+            media_urls: { thumb: 'https://cdn.example.test/skills/impeccable.jpg' },
+          },
+        ],
+        ads: [
+          {
+            id: 'ad:o_demo1',
+            tab: 'ads',
+            title: '3 秒痛点开场爆款拆解',
+            category: 'AI图片修图',
+            platform: 'tiktok',
+            plays: 385000,
+            summary: '前 3 秒强反差钩子拉满完播率',
+            media_urls: { thumb: 'https://cdn.example.test/ads/o_demo1.jpg' },
+          },
+        ],
+        aso: [
+          {
+            id: 'aso:123456',
+            tab: 'aso',
+            name: 'SnapEdit Pro',
+            category: '摄影与录像',
+            tone: 'dark',
+            rev: 120000,
+            summary: '暗黑三连屏突出前后对比',
+            media_urls: { thumbs: ['https://cdn.example.test/aso/t1.jpg', 'https://cdn.example.test/aso/t2.jpg', 'https://cdn.example.test/aso/t3.jpg'] },
+          },
+        ],
+      },
+    })
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
   })
 
@@ -113,6 +163,8 @@ describe('HomeView TTAI redesign', () => {
     expect(guestDestinations).toContainEqual({ path: '/login', query: { redirect: '/teams' } })
     expect(guestDestinations).toContainEqual({ path: '/login', query: { redirect: '/settings/cli' } })
     expect(guestDestinations).toContainEqual({ path: '/login', query: { redirect: '/video-studio' } })
+    expect(guestDestinations).toContainEqual({ path: '/login', query: { redirect: '/library' } })
+    expect(guestWrapper.find('[data-test="home-library-spotlight"]').exists()).toBe(true)
 
     authStore.isAuthenticated = true
     const authedWrapper = mountTtaiHome()
@@ -123,6 +175,7 @@ describe('HomeView TTAI redesign', () => {
     expect(authedDestinations).toContain('/teams')
     expect(authedDestinations).toContain('/settings/cli')
     expect(authedDestinations).toContain('/video-studio')
+    expect(authedDestinations).toContain('/library')
   })
 
   it('exposes official docs link in top navbar (desktop & mobile) and footer for guests when doc_url is configured', () => {
@@ -137,5 +190,40 @@ describe('HomeView TTAI redesign', () => {
     expect(navLink.attributes('target')).toBe('_blank')
     expect(navLink.attributes('rel')).toContain('noopener')
     expect(mobileLink.attributes('href')).toBe('https://docs.ttapi.cloud/')
+  })
+
+  it('renders clean public live library preview cards on homepage without redundant counts or unlock nagging', async () => {
+    const wrapper = mountTtaiHome()
+    await flushPromises()
+
+    const spotlight = wrapper.get('[data-test="home-library-spotlight"]')
+    expect(spotlight.text()).toContain('Impeccable')
+    expect(spotlight.text()).not.toContain('登录解锁')
+    expect(spotlight.text()).not.toContain('仅展示')
+    expect(spotlight.get('[data-test="home-library-tab-skills"]').text().trim()).toBe('设计 Skill')
+
+    const adsTab = spotlight.get('[data-test="home-library-tab-ads"]')
+    await adsTab.trigger('click')
+    expect(spotlight.text()).toContain('3 秒痛点开场爆款拆解')
+
+    const cardLinks = spotlight
+      .findAllComponents(RouterLinkStub)
+      .map((link) => link.props('to'))
+    expect(cardLinks).toContainEqual({
+      path: '/login',
+      query: { redirect: '/library/ads?item=ad%3Ao_demo1' },
+    })
+
+    authStore.isAuthenticated = true
+    const authedWrapper = mountTtaiHome()
+    await flushPromises()
+    const authedCardLinks = authedWrapper
+      .get('[data-test="home-library-spotlight"]')
+      .findAllComponents(RouterLinkStub)
+      .map((link) => link.props('to'))
+    expect(authedCardLinks).toContainEqual({
+      path: '/library/skills',
+      query: { item: 'skill:impeccable' },
+    })
   })
 })

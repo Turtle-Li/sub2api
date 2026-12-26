@@ -205,6 +205,12 @@
                 }"
                 :aria-hidden="(!isUserRail && sidebarCollapsed) ? 'true' : 'false'"
               >{{ item.label }}</span>
+              <span
+                v-if="item.path === '/library' && !sidebarCollapsed && !isUserRail"
+                class="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-[1px] font-mono text-[9.5px] font-semibold leading-tight text-emerald-600 dark:text-emerald-300"
+              >
+                NEW
+              </span>
               <ReminderBadge
                 v-if="!sidebarCollapsed && !isUserRail && navItemReminderCount(item) > 0"
                 :count="navItemReminderCount(item)"

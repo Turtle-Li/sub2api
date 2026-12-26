@@ -137,6 +137,16 @@ func registerExtEchoRoutes(s RootScope) {
 }
 
 var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
+	{Name: "library_preview_public", Register: func(s PublicV1Scope) {
+		if s.Handlers == nil || s.Handlers.Library == nil {
+			return
+		}
+		library := s.V1.Group("/library")
+		if s.PanelRateLimiter != nil {
+			library.Use(s.PanelRateLimiter.PublicIP())
+		}
+		library.GET("/preview", middleware.BackendModeUserGuard(s.SettingService), s.Handlers.Library.PublicPreview)
+	}},
 	{Name: "channel_monitor_v3_public", Register: func(s PublicV1Scope) {
 		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)
 	}},

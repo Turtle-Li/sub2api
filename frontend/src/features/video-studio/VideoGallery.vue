@@ -18,6 +18,12 @@
       </div>
       <button class="vs-button vs-refresh" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="refreshAll"><Icon name="refresh" size="sm" aria-hidden="true" />刷新索引</button>
       <StudioCloudBadge :user-id="userId" :refresh-key="cloudRefreshKey" />
+      <button class="vs-button vs-ai-guide-btn" type="button" data-test="video-open-library-btn" title="打开爆款广告原片库寻找分镜与运镜灵感" @click="emit('openLibrary')">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+        </svg>
+        找灵感
+      </button>
       <button v-if="showAiGuide" class="vs-button vs-ai-guide-btn" type="button" aria-haspopup="dialog" title="查看 API 接入指南，让你的 AI 直接调用生视频" @click="emit('openAiGuide')"><Icon name="book" size="sm" aria-hidden="true" />接入 AI</button>
     </div>
     <div v-if="listError" class="vs-notice" role="alert">无法读取视频列表。已显示的记录不会被清空。
@@ -106,7 +112,7 @@ function refreshAll() {
   cloudRefreshKey.value += 1
   void load()
 }
-const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: [] }>()
+const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: []; openLibrary: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const isDeliveryDelayedJob = (job: VideoJob) => job.status !== 'completed' && job.status !== 'failed' && job.phase === 'delivery_delayed'
 function jobStatusState(job: VideoJob): VideoJob['status'] {

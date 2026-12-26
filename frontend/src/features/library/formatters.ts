@@ -12,12 +12,71 @@ export function itemTitle(item: LibraryItem): string {
   return pickText(item, 'title', 'name', 'app') || item.id
 }
 
+/**
+ * Upstream-style compact card heading:
+ * Skills use their crisp project name (e.g. "Impeccable"), while other channels use title/app.
+ */
+export function cardHeading(item: LibraryItem, tab: LibraryTab): string {
+  if (tab === 'skills') {
+    return pickText(item, 'name', 'native_name', 'title') || item.id
+  }
+  if (tab === 'aso') {
+    return pickText(item, 'title', 'name', 'app') || item.id
+  }
+  return pickText(item, 'title', 'app', 'brand', 'name') || item.id
+}
+
+const SUMMARY_ENUM_VALUES = new Set(['worth', 'skip', 'maybe', 'optional', 'pass', 'fail', '值得装', '看场景备选', '不建议'])
+
 export function itemSummary(item: LibraryItem): string {
-  return pickText(item, 'oneliner', 'one', 'description', 'sub', 'verdict_note')
+  for (const key of ['verdict', 'oneliner', 'one', 'description', 'sub', 'verdict_note']) {
+    const value = item[key]
+    if (typeof value !== 'string') continue
+    const clean = value.trim()
+    if (!clean || SUMMARY_ENUM_VALUES.has(clean.toLowerCase())) continue
+    return clean
+  }
+  return ''
 }
 
 export function itemCategory(item: LibraryItem): string {
   return pickText(item, 'cat', 'category', 'track')
+}
+
+export function skillCategoryLabel(cat: string): string {
+  const map: Record<string, string> = {
+    UI: '界面与网页',
+    动效: '动效与 3D',
+    平面: '平面与品牌',
+    视频: '视频创作',
+  }
+  return map[cat] || cat
+}
+
+export function platformLabel(platform: string): string {
+  const map: Record<string, string> = {
+    tiktok: 'TikTok',
+    meta: 'Meta 常青',
+    instagram: 'Instagram',
+  }
+  return map[platform.toLowerCase()] || platform
+}
+
+export function trackLabel(track: string): string {
+  const map: Record<string, string> = {
+    organic: '社媒自然流',
+    paid: '常青买量',
+  }
+  return map[track.toLowerCase()] || track
+}
+
+export function toneLabel(tone: string): string {
+  const map: Record<string, string> = {
+    color: '彩色高饱和',
+    dark: '暗黑质感',
+    light: '纯净亮白',
+  }
+  return map[tone.toLowerCase()] || tone
 }
 
 export function toNumeric(value: unknown): number | null {
@@ -79,7 +138,7 @@ export function formatItemStat(item: LibraryItem, tab: LibraryTab): string {
     const plays = formatCompactCount(item.plays)
     if (plays) return `${plays} 播放`
     const days = toNumeric(item.days)
-    if (days && days > 0) return `常青 ${Math.round(days)} 天`
+    if (days && days > 0) return `连投 ${Math.round(days)} 天`
     const likes = formatCompactCount(item.likes)
     if (likes) return `${likes} 赞`
     return pickText(item, 'verdict_note')
@@ -115,8 +174,8 @@ export function isRecommendedBadge(item: LibraryItem): boolean {
 export function badgeDisplayLabel(item: LibraryItem, tab: LibraryTab): string {
   if (tab === 'skills') {
     const badge = pickText(item, 'badge')
-    if (badge === '值得装') return '值得装'
-    if (badge === '看场景备选') return '备选'
+    if (badge === '值得装') return '实测推荐'
+    if (badge === '看场景备选') return '按需备选'
     return badge
   }
   if (tab === 'ads') {
@@ -151,12 +210,22 @@ export function hasSkillCompareMedia(item: LibraryItem): boolean {
   return hasSkillCompareImages(item) || hasSkillCompareVideos(item)
 }
 
+export function skillLoopVideo(item: LibraryItem): string {
+  const media = item.media_urls ?? {}
+  return media.loop || media.on_clip || ''
+}
+
+export function adPreviewVideo(item: LibraryItem): string {
+  const media = item.media_urls ?? {}
+  return media.video || ''
+}
+
 export function skillPreviewImage(item: LibraryItem, mode: 'on' | 'off' = 'on'): string {
   const media = item.media_urls ?? {}
   if (mode === 'off') {
     return media.off_img || media.thumb || media.on_img || media.preview_images?.[0] || ''
   }
-  return media.on_img || media.thumb || media.preview_images?.[0] || media.off_img || ''
+  return media.thumb || media.on_img || media.preview_images?.[0] || media.off_img || ''
 }
 
 export function cardPreviewImage(item: LibraryItem, tab: LibraryTab, skillMode: 'on' | 'off' = 'on'): string {
@@ -177,7 +246,7 @@ export function asoShowcaseThumbs(item: LibraryItem, limit = 3): string[] {
 export function styleTierLabel(tier: string): string {
   const map: Record<string, string> = {
     faceless: '不露脸展示',
-    light_pov: '轻 POV 实拍',
+    light_pov: '轻实拍 POV',
     talking: '真人口播',
   }
   return map[tier] || tier

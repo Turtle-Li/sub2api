@@ -179,7 +179,7 @@
             :src="item.image"
             :alt="item.title"
             decoding="async"
-            class="absolute inset-0 h-full w-full object-cover opacity-78 transition-transform duration-500 ease-out group-hover:scale-[1.04] group-hover:opacity-92"
+            class="absolute inset-0 h-full w-full object-cover opacity-95 transition-transform duration-500 ease-out group-hover:scale-[1.04] group-hover:opacity-100"
           />
           <video
             v-if="enableCardPreviewVideo && item.video && hoveredStudioKey === item.key"
@@ -191,25 +191,26 @@
             playsinline
             preload="auto"
             aria-hidden="true"
-            class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-95 transition-opacity duration-300"
+            class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-100 transition-opacity duration-300"
           />
           <div
             class="absolute inset-0"
             style="
               background: linear-gradient(
                 180deg,
-                rgba(10, 12, 19, 0.2) 0%,
-                rgba(10, 12, 19, 0.42) 48%,
+                rgba(10, 12, 19, 0.08) 0%,
+                rgba(10, 12, 19, 0.06) 38%,
+                rgba(10, 12, 19, 0.64) 72%,
                 rgba(10, 12, 19, 0.94) 100%
               );
             "
           ></div>
 
           <div class="relative z-10 flex items-center justify-between gap-2">
-            <span class="rounded-full border border-white/[0.16] bg-black/45 px-2.5 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur-md">
+            <span class="rounded-full border border-white/[0.22] bg-black/55 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md">
               {{ item.badge }}
             </span>
-            <span class="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.16] bg-black/40 text-white/85 backdrop-blur-md transition-all duration-200 group-hover:border-white group-hover:bg-white group-hover:text-[#0e1118]">
+            <span class="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.22] bg-black/50 text-white backdrop-blur-md transition-all duration-200 group-hover:border-white group-hover:bg-white group-hover:text-[#0e1118]">
               <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25" />
               </svg>
@@ -217,16 +218,19 @@
           </div>
 
           <div class="relative z-10">
-            <h3 class="text-[16px] font-semibold tracking-[-0.015em] text-white">
+            <h3 class="text-[16px] font-semibold tracking-[-0.015em] text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.55)]">
               {{ item.title }}
             </h3>
-            <p class="mt-1 line-clamp-1 text-[12px] text-[#cdd4e4]">
+            <p class="mt-1 line-clamp-1 text-[12px] text-[#e2e8f5] [text-shadow:0_1px_6px_rgba(0,0,0,0.5)]">
               {{ item.desc }}
             </p>
           </div>
         </router-link>
       </div>
     </div>
+
+    <!-- Live Inspiration & Tested Skill Library Showcase -->
+    <DashboardLibraryShowcase />
 
     <!-- Compact Developer, CLI & Collaboration Entry Row -->
     <div class="space-y-4">
@@ -294,6 +298,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import DashboardLibraryShowcase from './DashboardLibraryShowcase.vue'
 import type { UserDashboardStats } from '@/api/usage'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { sanitizeUrl } from '@/utils/url'

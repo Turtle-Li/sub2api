@@ -322,6 +322,16 @@
 
         <button
           type="button"
+          class="cc-btn cc-desktop-only"
+          data-test="canvas-open-library-btn"
+          title="打开灵感与实测库查找分镜与视觉参考"
+          @click="emit('openLibrary')"
+        >
+          找灵感
+        </button>
+
+        <button
+          type="button"
           class="cc-btn cc-desktop-only cc-save-btn"
           :class="{ 'is-alert': isAlertStatus && !conflict }"
           :title="saving ? '正在保存到服务端…' : '立即保存画布 (Ctrl/Cmd+S)'"
@@ -406,6 +416,9 @@
 
             <button type="button" role="menuitem" class="cc-more-item cc-mobile-only" :disabled="!canSave" @click="moreOpen = false; emit('save')">
               {{ saving ? '正在保存…' : '立即保存画布' }}
+            </button>
+            <button type="button" role="menuitem" class="cc-more-item" @click="moreOpen = false; emit('openLibrary')">
+              打开灵感与实测库 ↗
             </button>
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('toggleDirector')">
               {{ directorOpen ? '收起 AI 分镜导演' : '打开 AI 分镜导演' }}
@@ -559,6 +572,7 @@ const emit = defineEmits<{
   deleteBoard: []
   locateNode: [nodeId: string]
   menuOpened: []
+  openLibrary: []
 }>()
 
 const statusPopoverId = `cc-status-popover-${useId()}`

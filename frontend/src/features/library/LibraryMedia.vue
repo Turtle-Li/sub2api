@@ -1,17 +1,21 @@
 <template>
-  <div class="lib-media" :class="[`is-${kind}`, `fit-${fit}`, { 'is-loading': loading, 'has-error': failed }]">
-    <div v-if="loading" class="lib-media-skeleton" aria-hidden="true" />
+  <div class="lib-media" :class="[`is-${kind}`, `fit-${fit}`, { 'is-loading': loading || (kind === 'image' && Boolean(srcToRender) && !imageReady && !failed), 'has-error': failed }]">
+    <div v-if="loading || (kind === 'image' && Boolean(srcToRender) && !imageReady && !failed)" class="lib-media-skeleton" aria-hidden="true" />
     <img
       v-if="kind === 'image' && srcToRender && !failed"
+      :key="srcToRender"
       :src="srcToRender"
       :alt="alt"
       :loading="eager ? 'eager' : 'lazy'"
       decoding="async"
       :style="mediaStyle"
-      @error="failed = true"
+      :class="{ 'is-ready': imageReady }"
+      @load="handleImageLoad"
+      @error="handleMediaError"
     >
     <video
       v-else-if="kind === 'video' && srcToRender && !failed"
+      :key="srcToRender"
       ref="videoRef"
       :src="srcToRender"
       :poster="posterToRender || undefined"
@@ -23,7 +27,7 @@
       playsinline
       :preload="preload"
       :style="mediaStyle"
-      @error="failed = true"
+      @error="handleMediaError"
     />
     <div v-if="failed || (!loading && !srcToRender)" class="lib-media-fallback" role="img" :aria-label="alt || fallbackLabel">
       <svg class="lib-media-fallback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -77,6 +81,7 @@ const videoRef = ref<HTMLVideoElement | null>(null)
 const srcToRender = ref('')
 const posterToRender = ref('')
 const loading = ref(false)
+const imageReady = ref(false)
 const failed = ref(false)
 
 let objectUrl: string | null = null
@@ -114,21 +119,35 @@ async function fetchAuthedBlob(url: string): Promise<string> {
   return URL.createObjectURL(response.data)
 }
 
+function handleImageLoad() {
+  imageReady.value = true
+  failed.value = false
+}
+
+function handleMediaError() {
+  imageReady.value = false
+  failed.value = true
+}
+
 async function loadSource(value: string) {
   const currentRequest = ++requestId
   revokeMainUrl()
   failed.value = false
+  imageReady.value = false
+  loading.value = false
   srcToRender.value = ''
-  if (!value) return
-  if (isDirectUrl(value)) {
-    srcToRender.value = value
+
+  const normalized = (value || '').trim()
+  if (!normalized) return
+  if (isDirectUrl(normalized)) {
+    srcToRender.value = normalized
     return
   }
 
   loading.value = true
   try {
     // Keep local-mode media behind the same JWT interceptor as the JSON API.
-    const nextUrl = await fetchAuthedBlob(value)
+    const nextUrl = await fetchAuthedBlob(normalized)
     if (currentRequest !== requestId) {
       URL.revokeObjectURL(nextUrl)
       return
@@ -146,13 +165,14 @@ async function loadPoster(value: string) {
   const currentRequest = ++posterRequestId
   revokePosterUrl()
   posterToRender.value = ''
-  if (!value) return
-  if (isDirectUrl(value)) {
-    posterToRender.value = value
+  const normalized = (value || '').trim()
+  if (!normalized) return
+  if (isDirectUrl(normalized)) {
+    posterToRender.value = normalized
     return
   }
   try {
-    const nextUrl = await fetchAuthedBlob(value)
+    const nextUrl = await fetchAuthedBlob(normalized)
     if (currentRequest !== posterRequestId) {
       URL.revokeObjectURL(nextUrl)
       return
@@ -182,8 +202,13 @@ function seek(time: number): void {
 
 defineExpose({ videoRef, play, pause, seek })
 
-watch(() => props.src, value => { void loadSource(value) }, { immediate: true })
-watch(() => props.poster, value => { void loadPoster(value) }, { immediate: true })
+watch(() => [props.src, props.kind] as const, ([value]) => {
+  void loadSource(value)
+}, { immediate: true })
+
+watch(() => props.poster, value => {
+  void loadPoster(value)
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   requestId += 1
@@ -199,7 +224,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--lib-stage-bg, rgba(15, 23, 42, 0.24));
+  background: var(--lib-stage, rgba(23, 23, 28, 0.45));
 }
 
 .lib-media img,
@@ -209,14 +234,21 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
+.lib-media img {
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.lib-media img.is-ready {
+  opacity: 1;
+}
+
 .lib-media-skeleton {
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.12) 44%, transparent 66%),
-    var(--lib-stage-bg, rgba(15, 23, 42, 0.24));
-  background-size: 220% 100%;
-  animation: lib-media-shimmer 1.35s linear infinite;
+  background: var(--lib-skel, linear-gradient(100deg, rgba(255, 255, 255, 0.04) 30%, rgba(255, 255, 255, 0.1) 50%, rgba(255, 255, 255, 0.04) 70%));
+  background-size: 200% 100%;
+  animation: lib-media-shimmer 1.5s linear infinite;
 }
 
 .lib-media-fallback {
@@ -228,23 +260,21 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 8px;
   padding: 16px;
-  color: var(--lib-text-muted, #8b95a9);
+  color: var(--lib-ink3, #7b8094);
   font-size: 12px;
   text-align: center;
-  background:
-    radial-gradient(60% 50% at 50% 25%, rgba(167, 139, 250, 0.1), transparent 72%),
-    var(--lib-stage-bg, rgba(15, 23, 42, 0.24));
+  background: var(--lib-stage, rgba(23, 23, 28, 0.45));
 }
 
 .lib-media-fallback-icon {
-  width: 24px;
-  height: 24px;
-  opacity: 0.55;
+  width: 22px;
+  height: 22px;
+  opacity: 0.45;
 }
 
 @keyframes lib-media-shimmer {
   to {
-    background-position: -220% 0;
+    background-position: -200% 0;
   }
 }
 </style>

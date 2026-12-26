@@ -17,7 +17,12 @@
         <code class="lib-handoff-ref">{{ handoff.ref_id }}</code>
       </div>
       <p>
-        点击右侧按钮即可复制完整风格/脚本提示词
+        <template v-if="autoFilled">
+          已自动填入左侧提示词输入框，可直接编辑并生成（不会自动扣费）
+        </template>
+        <template v-else>
+          点击右侧按钮即可填入或复制完整风格/脚本提示词
+        </template>
         <template v-if="handoff.reference_image_urls.length">
           ，同时已附带 {{ handoff.reference_image_urls.length }} 张参考图链接
         </template>
@@ -25,7 +30,15 @@
     </div>
 
     <div class="lib-handoff-actions">
-      <button type="button" class="lib-handoff-btn is-primary" @click="copyPrompt">
+      <button
+        v-if="canApply"
+        type="button"
+        class="lib-handoff-btn is-primary"
+        @click="$emit('apply-prompt', handoff.prompt)"
+      >
+        {{ autoFilled ? '重新填入输入框' : applyLabel }}
+      </button>
+      <button type="button" class="lib-handoff-btn" :class="{ 'is-primary': !canApply }" @click="copyPrompt">
         复制提示词
       </button>
       <button
@@ -56,8 +69,23 @@ import { useClipboard } from '@/composables/useClipboard'
 import LibraryMedia from './LibraryMedia.vue'
 import type { LibraryWorkbenchHandoff } from './handoff'
 
-const props = defineProps<{ handoff: LibraryWorkbenchHandoff }>()
-defineEmits<{ (event: 'close'): void }>()
+const props = withDefaults(
+  defineProps<{
+    handoff: LibraryWorkbenchHandoff
+    autoFilled?: boolean
+    canApply?: boolean
+    applyLabel?: string
+  }>(),
+  {
+    autoFilled: false,
+    canApply: false,
+    applyLabel: '填入输入框',
+  },
+)
+defineEmits<{
+  (event: 'close'): void
+  (event: 'apply-prompt', prompt: string): void
+}>()
 
 const { copyToClipboard } = useClipboard()
 const previewImages = computed(() => props.handoff.reference_image_urls.slice(0, 3))

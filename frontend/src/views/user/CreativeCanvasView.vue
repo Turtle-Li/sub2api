@@ -50,6 +50,7 @@
         @delete-board="handleDeleteBoard"
         @locate-node="handleLocateNode"
         @menu-opened="stageRef?.closeContextMenu()"
+        @open-library="handleOpenLibrary"
       />
 
       <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
@@ -1802,6 +1803,10 @@ function handleAddNote() {
   const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
   const id = editor.addNote(at)
   if (id) handleSelectNode(id)
+}
+
+function handleOpenLibrary() {
+  void router.push('/library/ads')
 }
 
 function handleAddNoteAt(at: { x: number; y: number }) {

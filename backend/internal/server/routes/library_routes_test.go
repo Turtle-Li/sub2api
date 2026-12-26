@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -42,6 +44,7 @@ func TestLibraryRoutes(t *testing.T) {
 		c.Next()
 	}
 	RegisterUserRoutes(r.Group("/api/v1"), h, jwt, mcpRouteNext, nil, nil, nil, nil, cfg)
+	registerForkPublicV1Routes(PublicV1Scope{V1: r.Group("/api/v1"), Handlers: h})
 	auth := &cliTestAuthenticator{scopes: []string{useraccess.AccountRead}}
 	registerCLIReadRoutes(r.Group("/api/v1/cli/v1", middleware.CLIOAuthAuth(auth)), h, nil, nil, nil, cfg)
 	get := func(path, token string) *httptest.ResponseRecorder {
@@ -54,6 +57,38 @@ func TestLibraryRoutes(t *testing.T) {
 		return w
 	}
 	const web, cli = "/api/v1/library/", "/api/v1/cli/v1/library/"
+	preview := get(web+"preview", "")
+	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
+	require.Equal(t, "public, max-age=120", preview.Header().Get("Cache-Control"))
+	require.Equal(t, preview.Body.String(), get(web+"preview?tab=playbooks&page=5&q=none", "").Body.String())
+	require.Contains(t, preview.Body.String(), "skill:demo")
+	require.NotContains(t, preview.Body.String(), "/library/media")
+	post := func(prefix, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, prefix+"recommend", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	const aiBody = `{"idea":"设计","use_ai":true}`
+	require.Equal(t, http.StatusUnauthorized, post(web, "", aiBody).Code)
+	require.Equal(t, http.StatusNotFound, post(cli, "s2cli_at_test", aiBody).Code)
+	require.Equal(t, http.StatusRequestEntityTooLarge, post(web, "test.jwt", `{"idea":"`+strings.Repeat("a", 8192)+`"}`).Code)
+	recommend := post(web, "test.jwt", `{"idea":"设计"}`)
+	require.Equal(t, http.StatusOK, recommend.Code, recommend.Body.String())
+	require.Contains(t, recommend.Body.String(), `"mode":"smart_match"`)
+	require.NotContains(t, recommend.Body.String(), "fallback_reason")
+	require.NotContains(t, recommend.Body.String(), "actual_cost")
+	ai := post(web, "test.jwt", aiBody)
+	require.Equal(t, http.StatusOK, ai.Code, ai.Body.String())
+	require.Contains(t, ai.Body.String(), `"mode":"smart_match"`)
+	require.Contains(t, ai.Body.String(), `"fallback_reason":"ai_unavailable"`)
+	require.Contains(t, ai.Body.String(), `"billing_note":"AI 搜索通道暂未开启，已自动切回免费智能匹配"`)
+	require.Contains(t, get(web+"meta", "test.jwt").Body.String(), `"ai_search":{"available":false,"funding_source":"permanent_balance_only","bonus_balance_allowed":false}`)
+	require.NotContains(t, get(cli+"meta", "s2cli_at_test").Body.String(), "ai_search")
 	for prefix, token := range map[string]string{web: "test.jwt", cli: "s2cli_at_test"} {
 		for _, route := range []string{"meta", "items", "items/skill:demo"} {
 			require.Equal(t, 401, get(prefix+route, "").Code, route)

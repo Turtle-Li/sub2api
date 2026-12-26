@@ -115,12 +115,28 @@ export default {
     ttai: {
       nav: {
         studios: '聚合工坊',
+        library: '灵感实测库',
         cli: 'AI CLI',
         team: '团队协作',
         models: '模型矩阵',
         keyUsage: 'Key 用量查询',
         toggleUiNext: '体验新版',
         toggleUiClassic: '切回旧版'
+      },
+      library: {
+        eyebrow: 'INSPIRATION LIBRARY',
+        title: '实测设计 Skill 与爆款案例库',
+        desc: '涵盖 60fps ON/OFF 设计 Skill 实测、爆款短视频广告原片与 App 商店页拆解，看中即可一键灌入生图/视频工坊或发给 AI CLI 复刻。',
+        ctaAuthed: '浏览全部',
+        ctaGuest: '浏览全部',
+        statSkills: '实测设计 Skill',
+        statSkillsSub: '动态 ON/OFF 实测对比',
+        statAds: '爆款广告原片',
+        statAdsSub: '抖音 / TikTok / Meta 拆解',
+        statAso: '商店页 ASO',
+        statAsoSub: '高清商店截屏拆解',
+        statGuides: '增长实战指南',
+        statGuidesSub: '选品、投放与视觉手册'
       },
       hero: {
         kicker: 'TTAPI · 全聚合 AI 工作台',

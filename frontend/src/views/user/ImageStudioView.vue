@@ -1,6 +1,13 @@
 <template>
   <AppLayout compact>
-    <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
+    <LibraryHandoffBanner
+      v-if="libraryHandoff"
+      :handoff="libraryHandoff"
+      :auto-filled="libraryAutoFilled"
+      can-apply
+      @apply-prompt="applyLibraryPrompt"
+      @close="libraryHandoff = null"
+    />
     <div ref="host" />
     <Teleport v-if="toolTarget" :to="toolTarget.element">
       <MediaToolsMenu image studio @select="openMediaTool" />
@@ -59,7 +66,19 @@ const canvasDialogOpen = ref(false)
 const canvasPayload = shallowRef<AddToCanvasPayload | null>(null)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
+const libraryPromptSeed = shallowRef<{ text: string; key: number; force: boolean } | null>(null)
+const libraryAutoFilled = ref(false)
+let librarySeedCounter = 0
 let root: Root | undefined
+
+function applyLibraryPrompt(text: string) {
+  const clean = text.trim()
+  if (!clean) return
+  librarySeedCounter += 1
+  libraryPromptSeed.value = { text: clean, key: librarySeedCounter, force: true }
+  libraryAutoFilled.value = true
+  render()
+}
 
 function closeCanvasDialog() {
   canvasDialogOpen.value = false
@@ -114,6 +133,8 @@ function render() {
   root?.render(userId ? createElement(Studio, {
     key: userId,
     userId,
+    initialPrompt: libraryPromptSeed.value ?? undefined,
+    onOpenLibrary: () => { void router.push('/library/skills') },
     onAiGuide: () => aiGuide.value?.openDialog(),
     onToolsTarget: (element, original) => {
       toolTarget.value = element && original && auth.user?.id === userId ? { element, original, owner: userId } : null
@@ -125,7 +146,13 @@ function render() {
   }) : null)
 }
 onMounted(() => {
-  libraryHandoff.value = consumeLibraryWorkbenchHandoff()
+  const consumed = consumeLibraryWorkbenchHandoff()
+  libraryHandoff.value = consumed
+  if (consumed?.prompt?.trim()) {
+    librarySeedCounter += 1
+    libraryPromptSeed.value = { text: consumed.prompt.trim(), key: librarySeedCounter, force: false }
+    libraryAutoFilled.value = true
+  }
   if (host.value) { root = createRoot(host.value); render() }
 })
 watch([() => auth.user?.id, videoEnabled, canvasEnabled], ([nextUser, , nextCanvas], [prevUser]) => {

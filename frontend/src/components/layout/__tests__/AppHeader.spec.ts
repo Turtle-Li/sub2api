@@ -665,11 +665,19 @@ describe('AppHeader dropdown quick check-in', () => {
       expect(tabKeys).toEqual([
         'top-nav-overview',
         'top-nav-studio',
+        'top-nav-library',
         'top-nav-models',
         'top-nav-developer',
         'top-nav-usage',
         'top-nav-billing',
       ])
+
+      const libraryTab = wrapper.get('[data-test="top-nav-library"]')
+      expect(libraryTab.get('.us-top-nav-item').text()).toContain('灵感库')
+      expect(libraryTab.get('.us-top-nav-item').text()).toContain('NEW')
+      const librarySubText = libraryTab.get('.us-top-submenu').text()
+      expect(librarySubText).toContain('设计 Skill 实测库')
+      expect(librarySubText).toContain('爆款广告原片库')
 
       const modelsTab = wrapper.get('[data-test="top-nav-models"]')
       const modelsMainLink = modelsTab.get('.us-top-nav-item')

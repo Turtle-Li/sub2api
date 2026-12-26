@@ -1,379 +1,537 @@
-import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as libraryApi from '@/api/library'
-import type { LibraryDetail, LibraryMeta, LibraryPage } from '@/api/library'
-import { formatItemStat } from '@/features/library/formatters'
-import { LIBRARY_HANDOFF_STORAGE_KEY, readLibraryWorkbenchHandoff } from '@/features/library/handoff'
+import { reactive } from 'vue'
 import LibraryView from '../LibraryView.vue'
+import type {
+  LibraryDetail,
+  LibraryItem,
+  LibraryMeta,
+  LibraryPage,
+  LibraryRecommendResult,
+} from '@/api/library'
 
-vi.mock('@/components/layout/AppLayout.vue', () => ({
-  default: { template: '<main class="mock-layout"><slot /></main>' },
+const mockRoute = reactive({
+  name: 'Library',
+  params: { tab: 'skills' as string },
+  query: {} as Record<string, string>,
+})
+
+const mockRouter = {
+  replace: vi.fn((loc: { params?: { tab?: string }; query?: Record<string, string> }) => {
+    if (loc.params?.tab) mockRoute.params.tab = loc.params.tab
+    mockRoute.query = { ...(loc.query ?? {}) }
+    return Promise.resolve()
+  }),
+  push: vi.fn(() => Promise.resolve()),
+}
+
+vi.mock('vue-router', () => ({
+  useRoute: () => mockRoute,
+  useRouter: () => mockRouter,
 }))
 
-const copySpy = vi.fn()
+const mockCopy = vi.fn(() => Promise.resolve(true))
 vi.mock('@/composables/useClipboard', () => ({
-  useClipboard: () => ({
-    copied: { value: false },
-    copyToClipboard: copySpy,
+  useClipboard: () => ({ copyToClipboard: mockCopy }),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: { id: 42 },
   }),
 }))
 
-const mockMeta: LibraryMeta = {
-  enabled: true,
-  profile_name: 'cn_ecom_media_app_full_media',
-  media_base_url: 'https://cdn.example.test/library/content',
-  counts: {
-    skills: 735,
-    ads: 1606,
-    aso: 788,
-    playbooks: 52,
-    directions: 32,
+const mockGetLibraryMeta = vi.fn<() => Promise<LibraryMeta>>()
+const mockListLibraryItems = vi.fn<(...args: unknown[]) => Promise<LibraryPage>>()
+const mockGetLibraryItem = vi.fn<(...args: unknown[]) => Promise<LibraryDetail>>()
+const mockRecommendLibraryItems = vi.fn<(...args: unknown[]) => Promise<LibraryRecommendResult>>()
+
+vi.mock('@/api/library', () => ({
+  getLibraryMeta: (...args: unknown[]) => mockGetLibraryMeta(...(args as [])),
+  listLibraryItems: (...args: unknown[]) => mockListLibraryItems(...args),
+  getLibraryItem: (...args: unknown[]) => mockGetLibraryItem(...args),
+  recommendLibraryItems: (...args: unknown[]) => mockRecommendLibraryItems(...args),
+}))
+
+const sampleSkills: LibraryItem[] = [
+  {
+    id: 'skill:impeccable',
+    name: 'Impeccable',
+    title: '装上 Impeccable，AI 不再交体面的默认稿',
+    cat: 'UI',
+    badge: '值得装',
+    stars: 124422,
+    repo: 'pbakaus/impeccable',
+    verdict: '先给页面想一个主意再展开排版配色，从 0 做营销页明显更好看。',
+    has_ab_image: true,
+    has_ab_video: true,
+    domain_tags: ['App与界面', '电商与平面视觉'],
+    media_urls: {
+      thumb: 'https://cdn.example.test/skills/impeccable-thumb.jpg',
+      loop: 'https://cdn.example.test/skills/impeccable-loop.mp4',
+      on_img: 'https://cdn.example.test/skills/impeccable-on.jpg',
+      off_img: 'https://cdn.example.test/skills/impeccable-off.jpg',
+    },
   },
+  {
+    id: 'skill:anime-motion',
+    name: 'Anime Motion',
+    title: '细腻的动效设计 Skill',
+    cat: '动效',
+    badge: '看场景备选',
+    stars: 5300,
+    verdict: '动效节奏自然流畅，适合交互落地页。',
+    has_ab_image: false,
+    media_urls: {
+      thumb: 'https://cdn.example.test/skills/anime-thumb.jpg',
+      loop: 'https://cdn.example.test/skills/anime-loop.mp4',
+    },
+  },
+]
+
+const sampleAds: LibraryItem[] = [
+  {
+    id: 'ad:o_demo1',
+    title: '前 3 秒钩子拆解：爆款短视频模板',
+    cat: 'AI图片修图',
+    platform: 'tiktok',
+    track: 'organic',
+    kind: 'video',
+    style_tier: 'talking',
+    plays: 385000,
+    dur: 28,
+    one: '开头直击痛点，3 秒拉满完播率。',
+    media_urls: {
+      thumb: 'https://cdn.example.test/ads/o_demo1.jpg',
+      video: 'https://cdn.example.test/ads/o_demo1.mp4',
+    },
+  },
+]
+
+const sampleAso: LibraryItem[] = [
+  {
+    id: 'aso:123456',
+    title: 'SnapEdit Pro',
+    cat: '摄影与录像',
+    tone: 'dark',
+    rev: 120000,
+    one: '暗黑实拍对比突出修图前后差异。',
+    media_urls: {
+      icon: 'https://cdn.example.test/aso/icon.png',
+      thumbs: [
+        'https://cdn.example.test/aso/t1.jpg',
+        'https://cdn.example.test/aso/t2.jpg',
+        'https://cdn.example.test/aso/t3.jpg',
+      ],
+      shots: [
+        'https://cdn.example.test/aso/s1.jpg',
+        'https://cdn.example.test/aso/s2.jpg',
+      ],
+    },
+  },
+]
+
+const baseMeta: LibraryMeta = {
+  enabled: true,
+  counts: { skills: 735, ads: 1606, aso: 788, playbooks: 52, directions: 32 },
   facets: {
-    skills: { categories: ['UI', '平面', '动效', '视频'], badges: ['值得装', '看场景备选'] },
-    ads: { categories: ['效率工具', '电商带货'], kinds: ['video', 'photo'] },
-    aso: { categories: ['效率', '工具'] },
-    playbooks: { categories: ['增长策略'] },
+    skills: {
+      categories: ['平面', 'UI', '动效', '视频'],
+      badges: ['值得装', '看场景备选'],
+      domain_tags: ['电商与平面视觉', 'App与界面', '自媒体与动效视频'],
+    },
+    ads: {
+      categories: ['AI图片修图', 'AI视频', '语言学习'],
+      platforms: ['tiktok', 'meta', 'instagram'],
+      tracks: ['organic', 'paid'],
+      style_tiers: ['talking', 'faceless', 'light_pov'],
+      kinds: ['video', 'photo'],
+    },
+    aso: {
+      categories: ['摄影与录像', '效率', '健康健美'],
+      tones: ['color', 'dark', 'light'],
+    },
+    playbooks: { categories: ['获客与增长', '产品设计'] },
+    directions: { categories: [] },
+  },
+  facet_counts: {
+    skills: {
+      categories: { UI: 185, 动效: 176, 平面: 223, 视频: 151 },
+      badges: { 值得装: 193 },
+      domain_tags: { 电商与平面视觉: 456, App与界面: 430 },
+    },
+    ads: {
+      tracks: { organic: 857, paid: 749 },
+      platforms: { tiktok: 768, meta: 749, instagram: 89 },
+    },
+    aso: {
+      tones: { color: 446, dark: 171, light: 171 },
+    },
   },
 }
 
-const mockSkillsPage: LibraryPage = {
-  enabled: true,
-  tab: 'skills',
-  total: 3,
-  page: 1,
-  page_size: 24,
-  has_more: false,
-  items: [
-    {
-      id: 'skill:hero-ui-1',
-      title: 'Anthropic Frontend Design',
-      cat: 'UI',
-      badge: '值得装',
-      stars: 12400,
-      oneliner: '高对比视觉系统与排版节奏',
-      has_ab_image: true,
-      media_urls: {
-        thumb: 'https://cdn.example.test/hero1-thumb.jpg',
-        on_img: 'https://cdn.example.test/hero1-on.jpg',
-        off_img: 'https://cdn.example.test/hero1-off.jpg',
-      },
-    },
-    {
-      id: 'skill:hero-poster-2',
-      title: 'Baoyu Poster Craft',
-      cat: '平面',
-      badge: '值得装',
-      stars: 5300,
-      oneliner: '中文海报与电商主图构图',
-      has_ab_image: true,
-      media_urls: {
-        thumb: 'https://cdn.example.test/hero2-thumb.jpg',
-        on_img: 'https://cdn.example.test/hero2-on.jpg',
-        off_img: 'https://cdn.example.test/hero2-off.jpg',
-      },
-    },
-    {
-      id: 'skill:gallery-motion-3',
-      title: 'Motion Kit Pro',
-      cat: '动效',
-      badge: '看场景备选',
-      has_ab_video: true,
-      media_urls: {
-        thumb: 'https://cdn.example.test/gal3-thumb.jpg',
-      },
-    },
-  ],
-}
+let activeWrapper: VueWrapper | null = null
 
-const mockAdsPage: LibraryPage = {
-  enabled: true,
-  tab: 'ads',
-  total: 1,
-  page: 1,
-  page_size: 25,
-  has_more: false,
-  items: [
-    {
-      id: 'ad:o_slide1',
-      title: '极简图文轮播拆解',
-      cat: '电商带货',
-      kind: 'photo',
-      plays: 1250000,
-      slides_count: 2,
-      media_urls: {
-        thumb: 'https://cdn.example.test/ad-slide-1.jpg',
-        slides: [
-          'https://cdn.example.test/ad-slide-1.jpg',
-          'https://cdn.example.test/ad-slide-2.jpg',
-        ],
-      },
-    },
-  ],
-}
-
-const mockAsoPage: LibraryPage = {
-  enabled: true,
-  tab: 'aso',
-  total: 1,
-  page: 1,
-  page_size: 18,
-  has_more: false,
-  items: [
-    {
-      id: 'aso:6473753684',
-      title: 'FocusFlow 专注清单',
-      cat: '效率',
-      rev: 180000,
-      media_urls: {
-        icon: 'https://cdn.example.test/aso-icon.png',
-        thumbs: [
-          'https://cdn.example.test/aso-t1.jpg',
-          'https://cdn.example.test/aso-t2.jpg',
-          'https://cdn.example.test/aso-t3.jpg',
-        ],
-        shots: [
-          'https://cdn.example.test/aso-s1.jpg',
-          'https://cdn.example.test/aso-s2.jpg',
-          'https://cdn.example.test/aso-s3.jpg',
-        ],
-      },
-    },
-  ],
-}
-
-const mockSkillDetail: LibraryDetail = {
-  enabled: true,
-  tab: 'skills',
-  item: {
-    ...mockSkillsPage.items[0],
-    visual_vibe: '编辑部杂志高对比暗夜风',
-    best_for: '落地页与作品展示站',
-    avoid_when: '重度后台表单页',
-  },
-  content_markdown: '## 实测亮点\n- 层次分明\n\n> 实测通过率高',
-  handoff: {
-    ref_id: 'skill:hero-ui-1',
-    ai_prompt: '我想使用 [skill:hero-ui-1] 完成页面设计',
-    cli_show: 'ttapi library show skill:hero-ui-1 --json',
-    cli_install: 'ttapi library install skill:hero-ui-1 --host auto',
-    zero_install_prompt: '使用高对比排版约束完成页面设计',
-    workbench_targets: ['image-studio', 'creative-canvas'],
-  },
-}
-
-const mockAdDetail: LibraryDetail = {
-  enabled: true,
-  tab: 'ads',
-  item: mockAdsPage.items[0],
-  content_markdown: '## 前 3 秒钩子\n强对比痛点直击',
-  handoff: {
-    ref_id: 'ad:o_slide1',
-    ai_prompt: '请参考 [ad:o_slide1] 改写小红书图文',
-    cli_show: 'ttapi library show ad:o_slide1 --json',
-    cli_fetch: 'ttapi library fetch ad:o_slide1 --out ./ref',
-    workbench_targets: ['image-studio'],
-  },
-}
-
-const mockAsoDetail: LibraryDetail = {
-  enabled: true,
-  tab: 'aso',
-  item: mockAsoPage.items[0],
-  content_markdown: '## 首屏构图\n居中大字卖点',
-  handoff: {
-    ref_id: 'aso:6473753684',
-    ai_prompt: '请参考 [aso:6473753684] 生成商店页主图',
-    cli_show: 'ttapi library show aso:6473753684 --json',
-    cli_fetch: 'ttapi library fetch aso:6473753684 --out ./ref',
-    workbench_targets: ['image-studio'],
-  },
-}
-
-let wrapper: VueWrapper | null = null
-let router: Router
-
-async function mountLibrary(initialPath = '/library/skills') {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { path: '/library/:tab(skills|ads|aso|playbooks|directions)?', name: 'Library', component: LibraryView },
-      { path: '/image-studio', name: 'ImageStudio', component: { template: '<div>ImageStudio</div>' } },
-      { path: '/creative-canvas', name: 'CreativeCanvas', component: { template: '<div>Canvas</div>' } },
-    ],
-  })
-  await router.push(initialPath)
-  await router.isReady()
-
-  wrapper = mount(LibraryView, {
-    attachTo: document.body,
+function mountLibrary() {
+  activeWrapper = mount(LibraryView, {
     global: {
-      plugins: [pinia, router],
+      stubs: {
+        AppLayout: { template: '<div class="app-layout-stub"><slot /></div>' },
+        Teleport: true,
+      },
     },
   })
-  await flushPromises()
-  return wrapper
+  return activeWrapper
 }
 
-beforeEach(() => {
-  copySpy.mockReset()
-  sessionStorage.clear()
-  vi.spyOn(libraryApi, 'getLibraryMeta').mockResolvedValue(mockMeta)
-  vi.spyOn(libraryApi, 'listLibraryItems').mockImplementation(async (params) => {
-    if (params.tab === 'ads') return mockAdsPage
-    if (params.tab === 'aso') return mockAsoPage
-    return mockSkillsPage
-  })
-  vi.spyOn(libraryApi, 'getLibraryItem').mockImplementation(async (id) => {
-    if (id.startsWith('ad:')) return mockAdDetail
-    if (id.startsWith('aso:')) return mockAsoDetail
-    return mockSkillDetail
-  })
-})
-
-afterEach(() => {
-  wrapper?.unmount()
-  wrapper = null
-  document.body.innerHTML = ''
-  vi.restoreAllMocks()
-})
-
-describe('LibraryView visual gallery', () => {
-  it('formats real catalog stats accurately across channels', () => {
-    expect(formatItemStat(mockSkillsPage.items[0], 'skills')).toBe('★ 12.4k')
-    expect(formatItemStat(mockAdsPage.items[0], 'ads')).toBe('1.3M 播放')
-    expect(formatItemStat({ id: 'ad:mid1', plays: 38500 }, 'ads')).toBe('3.9万 播放')
-    expect(formatItemStat({ id: 'ad:mid2', plays: 385000 }, 'ads')).toBe('39万 播放')
-    expect(formatItemStat({ id: 'ad:evergreen', days: 120 }, 'ads')).toBe('常青 120 天')
-    expect(formatItemStat(mockAsoPage.items[0], 'aso')).toBe('$180K/月')
+describe('LibraryView', () => {
+  afterEach(() => {
+    activeWrapper?.unmount()
+    activeWrapper = null
   })
 
-  it('renders deduplicated hero pair with in-place ON/OFF toggle and instant AI copy', async () => {
-    const w = await mountLibrary('/library/skills')
-
-    // Hero pair gets the first 2 compare-enabled items; gallery below only renders the remaining 1.
-    expect(w.findAll('.lib-hero-card')).toHaveLength(2)
-    expect(w.findAll('.lib-skill-card')).toHaveLength(1)
-    expect(w.text()).not.toContain('TTAPI / LIBRARY')
-
-    // Toggle first hero card from ON to OFF in place.
-    const firstHero = w.findAll('.lib-hero-card')[0]
-    expect(firstHero.get('img').attributes('src')).toBe('https://cdn.example.test/hero1-on.jpg')
-    await firstHero.findAll('.lib-ab-switch button')[1].trigger('click')
-    expect(firstHero.get('img').attributes('src')).toBe('https://cdn.example.test/hero1-off.jpg')
-
-    // Instant card-level AI copy without forcing detail modal open.
-    await firstHero.get('.lib-cta-pill').trigger('click')
-    expect(copySpy).toHaveBeenCalledTimes(1)
-    expect(copySpy.mock.calls[0][0]).toContain('skill:hero-ui-1')
-    expect(document.querySelector('.lib-modal-backdrop')).toBeNull()
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockRoute.params.tab = 'skills'
+    mockRoute.query = {}
+    sessionStorage.clear()
+    mockGetLibraryMeta.mockResolvedValue(baseMeta)
+    mockListLibraryItems.mockImplementation(async (params: unknown) => {
+      const p = params as { tab?: string; page?: number }
+      if (p?.tab === 'ads') {
+        return { enabled: true, tab: 'ads', total: 1, page: 1, page_size: 25, has_more: false, items: sampleAds }
+      }
+      if (p?.tab === 'aso') {
+        return { enabled: true, tab: 'aso', total: 1, page: 1, page_size: 18, has_more: false, items: sampleAso }
+      }
+      return { enabled: true, tab: 'skills', total: 2, page: p?.page ?? 1, page_size: 24, has_more: false, items: sampleSkills }
+    })
   })
 
-  it('opens split-screen Skills modal with clip-path curtain, exclusive side view, and workbench handoff', async () => {
-    const w = await mountLibrary('/library/skills')
-    await w.findAll('.lib-hero-stage')[0].trigger('click')
+  it('renders upstream-style gallery without oversized hero pair, showing crisp name, star count, compare button, and verdict', async () => {
+    const wrapper = mountLibrary()
     await flushPromises()
 
-    const modal = document.querySelector('.lib-modal-backdrop')
-    expect(modal).not.toBeNull()
-    // Lightbox must stay strictly closed on modal open.
-    expect(document.querySelector('.lib-lightbox-backdrop')).toBeNull()
+    expect(wrapper.find('.lib-hero-pair').exists()).toBe(false)
+    const cards = wrapper.findAll('.lib-skills-grid .lib-cd')
+    expect(cards).toHaveLength(2)
 
-    // Curtain uses clip-path rather than width distortion, and side view is hidden.
-    const overlay = document.querySelector('.lib-curtain-layer.is-overlay') as HTMLElement
-    expect(overlay.style.clipPath).toContain('inset(')
-    expect(document.querySelector('.lib-side-compare')).toBeNull()
+    expect(cards[0].text()).toContain('Impeccable')
+    expect(cards[0].text()).toContain('124k')
+    expect(cards[0].text()).toContain('看对比')
+    expect(cards[0].text()).toContain('先给页面想一个主意再展开排版配色')
 
-    // Switch to side-by-side mode: curtain disappears, side view appears.
-    const segButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lib-seg-btn'))
-    segButtons.find((btn) => btn.textContent?.includes('并排对比'))?.click()
-    await flushPromises()
-    expect(document.querySelector('.lib-curtain-stage')).toBeNull()
-    expect(document.querySelector('.lib-side-compare')).not.toBeNull()
+    // Category dock shows ordered Chinese labels with exact counts
+    const dockTabs = wrapper.findAll('.lib-dock-tab').map((b) => b.text())
+    expect(dockTabs[0]).toContain('全部')
+    expect(dockTabs[1]).toContain('界面与网页')
+    expect(dockTabs[1]).toContain('185')
+    expect(dockTabs[2]).toContain('动效与 3D')
+    expect(dockTabs[3]).toContain('平面与品牌')
+    expect(dockTabs[4]).toContain('视频创作')
 
-    // Switch action dock to zero-install prompt and copy.
-    const dockTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.lib-dock-tab'))
-    dockTabs.find((btn) => btn.textContent?.includes('零安装'))?.click()
-    await flushPromises()
-    document.querySelector<HTMLButtonElement>('.lib-dock-primary-row .lib-btn')?.click()
-    expect(copySpy).toHaveBeenLastCalledWith('使用高对比排版约束完成页面设计', '已复制零安装 Prompt')
-
-    // Handoff to Image Studio stages sessionStorage and navigates.
-    const studioBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.lib-workbench-btns button'))
-      .find((btn) => btn.textContent?.includes('生图工作台'))
-    studioBtn?.click()
-    await flushPromises()
-
-    const staged = readLibraryWorkbenchHandoff()
-    expect(staged?.ref_id).toBe('skill:hero-ui-1')
-    expect(staged?.reference_image_urls).toContain('https://cdn.example.test/hero1-on.jpg')
-    expect(sessionStorage.getItem(LIBRARY_HANDOFF_STORAGE_KEY)).toBeTruthy()
-    expect(router.currentRoute.value.path).toBe('/image-studio')
-    expect(router.currentRoute.value.query.from_library).toBe('skill:hero-ui-1')
+    // No manual "加载更多" button exists (uses automatic infinite scroll)
+    expect(wrapper.text()).not.toContain('加载更多')
   })
 
-  it('switches Ads carousel slides accurately and keeps Lightbox closed by default', async () => {
-    const w = await mountLibrary('/library/ads')
-    expect(w.findAll('.lib-ad-card')).toHaveLength(1)
-    expect(w.text()).toContain('1.3M 播放')
+  it('clears stale items immediately when switching tabs to prevent mismatched fallback flashes', async () => {
+    let resolveAds: ((value: LibraryPage) => void) | null = null
+    mockListLibraryItems.mockImplementation((params: unknown) => {
+      const p = params as { tab?: string }
+      if (p?.tab === 'ads') {
+        return new Promise<LibraryPage>((resolve) => {
+          resolveAds = resolve
+        })
+      }
+      return Promise.resolve({
+        enabled: true,
+        tab: 'skills',
+        total: 2,
+        page: 1,
+        page_size: 24,
+        has_more: false,
+        items: sampleSkills,
+      })
+    })
 
-    await w.get('.lib-ad-card').trigger('click')
+    const wrapper = mountLibrary()
+    await flushPromises()
+    expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+
+    // Switch to Ads tab while ads request is still in-flight
+    const adsBtn = wrapper.findAll('.lib-channel-btn').find((b) => b.text().includes('视频推广'))
+    expect(adsBtn).toBeDefined()
+    await adsBtn!.trigger('click')
+
+    // Must immediately show ads skeleton and zero stale cards (no "暂无预览图" flash)
+    expect(wrapper.find('.lib-skel-wrap').exists()).toBe(true)
+    expect(wrapper.findAll('.lib-ad-cd')).toHaveLength(0)
+
+    // Resolve ads response
+    resolveAds!({
+      enabled: true,
+      tab: 'ads',
+      total: 1,
+      page: 1,
+      page_size: 25,
+      has_more: false,
+      items: sampleAds,
+    })
     await flushPromises()
 
-    expect(document.querySelector('.lib-lightbox-backdrop')).toBeNull()
-    const mainImg = () => document.querySelector<HTMLImageElement>('.lib-carousel-main img')?.getAttribute('src')
-    expect(mainImg()).toBe('https://cdn.example.test/ad-slide-1.jpg')
-
-    const thumbs = document.querySelectorAll<HTMLButtonElement>('.lib-thumb-strip .lib-strip-item')
-    expect(thumbs).toHaveLength(2)
-    thumbs[1].click()
-    await flushPromises()
-    expect(mainImg()).toBe('https://cdn.example.test/ad-slide-2.jpg')
+    expect(wrapper.find('.lib-skel-wrap').exists()).toBe(false)
+    expect(wrapper.findAll('.lib-ad-cd')).toHaveLength(1)
+    expect(wrapper.text()).toContain('39万 播放')
   })
 
-  it('renders ASO 3-phone showcase and supports explicit full-res Lightbox keyboard navigation', async () => {
-    const w = await mountLibrary('/library/aso')
-    expect(w.findAll('.lib-aso-card')).toHaveLength(1)
-    expect(w.findAll('.lib-phone-slot')).toHaveLength(3)
-    expect(w.text()).toContain('$180K/月')
-
-    await w.get('.lib-aso-stage-deck').trigger('click')
+  it('supports multi-facet filter popover and sort selection with active filter chips', async () => {
+    const wrapper = mountLibrary()
     await flushPromises()
 
-    // Lightbox is strictly closed until user explicitly triggers it.
-    expect(document.querySelector('.lib-lightbox-backdrop')).toBeNull()
+    // Open filter popover
+    const filterBtn = wrapper.get('[data-test="library-filter-toggle"]')
+    await filterBtn.trigger('click')
+    expect(wrapper.find('.lib-fp').exists()).toBe(true)
 
-    const lightboxBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.lib-stage-chip'))
-      .find((btn) => btn.textContent?.includes('无损原图灯箱'))
-    lightboxBtn?.click()
+    // Click "GitHub Star 最高" sort & "电商与平面视觉" domain tag
+    const starSortBtn = wrapper.findAll('.lib-fp button').find((b) => b.text().includes('GitHub Star 最高'))
+    expect(starSortBtn).toBeDefined()
+    await starSortBtn!.trigger('click')
     await flushPromises()
 
-    expect(document.querySelector('.lib-lightbox-backdrop')).not.toBeNull()
-    expect(document.querySelector('.lib-lightbox-counter')?.textContent).toContain('1 / 3')
+    expect(mockListLibraryItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tab: 'skills', sort: 'stars' }),
+      expect.anything()
+    )
+    expect(wrapper.find('.lib-fbtn-badge').text()).toBe('1')
+    expect(wrapper.find('.lib-act').text()).toContain('按 Star 最高')
 
-    // ArrowRight moves to shot 2; first Escape closes only Lightbox; second Escape closes modal.
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    // Click clear all
+    const clearBtn = wrapper.find('.lib-act-clear')
+    await clearBtn.trigger('click')
     await flushPromises()
-    expect(document.querySelector('.lib-lightbox-counter')?.textContent).toContain('2 / 3')
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
-    expect(document.querySelector('.lib-lightbox-backdrop')).toBeNull()
-    expect(document.querySelector('.lib-modal-backdrop')).not.toBeNull()
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
-    expect(document.querySelector('.lib-modal-backdrop')).toBeNull()
+    expect(wrapper.find('.lib-act').exists()).toBe(false)
   })
 
-  it('shows graceful empty state when library feature is disabled', async () => {
-    vi.mocked(libraryApi.getLibraryMeta).mockResolvedValueOnce({ enabled: false, counts: {} })
-    const w = await mountLibrary('/library/skills')
-    expect(w.text()).toContain('灵感与实测库尚未开启')
-    expect(w.text()).toContain('LIBRARY_ENABLED=true')
+  it('triggers automatic next-page fetch via IntersectionObserver infinite scroll', async () => {
+    const observers: Array<{ el: Element; cb: (entries: Array<{ isIntersecting: boolean; intersectionRatio: number }>) => void }> = []
+    const originalIO = globalThis.IntersectionObserver
+
+    class MockIO {
+      private cb: (entries: Array<{ isIntersecting: boolean; intersectionRatio: number }>) => void
+      constructor(cb: (entries: Array<{ isIntersecting: boolean; intersectionRatio: number }>) => void) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        observers.push({ el, cb: this.cb })
+      }
+      disconnect() {}
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver
+
+    try {
+      mockListLibraryItems.mockImplementation(async (params: unknown) => {
+        const p = params as { page?: number }
+        if (p?.page === 2) {
+          return {
+            enabled: true,
+            tab: 'skills',
+            total: 3,
+            page: 2,
+            page_size: 24,
+            has_more: false,
+            items: [
+              {
+                id: 'skill:page2-item',
+                name: 'Page2 Skill',
+                cat: 'UI',
+                verdict: '第二页加载的 Skill',
+                media_urls: { thumb: 'https://cdn.example.test/p2.jpg' },
+              },
+            ],
+          }
+        }
+        return { enabled: true, tab: 'skills', total: 3, page: 1, page_size: 24, has_more: true, items: sampleSkills }
+      })
+
+      const wrapper = mountLibrary()
+      await flushPromises()
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+
+      // Trigger only the sentinel observer (distinct from tile playback observers)
+      const sentinelEntry = observers.find((o) => o.el.classList.contains('lib-sentinel'))
+      expect(sentinelEntry).toBeDefined()
+      sentinelEntry!.cb([{ isIntersecting: true, intersectionRatio: 1 }])
+      await flushPromises()
+
+      expect(mockListLibraryItems).toHaveBeenCalledWith(
+        expect.objectContaining({ tab: 'skills', page: 2 }),
+        expect.anything()
+      )
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(3)
+      expect(wrapper.text()).toContain('Page2 Skill')
+    } finally {
+      globalThis.IntersectionObserver = originalIO
+    }
+  })
+
+  it('opens split detail modal with structured array notes and stages workbench handoff', async () => {
+    mockGetLibraryItem.mockResolvedValue({
+      enabled: true,
+      tab: 'skills',
+      item: {
+        ...sampleSkills[0],
+        visual_vibe: ['强视觉母题', '克制精修'],
+        best_for: ['营销落地页', '旧页换皮'],
+        avoid_when: ['仅跑 polish 变化克制'],
+      },
+      handoff: {
+        ref_id: 'skill:impeccable',
+        ai_prompt: '使用 skill:impeccable',
+        cli_show: 'ttapi library show skill:impeccable --json',
+        cli_install: 'ttapi library install skill:impeccable --host auto',
+        workbench_targets: ['image-studio', 'creative-canvas'],
+      },
+    })
+
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    await wrapper.find('.lib-ab-btn').trigger('click')
+    await flushPromises()
+
+    expect(mockGetLibraryItem).toHaveBeenCalledWith('skill:impeccable', expect.anything())
+    expect(wrapper.text()).toContain('强视觉母题 · 克制精修')
+    expect(wrapper.text()).toContain('· 营销落地页')
+
+    const toStudioBtn = wrapper.findAll('button').find((b) => b.text().includes('生图工作台'))
+    expect(toStudioBtn).toBeDefined()
+    await toStudioBtn!.trigger('click')
+
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      path: '/image-studio',
+      query: { from_library: 'skill:impeccable' },
+    })
+  })
+
+  it('supports bookmarking items into personal favorites shelf and filtering by favorites', async () => {
+    window.localStorage.clear()
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+
+    await wrapper.get('[data-test="card-fav-skill:impeccable"]').trigger('click')
+    await flushPromises()
+
+    const favToggle = wrapper.get('[data-test="library-favorites-toggle"]')
+    expect(favToggle.text()).toContain('1')
+
+    await favToggle.trigger('click')
+    await flushPromises()
+
+    const visibleCards = wrapper.findAll('.lib-skills-grid .lib-cd')
+    expect(visibleCards).toHaveLength(1)
+    expect(visibleCards[0].text()).toContain('Impeccable')
+    expect(visibleCards[0].text()).not.toContain('Anime Motion')
+    window.localStorage.clear()
+  })
+
+  it('renders graceful disabled state when LIBRARY_ENABLED=false', async () => {
+    mockGetLibraryMeta.mockResolvedValue({ enabled: false, counts: {} })
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('灵感与实测库尚未开启')
+    expect(mockListLibraryItems).not.toHaveBeenCalled()
+  })
+
+  it('prompts permanent-balance confirmation before enabling AI search, scopes AI search to active filters, renders native gallery cards, and supports returning to full gallery', async () => {
+    mockRecommendLibraryItems.mockResolvedValue({
+      enabled: true,
+      mode: 'ai_rerank',
+      model: 'gpt-6-luna',
+      filtered: true,
+      actual_cost: 0.0024,
+      currency: 'USD',
+      funding_source: 'permanent_balance_only',
+      idea: '柔和动效落地页',
+      detected_intents: ['视频动效'],
+      summary: '在当前筛选范围内精选了 1 个动效参考。',
+      items: [
+        {
+          tab: 'skills',
+          item: sampleSkills[1],
+          reason: '「Anime Motion」节奏流畅，契合细腻交互动效需求。',
+          how_to_use: '点开对比后可直接复制到 AI CLI 试做首屏动效。',
+          matched_tags: ['动效'],
+          score: 12.5,
+        },
+      ],
+    })
+    mockGetLibraryItem.mockResolvedValue({
+      enabled: true,
+      tab: 'skills',
+      item: sampleSkills[1],
+      handoff: {
+        ref_id: 'skill:anime-motion',
+        ai_prompt: '使用 skill:anime-motion',
+        cli_show: 'ttapi library show skill:anime-motion --json',
+        workbench_targets: ['image-studio'],
+      },
+    })
+
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    // Pick a category filter first ("动效与 3D" -> cat="动效")
+    const motionTab = wrapper.findAll('.lib-dock-tab').find((b) => b.text().includes('动效与 3D'))
+    expect(motionTab).toBeDefined()
+    await motionTab!.trigger('click')
+    await flushPromises()
+
+    // Clicking AI option opens balance confirmation dialog without showing raw model IDs or calling API early
+    await wrapper.get('[data-test="library-ai-search-toggle"]').trigger('click')
+    const confirmBox = wrapper.get('[data-test="library-ai-confirm"]')
+    expect(confirmBox.text()).toContain('账户永久余额')
+    expect(confirmBox.text()).not.toContain('gpt-')
+    expect(mockRecommendLibraryItems).not.toHaveBeenCalled()
+
+    // Accept confirmation -> still normal gallery (no bulky AI panel before pressing Enter)
+    await wrapper.get('[data-test="library-ai-confirm-accept"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-search-bar"]').exists()).toBe(false)
+
+    // Press Enter to run AI search strictly within the active filter ("动效")
+    const searchInput = wrapper.get('[data-test="library-search-input"]')
+    await searchInput.setValue('柔和动效落地页')
+    await searchInput.trigger('keydown.enter')
+    await flushPromises()
+
+    expect(mockRecommendLibraryItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idea: '柔和动效落地页',
+        tab: 'skills',
+        cat: '动效',
+        use_ai: true,
+      }),
+      expect.anything()
+    )
+
+    // Native full-size gallery cards + minimal status bar with 返回全部 & 重置
+    const bar = wrapper.get('[data-test="library-ai-search-bar"]')
+    expect(bar.text()).toContain('当前筛选范围内')
+    expect(bar.text()).toContain('本次消耗 $0.0024')
+    expect(bar.text()).not.toContain('gpt-6-luna')
+
+    const resultsGrid = wrapper.get('[data-test="library-ai-results-grid"]')
+    expect(resultsGrid.findAll('.lib-cd')).toHaveLength(1)
+    expect(resultsGrid.text()).toContain('Anime Motion')
+
+    // Click 返回全部 -> immediately returns to regular gallery
+    await wrapper.get('[data-test="library-ai-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-search-bar"]').exists()).toBe(false)
+    expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
   })
 })

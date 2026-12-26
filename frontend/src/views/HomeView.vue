@@ -114,6 +114,10 @@
 
           <div class="hidden items-center gap-6 md:flex">
             <a href="#studios" class="tt-hero-nav-link">{{ t('home.ttai.nav.studios') }}</a>
+            <router-link :to="resolveEntryTarget('/library')" data-test="home-nav-library" class="tt-hero-nav-link inline-flex items-center gap-1.5">
+              <span>{{ t('home.ttai.nav.library') }}</span>
+              <span class="rounded-full border border-emerald-400/35 bg-emerald-400/15 px-1.5 py-[1px] font-mono text-[9.5px] font-semibold leading-tight text-emerald-300">NEW</span>
+            </router-link>
             <a href="#cli-workbench" class="tt-hero-nav-link">{{ t('home.ttai.nav.cli') }}</a>
             <a href="#team-workspace" class="tt-hero-nav-link">{{ t('home.ttai.nav.team') }}</a>
             <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-hero-nav-link">
@@ -387,6 +391,9 @@
         </div>
       </section>
 
+      <!-- ACT 2.5: Built-In Inspiration & Tested Skill Library Live Preview -->
+      <HomeLibraryShowcase :is-authenticated="isAuthenticated" />
+
       <!-- ACT 3: TTAI CLI Flagship Editorial Workbench -->
       <HomeCliWorkbench :is-authenticated="isAuthenticated" />
 
@@ -557,6 +564,7 @@ import { useAuthStore, useAppStore } from '@/stores'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import TtaiBrandMark from '@/components/home/TtaiBrandMark.vue'
+import HomeLibraryShowcase from '@/components/home/HomeLibraryShowcase.vue'
 import HomeCliWorkbench from '@/components/home/HomeCliWorkbench.vue'
 import HomeTeamShowcase from '@/components/home/HomeTeamShowcase.vue'
 import {

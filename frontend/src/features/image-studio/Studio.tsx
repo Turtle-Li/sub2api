@@ -21,6 +21,8 @@ import '@/styles/studio-workbench.css'
 type OriginalAction = (original: StudioOriginal) => Promise<void>
 interface StudioProps {
   readonly userId: number
+  readonly initialPrompt?: { readonly text: string; readonly key: number; readonly force?: boolean }
+  readonly onOpenLibrary?: () => void
   readonly onAiGuide?: () => void
   readonly onOpenMembership?: () => void
   readonly onVideo?: OriginalAction
@@ -40,7 +42,7 @@ export function Studio(props: StudioProps) {
   return <StudioSession key={props.userId} {...props} />
 }
 
-function StudioSession({ userId, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
+function StudioSession({ userId, initialPrompt, onOpenLibrary, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
   const [error, setError] = useState('')
@@ -58,12 +60,12 @@ function StudioSession({ userId, onAiGuide, onOpenMembership, onVideo, onCanvas,
   return <div className="image-studio wb-root">
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
-      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
+      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} onOpenLibrary={onOpenLibrary} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
       : <div className="studio-empty" role="status">{keys === null && !error ? '正在读取可用模型…' : <p>暂无可用的生图权限，请联系管理员。</p>}</div>}
   </div>
 }
 
-function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
+function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOpenLibrary, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
@@ -132,6 +134,14 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onOpenMe
   const selectedAspect = capabilities?.aspect_ratios.includes(aspectRatio) ? aspectRatio : capabilities?.aspect_ratios.includes(capabilities.default_aspect_ratio) ? capabilities.default_aspect_ratio : capabilities?.aspect_ratios[0]
   useEffect(() => { setImageSize(selectedSize || ''); setAspectRatio(selectedAspect || '') }, [selectedSize, selectedAspect])
   const [prompt, setPrompt] = useState('')
+  const appliedPromptKeyRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!initialPrompt?.text) return
+    if (appliedPromptKeyRef.current === initialPrompt.key) return
+    appliedPromptKeyRef.current = initialPrompt.key
+    setPrompt(current => (initialPrompt.force || !current.trim() ? initialPrompt.text : current))
+    if (!mobile && railCollapsed) updateRailCollapsed(false)
+  }, [initialPrompt, mobile, railCollapsed, updateRailCollapsed])
   const [parent, setParent] = useState<StudioTask | null>(null)
   const overLimitBatchIdx = batchMode && !parent && capabilities
     ? batchItems.findIndex(item => item.refs.length > capabilities.max_reference_images)
@@ -467,6 +477,20 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onOpenMe
       />
       <div className="studio-toolbar-actions">{parent && <button onClick={() => { continuation.beginSelection(); setParent(null) }}>返回画廊</button>}
         <CloudStorageBadge userId={userId} refreshKey={refresh} onOpenMembership={onOpenMembership} />
+        {onOpenLibrary && (
+          <button
+            type="button"
+            className="studio-ai-guide-btn"
+            data-test="studio-open-library-btn"
+            title="打开灵感与实测库挑选视觉风格与提示词配方"
+            onClick={onOpenLibrary}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+            </svg>
+            <span>找灵感</span>
+          </button>
+        )}
         {onAiGuide && (
           <button
             type="button"

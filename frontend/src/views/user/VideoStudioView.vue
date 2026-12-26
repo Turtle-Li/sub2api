@@ -1,12 +1,21 @@
 <template>
   <AppLayout compact>
-    <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
+    <LibraryHandoffBanner
+      v-if="libraryHandoff"
+      :handoff="libraryHandoff"
+      :auto-filled="libraryAutoFilled"
+      can-apply
+      @apply-prompt="applyLibraryPrompt"
+      @close="libraryHandoff = null"
+    />
     <VideoWorkspace
       v-if="auth.isAuthenticated && auth.user && !sessionChanged"
+      ref="workspace"
       :key="auth.user.id"
       :user-id="auth.user.id"
       :show-ai-guide="true"
       @open-ai-guide="aiGuide?.openDialog()"
+      @open-library="openLibrary"
     />
     <p v-else class="text-sm text-gray-600 dark:text-gray-300" role="status">{{ sessionChanged ? '登录账号已变化，请刷新后继续。' : '请登录后查看你的视频工作台。' }}</p>
     <StudioAgentGuide
@@ -19,7 +28,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import StudioAgentGuide from '@/features/studio-ui/StudioAgentGuide.vue'
@@ -32,9 +42,21 @@ import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
 import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
 
 const auth = useAuthStore()
+const router = useRouter()
 const sessionChanged = ref(false)
+const workspace = ref<InstanceType<typeof VideoWorkspace> | null>(null)
 const aiGuide = ref<InstanceType<typeof StudioAgentGuide> | null>(null)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
+const libraryAutoFilled = ref(false)
+
+function openLibrary() {
+  void router.push({ path: '/library/ads', query: { has_video: '1' } })
+}
+
+function applyLibraryPrompt(text: string) {
+  const applied = workspace.value?.applyLibraryPrompt(text, true)
+  if (applied) libraryAutoFilled.value = true
+}
 watch(() => auth.user?.id, (nextId, prevId) => {
   if (prevId !== undefined && nextId !== prevId) {
     clearCachedVideoModels(prevId)
@@ -54,7 +76,14 @@ function onStorage(e: StorageEvent) {
   }
 }
 onMounted(() => {
-  libraryHandoff.value = consumeLibraryWorkbenchHandoff()
+  const consumed = consumeLibraryWorkbenchHandoff()
+  libraryHandoff.value = consumed
+  if (consumed?.prompt?.trim()) {
+    void nextTick(() => {
+      const applied = workspace.value?.applyLibraryPrompt(consumed.prompt, false)
+      libraryAutoFilled.value = Boolean(applied)
+    })
+  }
   window.addEventListener('storage', onStorage)
 })
 onBeforeUnmount(() => window.removeEventListener('storage', onStorage))

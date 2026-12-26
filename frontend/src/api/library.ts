@@ -2,6 +2,8 @@ import { apiClient } from './client'
 
 export type LibraryTab = 'skills' | 'ads' | 'aso' | 'playbooks' | 'directions'
 
+export type LibrarySort = '' | 'default' | 'stars' | 'plays' | 'days' | 'rev' | 'dl' | 'rat' | 'video_first'
+
 export interface LibraryMediaUrls {
   thumb?: string
   cover?: string
@@ -32,6 +34,7 @@ export interface LibraryItem {
   app_id?: string
   title?: string
   name?: string
+  native_name?: string
   app?: string
   brand?: string
   dev?: string
@@ -51,12 +54,14 @@ export interface LibraryItem {
   style_tier?: string
   fit_tag?: string
   grade?: string
-  visual_vibe?: string
-  best_for?: string
-  avoid_when?: string
+  visual_vibe?: string | string[]
+  best_for?: string | string[]
+  avoid_when?: string | string[]
   tone?: string
   flow?: string
   repo?: string
+  repo_url?: string
+  license?: string
   install_cmd?: string
   zero_install_prompt?: string
   stars?: number | string
@@ -77,6 +82,14 @@ export interface LibraryItem {
   [key: string]: unknown
 }
 
+export interface LibraryAISearchMeta {
+  available: boolean
+  model?: string
+  currency?: string
+  funding_source?: string
+  bonus_balance_allowed?: boolean
+}
+
 export interface LibraryMeta {
   enabled: boolean
   profile_name?: string
@@ -84,6 +97,8 @@ export interface LibraryMeta {
   media_base_url?: string
   counts: Record<string, number>
   facets?: Record<string, Record<string, string[]>>
+  facet_counts?: Record<string, Record<string, Record<string, number>>>
+  ai_search?: LibraryAISearchMeta
 }
 
 export interface LibraryPage {
@@ -125,12 +140,96 @@ export interface LibraryListParams {
   badge?: string
   tag?: string
   kind?: string
+  platform?: string
+  track?: string
+  tone?: string
   ab_only?: boolean
+  has_video?: boolean
+  sort?: LibrarySort
   page?: number
   page_size?: number
 }
 
+export interface LibraryPreviewCard {
+  id: string
+  tab: LibraryTab
+  name?: string
+  title?: string
+  category?: string
+  badge?: string
+  stars?: number | string
+  plays?: number | string
+  days?: number | string
+  rev?: number | string
+  rat?: number | string
+  platform?: string
+  style_tier?: string
+  tone?: string
+  summary?: string
+  media_urls?: LibraryMediaUrls
+}
+
+export interface LibraryPublicPreview {
+  enabled: boolean
+  counts: Record<string, number>
+  tabs: Partial<Record<'skills' | 'ads' | 'aso', LibraryPreviewCard[]>>
+}
+
+export interface LibraryRecommendRequest {
+  idea: string
+  tab?: 'all' | LibraryTab
+  limit?: number
+  use_ai?: boolean
+  cat?: string
+  tier?: string
+  badge?: string
+  tag?: string
+  kind?: string
+  platform?: string
+  track?: string
+  tone?: string
+  ab_only?: boolean
+  has_video?: boolean
+}
+
+export interface LibraryRecommendation {
+  tab: LibraryTab
+  item: LibraryItem
+  reason: string
+  how_to_use: string
+  matched_tags?: string[]
+  score?: number
+}
+
+export interface LibraryRecommendUsage {
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+}
+
+export interface LibraryRecommendResult {
+  enabled: boolean
+  mode: 'ai_rerank' | 'smart_match'
+  idea: string
+  detected_intents?: string[]
+  summary: string
+  items: LibraryRecommendation[]
+  filtered?: boolean
+  model?: string
+  actual_cost?: number
+  currency?: string
+  funding_source?: string
+  usage?: LibraryRecommendUsage
+  fallback_reason?: 'insufficient_balance' | 'ai_unavailable' | 'ai_failed' | string
+  billing_note?: string
+}
+
 const base = '/library'
+
+export async function getLibraryPublicPreview(signal?: AbortSignal): Promise<LibraryPublicPreview> {
+  const { data } = await apiClient.get<LibraryPublicPreview>(`${base}/preview`, { signal })
+  return data
+}
 
 export async function getLibraryMeta(signal?: AbortSignal): Promise<LibraryMeta> {
   const { data } = await apiClient.get<LibraryMeta>(`${base}/meta`, { signal })
@@ -142,6 +241,8 @@ export async function listLibraryItems(params: LibraryListParams, signal?: Abort
     params: {
       ...params,
       ab_only: params.ab_only ? 1 : undefined,
+      has_video: params.has_video ? 1 : undefined,
+      sort: params.sort && params.sort !== 'default' ? params.sort : undefined,
     },
     signal,
   })
@@ -153,8 +254,18 @@ export async function getLibraryItem(id: string, signal?: AbortSignal): Promise<
   return data
 }
 
+export async function recommendLibraryItems(
+  payload: LibraryRecommendRequest,
+  signal?: AbortSignal,
+): Promise<LibraryRecommendResult> {
+  const { data } = await apiClient.post<LibraryRecommendResult>(`${base}/recommend`, payload, { signal })
+  return data
+}
+
 export default {
+  getLibraryPublicPreview,
   getLibraryMeta,
   listLibraryItems,
   getLibraryItem,
+  recommendLibraryItems,
 }

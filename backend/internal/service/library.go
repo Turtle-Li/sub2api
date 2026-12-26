@@ -1,20 +1,24 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	apperrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -31,17 +35,28 @@ var (
 
 type LibraryQuery struct {
 	Tab, Q, Cat, Tier, Badge, Tag, Kind string
-	ABOnly                              bool
+	Platform, Track, Tone, Sort         string
+	ABOnly, HasVideo                    bool
 	Page, PageSize                      int
 }
 
+type LibraryAISearchMeta struct {
+	Available           bool   `json:"available"`
+	Model               string `json:"model,omitempty"`
+	Currency            string `json:"currency,omitempty"`
+	FundingSource       string `json:"funding_source,omitempty"`
+	BonusBalanceAllowed bool   `json:"bonus_balance_allowed"`
+}
+
 type LibraryMeta struct {
-	Enabled      bool                           `json:"enabled"`
-	ProfileName  string                         `json:"profile_name,omitempty"`
-	GeneratedAt  string                         `json:"generated_at,omitempty"`
-	MediaBaseURL string                         `json:"media_base_url,omitempty"`
-	Counts       map[string]int                 `json:"counts"`
-	Facets       map[string]map[string][]string `json:"facets,omitempty"`
+	AISearch     *LibraryAISearchMeta                 `json:"ai_search,omitempty"`
+	Enabled      bool                                 `json:"enabled"`
+	ProfileName  string                               `json:"profile_name,omitempty"`
+	GeneratedAt  string                               `json:"generated_at,omitempty"`
+	MediaBaseURL string                               `json:"media_base_url,omitempty"`
+	Counts       map[string]int                       `json:"counts"`
+	Facets       map[string]map[string][]string       `json:"facets,omitempty"`
+	FacetCounts  map[string]map[string]map[string]int `json:"facet_counts,omitempty"`
 }
 
 type LibraryPage struct {
@@ -56,6 +71,32 @@ type LibraryPage struct {
 }
 
 type LibraryItem map[string]any
+
+type LibraryPublicPreview struct {
+	Enabled bool                            `json:"enabled"`
+	Counts  map[string]int                  `json:"counts"`
+	Tabs    map[string][]LibraryPreviewCard `json:"tabs"`
+}
+
+// Keep the guest response independent of LibraryItem, including nested media.
+type LibraryPreviewCard struct {
+	ID        string         `json:"id"`
+	Tab       string         `json:"tab"`
+	Name      string         `json:"name,omitempty"`
+	Title     string         `json:"title,omitempty"`
+	Category  string         `json:"category,omitempty"`
+	Badge     string         `json:"badge,omitempty"`
+	Stars     any            `json:"stars,omitempty"`
+	Plays     any            `json:"plays,omitempty"`
+	Days      any            `json:"days,omitempty"`
+	Rev       any            `json:"rev,omitempty"`
+	Rat       any            `json:"rat,omitempty"`
+	Platform  string         `json:"platform,omitempty"`
+	StyleTier string         `json:"style_tier,omitempty"`
+	Tone      string         `json:"tone,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	MediaURLs map[string]any `json:"media_urls,omitempty"`
+}
 
 type LibraryDetail struct {
 	Enabled         bool           `json:"enabled"`
@@ -83,11 +124,12 @@ type libraryCacheEntry struct {
 }
 
 type LibraryService struct {
-	cfg    config.LibraryConfig
-	client *http.Client
-	flight singleflight.Group
-	mu     sync.Mutex
-	cache  map[string]libraryCacheEntry
+	recommendLimit libraryRecommendLimit
+	cfg            config.LibraryConfig
+	client         *http.Client
+	flight         singleflight.Group
+	mu             sync.Mutex
+	cache          map[string]libraryCacheEntry
 }
 
 func NewLibraryService(cfg *config.Config) *LibraryService {
@@ -149,7 +191,7 @@ func libraryCached[T any](ctx context.Context, s *LibraryService, key string, lo
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		// Bound retained report data even if every item is requested in one TTL.
-		if _, exists := s.cache[key]; !exists && len(s.cache) >= 64+len(libraryTabs)+1 {
+		if _, exists := s.cache[key]; !exists && len(s.cache) >= 64+len(libraryTabs)+2 {
 			var oldest string
 			for k, e := range s.cache {
 				if strings.HasPrefix(k, "report:") && (oldest == "" || e.until.Before(s.cache[oldest].until)) {
@@ -303,6 +345,20 @@ func (i LibraryItem) withMedia(base string) LibraryItem {
 	return item
 }
 
+func (s *LibraryService) catalogs(ctx context.Context, tabs []string) ([][]LibraryItem, error) {
+	catalogs := make([][]LibraryItem, len(tabs))
+	var group errgroup.Group
+	for index, tab := range tabs {
+		group.Go(func() error {
+			items, err := s.catalog(ctx, tab)
+			catalogs[index] = items
+			return err
+		})
+	}
+	err := group.Wait()
+	return catalogs, err
+}
+
 func (s *LibraryService) Meta(ctx context.Context) (*LibraryMeta, error) {
 	if !s.cfg.Enabled {
 		return &LibraryMeta{Counts: map[string]int{}}, nil
@@ -316,71 +372,308 @@ func (s *LibraryService) Meta(ctx context.Context) (*LibraryMeta, error) {
 		if json.Unmarshal(b, &m) != nil || m.Counts == nil {
 			return nil, errLibraryUnavailable
 		}
+		// Availability belongs to the authenticated request, never the catalog.
+		m.AISearch = nil
 		m.Enabled, m.MediaBaseURL, m.Facets = true, s.mediaBase(), map[string]map[string][]string{}
+		m.FacetCounts = make(map[string]map[string]map[string]int)
 		// The index has counts but no facets. Load the fixed set of tabs in
 		// parallel, sharing each cold read with list and detail requests.
-		catalogs := make([][]LibraryItem, len(libraryTabNames))
-		var group errgroup.Group
-		for index, tab := range libraryTabNames {
-			group.Go(func() error {
-				items, err := s.catalog(ctx, tab)
-				catalogs[index] = items
-				return err
-			})
-		}
-		if err := group.Wait(); err != nil {
+		catalogs, err := s.catalogs(ctx, libraryTabNames)
+		if err != nil {
 			return nil, err
 		}
 		for index, tab := range libraryTabNames {
-			m.Facets[tab] = libraryFacets(catalogs[index])
+			m.Facets[tab], m.FacetCounts[tab] = libraryFacets(catalogs[index])
 			m.Counts[tab] = len(catalogs[index])
 		}
 		return &m, nil
 	})
 }
 
-func libraryFacets(items []LibraryItem) map[string][]string {
-	fields := map[string]string{"cat": "categories", "category": "categories", "badge": "badges", "kind": "kinds", "style_tier": "style_tiers", "fit_tag": "fit_tags", "grade": "grades"}
-	facets := map[string][]string{}
+func libraryExcerpt(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	for pos := range text {
+		if limit == 0 {
+			return text[:pos]
+		}
+		limit--
+	}
+	return text
+}
+
+func (i LibraryItem) summary(limit int) string {
+	for _, key := range []string{"one", "oneliner", "summary", "verdict_note", "description", "sub", "best_for", "verdict"} {
+		value := libraryExcerpt(i.text(key), limit)
+		switch strings.ToLower(value) {
+		case "", "worth", "skip", "maybe", "optional":
+			continue
+		}
+		return value
+	}
+	return ""
+}
+
+func libraryStat(v any) any {
+	switch v.(type) {
+	case float64, int, string:
+		return v
+	}
+	return nil
+}
+
+func (i LibraryItem) previewMedia(base string) map[string]any {
+	if base == "" {
+		return nil
+	}
+	media, _ := i["media"].(map[string]any)
+	urls := make(map[string]any)
+	previewURL := func(rel string) string {
+		if strings.Contains(rel, "api/v1/library/media/") {
+			return ""
+		}
+		switch strings.ToLower(filepath.Ext(rel)) {
+		case ".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".mp4", ".webm", ".mov", ".m4v":
+			return libraryURL(base, rel)
+		}
+		return ""
+	}
+	for _, key := range []string{"thumb", "loop", "video", "icon"} {
+		if u := previewURL(LibraryItem(media).text(key)); u != "" {
+			urls[key] = u
+		}
+	}
+	var thumbs []string
+	for _, rel := range libraryStrings(media["thumbs"]) {
+		if u := previewURL(rel); u != "" {
+			thumbs = append(thumbs, u)
+		}
+		if len(thumbs) == 3 {
+			break
+		}
+	}
+	if len(thumbs) > 0 {
+		urls["thumbs"] = thumbs
+	}
+	return urls
+}
+
+func (i LibraryItem) previewRank(tab string) (int, float64, float64) {
+	media, _ := i["media"].(map[string]any)
+	var rank int
+	if tab == "aso" {
+		if len(libraryStrings(media["thumbs"])) > 0 || len(libraryStrings(media["shots"])) > 0 {
+			rank = 1
+		}
+		return rank, libraryNumber(i["rev"]), libraryNumber(i["rat"])
+	}
+	if i.hasVideo(tab, true) {
+		rank = 1
+	}
+	if LibraryItem(media).text("thumb") != "" && ((tab == "skills" && LibraryItem(media).text("loop") != "") || (tab == "ads" && rank == 1)) {
+		rank = 2
+	}
+	if tab == "ads" {
+		return rank, libraryNumber(i["plays"]), libraryNumber(i["days"])
+	}
+	return rank, libraryNumber(i["stars"]), 0
+}
+
+func libraryPreviewCards(tab, base string, items []LibraryItem) []LibraryPreviewCard {
+	type candidate struct {
+		item               LibraryItem
+		rank               int
+		primary, secondary float64
+	}
+	ranked := make([]candidate, 0, len(items))
 	for _, item := range items {
-		for field, key := range fields {
-			if value := item.text(field); value != "" {
-				facets[key] = append(facets[key], value)
+		rank, primary, secondary := item.previewRank(tab)
+		ranked = append(ranked, candidate{item, rank, primary, secondary})
+	}
+	slices.SortStableFunc(ranked, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(b.rank, a.rank), cmp.Compare(b.primary, a.primary), cmp.Compare(b.secondary, a.secondary))
+	})
+	cards := make([]LibraryPreviewCard, 0, 4)
+	for _, row := range ranked[:min(4, len(ranked))] {
+		i := row.item
+		cards = append(cards, LibraryPreviewCard{
+			ID: i.text("id"), Tab: tab, Name: i.text("name", "app"), Title: i.text("title"), Category: i.text("cat", "category"),
+			Badge: i.text("badge", "verdict"), Stars: libraryStat(i["stars"]), Plays: libraryStat(i["plays"]), Days: libraryStat(i["days"]),
+			Rev: libraryStat(i["rev"]), Rat: libraryStat(i["rat"]), Platform: i.text("platform"), StyleTier: i.text("style_tier"),
+			Tone: i.text("tone"), Summary: i.summary(140), MediaURLs: i.previewMedia(base),
+		})
+	}
+	return cards
+}
+
+func (s *LibraryService) PublicPreview(ctx context.Context) (*LibraryPublicPreview, error) {
+	p := &LibraryPublicPreview{Counts: map[string]int{}, Tabs: map[string][]LibraryPreviewCard{}}
+	if s == nil || !s.cfg.Enabled {
+		return p, nil
+	}
+	return libraryCached(ctx, s, "preview", func(ctx context.Context) (*LibraryPublicPreview, error) {
+		tabs := []string{"skills", "ads", "aso"}
+		catalogs, err := s.catalogs(ctx, tabs)
+		if err != nil {
+			return nil, err
+		}
+		base := s.cfg.MediaBaseURL // Never use the local, authenticated media fallback.
+		if u, err := url.Parse(base); err != nil || strings.Contains(u.Path, "/api/v1/library/media") {
+			base = ""
+		}
+		p.Enabled = true
+		for n, tab := range tabs {
+			p.Counts[tab] = len(catalogs[n])
+			p.Tabs[tab] = libraryPreviewCards(tab, base, catalogs[n])
+		}
+		return p, nil
+	})
+}
+
+func libraryFacets(items []LibraryItem) (map[string][]string, map[string]map[string]int) {
+	counts := make(map[string]map[string]int)
+	add := func(key, value string) {
+		if value == "" {
+			return
+		}
+		if counts[key] == nil {
+			counts[key] = make(map[string]int)
+		}
+		counts[key][value]++
+	}
+	for _, item := range items {
+		add("categories", item.text("cat", "category"))
+		add("badges", item.text("badge"))
+		add("verdicts", item.text("verdict"))
+		add("tiers", item.text("tier"))
+		add("kinds", item.text("kind"))
+		add("style_tiers", item.text("style_tier"))
+		add("platforms", item.text("platform"))
+		add("tracks", item.text("track"))
+		add("tones", item.text("tone"))
+		add("fit_tags", item.text("fit_tag"))
+		add("grades", item.text("grade"))
+		// Count matching items, not duplicate tags in a single item.
+		tags := libraryStrings(item["domain_tags"])
+		slices.Sort(tags)
+		for _, tag := range slices.Compact(tags) {
+			add("domain_tags", tag)
+		}
+	}
+	facets := make(map[string][]string, len(counts))
+	for key, byValue := range counts {
+		values := slices.Collect(maps.Keys(byValue))
+		slices.SortFunc(values, func(a, b string) int {
+			return cmp.Or(cmp.Compare(byValue[b], byValue[a]), strings.Compare(a, b))
+		})
+		facets[key] = values
+	}
+	return facets, counts
+}
+
+// Video filtering also accepts clip-only skills and ads marked as video;
+// video_first promotes only items with a dynamic preview.
+func (i LibraryItem) hasVideo(tab string, previewOnly bool) bool {
+	media, _ := i["media"].(map[string]any)
+	switch tab {
+	case "skills":
+		return i["has_ab_video"] == true || LibraryItem(media).text("loop") != "" ||
+			(!previewOnly && LibraryItem(media).text("on_clip") != "")
+	case "ads":
+		return LibraryItem(media).text("video") != "" || (!previewOnly && i.text("kind") == "video")
+	default:
+		return !previewOnly
+	}
+}
+
+func (i LibraryItem) searchText(keys ...string) string {
+	var b strings.Builder
+	for _, key := range keys {
+		switch value := i[key].(type) {
+		case string:
+			_, _ = b.WriteString(value)
+			_ = b.WriteByte('\n')
+		case []any:
+			for _, elem := range value {
+				if text, ok := elem.(string); ok {
+					_, _ = b.WriteString(text)
+					_ = b.WriteByte('\n')
+				}
 			}
 		}
-		if tags := libraryStrings(item["domain_tags"]); len(tags) > 0 {
-			facets["domain_tags"] = append(facets["domain_tags"], tags...)
-		}
 	}
-	for key, values := range facets {
-		slices.Sort(values)
-		facets[key] = slices.Compact(values)
-	}
-	return facets
+	return strings.ToLower(b.String())
 }
 
 func (i LibraryItem) matches(q LibraryQuery) bool {
 	if (q.Cat != "" && i.text("cat", "category") != q.Cat) || (q.Tier != "" && i.text("tier") != q.Tier) ||
 		(q.Badge != "" && i.text("badge", "verdict") != q.Badge) || (q.Kind != "" && i.text("kind") != q.Kind && i.text("style_tier") != q.Kind) ||
+		(q.Platform != "" && i.text("platform") != q.Platform) || (q.Track != "" && i.text("track") != q.Track) ||
+		(q.Tone != "" && i.text("tone") != q.Tone) || (q.HasVideo && !i.hasVideo(q.Tab, false)) ||
 		(q.ABOnly && q.Tab == "skills" && i["has_ab_image"] != true && i["has_ab_video"] != true) {
 		return false
 	}
 	if q.Tag == "" && q.Q == "" {
 		return true
 	}
-	tags := libraryStrings(i["domain_tags"])
-	if q.Tag != "" && i.text("fit_tag") != q.Tag && !slices.Contains(tags, q.Tag) {
+	if q.Tag != "" && i.text("fit_tag") != q.Tag && !slices.Contains(libraryStrings(i["domain_tags"]), q.Tag) {
 		return false
 	}
 	if q.Q == "" {
 		return true
 	}
-	for _, key := range []string{"id", "title", "name", "oneliner", "one", "cat", "category", "app"} {
-		if strings.Contains(strings.ToLower(i.text(key)), q.Q) {
-			return true
+	text := i.searchText("id", "slug", "title", "name", "native_name", "app", "brand", "dev", "cat", "category", "track", "platform", "badge", "verdict", "verdict_note", "one", "oneliner", "description", "sub", "style_tier", "tone", "repo", "domain_tags", "visual_vibe", "best_for")
+	if strings.Contains(text, q.Q) {
+		return true
+	}
+	terms := strings.FieldsFunc(q.Q, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
+	if len(terms) < 2 || libraryID.MatchString(q.Q) {
+		return false
+	}
+	for _, term := range terms {
+		if !strings.Contains(text, term) {
+			return false
 		}
 	}
-	return slices.ContainsFunc(tags, func(tag string) bool { return strings.Contains(strings.ToLower(tag), q.Q) })
+	return true
+}
+
+func libraryNumber(value any) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case string:
+		clean := strings.Map(func(r rune) rune {
+			switch {
+			case r == '−':
+				return '-'
+			case r == ',', r == '%', unicode.IsSpace(r), unicode.IsSymbol(r) && r != '+':
+				return -1
+			}
+			return r
+		}, v)
+		if n, err := strconv.ParseFloat(clean, 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+			return n
+		}
+	}
+	return 0
+}
+
+func (q LibraryQuery) sortKey() func(LibraryItem) float64 {
+	switch q.Sort {
+	case "stars", "plays", "days", "rev", "dl", "rat":
+		return func(item LibraryItem) float64 { return libraryNumber(item[q.Sort]) }
+	case "video_first":
+		return func(item LibraryItem) float64 {
+			if item.hasVideo(q.Tab, true) {
+				return 1
+			}
+			return 0
+		}
+	default:
+		return nil
+	}
 }
 
 func (s *LibraryService) ListItems(ctx context.Context, q LibraryQuery) (*LibraryPage, error) {
@@ -405,19 +698,36 @@ func (s *LibraryService) ListItems(ctx context.Context, q LibraryQuery) (*Librar
 		return nil, err
 	}
 	p.MediaBaseURL = s.mediaBase()
+	// The catalog is shared across requests. Rank only matching items in a
+	// private slice, computing each key once; default queries still stream.
+	type rankedItem struct {
+		item LibraryItem
+		key  float64
+	}
+	var ranked []rankedItem
+	key := q.sortKey()
 	for _, item := range items {
 		if !item.matches(q) {
 			continue
 		}
 		// Compare page numbers rather than multiplying an untrusted page by size.
 		page := p.Total/q.PageSize + 1
-		if page == q.Page {
+		if key != nil {
+			ranked = append(ranked, rankedItem{item, key(item)})
+		} else if page == q.Page {
 			p.Items = append(p.Items, item.withMedia(p.MediaBaseURL))
 		}
 		if page > q.Page {
 			p.HasMore = true
 		}
 		p.Total++
+	}
+	if len(ranked) > 0 && q.Page-1 <= (len(ranked)-1)/q.PageSize {
+		slices.SortStableFunc(ranked, func(a, b rankedItem) int { return cmp.Compare(b.key, a.key) })
+		start := (q.Page - 1) * q.PageSize
+		for _, match := range ranked[start:min(start+q.PageSize, len(ranked))] {
+			p.Items = append(p.Items, match.item.withMedia(p.MediaBaseURL))
+		}
 	}
 	return p, nil
 }
