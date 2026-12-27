@@ -482,7 +482,7 @@ type DomainPlugin interface {
   - 仅 `remediate_spec` 要求每个暴涨 SKU 唯一归入 `allow_spike_skus`（刷新成本基线、复核覆盖与地板，人工 L2、Verified 后解封）或 `keep_quarantined_skus`（仅暴涨或归档恢复项，健康变更正常出卡，Verified 后才记忆隔离）。放行或收窄受人工卡阻挡时先单独提托管。全批均应隔离（含不值得恢复的人工卡旧模型暴涨）用 `keep_quarantined`，只填全部隔离项。`adopt_manual_card` / `escalate` 不携带编辑；`defer_additions` 仅填全部新增的 `drop_incompatible_additions`。未用数组 `[]`、整数 `null`，互斥违规拒绝，诊断仅列决策及仲裁数量。
   - 全部保持隔离时，按 `meta[spike-decision:<source>:<model>|<sku>]` 记录经济与规格指纹、判断、理由和时间，仅首次知会；`change_intents` 置 `deferred,due=0`，同指纹不重入队、不再调用 AI 或每日告警。上游价格或规格变化后重新稳定评估，暴涨回落至 `<50%` 自动解除暴涨隔离并清除判断。普通延后仍为 24h。复用 SQLite `user_version=3`，无迁移。
   - 已注册 SKU 的 `cap2:` 指纹仅取分辨率、上游素材、计费单位及冲突证据、上游时长边界（按 1–120 秒解析，不用注册规格兜底）与未知参数标记。旧非空指纹的有效同经济隔离决定首次匹配时原地升级，此后严格相等；空指纹沿用经济匹配。新 SKU 仍绑定完整描述。意图按语义字段计算指纹，不哈希原文 `Detail`，完整观测仍存档。
-  - AI 未配置或仲裁失败进入 `blocked_policy`，不写隔离决定；按来源、模型、意图指纹在 `meta` 记次，依次延后 1h、4h、12h、24h（封顶），与状态转换同事务。能力查询临时错误或仅标记 `Remediated` 不计次。语义变化或 `Verified` 清零。
+  - AI 未配置或仲裁失败进入 `blocked_policy`，不写隔离决定；按来源、模型、意图指纹在 `meta` 记次，依次延后 1h、4h、12h、24h（封顶），与状态转换同事务。能力查询临时错误或撤回降价等非 AI 重规划不计次。语义变化或 `Verified` 清零。
   - 每日新增上限：已取消每日数量上限（新增逻辑模型仍保持连续 `≥6` 次且 `≥1h` 稳定窗口与强制 L2 人工审批，不再按自然日拦截个数）
 
 ### 4.3 既有档位的采购成本、结构和审批（双端一致）

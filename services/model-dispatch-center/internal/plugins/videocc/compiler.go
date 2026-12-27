@@ -151,6 +151,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 					}
 					if ok {
 						p = remProp
+						p.AIBlocked = true
 						err = nil
 					} else {
 						p.AIBlocked = remProp.AIBlocked

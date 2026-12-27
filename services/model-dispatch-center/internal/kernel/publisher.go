@@ -322,6 +322,7 @@ func (k *Kernel) publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		alt.IntentID = p.IntentID
 		alt.BatchID = p.BatchID
 		alt.Remediated = true
+		alt.AIBlocked = true
 		return true, "", k.publish(ctx, alt, c, canStrip)
 	}
 	if !v.Dry || !v.Gate.OK || len(v.Blockers) > 0 || len(v.Errors) > 0 || v.Risk != "L1" && v.Risk != "L2" {

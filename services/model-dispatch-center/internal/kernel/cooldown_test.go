@@ -358,4 +358,61 @@ func TestFinancialBlockerWinsAndNonAIFailuresDoNotBackOff(t *testing.T) {
 			t.Fatal("spurious backoff", raw, e)
 		}
 	})
+	t.Run("ai-origin-core-reject-backs-off", func(t *testing.T) {
+		site := newSite(t, "account_route_unavailable")
+		k := site.kernel(filepath.Join(t.TempDir(), "db"))
+		c, e := k.Main.GetCatalog(t.Context(), "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		obs := []plugin.Observation{{Model: site.reg.Models[0].ID, SKU: "s1", Tier: site.reg.Models[0].ID + ":720p", Previous: []json.Number{"0.16"}, Costs: []json.Number{"0.18"}}}
+		syncVideo(t, k.DB, obs, time.Now())
+		in, e := k.DB.Next(t.Context(), "video.cc")
+		if e != nil {
+			t.Fatal(e)
+		}
+		p := plugin.Proposal{
+			Domain:       "video.cc",
+			Action:       "upsert_model",
+			IntentID:     in.ID,
+			Observations: obs,
+			Risk:         plugin.L2,
+			Mode:         "l2",
+			Remediated:   true,
+			AIBlocked:    true,
+			Video: plugin.JSON(videocc.Payload{
+				Model: site.reg.Models[0],
+				SKUs:  site.reg.SKUs,
+				Updates: []videocc.Update{{
+					ID:       50,
+					Allow:    "keep",
+					Revision: site.pointer,
+					Tiers:    map[string]videocc.N{},
+				}},
+				Dry: true,
+			}),
+		}
+		for round, wantMin := range []int64{3590, 4*3600 - 10} {
+			if round > 0 {
+				if _, e = k.DB.Exec(`UPDATE change_intents SET due=unixepoch()-1 WHERE id=?`, in.ID); e != nil {
+					t.Fatal(e)
+				}
+				syncVideo(t, k.DB, obs, time.Now())
+				if _, e = k.DB.Next(t.Context(), "video.cc"); e != nil {
+					t.Fatalf("round %d: wake failed: %v", round, e)
+				}
+			}
+			if e = k.Publish(t.Context(), p, c); e == nil {
+				t.Fatalf("round %d: expected policy block", round)
+			}
+			var state string
+			var delay int64
+			if e = k.DB.QueryRow(`SELECT state,due-unixepoch() FROM change_intents WHERE id=?`, in.ID).Scan(&state, &delay); e != nil || state != "blocked_policy" || delay < wantMin {
+				t.Fatalf("round %d: state=%s delay=%d want>=%d err=%v", round, state, delay, wantMin, e)
+			}
+		}
+		if raw, e := k.DB.Meta("ai-backoff:video.cc:" + in.Model); e != nil || !strings.Contains(raw, `"failures":2`) {
+			t.Fatalf("missing ai backoff: %q %v", raw, e)
+		}
+	})
 }

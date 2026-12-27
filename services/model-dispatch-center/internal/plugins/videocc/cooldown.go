@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -54,6 +55,9 @@ func (v *Plugin) StripOptionalDecreases(p plugin.Proposal, cur plugin.MainCatalo
 				ramp.PerSec = ""
 				preserved.Min = z.Model.Min
 				preserved.Base = ceil(ramp.atRat(preserved.Min), 100)
+				if preserved.IsHybrid() && rat(preserved.Base).Cmp(mul(rat(preserved.PerSec), big.NewRat(int64(preserved.Min), 1))) <= 0 {
+					preserved.PerSec = ""
+				}
 			}
 			writeTierPrice(u.Tiers, res, preserved)
 			delete(reasons, res)

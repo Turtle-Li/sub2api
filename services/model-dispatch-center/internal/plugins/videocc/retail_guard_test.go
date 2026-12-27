@@ -177,6 +177,49 @@ func TestCooldownPreservesMandatoryGroupPrice(t *testing.T) {
 	}
 }
 
+func TestStripOptionalDecreasesHybridPastCrossover(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.29", "720p:base": "1.50", "720p:step": "0.11"}, "720p")
+	b.Model.Min = 5
+	sec := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.10")
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "1.00")
+	b.SKUs[0].Status = "disabled"
+	b.SKUs[0].Min, b.SKUs[1].Min = 5, 5
+	v := &Plugin{}
+	z := Payload{Model: b.Model, SKUs: slices.Clone(b.SKUs), Dry: true}
+	z.Model.Min = 6
+	z.SKUs[0].Status = "active"
+	z.SKUs[0].Min, z.SKUs[1].Min = 6, 6
+	key := b.Model.ID + ":720p"
+	p := plugin.Proposal{
+		Domain:       v.Domain(),
+		Action:       "upsert_model",
+		Before:       plugin.JSON(b),
+		Risk:         plugin.L2,
+		Mode:         "l2",
+		Observations: []plugin.Observation{{Model: b.Model.ID, SKU: sec.Name, Tier: key, ReenableSKU: true}},
+	}
+	if _, err := v.tariffs(t.Context(), &p, &z, b); err != nil {
+		t.Fatal(err)
+	}
+	p.Video = plugin.JSON(z)
+	c := plugin.MainCatalog{Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}), Groups: plugin.JSON(b.Groups)}
+	alt, ok := v.StripOptionalDecreases(p, c)
+	var out Payload
+	if !ok || json.Unmarshal(alt.Video, &out) != nil || len(out.Updates) != 1 || alt.Observations[0].Lower || v.CheckPlan(alt, "1") != nil {
+		t.Fatalf("hybrid shift failed: ok=%t video=%s", ok, alt.Video)
+	}
+	got := priceAt(out.Updates[0].Tiers, out.Model, "720p")
+	if got.Shape() != "base_plus_second" || got.PerSec != "" || got.Base != "1.61" || got.Step != "0.11" || !validateRetailCurve(got, 6, 30) {
+		t.Fatalf("unexpected shifted price: %+v", got)
+	}
+	prev := Price{PerSec: "0.29", Base: "1.50", Step: "0.11", Min: 5}
+	for s := 6; s <= 30; s++ {
+		if got.At(s) != prev.At(s) {
+			t.Fatalf("price drifted at %ds: prev=%s got=%s", s, prev.At(s), got.At(s))
+		}
+	}
+}
+
 func TestAdvisorRequestGuards(t *testing.T) {
 	b := legacy("seedance-2.6", "base_plus_second", 0, map[string]N{"720p:base": "9", "720p:step": "0.05"}, "720p")
 	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
