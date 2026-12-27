@@ -25,6 +25,7 @@ func publicShopProduct(p ShopProduct) ShopProduct {
 		}
 	}
 	p.PaymentActions = nil
+	p.AllowedUserIDs = nil
 	return p
 }
 

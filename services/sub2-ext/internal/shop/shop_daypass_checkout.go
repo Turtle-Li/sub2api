@@ -69,6 +69,9 @@ func (s *ShopService) BuyerDaypassCards(ctx context.Context, userID, productID i
 	if err != nil {
 		return nil, err
 	}
+	if !shopProductAllowedForUser(*p, userID) {
+		return nil, infraerrors.NotFound("SHOP_PRODUCT_NOT_FOUND", "商品不存在或已下架")
+	}
 	gateway, err := s.daypassCardsAdapter(*p)
 	if err != nil {
 		return nil, err

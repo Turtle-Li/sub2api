@@ -148,8 +148,8 @@ func (s *ShopService) Register(r *gin.Engine, verify hmacauth.Verifier) {
 	signed := verify.Authenticate(hmacauth.Policy{Service: config.BridgeService, Scope: ProxyScope, RequireAssertion: true, PublicError: true})
 	user := r.Group("/api/v1/shop", signed)
 	admin := r.Group("/api/v1/admin/shop", signed)
-	user.GET("/products", route(false, false, false, func(r requestContext) (any, error) { return s.Products(r.ctx, false) }))
-	user.GET("/products/:id", route(false, false, true, func(r requestContext) (any, error) { return s.Product(r.ctx, r.id, false) }))
+	user.GET("/products", route(false, false, false, func(r requestContext) (any, error) { return s.ProductsForUser(r.ctx, r.actor.UserID, false) }))
+	user.GET("/products/:id", route(false, false, true, func(r requestContext) (any, error) { return s.ProductForUser(r.ctx, r.id, r.actor.UserID, false) }))
 	user.GET("/products/:id/daypass-cards", route(false, false, true, func(r requestContext) (any, error) { return s.BuyerDaypassCards(r.ctx, r.actor.UserID, r.id) }))
 	user.GET("/orders/:id", route(false, false, true, func(r requestContext) (any, error) { return s.Order(r.ctx, r.id, r.actor.UserID, false) }))
 	type input struct {

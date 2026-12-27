@@ -52,6 +52,23 @@ func invalidRequest() error { return infraerrors.BadRequest("INVALID_REQUEST", "
 func checkoutConflict() error {
 	return infraerrors.Conflict("IDEMPOTENCY_KEY_CONFLICT", "idempotency key reused with different payload")
 }
+func productNotAllowed() error {
+	return infraerrors.Forbidden("SHOP_PRODUCT_NOT_ALLOWED", "该商品暂未对当前账号开放购买")
+}
+func checkProductWhitelistTx(ctx context.Context, q querier, productID, userID int64) error {
+	var allowed []int64
+	err := q.QueryRow(ctx, `SELECT allowed_user_ids FROM shop_products WHERE id=$1`, productID).Scan(&allowed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return shopConflict()
+	}
+	if err != nil {
+		return err
+	}
+	if len(allowed) > 0 && !shopProductAllowedForUser(ShopProduct{AllowedUserIDs: &allowed}, userID) {
+		return productNotAllowed()
+	}
+	return nil
+}
 func (r CheckoutSelection) valid() bool {
 	return r.OutTradeNo != "" && strings.TrimSpace(r.OutTradeNo) == r.OutTradeNo && len(r.OutTradeNo) <= 64 && !strings.ContainsRune(r.OutTradeNo, 0) && r.UserID > 0 && r.ProductID > 0 && r.ProductRevision > 0 && r.SKU != nil
 }
@@ -122,6 +139,11 @@ func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout
 			if in.PaymentType != req.PaymentType || !in.matches(req.CheckoutSelection, p) {
 				return Checkout{}, checkoutConflict()
 			}
+			if in.BoundID == nil {
+				if err := checkProductWhitelistTx(ctx, tx, in.ProductID, req.UserID); err != nil {
+					return Checkout{}, err
+				}
+			}
 			return checkoutResult(p, in.Fen), nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -134,6 +156,9 @@ func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout
 		if err != nil {
 			return Checkout{}, err
 		}
+		if !shopProductAllowedForUser(p, req.UserID) {
+			return Checkout{}, productNotAllowed()
+		}
 		p, err = s.resolveShopSKU(p, *req.SKU)
 		if err != nil {
 			return Checkout{}, err
@@ -145,6 +170,7 @@ func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout
 		if err != nil {
 			return Checkout{}, err
 		}
+		p.AllowedUserIDs = nil
 		raw, err := json.Marshal(p)
 		if err != nil {
 			return Checkout{}, err
@@ -231,6 +257,9 @@ func (s *ShopService) Bind(ctx context.Context, req BindRequest) (Checkout, erro
 		}
 		if !in.matches(req.CheckoutSelection, p) {
 			return Checkout{}, checkoutConflict()
+		}
+		if err := checkProductWhitelistTx(ctx, tx, in.ProductID, in.UserID); err != nil {
+			return Checkout{}, err
 		}
 		if err = bindIntent(ctx, tx, in, req.OrderID); err != nil {
 			return Checkout{}, err

@@ -47,6 +47,7 @@ type ShopProduct struct {
 	AutomaticFulfillment bool                    `json:"automatic_fulfillment"`
 	DeliveryConfig       *ShopDeliveryConfig     `json:"delivery_config,omitempty"`
 	DaypassCards         bool                    `json:"daypass_cards,omitempty"`
+	AllowedUserIDs       *[]int64                `json:"allowed_user_ids,omitempty"`
 }
 
 type ShopDeliveryConfig struct {

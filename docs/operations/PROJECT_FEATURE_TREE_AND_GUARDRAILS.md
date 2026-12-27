@@ -130,7 +130,7 @@ sub2api-src/
 │   ├── 6a. 共享底座：services/sub2-ext/internal/{config,hmacauth,assertion,coreclient,dblock,outbox,metrics,echo,migrations}/ + Core internal/server/middleware/{internal_hmac,ext_bridge_proxy,ext_assertion}.go
 │   ├── 6b. 互动奖励与 75 卡藏卡（rewards）：services/sub2-ext/internal/rewards/（12 表） + Core routes/rewards.go, handler/rewards_internal.go, service/rewards_ext_*.go + 前端 views/user/{Rewards,GamesHub,GamePlay,CardCollection}View.vue
 │   ├── 6c. 渠道监控 V3（channel_monitor_v3）：services/sub2-ext/internal/monitorv3/（3+ 表） + Core routes/channel_monitor_v3.go, handler/channel_monitor_v3_internal.go + 前端 features/channel-monitor-v3/
-│   └── 6d. 自营商城（shop）：services/sub2-ext/internal/{shop/,shopaction/}（4+ 表） + Core routes/{shop,internal_shop}.go, handler/internal_shop_handler.go, service/{payment_shop,shop_ext_*}.go + 前端 views/shop/
+│   └── 6d. 自营商城（shop）：services/sub2-ext/internal/{shop/,shopaction/}（4+ 表，含 `006_shop_product_whitelist.sql` 商品级 `allowed_user_ids` 买家白名单隐藏与下单拦截） + Core routes/{shop,internal_shop}.go, handler/internal_shop_handler.go, service/{payment_shop,shop_ext_*}.go + 前端 views/shop/
 │
 └── [7] 基础设施、进程拆分、蓝绿发布与 Fork 治理（部署：东京/硅谷/上海/台湾）
     ├── 7a. Core 进程模式（all/gateway/worker）与优雅排空：backend/cmd/server/{main,wire,fork_providers,worker_runtime,worker_wire,worker_health,shutdown_cleanup_fork}.go, internal/forkext/, internal/server/{http,health,traffic_admission,drain/,graceful/}, repository/standby_fence.go

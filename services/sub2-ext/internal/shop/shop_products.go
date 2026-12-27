@@ -6,6 +6,7 @@ import (
 	infraerrors "github.com/Turtle-Li/sub2-ext/internal/shoperrors"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,7 +24,43 @@ func shopProductDTO(p *productRow) ShopProduct {
 	if len(p.DeliveryConfig) > 0 && json.Unmarshal(p.DeliveryConfig, &delivery) != nil {
 		delivery = nil
 	}
-	return ShopProduct{ID: p.ID, Name: p.Name, Category: p.Category, Summary: p.Summary, Description: p.Description, Price: float64(p.PriceFen) / 100, Currency: "CNY", DurationValue: p.DurationValue, DurationUnit: p.DurationUnit, FulfillmentMode: p.FulfillmentMode, InputFormat: p.InputFormat, InputURL: p.InputURL, InputInstructions: p.InputInstructions, GuideKey: p.GuideKey, Enabled: p.Enabled, SortOrder: p.SortOrder, Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, PaymentActions: actions, AutomaticFulfillment: len(actions) > 0, SKUs: catalog.SKUs, DefaultSKUID: catalog.DefaultSKUID, DeliveryConfig: delivery}
+	var allowedUserIDs *[]int64
+	if len(p.AllowedUserIDsCol) > 0 {
+		ids := slices.Clone(p.AllowedUserIDsCol)
+		allowedUserIDs = &ids
+	}
+	return ShopProduct{ID: p.ID, Name: p.Name, Category: p.Category, Summary: p.Summary, Description: p.Description, Price: float64(p.PriceFen) / 100, Currency: "CNY", DurationValue: p.DurationValue, DurationUnit: p.DurationUnit, FulfillmentMode: p.FulfillmentMode, InputFormat: p.InputFormat, InputURL: p.InputURL, InputInstructions: p.InputInstructions, GuideKey: p.GuideKey, Enabled: p.Enabled, SortOrder: p.SortOrder, Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, PaymentActions: actions, AutomaticFulfillment: len(actions) > 0, SKUs: catalog.SKUs, DefaultSKUID: catalog.DefaultSKUID, DeliveryConfig: delivery, AllowedUserIDs: allowedUserIDs}
+}
+
+func shopProductAllowedForUser(p ShopProduct, userID int64) bool {
+	if p.AllowedUserIDs == nil || len(*p.AllowedUserIDs) == 0 {
+		return true
+	}
+	if userID <= 0 {
+		return false
+	}
+	return slices.Contains(*p.AllowedUserIDs, userID)
+}
+
+func normalizeShopAllowedUserIDs(p *ShopProduct) error {
+	if p.AllowedUserIDs == nil {
+		return nil
+	}
+	raw := *p.AllowedUserIDs
+	if len(raw) > 1000 {
+		return infraerrors.BadRequest("SHOP_PRODUCT_WHITELIST_INVALID", "白名单用户数量不能超过 1000")
+	}
+	cleaned := make([]int64, 0, len(raw))
+	for _, uid := range raw {
+		if uid <= 0 {
+			return infraerrors.BadRequest("SHOP_PRODUCT_WHITELIST_INVALID", "白名单用户 ID 必须为正整数")
+		}
+		cleaned = append(cleaned, uid)
+	}
+	slices.Sort(cleaned)
+	cleaned = slices.Compact(cleaned)
+	p.AllowedUserIDs = &cleaned
+	return nil
 }
 
 func normalizeShopProduct(p *ShopProduct) (int64, error) {

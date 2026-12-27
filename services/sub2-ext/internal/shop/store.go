@@ -18,17 +18,18 @@ type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-const productColumns = `id,name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,enabled,sort_order,revision,created_at,updated_at,payment_actions,sku_config,delivery_config`
+const productColumns = `id,name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,enabled,sort_order,revision,created_at,updated_at,payment_actions,sku_config,delivery_config,allowed_user_ids`
 
 type productRow struct {
 	ShopProduct
 	PriceFen                                  int64
 	PaymentActions, SkuConfig, DeliveryConfig []byte
+	AllowedUserIDsCol                         []int64
 }
 
 func scanProduct(row scanner) (ShopProduct, error) {
 	var p productRow
-	err := row.Scan(&p.ID, &p.Name, &p.Category, &p.Summary, &p.Description, &p.PriceFen, &p.DurationValue, &p.DurationUnit, &p.FulfillmentMode, &p.InputFormat, &p.InputURL, &p.InputInstructions, &p.GuideKey, &p.Enabled, &p.SortOrder, &p.Revision, &p.CreatedAt, &p.UpdatedAt, &p.PaymentActions, &p.SkuConfig, &p.DeliveryConfig)
+	err := row.Scan(&p.ID, &p.Name, &p.Category, &p.Summary, &p.Description, &p.PriceFen, &p.DurationValue, &p.DurationUnit, &p.FulfillmentMode, &p.InputFormat, &p.InputURL, &p.InputInstructions, &p.GuideKey, &p.Enabled, &p.SortOrder, &p.Revision, &p.CreatedAt, &p.UpdatedAt, &p.PaymentActions, &p.SkuConfig, &p.DeliveryConfig, &p.AllowedUserIDsCol)
 	if err != nil {
 		return ShopProduct{}, err
 	}
@@ -44,6 +45,9 @@ func (s *ShopService) catalogProduct(p ShopProduct, admin bool) ShopProduct {
 	return p
 }
 func (s *ShopService) Products(ctx context.Context, admin bool) ([]ShopProduct, error) {
+	return s.ProductsForUser(ctx, 0, admin)
+}
+func (s *ShopService) ProductsForUser(ctx context.Context, userID int64, admin bool) ([]ShopProduct, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+productColumns+` FROM shop_products WHERE ($1 OR enabled) ORDER BY sort_order,id`, admin)
 	if err != nil {
 		return nil, err
@@ -55,17 +59,26 @@ func (s *ShopService) Products(ctx context.Context, admin bool) ([]ShopProduct, 
 		if err != nil {
 			return nil, err
 		}
+		if !admin && !shopProductAllowedForUser(p, userID) {
+			continue
+		}
 		out = append(out, s.catalogProduct(p, admin))
 	}
 	return out, rows.Err()
 }
 func (s *ShopService) Product(ctx context.Context, id int64, admin bool) (*ShopProduct, error) {
+	return s.ProductForUser(ctx, id, 0, admin)
+}
+func (s *ShopService) ProductForUser(ctx context.Context, id, userID int64, admin bool) (*ShopProduct, error) {
 	p, err := scanProduct(s.db.QueryRow(ctx, `SELECT `+productColumns+` FROM shop_products WHERE id=$1 AND ($2 OR enabled)`, id, admin))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, infraerrors.NotFound("SHOP_PRODUCT_NOT_FOUND", "商品不存在或已下架")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !admin && !shopProductAllowedForUser(p, userID) {
+		return nil, infraerrors.NotFound("SHOP_PRODUCT_NOT_FOUND", "商品不存在或已下架")
 	}
 	p = s.catalogProduct(p, admin)
 	return &p, nil
@@ -85,6 +98,9 @@ func (s *ShopService) SaveProduct(ctx context.Context, id int64, p ShopProduct) 
 	if err = normalizeShopDeliveryConfig(&p); err != nil {
 		return nil, err
 	}
+	if err = normalizeShopAllowedUserIDs(&p); err != nil {
+		return nil, err
+	}
 	actions, err := json.Marshal(p.PaymentActions)
 	if err != nil {
 		return nil, infraerrors.BadRequest("SHOP_ACTION_PARAMS_INVALID", "动作参数无效")
@@ -97,12 +113,17 @@ func (s *ShopService) SaveProduct(ctx context.Context, id int64, p ShopProduct) 
 	if err != nil {
 		return nil, err
 	}
+	updateWhitelist := p.AllowedUserIDs != nil
+	var allowedArg []int64
+	if p.AllowedUserIDs != nil && len(*p.AllowedUserIDs) > 0 {
+		allowedArg = *p.AllowedUserIDs
+	}
 	args := []any{p.Name, p.Category, p.Summary, p.Description, fen, p.DurationValue, p.DurationUnit, p.FulfillmentMode, p.InputFormat, p.InputURL, p.InputInstructions, p.GuideKey, actions, catalog, delivery, p.Enabled, p.SortOrder}
 	var row pgx.Row
 	if id == 0 {
-		row = s.db.QueryRow(ctx, `INSERT INTO shop_products(name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,payment_actions,sku_config,delivery_config,enabled,sort_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING `+productColumns, args...)
+		row = s.db.QueryRow(ctx, `INSERT INTO shop_products(name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,payment_actions,sku_config,delivery_config,enabled,sort_order,allowed_user_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING `+productColumns, append(args, allowedArg)...)
 	} else {
-		row = s.db.QueryRow(ctx, `UPDATE shop_products SET (name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,payment_actions,sku_config,delivery_config,enabled,sort_order)=($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17), revision=revision+1,updated_at=now() WHERE id=$18 AND revision=$19 RETURNING `+productColumns, append(args, id, p.Revision)...)
+		row = s.db.QueryRow(ctx, `UPDATE shop_products SET (name,category,summary,description,price_fen,duration_value,duration_unit,fulfillment_mode,input_format,input_url,input_instructions,guide_key,payment_actions,sku_config,delivery_config,enabled,sort_order)=($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17), allowed_user_ids=CASE WHEN $18 THEN $19::bigint[] ELSE allowed_user_ids END, revision=revision+1,updated_at=now() WHERE id=$20 AND revision=$21 RETURNING `+productColumns, append(args, updateWhitelist, allowedArg, id, p.Revision)...)
 	}
 	out, err := scanProduct(row)
 	if errors.Is(err, pgx.ErrNoRows) {
