@@ -17,7 +17,20 @@ const (
 	defaultBatchImageInputRetentionAfterTerminal = 24 * time.Hour
 	defaultBatchImageCleanupInterval             = 30 * time.Minute
 	defaultBatchImageCleanupBatchSize            = 100
+	maxCleanupCooldowns                          = 4096
+	maxCleanupWindow                             = 1000 // repository query limit
+	maxCleanupBackoff                            = 12 * time.Hour
 )
+
+type cleanupKey struct {
+	batchID string
+	target  CleanupTarget
+}
+
+type cleanupCooldown struct {
+	until time.Time
+	delay time.Duration
+}
 
 type BatchImageCleanupService struct {
 	Repo             BatchImageRepository
@@ -26,6 +39,9 @@ type BatchImageCleanupService struct {
 	DeliveryStore    BatchImageDeliveryObjectStore
 	Config           *config.Config
 	leaderLock       *singletonJobLock
+
+	cooldownMu sync.Mutex
+	cooldowns  map[cleanupKey]cleanupCooldown
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -113,38 +129,77 @@ func (s *BatchImageCleanupService) RunOnce(ctx context.Context, now time.Time) (
 	}
 	defer release()
 	ctx = leaseCtx
-	limit := s.cleanupBatchSize()
+	limit := min(s.cleanupBatchSize(), maxCleanupWindow)
+	// Read past cooling jobs without increasing the provider operation budget.
+	s.cooldownMu.Lock()
+	for key, entry := range s.cooldowns {
+		if now.Sub(entry.until) > maxCleanupBackoff {
+			delete(s.cooldowns, key)
+		}
+	}
+	window := min(limit+len(s.cooldowns), maxCleanupWindow)
+	s.cooldownMu.Unlock()
+
 	result := BatchImageCleanupRunResult{}
+	run := func(jobs []*BatchImageJob, target CleanupTarget, reason string) int {
+		cleaned, attempted := 0, 0
+		for _, job := range jobs {
+			if attempted >= limit || ctx.Err() != nil {
+				break
+			}
+			if job == nil || s.coolingDown(cleanupKey{job.BatchID, target}, now) {
+				continue
+			}
+			attempted++
+			if err := s.cleanupJobAt(ctx, job, target, reason, now); err != nil {
+				result.Failures++
+				continue
+			}
+			cleaned++
+		}
+		return cleaned
+	}
 	inputCutoff := now.Add(-s.inputRetentionAfterTerminal())
-	inputJobs, err := s.Repo.ListBatchImageJobsDueForInputCleanup(ctx, inputCutoff, limit)
+	inputJobs, err := s.Repo.ListBatchImageJobsDueForInputCleanup(ctx, inputCutoff, window)
 	if err != nil {
 		return result, err
 	}
-	for _, job := range inputJobs {
-		if job == nil {
-			continue
-		}
-		if err := s.cleanupJob(ctx, job, CleanupTargetInput, "ttl"); err != nil {
-			result.Failures++
-			continue
-		}
-		result.InputCleaned++
-	}
-	outputJobs, err := s.Repo.ListBatchImageJobsDueForOutputCleanup(ctx, now, limit)
+	result.InputCleaned = run(inputJobs, CleanupTargetInput, "ttl")
+	outputJobs, err := s.Repo.ListBatchImageJobsDueForOutputCleanup(ctx, now, window)
 	if err != nil {
 		return result, err
 	}
-	for _, job := range outputJobs {
-		if job == nil {
-			continue
-		}
-		if err := s.cleanupJob(ctx, job, CleanupTargetOutput, "expired"); err != nil {
-			result.Failures++
-			continue
-		}
-		result.OutputCleaned++
+	result.OutputCleaned = run(outputJobs, CleanupTargetOutput, "expired")
+	return result, ctx.Err()
+}
+
+func (s *BatchImageCleanupService) coolingDown(key cleanupKey, now time.Time) bool {
+	s.cooldownMu.Lock()
+	defer s.cooldownMu.Unlock()
+	return now.Before(s.cooldowns[key].until)
+}
+
+func (s *BatchImageCleanupService) recordCooldown(key cleanupKey, now time.Time) {
+	s.cooldownMu.Lock()
+	defer s.cooldownMu.Unlock()
+	if s.cooldowns == nil {
+		s.cooldowns = make(map[cleanupKey]cleanupCooldown)
 	}
-	return result, nil
+	entry, exists := s.cooldowns[key]
+	if !exists && len(s.cooldowns) >= maxCleanupCooldowns {
+		// Drop a single hint, never a durable cleanup job.
+		for old := range s.cooldowns {
+			delete(s.cooldowns, old)
+			break
+		}
+	}
+	delay := 2 * entry.delay
+	if delay == 0 {
+		delay = defaultBatchImageCleanupInterval
+	} else if delay > maxCleanupBackoff {
+		delay = maxCleanupBackoff
+	}
+	s.cooldowns[key] = cleanupCooldown{until: now.Add(delay), delay: delay}
 }
 
 func (s *BatchImageCleanupService) Start() {
@@ -193,9 +248,24 @@ func (s *BatchImageCleanupService) Stop() {
 }
 
 func (s *BatchImageCleanupService) cleanupJob(ctx context.Context, job *BatchImageJob, target CleanupTarget, reason string) error {
+	// Explicit cleanup bypasses the scheduled cooldown.
+	return s.cleanupJobAt(ctx, job, target, reason, time.Now())
+}
+
+func (s *BatchImageCleanupService) cleanupJobAt(ctx context.Context, job *BatchImageJob, target CleanupTarget, reason string, now time.Time) (err error) {
 	if job == nil {
 		return ErrBatchImageJobNotFound
 	}
+	key := cleanupKey{job.BatchID, target}
+	defer func() {
+		if err == nil {
+			s.cooldownMu.Lock()
+			delete(s.cooldowns, key)
+			s.cooldownMu.Unlock()
+		} else if ctx.Err() == nil {
+			s.recordCooldown(key, now)
+		}
+	}()
 	switch target {
 	case CleanupTargetInput:
 		if job.InputDeletedAt != nil {
@@ -245,8 +315,10 @@ func (s *BatchImageCleanupService) recordCleanupFailure(ctx context.Context, job
 			zap.Error(recordErr),
 		)
 	}
-	event := string(target) + "_cleanup_failed"
-	s.appendCleanupEvent(ctx, job.BatchID, event, map[string]any{"batch_id": job.BatchID, "cleanup_target": string(target), "reason": reason, "error_code": code})
+	// RecordBatchImageCleanupFailure already appends output_cleanup_failed.
+	if target == CleanupTargetInput {
+		s.appendCleanupEvent(ctx, job.BatchID, "input_cleanup_failed", map[string]any{"batch_id": job.BatchID, "cleanup_target": string(target), "reason": reason, "error_code": code})
+	}
 	if errors.Is(err, ErrBatchImageProviderUnsafeCleanupPath) {
 		return ErrBatchImageCleanupUnsafePath
 	}

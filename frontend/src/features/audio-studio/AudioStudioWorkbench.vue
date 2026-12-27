@@ -277,7 +277,16 @@ const playProgress = computed(() => (duration.value > 0 ? Math.min(1, currentTim
 
 const audioEl = typeof Audio !== 'undefined' ? new Audio() : null
 const blobUrlCache = new Map<string, string>()
-let pollTimer: ReturnType<typeof setInterval> | null = null
+const maxCachedAudioUrls = 16
+const pollInterval = 6000
+const maxPollDelay = 60000
+const lifetime = new AbortController()
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+let pollDelay = pollInterval
+let assetRequest: AbortController | undefined
+let playbackRequest: AbortController | undefined
+let needsAssetRefresh = true
+let isUnmounted = false
 let pendingSeekRatio: number | null = null
 
 const railTitle = computed(() => {
@@ -333,7 +342,7 @@ async function loadCatalog() {
   catalogLoading.value = true
   catalogError.value = ''
   try {
-    catalog.value = await audioStudioApi.catalog()
+    catalog.value = await audioStudioApi.catalog(lifetime.signal)
   } catch (err) {
     catalogError.value = getApiErrorMessage(err, '未能加载音频工坊模型目录，请稍后重试')
   } finally {
@@ -341,14 +350,45 @@ async function loadCatalog() {
   }
 }
 
-async function loadAssets() {
-  assetsLoading.value = true
+function hasPendingAssets() {
+  return assets.value.some(a => a.status === 'pending' || a.status === 'processing')
+}
+
+function cancelAssetLoad() {
+  clearTimeout(pollTimer)
+  pollTimer = undefined
+  assetRequest?.abort()
+  assetRequest = undefined
+  assetsLoading.value = false
+}
+
+async function loadAssets(background = false) {
+  if (isUnmounted || assetRequest) return
+  needsAssetRefresh = true
+  if (document.visibilityState === 'hidden') return
+  clearTimeout(pollTimer)
+  pollTimer = undefined
+  const controller = new AbortController()
+  assetRequest = controller
+  if (!background) assetsLoading.value = true
   try {
-    const items = await audioStudioApi.listAssets({ limit: 80 })
+    const items = await audioStudioApi.listAssets({ limit: 80 }, controller.signal)
+    if (controller.signal.aborted || isUnmounted) return
+    const wasPending = hasPendingAssets()
     assets.value = [...items]
-    scheduleInFlightPoll()
+    needsAssetRefresh = false
+    pollDelay = pollInterval
+    if (wasPending && !hasPendingAssets()) void loadCatalog()
+  } catch (err) {
+    if (controller.signal.aborted || isUnmounted) return
+    pollDelay = Math.min(maxPollDelay, pollDelay * 2)
+    if (!background) console.warn('Failed to load audio assets:', err)
   } finally {
-    assetsLoading.value = false
+    if (assetRequest === controller) {
+      assetRequest = undefined
+      assetsLoading.value = false
+      scheduleInFlightPoll()
+    }
   }
 }
 
@@ -372,41 +412,25 @@ async function loadVoiceData() {
 }
 
 function scheduleInFlightPoll() {
-  const hasPending = assets.value.some(a => a.status === 'pending' || a.status === 'processing')
-  if (!hasPending) {
-    if (pollTimer) {
-      clearInterval(pollTimer)
-      pollTimer = null
-    }
-    return
+  if (isUnmounted || assetRequest || pollTimer !== undefined || document.visibilityState === 'hidden') return
+  if (!needsAssetRefresh && !hasPendingAssets()) return
+  pollTimer = setTimeout(() => {
+    pollTimer = undefined
+    void loadAssets(true)
+  }, pollDelay)
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    cancelAssetLoad()
+  } else if (needsAssetRefresh || hasPendingAssets()) {
+    void loadAssets(true)
   }
-  if (pollTimer) return
-  pollTimer = setInterval(async () => {
-    const pending = assets.value.filter(a => a.status === 'pending' || a.status === 'processing')
-    if (pending.length === 0) {
-      if (pollTimer) {
-        clearInterval(pollTimer)
-        pollTimer = null
-      }
-      return
-    }
-    try {
-      const latest = await audioStudioApi.listAssets({ limit: 80 })
-      assets.value = [...latest]
-      if (!assets.value.some(a => a.status === 'pending' || a.status === 'processing')) {
-        if (pollTimer) {
-          clearInterval(pollTimer)
-          pollTimer = null
-        }
-        void loadCatalog()
-      }
-    } catch {
-      /* keep polling on transient network blip */
-    }
-  }, 6000)
 }
 
 function onAudioCreated(asset: CanvasAudioAsset) {
+  if (isUnmounted) return
+  cancelAssetLoad()
   const idx = assets.value.findIndex(a => a.id === asset.id)
   if (idx >= 0) assets.value.splice(idx, 1, asset)
   else assets.value.unshift(asset)
@@ -429,16 +453,34 @@ function useVoiceInTts(voiceId: string) {
   setTab('tts')
 }
 
-async function getAssetObjectUrl(id: string): Promise<string> {
+function revokeAssetUrl(id: string) {
+  const url = blobUrlCache.get(id)
+  if (url) URL.revokeObjectURL(url)
+  blobUrlCache.delete(id)
+}
+
+async function getAssetObjectUrl(id: string, signal: AbortSignal) {
   const cached = blobUrlCache.get(id)
-  if (cached) return cached
-  const url = await audioStudioApi.fetchAssetBlobUrl(id)
+  if (cached) {
+    blobUrlCache.delete(id)
+    blobUrlCache.set(id, cached)
+    return cached
+  }
+  const url = await audioStudioApi.fetchAssetBlobUrl(id, signal)
+  if (isUnmounted || signal.aborted) {
+    URL.revokeObjectURL(url)
+    return
+  }
   blobUrlCache.set(id, url)
+  if (blobUrlCache.size > maxCachedAudioUrls) {
+    const oldest = blobUrlCache.keys().next().value
+    if (oldest !== undefined) revokeAssetUrl(oldest)
+  }
   return url
 }
 
 async function togglePlay(asset: CanvasAudioAsset) {
-  if (!audioEl || asset.status !== 'completed') return
+  if (isUnmounted || !audioEl || asset.status !== 'completed') return
   if (playingAsset.value?.id === asset.id) {
     if (audioEl.paused) {
       await audioEl.play().catch(() => {})
@@ -447,20 +489,23 @@ async function togglePlay(asset: CanvasAudioAsset) {
     }
     return
   }
+  playbackRequest?.abort()
+  const controller = new AbortController()
+  playbackRequest = controller
   playingAsset.value = asset
   playingLoading.value = true
   playingError.value = ''
   currentTime.value = 0
   duration.value = asset.duration_ms ? asset.duration_ms / 1000 : 0
   try {
-    const url = await getAssetObjectUrl(asset.id)
-    if (playingAsset.value?.id !== asset.id) return
+    const url = await getAssetObjectUrl(asset.id, controller.signal)
+    if (!url || controller.signal.aborted || playingAsset.value?.id !== asset.id) return
     audioEl.src = url
     await audioEl.play()
   } catch (err) {
-    playingError.value = getApiErrorMessage(err, '无法加载或播放音频')
+    if (!controller.signal.aborted) playingError.value = getApiErrorMessage(err, '无法加载或播放音频')
   } finally {
-    playingLoading.value = false
+    if (playbackRequest === controller) playingLoading.value = false
   }
 }
 
@@ -498,6 +543,9 @@ async function seekAssetToRatio(asset: CanvasAudioAsset, ratio: number) {
 }
 
 function stopPlayer() {
+  playbackRequest?.abort()
+  playbackRequest = undefined
+  playingLoading.value = false
   if (audioEl) {
     audioEl.pause()
     audioEl.removeAttribute('src')
@@ -511,7 +559,8 @@ function stopPlayer() {
 
 async function downloadAsset(asset: CanvasAudioAsset) {
   try {
-    const blob = await audioStudioApi.fetchAssetBlob(asset.id)
+    const blob = await audioStudioApi.fetchAssetBlob(asset.id, lifetime.signal)
+    if (isUnmounted) return
     const ext = asset.mime_type.includes('wav') ? 'wav' : asset.mime_type.includes('flac') ? 'flac' : asset.mime_type.includes('ogg') ? 'ogg' : 'mp3'
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -536,8 +585,12 @@ function openSavePersistent(asset: CanvasAudioAsset) {
 async function deleteAsset(asset: CanvasAudioAsset) {
   if (!window.confirm(`确认删除音频「${asset.title || '未命名音频'}」？`)) return
   await audioStudioApi.deleteAsset(asset.id)
+  if (isUnmounted) return
+  cancelAssetLoad()
   if (playingAsset.value?.id === asset.id) stopPlayer()
+  revokeAssetUrl(asset.id)
   assets.value = assets.value.filter(a => a.id !== asset.id)
+  scheduleInFlightPoll()
 }
 
 function formatClock(sec: number): string {
@@ -568,6 +621,7 @@ if (audioEl) {
 watch(() => route.query.tab, syncTabFromRoute, { immediate: true })
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   const voiceParam = String(Array.isArray(route.query.voice) ? route.query.voice[0] : route.query.voice || '').trim()
   if (voiceParam) {
     preferredVoiceId.value = voiceParam
@@ -586,7 +640,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  isUnmounted = true
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  lifetime.abort()
+  cancelAssetLoad()
   stopPlayer()
   for (const url of blobUrlCache.values()) {
     URL.revokeObjectURL(url)

@@ -102,6 +102,31 @@ type smartRetryResult struct {
 	switchError *AntigravityAccountSwitchError // 模型限流时返回账号切换信号
 }
 
+// Capacity is shared by all accounts. Keep each request to three probes with
+// jittered 1s, 2s and 4s delays, leaving quota and Retry-After handling separate.
+func antigravityCapacityDelay(attempt int, jitter float64) time.Duration {
+	base := antigravityModelCapacityRetryWait << (min(attempt, 3) - 1)
+	return time.Duration(float64(base) * (0.75 + 0.5*jitter))
+}
+
+func antigravityCapacityCooling(model string) bool {
+	modelCapacityExhaustedMu.RLock()
+	until := modelCapacityExhaustedUntil[model]
+	modelCapacityExhaustedMu.RUnlock()
+	return time.Now().Before(until)
+}
+
+func capacityResponse(resp *http.Response, body []byte) *smartRetryResult {
+	return &smartRetryResult{
+		action: smartRetryActionBreakWithResp,
+		resp: &http.Response{
+			StatusCode: resp.StatusCode,
+			Header:     resp.Header.Clone(),
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		},
+	}
+}
+
 // handleSmartRetry 处理 OAuth 账号的智能重试逻辑
 // 将 429/503 限流处理逻辑抽取为独立函数，减少 antigravityRetryLoop 的复杂度
 func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParams, resp *http.Response, respBody []byte, baseURL string, urlIdx int, availableURLs []string) *smartRetryResult {
@@ -207,36 +232,27 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 		var lastRetryResp *http.Response
 		var lastRetryBody []byte
 
-		// MODEL_CAPACITY_EXHAUSTED 使用独立的重试参数（60 次，固定 1s 间隔）
 		maxAttempts := antigravitySmartRetryMaxAttempts
 		if isModelCapacityExhausted {
-			maxAttempts = antigravityModelCapacityRetryMaxAttempts
-			waitDuration = antigravityModelCapacityRetryWait
-
-			// 全局去重：如果其他 goroutine 已在重试同一模型且尚在 cooldown 中，直接返回 503
-			if modelName != "" {
-				modelCapacityExhaustedMu.RLock()
-				cooldownUntil, exists := modelCapacityExhaustedUntil[modelName]
-				modelCapacityExhaustedMu.RUnlock()
-				if exists && time.Now().Before(cooldownUntil) {
-					log.Printf("%s status=%d model_capacity_exhausted_dedup model=%s account=%d cooldown_until=%v (skip retry)",
-						p.prefix, resp.StatusCode, modelName, p.account.ID, cooldownUntil.Format("15:04:05"))
-					return &smartRetryResult{
-						action: smartRetryActionBreakWithResp,
-						resp: &http.Response{
-							StatusCode: resp.StatusCode,
-							Header:     resp.Header.Clone(),
-							Body:       io.NopCloser(bytes.NewReader(respBody)),
-						},
-					}
-				}
-			}
+			maxAttempts = min(3, antigravityModelCapacityRetryMaxAttempts)
 		}
-
 		if retryAfter > waitDuration {
 			waitDuration = retryAfter
 		}
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			if isModelCapacityExhausted {
+				waitDuration = antigravityCapacityDelay(attempt, mathrand.Float64())
+				if retryAfter > waitDuration {
+					waitDuration = retryAfter
+				}
+				if err := p.ctx.Err(); err != nil {
+					return &smartRetryResult{action: smartRetryActionBreakWithResp, err: err}
+				}
+				deadline, bounded := p.ctx.Deadline()
+				if antigravityCapacityCooling(modelName) || (bounded && time.Until(deadline) <= waitDuration) {
+					return capacityResponse(resp, respBody)
+				}
+			}
 			log.Printf("%s status=%d oauth_smart_retry attempt=%d/%d delay=%v model=%s account=%d",
 				p.prefix, resp.StatusCode, attempt, maxAttempts, waitDuration, modelName, p.account.ID)
 
@@ -249,6 +265,10 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			case <-timer.C:
 			}
 
+			// A concurrent request may have exhausted its probes while we slept.
+			if isModelCapacityExhausted && antigravityCapacityCooling(modelName) {
+				return capacityResponse(resp, respBody)
+			}
 			// 智能重试：创建新请求
 			retryReq, err := antigravity.NewAPIRequestWithURL(p.ctx, baseURL, p.action, p.accessToken, p.body)
 			if err != nil {
@@ -301,7 +321,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			// Honor updated reset information even on the final attempt: it also
 			// determines the cooldown below. A long delay requests model limiting
 			// rather than another in-place retry, but is still authoritative.
-			// Capacity exhaustion retains its separate fixed retry/cooldown policy.
+			// Capacity exhaustion retains its separate retry/cooldown policy.
 			if !isModelCapacityExhausted && lastRetryBody != nil {
 				newShouldRetry, newShouldRateLimit, newWaitDuration, newModelName, newIsCapacity := shouldTriggerAntigravitySmartRetry(p.account, lastRetryBody)
 				if !newIsCapacity && (newShouldRetry || newShouldRateLimit) && newModelName == modelName && newWaitDuration > 0 {
@@ -331,14 +351,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 			log.Printf("%s status=%d smart_retry_exhausted_model_capacity attempts=%d model=%s account=%d body=%s (model capacity exhausted, not switching account)",
 				p.prefix, resp.StatusCode, maxAttempts, modelName, p.account.ID, truncateForLog(retryBody, 200))
-			return &smartRetryResult{
-				action: smartRetryActionBreakWithResp,
-				resp: &http.Response{
-					StatusCode: resp.StatusCode,
-					Header:     resp.Header.Clone(),
-					Body:       io.NopCloser(bytes.NewReader(retryBody)),
-				},
-			}
+			return capacityResponse(resp, retryBody)
 		}
 
 		// 单账号 503 退避重试模式：智能重试耗尽后不设限流、不切换账号，
@@ -1182,7 +1195,7 @@ func shouldTriggerAntigravitySmartRetry(account *Account, respBody []byte) (shou
 	}
 
 	// MODEL_CAPACITY_EXHAUSTED（模型容量不足）：所有账号共享同一模型容量池
-	// 切换账号无意义，使用固定 1s 间隔重试
+	// 切换账号无意义，返回首次重试的基准间隔
 	if info.IsModelCapacityExhausted {
 		return true, false, antigravityModelCapacityRetryWait, info.ModelName, true
 	}

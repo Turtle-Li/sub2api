@@ -332,7 +332,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -506,69 +506,97 @@ async function submitCreateTeam() {
   }
 }
 
+let activeSeq = 0
+let activeRequest: AbortController | undefined
+let listRequest: AbortController | undefined
+let projectRequest: AbortController | undefined
+let selectionRefresh = Promise.resolve()
+let disposed = false
+
 async function loadProjects() {
-  if (!selectedTeamId.value) return
+  const id = selectedTeamId.value
+  if (!id || disposed) return
+  projectRequest?.abort()
+  const controller = new AbortController()
+  projectRequest = controller
   try {
-    projects.value = await teamAPI.listProjects(selectedTeamId.value, { limit: 100 })
+    const list = await teamAPI.listProjects(id, { limit: 100 }, controller.signal)
+    if (!controller.signal.aborted && id === selectedTeamId.value) projects.value = list
   } catch {
-    projects.value = []
+    if (!controller.signal.aborted && id === selectedTeamId.value) projects.value = []
   }
 }
 
 async function refreshActiveTeam() {
-  if (!selectedTeamId.value) {
+  if (disposed) return
+  const seq = ++activeSeq
+  activeRequest?.abort()
+  projectRequest?.abort()
+  const detailTeamId = selectedTeamId.value
+  if (!detailTeamId || activeTeam.value?.id !== detailTeamId) {
     activeTeam.value = null
     wallet.value = null
     subscription.value = null
     members.value = []
     projects.value = []
     availableGroups.value = []
-    return
   }
+  if (!detailTeamId) return
+  activeRequest = new AbortController()
+  const { signal } = activeRequest
+  const stale = () => signal.aborted || seq !== activeSeq || detailTeamId !== selectedTeamId.value
   try {
-    const detail = await teamAPI.getTeam(selectedTeamId.value)
+    const detail = await teamAPI.getTeam(detailTeamId, signal)
+    if (stale() || detail.id !== detailTeamId) return
     activeTeam.value = detail
     const manager = isTeamManagerRole(detail.role)
     if (!manager && (activeTab.value === 'billing' || activeTab.value === 'settings')) {
       activeTab.value = 'overview'
     }
+    const initialProjects = projectRequest
     const [mList, pList, gList, wData, subData] = await Promise.all([
-      teamAPI.listMembers(detail.id, { limit: 100 }),
-      teamAPI.listProjects(detail.id, { limit: 100 }),
-      teamAPI.listAvailableGroups(detail.id).catch(() => []),
-      manager ? teamAPI.getWallet(detail.id).catch(() => null) : Promise.resolve(null),
-      teamAPI.getSubscription(detail.id).catch(() => null),
+      teamAPI.listMembers(detail.id, { limit: 100 }, signal),
+      teamAPI.listProjects(detail.id, { limit: 100 }, signal),
+      teamAPI.listAvailableGroups(detail.id, signal).catch(() => []),
+      manager ? teamAPI.getWallet(detail.id, signal).catch(() => null) : Promise.resolve(null),
+      teamAPI.getSubscription(detail.id, signal).catch(() => null),
     ])
+    if (stale()) return
     members.value = mList
-    projects.value = pList
+    if (initialProjects === projectRequest) projects.value = pList
     availableGroups.value = gList
     wallet.value = wData
     subscription.value = subData
   } catch (err) {
-    appStore.showError(extractTeamErrorMessage(err))
+    if (!stale()) appStore.showError(extractTeamErrorMessage(err))
   }
 }
 
 async function loadTeams(preferId?: number) {
+  if (disposed) return
+  listRequest?.abort()
+  const controller = new AbortController()
+  listRequest = controller
   loadingTeams.value = true
   try {
-    const list = await teamAPI.listTeams({ limit: 100 })
+    const list = await teamAPI.listTeams({ limit: 100 }, controller.signal)
+    if (controller.signal.aborted) return
     teams.value = list
-    if (list.length === 0) {
-      selectedTeamId.value = 0
-      activeTeam.value = null
-      return
-    }
     const target =
       (preferId && list.find((item) => item.id === preferId)?.id) ||
       (selectedTeamId.value && list.find((item) => item.id === selectedTeamId.value)?.id) ||
-      list[0].id
-    selectedTeamId.value = target
-    await refreshActiveTeam()
+      list[0]?.id || 0
+    if (target === selectedTeamId.value) {
+      await refreshActiveTeam()
+    } else {
+      selectedTeamId.value = target
+      // The synchronous watcher owns changes. Await it for the redeem handoff.
+      await selectionRefresh
+    }
   } catch (err) {
-    appStore.showError(extractTeamErrorMessage(err))
+    if (!controller.signal.aborted) appStore.showError(extractTeamErrorMessage(err))
   } finally {
-    loadingTeams.value = false
+    if (!controller.signal.aborted) loadingTeams.value = false
   }
 }
 
@@ -576,11 +604,17 @@ async function refreshAll() {
   await loadTeams(selectedTeamId.value || undefined)
 }
 
-watch(selectedTeamId, (next, prev) => {
-  if (next && next !== prev) {
-    voicePendingOverride.value = null
-    void refreshActiveTeam()
-  }
+watch(selectedTeamId, () => {
+  voicePendingOverride.value = null
+  selectionRefresh = refreshActiveTeam()
+}, { flush: 'sync' })
+
+onUnmounted(() => {
+  disposed = true
+  ++activeSeq
+  activeRequest?.abort()
+  listRequest?.abort()
+  projectRequest?.abort()
 })
 
 onMounted(async () => {
@@ -597,6 +631,7 @@ onMounted(async () => {
     loadTeams(preferTeamId),
     reminderStore ? reminderStore.fetchSummary(true).catch(() => {}) : Promise.resolve(),
   ])
+  if (disposed) return
   if (preferTeamId && route?.query?.team && router?.replace) {
     const nextQuery = { ...route.query }
     delete nextQuery.team

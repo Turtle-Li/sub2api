@@ -253,15 +253,17 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 					ttl = time.Minute
 				}
 				slog.Debug("openai_token_cache_short_ttl", "account_id", account.ID, "reason", "refresh_failed")
-			} else if expiresAt != nil {
+			}
+			if expiresAt != nil && !expiresAt.IsZero() {
 				until := time.Until(*expiresAt)
-				switch {
-				case until > openAITokenCacheSkew:
+				if until <= 0 {
+					// Preserve the caller's fallback policy without poisoning shared caches.
+					return accessToken, nil
+				}
+				if !refreshFailed && until > openAITokenCacheSkew {
 					ttl = until - openAITokenCacheSkew
-				case until > 0:
+				} else if !refreshFailed || until < ttl {
 					ttl = until
-				default:
-					ttl = time.Minute
 				}
 			}
 			if err := p.tokenCache.SetAccessToken(ctx, cacheKey, accessToken, ttl); err != nil {

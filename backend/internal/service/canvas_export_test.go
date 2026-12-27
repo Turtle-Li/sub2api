@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,6 +269,7 @@ func TestCanvasExportOverlayIsolationAndRemoteHMACFlow(t *testing.T) {
 		require.Equal(t, "/render", r.URL.Path)
 		require.NoError(t, r.ParseMultipartForm(16<<20))
 		specBytes := []byte(r.FormValue("spec"))
+		require.Positive(t, r.ContentLength)
 		ok := canvasrender.VerifyPayload(
 			sharedSecret,
 			r.Header.Get(canvasrender.HeaderTimestamp),
@@ -361,4 +364,28 @@ func TestCanvasExportOverlayIsolationAndRemoteHMACFlow(t *testing.T) {
 
 	_, _, _, err = svc.OpenExportContent(ctx, 202, boardID, job.ID)
 	require.ErrorIs(t, err, ErrCanvasExportNotFound)
+}
+
+func TestCanvasExportRemoteUploadLimitBeforeRequest(t *testing.T) {
+	var calls atomic.Int32
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "unexpected upload", http.StatusBadRequest)
+	}))
+	defer node.Close()
+	dir := t.TempDir()
+	var plan canvasrender.RenderPlan
+	for _, name := range []string{"first.mp4", "second.mp4", "third.mp4"} {
+		filename := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(filename, nil, 0600))
+		require.NoError(t, os.Truncate(filename, 90<<20))
+		plan.Clips = append(plan.Clips, canvasrender.RenderClip{VideoFile: name})
+	}
+	renderer := &RemoteCanvasExportRenderer{BaseURL: node.URL, Secret: "test"}
+	for _, lastSize := range []int64{90 << 20, (76 << 20) - 1} {
+		require.NoError(t, os.Truncate(filepath.Join(dir, "third.mp4"), lastSize))
+		_, err := renderer.Render(context.Background(), dir, plan, nil)
+		require.ErrorContains(t, err, "256 MiB")
+		require.Zero(t, calls.Load())
+	}
 }

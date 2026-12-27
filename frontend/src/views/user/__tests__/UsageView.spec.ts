@@ -200,12 +200,8 @@ describe('user UsageView', () => {
       upstream_endpoints: [],
       endpoint_paths: [],
     })
-    getDashboardModels.mockResolvedValue({
-      models: [{ model: 'gpt-5.4', requests: 1, input_tokens: 10, output_tokens: 20, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 30, cost: 0.1, actual_cost: 0.08 }],
-      start_date: '2026-03-08',
-      end_date: '2026-03-08',
-    })
     getDashboardSnapshotV2.mockResolvedValue({
+      models: [{ model: 'gpt-5.4', requests: 1, input_tokens: 10, output_tokens: 20, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 30, cost: 0.1, actual_cost: 0.08 }],
       generated_at: '2026-03-08T00:00:00Z',
       start_date: '2026-03-08',
       end_date: '2026-03-08',
@@ -271,19 +267,73 @@ describe('user UsageView', () => {
     wrapper.unmount()
   })
 
-  it('loads logs, stats, model stats, and snapshot on first render', async () => {
+  it('aborts the whole filter load and rejects late rows, stats and models', async () => {
+    let finishLogs!: (data: unknown) => void
+    let finishStats!: (data: unknown) => void
+    let finishSnapshot!: (data: unknown) => void
+    query.mockReturnValueOnce(new Promise(resolve => { finishLogs = resolve }))
+    getStats.mockReturnValueOnce(new Promise(resolve => { finishStats = resolve }))
+    getDashboardSnapshotV2.mockReturnValueOnce(new Promise(resolve => { finishSnapshot = resolve }))
+    const wrapper = mountUsageView()
+    const vm = wrapper.vm as any
+    const signal = query.mock.calls[0][1].signal
+    expect(getStats.mock.calls[0][2].signal).toBe(signal)
+    expect(getDashboardSnapshotV2.mock.calls[0][1].signal).toBe(signal)
+    vm.applyFilters()
+    expect(signal.aborted).toBe(true)
+    await flushPromises()
+    finishLogs({ items: [{ id: -1 }], total: 1 })
+    finishStats({ total_actual_cost: 99 })
+    finishSnapshot({ models: [{ model: 'stale' }], groups: [{ group_id: -1 }] })
+    await flushPromises()
+    expect(vm.usageLogs).not.toContainEqual({ id: -1 })
+    expect(vm.usageStats.total_actual_cost).toBe(0.08)
+    expect(vm.requestedModelStats[0].model).toBe('gpt-5.4')
+    expect(vm.groupStats).toEqual([])
+    const current = query.mock.calls[1][1].signal
+    expect(current.aborted).toBe(false)
+    wrapper.unmount()
+    expect(current.aborted).toBe(true)
+  })
+
+  it('ignores cancellation errors and uses the same signal for error records on reset', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      query.mockRejectedValueOnce({ name: 'CanceledError' })
+      getStats.mockRejectedValueOnce({ name: 'AbortError' })
+      getDashboardSnapshotV2.mockRejectedValueOnce({ code: 'ERR_CANCELED' })
+      const wrapper = mountUsageView()
+      await flushPromises()
+      expect(showError).not.toHaveBeenCalled()
+      expect(log).not.toHaveBeenCalled()
+      await wrapper.findAll('button').find(button => button.text() === 'Error records')!.trigger('click')
+      await flushPromises()
+      const old = listMyErrorRequests.mock.calls[0][1].signal
+      listMyErrorRequests.mockClear()
+      ;(wrapper.vm as any).resetFilters()
+      await flushPromises()
+      expect(old.aborted).toBe(true)
+      expect(listMyErrorRequests).toHaveBeenCalledTimes(1)
+      expect(listMyErrorRequests.mock.calls[0][1].signal).toBe(query.mock.calls[1][1].signal)
+      wrapper.unmount()
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('loads logs and stats with requested models in the chart snapshot', async () => {
     const wrapper = mountUsageView()
     await flushPromises()
 
     expect(wrapper.findComponent(UsageTable).props('columns').map((column: { key: string }) => column.key)).toContain('latency')
     expect(query).toHaveBeenCalled()
     expect(getStats).toHaveBeenCalled()
-    expect(getDashboardModels).toHaveBeenCalled()
+    expect(getDashboardModels).not.toHaveBeenCalled()
     expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({
       include_trend: true,
-      include_model_stats: false,
+      include_model_stats: true,
       include_group_stats: true,
-    }))
+    }), { signal: expect.any(AbortSignal) })
     expect(list).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledWith(1, 100)
     expect(getAvailable).toHaveBeenCalled()
@@ -334,7 +384,8 @@ describe('user UsageView', () => {
     await flushPromises()
 
     expect(listMyErrorRequests).toHaveBeenCalledWith(
-      expect.objectContaining({ api_key_id: laterKey.id, page: 1 })
+      expect.objectContaining({ api_key_id: laterKey.id, page: 1 }),
+      { signal: expect.any(AbortSignal) }
     )
     expect(list).toHaveBeenCalledTimes(2)
     wrapper.unmount()
@@ -398,9 +449,9 @@ describe('user UsageView', () => {
       expect.objectContaining({ native_compaction_v2: true }),
       expect.anything()
     )
-    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: true }))
-    expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: true }))
-    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: true }))
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: true }), undefined, { signal: expect.any(AbortSignal) })
+    expect(getDashboardModels).not.toHaveBeenCalled()
+    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: true }), { signal: expect.any(AbortSignal) })
 
     query.mockClear()
     getStats.mockClear()
@@ -415,9 +466,9 @@ describe('user UsageView', () => {
       expect.objectContaining({ native_compaction_v2: null }),
       expect.anything()
     )
-    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
-    expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
-    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }), undefined, { signal: expect.any(AbortSignal) })
+    expect(getDashboardModels).not.toHaveBeenCalled()
+    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }), { signal: expect.any(AbortSignal) })
   })
 
   it('exports csv with current filters and without admin-only fields', async () => {
@@ -738,9 +789,9 @@ describe('UsageView subscription feature flag', () => {
     await flushPromises()
 
     expect(query).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }), expect.anything())
-    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
-    expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
-    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }), undefined, { signal: expect.any(AbortSignal) })
+    expect(getDashboardModels).not.toHaveBeenCalled()
+    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }), { signal: expect.any(AbortSignal) })
 
     query.mockClear()
     await wrapper.get('[data-testid="usage-wallet-scope-all"]').trigger('click')

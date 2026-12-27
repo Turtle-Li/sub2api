@@ -6,7 +6,7 @@
         <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
           <UserDashboardStats :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
-          <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
+          <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll()" />
           <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
             <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" /></div>
             <div class="lg:col-span-1"><UserDashboardQuickActions /></div>
@@ -50,11 +50,11 @@ const startDate = ref(formatDateLocalInput(new Date(Date.now() - 6 * 86400000)))
 const endDate = ref(formatDateLocalInput(new Date()))
 const granularity = ref('day')
 
-const loadStats = async () => {
+const loadStats = async (force: boolean) => {
   loading.value = true
   try {
     const [, dashboardStats] = await Promise.all([
-      authStore.refreshUser().catch((error) => {
+      authStore.refreshUser(force).catch((error) => {
         console.warn('Failed to refresh user profile:', error)
       }),
       usageAPI.getDashboardStats(),
@@ -112,8 +112,8 @@ const loadClassicDetails = () => {
   void loadPlatformQuotas()
 }
 
-const refreshAll = () => {
-  void loadStats()
+const refreshAll = (force = true) => {
+  void loadStats(force)
   if (!isNextUi.value) {
     loadClassicDetails()
   }
@@ -126,6 +126,6 @@ watch(isNextUi, (next) => {
 })
 
 onMounted(() => {
-  refreshAll()
+  refreshAll(false)
 })
 </script>

@@ -105,6 +105,8 @@ const (
 	upstreamProtocolModeGrok             = "grok"
 )
 
+const upstreamIdleSweepInterval = 30 * time.Second
+
 var errUpstreamClientLimitReached = errors.New("upstream client cache limit reached")
 
 // poolSettings 连接池配置参数
@@ -161,9 +163,10 @@ type openAIHTTP2FallbackState struct {
 // 7. 代理变更时清空旧连接池，避免复用错误代理
 // 8. 账号并发数与连接池上限对应（账号隔离策略下）
 type httpUpstreamService struct {
-	cfg     *config.Config                  // 全局配置
-	mu      sync.RWMutex                    // 保护 clients map 的读写锁
-	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
+	lastIdleSweep time.Time                       // protected by mu
+	cfg           *config.Config                  // 全局配置
+	mu            sync.RWMutex                    // 保护 clients map 的读写锁
+	clients       map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
 	// OpenAI 走 HTTP/HTTPS 代理时的 H2->H1 回退状态（key=标准化 proxyKey）
 	openAIHTTP2Fallbacks sync.Map
 }
@@ -612,14 +615,15 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	s.mu.RUnlock()
 
 	// 写锁慢路径
+	var evicted []*http.Client
 	s.mu.Lock()
+	defer s.unlockAndCloseIdle(&evicted)
 	if entry, ok := s.clients[cacheKey]; ok {
 		if s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
 			atomic.StoreInt64(&entry.lastUsed, nowUnix)
 			if markInFlight {
 				atomic.AddInt64(&entry.inFlight, 1)
 			}
-			s.mu.Unlock()
 			slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
 			return entry, nil
 		}
@@ -628,25 +632,17 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 			"cache_key", cacheKey,
 			"proxy_changed", entry.proxyKey != proxyKey,
 			"pool_changed", entry.poolKey != poolKey)
-		s.removeClientLocked(cacheKey, entry)
+		s.removeClientLocked(cacheKey, entry, &evicted)
 	}
 
-	// 超出缓存上限时尝试淘汰
-	if enforceLimit && s.maxUpstreamClients() > 0 {
-		s.evictIdleLocked(now)
-		if len(s.clients) >= s.maxUpstreamClients() {
-			if !s.evictOldestIdleLocked() {
-				s.mu.Unlock()
-				return nil, errUpstreamClientLimitReached
-			}
-		}
+	if !s.prepareClientSlotLocked(now, enforceLimit, &evicted) {
+		return nil, errUpstreamClientLimitReached
 	}
 
 	// 创建带 TLS 指纹的 Transport
 	slog.Debug("tls_fingerprint_creating_new_client", "account_id", accountID, "cache_key", cacheKey, "proxy", proxyKey)
 	transport, err := buildUpstreamTransportWithTLSFingerprint(settings, parsedProxy, profile)
 	if err != nil {
-		s.mu.Unlock()
 		return nil, fmt.Errorf("build TLS fingerprint transport: %w", err)
 	}
 
@@ -666,9 +662,7 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	}
 	s.clients[cacheKey] = entry
 
-	s.evictIdleLocked(now)
-	s.evictOverLimitLocked()
-	s.mu.Unlock()
+	s.evictOverLimitLocked(&evicted)
 	return entry, nil
 }
 
@@ -783,34 +777,27 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 	s.mu.RUnlock()
 
 	// 写锁慢路径：创建或重建客户端
+	var evicted []*http.Client
 	s.mu.Lock()
+	defer s.unlockAndCloseIdle(&evicted)
 	if entry, ok := s.clients[cacheKey]; ok {
 		if s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
 			atomic.StoreInt64(&entry.lastUsed, nowUnix)
 			if markInFlight {
 				atomic.AddInt64(&entry.inFlight, 1)
 			}
-			s.mu.Unlock()
 			return entry, nil
 		}
-		s.removeClientLocked(cacheKey, entry)
+		s.removeClientLocked(cacheKey, entry, &evicted)
 	}
 
-	// 超出缓存上限时尝试淘汰，无法淘汰则拒绝新建
-	if enforceLimit && s.maxUpstreamClients() > 0 {
-		s.evictIdleLocked(now)
-		if len(s.clients) >= s.maxUpstreamClients() {
-			if !s.evictOldestIdleLocked() {
-				s.mu.Unlock()
-				return nil, errUpstreamClientLimitReached
-			}
-		}
+	if !s.prepareClientSlotLocked(now, enforceLimit, &evicted) {
+		return nil, errUpstreamClientLimitReached
 	}
 
 	// 缓存未命中或需要重建，创建新客户端
 	transport, err := buildUpstreamTransport(settings, parsedProxy, protocolMode)
 	if err != nil {
-		s.mu.Unlock()
 		return nil, fmt.Errorf("build transport: %w", err)
 	}
 	client := &http.Client{Transport: transport}
@@ -829,10 +816,7 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 	}
 	s.clients[cacheKey] = entry
 
-	// 执行淘汰策略：先淘汰空闲超时的，再淘汰超出数量限制的
-	s.evictIdleLocked(now)
-	s.evictOverLimitLocked()
-	s.mu.Unlock()
+	s.evictOverLimitLocked(&evicted)
 	return entry, nil
 }
 
@@ -851,18 +835,26 @@ func (s *httpUpstreamService) shouldReuseEntry(entry *upstreamClientEntry, isola
 	return true
 }
 
-// removeClientLocked 移除客户端（需持有锁）
-// 从缓存中删除并关闭空闲连接
-//
-// 参数:
-//   - key: 缓存键
-//   - entry: 客户端条目
-func (s *httpUpstreamService) removeClientLocked(key string, entry *upstreamClientEntry) {
+func (s *httpUpstreamService) unlockAndCloseIdle(evicted *[]*http.Client) {
+	s.mu.Unlock()
+	for _, client := range *evicted {
+		client.CloseIdleConnections()
+	}
+}
+
+func (s *httpUpstreamService) prepareClientSlotLocked(now time.Time, enforceLimit bool, evicted *[]*http.Client) bool {
+	if now.Sub(s.lastIdleSweep) >= upstreamIdleSweepInterval {
+		s.lastIdleSweep = now
+		s.evictIdleLocked(now, evicted)
+	}
+	limit := s.maxUpstreamClients()
+	return !enforceLimit || limit <= 0 || len(s.clients) < limit || s.evictOldestIdleLocked(evicted)
+}
+
+func (s *httpUpstreamService) removeClientLocked(key string, entry *upstreamClientEntry, evicted *[]*http.Client) {
 	delete(s.clients, key)
 	if entry != nil && entry.client != nil {
-		// 关闭空闲连接，释放系统资源
-		// 注意：这不会中断活跃连接
-		entry.client.CloseIdleConnections()
+		*evicted = append(*evicted, entry.client)
 	}
 }
 
@@ -871,7 +863,7 @@ func (s *httpUpstreamService) removeClientLocked(key string, entry *upstreamClie
 //
 // 参数:
 //   - now: 当前时间
-func (s *httpUpstreamService) evictIdleLocked(now time.Time) {
+func (s *httpUpstreamService) evictIdleLocked(now time.Time, evicted *[]*http.Client) {
 	ttl := s.clientIdleTTL()
 	if ttl <= 0 {
 		return
@@ -885,13 +877,13 @@ func (s *httpUpstreamService) evictIdleLocked(now time.Time) {
 		}
 		// 淘汰超时的空闲客户端
 		if atomic.LoadInt64(&entry.lastUsed) <= cutoff {
-			s.removeClientLocked(key, entry)
+			s.removeClientLocked(key, entry, evicted)
 		}
 	}
 }
 
 // evictOldestIdleLocked 淘汰最久未使用且无活跃请求的客户端（需持有锁）
-func (s *httpUpstreamService) evictOldestIdleLocked() bool {
+func (s *httpUpstreamService) evictOldestIdleLocked(evicted *[]*http.Client) bool {
 	var (
 		oldestKey   string
 		oldestEntry *upstreamClientEntry
@@ -914,26 +906,19 @@ func (s *httpUpstreamService) evictOldestIdleLocked() bool {
 	if oldestEntry == nil {
 		return false
 	}
-	s.removeClientLocked(oldestKey, oldestEntry)
+	s.removeClientLocked(oldestKey, oldestEntry, evicted)
 	return true
 }
 
 // evictOverLimitLocked 淘汰超出数量限制的客户端（需持有锁）
 // 使用 LRU 策略，优先淘汰最久未使用且无活跃请求的客户端
-func (s *httpUpstreamService) evictOverLimitLocked() bool {
-	maxClients := s.maxUpstreamClients()
-	if maxClients <= 0 {
-		return false
-	}
-	evicted := false
-	// 循环淘汰直到满足数量限制
-	for len(s.clients) > maxClients {
-		if !s.evictOldestIdleLocked() {
-			return evicted
+func (s *httpUpstreamService) evictOverLimitLocked(evicted *[]*http.Client) {
+	limit := s.maxUpstreamClients()
+	for limit > 0 && len(s.clients) > limit {
+		if !s.evictOldestIdleLocked(evicted) {
+			break
 		}
-		evicted = true
 	}
-	return evicted
 }
 
 // getIsolationMode 获取连接池隔离模式

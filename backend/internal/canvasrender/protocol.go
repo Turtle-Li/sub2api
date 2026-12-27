@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"mime/multipart"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,16 +22,17 @@ import (
 )
 
 const (
-	MaxClips            = 16
-	MaxOverlays         = 3
-	MaxSubtitleCues     = 120
-	MaxTotalDurationMS  = 180_000
-	MaxOverlayBytes     = 5 << 20 // 5 MiB
-	MaxOverlayDimension = 4096
-	HeaderTimestamp     = "X-Sub2-Render-Timestamp"
-	HeaderSignature     = "X-Sub2-Render-Signature"
-	HeaderDurationMS    = "X-Sub2-Export-Duration-MS"
-	SignatureWindow     = 5 * time.Minute
+	MaxRemoteUploadBytes = 256 << 20 // Includes spec, all files and multipart framing.
+	MaxClips             = 16
+	MaxOverlays          = 3
+	MaxSubtitleCues      = 120
+	MaxTotalDurationMS   = 180_000
+	MaxOverlayBytes      = 5 << 20 // 5 MiB
+	MaxOverlayDimension  = 4096
+	HeaderTimestamp      = "X-Sub2-Render-Timestamp"
+	HeaderSignature      = "X-Sub2-Render-Signature"
+	HeaderDurationMS     = "X-Sub2-Export-Duration-MS"
+	SignatureWindow      = 5 * time.Minute
 )
 
 var (
@@ -39,6 +41,28 @@ var (
 	ErrUnsafeSVG          = errors.New("SVG 包含不允许的脚本或外部资源引用")
 	ErrOverlayTooLarge    = errors.New("贴片素材不能超过 5MB 或 4096px")
 )
+
+// RemoteMultipartOverhead measures just the headers and boundaries, including
+// filename escaping, using the same writer and boundary as the streamed upload.
+func RemoteMultipartOverhead(boundary string, files []string) (int64, error) {
+	var framing bytes.Buffer
+	w := multipart.NewWriter(&framing)
+	if err := w.SetBoundary(boundary); err != nil {
+		return 0, err
+	}
+	if _, err := w.CreateFormField("spec"); err != nil {
+		return 0, err
+	}
+	for _, name := range files {
+		if _, err := w.CreateFormFile("file", name); err != nil {
+			return 0, err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return 0, err
+	}
+	return int64(framing.Len()), nil
+}
 
 type RenderClip struct {
 	VideoFile       string  `json:"video_file"`

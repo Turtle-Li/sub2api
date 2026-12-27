@@ -311,9 +311,15 @@ func (s *PaymentService) bindUnifiedPaymentOrderFromWebhook(ctx context.Context,
 }
 
 func (s *PaymentService) applyUnifiedTerminalOrderStatus(ctx context.Context, order *dbent.PaymentOrder, status, action string, event unifiedpay.WebhookEvent) error {
-	changed, err := s.entClient.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
-		SetStatus(status).Save(ctx)
+	var changed int
+	var err error
+	if paymentOrderHasDiscount(order) {
+		changed, err = s.cancelDiscountOrder(ctx, order, status)
+	} else {
+		changed, err = s.entClient.PaymentOrder.Update().
+			Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
+			SetStatus(status).Save(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("apply local terminal status: %w", err)
 	}

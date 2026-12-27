@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	// One item per run keeps the longest provider operation inside its lease.
-	// The enclosing expiry singleton invokes this every minute and does not hold
-	// a batch of provider calls that could begin after a lease has expired.
+	// Only one lease is held at a time, even when a tick drains several items.
 	localCancellationWorkerBatchSize      = 1
+	localCancellationMaxPerTick           = 10
+	localCancellationMinRemaining         = 15 * time.Second
 	localCancellationWorkerLease          = time.Minute
 	localCancellationWorkerBackoff        = 10 * time.Second
 	localCancellationWorkerCleanupTimeout = 5 * time.Second
@@ -34,32 +34,53 @@ func (s *PaymentService) ReconcileLocalCancellationWork(ctx context.Context, wor
 	if paymentAuditDialect(s.entClient) != dialect.Postgres {
 		return 0, errors.New("local cancellation recovery requires PostgreSQL")
 	}
-	work, err := claimLocalCancellationWork(ctx, s.entClient, workerID, localCancellationWorkerBatchSize, localCancellationWorkerLease)
-	if err != nil {
-		return 0, fmt.Errorf("claim local cancellation work: %w", err)
-	}
+	return runLocalCancellationTick(ctx, func(preferred string) ([]localCancellationWork, error) {
+		if !runtimegate.DurableRecoveryWorkAllowed() {
+			return nil, nil
+		}
+		return claimLocalCancellationWork(ctx, s.entClient, workerID, preferred, localCancellationWorkerBatchSize, localCancellationWorkerLease)
+	}, s.processLocalCancellationWork, s.releaseUnstartedLocalCancellationWork)
+}
+
+func localCancellationHasBudget(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() == nil && (!ok || time.Until(deadline) >= localCancellationMinRemaining)
+}
+
+func runLocalCancellationTick(ctx context.Context, claim func(string) ([]localCancellationWork, error),
+	process, release func(context.Context, localCancellationWork) error) (int, error) {
 	processed := 0
 	var joined error
-	for _, candidate := range work {
-		if ctx.Err() != nil {
-			if releaseErr := s.releaseUnstartedLocalCancellationWork(ctx, candidate); releaseErr != nil {
+	for i := 0; i < localCancellationMaxPerTick && localCancellationHasBudget(ctx); i++ {
+		// Prefer late refunds first, then alternate so a backlog cannot starve closes.
+		preferred := localCancellationWorkDirectRefund
+		if i%2 == 1 {
+			preferred = localCancellationWorkClose
+		}
+		work, err := claim(preferred)
+		if err != nil {
+			return processed, errors.Join(joined, fmt.Errorf("claim local cancellation work: %w", err))
+		}
+		if len(work) == 0 {
+			break
+		}
+		candidate := work[0]
+		if !localCancellationHasBudget(ctx) {
+			if releaseErr := release(ctx, candidate); releaseErr != nil {
 				joined = errors.Join(joined, fmt.Errorf("release unstarted local cancellation work order=%d kind=%s: %w", candidate.OrderID, candidate.WorkKind, releaseErr))
 			}
-			return processed, errors.Join(joined, ctx.Err())
+			break
 		}
-		if err := s.processLocalCancellationWork(ctx, candidate); err != nil {
+		if err := process(ctx, candidate); err != nil {
 			joined = errors.Join(joined, fmt.Errorf("process local cancellation work order=%d kind=%s: %w", candidate.OrderID, candidate.WorkKind, err))
 			continue
 		}
 		processed++
-		if ctx.Err() != nil {
-			return processed, errors.Join(joined, ctx.Err())
-		}
 	}
-	return processed, joined
+	return processed, errors.Join(joined, ctx.Err())
 }
 
-func claimLocalCancellationWork(ctx context.Context, client *dbent.Client, workerID string, limit int, lease time.Duration) ([]localCancellationWork, error) {
+func claimLocalCancellationWork(ctx context.Context, client *dbent.Client, workerID, preferred string, limit int, lease time.Duration) ([]localCancellationWork, error) {
 	if client == nil || workerID == "" {
 		return nil, errors.New("local cancellation worker identity is required")
 	}
@@ -77,7 +98,7 @@ func claimLocalCancellationWork(ctx context.Context, client *dbent.Client, worke
 			WHERE status = 'PENDING'
 			  AND available_at <= NOW()
 			  AND (claimed_at IS NULL OR claimed_at < NOW() - ($3::BIGINT * INTERVAL '1 second'))
-			ORDER BY available_at ASC, created_at ASC, order_id ASC, work_kind ASC
+			ORDER BY (work_kind = $4) DESC, available_at ASC, created_at ASC, order_id ASC, work_kind ASC
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED
 		)
@@ -89,7 +110,7 @@ func claimLocalCancellationWork(ctx context.Context, client *dbent.Client, worke
 			COALESCE(work.provider_refund_id, ''), COALESCE(work.provider_status, ''),
 			work.amount_fen, work.currency, work.idempotency_key, work.attempts, work.status,
 			work.available_at, work.claimed_at, COALESCE(work.claimed_by, ''), COALESCE(work.last_error, '')`,
-		workerID, limit, leaseSeconds)
+		workerID, limit, leaseSeconds, preferred)
 	if err != nil {
 		return nil, err
 	}

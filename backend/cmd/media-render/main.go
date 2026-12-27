@@ -20,7 +20,8 @@ import (
 
 const (
 	defaultListenAddr     = "127.0.0.1:18092"
-	defaultMaxUploadBytes = 256 << 20 // 256 MiB total multipart payload
+	defaultMaxUploadBytes = canvasrender.MaxRemoteUploadBytes
+	uploadReadTimeout     = 2 * time.Minute
 	defaultRenderTimeoutS = 180
 	defaultRenderThreads  = 2
 	defaultConcurrency    = 1
@@ -87,6 +88,19 @@ func (s *renderServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func renderUploadError(w http.ResponseWriter, err error, message string) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "render upload exceeds 256 MiB", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		http.Error(w, "render upload timed out", http.StatusRequestTimeout)
+		return
+	}
+	http.Error(w, message, http.StatusBadRequest)
+}
+
 func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -94,6 +108,11 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.secret == "" {
 		http.Error(w, "render secret not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	if r.ContentLength > defaultMaxUploadBytes {
+		http.Error(w, "render upload exceeds 256 MiB", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -108,6 +127,10 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(uploadReadTimeout)); err == nil {
+		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, defaultMaxUploadBytes)
 	workDir, err := os.MkdirTemp("", "sub2-media-render-*")
 	if err != nil {
@@ -130,7 +153,7 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
-			http.Error(w, "failed reading multipart body", http.StatusBadRequest)
+			renderUploadError(w, err, "failed reading multipart body")
 			return
 		}
 		field := part.FormName()
@@ -138,7 +161,7 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 			data, readErr := io.ReadAll(io.LimitReader(part, 1<<20))
 			_ = part.Close()
 			if readErr != nil {
-				http.Error(w, "failed reading render spec", http.StatusBadRequest)
+				renderUploadError(w, readErr, "failed reading render spec")
 				return
 			}
 			specBytes = data
@@ -174,7 +197,7 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 			closeErr := dst.Close()
 			_ = part.Close()
 			if copyErr != nil || closeErr != nil {
-				http.Error(w, "failed saving input asset", http.StatusBadRequest)
+				renderUploadError(w, errors.Join(copyErr, closeErr), "failed saving input asset")
 				return
 			}
 			continue
@@ -182,6 +205,11 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 		_ = part.Close()
 	}
 
+	// Multipart parsing can finish at the final boundary before the body ends.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		renderUploadError(w, err, "failed reading multipart body")
+		return
+	}
 	if len(specBytes) == 0 {
 		http.Error(w, "missing spec part", http.StatusBadRequest)
 		return

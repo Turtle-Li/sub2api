@@ -131,7 +131,7 @@ func (s *PaymentOrderExpiryService) runOnce() {
 	processedLocalCancellation, err := s.paymentSvc.ReconcileLocalCancellationWork(localCancellationCtx, s.instanceID)
 	cancel()
 	if err != nil {
-		slog.Warn("[PaymentOrderExpiry] failed to reconcile local cancellation work", "error", err)
+		slog.Warn("[PaymentOrderExpiry] failed to reconcile local cancellation work", "processed", processedLocalCancellation, "error", err)
 	} else if processedLocalCancellation > 0 {
 		slog.Info("[PaymentOrderExpiry] reconciled local cancellation work", "count", processedLocalCancellation)
 	}

@@ -1061,3 +1061,53 @@ func TestHTTPUpstreamPublicHostsOnlyValidatesEveryRedirectHop(t *testing.T) {
 	require.NoError(t, client.CheckRedirect(publicHop, via))
 	require.Error(t, client.CheckRedirect(publicHop, make([]*http.Request, 10)), "redirect chain stays capped")
 }
+
+type closeProbeTransport struct {
+	http.RoundTripper
+	onClose func()
+}
+
+func (p closeProbeTransport) CloseIdleConnections() { p.onClose() }
+
+func TestHTTPUpstreamThrottlesSweepsAndUnlocksBeforeClose(t *testing.T) {
+	cfg := &config.Config{Gateway: config.GatewayConfig{
+		ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+		ClientIdleTTLSeconds:    1, MaxUpstreamClients: 5,
+	}}
+	svc, ok := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	require.True(t, ok)
+	old := mustGetOrCreateClient(t, svc, "", 1, 1)
+	active, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+	oldTime := time.Now().Add(-time.Hour).UnixNano()
+	atomic.StoreInt64(&old.lastUsed, oldTime)
+	atomic.StoreInt64(&active.lastUsed, oldTime)
+	closed := 0
+	probe := closeProbeTransport{onClose: func() {
+		require.True(t, svc.mu.TryLock(), "CloseIdleConnections ran under the pool lock")
+		svc.mu.Unlock()
+		closed++
+	}}
+	old.client.Transport = probe
+	mustGetOrCreateClient(t, svc, "", 3, 1)
+	require.True(t, hasEntry(svc, old), "a second cold miss must skip the full sweep")
+	require.Zero(t, closed)
+	svc.lastIdleSweep = time.Now().Add(-31 * time.Second)
+	entry := mustGetOrCreateClient(t, svc, "", 4, 1)
+	require.False(t, hasEntry(svc, old))
+	require.True(t, hasEntry(svc, active))
+	require.Equal(t, 1, closed)
+	entry.client.Transport = probe
+	mustGetOrCreateClient(t, svc, "http://new-proxy:8080", 4, 1)
+	require.Equal(t, 2, closed, "replaced transports must also close after unlock")
+	cfg.Gateway.MaxUpstreamClients = len(svc.clients)
+	for _, item := range svc.clients {
+		if item != active {
+			item.client.Transport = probe
+		}
+	}
+	_, err = svc.acquireClient("", 5, 1)
+	require.NoError(t, err)
+	require.True(t, hasEntry(svc, active))
+	require.Equal(t, 3, closed, "capacity eviction must not wait for a periodic sweep")
+}

@@ -127,6 +127,8 @@ func (r *LocalCanvasExportRenderer) Render(ctx context.Context, workDir string, 
 	})
 }
 
+var errCanvasUploadTooLarge = fmt.Errorf("导出素材和渲染参数总大小超过 %d MiB 上限，请减少片段或压缩素材后重试", canvasrender.MaxRemoteUploadBytes>>20)
+
 // RemoteCanvasExportRenderer pushes the staged inputs + HMAC-signed RenderPlan to an isolated
 // sub2-media-render container (e.g. Silicon Valley 2C4G) and streams back the rendered MP4.
 type RemoteCanvasExportRenderer struct {
@@ -160,12 +162,33 @@ func (r *RemoteCanvasExportRenderer) Render(ctx context.Context, workDir string,
 	// Build the HTTP request BEFORE spawning the writer goroutine so malformed URLs never leak the pipe.
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, pr)
-	if err != nil {
+	defer func() {
 		_ = pr.Close()
 		_ = pw.Close()
+	}()
+	overhead, err := canvasrender.RemoteMultipartOverhead(mw.Boundary(), referencedFiles)
+	if err != nil {
 		return canvasrender.RenderResult{}, err
 	}
+	total := overhead + int64(len(specBytes))
+	for _, rel := range referencedFiles {
+		info, err := os.Stat(filepath.Join(workDir, rel))
+		if err != nil {
+			return canvasrender.RenderResult{}, err
+		}
+		if info.Size() > canvasrender.MaxRemoteUploadBytes-total {
+			return canvasrender.RenderResult{}, errCanvasUploadTooLarge
+		}
+		total += info.Size()
+	}
+	if total > canvasrender.MaxRemoteUploadBytes {
+		return canvasrender.RenderResult{}, errCanvasUploadTooLarge
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, pr)
+	if err != nil {
+		return canvasrender.RenderResult{}, err
+	}
+	req.ContentLength = total
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	ts, sig := canvasrender.SignPayload(r.Secret, time.Now(), specBytes)
 	req.Header.Set(canvasrender.HeaderTimestamp, ts)

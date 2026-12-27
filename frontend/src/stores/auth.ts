@@ -4,7 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { ref, computed, onScopeDispose, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { clearCachedVideoModels } from '@/features/video-studio/catalogueCache'
 import { clearUserSessions, getClearOnLogoutPreference } from '@/features/playground/storage'
@@ -22,6 +22,7 @@ const AUTH_USER_KEY = 'auth_user'
 const REFRESH_TOKEN_KEY = 'refresh_token'
 const TOKEN_EXPIRES_AT_KEY = 'token_expires_at' // 存储过期时间戳而非有效期
 const PENDING_AUTH_SESSION_KEY = 'pending_auth_session'
+const PROFILE_FRESH_MS = 5000
 const AUTO_REFRESH_INTERVAL = 60 * 1000 // 60 seconds for user data refresh
 const TOKEN_REFRESH_BUFFER = 120 * 1000 // 120 seconds before expiry to refresh token
 
@@ -103,6 +104,9 @@ export const useAuthStore = defineStore('auth', () => {
   let sessionVersion = 0
   let profileRequest = 0
   let appliedProfileRequest = 0
+  let profileInFlight: { session: number; promise: Promise<User> } | null = null
+  let profileFetchedAt = 0
+  let profileSession = -1
 
   // ==================== Computed ====================
 
@@ -145,7 +149,7 @@ export const useAuthStore = defineStore('auth', () => {
         tokenExpiresAt.value = parsedExpiresAt
 
         // Immediately refresh user data from backend (async, don't block)
-        refreshUser().catch((error) => {
+        refreshUser(false).catch((error) => {
           console.error('Failed to refresh user on init:', error)
         })
 
@@ -164,32 +168,41 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /**
-   * Start auto-refresh interval for user data
-   * Refreshes user data every 60 seconds
-   */
-  function startAutoRefresh(): void {
-    // Clear existing interval if any
-    stopAutoRefresh()
-
-    refreshIntervalId = setInterval(() => {
-      if (token.value) {
-        refreshUser().catch((error) => {
-          console.error('Auto-refresh user failed:', error)
-        })
-      }
-    }, AUTO_REFRESH_INTERVAL)
-  }
-
-  /**
-   * Stop auto-refresh interval
-   */
-  function stopAutoRefresh(): void {
-    if (refreshIntervalId) {
-      clearInterval(refreshIntervalId)
-      refreshIntervalId = null
+  function pollProfile(): void {
+    if (token.value && document.visibilityState !== 'hidden') {
+      refreshUser(false).catch((error) => {
+        console.error('Auto-refresh user failed:', error)
+      })
     }
   }
+
+  function syncProfileTimer(): void {
+    if (refreshIntervalId !== null) clearInterval(refreshIntervalId)
+    refreshIntervalId = document.visibilityState === 'hidden'
+      ? null
+      : setInterval(pollProfile, AUTO_REFRESH_INTERVAL)
+  }
+
+  function onProfileVisibilityChange(): void {
+    syncProfileTimer()
+    pollProfile()
+  }
+
+  function startAutoRefresh(): void {
+    document.addEventListener('visibilitychange', onProfileVisibilityChange)
+    syncProfileTimer()
+  }
+
+  function stopAutoRefresh(): void {
+    document.removeEventListener('visibilitychange', onProfileVisibilityChange)
+    if (refreshIntervalId !== null) clearInterval(refreshIntervalId)
+    refreshIntervalId = null
+  }
+
+  onScopeDispose(() => {
+    stopAutoRefresh()
+    stopTokenRefresh()
+  })
 
   /**
    * Schedule proactive token refresh before expiry (based on expiry timestamp)
@@ -463,11 +476,27 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the updated user
    * @throws Error if not authenticated or request fails
    */
-  async function refreshUser(): Promise<User> {
-    if (!token.value) {
-      throw new Error('Not authenticated')
-    }
+  function refreshUser(force?: boolean): Promise<User> {
+    if (!token.value) return Promise.reject(new Error('Not authenticated'))
 
+    // Existing payment completion handlers call refreshUser() without arguments.
+    // Background reads explicitly pass false, even while checkout is open.
+    const paymentRefresh = force === undefined && typeof window !== 'undefined' &&
+      (window.location.pathname === '/purchase' || window.location.pathname === '/payment/result')
+    if (!force && !paymentRefresh) {
+      if (profileInFlight?.session === sessionVersion) return profileInFlight.promise
+      if (profileSession === sessionVersion && user.value && Date.now() - profileFetchedAt < PROFILE_FRESH_MS) {
+        return Promise.resolve(user.value)
+      }
+    }
+    const promise = fetchProfile().finally(() => {
+      if (profileInFlight?.promise === promise) profileInFlight = null
+    })
+    profileInFlight = { session: sessionVersion, promise }
+    return promise
+  }
+
+  async function fetchProfile(): Promise<User> {
     const session = sessionVersion
     const request = ++profileRequest
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
@@ -483,6 +512,8 @@ export const useAuthStore = defineStore('auth', () => {
       // A later request that failed does not supersede this successful read.
       if (request < appliedProfileRequest && user.value) return user.value
       appliedProfileRequest = request
+      profileSession = session
+      profileFetchedAt = Date.now()
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }

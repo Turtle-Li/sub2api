@@ -71,6 +71,8 @@ describe('useAuthStore', () => {
   })
 
   afterEach(() => {
+    useAuthStore().$dispose()
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -356,6 +358,87 @@ describe('useAuthStore', () => {
   // --- refreshUser ---
 
   describe('refreshUser', () => {
+    it('shares restore and dashboard reads until stale, with an explicit force override', async () => {
+      const store = useAuthStore()
+      localStorage.setItem('auth_token', 'restored')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      const pending = delayProfile()
+      store.checkAuth()
+      const dashboard = store.refreshUser(false)
+      const other = store.refreshUser()
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      pending.resolve({ data: fakeUser })
+      await Promise.all([dashboard, other])
+      await store.refreshUser()
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, balance: 120 } })
+      expect((await store.refreshUser(true)).balance).toBe(120)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5001)
+      await store.refreshUser()
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not reuse the prior session profile after another login', async () => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser }).mockResolvedValueOnce({ data: fakeAdminUser })
+      await store.login({ email: fakeUser.email, password: 'test' })
+      await store.refreshUser()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'test' })
+      expect((await store.refreshUser()).id).toBe(fakeAdminUser.id)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(['/purchase', '/payment/result'])('reads fresh payment results on %s', async (path) => {
+      const original = location.href
+      try {
+        history.replaceState(null, '', path)
+        const store = useAuthStore()
+        mockLogin.mockResolvedValue(fakeAuthResponse)
+        await store.login({ email: fakeUser.email, password: 'test' })
+        mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser })
+        await store.refreshUser(false)
+        mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 130 } })
+        expect((await store.refreshUser()).balance).toBe(130)
+        expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      } finally {
+        history.replaceState(null, '', original)
+      }
+    })
+
+    it('pauses while hidden, resumes stale profiles and removes the listener on logout', async () => {
+      const store = useAuthStore()
+      let visibility: DocumentVisibilityState = 'visible'
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      mockGetCurrentUser.mockResolvedValue({ data: fakeUser })
+      await store.login({ email: fakeUser.email, password: 'test' })
+      await store.refreshUser()
+      const change = (next: DocumentVisibilityState) => {
+        visibility = next
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      change('hidden')
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      change('visible')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      change('hidden')
+      change('visible')
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(3)
+      await store.logout()
+      change('hidden')
+      change('visible')
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(3)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('定时刷新晚于充值后的刷新完成时，保留已更新的余额和运行模式', async () => {
       const store = useAuthStore()
       mockLogin.mockResolvedValue(fakeAuthResponse)
@@ -364,7 +447,7 @@ describe('useAuthStore', () => {
       const old = store.refreshUser()
       const paid = { ...fakeUser, balance: 120 }
       mockGetCurrentUser.mockResolvedValueOnce({ data: { ...paid, run_mode: 'standard' } })
-      await store.refreshUser()
+      await store.refreshUser(true)
       delayed.resolve({ data: { ...fakeUser, run_mode: 'simple' } })
 
       expect(await old).toEqual(paid)
@@ -380,7 +463,7 @@ describe('useAuthStore', () => {
       const delayed = delayProfile()
       const old = store.refreshUser()
       mockGetCurrentUser.mockRejectedValueOnce({ status: 503 })
-      await expect(store.refreshUser()).rejects.toMatchObject({ status: 503 })
+      await expect(store.refreshUser(true)).rejects.toMatchObject({ status: 503 })
       delayed.resolve({ data: { ...fakeUser, balance: 80 } })
       await old
       expect(store.user?.balance).toBe(80)
@@ -393,13 +476,13 @@ describe('useAuthStore', () => {
       const delayed = delayProfile()
       const old = store.refreshUser()
       mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 110 } })
-      await store.refreshUser()
+      await store.refreshUser(true)
       delayed.reject({ status: 401 })
       await expect(old).rejects.toMatchObject({ status: 401 })
       expect(store.user?.balance).toBe(110)
 
       mockGetCurrentUser.mockRejectedValueOnce({ status: 401 })
-      await expect(store.refreshUser()).rejects.toMatchObject({ status: 401 })
+      await expect(store.refreshUser(true)).rejects.toMatchObject({ status: 401 })
       expect(store.isAuthenticated).toBe(false)
       expect(localStorage.getItem('auth_user')).toBeNull()
     })

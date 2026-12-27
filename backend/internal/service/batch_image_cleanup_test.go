@@ -396,3 +396,61 @@ func mustJSON(t *testing.T, v any) string {
 	require.NoError(t, err)
 	return string(b)
 }
+
+type orderedCleanupRepository struct {
+	*fakeBatchImageRepository
+	due []*BatchImageJob
+}
+
+func (r *orderedCleanupRepository) ListBatchImageJobsDueForOutputCleanup(_ context.Context, _ time.Time, limit int) ([]*BatchImageJob, error) {
+	return r.due[:min(limit, len(r.due))], nil
+}
+
+func TestBatchImageCleanupCooldownRotatesFailedHead(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, provider := newTestBatchImageCleanupService()
+	now := time.Now()
+	head := repo.jobs["imgbatch_cleanup"]
+	next := cleanupTestJob("healthy", BatchImageJobStatusCompleted)
+	repo.jobs[next.BatchID] = next
+	head.InputDeletedAt, next.InputDeletedAt = &now, &now
+	svc.Repo = &orderedCleanupRepository{repo, []*BatchImageJob{head, next}}
+	svc.Config.BatchImage.CleanupBatchSize = 1
+	provider.cleanupErr = errors.New("transient")
+	run := func(offset time.Duration, failures, cleaned int) {
+		t.Helper()
+		result, err := svc.RunOnce(ctx, now.Add(offset))
+		require.NoError(t, err)
+		require.Equal(t, failures, result.Failures)
+		require.Equal(t, cleaned, result.OutputCleaned)
+	}
+	run(0, 1, 0)
+	require.Equal(t, []string{"output_cleanup_started", "output_cleanup_failed"}, repo.events[head.BatchID])
+	require.Empty(t, repo.events[next.BatchID])
+	run(30*time.Minute, 1, 0)
+	provider.cleanupErr = nil
+	run(time.Hour, 0, 1)
+	require.NotNil(t, next.OutputDeletedAt)
+	require.Nil(t, head.OutputDeletedAt)
+	require.Len(t, repo.events[head.BatchID], 4, "cooled items must not emit events")
+	run(90*time.Minute, 0, 1)
+	require.NotNil(t, head.OutputDeletedAt)
+	require.Empty(t, svc.cooldowns)
+}
+
+func TestBatchImageCleanupCooldownBoundAndTarget(t *testing.T) {
+	svc, _, _ := newTestBatchImageCleanupService()
+	now := time.Now()
+	key := cleanupKey{"batch", CleanupTargetOutput}
+	for _, wait := range []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, 12 * time.Hour, 12 * time.Hour} {
+		svc.recordCooldown(key, now)
+		require.True(t, svc.coolingDown(key, now.Add(wait-time.Second)))
+		require.False(t, svc.coolingDown(cleanupKey{"batch", CleanupTargetInput}, now))
+		now = now.Add(wait)
+		require.False(t, svc.coolingDown(key, now))
+	}
+	for i := 0; i < maxCleanupCooldowns+2; i++ {
+		svc.recordCooldown(cleanupKey{time.Unix(int64(i), 0).String(), CleanupTargetInput}, now)
+	}
+	require.LessOrEqual(t, len(svc.cooldowns), maxCleanupCooldowns)
+}

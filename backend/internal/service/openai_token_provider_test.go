@@ -25,6 +25,7 @@ type openAITokenCacheStub struct {
 	releaseLockErr   error
 	getCalled        int32
 	setCalled        int32
+	lastTTL          time.Duration
 	lockCalled       int32
 	unlockCalled     int32
 	simulateLockRace bool
@@ -54,6 +55,7 @@ func (s *openAITokenCacheStub) SetAccessToken(ctx context.Context, cacheKey stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastTTL = ttl
 	s.tokens[cacheKey] = token
 	return nil
 }
@@ -965,4 +967,44 @@ func TestOpenAITokenProvider_NoRefreshTokenExpired_DisablesAccount(t *testing.T)
 	require.Len(t, blocker.accounts, 1)
 	require.Equal(t, account.ID, blocker.accounts[0].ID)
 	require.Equal(t, "missing_refresh_token", blocker.reasons[0])
+}
+
+func TestOpenAITokenProviderDegradedCacheNeverOutlivesToken(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lifetime time.Duration
+		lockHeld bool
+	}{
+		{"expired after lock wait", -time.Minute, true},
+		{"expired after refresh error", -time.Second, false},
+		{"near expiry after refresh error", 12 * time.Second, false},
+		{"near expiry after lock wait", 12 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := newOpenAITokenCacheStub()
+			account := &Account{ID: 202, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+				Credentials: map[string]any{"access_token": "fallback", "refresh_token": "refresh",
+					"expires_at": time.Now().Add(tc.lifetime).Format(time.RFC3339Nano)}}
+			repo := &refreshAPIAccountRepo{account: account}
+			provider := NewOpenAITokenProvider(repo, cache, nil)
+			provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, &refreshAPICacheStub{lockResult: !tc.lockHeld}),
+				&refreshAPIExecutorStub{needsRefresh: true, err: errors.New("refresh failed")})
+			before := time.Now()
+			token, err := provider.GetAccessToken(context.Background(), account)
+			if tc.lockHeld {
+				require.EqualValues(t, 1, provider.SnapshotRuntimeMetrics().LockWaitMiss)
+			} else {
+				require.EqualValues(t, 1, provider.SnapshotRuntimeMetrics().RefreshFailure)
+			}
+			if tc.lifetime < 0 {
+				require.Zero(t, cache.setCalled)
+				require.Empty(t, cache.tokens)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "fallback", token)
+			require.Positive(t, cache.lastTTL)
+			require.LessOrEqual(t, cache.lastTTL, account.GetCredentialAsTime("expires_at").Sub(before))
+		})
+	}
 }

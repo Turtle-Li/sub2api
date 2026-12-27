@@ -386,6 +386,45 @@ describe('TeamWorkspaceView header, description balance, and creation permission
     })
   }
 
+  it('refreshes the selected team once and ignores aborted team detail and panel responses', async () => {
+    const teams = [1, 2, 3].map(id => ({ id, name: 'Team ' + id, role: 'owner', status: 'active' }))
+    let finishMembers!: (result: unknown) => void
+    let finishDetail!: (result: unknown) => void
+    apiClientMock.get.mockImplementation((url: string) => {
+      if (url === '/teams') return Promise.resolve({ data: { items: teams } })
+      if (url === '/teams/1/members') return new Promise(resolve => { finishMembers = resolve })
+      if (url === '/teams/2') return new Promise(resolve => { finishDetail = resolve })
+      const id = Number(url.split('/')[2])
+      if (url === '/teams/' + id) return Promise.resolve({ data: teams[id - 1] })
+      return Promise.resolve({ data: { team_id: id, items: [{ team_id: id }] } })
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    const callsFor = (id: number) => apiClientMock.get.mock.calls.filter(([url]) => url.startsWith('/teams/' + id))
+    expect(callsFor(1)).toHaveLength(6)
+    const first = callsFor(1)[0][1].signal
+    expect(callsFor(1).every(([, config]) => config.signal === first)).toBe(true)
+
+    const vm = wrapper.vm as any
+    vm.selectedTeamId = 2
+    expect(first.aborted).toBe(true)
+    vm.selectedTeamId = 3
+    expect(callsFor(2)[0][1].signal.aborted).toBe(true)
+    await flushPromises()
+    finishDetail({ data: teams[1] })
+    finishMembers({ data: { items: [{ team_id: 1 }] } })
+    await flushPromises()
+    expect(callsFor(2)).toHaveLength(1)
+    expect(vm.activeTeam.id).toBe(3)
+    expect(vm.members).toEqual([{ team_id: 3 }])
+    expect(vm.projects).toEqual([{ team_id: 3 }])
+    expect(vm.wallet.team_id).toBe(3)
+    expect(vm.subscription.team_id).toBe(3)
+    expect(appStoreMock.showError).not.toHaveBeenCalled()
+    wrapper.unmount()
+    expect(callsFor(3)[0][1].signal.aborted).toBe(true)
+  })
+
   it('omits duplicate workspace h1, balances empty description, and disables create button with tooltip when unauthorized', async () => {
     const wrapper = mountView()
     await flushPromises()

@@ -14,7 +14,7 @@
             @change="onDateRangeChange"
           />
           <div v-if="activeTab === 'usage'" class="w-28">
-            <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+            <Select v-model="granularity" :options="granularityOptions" @change="loadChartData()" />
           </div>
           <button
             v-if="activeTab === 'usage'"
@@ -108,7 +108,7 @@
           :endpoints="inboundEndpointStats"
           :groups="groupStats"
           :trend-data="trendData"
-          :model-loading="modelStatsLoading"
+          :model-loading="chartsLoading"
           :endpoint-loading="endpointStatsLoading"
           :charts-loading="chartsLoading"
           :start-date="startDate"
@@ -367,7 +367,6 @@ const inboundEndpointStats = ref<EndpointStat[]>([])
 
 const loading = ref(false)
 const chartsLoading = ref(false)
-const modelStatsLoading = ref(false)
 const endpointStatsLoading = ref(false)
 const exporting = ref(false)
 const errorRows = ref<UserErrorRequest[]>([])
@@ -421,11 +420,21 @@ const applyErrorFilters = () => {
   void loadErrors()
 }
 
-let abortController: AbortController | null = null
-let chartReqSeq = 0
-let statsReqSeq = 0
-let errorReqSeq = 0
-let modelStatsReqSeq = 0
+let filterRequest: AbortController | undefined
+let logRequest: AbortController | undefined
+let chartRequest: AbortController | undefined
+let errorRequest: AbortController | undefined
+
+function isCanceled(error: unknown) {
+  const e = error as { name?: string; code?: string } | null
+  return e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED'
+}
+
+function abortRequests() {
+  for (const request of new Set([filterRequest, logRequest, chartRequest, errorRequest])) {
+    request?.abort()
+  }
+}
 
 const formatLocalDate = (date: Date): string =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -579,88 +588,70 @@ const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams 
   sort_order: sortState.sort_order,
 })
 
-const loadLogs = async (silent: unknown = false) => {
-  const isSilent = silent === true
-  abortController?.abort()
-  const controller = new AbortController()
-  abortController = controller
-  if (!isSilent) loading.value = true
+// Pagination and granularity changes can replace one read without canceling
+// other panels that still belong to the same filter selection.
+const loadLogs = async (controller = new AbortController(), silent = false) => {
+  if (logRequest !== filterRequest) logRequest?.abort()
+  logRequest = controller
+  const { signal } = controller
+  if (!silent) loading.value = true
   try {
-    const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
-      signal: controller.signal,
-    })
-    if (!controller.signal.aborted) {
-      usageLogs.value = res.items
-      pagination.total = res.total
-    }
-  } catch (error: any) {
-    if (!isSilent && error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+    const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), { signal })
+    if (signal.aborted || logRequest !== controller) return
+    usageLogs.value = res.items
+    pagination.total = res.total
+  } catch (error) {
+    if (!silent && !signal.aborted && logRequest === controller && !isCanceled(error)) {
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {
-    if (abortController === controller && !isSilent) loading.value = false
+    if (logRequest === controller && !signal.aborted) loading.value = false
   }
 }
 
-const loadStats = async () => {
-  const seq = ++statsReqSeq
+const loadStats = async (signal: AbortSignal) => {
   usageStats.value = null
   endpointStatsLoading.value = true
   try {
-    const stats = await usageAPI.getStats(normalizedFilters.value)
-    if (seq !== statsReqSeq) return
+    const stats = await usageAPI.getStats(normalizedFilters.value, undefined, { signal })
+    if (signal.aborted) return
     usageStats.value = stats
     inboundEndpointStats.value = stats.endpoints || []
   } catch (error) {
-    if (seq !== statsReqSeq) return
+    if (signal.aborted || isCanceled(error)) return
     console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
   } finally {
-    if (seq === statsReqSeq) endpointStatsLoading.value = false
+    if (!signal.aborted) endpointStatsLoading.value = false
   }
 }
 
-const loadModelStats = async () => {
-  const seq = ++modelStatsReqSeq
-  modelStatsLoading.value = true
-  try {
-    const response = await usageAPI.getDashboardModels({
-      ...normalizedFilters.value,
-      model_source: 'requested',
-    })
-    if (seq !== modelStatsReqSeq) return
-    requestedModelStats.value = response.models || []
-    refreshModelOptions(response.models || [])
-  } catch (error) {
-    if (seq !== modelStatsReqSeq) return
-    console.error('Failed to load model stats:', error)
-    requestedModelStats.value = []
-  } finally {
-    if (seq === modelStatsReqSeq) modelStatsLoading.value = false
-  }
-}
-
-const loadChartData = async () => {
-  const seq = ++chartReqSeq
+const loadChartData = async (controller = new AbortController()) => {
+  if (chartRequest !== filterRequest) chartRequest?.abort()
+  chartRequest = controller
+  const { signal } = controller
   chartsLoading.value = true
   try {
     const snapshot = await usageAPI.getDashboardSnapshotV2({
       ...normalizedFilters.value,
       granularity: granularity.value,
       include_trend: true,
-      include_model_stats: false,
+      include_model_stats: true,
       include_group_stats: true,
-    })
-    if (seq !== chartReqSeq) return
+    }, { signal })
+    if (signal.aborted || chartRequest !== controller) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
+    requestedModelStats.value = snapshot.models || []
+    refreshModelOptions(requestedModelStats.value)
   } catch (error) {
-    if (seq !== chartReqSeq) return
+    if (signal.aborted || chartRequest !== controller || isCanceled(error)) return
     console.error('Failed to load chart data:', error)
     trendData.value = []
     groupStats.value = []
+    requestedModelStats.value = []
   } finally {
-    if (seq === chartReqSeq) chartsLoading.value = false
+    if (chartRequest === controller && !signal.aborted) chartsLoading.value = false
   }
 }
 
@@ -674,21 +665,23 @@ const refreshModelOptions = (models: ModelStat[]) => {
   modelOptionValues.value = Array.from(set).sort()
 }
 
+const loadFilteredData = () => {
+  abortRequests()
+  filterRequest = new AbortController()
+  void loadLogs(filterRequest)
+  void loadStats(filterRequest.signal)
+  void loadChartData(filterRequest)
+}
+
 const applyFilters = () => {
   pagination.page = 1
-  void loadLogs()
-  void loadStats()
-  void loadModelStats()
-  void loadChartData()
+  loadFilteredData()
   resetErrorRows()
 }
 
 const refreshData = () => {
-  void loadLogs()
-  void loadStats()
-  void loadModelStats()
-  void loadChartData()
-  if (activeTab.value === 'errors') void loadErrors()
+  loadFilteredData()
+  if (activeTab.value === 'errors') void loadErrors(filterRequest)
 }
 
 const resetFilters = () => {
@@ -705,11 +698,10 @@ const resetFilters = () => {
     wallet_scope: null,
   }
   granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  applyFilters()
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
@@ -1000,17 +992,19 @@ const loadFilterOptions = async () => {
 const resetErrorRows = () => {
   errorPage.value = 1
   if (activeTab.value === 'errors') {
-    void loadErrors()
+    void loadErrors(filterRequest)
   } else {
-    ++errorReqSeq
+    errorRequest = undefined
     errorLoading.value = false
     errorRows.value = []
     errorTotal.value = 0
   }
 }
 
-const loadErrors = async () => {
-  const seq = ++errorReqSeq
+const loadErrors = async (controller = new AbortController()) => {
+  if (errorRequest !== filterRequest) errorRequest?.abort()
+  errorRequest = controller
+  const { signal } = controller
   errorLoading.value = true
   try {
     const resp = await usageAPI.listMyErrorRequests({
@@ -1024,18 +1018,18 @@ const loadErrors = async () => {
       status_code: errorFilter.value.status_code ?? undefined,
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
-    })
-    if (seq !== errorReqSeq) return
+    }, { signal })
+    if (signal.aborted || errorRequest !== controller) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
-    if (seq !== errorReqSeq) return
+    if (signal.aborted || errorRequest !== controller || isCanceled(error)) return
     errorRows.value = []
     errorTotal.value = 0
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    if (seq === errorReqSeq) errorLoading.value = false
+    if (!signal.aborted && errorRequest === controller) errorLoading.value = false
   }
 }
 
@@ -1071,13 +1065,12 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  ++errorReqSeq
-  abortController?.abort()
+  abortRequests()
   document.removeEventListener('click', handleColumnClickOutside)
 })
 
 useLocaleChange(() => {
   void loadFilterOptions()
-  void loadLogs(true)
+  void loadLogs(new AbortController(), true)
 })
 </script>

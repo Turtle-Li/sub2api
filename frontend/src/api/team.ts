@@ -119,10 +119,14 @@ async function parseBlobError(err: unknown): Promise<never> {
   throw err
 }
 
+function teamGet<T>(url: string, signal?: AbortSignal) {
+  return signal ? apiClient.get<T>(url, { signal }) : apiClient.get<T>(url)
+}
+
 export const teamAPI = {
   // ===== Workspaces =====
-  async listTeams(params?: CursorPageParams): Promise<Team[]> {
-    const { data } = await apiClient.get<TeamItemsResponse<Team>>('/teams', { params: cleanParams(params) })
+  async listTeams(params?: CursorPageParams, signal?: AbortSignal): Promise<Team[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<Team>>('/teams', { params: cleanParams(params), signal })
     return data.items || []
   },
 
@@ -131,8 +135,8 @@ export const teamAPI = {
     return data
   },
 
-  async getTeam(teamId: number): Promise<Team> {
-    const { data } = await apiClient.get<Team>(`/teams/${teamId}`)
+  async getTeam(teamId: number, signal?: AbortSignal): Promise<Team> {
+    const { data } = await teamGet<Team>(`/teams/${teamId}`, signal)
     return data
   },
 
@@ -156,8 +160,8 @@ export const teamAPI = {
     return data
   },
 
-  async listAvailableGroups(teamId: number): Promise<TeamAvailableGroup[]> {
-    const { data } = await apiClient.get<TeamItemsResponse<TeamAvailableGroup>>(`/teams/${teamId}/groups`)
+  async listAvailableGroups(teamId: number, signal?: AbortSignal): Promise<TeamAvailableGroup[]> {
+    const { data } = await teamGet<TeamItemsResponse<TeamAvailableGroup>>(`/teams/${teamId}/groups`, signal)
     return data.items || []
   },
 
@@ -190,9 +194,10 @@ export const teamAPI = {
   },
 
   // ===== Members =====
-  async listMembers(teamId: number, params?: CursorPageParams): Promise<TeamMember[]> {
+  async listMembers(teamId: number, params?: CursorPageParams, signal?: AbortSignal): Promise<TeamMember[]> {
     const { data } = await apiClient.get<TeamItemsResponse<TeamMember>>(`/teams/${teamId}/members`, {
       params: cleanParams(params),
+      signal,
     })
     return data.items || []
   },
@@ -218,8 +223,8 @@ export const teamAPI = {
   },
 
   // ===== Wallet & Billing =====
-  async getWallet(teamId: number): Promise<TeamWallet> {
-    const { data } = await apiClient.get<TeamWallet>(`/teams/${teamId}/wallet`)
+  async getWallet(teamId: number, signal?: AbortSignal): Promise<TeamWallet> {
+    const { data } = await teamGet<TeamWallet>(`/teams/${teamId}/wallet`, signal)
     return data
   },
 
@@ -290,9 +295,10 @@ export const teamAPI = {
   },
 
   // ===== Projects =====
-  async listProjects(teamId: number, params?: CursorPageParams): Promise<TeamProject[]> {
+  async listProjects(teamId: number, params?: CursorPageParams, signal?: AbortSignal): Promise<TeamProject[]> {
     const { data } = await apiClient.get<TeamItemsResponse<TeamProject>>(`/teams/${teamId}/projects`, {
       params: cleanParams(params),
+      signal,
     })
     return data.items || []
   },
@@ -524,8 +530,8 @@ export const teamAPI = {
     return data
   },
 
-  async getSubscription(teamId: number): Promise<TeamSubscriptionView> {
-    const { data } = await apiClient.get<TeamSubscriptionView>(`/teams/${teamId}/subscription`)
+  async getSubscription(teamId: number, signal?: AbortSignal): Promise<TeamSubscriptionView> {
+    const { data } = await teamGet<TeamSubscriptionView>(`/teams/${teamId}/subscription`, signal)
     return data
   },
 
