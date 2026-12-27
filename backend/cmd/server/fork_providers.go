@@ -18,6 +18,9 @@ import (
 
 //nolint:unused // The wireinject build consumes this set when generating wire_gen.go.
 var forkProviderSet = wire.NewSet(
+	NewRedisVideoBreakdownStore,
+	ProvideVideoBreakdownService,
+	handler.NewVideoBreakdownHandler,
 	provideForkWorkers,
 	NewRedisInternalNonceStore,
 	ProvideInternalAuthHandler,
@@ -31,6 +34,24 @@ var forkProviderSet = wire.NewSet(
 	service.NewDispatchRuntime, provideDispatchHandler,
 	provideForkServerDeps,
 )
+
+func ProvideVideoBreakdownService(
+	cfg *config.Config,
+	rdb service.VideoBreakdownRedis,
+	media *service.MediaToolsService,
+	canvas service.CreativeCanvasStore,
+	gateway *service.OpenAIGatewayService,
+	keys *service.APIKeyService,
+	settings *service.SettingService,
+	users service.UserRepository,
+	accounts service.AccountRepository,
+	billing service.UsageBillingRepository,
+	billingCache *service.BillingCacheService,
+) *service.VideoBreakdownService {
+	s := service.NewVideoBreakdownService(cfg, rdb, media, canvas, gateway, keys, settings)
+	s.SetBillingDeps(users, accounts, billing, billingCache)
+	return s
+}
 
 func provideDispatchHandler(s *service.MediaPublishService, r *service.DispatchRuntime) *handler.MediaPublishHandler {
 	h := handler.NewMediaPublishHandler(s)
@@ -90,6 +111,47 @@ func provideForkWorkers(
 }
 
 type redisInternalNonceStore struct{ rdb *redis.Client }
+
+type redisVideoBreakdownStore struct{ rdb *redis.Client }
+
+func NewRedisVideoBreakdownStore(rdb *redis.Client) service.VideoBreakdownRedis {
+	if rdb == nil {
+		return nil
+	}
+	return redisVideoBreakdownStore{rdb: rdb}
+}
+
+func (s redisVideoBreakdownStore) EvalText(ctx context.Context, script string, keys []string, args ...any) (string, error) {
+	return s.rdb.Eval(ctx, script, keys, args...).Text()
+}
+
+func (s redisVideoBreakdownStore) EvalErr(ctx context.Context, script string, keys []string, args ...any) error {
+	return s.rdb.Eval(ctx, script, keys, args...).Err()
+}
+
+func (s redisVideoBreakdownStore) GetInt(ctx context.Context, key string) (int, error) {
+	n, err := s.rdb.Get(ctx, key).Int()
+	if errors.Is(err, redis.Nil) {
+		return 0, service.ErrBreakdownRedisNil
+	}
+	return n, err
+}
+
+func (s redisVideoBreakdownStore) GetBytes(ctx context.Context, key string) ([]byte, error) {
+	raw, err := s.rdb.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, service.ErrBreakdownRedisNil
+	}
+	return raw, err
+}
+
+func (s redisVideoBreakdownStore) LRange(ctx context.Context, key string, start, stop int64) ([]string, error) {
+	return s.rdb.LRange(ctx, key, start, stop).Result()
+}
+
+func (s redisVideoBreakdownStore) MGet(ctx context.Context, keys ...string) ([]any, error) {
+	return s.rdb.MGet(ctx, keys...).Result()
+}
 
 type redisDispatchPubSub struct{ rdb *redis.Client }
 

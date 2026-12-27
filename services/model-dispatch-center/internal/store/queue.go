@@ -29,6 +29,18 @@ func (s *Store) BeginApply(p plugin.Proposal, from string) error {
 	})
 }
 
+func intentFingerprint(list []plugin.Observation) string {
+	facts := make([][]any, 0, len(list))
+	for _, o := range list {
+		facts = append(facts, []any{o.Model, o.SKU, o.Tier, o.Costs, o.Previous, o.Capability, o.Policy, o.Presence, o.Risk,
+			o.ReenableSKU, o.RestoreRes, o.ShrinkRes, o.CleanupKey, o.PriceSpike, o.Missing, o.Internal, o.Restore, o.Repair,
+			o.Structural, o.Unavailable, o.NoVideo, o.Issue, o.ModelHasRawL3, o.ModelRawL3Issue})
+	}
+	return plugin.Hash(plugin.JSON(facts))
+}
+
+func backoffKey(source, model string) string { return "ai-backoff:" + source + ":" + model }
+
 // Reconcile the entire set, including disappearances. Keep terminal evidence
 // until it changes; an uncertain write can only be advanced by reconciliation.
 func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time.Time) error {
@@ -44,28 +56,52 @@ func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time
 	if _, e := tx.Exec(`UPDATE proposals SET status='stale' WHERE source=? AND intent_id IS NOT NULL AND status IN ('draft','planned','pending_approval') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
 		return e
 	}
-	if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND (state IN ('queued','stale','expired','retry_wait','withdrawn') OR (state='deferred' AND due>0)) AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
+	if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND (state IN ('queued','stale','expired','retry_wait','withdrawn') OR (state='deferred' AND due>0 AND due<=?)) AND model NOT IN (SELECT value FROM json_each(?))`, source, now.Unix(), rawIDs); e != nil {
 		return e
 	}
 	for _, id := range ids {
 		list := by[id]
 		slices.SortFunc(list, func(a, b plugin.Observation) int { return strings.Compare(a.SKU, b.SKU) })
 		raw := plugin.JSON(list)
-		fp := plugin.Hash(raw)
+		fp := intentFingerprint(list)
+		if _, e := tx.Exec(`DELETE FROM meta WHERE key=? AND json_extract(value,'$.fp')<>?`, backoffKey(source, id), fp); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(`UPDATE proposals SET status='stale' WHERE source=? AND model=? AND status IN ('draft','planned','pending_approval') AND intent_id IN (SELECT id FROM change_intents WHERE fingerprint<>?)`, source, id, fp); e != nil {
+			return e
+		}
+		// Keep current audit evidence without waking an unchanged held intent.
+		if _, e := tx.Exec(`UPDATE change_intents SET observations=? WHERE source=? AND model=? AND fingerprint=? AND observations<>?`, raw, source, id, fp, raw); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO change_intents(source,model,fingerprint,observations,state,queued_at) VALUES(?,?,?,?,'queued',?)
   ON CONFLICT(source,model) DO UPDATE SET fingerprint=excluded.fingerprint,observations=excluded.observations,state='queued',queued_at=excluded.queued_at,due=0,attempts=0,reason=NULL
   WHERE state NOT IN ('approved','applying','apply_unknown','applied','rolled_back')
-    AND ((state NOT IN ('quarantined_financial','deferred') AND (fingerprint<>excluded.fingerprint OR state='inactive' OR (state='blocked_policy' AND due>0 AND due<=?)))
-      OR (state='quarantined_financial' AND fingerprint<>excluded.fingerprint)
-      OR (state='deferred' AND (fingerprint<>excluded.fingerprint OR (due>0 AND due<=?))))`, source, id, fp, raw, now.Unix(), now.Unix(), now.Unix())
+    AND (fingerprint<>excluded.fingerprint OR state='inactive'
+      OR (state IN ('blocked_policy','deferred') AND due>0 AND due<=?))`, source, id, fp, raw, now.Unix(), now.Unix())
 		if e != nil {
 			return e
 		}
 	}
 	return nil
+}
+
+// backoffAI runs after publication_transition has set the default one-hour due.
+// Keep one counter per source/model; SyncIntents discards it on semantic change.
+func backoffAI(tx *sql.Tx, id int64) error {
+	var source, model, fp string
+	if err := tx.QueryRow(`SELECT source,model,fingerprint FROM change_intents WHERE id=? AND state='blocked_policy'`, id).Scan(&source, &model, &fp); err != nil {
+		return err
+	}
+	var failures int
+	err := tx.QueryRow(`INSERT INTO meta(key,value) VALUES(?,json_object('fp',?,'failures',1))
+ ON CONFLICT(key) DO UPDATE SET value=json_object('fp',?, 'failures',CASE WHEN json_extract(value,'$.fp')=? THEN json_extract(value,'$.failures')+1 ELSE 1 END)
+ RETURNING json_extract(value,'$.failures')`, backoffKey(source, model), fp, fp, fp).Scan(&failures)
+	if err != nil {
+		return err
+	}
+	hours := [...]int{1, 4, 12, 24}
+	return one(tx.Exec(`UPDATE change_intents SET due=unixepoch()+? WHERE id=? AND state='blocked_policy'`, 3600*hours[min(failures, len(hours))-1], id))
 }
 
 func (s *Store) Next(ctx context.Context, domain string) (i Intent, e error) {
@@ -89,10 +125,14 @@ func (s *Store) HoldDeferred(id int64, reason string) error {
 }
 
 func (s *Store) Defer(id int64, reason string, ttl time.Duration) error {
+	return s.Transaction(func(tx *sql.Tx) error { return deferIntent(tx, id, reason, ttl) })
+}
+
+func deferIntent(tx *sql.Tx, id int64, reason string, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	return one(s.Exec(`UPDATE change_intents SET state='deferred',reason=?,due=unixepoch()+? WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, int64(ttl.Seconds()), id))
+	return one(tx.Exec(`UPDATE change_intents SET state='deferred',reason=?,due=unixepoch()+? WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, int64(ttl.Seconds()), id))
 }
 
 func (s *Store) PriorDelist(ctx context.Context, model string, c *plugin.MainCatalog) error {

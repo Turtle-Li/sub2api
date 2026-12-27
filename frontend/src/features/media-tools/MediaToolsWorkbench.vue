@@ -181,6 +181,7 @@ function exportSrt() {
   <div class="media-tools wb-root" :class="{ 'is-quick': source }">
     <header v-if="!source" class="mt-head">
       <h1>{{ t('mediaTools.title') }}</h1><span class="mt-free">{{ t('mediaTools.free') }}</span>
+      <RouterLink class="mt-summary" to="/video-breakdown">{{ t('videoBreakdown.entry') }} ↗</RouterLink>
       <span v-if="quota && !status" class="mt-summary">
         {{ quota.upscale?.enabled
           ? t('mediaTools.quotaWithUpscale', { image: count(quota.image), upscale: count(quota.upscale), stt: count(quota.stt) })

@@ -72,6 +72,12 @@
       "template_sha256": "88416bcd8c1ca20536422066f6fbdbeccc57b9e570e9bf79a1fde39ab250c181",
       "summary": "随 CLI 2.2.13 新增灵感与实测库检索、参考素材下载及第三方 Skill 安装预检和零安装指南",
       "breaking": false
+    },
+    {
+      "revision": 13,
+      "template_sha256": "6470c8b0950dae93c18f041e164cba6d374c844ca332586b5f5850feaeea8a50",
+      "summary": "随 CLI 2.2.14 新增视频拆解、复刻规划与画布导入指南",
+      "breaking": false
     }
   ]
 }

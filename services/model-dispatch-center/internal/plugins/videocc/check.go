@@ -415,16 +415,21 @@ func pricesEqual(a, b Price) bool {
 		rat(a.Step).Cmp(rat(b.Step)) == 0
 }
 
-func anySecondLower(next, prev Price, m Spec) bool {
+func rampShift(next, prev Price) bool {
+	return next.Min != prev.Min && (next.HasRamp() || prev.HasRamp())
+}
+
+// Match Core: compare only shared durations, with each curve's own origin.
+func retailLower(next, prev Price, m, old Spec) bool {
 	if !next.Valid() || !prev.Valid() {
 		return false
 	}
-	for s := m.Min; s <= m.Max; s++ {
-		if rat(next.At(s)).Cmp(rat(prev.At(s))) < 0 {
+	for s := max(old.Min, m.Min); s <= min(old.Max, m.Max); s++ {
+		if next.atRat(s).Cmp(prev.atRat(s)) < 0 {
 			return true
 		}
 	}
-	return false
+	return next.Shape() == prev.Shape() && (rat(next.PerSec).Cmp(rat(prev.PerSec)) < 0 || rat(next.Base).Cmp(rat(prev.Base)) < 0 || rat(next.Step).Cmp(rat(prev.Step)) < 0)
 }
 
 func tierHasArchiveEvidence(b baseline, next Spec, obs []plugin.Observation, res string) bool {
@@ -544,6 +549,27 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 	}
 	for _, u := range v.Updates {
 		card, exists := originalCard(b, u.ID)
+		old := tiers(card)
+		for _, r := range v.Model.Res {
+			prev := priceAt(old, b.Model, r)
+			next := priceAt(u.Tiers, v.Model, r)
+			if len(u.Tiers) == 0 {
+				next = priceAt(old, v.Model, r)
+			}
+			changed := !pricesEqual(prev, next) || rampShift(next, prev)
+			if changed && !validateRetailCurve(next, v.Model.Min, v.Model.Max) {
+				return false
+			}
+			if !changed {
+				continue
+			}
+			if exists && card.Owner != "dispatch" && (prev.Valid() || slices.Contains(b.Model.Res, r)) {
+				return false
+			}
+			if prev.Valid() && (prev.Shape() != next.Shape() || retailLower(next, prev, v.Model, b.Model)) && (p.Risk < plugin.L2 || p.Mode == "l1") {
+				return false
+			}
+		}
 		if !exists {
 			if b.Model.ID != "" {
 				return false
@@ -564,40 +590,11 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 		if card.Lock != nil && time.Now().Before(*card.Lock) || !structural && card.Owner != "dispatch" || p.Kind == "成本更新" {
 			return false
 		}
-		old := tiers(card)
 		// Every archived resolution must retain exact prices unchanged.
 		for k, price := range old {
 			r, _, _ := strings.Cut(k, ":")
 			if !slices.Contains(v.Model.Res, r) {
 				if v.Model.ArchivedResolutions[r].IsZero() || u.Tiers[k] != price {
-					return false
-				}
-			}
-		}
-		// Active resolutions: manual cards may never change existing active tiers;
-		// dispatch-owned cards may adjust prices (including L2 price drops and tier shape changes)
-		// provided any decrease or shape change requires L2 approval.
-		for _, r := range b.Model.Res {
-			if !slices.Contains(v.Model.Res, r) {
-				continue
-			}
-			prevP := priceAt(old, b.Model, r)
-			nextP := priceAt(u.Tiers, v.Model, r)
-			if pricesEqual(prevP, nextP) {
-				continue
-			}
-			if card.Owner != "dispatch" {
-				return false
-			}
-			shapeChanged := prevP.Shape() != nextP.Shape()
-			lower := anySecondLower(nextP, prevP, v.Model)
-			if (shapeChanged || lower) && (p.Risk < plugin.L2 || p.Mode == "l1") {
-				return false
-			}
-			if structural && !lower && !shapeChanged && b.Model.ArchivedResolutions[r].IsZero() {
-				// Pure structural expansion/shrink should not silently raise unrelated tiers
-				// unless the tier is being restored or adjusted under L2.
-				if p.Risk < plugin.L2 {
 					return false
 				}
 			}

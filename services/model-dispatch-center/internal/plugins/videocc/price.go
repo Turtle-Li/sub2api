@@ -175,6 +175,12 @@ func (r Rules) resolvedMarkup(cost N, res string, minSec, maxSec int) *big.Rat {
 	return m
 }
 
+func (r Rules) calcPerSec(cost N, factor N, res string, minSec, maxSec int) N {
+	markup := r.resolvedMarkup(cost, res, minSec, maxSec)
+	floor := divRat(addRat(rat("1"), rat(r.Floor())), rat(factor))
+	return ceil(mul(rat(cost), maxRat(addRat(rat("1"), markup), floor)), 100)
+}
+
 // PriceTier computes the deterministic baseline tariff for a resolution tier given
 // available per-second cost and/or per-request cost under minimum effective factor.
 //   - Per-second only: pure per_second at max(1+defaultMarkup, (1+floor)/factor).
@@ -212,11 +218,6 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 	floorMult := addRat(rat("1"), rat(r.Floor()))
 	floorDivFactor := divRat(floorMult, rat(factor))
 
-	calcPerSec := func(c N) N {
-		baseM := r.resolvedMarkup(c, res, minSec, maxSec)
-		mult := maxRat(addRat(rat("1"), baseM), floorDivFactor)
-		return ceil(mul(rat(c), mult), 100)
-	}
 	calcRamp := func(c, worstC N) (N, N) {
 		baseM := r.resolvedMarkup(c, res, minSec, maxSec)
 		maxM := maxRat(rat(r.MaxDur()), baseM)
@@ -234,18 +235,20 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 				step = "0.05"
 			}
 		}
-		return base, step
+		// Both request-only and hybrid fallback branches use this bound. The
+		// hybrid slope adjustment below can only reduce the step further.
+		return boundRamp(base, step, minSec)
 	}
 
 	if hasSec && !hasReq {
-		return Price{PerSec: calcPerSec(secCost), Min: minSec}, nil
+		return Price{PerSec: r.calcPerSec(secCost, factor, res, minSec, maxSec), Min: minSec}, nil
 	}
 	if !hasSec && hasReq {
 		base, step := calcRamp(reqCost, worstReqCost)
 		return Price{Base: base, Step: step, Min: minSec}, nil
 	}
 	// Hybrid: both full-range per-second and per-request SKUs exist.
-	perSec := calcPerSec(secCost)
+	perSec := r.calcPerSec(secCost, factor, res, minSec, maxSec)
 	base, step := calcRamp(reqCost, worstReqCost)
 	// Ensure ramp slope is strictly gentler than per-second rate so crossover is unique and monotonic.
 	if rat(step).Cmp(rat(perSec)) >= 0 {
@@ -267,6 +270,21 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 		return Price{PerSec: perSec, Base: base, Step: step, Min: minSec}, nil
 	}
 	return Price{PerSec: perSec, Min: minSec}, nil
+}
+
+// boundRamp caps the slope at the starting average, including one-second
+// windows. If even a cent is too steep, raise the base rather than the floor risk.
+func boundRamp(base, step N, minSec int) (N, N) {
+	seconds := big.NewRat(int64(minSec), 1)
+	if mul(rat(step), seconds).Cmp(rat(base)) <= 0 {
+		return base, step
+	}
+	cents := divRat(mul(rat(base), rat("100")), seconds)
+	whole := new(big.Int).Quo(cents.Num(), cents.Denom())
+	if whole.Sign() == 0 {
+		return ceil(mul(rat("0.01"), seconds), 10), "0.01"
+	}
+	return base, N(new(big.Rat).SetFrac(whole, big.NewInt(100)).FloatString(2))
 }
 
 // Price preserves backwards compatibility for single-mode callers.
@@ -319,6 +337,14 @@ func (p Price) Anchor() N {
 }
 
 func (p Price) At(s int) N {
+	sale := p.atRat(s)
+	if sale.Sign() == 0 {
+		return "0"
+	}
+	return N(sale.FloatString(8))
+}
+
+func (p Price) atRat(s int) *big.Rat {
 	if s < p.Min && p.Min > 0 {
 		s = p.Min
 	}
@@ -333,16 +359,43 @@ func (p Price) At(s int) N {
 	switch {
 	case l1 != nil && l2 != nil:
 		if l2.Cmp(l1) < 0 {
-			return N(l2.FloatString(8))
+			return l2
 		}
-		return N(l1.FloatString(8))
+		return l1
 	case l2 != nil:
-		return N(l2.FloatString(8))
+		return l2
 	case l1 != nil:
-		return N(l1.FloatString(8))
+		return l1
 	default:
-		return "0"
+		return new(big.Rat)
 	}
+}
+
+func validateRetailCurve(p Price, lo, hi int) bool {
+	if lo < 1 || hi < lo || hi > 120 || p.Min != lo || !p.Valid() {
+		return false
+	}
+	seconds := func(s int) *big.Rat { return big.NewRat(int64(s), 1) }
+	if p.HasRamp() && mul(seconds(lo), rat(p.Step)).Cmp(rat(p.Base)) > 0 {
+		return false
+	}
+	if p.IsHybrid() {
+		end := addRat(rat(p.Base), mul(seconds(hi-lo), rat(p.Step)))
+		if rat(p.Base).Cmp(mul(seconds(lo), rat(p.PerSec))) <= 0 || end.Cmp(mul(seconds(hi), rat(p.PerSec))) >= 0 {
+			return false
+		}
+	}
+	prev := p.atRat(lo)
+	var delta *big.Rat
+	for s := lo + 1; s <= hi; s++ {
+		next := p.atRat(s)
+		d := subRat(next, prev)
+		if d.Sign() <= 0 || mul(seconds(s-1), next).Cmp(mul(seconds(s), prev)) > 0 || delta != nil && d.Cmp(delta) > 0 {
+			return false
+		}
+		prev, delta = next, d
+	}
+	return true
 }
 
 // Floor enforces the default 30% minimum cost markup floor (gross margin >= 23.08%).

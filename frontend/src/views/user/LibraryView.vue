@@ -832,7 +832,7 @@
           </section>
 
         <!-- Loading Skeletons matching each channel geometry -->
-        <section v-else-if="listLoading && !items.length" aria-label="正在加载素材" class="lib-skel-wrap">
+        <section v-else-if="(listLoading || !hasLoadedList) && !items.length" aria-label="正在加载素材" class="lib-skel-wrap">
           <div v-if="activeTab === 'ads'" class="lib-ads-grid">
             <div v-for="n in 10" :key="n" class="lib-skel-item is-ad">
               <div class="lib-skel-box" />
@@ -866,7 +866,7 @@
           </button>
         </section>
 
-        <section v-else-if="!listLoading && !favoritesHydrating && !displayedItems.length" class="lib-empty-panel">
+        <section v-else-if="hasLoadedList && !listLoading && !favoritesHydrating && !displayedItems.length" class="lib-empty-panel">
           <h2>没有匹配的素材</h2>
           <p>换一个关键词，或者清除当前筛选条件浏览全部实测作品。</p>
           <button type="button" class="lib-mini-pill is-solid" @click="clearAllFilters">
@@ -889,7 +889,7 @@
                 mode="viewport"
                 fit="cover"
                 position="top center"
-                :eager="idx < 6"
+                :eager="idx < 8"
               />
               <button
                 type="button"
@@ -1398,8 +1398,32 @@ const items = ref<LibraryItem[]>([])
 const total = ref(0)
 const page = ref(1)
 const hasMore = ref(false)
-const listLoading = ref(false)
+const listLoading = ref(true)
+const hasLoadedList = ref(false)
 const listError = ref('')
+const preconnectedOrigins = new Set<string>()
+
+function ensureMediaPreconnect(candidateUrl?: string) {
+  if (typeof document === 'undefined' || !candidateUrl) return
+  try {
+    const parsed = new URL(candidateUrl, window.location.origin)
+    if (parsed.origin === window.location.origin) return
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return
+    if (preconnectedOrigins.has(parsed.origin)) return
+    preconnectedOrigins.add(parsed.origin)
+
+    const existing = document.head.querySelector(`link[rel="preconnect"][href="${parsed.origin}"]`)
+    if (!existing) {
+      const link = document.createElement('link')
+      link.rel = 'preconnect'
+      link.href = parsed.origin
+      link.crossOrigin = 'anonymous'
+      document.head.appendChild(link)
+    }
+  } catch {
+    // Ignore malformed media URLs
+  }
+}
 
 // Personal favorites shelf (localStorage scoped per user + cross-page hydration)
 const { favoriteIds, isFavorite, toggleFavorite } = useLibraryFavorites()
@@ -1672,7 +1696,11 @@ function syncUrl(extraItemId?: string | null) {
 async function fetchMeta() {
   metaLoading.value = true
   try {
-    meta.value = await getLibraryMeta()
+    const res = await getLibraryMeta()
+    meta.value = res
+    if (res?.media_base_url) {
+      ensureMediaPreconnect(res.media_base_url)
+    }
   } catch {
     meta.value = { enabled: true, counts: {} }
   } finally {
@@ -1681,7 +1709,11 @@ async function fetchMeta() {
 }
 
 async function fetchItems(targetPage = 1, append = false) {
-  if (meta.value && !meta.value.enabled) return
+  if (meta.value && !meta.value.enabled) {
+    listLoading.value = false
+    hasLoadedList.value = true
+    return
+  }
 
   const seq = ++listReqSeq
   listAbort?.abort()
@@ -1721,11 +1753,19 @@ async function fetchItems(targetPage = 1, append = false) {
 
     if (seq !== listReqSeq) return
 
+    if (res.media_base_url) {
+      ensureMediaPreconnect(res.media_base_url)
+    } else if (res.items.length > 0) {
+      const firstMedia = res.items[0]?.media_urls
+      ensureMediaPreconnect(firstMedia?.loop || firstMedia?.thumb || firstMedia?.video || firstMedia?.cover)
+    }
+
     if (!res.enabled) {
       meta.value = { ...(meta.value ?? { counts: {} }), enabled: false }
       items.value = []
       total.value = 0
       hasMore.value = false
+      hasLoadedList.value = true
       return
     }
 
@@ -1745,12 +1785,14 @@ async function fetchItems(targetPage = 1, append = false) {
     total.value = res.total
     page.value = res.page
     hasMore.value = res.has_more
+    hasLoadedList.value = true
   } catch (err: unknown) {
     if (seq !== listReqSeq) return
     if ((err as { name?: string })?.name === 'CanceledError' || (err as { code?: string })?.code === 'ERR_CANCELED') {
       return
     }
     listError.value = err instanceof Error ? err.message : '请求素材列表失败，请稍后重试'
+    hasLoadedList.value = true
   } finally {
     if (seq === listReqSeq) {
       listLoading.value = false
@@ -2013,7 +2055,7 @@ function setupInfiniteScroll() {
         loadMore()
       }
     },
-    { rootMargin: '480px 0px 480px 0px', threshold: 0 }
+    { rootMargin: '1200px 0px 1400px 0px', threshold: 0 }
   )
   sentinelObserver.observe(sentinelRef.value)
 }
@@ -2069,13 +2111,13 @@ onMounted(async () => {
   document.addEventListener('mousedown', handleOutsideClick)
   setupInfiniteScroll()
 
-  await fetchMeta()
-  if (meta.value?.enabled !== false) {
-    await fetchItems(1, false)
-    const initialItem = typeof route.query.item === 'string' ? route.query.item.trim() : ''
-    if (initialItem) {
-      void openDetail(initialItem, false)
-    }
+  const initialItem = typeof route.query.item === 'string' ? route.query.item.trim() : ''
+  await Promise.all([
+    fetchMeta(),
+    fetchItems(1, false),
+  ])
+  if (meta.value?.enabled !== false && initialItem) {
+    void openDetail(initialItem, false)
   }
 })
 

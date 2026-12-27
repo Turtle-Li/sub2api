@@ -155,34 +155,79 @@ func (s *Store) Expire(now time.Time) error {
 }
 
 func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
-	if len(p.Observations) == 0 {
-		return Conflict
+	_, _, err := s.DraftWithCooldown(p, now)
+	return err
+}
+
+// retailCooldown reads every affected tier, including ladder edits without a
+// matching observation. Core may identify a decrease not marked locally.
+func retailCooldown(tx *sql.Tx, p plugin.Proposal, now time.Time, coreDecrease bool) (drop, change time.Duration, err error) {
+	tiers := make(map[string]bool)
+	for _, tier := range p.RetailTiers {
+		tiers[tier] = coreDecrease
 	}
-	return s.Transaction(func(tx *sql.Tx) error {
+	for _, o := range p.Observations {
+		if !o.NewModel && !o.Internal && len(o.Previous) > 0 && (o.Lower || p.Action == "update_price" && len(p.RetailTiers) == 0) {
+			tiers[o.Tier] = tiers[o.Tier] || o.Lower || coreDecrease
+		}
+	}
+	for _, tier := range p.LadderTiers {
+		tiers[tier] = true
+	}
+	if len(tiers) == 0 {
+		return 0, 0, nil
+	}
+	var lastDrop, lastChange int64
+	err = tx.QueryRow(`SELECT coalesce(max(CASE WHEN t.value THEN s.last_drop END),0),coalesce(max(s.last_change),0)
+ FROM sku_stability_state s JOIN json_each(?) t ON s.tier=t.key WHERE s.source=?`, string(plugin.JSON(tiers)), p.Domain).Scan(&lastDrop, &lastChange)
+	remaining := func(last, seconds int64) time.Duration {
+		if last <= 0 {
+			return 0
+		}
+		return time.Duration(max(0, last+seconds-now.Unix())) * time.Second
+	}
+	return remaining(lastDrop, 7*86400), remaining(lastChange, 86400), err
+}
+
+// RemainingCooldown returns zero when Core's blocker has no active local clock.
+func (s *Store) RemainingCooldown(p plugin.Proposal, now time.Time, decrease bool) (time.Duration, error) {
+	var delay time.Duration
+	err := s.Transaction(func(tx *sql.Tx) error {
+		drop, change, err := retailCooldown(tx, p, now, decrease)
+		delay = change
+		if decrease {
+			delay = drop
+		}
+		return err
+	})
+	return delay, err
+}
+
+// DraftWithCooldown distinguishes a local retail gate from other CAS conflicts.
+func (s *Store) DraftWithCooldown(p plugin.Proposal, now time.Time) (string, time.Duration, error) {
+	if len(p.Observations) == 0 {
+		return "", 0, Conflict
+	}
+	var cooldown string
+	var delay time.Duration
+	err := s.Transaction(func(tx *sql.Tx) error {
 		model := p.Observations[0].Model
 		for _, o := range p.Observations {
 			if o.Model != model {
 				return Conflict
 			}
-			exempt := o.NewModel || len(o.Previous) == 0
-			if !o.Internal && !exempt && (o.Lower || p.Action == "update_price" && len(p.RetailTiers) == 0 || slices.Contains(p.RetailTiers, o.Tier)) {
-				var cooling bool
-				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.Lower, now.Unix()-7*86400).Scan(&cooling); e != nil {
-					return e
-				}
-				if cooling {
-					return Conflict
-				}
-			}
 		}
-		for _, tier := range p.LadderTiers {
-			var cooling bool
-			if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR last_drop>?))", p.Domain, tier, now.Unix()-86400, now.Unix()-7*86400).Scan(&cooling); e != nil {
-				return e
-			}
-			if cooling {
-				return Conflict
-			}
+		drop, change, err := retailCooldown(tx, p, now, false)
+		if err != nil {
+			return err
+		}
+		if drop > 0 {
+			cooldown, delay = "price_decrease_cooldown", drop
+			return Conflict
+		}
+		if change > 0 {
+			cooldown, delay = "price_change_cooldown", change
+			return Conflict
 		}
 		if p.IntentID != 0 {
 			if e := one(tx.Exec(`UPDATE change_intents SET state='draft' WHERE id=? AND state IN ('queued','retry_wait','stale','expired') AND NOT EXISTS(SELECT 1 FROM proposals WHERE source=? AND status IN ('draft','planned','pending_approval','approved','applying','apply_unknown','applied') AND NOT (status='planned' AND batch_id IS NOT NULL AND batch_id=?))`, p.IntentID, p.Domain, p.BatchID)); e != nil {
@@ -192,6 +237,7 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id,batch_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0),nullif(?,''))", p.ID, p.Domain, model, now.Unix(), now.Add(plugin.ApprovalTTL).Unix(), plugin.JSON(p), p.IntentID, p.BatchID)
 		return one(r, e)
 	})
+	return cooldown, delay, err
 }
 
 func one(r sql.Result, e error) error {
@@ -215,6 +261,12 @@ func (s *Store) Move(id, from, to string) error {
 	return s.Transition(id, from, to, "")
 }
 func (s *Store) Transition(id, from, to, reason string) error {
+	return s.StopWithPolicy(id, from, to, reason, 0, 0, false)
+}
+
+// StopWithPolicy applies any scheduling override after publication_transition
+// but before SyncIntents can observe the trigger's default state or deadline.
+func (s *Store) StopWithPolicy(id, from, to, reason string, intentID int64, delay time.Duration, aiBackoff bool) error {
 	allowed := false
 	switch from {
 	case "draft":
@@ -238,7 +290,21 @@ func (s *Store) Transition(id, from, to, reason string) error {
 	if !allowed {
 		return Conflict
 	}
-	return one(s.Exec("UPDATE proposals SET status=?,failure=? WHERE id=? AND status=?", to, reason, id, from))
+	return s.Transaction(func(tx *sql.Tx) error {
+		if err := one(tx.Exec(`UPDATE proposals SET status=?,failure=? WHERE id=? AND status=? AND (?=0 OR intent_id=?)`, to, reason, id, from, intentID, intentID)); err != nil {
+			return err
+		}
+		if intentID == 0 {
+			return nil
+		}
+		if delay > 0 {
+			return deferIntent(tx, intentID, reason, delay)
+		}
+		if aiBackoff && to == "blocked_policy" {
+			return backoffAI(tx, intentID)
+		}
+		return nil
+	})
 }
 
 func (s *Store) Pending(id string) (p plugin.Proposal, v plugin.Plan, e error) {
@@ -278,6 +344,9 @@ func (s *Store) DecideContext(ctx context.Context, id string, a plugin.Approval,
 func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time, delistedAt ...string) error {
 	return s.Transaction(func(tx *sql.Tx) error {
 		if e := one(tx.Exec("UPDATE proposals SET status='verified' WHERE id=? AND status='applied'", p.ID)); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`DELETE FROM meta WHERE key=(SELECT 'ai-backoff:'||source||':'||model FROM proposals WHERE id=?)`, p.ID); e != nil {
 			return e
 		}
 		if len(p.ApprovedSpikeSKUs)+len(p.QuarantinedSKUs) > 0 {

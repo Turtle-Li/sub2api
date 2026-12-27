@@ -305,30 +305,37 @@ func TestGPT63AstraPricingAdvisorAcceptAndGuardrailFallback(t *testing.T) {
 
 	t.Run("accepts compliant gpt-6.3-astra medium strategy", func(t *testing.T) {
 		p, z, model, effort := runCase(t, pricingAdvisorResponse{
-			Summary: "短片按秒+92%赚足利润，长片过拐点走缓坡递增避免虚高",
+			Summary: "短片按秒+76%，长片过拐点走缓坡递增避免虚高",
 			Tiers: []pricingTierOutput{{
 				Resolution: "1080p",
 				Mode:       "hybrid_ramp",
-				PerSec:     "0.48",
+				PerSec:     "0.44",
 				Base:       "8.50",
 				Step:       "0.10",
-				Rationale:  "5-17s 按秒 0.48/s (+92%)，18-45s 缓坡增至 12.50 元 (+172%)",
+				Rationale:  "5-23s 按秒 0.44/s (+76%)，24-45s 缓坡增至 12.50 元 (+172%)",
 			}},
 		})
 		if model != "gpt-6.3-astra" || effort != "medium" {
 			t.Fatalf("expected gpt-6.3-astra/medium, got %s/%s", model, effort)
 		}
 		got := z.Updates[0].Tiers
-		if got["1080p"] != "0.48" || got["1080p:base"] != "8.50" || got["1080p:step"] != "0.10" {
+		if got["1080p"] != "0.44" || got["1080p:base"] != "8.50" || got["1080p:step"] != "0.10" {
 			t.Fatalf("expected AI advised prices adopted, got %v", got)
 		}
 		if p.View == nil || !slices.ContainsFunc(p.View.Notes, func(s string) bool {
-			return strings.Contains(s, "gpt-6.3-astra/medium") && strings.Contains(s, "短片按秒+92%")
+			return strings.Contains(s, "gpt-6.3-astra/medium") && strings.Contains(s, "短片按秒+76%")
 		}) {
 			t.Fatalf("expected AI rationale note in card view, got %+v", p.View)
 		}
 		if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
 			t.Fatalf("CheckPlan failed: %v", err)
+		}
+	})
+
+	t.Run("rejects former 0.48 hybrid above 0.45 per-second ceiling", func(t *testing.T) {
+		_, z, _, _ := runCase(t, pricingAdvisorResponse{Tiers: []pricingTierOutput{{Resolution: "1080p", Mode: "hybrid_ramp", PerSec: "0.48", Base: "8.50", Step: "0.10"}}})
+		if got := z.Updates[0].Tiers; got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.09" {
+			t.Fatalf("above-ceiling hybrid accepted: %v", got)
 		}
 	})
 

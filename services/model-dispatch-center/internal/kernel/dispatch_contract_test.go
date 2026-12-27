@@ -86,9 +86,18 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.holder = req["holder_id"].(string)
 		data = mainclient.Lease{Holder: s.holder, Fence: 17, Key: "dispatch_leader", Acquired: true, Expires: time.Now().Add(time.Minute)}
 	case "capabilities":
+		if s.mode == "caps-unavailable" {
+			w.WriteHeader(503)
+			return
+		}
 		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"480p", "720p", "1080p", "4k"}, "ratios": []string{"16:9"}}}
 	case "/v1/chat/completions":
 		s.ai++
+		if s.mode == "preserve-ramp" {
+			result := `{"decision":"remediate_spec","allow_spike_skus":[],"keep_quarantined_skus":[],"archive_resolutions":[],"drop_incompatible_additions":[],"disable_skus":[],"set_min_seconds":5,"set_max_seconds":null,"set_max_reference_videos":null,"reasoning":"恢复可覆盖的 5–30 秒档位"}`
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": result}}}})
+			return
+		}
 		if s.mode == "ai429" {
 			w.WriteHeader(429)
 			return
@@ -120,6 +129,14 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.plans = append(s.plans, name+":"+rev)
 		plan := plugin.Plan{ID: fmt.Sprintf("plan%d", len(s.plans)), Hash: "digest", SpecHash: "approved", Site: "site", Domain: req["domain"].(string), Risk: "L2", Dry: true, Expires: time.Now().Add(14 * time.Minute), Factor: "1", Revisions: plugin.JSON(map[string]any{"pointer_version": s.pointer, "registry_revision_id": rev, "group_pricing_revisions": groups}), Margin: []byte(`{"primary_checks":[{"ok":true}]}`)}
 		plan.Gate.OK = true
+		if s.mode == "floor-and-cooldown" {
+			plan.Dry = false
+			plan.Blockers = []json.RawMessage{plugin.JSON("price_decrease_cooldown"), plugin.JSON("primary_margin_floor")}
+		}
+		if s.mode == "first-price-cooldown" && len(s.plans) == 1 {
+			plan.Dry = false
+			plan.Blockers = []json.RawMessage{plugin.JSON("price_decrease_cooldown")}
+		}
 		if s.mode == "spec-drift" {
 			plan.SpecHash = "unexpected"
 		}
@@ -129,7 +146,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.mode == "price-drift" {
 			plan.Normalized = plugin.JSON(map[string]string{"720p": "0.99"})
 		}
-		if s.mode == "account_route_unavailable" || s.mode == "CAPABILITY_GATE_BLOCKED" || s.mode == "price_change_cooldown" || s.mode == "CATALOG_UNAVAILABLE" {
+		if s.mode == "account_route_unavailable" || s.mode == "CAPABILITY_GATE_BLOCKED" || s.mode == "price_change_cooldown" || s.mode == "price_decrease_cooldown" || s.mode == "CATALOG_UNAVAILABLE" {
 			plan.Dry = false
 			plan.Blockers = []json.RawMessage{plugin.JSON(s.mode)}
 			plan.Gate.OK = s.mode != "CAPABILITY_GATE_BLOCKED"
@@ -442,7 +459,7 @@ func TestT11T12T16T30SerialQueue(t *testing.T) {
 }
 
 func TestT09T13T17T19T20T29BlockedAndCompensation(t *testing.T) {
-	for mode, want := range map[string]string{"successor": "quarantined_financial", "fence": "retry_wait", "account_route_unavailable": "blocked_policy", "CAPABILITY_GATE_BLOCKED": "blocked_policy", "price_change_cooldown": "retry_wait", "CATALOG_UNAVAILABLE": "retry_wait", "outbox": "pending_approval", "ai429": "retry_wait"} {
+	for mode, want := range map[string]string{"successor": "quarantined_financial", "fence": "retry_wait", "account_route_unavailable": "blocked_policy", "CAPABILITY_GATE_BLOCKED": "blocked_policy", "price_change_cooldown": "deferred", "CATALOG_UNAVAILABLE": "retry_wait", "outbox": "pending_approval", "ai429": "retry_wait"} {
 		t.Run(mode, func(t *testing.T) {
 			site := newSite(t, mode)
 			k := site.kernel(filepath.Join(t.TempDir(), "db"))

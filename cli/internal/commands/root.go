@@ -155,6 +155,8 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		}
 	case "library":
 		data, err = a.cmdLibrary(ctx, profile, jsonOut, rest[1:])
+	case "breakdown":
+		data, err = a.cmdBreakdown(ctx, profile, rest[1:])
 	case "tools":
 		data, err = a.cmdTools(ctx, profile, jsonOut, rest[1:])
 	case "tts":
@@ -856,9 +858,10 @@ Read & write commands:
   ttapi assets <list|get <id>|resolve <id>|ephemeral|promote|create|upload <id>|delete <id>> [flags]
   ttapi skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
   ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync]
-  ttapi guide [--topic director|media|digital_human|audio|canvas|tools|library | --list-topics] [--offline] [--base-url URL] [--out FILE]
+  ttapi guide [--topic director|media|digital_human|audio|canvas|tools|library|breakdown | --list-topics] [--offline] [--base-url URL] [--out FILE]
   ttapi library <meta|search|show|install|fetch> [flags] [--json]
   ttapi tools <quota|remove-bg|inpaint|face-restore|transcribe> [flags] [--json]
+  ttapi breakdown <models|quote|analyze|status|clone|to-canvas> [flags] [--json]
   ttapi version
 
 Run 'ttapi <command> --help' or 'ttapi <command> <subcommand> --help' for detailed flags.

@@ -79,7 +79,11 @@ type stopped string
 func (s stopped) Error() string { return string(s) }
 
 func (k *Kernel) stop(ctx context.Context, p plugin.Proposal, from, to, why string) error {
-	if err := k.DB.Transition(p.ID, from, to, why); err != nil {
+	return k.stopWithDelay(ctx, p, from, to, why, 0)
+}
+
+func (k *Kernel) stopWithDelay(ctx context.Context, p plugin.Proposal, from, to, why string, delay time.Duration) error {
+	if err := k.DB.StopWithPolicy(p.ID, from, to, why, p.IntentID, delay, p.AIBlocked); err != nil {
 		return err
 	}
 	k.signal()
@@ -115,8 +119,11 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 		if (k.autoUnavailable(p) || p.Cleanup()) && (refusal.Reason == "TIER_SHRINK_EVIDENCE_STALE" || refusal.Reason == "ARCHIVE_EVIDENCE_STALE") {
 			return k.stop(ctx, p, from, "stale", "上游缺失证据已变化，暂停本次操作。")
 		}
+		if financialBlocker(refusal.Reason) {
+			return k.stop(ctx, p, from, "quarantined_financial", k.planReason(p, refusal.Reason, ""))
+		}
 		if strings.Contains(refusal.Reason, "cooldown") || refusal.Reason == "CATALOG_UNAVAILABLE" || refusal.Reason == "TIER_SHRINK_EVIDENCE_STALE" {
-			return k.stop(ctx, p, from, "retry_wait", k.planReason(p, refusal.Reason, ""))
+			return k.stopForCoreCooldown(ctx, p, from, k.planReason(p, refusal.Reason, ""), refusal.Reason)
 		}
 		return k.stop(ctx, p, from, "blocked_policy", k.planReason(p, refusal.Reason, ""))
 	}
@@ -153,6 +160,39 @@ func (k *Kernel) deferProposal(ctx context.Context, id int64, p plugin.Proposal)
 }
 
 func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCatalog) error {
+	return k.publish(ctx, p, c, true)
+}
+
+func financialBlocker(codes string) bool {
+	return strings.Contains(codes, "floor") || strings.Contains(codes, "negative_margin")
+}
+
+func cooldownDelay(codes string) time.Duration {
+	switch {
+	case strings.Contains(codes, "price_decrease_cooldown"):
+		return 6 * time.Hour
+	case strings.Contains(codes, "price_change_cooldown"):
+		return 2 * time.Hour
+	default:
+		return 0
+	}
+}
+
+func (k *Kernel) stopForCoreCooldown(ctx context.Context, p plugin.Proposal, from, why, codes string) error {
+	delay := cooldownDelay(codes)
+	if delay > 0 {
+		remaining, err := k.DB.RemainingCooldown(p, time.Now(), strings.Contains(codes, "price_decrease_cooldown"))
+		if err != nil {
+			return err
+		}
+		if remaining > 0 {
+			delay = remaining
+		}
+	}
+	return k.stopWithDelay(ctx, p, from, "retry_wait", why, delay)
+}
+
+func (k *Kernel) publish(ctx context.Context, p plugin.Proposal, c plugin.MainCatalog, canStrip bool) error {
 	if !k.Ready() || c.Site != k.Main.Site() {
 		return mainclient.ErrPaused
 	}
@@ -171,7 +211,36 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		p.Mode = "l1"
 	}
 	now := time.Now().UTC()
-	if e := k.DB.Draft(p, now); e != nil {
+	// Both the local gate (no draft yet) and Core can discover a cooldown.
+	cooldown := func(codes string, localDelay time.Duration) error {
+		drafted := localDelay == 0
+		why := k.planReason(p, codes, c.Revision)
+		if fallback, ok := src.(plugin.CooldownFallback); ok && canStrip {
+			if alt, changed := fallback.StripOptionalDecreases(p, c); changed {
+				if drafted {
+					if err := k.DB.Transition(p.ID, "draft", "stale", why); err != nil {
+						return err
+					}
+				}
+				alt.IntentID, alt.BatchID, alt.Remediated = p.IntentID, p.BatchID, true
+				return k.publish(ctx, alt, c, false)
+			}
+		}
+		if drafted {
+			return k.stopForCoreCooldown(ctx, p, "draft", why, codes)
+		}
+		if p.IntentID == 0 {
+			return store.Conflict
+		}
+		if err := k.DB.Defer(p.IntentID, why, localDelay); err != nil {
+			return err
+		}
+		return stopped(why)
+	}
+	if code, delay, e := k.DB.DraftWithCooldown(p, now); e != nil {
+		if code != "" {
+			return cooldown(code, delay)
+		}
 		return e
 	}
 	if p.Risk >= plugin.L3 {
@@ -193,6 +262,10 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 	}
 	v, e := k.Main.Plan(ctx, path, body)
 	if e != nil {
+		var refusal *mainclient.Refusal
+		if errors.As(e, &refusal) && refusal.HTTP >= 400 && refusal.HTTP < 500 && !financialBlocker(refusal.Reason) && cooldownDelay(refusal.Reason) > 0 {
+			return cooldown(refusal.Reason, 0)
+		}
 		return k.failure(ctx, p, "draft", e)
 	}
 	if !k.Main.Ready() {
@@ -227,6 +300,7 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 			return false, "", nil
 		}
 		alt, fixed, rerr := rem.Remediate(ctx, p.Observations, c, p, failure)
+		p.AIBlocked = !fixed && alt.AIBlocked
 		if rerr != nil {
 			return false, fmt.Sprintf("AI 自愈调用失败：%s", rerr.Error()), nil
 		}
@@ -248,13 +322,14 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		alt.IntentID = p.IntentID
 		alt.BatchID = p.BatchID
 		alt.Remediated = true
-		return true, "", k.Publish(ctx, alt, c)
+		alt.AIBlocked = true
+		return true, "", k.publish(ctx, alt, c, canStrip)
 	}
 	if !v.Dry || !v.Gate.OK || len(v.Blockers) > 0 || len(v.Errors) > 0 || v.Risk != "L1" && v.Risk != "L2" {
 		switch {
 		case strings.Contains(reasons, "TIER_SHRINK_EVIDENCE_STALE"):
 			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
-		case strings.Contains(reasons, "floor") || strings.Contains(reasons, "negative_margin"):
+		case financialBlocker(reasons):
 			why := k.planReason(p, reasons, c.Revision)
 			if handled, diag, rerr := tryRemediate(why + " (" + reasons + ")"); handled {
 				return rerr
@@ -262,6 +337,8 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 				why += "（" + diag + "）"
 			}
 			return k.stop(ctx, p, "draft", "quarantined_financial", why)
+		case cooldownDelay(reasons) > 0:
+			return cooldown(reasons, 0)
 		case strings.Contains(reasons, "CATALOG_UNAVAILABLE") || strings.Contains(reasons, "cooldown") || strings.Contains(reasons, "route_temporarily"):
 			return k.stop(ctx, p, "draft", "retry_wait", k.planReason(p, reasons, c.Revision))
 		default:

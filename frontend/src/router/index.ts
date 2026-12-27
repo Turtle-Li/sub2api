@@ -292,6 +292,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: '媒体工具箱', titleKey: 'mediaTools.title' }
   },
   {
+    path: '/video-breakdown',
+    name: 'VideoBreakdown',
+    component: () => import('@/views/user/VideoBreakdownView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: '视频拆解与爆款复刻', titleKey: 'videoBreakdown.title' }
+  },
+  {
     path: '/assets',
     name: 'DigitalAssets',
     component: () => import('@/views/user/DigitalAssetsView.vue'),

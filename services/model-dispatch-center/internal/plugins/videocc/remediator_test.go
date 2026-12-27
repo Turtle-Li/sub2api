@@ -308,6 +308,9 @@ func TestRemediatorLiveProductionCases(t *testing.T) {
 		}
 		var plA Payload
 		_ = json.Unmarshal(propsA[0].Video, &plA)
+		if !slices.Contains(plA.Model.Tags, "最高720P") || slices.Contains(plA.Model.Tags, "最高4K") || strings.Contains(plA.Model.Best, fourK) {
+			t.Fatalf("stale archived metadata: %+v", plA.Model)
+		}
 		if !slices.Equal(plA.Model.Res, []string{"720p"}) || plA.Model.Videos != 10 {
 			t.Fatalf("path A unexpected model: %+v", plA.Model)
 		}

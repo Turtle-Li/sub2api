@@ -21,7 +21,7 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 	const id = "cc-sd2.5-1080"
 	const key = "seedance-2.5|" + id
 	const decisionKey = "spike-decision:video.cc:" + key
-	for _, mode := range []string{"hold", "mixed", "allow", "no-ai"} {
+	for _, mode := range []string{"hold", "mixed", "allow", "no-ai", "invalid-ai"} {
 		t.Run(mode, func(t *testing.T) {
 			site := newSite(t, "")
 			m := site.reg.Models[0]
@@ -29,6 +29,9 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 			m.Res = []string{"1080p"}
 			m.Min = 5
 			primary := videocc.SKU{ID: id, Model: m.ID, Res: "1080p", Status: "active", Unit: "second", Granularity: "per_second", Material: "all", Min: 5, Max: 30, Cost: "0.28", Low: "0.14", High: "0.75"}
+			if mode == "hold" {
+				m.Min, primary.Min = 4, 4
+			}
 			site.reg.SKUs = []videocc.SKU{primary}
 			prices := map[string]json.Number{"1080p": "0.54"}
 			offers := `{"model_name":"cc-sd2.5-1080","model_price":0.56,"enable_groups":["default"],"upstream_unit":"second"}`
@@ -54,6 +57,8 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 				decision, keep, allow := "remediate_spec", []string{id}, []string{}
 				if mode == "hold" {
 					decision = "keep_quarantined"
+				} else if mode == "invalid-ai" {
+					decision = "adopt_manual_card" // illegal with keep populated
 				} else if mode == "allow" {
 					allow, keep = keep, allow
 				}
@@ -110,18 +115,81 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 			if err = k.drain(ctx, src); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "no-ai" {
-				var state string
-				if err := k.DB.QueryRow(`SELECT state FROM change_intents`).Scan(&state); err != nil || state != "blocked_policy" || len(site.alerts) != 1 || !strings.Contains(site.alerts[0], "P0 暴涨隔离 "+id) {
-					t.Fatalf("%v %s %v", err, state, site.alerts)
+			if mode == "invalid-ai" || mode == "no-ai" {
+				for i, hours := range []int64{1, 4, 12, 24, 24} {
+					var state, why string
+					var due, delay int64
+					if err := k.DB.QueryRow(`SELECT state,reason,due,due-unixepoch() FROM change_intents`).Scan(&state, &why, &due, &delay); err != nil || state != "blocked_policy" || delay > hours*3600 || delay < hours*3600-5 {
+						t.Fatalf("%v state=%s delay=%d want=%dh reason=%s", err, state, delay, hours, why)
+					}
+					if mode == "invalid-ai" && (!strings.Contains(why, `decision="adopt_manual_card" keep=1 allow=0`) || calls.Load() != int32(i+1)) {
+						t.Fatalf("%d calls: %s", calls.Load(), why)
+					}
+					assertState(true, false)
+					before := calls.Load()
+					poll(time.Unix(due-1, 0))
+					if e := k.drain(ctx, src); e != nil || calls.Load() != before {
+						t.Fatalf("early retry: %d %v", calls.Load(), e)
+					}
+					if i != 4 {
+						poll(time.Unix(due, 0))
+						if e := k.drain(ctx, src); e != nil {
+							t.Fatal(e)
+						}
+					}
+				}
+				if len(site.alerts) != 1 || !strings.Contains(site.alerts[0], "P0 暴涨隔离 "+id) {
+					t.Fatal(site.alerts)
+				}
+				// A real capability change starts a fresh stability window, not a 24h wait.
+				snap.Raw = []byte(strings.Replace(src.feed, `"model_price"`, `"description":"6-30s","model_price"`, 1))
+				obs, err = src.Normalize(snap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for j := range 6 {
+					poll(time.Now().Add(time.Duration(j) * 12 * time.Minute))
+				}
+				if e := k.drain(ctx, src); e != nil {
+					t.Fatal(e)
+				}
+				var delay int64
+				if e := k.DB.QueryRow(`SELECT due-unixepoch() FROM change_intents WHERE state='blocked_policy'`).Scan(&delay); e != nil || delay > 3600 || delay < 3595 {
+					t.Fatalf("backoff not reset: %d %v", delay, e)
 				}
 				assertState(true, false)
+				if mode == "invalid-ai" && calls.Load() != 6 || mode == "no-ai" && calls.Load() != 0 {
+					t.Fatal(calls.Load())
+				}
 				return
 			}
 			if calls.Load() != 1 {
 				t.Fatalf("calls=%d alerts=%v", calls.Load(), site.alerts)
 			}
 			if mode == "hold" {
+				assertState(true, true)
+				if _, e := k.DB.Exec(`UPDATE meta SET value=json_set(value,'$.cap','legacy-hash') WHERE key=?`, decisionKey); e != nil {
+					t.Fatal(e)
+				}
+				old := obs[0]
+				snap.Raw = []byte(strings.Replace(src.feed, `"model_price"`, `"description":"，提示词上限10000字符","model_price"`, 1))
+				obs, err = src.Normalize(snap)
+				if err != nil || !strings.HasPrefix(old.Capability, "cap2:") || old.Capability != obs[0].Capability || string(old.Detail) == string(obs[0].Detail) {
+					t.Fatalf("copy changed capability: %s %s %v", old.Capability, obs[0].Capability, err)
+				}
+				if len(poll(now.Add(90*time.Minute))) != 0 {
+					t.Fatal("legacy hold invalidated")
+				}
+				if raw, e := k.DB.Meta(decisionKey); e != nil || !strings.Contains(raw, old.Capability) {
+					t.Fatalf("legacy hold not upgraded: %v %s", e, raw)
+				}
+				// A sibling approval narrows the registry, not the upstream offer.
+				site.reg.Models[0].Min, site.reg.SKUs[0].Min = 5, 5
+				snap.Catalog.Registry = plugin.JSON(site.reg)
+				obs, err = src.Normalize(snap)
+				if err != nil || len(obs) != 1 || old.Capability != obs[0].Capability || old.Policy == obs[0].Policy || len(poll(now.Add(105*time.Minute))) != 0 {
+					t.Fatalf("registry-only change woke held SKU: %v %+v", err, obs)
+				}
 				assertState(true, true)
 				if newly, e := k.DB.RecordSpikeQuarantines("video.cc", m.ID, ready, []string{id}, "不同表述", now); e != nil || len(newly) > 0 {
 					t.Fatalf("duplicate: %v %v", newly, e)

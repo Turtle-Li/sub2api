@@ -158,6 +158,7 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 }
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
+	{Name: "video_breakdown", Register: registerVideoBreakdownRoutes},
 	{Name: "team_user", Register: func(s UserScope) {
 		registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace, s.Handlers.OpenAIGateway, s.Handlers.AudioStudio, s.Handlers.BatchImage, s.StepUp)
 	}},

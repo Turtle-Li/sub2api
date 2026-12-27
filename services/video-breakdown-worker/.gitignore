@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+build/
+dist/
+.env*
+!tests/
+!tests/test_worker.py
+!scripts/
+!scripts/start-office-mini.sh
