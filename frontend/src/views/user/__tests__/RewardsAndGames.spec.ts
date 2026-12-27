@@ -9,6 +9,7 @@ import enMembership from '@/i18n/locales/en/fork/membership'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import { resetCardAlbumCache } from '@/composables/useCardAlbumCache'
 import { resetGamesHubCache } from '@/composables/useGamesHubCache'
+import { invalidateRewardChallenge } from '@/utils/rewardChallengeCache'
 import RewardsView from '../RewardsView.vue'
 import GamesHubView from '../GamesHubView.vue'
 import CardCollectionView from '../CardCollectionView.vue'
@@ -343,6 +344,7 @@ const makeI18n = () =>
 
 describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
   beforeEach(() => {
+    invalidateRewardChallenge()
     resetCardAlbumCache()
     resetGamesHubCache()
     window.sessionStorage.clear()
@@ -412,6 +414,88 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     expect(wheelSection.text()).not.toContain('$0.15')
     // Ledger shows auto-prune retention window hint
     expect(wrapper.get('[data-test="rewards-ledger-retention-hint"]').text()).toContain('30')
+  })
+
+  async function mountEligibleRewards(captchaRequired = false) {
+    const overview = {
+      ...mockOverview,
+      eligibility: { ...mockOverview.eligibility, eligible: true },
+      captcha: { required: captchaRequired, provider_configured: true },
+    }
+    rewardsApiMock.getOverview.mockResolvedValue(overview)
+    rewardsApiMock.getLottery.mockResolvedValue(mockLottery)
+    rewardsApiMock.getCredits.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
+    rewardsApiMock.createChallenge.mockResolvedValue({ challenge_id: 'original', expires_in_seconds: 60, min_delay_ms: 0 })
+    const wrapper = mount(RewardsView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+          MembershipBadge: true,
+          RewardCaptchaModal: true,
+        },
+      },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shares the rewards page challenge with the header dropdown', async () => {
+    await mountEligibleRewards()
+    const header = mount(AppHeader, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { RouterLink: RouterLinkStub, LocaleSwitcher: true, SubscriptionProgressMini: true, AnnouncementBell: true, Icon: true, MembershipBadge: true },
+      },
+    })
+    await header.get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    expect(header.find('[data-test="dropdown-quick-checkin-btn"]').exists()).toBe(true)
+    expect(rewardsApiMock.createChallenge).toHaveBeenCalledOnce()
+    expect(rewardsApiMock.createChallenge).toHaveBeenCalledWith('checkin')
+  })
+
+  it('retries an invalid silent proof once with a fresh challenge and no error toast', async () => {
+    const wrapper = await mountEligibleRewards()
+    rewardsApiMock.checkin.mockRejectedValueOnce({ code: 'INVALID_CHALLENGE' }).mockResolvedValueOnce({
+      final_credit: 1, streak_bonus_credit: 0, card_drops: [], expires_at: '2026-12-13T15:59:59Z',
+    })
+    rewardsApiMock.createChallenge.mockResolvedValueOnce({ challenge_id: 'retry', min_delay_ms: 0, expires_in_seconds: 60 })
+    rewardsApiMock.getOverview.mockResolvedValueOnce({ ...mockOverview, checkin: { ...mockOverview.checkin, checked_in_today: true } })
+    await wrapper.get('[data-test="rewards-checkin-btn"]').trigger('click')
+    await flushPromises()
+    expect(rewardsApiMock.checkin.mock.calls).toEqual([[{ challenge_id: 'original' }], [{ challenge_id: 'retry' }]])
+    expect(rewardsApiMock.createChallenge).toHaveBeenCalledTimes(2)
+    expect(appState.showError).not.toHaveBeenCalled()
+    expect(appState.showSuccess).toHaveBeenCalledOnce()
+  })
+
+  it.each(['RATE_LIMITED', 'INVALID_CHALLENGE'])('restores the button after %s and bounds retries', async (reason) => {
+    const wrapper = await mountEligibleRewards()
+    rewardsApiMock.checkin.mockRejectedValue({ reason, message: 'rejected' })
+    const button = wrapper.get('[data-test="rewards-checkin-btn"]')
+    await button.trigger('click')
+    await flushPromises()
+    const attempts = reason === 'INVALID_CHALLENGE' ? 2 : 1
+    expect(rewardsApiMock.createChallenge).toHaveBeenCalledTimes(attempts)
+    expect(rewardsApiMock.checkin).toHaveBeenCalledTimes(attempts)
+    expect(appState.showError).toHaveBeenCalledOnce()
+    expect(appState.showError).toHaveBeenCalledWith('rejected')
+    expect(button.attributes('disabled')).toBeUndefined()
+  })
+
+  it('never replays an interactive captcha proof on INVALID_CHALLENGE', async () => {
+    const wrapper = await mountEligibleRewards(true)
+    rewardsApiMock.checkin.mockRejectedValueOnce({ reason: 'INVALID_CHALLENGE', message: 'expired' })
+    await wrapper.get('[data-test="rewards-checkin-btn"]').trigger('click')
+    const modal = wrapper.getComponent({ name: 'RewardCaptchaModal' })
+    expect(modal.props('open')).toBe(true)
+    modal.vm.$emit('confirmed', { challenge_id: 'modal', turnstile_token: 'solved' })
+    await flushPromises()
+    expect(rewardsApiMock.checkin).toHaveBeenCalledOnce()
+    expect(rewardsApiMock.createChallenge).not.toHaveBeenCalled()
+    expect(appState.showError).toHaveBeenCalledWith('expired')
   })
 
   it('supports frictionless one-click check-in without opening captcha modal when captcha is not required', async () => {

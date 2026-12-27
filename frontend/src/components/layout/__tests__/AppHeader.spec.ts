@@ -12,6 +12,7 @@ import zhRewards from '@/i18n/locales/zh/fork/rewards'
 import { tierPalette } from '@/components/membership/tierArt'
 import { membershipLevels, type MembershipLevel } from '@/types/membership'
 import { useAppStore as useRealAppStore } from '@/stores/app'
+import { invalidateRewardChallenge } from '@/utils/rewardChallengeCache'
 import AppHeader from '../AppHeader.vue'
 
 const { authState, shellState, appState, routeState, rewardsMock } = vi.hoisted(() => ({
@@ -488,7 +489,19 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
 })
 
 describe('AppHeader dropdown quick check-in', () => {
+  function readyHeader() {
+    rewardsMock.getOverview.mockResolvedValue({
+      enabled: true,
+      checkin_enabled: true,
+      eligibility: { eligible: true },
+      checkin: { checked_in_today: false, current_streak: 1 },
+      captcha: { required: false },
+    })
+    return mountHeader('zh')
+  }
+
   afterEach(() => {
+    invalidateRewardChallenge()
     sessionStorage.clear()
     authState.isSimpleMode = false
     appState.backendModeEnabled = false
@@ -497,6 +510,50 @@ describe('AppHeader dropdown quick check-in', () => {
     rewardsMock.checkin.mockClear()
     appState.showSuccess.mockClear()
     appState.showError.mockClear()
+  })
+
+  it('reuses one pending challenge for hover, focus, dropdown open and immediate check-in', async () => {
+    let finish!: (value: unknown) => void
+    rewardsMock.createChallenge.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const wrapper = readyHeader()
+    const menu = wrapper.get('button[aria-expanded]')
+    await menu.trigger('mouseenter')
+    await flushPromises()
+    expect(rewardsMock.createChallenge).toHaveBeenCalledWith('checkin')
+    await menu.trigger('focus')
+    await menu.trigger('click')
+    await wrapper.get('[data-test="dropdown-quick-checkin-btn"]').trigger('click')
+    expect(rewardsMock.createChallenge).toHaveBeenCalledTimes(1)
+    expect(rewardsMock.checkin).not.toHaveBeenCalled()
+    finish({ challenge_id: 'hover', min_delay_ms: 0, expires_in_seconds: 60 })
+    await flushPromises()
+    expect(rewardsMock.checkin).toHaveBeenCalledWith({ challenge_id: 'hover' })
+    expect(rewardsMock.createChallenge).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['INVALID_CHALLENGE', 'RATE_LIMITED'])('handles quick check-in rejection %s', async (reason) => {
+    rewardsMock.checkin.mockRejectedValueOnce({ reason, message: 'rejected' })
+    const wrapper = readyHeader()
+    await wrapper.get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    if (reason === 'INVALID_CHALLENGE') {
+      rewardsMock.createChallenge.mockResolvedValueOnce({ challenge_id: 'fresh', min_delay_ms: 0, expires_in_seconds: 60 })
+    }
+    const button = wrapper.get('[data-test="dropdown-quick-checkin-btn"]')
+    await button.trigger('click')
+    await flushPromises()
+    if (reason === 'INVALID_CHALLENGE') {
+      expect(rewardsMock.checkin).toHaveBeenCalledTimes(2)
+      expect(rewardsMock.checkin).toHaveBeenLastCalledWith({ challenge_id: 'fresh' })
+      expect(rewardsMock.createChallenge).toHaveBeenCalledTimes(2)
+      expect(appState.showError).not.toHaveBeenCalled()
+      expect(appState.showSuccess).toHaveBeenCalledOnce()
+    } else {
+      expect(rewardsMock.checkin).toHaveBeenCalledOnce()
+      expect(rewardsMock.createChallenge).toHaveBeenCalledOnce()
+      expect(appState.showError).toHaveBeenCalledWith('rejected')
+      expect(button.attributes('disabled')).toBeUndefined()
+    }
   })
 
   it('reserves the quick check-in slot with a spinner while cold-loading so the dropdown height never jumps', async () => {

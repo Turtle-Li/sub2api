@@ -58,23 +58,43 @@ func (t *rewardTx) consumeProof(ctx context.Context, client RewardClient, action
 		return nil
 	}
 	if _, err := uuid.Parse(id); err != nil {
-		return errRewardChallenge
+		return t.logChallengeReject(action, "invalid_uuid")
 	}
 	var raw []byte
 	err := t.QueryRowContext(ctx, `DELETE FROM ext_reward_challenges WHERE user_id=$1 AND action=$2 AND challenge_id=$3 AND expires_at>clock_timestamp() RETURNING payload`, t.uid, action, id).Scan(&raw)
+	return t.validateChallenge(client, action, id, raw, err)
+}
+
+func (t *rewardTx) logChallengeReject(action, reason string, attrs ...any) error {
+	if t != nil && t.service != nil && t.service.log != nil {
+		t.service.log.Warn("reward challenge rejected", append([]any{"action", action, "reason", reason}, attrs...)...)
+	}
+	return errRewardChallenge
+}
+
+func (t *rewardTx) validateChallenge(client RewardClient, action, id string, raw []byte, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
-		return errRewardChallenge
+		return t.logChallengeReject(action, "missing_or_expired")
 	}
 	if err != nil {
 		return err
 	}
 	var ch rewardChallenge
-	if err = json.Unmarshal(raw, &ch); err != nil {
-		return errRewardChallenge
+	if err := json.Unmarshal(raw, &ch); err != nil {
+		return t.logChallengeReject(action, "corrupt_payload")
+	}
+	if ch.ID != id || ch.UserID != t.uid || ch.Action != action {
+		return t.logChallengeReject(action, "identity_mismatch")
+	}
+	if ip := client.address(); ch.IP == "" || ch.IP != ip {
+		return t.logChallengeReject(action, "ip_mismatch", "challenge_ip", ch.IP, "request_ip", ip)
+	}
+	if ch.UAHash != client.UASHA256 {
+		return t.logChallengeReject(action, "ua_mismatch")
 	}
 	age := t.date.now.Sub(ch.Created)
-	if ch.ID != id || ch.UserID != t.uid || ch.Action != action || ch.IP == "" || ch.IP != client.address() || ch.UAHash != client.UASHA256 || age >= rewardChallengeLife || age < 0 {
-		return errRewardChallenge
+	if age >= rewardChallengeLife || age < 0 {
+		return t.logChallengeReject(action, "age_out_of_range", "age_ms", age.Milliseconds())
 	}
 	if age < time.Duration(t.config.AntiAbuse.MinChallengeDelayMS)*time.Millisecond {
 		return newError(400, "CHALLENGE_TOO_EARLY", "Wait before using this challenge")

@@ -99,6 +99,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-27：`t3/fix-checkin-invalid_challenge-caddy-real` 从 `384151fa7e` 隔离修复签到挑战，已合并至 `main` 并推送 `fork/main`，未上线（待统一发布）。
+
 2026-12-26：`feat/free-media-tools` 隔离分支，阶段一 `0ed20e7890`（Core、CLI 2.2.11），阶段二为本地兼容性修正及 Web 工具箱，未推送、未上线。
 
 2026-12-25：`main` 本地工作树将数字人公开目录统一为 Pulse / Aura / Echo / Nova / Aria。前三款 ID 不变；`dh-nova`（Vidu C1）与 `dh-aria`（HeyGen D1）均仅接受一张正面人像 + 音频，默认 1080p，渠道分别默认关闭；未提交、未推送、未发布。
@@ -216,6 +218,8 @@ sub2api-src/
 
 ## 四、业务模块归属与解耦进度台账
 
+签到挑战沿用 Ext 单次消费与 IP、UA 校验，前端共享预取，边缘模板限定 Cloudflare 来源。无迁移或接口变化。验证见 `test_internal_caddy_isolation.py`、`rewardChallengeCache.spec.ts`、`RewardCaptchaModal.spec.ts` 和 Ext `challenge_test.go`。
+
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 免费媒体工具箱 | 留 Core | Redis 按用户限额，无新表 | 复用 Core 鉴权，隔离于付费钱包 | `TestMediaTools*`、`frontend/src/features/media-tools/__tests__/`，仅本机 Mock | 默认关闭，未上线 | 不改变付费调度 |
@@ -250,6 +254,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- 签到修复的 Caddy 模板须独立评审并另获发布授权。发布后再核验代理出口轮换时的签到及 Ext 拒绝原因。
 
 - 免费工具真实服务验收及启用另批，确认源格式支持、双端模型名与北京时间额度重置。禁以真实媒体调用作为常规探活。
 - Nova / Aria 启用前核对[官方参数与本地契约差异](../features/DIGITAL_HUMAN_DISPATCH.md)、Aria 单图限制与无回执 422 退款、隔离库长片结算与蓝绿凭据继承。实际联调及发布须另批。

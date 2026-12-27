@@ -1170,6 +1170,7 @@ import MemberAvatarFrame from '@/components/membership/MemberAvatarFrame.vue'
 import { levelTag } from '@/components/membership/presentation'
 import { tierVars } from '@/components/membership/tierArt'
 import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
+import { invalidateRewardChallenge, prefetchRewardChallenge, submitSilentCheckin } from '@/utils/rewardChallengeCache'
 import type { CaptchaSubmission, RewardsOverview } from '@/types/rewards'
 
 const RewardCaptchaModal = defineAsyncComponent(async () => {
@@ -1662,12 +1663,6 @@ const quickCheckinDisabled = ref<boolean>(initialQuickCache?.disabled ?? false)
 const quickCheckingIn = ref(false)
 const quickCaptchaOpen = ref(false)
 const quickCheckinEarned = ref<number | null>(null)
-const quickPrefetchedChallenge = ref<{
-  challengeId: string
-  issuedAt: number
-  minDelayMs: number
-  expiresAt: number
-} | null>(null)
 let quickOverviewInFlight: Promise<void> | null = null
 
 const quickCheckinFeatureAvailable = computed(
@@ -1727,7 +1722,7 @@ function prefetchQuickCheckinOnIntent() {
   void loadQuickCheckinState()
 }
 
-async function prefetchQuickChallenge() {
+function prefetchQuickChallenge() {
   const ov = quickOverview.value
   if (
     !ov ||
@@ -1737,24 +1732,10 @@ async function prefetchQuickChallenge() {
     ov.checkin.checked_in_today ||
     ov.captcha.required
   ) {
-    quickPrefetchedChallenge.value = null
+    invalidateRewardChallenge('checkin')
     return
   }
-  if (quickPrefetchedChallenge.value && Date.now() < quickPrefetchedChallenge.value.expiresAt) {
-    return
-  }
-  try {
-    const ch = await rewardsAPI.createChallenge('checkin')
-    const now = Date.now()
-    quickPrefetchedChallenge.value = {
-      challengeId: ch.challenge_id,
-      issuedAt: now,
-      minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
-      expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
-    }
-  } catch {
-    quickPrefetchedChallenge.value = null
-  }
+  void prefetchRewardChallenge('checkin', user.value?.id ?? null)
 }
 
 async function loadQuickCheckinState(force = false) {
@@ -1796,38 +1777,18 @@ async function handleQuickCheckin() {
     quickCaptchaOpen.value = true
     return
   }
-  quickCheckingIn.value = true
-  try {
-    let token = quickPrefetchedChallenge.value
-    if (!token || Date.now() >= token.expiresAt) {
-      const ch = await rewardsAPI.createChallenge('checkin')
-      const now = Date.now()
-      token = {
-        challengeId: ch.challenge_id,
-        issuedAt: now,
-        minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
-        expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
-      }
-    }
-    quickPrefetchedChallenge.value = null
-    const elapsed = Date.now() - token.issuedAt
-    if (token.minDelayMs > 0 && elapsed < token.minDelayMs) {
-      await new Promise((resolve) => setTimeout(resolve, token.minDelayMs - elapsed + 50))
-    }
-    await submitQuickCheckin({ challenge_id: token.challengeId })
-  } catch (err: any) {
-    if (typeof appStore.showError === 'function') {
-      appStore.showError(err?.message || t('common.unknownError'))
-    }
-    quickCheckingIn.value = false
-  }
+  await submitQuickCheckin()
 }
 
-async function submitQuickCheckin(proof: CaptchaSubmission) {
+async function submitQuickCheckin(proof?: CaptchaSubmission) {
   quickCaptchaOpen.value = false
   quickCheckingIn.value = true
+  const uid = user.value?.id ?? null
   try {
-    const res = await rewardsAPI.checkin(proof)
+    const res = proof
+      ? await rewardsAPI.checkin(proof)
+      : await submitSilentCheckin(uid, () => (user.value?.id ?? null) === uid && quickOverview.value?.captcha.required === false)
+    if (!res || (user.value?.id ?? null) !== uid) return
     const earned = Number(res.final_credit || 0) + Number(res.streak_bonus_credit || 0)
     quickCheckinEarned.value = earned
     if (quickOverview.value) {
@@ -1858,7 +1819,7 @@ async function submitQuickCheckin(proof: CaptchaSubmission) {
       }
     }
   } catch (err: any) {
-    quickPrefetchedChallenge.value = null
+    invalidateRewardChallenge('checkin')
     if (typeof appStore.showError === 'function') {
       appStore.showError(err?.message || t('common.unknownError'))
     }
@@ -1882,7 +1843,7 @@ watch(
       quickOverviewUserId.value = null
       quickCheckinDisabled.value = cached?.disabled ?? false
       quickCheckinEarned.value = null
-      quickPrefetchedChallenge.value = null
+      invalidateRewardChallenge('checkin')
       if (!nextId) clearCachedQuickCheckin()
     }
   }
@@ -1925,7 +1886,7 @@ onMounted(() => {
     }
     if (!quickCheckingIn.value) {
       quickOverviewUserId.value = null
-      quickPrefetchedChallenge.value = null
+      invalidateRewardChallenge('checkin')
       clearCachedQuickCheckin()
       if (dropdownOpen.value) {
         void loadQuickCheckinState(true)

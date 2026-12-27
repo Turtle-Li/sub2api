@@ -659,6 +659,7 @@ import CardAlbumBookEntry from '@/components/rewards/CardAlbumBookEntry.vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
 import { useAppStore, useAuthStore } from '@/stores'
 import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
+import { invalidateRewardChallenge, prefetchRewardChallenge, submitSilentCheckin } from '@/utils/rewardChallengeCache'
 import type { MembershipLevel } from '@/types/membership'
 import type {
   BonusCreditLedgerItem,
@@ -728,12 +729,6 @@ const captchaOpen = ref(false)
 const checkingIn = ref(false)
 const lastCheckinResult = ref<CheckinResult | null>(null)
 const rewardModalOpen = ref(false)
-const prefetchedChallenge = ref<{
-  challengeId: string
-  issuedAt: number
-  minDelayMs: number
-  expiresAt: number
-} | null>(null)
 
 const luckyWheelRef = ref<InstanceType<typeof LuckyWheel> | null>(null)
 const drawing = ref(false)
@@ -938,7 +933,7 @@ function selectLedgerFilter(filter: string) {
   void loadLedger(1)
 }
 
-async function prefetchSilentCheckinChallenge() {
+function prefetchSilentCheckinChallenge() {
   if (
     !overview.value ||
     !overview.value.enabled ||
@@ -947,21 +942,10 @@ async function prefetchSilentCheckinChallenge() {
     overview.value.checkin.checked_in_today ||
     overview.value.captcha.required
   ) {
-    prefetchedChallenge.value = null
+    invalidateRewardChallenge('checkin')
     return
   }
-  try {
-    const ch = await rewardsAPI.createChallenge('checkin')
-    const now = Date.now()
-    prefetchedChallenge.value = {
-      challengeId: ch.challenge_id,
-      issuedAt: now,
-      minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
-      expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
-    }
-  } catch {
-    prefetchedChallenge.value = null
-  }
+  void prefetchRewardChallenge('checkin', authStore.user?.id ?? null)
 }
 
 async function refreshAll() {
@@ -1007,37 +991,18 @@ async function startCheckinFlow() {
     captchaOpen.value = true
     return
   }
-  // Frictionless one-click check-in when interactive captcha is not required.
-  checkingIn.value = true
-  try {
-    let token = prefetchedChallenge.value
-    if (!token || Date.now() >= token.expiresAt) {
-      const ch = await rewardsAPI.createChallenge('checkin')
-      const now = Date.now()
-      token = {
-        challengeId: ch.challenge_id,
-        issuedAt: now,
-        minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
-        expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
-      }
-    }
-    prefetchedChallenge.value = null
-    const elapsed = Date.now() - token.issuedAt
-    if (token.minDelayMs > 0 && elapsed < token.minDelayMs) {
-      await new Promise((resolve) => setTimeout(resolve, token.minDelayMs - elapsed + 50))
-    }
-    await submitCheckinWithProof({ challenge_id: token.challengeId })
-  } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
-    checkingIn.value = false
-  }
+  await submitCheckinWithProof()
 }
 
-async function submitCheckinWithProof(proof: CaptchaSubmission) {
+async function submitCheckinWithProof(proof?: CaptchaSubmission) {
   captchaOpen.value = false
   checkingIn.value = true
+  const uid = authStore.user?.id ?? null
   try {
-    const res = await rewardsAPI.checkin(proof)
+    const res = proof
+      ? await rewardsAPI.checkin(proof)
+      : await submitSilentCheckin(uid, () => (authStore.user?.id ?? null) === uid && overview.value?.captcha.required === false)
+    if (!res || (authStore.user?.id ?? null) !== uid) return
     lastCheckinResult.value = res
     rewardModalOpen.value = true
     if (res.card_drops && res.card_drops.length > 0) {
@@ -1087,6 +1052,7 @@ onMounted(() => {
   }, 450)
   const listener = onRewardsChanged((reason) => {
     if (reason === 'checkin' && !checkingIn.value) {
+      invalidateRewardChallenge('checkin')
       void refreshAll()
     }
   })

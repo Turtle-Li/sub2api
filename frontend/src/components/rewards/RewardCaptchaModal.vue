@@ -98,7 +98,8 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CaptchaChallenge from '@/components/CaptchaChallenge.vue'
 import { getPublicSettings } from '@/api/auth'
-import { rewardsAPI } from '@/api/rewards'
+import { useAuthStore } from '@/stores'
+import { issueExclusiveRewardChallenge, waitForChallengeMinDelay, type RewardChallenge } from '@/utils/rewardChallengeCache'
 import type { CaptchaSubmission, RewardActionType } from '@/types/rewards'
 
 const props = defineProps<{
@@ -115,14 +116,14 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const authStore = useAuthStore()
 const captchaRef = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
 
 const loadingChallenge = ref(false)
 const submitting = ref(false)
 const errorMessage = ref('')
-const challengeId = ref('')
-const challengeIssuedAt = ref(0)
-const minDelayMs = ref(800)
+const challenge = ref<RewardChallenge | null>(null)
+const settingsLoaded = ref(false)
 
 const turnstileEnabled = ref(false)
 const turnstileSiteKey = ref('')
@@ -150,7 +151,7 @@ const captchaConfigured = computed(
 )
 
 const submitDisabled = computed(() => {
-  if (loadingChallenge.value || submitting.value || !challengeId.value) return true
+  if (loadingChallenge.value || submitting.value || !settingsLoaded.value) return true
   if (!props.captchaRequired) return false
   if (!captchaConfigured.value) return true
   if (turnstileEnabled.value && Boolean(turnstileSiteKey.value) && !turnstileToken.value) return true
@@ -160,17 +161,20 @@ const submitDisabled = computed(() => {
 async function initializeModal() {
   loadingChallenge.value = true
   errorMessage.value = ''
-  challengeId.value = ''
+  challenge.value = null
+  settingsLoaded.value = false
   turnstileToken.value = ''
   tencentTicket.value = ''
   tencentRandstr.value = ''
   aliyunParam.value = ''
 
   try {
-    const [settings, challenge] = await Promise.all([
+    const [settingsResult, token] = await Promise.allSettled([
       getPublicSettings(),
-      rewardsAPI.createChallenge(props.action),
+      issueExclusiveRewardChallenge(props.action, authStore.user?.id ?? null),
     ])
+    if (settingsResult.status === 'rejected') throw settingsResult.reason
+    const settings = settingsResult.value
     turnstileEnabled.value = Boolean(settings.turnstile_enabled)
     turnstileSiteKey.value = settings.turnstile_site_key || ''
     tencentEnabled.value = settings.tencent_captcha_enabled === true
@@ -181,9 +185,9 @@ async function initializeModal() {
     aliyunPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunRegion.value = settings.aliyun_captcha_region || 'cn'
 
-    challengeId.value = challenge.challenge_id
-    minDelayMs.value = Math.max(0, Number(challenge.min_delay_ms || 0))
-    challengeIssuedAt.value = Date.now()
+    settingsLoaded.value = true
+    if (token.status === 'rejected') throw token.reason
+    challenge.value = token.value
   } catch (err: any) {
     errorMessage.value = err?.message || t('common.unknownError')
   } finally {
@@ -200,6 +204,7 @@ watch(
       captchaRef.value?.reset()
     }
   },
+  { immediate: true },
 )
 
 function handleCaptchaVerify(tokenOrTicket: string, randstr = '') {
@@ -236,15 +241,7 @@ async function handleSubmit() {
   errorMessage.value = ''
 
   try {
-    // Respect server min_challenge_delay_ms gracefully so human users never trip the fast-bot threshold.
-    const elapsed = Date.now() - challengeIssuedAt.value
-    if (minDelayMs.value > 0 && elapsed < minDelayMs.value) {
-      await new Promise((resolve) => setTimeout(resolve, minDelayMs.value - elapsed + 60))
-    }
-
-    const proof: CaptchaSubmission = {
-      challenge_id: challengeId.value,
-    }
+    const proof: CaptchaSubmission = {}
 
     if (props.captchaRequired && captchaConfigured.value) {
       if (turnstileEnabled.value && turnstileSiteKey.value) {
@@ -267,7 +264,20 @@ async function handleSubmit() {
       }
     }
 
-    emit('confirmed', proof)
+    // Action-based captchas can take longer than the lifetime of the initial challenge.
+    const uid = authStore.user?.id ?? null
+    if (!challenge.value?.challengeId || challenge.value.userId !== uid || Date.now() >= challenge.value.expiresAt) {
+      challenge.value = await issueExclusiveRewardChallenge(props.action, uid)
+    }
+    await waitForChallengeMinDelay(challenge.value)
+    if (!props.open || (authStore.user?.id ?? null) !== uid) return
+    if (proof.turnstile_token && proof.turnstile_token !== turnstileToken.value) {
+      errorMessage.value = t('rewards.common.captchaWaitHint')
+      return
+    }
+    emit('confirmed', { ...proof, challenge_id: challenge.value.challengeId })
+  } catch (err: any) {
+    errorMessage.value = err?.message || t('common.unknownError')
   } finally {
     submitting.value = false
   }

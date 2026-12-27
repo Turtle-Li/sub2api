@@ -23,6 +23,14 @@ INDEPENDENT = "\thandle /mcp {\n\t\treverse_proxy mcp-fixture:9000\n\t}\n"
 # Fixed-digest Caddy + production caddy_json_proxy_facts applied to e93ad5030's
 # original AWS Caddyfile with INDEPENDENT inserted at ANCHOR, before Phase 0.
 BASELINE_FINGERPRINT = "8395808843220822969df53d34b1081dafd7fbe798a9f37429ae083b7e7baa61"
+# https://www.cloudflare.com/ips-v4 and https://www.cloudflare.com/ips-v6
+CLOUDFLARE_RANGES = """
+173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
+108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17
+162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32
+2a06:98c0::/29 2c0f:f248::/32
+""".split()
 DENY_MATCHER = "@internal_v1_denied path /internal /internal/v1 /internal/v1/*"
 
 
@@ -58,6 +66,18 @@ def caddy_adapt_command():
 
 
 class InternalCaddyIsolationTest(unittest.TestCase):
+    def test_only_cloudflare_peers_supply_client_ip(self):
+        source = (AWS / "Caddyfile").read_text()
+        servers = re.search(r"(?ms)^\s*servers \{\n(.*?)^\s*\}", source)[1]
+        ranges = re.search(r"(?m)^\s*trusted_proxies static (.+)$", servers)[1].split()
+        self.assertCountEqual(ranges, CLOUDFLARE_RANGES)
+        self.assertRegex(servers, r"(?m)^\s*trusted_proxies_strict$")
+        self.assertRegex(servers, r"(?m)^\s*client_ip_headers CF-Connecting-IP$")
+        proxy = site(source, "(sub2_proxy)")
+        self.assertIn("header_up X-Forwarded-For {client_ip}", proxy)
+        self.assertIn("header_up -X-Real-IP", proxy)
+        self.assertIn("header_up -CF-Connecting-IP", proxy)
+
     def test_upload_exception_is_put_only_and_precedes_default_on_both_api_sites(self):
         source = (AWS / "Caddyfile").read_text()
         self.assertEqual(source.count("max_size 300MB"), 2)
@@ -128,9 +148,37 @@ class InternalCaddyIsolationTest(unittest.TestCase):
         self.assertEqual(adapted.returncode, 0, adapted.stderr)
         servers = json.loads(adapted.stdout)["apps"]["http"]["servers"]
         self.assertEqual(sum(":443" in s["listen"] for s in servers.values()), 1)
+        public, = (s for s in servers.values() if ":443" in s["listen"])
+        self.assertEqual(public["trusted_proxies"]["source"], "static")
+        self.assertCountEqual(public["trusted_proxies"]["ranges"], CLOUDFLARE_RANGES)
+        # The pinned adapter encodes strict mode as the integer 1.
+        self.assertEqual(public["trusted_proxies_strict"], True)
+        self.assertEqual(public["client_ip_headers"], ["CF-Connecting-IP"])
+
+        def sub2_proxies(node):
+            if isinstance(node, dict):
+                if node.get("handler") == "reverse_proxy" and any(
+                    u.get("dial") == "sub2api-blue:8080" for u in node["upstreams"]
+                ):
+                    yield node
+                for value in node.values():
+                    yield from sub2_proxies(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from sub2_proxies(value)
+
+        proxies = list(sub2_proxies(servers))
+        self.assertEqual(len(proxies), source.count("import sub2_proxy"))
+        for proxy in proxies:
+            request = proxy["headers"]["request"]
+            self.assertEqual(request["set"]["X-Forwarded-For"], ["{http.vars.client_ip}"])
+            self.assertIn("X-Real-IP", request["delete"])
+            self.assertIn("CF-Connecting-IP", request["delete"])
+
         private, = (s for s in servers.values() if s["listen"] == [":8079"])
         private_routes = private["routes"]
         self.assertIn("remote_ip", private_routes[0]["match"][0]["not"][0])
+        self.assertNotIn("client_ip", private_routes[0]["match"][0]["not"][0])
         self.assertIn("/internal/v1/*", private_routes[1]["match"][0]["path"])
         self.assertIn("/health", private_routes[1]["match"][0]["path"])
         with tempfile.TemporaryDirectory(prefix="sub2 caddy contract ") as tmp:
