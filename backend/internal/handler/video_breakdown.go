@@ -108,6 +108,7 @@ func (h *VideoBreakdownHandler) readInput(c *gin.Context) (service.VideoBreakdow
 		switch name {
 		case "file":
 			in.File = data
+			in.Filename = part.FileName()
 		case "detector":
 			in.Detector = string(data)
 		case "model":

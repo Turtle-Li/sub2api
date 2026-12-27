@@ -165,6 +165,9 @@ def extract_frames(cap, shots: list[Shot], meta: SourceMeta, folder: Path, inclu
                 if not cv2.imwrite(str(name), frame, [cv2.IMWRITE_JPEG_QUALITY, 85]):
                     raise OSError("cannot save frame")
             image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            if row == 0 and col == 1:
+                cover = ImageOps.fit(image, (320, 180), method=Image.Resampling.LANCZOS)
+                cover.save(folder / "cover_thumb.jpg", quality=78)
             tile = ImageOps.contain(image, (cell_w, cell_h))
             x, y = col * cell_w, row * cell_h
             sheet.paste(tile, (x + (cell_w - tile.width) // 2, y + (cell_h - tile.height) // 2))
@@ -233,6 +236,10 @@ def response_chunks(
         yield (b"," if i else b"") + json.dumps(dict(**shot.model_dump(), keyframes_b64=frames)).encode()
     yield b'],"contact_sheet_b64":"'
     yield base64.b64encode((folder / "contact_sheet.jpg").read_bytes())
+    cover_path = folder / "cover_thumb.jpg"
+    if cover_path.exists():
+        yield b'","cover_thumb_b64":"'
+        yield base64.b64encode(cover_path.read_bytes())
     yield b'","analysis_480p_b64":"'
     if options.include_analysis_video_b64:
         with (folder / "analysis.mp4").open("rb") as f:

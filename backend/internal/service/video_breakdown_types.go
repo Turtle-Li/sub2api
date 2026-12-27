@@ -54,6 +54,9 @@ type VideoBreakdownTrace struct {
 type VideoBreakdownJob struct {
 	JobID              string                   `json:"job_id"`
 	UserID             int64                    `json:"user_id"`
+	Title              string                   `json:"title,omitempty"`
+	ThumbnailB64       string                   `json:"thumbnail_b64,omitempty"`
+	ShotCount          int                      `json:"shot_count,omitempty"`
 	Status             string                   `json:"status"`
 	ProgressPct        int                      `json:"progress_pct"`
 	RequestedModel     string                   `json:"requested_model"`
@@ -81,9 +84,9 @@ func (j VideoBreakdownJob) summary() VideoBreakdownJob {
 }
 
 type VideoBreakdownInput struct {
-	File                            []byte
-	Model, IdempotencyKey, Detector string
-	Transcribe                      *bool
+	File                                      []byte
+	Filename, Model, IdempotencyKey, Detector string
+	Transcribe                                *bool
 }
 
 type VideoBreakdownQuoteRequest struct {

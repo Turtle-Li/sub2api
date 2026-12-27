@@ -64,7 +64,7 @@ def prompt_for(req: AnalyzeRequest) -> str:
     data = req.model_dump_json(include={"source_meta", "shots", "transcript"})
     return (
         '分析视频。只输出一个 JSON 对象，不要代码块。schema_version 固定为 "video_breakdown.v1"，'
-        "source_meta 原样复制，global_profile 是含 category、hook_0_3s、visual_style、summary、pacing 字符串"
+        "source_meta 原样复制，global_profile 是含 title(10到18字简短中文视频主题标题)、category、hook_0_3s、visual_style、summary、pacing 字符串"
         "以及 narrative_formula 字符串数组的对象。"
         "shots 按输入逐镜输出，复制 shot_id、start_ms、end_ms、duration_ms 整数，不得调整或遗漏。"
         "每镜还必须输出以下字符串：source_type, shot_size, camera_angle, camera_movement, "

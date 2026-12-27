@@ -69,6 +69,7 @@ export interface BreakdownShot extends ShotRange {
 export interface VideoBreakdownResult {
   schema_version: 'video_breakdown.v1'
   global_profile: {
+    title?: string
     category: string
     hook_0_3s: string
     visual_style: string
@@ -84,6 +85,9 @@ export interface BreakdownMarkdown {
 }
 export interface VideoBreakdownJobSummary {
   job_id: string
+  title?: string
+  thumbnail_b64?: string
+  shot_count?: number
   status: BreakdownStatus
   progress_pct: number
   requested_model: string

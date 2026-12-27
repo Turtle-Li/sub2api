@@ -27,6 +27,7 @@ type breakdownMedia struct {
 	SourceMeta   VideoBreakdownSourceMeta `json:"source_meta"`
 	Shots        []breakdownCut           `json:"shots"`
 	ContactSheet string                   `json:"contact_sheet_b64"`
+	CoverThumb   string                   `json:"cover_thumb_b64"`
 	Analysis     string                   `json:"analysis_480p_b64"`
 	Transcript   string                   `json:"-"`
 }

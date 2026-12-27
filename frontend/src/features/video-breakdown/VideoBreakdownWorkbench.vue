@@ -48,10 +48,21 @@ function close() {
   job.value = undefined
   loadError.value = true
 }
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && historyOpen.value) historyOpen.value = false
+}
+
 const owner = useAuthStore().user?.id
 const stopOwner = owner ? observeVideoOwner(owner, close) : undefined
-onBeforeUnmount(() => { stopOwner?.(); close() })
-onMounted(load)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  stopOwner?.()
+  close()
+})
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void load()
+})
 
 async function load() {
   if (lifetime.signal.aborted) return
@@ -79,7 +90,16 @@ async function refreshHistory() {
 function track(next: VideoBreakdownJob) {
   selected.value = next.job_id
   job.value = next
-  history.value = history.value.map(item => item.job_id === next.job_id ? { ...item, status: next.status } : item)
+  const nextTitle = next.title || next.breakdown?.global_profile?.title || next.breakdown?.global_profile?.category
+  history.value = history.value.map(item => item.job_id === next.job_id
+    ? {
+        ...item,
+        status: next.status,
+        ...(nextTitle && { title: nextTitle }),
+        ...(next.thumbnail_b64 && { thumbnail_b64: next.thumbnail_b64 }),
+        ...(next.shot_count && { shot_count: next.shot_count }),
+      }
+    : item)
   if (next.status === 'completed') composerOpen.value = false
   if (next.status !== 'completed' && next.status !== 'failed') {
     timer = setTimeout(() => open(next.job_id), 1500)
@@ -118,6 +138,24 @@ function toggleHistory() {
   if (historyOpen.value) void refreshHistory()
 }
 
+function thumbSrc(raw?: string) {
+  if (!raw) return ''
+  if (/^data:image\/(jpeg|webp|png);base64,/.test(raw)) return raw
+  return `data:image/${raw.startsWith('iVBOR') ? 'png' : raw.startsWith('UklGR') ? 'webp' : 'jpeg'};base64,${raw}`
+}
+
+function itemTitle(item: VideoBreakdownJobSummary) {
+  const title = item.title?.trim()
+  if (title) return title
+  return item.resolved_provider_id || item.requested_model
+}
+
+function itemDuration(item: VideoBreakdownJobSummary) {
+  const ms = Number(item.source_meta?.duration_ms)
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
 function formatDate(raw: string) {
   try {
     return new Date(raw).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -153,51 +191,16 @@ function formatDate(raw: string) {
           <span>{{ t(composerOpen ? 'common.collapse' : 'common.create') }}</span>
         </button>
 
-        <div class="vb-drawer-anchor">
-          <button
-            type="button"
-            class="vb-top-btn"
-            :aria-expanded="historyOpen"
-            @click="toggleHistory"
-          >
-            <Icon name="clock" size="xs" />
-            <span>{{ t('videoBreakdown.history') }}</span>
-            <span v-if="history.length" class="vb-count-dot">{{ history.length }}</span>
-          </button>
-
-          <section v-if="historyOpen" class="vb-history-popover" :aria-label="t('videoBreakdown.history')">
-            <div class="vb-section-head">
-              <h2>{{ t('videoBreakdown.history') }}</h2>
-              <div class="vb-popover-tools">
-                <button type="button" class="vb-quiet" @click="refreshHistory">{{ t('videoBreakdown.refresh') }}</button>
-                <button type="button" class="vb-icon-close" :aria-label="t('common.close')" @click="historyOpen = false">
-                  <Icon name="x" size="xs" />
-                </button>
-              </div>
-            </div>
-            <small v-if="historyError" class="vb-inline-error" role="alert">{{ t('videoBreakdown.loadError') }}</small>
-            <small v-else-if="!history.length" class="vb-muted-text">{{ t('videoBreakdown.noHistory') }}</small>
-            <div v-else class="vb-history-list">
-              <button
-                v-for="item in history"
-                :key="item.job_id"
-                type="button"
-                class="vb-history-item"
-                :aria-pressed="selected === item.job_id"
-                @click="open(item.job_id)"
-              >
-                <span class="vb-history-main">
-                  <span class="vb-status-dot" :class="`is-${item.status}`" aria-hidden="true" />
-                  <span class="vb-history-text">
-                    <strong>{{ item.resolved_provider_id || item.requested_model }}</strong>
-                    <small>{{ formatDate(item.created_at) }}</small>
-                  </span>
-                </span>
-                <span class="vb-status-badge" :class="`is-${item.status}`">{{ t(`videoBreakdown.${item.status}`) }}</span>
-              </button>
-            </div>
-          </section>
-        </div>
+        <button
+          type="button"
+          class="vb-top-btn"
+          :aria-expanded="historyOpen"
+          @click="toggleHistory"
+        >
+          <Icon name="clock" size="xs" />
+          <span>{{ t('videoBreakdown.history') }}</span>
+          <span v-if="history.length" class="vb-count-dot">{{ history.length }}</span>
+        </button>
 
         <span v-if="caps.daily_limit > 0" class="vb-quota-pill">
           <span class="vb-status-dot is-live" aria-hidden="true" />
@@ -276,12 +279,25 @@ function formatDate(raw: string) {
                 :aria-pressed="selected === item.job_id"
                 @click="open(item.job_id)"
               >
-                <span class="vb-recent-top">
-                  <span class="vb-status-dot" :class="`is-${item.status}`" aria-hidden="true" />
-                  <strong>{{ item.resolved_provider_id || item.requested_model }}</strong>
-                  <span class="vb-status-badge" :class="`is-${item.status}`">{{ t(`videoBreakdown.${item.status}`) }}</span>
+                <span class="vb-recent-cover">
+                  <img v-if="item.thumbnail_b64" :src="thumbSrc(item.thumbnail_b64)" :alt="itemTitle(item)" />
+                  <span v-else class="vb-cover-fallback" aria-hidden="true">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <rect x="3" y="5" width="18" height="14" rx="2.5" />
+                      <path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none" />
+                    </svg>
+                  </span>
+                  <span v-if="itemDuration(item)" class="vb-cover-dur">{{ itemDuration(item) }}</span>
+                  <span class="vb-cover-status" :class="`is-${item.status}`">{{ t(`videoBreakdown.${item.status}`) }}</span>
                 </span>
-                <small>{{ formatDate(item.created_at) }}</small>
+                <span class="vb-recent-body">
+                  <strong class="vb-recent-title">{{ itemTitle(item) }}</strong>
+                  <span class="vb-recent-meta">
+                    <span>{{ item.resolved_provider_id || item.requested_model }}</span>
+                    <span v-if="item.shot_count">· {{ t('videoBreakdown.count', { n: item.shot_count }) }}</span>
+                    <span>· {{ formatDate(item.created_at) }}</span>
+                  </span>
+                </span>
               </button>
             </div>
           </section>
@@ -325,6 +341,62 @@ function formatDate(raw: string) {
           </ol>
         </div>
       </div>
+    </div>
+
+    <div v-if="historyOpen" class="vb-drawer-backdrop" @click.self="historyOpen = false">
+      <aside class="vb-history-drawer" role="dialog" aria-modal="true" :aria-label="t('videoBreakdown.history')">
+        <header class="vb-drawer-head">
+          <div class="vb-drawer-title">
+            <h2>{{ t('videoBreakdown.history') }}</h2>
+            <span v-if="history.length" class="vb-count-dot">{{ history.length }}</span>
+          </div>
+          <div class="vb-popover-tools">
+            <button type="button" class="vb-quiet" @click="refreshHistory">{{ t('videoBreakdown.refresh') }}</button>
+            <button type="button" class="vb-icon-close" :aria-label="t('common.close')" @click="historyOpen = false">
+              <Icon name="x" size="sm" />
+            </button>
+          </div>
+        </header>
+
+        <div class="vb-drawer-body">
+          <small v-if="historyError" class="vb-inline-error" role="alert">{{ t('videoBreakdown.loadError') }}</small>
+          <p v-else-if="!history.length" class="vb-muted-text">{{ t('videoBreakdown.noHistory') }}</p>
+          <div v-else class="vb-drawer-list">
+            <button
+              v-for="item in history"
+              :key="item.job_id"
+              type="button"
+              class="vb-history-card"
+              :aria-pressed="selected === item.job_id"
+              @click="open(item.job_id)"
+            >
+              <span class="vb-hcard-thumb">
+                <img v-if="item.thumbnail_b64" :src="thumbSrc(item.thumbnail_b64)" :alt="itemTitle(item)" />
+                <span v-else class="vb-cover-fallback" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="3" y="5" width="18" height="14" rx="2.5" />
+                    <path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none" />
+                  </svg>
+                </span>
+                <span v-if="itemDuration(item)" class="vb-cover-dur">{{ itemDuration(item) }}</span>
+              </span>
+
+              <span class="vb-hcard-info">
+                <strong class="vb-hcard-title">{{ itemTitle(item) }}</strong>
+                <span class="vb-hcard-meta">
+                  <span class="vb-status-dot" :class="`is-${item.status}`" aria-hidden="true" />
+                  <span>{{ t(`videoBreakdown.${item.status}`) }}</span>
+                  <span v-if="item.shot_count">· {{ t('videoBreakdown.count', { n: item.shot_count }) }}</span>
+                </span>
+                <span class="vb-hcard-sub">
+                  <span>{{ item.resolved_provider_id || item.requested_model }}</span>
+                  <span>{{ formatDate(item.created_at) }}</span>
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
     </div>
   </section>
 </template>

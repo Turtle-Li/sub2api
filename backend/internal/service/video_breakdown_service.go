@@ -276,7 +276,7 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 	asr := s.cfg.UseMediaToolsASR && (in.Transcribe == nil || *in.Transcribe)
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%t:%x", in.Model, in.Detector, asr, sha256.Sum256(in.File)))))
 	now := time.Now()
-	j := VideoBreakdownJob{JobID: uuid.NewString(), UserID: uid, RequestedModel: in.Model, Status: "queued", FailoverTrace: []VideoBreakdownTrace{}, CreatedAt: now, UpdatedAt: now}
+	j := VideoBreakdownJob{JobID: uuid.NewString(), UserID: uid, Title: breakdownFilenameTitle(in.Filename), RequestedModel: in.Model, Status: "queued", FailoverTrace: []VideoBreakdownTrace{}, CreatedAt: now, UpdatedAt: now}
 	space := false
 	select {
 	case s.admitted <- struct{}{}:
@@ -333,6 +333,8 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 		return
 	}
 	j.SourceMeta = m.SourceMeta
+	j.ThumbnailB64 = m.CoverThumb
+	j.ShotCount = len(m.Shots)
 	chain, e := s.chain(j.RequestedModel, float64(m.SourceMeta.DurationMS)/1000)
 	if e != nil {
 		j.ErrorCode = "model_unavailable"
@@ -362,6 +364,8 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 		if fail == nil {
 			j.Breakdown = result
 			j.ContactSheetB64 = m.ContactSheet
+			j.ShotCount = len(result.Shots)
+			j.Title = resolveBreakdownTitle(result, j.Title)
 			j.renderMarkdown()
 			j.Status = "completed"
 			return
@@ -406,6 +410,45 @@ func (s *VideoBreakdownService) analyze(ctx context.Context, p config.VideoBreak
 		return nil, invalidBreakdownOutput
 	}
 	return result, nil
+}
+
+func breakdownTruncateTitle(raw string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if cleaned == "" {
+		return ""
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+}
+
+func breakdownFilenameTitle(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		name = name[:dot]
+	}
+	return breakdownTruncateTitle(name, 24)
+}
+
+func resolveBreakdownTitle(result *VideoBreakdown, fallback string) string {
+	if result != nil && result.GlobalProfile != nil {
+		for _, key := range []string{"title", "category", "hook_0_3s"} {
+			if raw, ok := result.GlobalProfile[key].(string); ok {
+				if title := breakdownTruncateTitle(raw, 20); title != "" {
+					return title
+				}
+			}
+		}
+	}
+	return breakdownTruncateTitle(fallback, 24)
 }
 
 func (j *VideoBreakdownJob) renderMarkdown() {
