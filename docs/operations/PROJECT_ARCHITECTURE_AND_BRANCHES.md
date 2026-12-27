@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 本地前向迁移（2026-12-28，未发布）：`backend/migrations/fork_202612280430_cli_idempotency_grant_notx.sql` 在事务外并发创建 `cli_idempotency_keys(grant_id)` 索引，供授权过期清理使用。
+
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
 
 Core 本地前向迁移（2026-12-25，未发布）：`backend/migrations/fork_202612250010_digital_human_activity_observability.sql` 增加数字人调度观测列、活动关联索引并按受影响的 UTC 小时和来源重算视频及数字人统计。保留原任务账本和历史迁移。
@@ -99,6 +101,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-28：`t3/sub2-audit-remediation-all` 从本地 `main` 的 `7e2e654d23` 隔离整合审查批次 1A–5，未推送、未上线。
+
 2026-12-27：`t3/fix-checkin-invalid_challenge-caddy-real` 从 `384151fa7e` 隔离修复签到挑战，已合并至 `main` 并推送 `fork/main`，未上线（待统一发布）。
 
 2026-12-26：`feat/free-media-tools` 隔离分支，阶段一 `0ed20e7890`（Core、CLI 2.2.11），阶段二为本地兼容性修正及 Web 工具箱，未推送、未上线。
@@ -129,6 +133,8 @@ sub2api-src/
 | `t3/canvas-ai-storyboard-director` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-canvas-ai-storyboard-cd58627762f97fa9/sub2api-src` | `33063fb31c` | 无限画布 / 分镜优化分支（**按约定解耦期不触碰 `creative_canvas`**） |
 
 ### 3.3 解耦分支 `t3/plugin-decoupling-phase-zero` 分层提交索引（按时间正序）
+
+独立审查整合分支依次保留 1A `6e5e3ab3c8`、1B `3526028f16`、2A `983b298580`、2B `48d6c85344`、3A `a2c9a6e878`、3B `c60aeecc2a`、4A `3031b692b7`、4B `f08bf74155`，收尾批次 Batch 5 为 `00cd01aec0`。四个 Go 模块本地编译、架构守卫、核心竞态回归、双 PostgreSQL 18 与 Redis 联调、前端关键用例及本地快速检查通过。
 
 独立功能分支 `feat/free-media-tools` 从 `0ed20e7890` 续作，不属于插件迁出；参见 [4g 契约](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md#4g-免费媒体工具箱契约)。
 
@@ -220,6 +226,8 @@ sub2api-src/
 
 ## 四、业务模块归属与解耦进度台账
 
+审查整合仅本地验证，归属和生产流量不变。Core 负责团队退款净额、视频拆解暂存、超分逐项检查点、跨媒体数据库容量和 Live 停机。Ext 负责商城事务外预检、奖励隔离及 MonitorV3 快照预警。验证入口为 `TestPaymentTeamRefundNetWallet`、`TestBatchImageMediaByteaPostgresSerializesWriters`、`TestDaypassPrepareReleasesConnectionAndRechecksRevisionPG` 和 `services/sub2-ext/integration_test/run-local.sh`。另用独立 PostgreSQL 18 验证管理员范围、固定出口及回滚，未变更生产账号策略。
+
 签到挑战沿用 Ext 单次消费与 IP、UA 校验，前端共享预取，边缘模板限定 Cloudflare 来源。无迁移或接口变化。验证见 `test_internal_caddy_isolation.py`、`rewardChallengeCache.spec.ts`、`RewardCaptchaModal.spec.ts` 和 Ext `challenge_test.go`。
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
@@ -256,6 +264,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- 审查整合待独立验收及发布授权。切换前排空进程内视频拆解队列，核查临时盘、数据库实际余量及滞留归档。1 GiB 逻辑字节门禁不覆盖 WAL、索引和历史死元组。
 
 - 签到修复的 Caddy 模板须独立评审并另获发布授权。发布后再核验代理出口轮换时的签到及 Ext 拒绝原因。
 
@@ -387,6 +397,7 @@ sub2api-src/
 - **区分失败阶段**：若错误来自切流收口后的 `worker-sync.log`，Gateway 仍在验证成功的目标槽。先确认实际活动槽和 Worker 状态，再单独重跑 Worker sync；不要依据单个非零退出码回滚 Gateway 或重复切色。若要回到 WP4-1A，先禁用联动、`--stop` 并确认 Worker 已停，**再**以 `all` 发布固定 C1 镜像；runtime-guard 不会替操作者完成跨角色回退。
 
 ### 6.5 跨端联动发布顺序与配置覆盖检查
+- 3A / 4B 另获批准后先准备调度中心的持久告警与恢复能力，先升级硅谷 Ext，再执行东京 Core 前向索引迁移并核验索引有效，随后切换 Core 和配套 Worker，最后分发 CLI 2.3.1。双端 MonitorV3 状态快照均须小于 512 KiB。旧槽排空需在维护锁内验证独立 mTLS 路由，保留 Worker 45 秒停止窗口。
 - **顺序原则（向后兼容）**：若一个需求同时改了 `services/sub2-ext/`（如新增列/扩展 API 字段）与 `frontend/` / `backend/`，**先发布硅谷 `sub2-ext`（确保新字段向后兼容旧前端），再推送并蓝绿发布东京 Core**。
 - **线上配置覆盖检查**：若改动修改了 `backend/internal/config/config.go` 的默认值（例如 CSP `DefaultCSPPolicy`、`ext_bridge` 等），务必检查东京生产 `/var/lib/docker/volumes/sub2api-candidate-data/_data/config.yaml` 是否显式写死了旧值，避免默认值更新被线上配置覆盖。
 - **绝对红线**：严禁修改生产 `/opt/sub2api/Caddyfile`、`deploy/aws-candidate/Caddyfile`、`compose.proxy.yml` 或东京 DB `sshd_config` / 5432 防火墙；严禁对硅谷开放东京 DB `5432`/`6379`。
