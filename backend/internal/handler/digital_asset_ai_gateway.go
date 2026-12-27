@@ -59,6 +59,14 @@ func buildAIDigitalAssetSummary(a service.DigitalAsset) service.AIDigitalAssetSu
 	}
 	if a.AssetType == service.DigitalAssetTypeVoice && strings.TrimSpace(a.SourceRefID) != "" {
 		summary.VoiceID = a.SourceRefID
+	} else if a.AssetType == service.DigitalAssetTypeCharacterCard {
+		if b := a.CharacterCard; b != nil {
+			summary.Character = &service.CharacterSummary{Handle: b.Handle, MentionToken: b.MentionToken, Completeness: b.Completeness}
+		} else if handle, ok := a.Spec["handle"].(string); ok {
+			summary.Character = &service.CharacterSummary{Handle: handle, MentionToken: "@" + handle}
+		}
+		voiceID, _ := a.Spec["bound_voice_id"].(string)
+		summary.VoiceID = strings.TrimSpace(voiceID)
 	}
 	slots := make([]service.AIDigitalAssetSlotRef, 0, len(a.Items))
 	for _, it := range a.Items {
@@ -75,10 +83,24 @@ func buildAIDigitalAssetSummary(a service.DigitalAsset) service.AIDigitalAssetSu
 		})
 	}
 	summary.Slots = slots
+	if b := a.CharacterCard; b != nil {
+		if b.CoverMedia != nil {
+			slot := b.CoverMedia.Slot
+			if slot == "portrait_image" || slot == "cover_frame" {
+				slot = "portrait"
+			}
+			summary.DefaultURI = "asset://" + a.PublicID + "#" + slot
+		} else if b.PlateVideo != nil {
+			summary.DefaultURI = "asset://" + a.PublicID + "#plate_video"
+		}
+		if summary.DefaultURI != "" {
+			return summary
+		}
+	}
 	if len(slots) > 0 {
 		summary.DefaultURI = slots[0].AssetURI
 		// Prefer canonical primary slot for convenience.
-		for _, pref := range []string{"plate_video", "reference_video", "front", "portrait_image", "reference_image", "audio_file"} {
+		for _, pref := range digitalAssetSlotPriority {
 			for _, s := range slots {
 				if s.Slot == pref {
 					summary.DefaultURI = s.AssetURI
@@ -320,6 +342,8 @@ func ParseDigitalAssetURI(raw string) (publicID, slot string, ok bool) {
 	return publicID, slot, true
 }
 
+var digitalAssetSlotPriority = []string{"portrait", "plate_video", "reference_video", "front", "portrait_image", "reference_image", "audio_file"}
+
 func selectDigitalAssetItemForContext(items []service.DigitalAssetItem, requestedSlot, preferredMediaKind string) *service.DigitalAssetItem {
 	if len(items) == 0 {
 		return nil
@@ -340,7 +364,7 @@ func selectDigitalAssetItemForContext(items []service.DigitalAssetItem, requeste
 			}
 		}
 	}
-	for _, pref := range []string{"plate_video", "reference_video", "front", "portrait_image", "reference_image", "audio_file"} {
+	for _, pref := range digitalAssetSlotPriority {
 		for i := range items {
 			if items[i].Slot == pref {
 				return &items[i]
@@ -372,7 +396,18 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	if err != nil {
 		return "", 0, err
 	}
+	card := asset
 	item := selectDigitalAssetItemForContext(asset.Items, requestedSlot, preferredMediaKind)
+	if asset.AssetType == service.DigitalAssetTypeCharacterCard {
+		selected, err := selectCharacterMedia(ctx, store, actorUserID, asset, requestedSlot, preferredMediaKind, false)
+		if err != nil {
+			return "", 0, err
+		}
+		if len(selected) == 0 {
+			return "", 0, service.ErrDigitalAssetItemNotFound
+		}
+		asset, item = selected[0].source, selected[0].item
+	}
 	if item == nil || strings.TrimSpace(item.StorageKey) == "" {
 		return "", 0, service.ErrDigitalAssetItemNotFound
 	}
@@ -384,6 +419,7 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 		return "", 0, service.ErrDigitalAssetNotFound
 	}
 
+	recordAssetIdentity(ctx, rawURI, preferredMediaKind, card, asset, item)
 	mimeType := strings.ToLower(strings.TrimSpace(item.MimeType))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
@@ -396,6 +432,21 @@ func (h *TeamWorkspaceHandler) resolveAssetURIToUpstreamInput(
 	// For dry-run quote requests, avoid streaming multi-megabyte files into memory;
 	// return a signed URL if available or a tiny MIME-accurate placeholder data URL for accurate tier pricing.
 	if quoteOnly {
+		if strings.HasPrefix(mimeType, "image/") {
+			// 1x1 images keep quote validation identical to the real media type.
+			var data string
+			switch mimeType {
+			case "image/jpeg", "image/jpg":
+				data = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AB//Z"
+			case "image/png":
+				data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC"
+			case "image/webp":
+				data = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v02aAA="
+			default:
+				return "", 0, service.ErrDigitalAssetInvalid
+			}
+			return "data:" + mimeType + ";base64," + data, 0, nil
+		}
 		if signed, err := h.mediaCloud.PresignDigitalAssetObject(ctx, item.StorageKey, item.Title, 5*time.Minute); err == nil && signed != "" {
 			if kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string); kinds != nil {
 				kinds[signed] = mimeType
@@ -511,18 +562,22 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 		}
 
 		var root any
-		if err := json.Unmarshal(raw, &root); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&root); err != nil || !json.Valid(raw) {
 			c.Request.Body = io.NopCloser(bytes.NewReader(raw))
 			c.Request.ContentLength = int64(len(raw))
 			c.Next()
 			return
 		}
 
-		quoteOnly := strings.HasSuffix(c.FullPath(), "/quote") || c.GetBool(cliQuoteOnly)
+		quoteOnly := strings.HasSuffix(c.FullPath(), "/quote") || c.Query("dry_run") == "true"
 		resolvedCount := 0
 		resolvedAudioDurMS := 0
 		cache := make(map[string]string)
 		uris := map[string]string{}
+		identities := map[string]string{}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), assetIdentityKey{}, identities))
 		assetCtx := context.WithValue(c.Request.Context(), studioAssetKindsKey{}, map[string]string{})
 		c.Request = c.Request.WithContext(context.WithValue(assetCtx, studioAssetURIsKey{}, uris))
 
@@ -549,9 +604,7 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 				if audioDurMS > resolvedAudioDurMS {
 					resolvedAudioDurMS = audioDurMS
 				}
-				if strings.HasPrefix(materialized, "https://") {
-					uris[materialized] = v
-				}
+				uris[materialized] = identities[cacheKey]
 				cache[cacheKey] = materialized
 				return materialized, nil
 			case []any:
@@ -585,7 +638,7 @@ func ResolveAssetReferenceMiddleware(h *TeamWorkspaceHandler) gin.HandlerFunc {
 							v["data"] = materialized[comma+1:]
 						}
 					} else {
-						v["data"] = materialized
+						return nil, service.ErrDigitalAssetFileTooLarge
 					}
 				}
 				localType, _ := v["type"].(string)

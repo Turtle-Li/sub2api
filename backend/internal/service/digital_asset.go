@@ -14,6 +14,7 @@ import (
 type DigitalAssetType string
 
 const (
+	DigitalAssetTypeCharacterCard       DigitalAssetType = "character_card"
 	DigitalAssetTypeVoice               DigitalAssetType = "voice"
 	DigitalAssetTypeCharacterTurnaround DigitalAssetType = "character_turnaround"
 	DigitalAssetTypeDigitalHumanPlate   DigitalAssetType = "digital_human_plate"
@@ -115,6 +116,20 @@ type DigitalAssetTypeDescriptor struct {
 func DigitalAssetTypeRegistry() []DigitalAssetTypeDescriptor {
 	return []DigitalAssetTypeDescriptor{
 		{
+			Type:  DigitalAssetTypeCharacterCard,
+			Label: "IP 角色卡", ShortLabel: "角色卡",
+			Description:       "统一绑定角色外观设定、多角度三视图、数字人底片与专属声纹，可在生图、视频、配音与画布中一键 @角色 召唤保持一致性。",
+			SupportsDirectNew: true, SupportsTeamShare: true, PipelineStatus: "active",
+			Slots: []DigitalAssetSlotSpec{
+				{Slot: "portrait", Label: "主定妆照", AcceptMime: "image/*"},
+				{Slot: "front", Label: "正面设定图", AcceptMime: "image/*"},
+				{Slot: "side", Label: "侧面设定图", AcceptMime: "image/*"},
+				{Slot: "back", Label: "背面设定图", AcceptMime: "image/*"},
+				{Slot: "sheet", Label: "三视图合集板", AcceptMime: "image/*"},
+				{Slot: "plate_video", Label: "数字人底片视频", AcceptMime: "video/*"},
+			},
+		},
+		{
 			Type:              DigitalAssetTypeVoice,
 			Label:             "声纹资产",
 			ShortLabel:        "声纹",
@@ -133,7 +148,7 @@ func DigitalAssetTypeRegistry() []DigitalAssetTypeDescriptor {
 			Description:       "多角度角色设定图（正面/侧面/背面/细节），用于在生图与视频工作流中锁定角色外观一致性。",
 			SupportsDirectNew: true,
 			SupportsTeamShare: true,
-			PipelineStatus:    "framework_ready",
+			PipelineStatus:    "active",
 			Slots: []DigitalAssetSlotSpec{
 				{Slot: "front", Label: "正面视图", Required: true, AcceptMime: "image/*", Description: "角色正面标准全身或半身设定图"},
 				{Slot: "side", Label: "侧面视图", Required: false, AcceptMime: "image/*", Description: "角色侧面轮廓与发型细节参考图"},
@@ -185,7 +200,7 @@ func DigitalAssetTypeRegistry() []DigitalAssetTypeDescriptor {
 
 func IsValidDigitalAssetType(t DigitalAssetType) bool {
 	switch t {
-	case DigitalAssetTypeVoice,
+	case DigitalAssetTypeCharacterCard, DigitalAssetTypeVoice,
 		DigitalAssetTypeCharacterTurnaround,
 		DigitalAssetTypeDigitalHumanPlate,
 		DigitalAssetTypeAudioAsset,
@@ -199,6 +214,8 @@ func IsValidDigitalAssetType(t DigitalAssetType) bool {
 func GenerateDigitalAssetPublicID(assetType DigitalAssetType) string {
 	prefix := "da_"
 	switch assetType {
+	case DigitalAssetTypeCharacterCard:
+		prefix = "da_cc_"
 	case DigitalAssetTypeVoice:
 		prefix = "da_v_"
 	case DigitalAssetTypeCharacterTurnaround:
@@ -249,6 +266,8 @@ type DigitalAssetShare struct {
 
 // DigitalAsset is the unified record across personal and team digital assets.
 type DigitalAsset struct {
+	// CharacterCard is a request-local view, prepared with the viewer's own access grants.
+	CharacterCard   *CharacterCardBundle    `json:"-"`
 	ID              int64                   `json:"-"`
 	PublicID        string                  `json:"id"`
 	AssetType       DigitalAssetType        `json:"asset_type"`
@@ -392,6 +411,7 @@ type AdminUserDigitalAssetUsage struct {
 	MembershipLevel             int       `json:"membership_level"`
 	PersistentCount             int       `json:"persistent_count"`
 	VoiceCount                  int       `json:"voice_count"`
+	CharacterCardCount          int       `json:"character_card_count"`
 	TurnaroundCount             int       `json:"turnaround_count"`
 	DigitalHumanCount           int       `json:"digital_human_count"`
 	AudioAssetCount             int       `json:"audio_asset_count"`
@@ -415,6 +435,7 @@ type AdminTeamDigitalAssetUsage struct {
 	MembershipLevel         int    `json:"membership_level"`
 	PersistentCount         int    `json:"persistent_count"`
 	VoiceCount              int    `json:"voice_count"`
+	CharacterCardCount      int    `json:"character_card_count"`
 	TurnaroundCount         int    `json:"turnaround_count"`
 	DigitalHumanCount       int    `json:"digital_human_count"`
 	AudioAssetCount         int    `json:"audio_asset_count"`
@@ -490,6 +511,7 @@ func (in *AdminTeamDigitalAssetPolicyUpdate) Validate() error {
 // AIDigitalAssetSummary is the AI-friendly discovery entry returned by /v1/digital-assets
 // and /api/v1/cli/v1/assets so Codex / API Key / CLI agents know what assets exist and how to reference them.
 type AIDigitalAssetSummary struct {
+	Character     *CharacterSummary       `json:"character,omitempty"`
 	AssetID       string                  `json:"asset_id"`
 	AssetType     DigitalAssetType        `json:"asset_type"`
 	OwnerSpace    DigitalAssetSpace       `json:"owner_space"`
@@ -583,10 +605,12 @@ type TeamDigitalAssetsView struct {
 
 // DigitalAssetListFilter scopes list queries.
 type DigitalAssetListFilter struct {
-	AssetType DigitalAssetType
-	Query     string
-	Limit     int
-	Offset    int
+	ExactHandle string `json:"-"`
+	AccessScope DigitalAssetAccessScope
+	AssetType   DigitalAssetType
+	Query       string
+	Limit       int
+	Offset      int
 }
 
 // DigitalAssetItemInput defines an optional item slot attached during create/update.
@@ -631,6 +655,13 @@ func (in *DigitalAssetCreate) Validate() error {
 		return ErrDigitalAssetInvalid
 	}
 	in.Tags = normalizeDigitalAssetTags(in.Tags)
+	if in.AssetType == DigitalAssetTypeCharacterCard {
+		spec, err := NormalizeCharacterCardSpec(in.Name, in.Spec)
+		if err != nil {
+			return err
+		}
+		in.Spec = spec.Map()
+	}
 	if len(in.Items) > 20 {
 		return ErrDigitalAssetInvalid
 	}
@@ -643,6 +674,12 @@ func (in *DigitalAssetCreate) Validate() error {
 		// All object keys are minted exclusively by the server upload endpoint under strict space prefixes.
 		if in.Items[i].StorageKey != "" {
 			return ErrDigitalAssetForbidden
+		}
+		if in.AssetType == DigitalAssetTypeCharacterCard {
+			// Only the upload endpoint can supply object metadata for a card.
+			if len(in.Items[i].Metadata) != 0 || !isCharacterCardSlot(in.Items[i].Slot) {
+				return ErrDigitalAssetInvalid
+			}
 		}
 		if in.Items[i].Slot == "" || len(in.Items[i].Slot) > 48 || in.Items[i].ByteSize < 0 || in.Items[i].Width < 0 || in.Items[i].Height < 0 || in.Items[i].DurationMS < 0 {
 			return ErrDigitalAssetInvalid

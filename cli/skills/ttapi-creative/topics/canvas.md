@@ -1,5 +1,7 @@
 # TTAPI 画布与成片导出
 
+含角色引用的画布使用 graph_version=5。角色锚点写入 note.character_ref，分镜 characters 省略时继承，传空数组时清空。
+
 先查 `ttapi capabilities --module canvas --compact --json` 和 `ttapi canvas --help`。画布编辑本身不触发付费生成。
 遇到 409 版本冲突，先 `canvas get` 刷新 `revision` 并核对他人的修改，不盲目覆盖。
 

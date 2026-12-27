@@ -38,7 +38,7 @@ func TestCreativeCapabilitiesReadOnlyProjection(t *testing.T) {
 	canvasMod, ok := mods["canvas"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, false, canvasMod["director_enabled"])
-	require.Equal(t, CanvasAudioVersion, canvasMod["graph_version"])
+	require.Equal(t, CanvasCharacterVersion, canvasMod["graph_version"])
 	require.Equal(t, true, canvasMod["export_enabled"])
 	require.Equal(t, "remote", canvasMod["export_renderer_mode"])
 	require.Contains(t, canvasMod["operations"], "exports_create")

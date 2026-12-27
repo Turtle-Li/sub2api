@@ -32,7 +32,7 @@ func TestCanvasStoryboardRejectsInvalidRequest(t *testing.T) {
 		{"graph version 1", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = 1 }, ErrCanvasConflict},
 		{"graph version 2", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = 2 }, ErrCanvasConflict},
 		{"graph version negative", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = -1 }, ErrCanvasInvalid},
-		{"graph version future", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = CanvasAudioVersion + 1 }, ErrCanvasInvalid},
+		{"graph version future", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = CanvasCharacterVersion + 1 }, ErrCanvasInvalid},
 		{"blank title", func(q *CanvasStoryboardApplyRequest) { q.Title = " \t\n　" }, ErrCanvasInvalid},
 		{"long title", func(q *CanvasStoryboardApplyRequest) { q.Title = strings.Repeat("镜", 121) }, ErrCanvasInvalid},
 		{"title control", func(q *CanvasStoryboardApplyRequest) { q.Title = "分\x00镜" }, ErrCanvasInvalid},

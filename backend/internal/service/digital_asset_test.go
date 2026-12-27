@@ -8,7 +8,20 @@ import (
 
 func TestDigitalAssetTypeRegistryAndValidation(t *testing.T) {
 	reg := DigitalAssetTypeRegistry()
-	require.Len(t, reg, 5)
+	require.Len(t, reg, 6)
+	require.Equal(t, DigitalAssetType("character_card"), reg[0].Type)
+	require.Equal(t, "active", reg[0].PipelineStatus)
+	require.Len(t, reg[0].Slots, 6)
+	for _, slot := range reg[0].Slots {
+		require.False(t, slot.Required)
+	}
+	for _, desc := range reg {
+		if desc.Type == DigitalAssetTypeCharacterTurnaround {
+			require.Equal(t, "active", desc.PipelineStatus)
+		}
+	}
+	require.True(t, IsValidDigitalAssetType("character_card"))
+	require.Regexp(t, "^da_cc_[0-9a-f]{24}$", GenerateDigitalAssetPublicID("character_card"))
 
 	require.True(t, IsValidDigitalAssetType(DigitalAssetTypeVoice))
 	require.True(t, IsValidDigitalAssetType(DigitalAssetTypeCharacterTurnaround))

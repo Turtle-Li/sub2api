@@ -115,9 +115,11 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		g.DELETE("/canvases/audio/assets/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.AudioStudio.DeleteAsset)
 	}
 	audio := g.Group("/audio/tts", middleware.RequireCLIScope(useraccess.AudioTTS), middleware.RequestBodyLimit(1<<20, budget))
+	audio.Use(handler.ExpandCharacters(h.TeamWorkspace, "tts"))
 	audio.POST("/quote", h.CLIOAuth.CLITTSWithAudio(video, h.Gateway, h.AudioStudio, true))
 	audio.POST("", limiter.CLIPaid(), h.CLIOAuth.CLITTSWithAudio(video, h.Gateway, h.AudioStudio, false))
 	director := g.Group("/director", middleware.RequireCLIScope(useraccess.CanvasDirector), middleware.RequestBodyLimit(512<<10, budget))
+	director.Use(handler.ExpandCharacters(h.TeamWorkspace, "director"))
 	director.POST("/quote", h.CLIOAuth.CLIDirector(video, board, true))
 	director.POST("/run", limiter.CLIPaid(), h.CLIOAuth.CLIDirector(video, board, false))
 	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceEnroll), middleware.RequestBodyLimit(16<<20, budget))
@@ -145,13 +147,15 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 			videoReader = video.VideoStudioJobReader()
 		}
 		assetResolver := handler.ResolveAssetReferenceMiddleware(h.TeamWorkspace)
-		imgChain = append(imgChain, middleware.RequestBodyLimit(imageLimit, budget), assetResolver, handler.CLIPaidGate(store, "image:create", isQuote), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
-		vidChain = append(vidChain, middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), assetResolver, handler.CLIPaidGateWithVideoReader(store, videoReader, "video:create", isQuote), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
+		imgChain = append(imgChain, middleware.RequestBodyLimit(imageLimit, budget), handler.ExpandCharacters(h.TeamWorkspace, "image"), assetResolver, handler.CLIPaidGate(store, "image:create", isQuote), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
+		vidChain = append(vidChain, middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.ExpandCharacters(h.TeamWorkspace, "video"), assetResolver, handler.CLIPaidGateWithVideoReader(store, videoReader, "video:create", isQuote), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
 		i.POST(path, imgChain...)
 		v.POST(path, vidChain...)
 	}
 	if h.TeamWorkspace != nil {
 		assetsWrite := g.Group("/assets", middleware.RequireCLIScope(useraccess.CanvasWrite))
+		assetsWrite.POST("/characters/assemble", h.TeamWorkspace.AssembleCharacterCard)
+		assetsWrite.PATCH("/:public_id", h.TeamWorkspace.UpdateDigitalAsset)
 		assetsWrite.POST("", h.TeamWorkspace.CLICreateDigitalAsset)
 		assetsWrite.POST("/ephemeral/promote", h.TeamWorkspace.PromoteEphemeralToDigitalAsset(h.AudioStudio, h.BatchImage))
 		assetsWrite.POST("/:public_id/items", h.TeamWorkspace.UploadDigitalAssetItem)
@@ -212,6 +216,9 @@ func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *se
 	voices.GET("/:voice_id", gateway.UserGetCustomVoice)
 	if h.TeamWorkspace != nil {
 		cliAssets := g.Group("/assets", middleware.RequireCLIScope(useraccess.AccountRead))
+		cliAssets.GET("/characters", h.TeamWorkspace.ListCharacterCards)
+		cliAssets.GET("/:public_id/character-bundle", h.TeamWorkspace.GetCharacterCardBundle)
+		cliAssets.POST("/characters/resolve", h.TeamWorkspace.ResolveCharacterCards)
 		cliAssets.GET("", h.TeamWorkspace.CLIListDigitalAssets)
 		cliAssets.GET("/ephemeral", h.TeamWorkspace.ListEphemeralCloudMedia)
 		cliAssets.GET("/:public_id", h.TeamWorkspace.CLIGetDigitalAsset)

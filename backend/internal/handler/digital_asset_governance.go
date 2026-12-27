@@ -334,6 +334,11 @@ func (h *TeamWorkspaceHandler) PromoteEphemeralToDigitalAsset(audioStudio *Audio
 
 func defaultPromoteSlotFor(targetType service.DigitalAssetType, sourceKind string) string {
 	switch targetType {
+	case service.DigitalAssetTypeCharacterCard:
+		if sourceKind == "video_studio" {
+			return "plate_video"
+		}
+		return "portrait"
 	case service.DigitalAssetTypeCharacterTurnaround:
 		return "front"
 	case service.DigitalAssetTypeDigitalHumanPlate:

@@ -169,7 +169,7 @@ func CLIPaidGateWithVideoReader(store service.CLIPaidStore, videoReader CLIVideo
 					m.Meta = videoMeta
 				}
 			})
-			hash, resource = q.fingerprint(), q.ID
+			hash, resource = q.fingerprintForContext(c.Request.Context()), q.ID
 		case "image:create":
 			var q service.BatchImageSubmitRequest
 			if json.Unmarshal(raw, &q) != nil {
@@ -192,6 +192,10 @@ func CLIPaidGateWithVideoReader(store service.CLIPaidStore, videoReader CLIVideo
 			})
 			c.Set("cli_image_request", q)
 			hash = service.HashBatchImageSubmitRequest(q)
+			if ids, _ := c.Request.Context().Value(assetIdentityKey{}).(map[string]string); len(ids) > 0 {
+				logical, _ := json.Marshal(ids)
+				hash = cliHash(append([]byte(hash), logical...))
+			}
 		default:
 			middleware.AbortWithError(c, 503, "CLI_OPERATION_UNAVAILABLE", "Unsupported payable operation")
 			return
@@ -516,7 +520,7 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 			return
 		}
 		revision, _ := json.Marshal(price)
-		response.Success(c, gin.H{
+		response.Success(c, characterQuote(c, gin.H{
 			"model":                 model,
 			"expected_output_count": n,
 			"estimated_max_cost":    cost,
@@ -526,7 +530,7 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 			"bonus_balance_allowed": true,
 			"dry_run":               true,
 			"billing":               buildCLIQuoteBillingPayload(eval, "balance_or_bonus"),
-		})
+		}))
 		c.Abort()
 		return
 	}

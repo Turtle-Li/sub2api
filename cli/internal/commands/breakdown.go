@@ -24,7 +24,7 @@ const breakdownHelp = `ttapi breakdown models [--json]
 ttapi breakdown quote --duration SEC [--model auto|ID] [--json]
 ttapi breakdown analyze --file VIDEO [--model auto|ID] [--dry-run] [--wait] [--out DIR] [--json]
 ttapi breakdown status JOB_ID [--out DIR] [--json]
-ttapi breakdown clone JOB_ID --style faithful|organic|paid [--product TEXT] [--character TEXT] [--model VIDEO_MODEL] [--board-id ID --apply] [--json]
+ttapi breakdown clone JOB_ID --style faithful|organic|paid [--product TEXT] [--character TEXT] [--character-card ID|@handle] [--model VIDEO_MODEL] [--board-id ID --apply] [--json]
 ttapi breakdown to-canvas JOB_ID [--board-id ID] [--title TEXT] [--json]
 --dry-run validates locally without uploading. --out implies --wait for analyze. Clone only writes a board with --apply.`
 
@@ -36,7 +36,7 @@ func (a *App) cmdBreakdown(ctx context.Context, profile string, args []string) (
 		return helpOutput{text: breakdownHelp}, nil
 	}
 	cmd, args := args[0], args[1:]
-	var id, file, model, out, style, product, character, board, title string
+	var id, file, model, out, style, product, character, characterCard, board, title string
 	var duration float64
 	var dry, wait, apply bool
 	if cmd == "status" || cmd == "clone" || cmd == "to-canvas" {
@@ -64,6 +64,7 @@ func (a *App) cmdBreakdown(ctx context.Context, profile string, args []string) (
 		f.StringVar(&style, "style", "", "style")
 		f.StringVar(&product, "product", "", "product")
 		f.StringVar(&character, "character", "", "character")
+		f.StringVar(&characterCard, "character-card", "", "角色卡 ID 或 @handle")
 		f.StringVar(&model, "model", "", "video model")
 		f.StringVar(&board, "board-id", "", "existing board")
 		f.BoolVar(&apply, "apply", false, "write to canvas")
@@ -113,7 +114,11 @@ func (a *App) cmdBreakdown(ctx context.Context, profile string, args []string) (
 	case "quote":
 		return post("/video-breakdown/quote", map[string]any{"duration_seconds": duration, "model": model})
 	case "clone":
-		plan, e := post(jobPath+"/clone-plan", map[string]string{"style": style, "target_product": product, "target_character": character, "preferred_video_model": model})
+		payload := map[string]string{"style": style, "target_product": product, "target_character": character, "preferred_video_model": model}
+		if characterCard != "" {
+			payload["target_character_card_id"] = characterCard
+		}
+		plan, e := post(jobPath+"/clone-plan", payload)
 		if e != nil || !apply {
 			return plan, e
 		}

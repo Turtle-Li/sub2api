@@ -101,7 +101,7 @@ func RegisterDirectorWalletRoutes(
 		middleware.PlaygroundRequestID(),
 		handler.OpsErrorLoggerMiddleware(ops),
 		handler.InboundEndpointMiddleware(),
-		h.OpenAIGateway.WebDirectorInvoke(settings),
+		handler.ExpandCharacters(h.TeamWorkspace, "web_director"), h.OpenAIGateway.WebDirectorInvoke(settings),
 	)
 	director.POST("/invoke", invokeChain...)
 }

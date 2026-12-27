@@ -110,6 +110,7 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		sub = "quote"
 	}
 	fs := flag.NewFlagSet("tts "+sub, flag.ContinueOnError)
+	cast := registerCharacterFlags(fs)
 	model := fs.String("model", "", "TTS model ID (e.g. qwen-audio-3.1-tts-plus)")
 	text := fs.String("text", "", "Spoken text input")
 	textFile := fs.String("text-file", "", "Optional UTF-8 file containing spoken text")
@@ -131,7 +132,7 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		dryRun = fs.Bool("dry-run", false, "Quote only without synthesizing or debiting balance")
 		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
 	}
-	usageLine := fmt.Sprintf("ttapi tts %s --model ID --voice VOICE (--text TEXT | --text-file FILE)", sub)
+	usageLine := fmt.Sprintf("ttapi tts %s --model ID (--voice VOICE | --character ID) (--text TEXT | --text-file FILE)", sub)
 	if !forceDryRun {
 		usageLine += " --out FILE [--board-id CANVAS_ID] [--title TEXT] [--dry-run]"
 	}
@@ -150,8 +151,8 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		}
 		spoken = strings.TrimSpace(string(rawText))
 	}
-	if strings.TrimSpace(*model) == "" || strings.TrimSpace(*voice) == "" || spoken == "" {
-		return nil, errors.New("--model, --voice, and (--text or --text-file) are required")
+	if strings.TrimSpace(*model) == "" || (strings.TrimSpace(*voice) == "" && len(cast.tokens) == 0) || spoken == "" {
+		return nil, errors.New("请指定 --model、--voice 或 --character，以及 --text 或 --text-file")
 	}
 
 	payload := map[string]any{
@@ -159,6 +160,7 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		"voice": strings.TrimSpace(*voice),
 		"input": spoken,
 	}
+	cast.apply(payload)
 	if f := strings.TrimSpace(*format); f != "" {
 		payload["response_format"] = f
 	}

@@ -54,12 +54,12 @@ func RegisterAudioStudioRoutes(
 	group.POST("/bgm/quote", h.AudioStudio.QuoteBGM)
 
 	if auditLog != nil {
-		group.POST("/tts", gin.HandlerFunc(auditLog), h.AudioStudio.GenerateTTS)
+		group.POST("/tts", gin.HandlerFunc(auditLog), handler.ExpandCharacters(h.TeamWorkspace, "tts"), h.AudioStudio.GenerateTTS)
 		group.POST("/upload", gin.HandlerFunc(auditLog), h.AudioStudio.Upload)
 		group.POST("/bgm", gin.HandlerFunc(auditLog), h.AudioStudio.SubmitBGM)
 		group.DELETE("/assets/:id", gin.HandlerFunc(auditLog), h.AudioStudio.DeleteAsset)
 	} else {
-		group.POST("/tts", h.AudioStudio.GenerateTTS)
+		group.POST("/tts", handler.ExpandCharacters(h.TeamWorkspace, "tts"), h.AudioStudio.GenerateTTS)
 		group.POST("/upload", h.AudioStudio.Upload)
 		group.POST("/bgm", h.AudioStudio.SubmitBGM)
 		group.DELETE("/assets/:id", h.AudioStudio.DeleteAsset)

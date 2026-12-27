@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 var _ service.DigitalAssetStore = (*TeamWorkspaceRepository)(nil)
@@ -381,6 +382,11 @@ func int64ArrayParam(ids []int64) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
+func digitalAssetSearchSQL(arg int) string {
+	return fmt.Sprintf(` AND (da.name ILIKE $%[1]d OR da.description ILIKE $%[1]d OR da.public_id ILIKE $%[1]d
+		OR COALESCE(da.spec->>'handle', '') ILIKE $%[1]d OR COALESCE(da.spec->>'role_title', '') ILIKE $%[1]d)`, arg)
+}
+
 func (r *TeamWorkspaceRepository) ListPersonalDigitalAssets(ctx context.Context, userID int64, filter service.DigitalAssetListFilter) (*service.PersonalDigitalAssetsView, error) {
 	if userID <= 0 {
 		return nil, service.ErrTeamForbidden
@@ -400,7 +406,7 @@ func (r *TeamWorkspaceRepository) ListPersonalDigitalAssets(ctx context.Context,
 		argIdx++
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		query += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, argIdx, argIdx, argIdx)
+		query += digitalAssetSearchSQL(argIdx)
 		args = append(args, "%"+q+"%")
 		argIdx++
 	}
@@ -454,9 +460,14 @@ func (r *TeamWorkspaceRepository) ListPersonalDigitalAssets(ctx context.Context,
 		}
 	}
 
+	if err := r.hydrateCharacterCards(ctx, userID, items); err != nil {
+		return nil, err
+	}
+
 	// Count totals across all personal asset types (unfiltered by asset_type).
 	typeCounts := map[service.DigitalAssetType]int{
 		service.DigitalAssetTypeVoice:               0,
+		service.DigitalAssetTypeCharacterCard:       0,
 		service.DigitalAssetTypeCharacterTurnaround: 0,
 		service.DigitalAssetTypeDigitalHumanPlate:   0,
 		service.DigitalAssetTypeAudioAsset:          0,
@@ -542,7 +553,7 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 		argIdx++
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		ownedQuery += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, argIdx, argIdx, argIdx)
+		ownedQuery += digitalAssetSearchSQL(argIdx)
 		ownedArgs = append(ownedArgs, "%"+q+"%")
 	}
 	ownedQuery += ` ORDER BY da.created_at DESC, da.id DESC LIMIT 200`
@@ -588,7 +599,7 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 		sArgIdx++
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		sharedQuery += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, sArgIdx, sArgIdx, sArgIdx)
+		sharedQuery += digitalAssetSearchSQL(sArgIdx)
 		sharedArgs = append(sharedArgs, "%"+q+"%")
 	}
 	sharedQuery += ` ORDER BY das.created_at DESC, da.id DESC LIMIT 200`
@@ -629,9 +640,16 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 	for i := range sharedFromMembers {
 		sharedFromMembers[i].Items = itemsMap[sharedFromMembers[i].ID]
 	}
+	if err := r.hydrateCharacterCards(ctx, actorUserID, teamOwned); err != nil {
+		return nil, err
+	}
+	if err := r.hydrateCharacterCards(ctx, actorUserID, sharedFromMembers); err != nil {
+		return nil, err
+	}
 
 	typeCounts := map[service.DigitalAssetType]int{
 		service.DigitalAssetTypeVoice:               0,
+		service.DigitalAssetTypeCharacterCard:       0,
 		service.DigitalAssetTypeCharacterTurnaround: 0,
 		service.DigitalAssetTypeDigitalHumanPlate:   0,
 		service.DigitalAssetTypeAudioAsset:          0,
@@ -655,6 +673,7 @@ func (r *TeamWorkspaceRepository) ListTeamDigitalAssets(ctx context.Context, tea
 
 	sharedTypeCounts := map[service.DigitalAssetType]int{
 		service.DigitalAssetTypeVoice:               0,
+		service.DigitalAssetTypeCharacterCard:       0,
 		service.DigitalAssetTypeCharacterTurnaround: 0,
 		service.DigitalAssetTypeDigitalHumanPlate:   0,
 		service.DigitalAssetTypeAudioAsset:          0,
@@ -707,7 +726,69 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 		return nil, service.ErrTeamForbidden
 	}
 	_ = syncUserPersonalVoicesToDigitalAssets(ctx, r.db, userID)
+	items, err := r.listUsableDigitalAssets(ctx, userID, filter, nil)
+	if err != nil {
+		return nil, err
+	}
+	// The editor can open a cached bundle directly. Only the personal owner
+	// may see the complete set of teams with an active grant.
+	var owned []int64
+	for i := range items {
+		if items[i].AssetType == service.DigitalAssetTypeCharacterCard && items[i].CanShare {
+			owned = append(owned, items[i].ID)
+		}
+	}
+	if len(owned) > 0 {
+		shares, err := loadActiveSharesMap(ctx, r.db, owned)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			items[i].Shares = shares[items[i].ID]
+		}
+	}
+	if err := r.hydrateCharacterCards(ctx, userID, items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
+func (r *TeamWorkspaceRepository) FindCharacterCardsByHandle(ctx context.Context, actor int64, handle string) ([]service.DigitalAsset, error) {
+	if actor <= 0 || handle == "" {
+		return nil, service.ErrCharacterNotFound
+	}
+	return r.listUsableDigitalAssets(ctx, actor, service.DigitalAssetListFilter{ExactHandle: handle}, nil)
+}
+
+func (r *TeamWorkspaceRepository) CharacterVoiceAccessible(ctx context.Context, actor int64, id string) (bool, error) {
+	v, err := NewCustomVoiceRepository(r.db).GetForUser(ctx, actor, id)
+	if errors.Is(err, service.ErrCustomVoiceNotFound) {
+		return false, nil
+	}
+	return v != nil && v.PublicID == id && v.Status == "ready", err
+}
+
+func (r *TeamWorkspaceRepository) hydrateCharacterCards(ctx context.Context, userID int64, cards []service.DigitalAsset) error {
+	return service.HydrateCharacterCards(cards, func(ids []string) (service.CharacterCardBindings, error) {
+		// Reuse the exact visibility predicate, without paging away a referenced asset
+		// or recursively expanding a card supplied as a malicious binding.
+		rows, err := r.listUsableDigitalAssets(ctx, userID, service.DigitalAssetListFilter{}, ids)
+		if err != nil {
+			return nil, err
+		}
+		visible := make(service.CharacterCardBindings)
+		for i := range rows {
+			a := &rows[i]
+			visible[a.PublicID] = a
+			if a.AssetType == service.DigitalAssetTypeVoice && a.SourceRefID != "" {
+				visible[a.SourceRefID] = a
+			}
+		}
+		return visible, nil
+	})
+}
+
+func (r *TeamWorkspaceRepository) listUsableDigitalAssets(ctx context.Context, userID int64, filter service.DigitalAssetListFilter, bindingIDs []string) ([]service.DigitalAsset, error) {
 	query := `SELECT ` + digitalAssetSelectColumns + `,
 		CASE
 			WHEN da.owner_space = 'personal' AND da.owner_user_id = $1 THEN 'personal'
@@ -729,7 +810,12 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 			JOIN team_members tm_o ON tm_o.team_id = das.team_id AND tm_o.user_id = da.owner_user_id AND tm_o.status = 'active'
 			WHERE das.asset_id = da.id AND das.revoked_at IS NULL AND t.status = 'active' AND t.deleted_at IS NULL
 			ORDER BY das.created_at ASC LIMIT 1
-		), '') AS shared_team_name` + digitalAssetBaseFrom + `
+		), '') AS shared_team_name,
+		CASE WHEN da.asset_type = 'character_card' AND da.owner_space = 'team' THEN COALESCE((
+			SELECT tm.role FROM team_members tm
+			WHERE tm.team_id = da.owner_team_id AND tm.user_id = $1 AND tm.status = 'active'
+			LIMIT 1
+		), '') ELSE '' END AS card_team_role` + digitalAssetBaseFrom + `
 		WHERE da.deleted_at IS NULL
 		  AND (
 			  (da.owner_space = 'personal' AND da.owner_user_id = $1)
@@ -782,20 +868,48 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 		argIdx++
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		query += fmt.Sprintf(` AND (da.name ILIKE $%d OR da.description ILIKE $%d OR da.public_id ILIKE $%d)`, argIdx, argIdx, argIdx)
+		query += digitalAssetSearchSQL(argIdx)
 		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+	if filter.ExactHandle != "" {
+		query += fmt.Sprintf(" AND da.asset_type = 'character_card' AND LOWER(COALESCE(da.spec->>'handle', '')) = LOWER($%d)", argIdx)
+		args = append(args, filter.ExactHandle)
+		argIdx++
+	}
+	switch filter.AccessScope {
+	case service.DigitalAssetAccessScopePersonal:
+		query += " AND da.owner_space = 'personal' AND da.owner_user_id = $1"
+	case service.DigitalAssetAccessScopeTeam:
+		query += " AND da.owner_space = 'team'"
+	case service.DigitalAssetAccessScopeTeamShared:
+		query += " AND da.owner_space = 'personal' AND da.owner_user_id <> $1"
+	case "":
+	default:
+		return nil, service.ErrDigitalAssetInvalid
+	}
+	if len(bindingIDs) > 0 {
+		query += fmt.Sprintf(` AND da.asset_type IN ('character_turnaround','digital_human_plate','voice')
+			AND (da.public_id = ANY($%[1]d::text[]) OR (da.source_kind = 'custom_voice' AND da.source_ref_id = ANY($%[1]d::text[])))`, argIdx)
+		args = append(args, pq.Array(bindingIDs))
 		argIdx++
 	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	if len(bindingIDs) > 0 {
+		limit = len(bindingIDs)
+	}
 	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
 	}
-	query += fmt.Sprintf(` ORDER BY CASE WHEN da.owner_space = 'team' THEN 0 WHEN da.owner_user_id = $1 THEN 2 ELSE 1 END ASC, da.created_at DESC, da.id DESC LIMIT $%d OFFSET $%d`, argIdx, argIdx+1)
-	args = append(args, limit, offset)
+	query += ` ORDER BY CASE WHEN da.owner_space = 'team' THEN 0 WHEN da.owner_user_id = $1 THEN 2 ELSE 1 END ASC, da.created_at DESC, da.id DESC`
+	if filter.ExactHandle == "" {
+		query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
+		args = append(args, limit, offset)
+	}
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -818,6 +932,7 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 			accessScope    string
 			sharedTeamID   int64
 			sharedTeamName string
+			cardTeamRole   string
 		)
 		if err := rows.Scan(
 			&rec.ID, &rec.PublicID, &assetType, &ownerSpace,
@@ -827,7 +942,7 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 			&rec.CoverStorageKey, &rec.CoverMimeType,
 			&rec.Status, &rec.SourceKind, &rec.SourceRefID, &specRaw,
 			&rec.CreatedAt, &rec.UpdatedAt,
-			&accessScope, &sharedTeamID, &sharedTeamName,
+			&accessScope, &sharedTeamID, &sharedTeamName, &cardTeamRole,
 		); err != nil {
 			return nil, err
 		}
@@ -859,7 +974,8 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 			}
 		}
 		rec.AccessScope = service.DigitalAssetAccessScope(accessScope)
-		rec.CanManage = rec.AccessScope == service.DigitalAssetAccessScopePersonal
+		rec.CanManage = rec.AccessScope == service.DigitalAssetAccessScopePersonal ||
+			(rec.AccessScope == service.DigitalAssetAccessScopeTeam && teamManagerRole(cardTeamRole))
 		rec.CanShare = rec.AccessScope == service.DigitalAssetAccessScopePersonal
 		if rec.AccessScope == service.DigitalAssetAccessScopeTeamShared && sharedTeamID > 0 {
 			tid := sharedTeamID
@@ -989,6 +1105,13 @@ func (r *TeamWorkspaceRepository) GetDigitalAssetForUser(ctx context.Context, us
 	itemsMap, err := loadDigitalAssetItemsMap(ctx, r.db, []int64{rec.ID})
 	if err == nil {
 		rec.Items = itemsMap[rec.ID]
+	}
+	if rec.AssetType == service.DigitalAssetTypeCharacterCard {
+		assets := []service.DigitalAsset{rec}
+		if err := r.hydrateCharacterCards(ctx, userID, assets); err != nil {
+			return nil, err
+		}
+		rec = assets[0]
 	}
 	return &rec, nil
 }
@@ -1130,14 +1253,16 @@ func (r *TeamWorkspaceRepository) UpdateDigitalAsset(ctx context.Context, userID
 			ownerTeamID sql.NullInt64
 			sourceKind  string
 			sourceRefID sql.NullString
+			assetType   service.DigitalAssetType
+			currentName string
 		)
 		err := tx.QueryRowContext(ctx, `
-			SELECT id, owner_space, owner_user_id, owner_team_id, source_kind, source_ref_id
+			SELECT id, owner_space, owner_user_id, owner_team_id, source_kind, source_ref_id, asset_type, name
 			FROM digital_assets
 			WHERE (public_id = $1 OR (source_kind = 'custom_voice' AND source_ref_id = $1))
 			  AND deleted_at IS NULL
 			FOR UPDATE
-		`, publicID).Scan(&id, &ownerSpace, &ownerUserID, &ownerTeamID, &sourceKind, &sourceRefID)
+		`, publicID).Scan(&id, &ownerSpace, &ownerUserID, &ownerTeamID, &sourceKind, &sourceRefID, &assetType, &currentName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrDigitalAssetNotFound
 		}
@@ -1173,6 +1298,16 @@ func (r *TeamWorkspaceRepository) UpdateDigitalAsset(ctx context.Context, userID
 			tagsArg = b
 		}
 		if input.Spec != nil {
+			if assetType == service.DigitalAssetTypeCharacterCard {
+				if input.Name != nil {
+					currentName = *input.Name
+				}
+				spec, err := service.NormalizeCharacterCardSpec(currentName, input.Spec)
+				if err != nil {
+					return err
+				}
+				input.Spec = spec.Map()
+			}
 			b, _ := json.Marshal(input.Spec)
 			specArg = b
 		}
@@ -1182,7 +1317,8 @@ func (r *TeamWorkspaceRepository) UpdateDigitalAsset(ctx context.Context, userID
 			SET name = COALESCE($2, name),
 			    description = COALESCE($3, description),
 			    tags = COALESCE($4::jsonb, tags),
-			    spec = CASE WHEN $5::jsonb IS NOT NULL THEN spec || $5::jsonb ELSE spec END,
+			    spec = CASE WHEN $5::jsonb IS NULL THEN spec
+			                WHEN asset_type = 'character_card' THEN $5::jsonb ELSE spec || $5::jsonb END,
 			    updated_at = NOW()
 			WHERE id = $1
 		`, id, nameArg, descArg, tagsArg, specArg); err != nil {

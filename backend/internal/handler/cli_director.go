@@ -21,20 +21,25 @@ import (
 )
 
 type cliDirectorRequest struct {
-	Mode             string `json:"mode"`
-	Model            string `json:"model,omitempty"`
-	Prompt           string `json:"prompt,omitempty"`
-	Instruction      string `json:"instruction,omitempty"`
-	Action           string `json:"action,omitempty"`
-	Preset           string `json:"preset,omitempty"`
-	ShotCount        int    `json:"shot_count,omitempty"`
-	IncludeNarration *bool  `json:"include_narration,omitempty"`
-	BoardID          string `json:"board_id,omitempty"`
-	NodeID           string `json:"node_id,omitempty"`
-	SourceNodeID     string `json:"source_node_id,omitempty"`
-	SourceEdgeRole   string `json:"source_edge_role,omitempty"`
-	Apply            bool   `json:"apply,omitempty"`
-	MaxOutputTokens  int    `json:"max_output_tokens,omitempty"`
+	Characters        []string `json:"characters,omitempty"`
+	CharacterRevision string   `json:"character_revision,omitempty"`
+	CharacterSlots    []string `json:"character_slots,omitempty"`
+	CharacterMode     string   `json:"character_mode,omitempty"`
+	NoCharacterPrompt bool     `json:"no_character_prompt,omitempty"`
+	Mode              string   `json:"mode"`
+	Model             string   `json:"model,omitempty"`
+	Prompt            string   `json:"prompt,omitempty"`
+	Instruction       string   `json:"instruction,omitempty"`
+	Action            string   `json:"action,omitempty"`
+	Preset            string   `json:"preset,omitempty"`
+	ShotCount         int      `json:"shot_count,omitempty"`
+	IncludeNarration  *bool    `json:"include_narration,omitempty"`
+	BoardID           string   `json:"board_id,omitempty"`
+	NodeID            string   `json:"node_id,omitempty"`
+	SourceNodeID      string   `json:"source_node_id,omitempty"`
+	SourceEdgeRole    string   `json:"source_edge_role,omitempty"`
+	Apply             bool     `json:"apply,omitempty"`
+	MaxOutputTokens   int      `json:"max_output_tokens,omitempty"`
 }
 
 type cliDirectorOperation struct {
@@ -292,6 +297,9 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 			return
 		}
 
+		if !req.NoCharacterPrompt {
+			userPrompt += characterDirectorData(characterPlan(c))
+		}
 		reqHash := cliHash(raw)
 		if !op.claim(c, reqHash) {
 			return
@@ -350,7 +358,7 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 				}
 				payload["billing"] = buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
 			}
-			response.Success(c, payload)
+			response.Success(c, characterQuote(c, payload))
 			return
 		}
 
@@ -463,6 +471,7 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 				op.reject(c, infraerrors.New(http.StatusBadGateway, "DIRECTOR_INVALID_BLUEPRINT", bpErr.Error()))
 				return
 			}
+			parsed.StoryboardRequest.AttachCharacters(characterPlan(c))
 			resultPayload["blueprint"] = parsed.Blueprint
 			resultPayload["storyboard_request"] = parsed.StoryboardRequest
 			resultPayload["applied"] = false

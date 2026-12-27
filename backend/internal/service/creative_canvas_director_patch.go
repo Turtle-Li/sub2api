@@ -21,13 +21,14 @@ type CanvasDirectorAddAnchor struct {
 }
 
 type CanvasDirectorAppendShot struct {
-	AfterNodeID string   `json:"after_node_id,omitempty"`
-	EdgeRole    string   `json:"edge_role,omitempty"`
-	Title       string   `json:"title"`
-	Prompt      string   `json:"prompt"`
-	Narration   string   `json:"narration,omitempty"`
-	Continuity  string   `json:"continuity,omitempty"`
-	AnchorKeys  []string `json:"anchor_keys,omitempty"`
+	Characters  *[]CanvasCharacterRef `json:"characters,omitempty"`
+	AfterNodeID string                `json:"after_node_id,omitempty"`
+	EdgeRole    string                `json:"edge_role,omitempty"`
+	Title       string                `json:"title"`
+	Prompt      string                `json:"prompt"`
+	Narration   string                `json:"narration,omitempty"`
+	Continuity  string                `json:"continuity,omitempty"`
+	AnchorKeys  []string              `json:"anchor_keys,omitempty"`
 }
 
 type CanvasDirectorPatchRequest struct {
@@ -174,6 +175,9 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 			}
 		}
 		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
+		if shot.Characters != nil {
+			n.Characters = cloneCanvasCharacters(*shot.Characters)
+		}
 		doc.Nodes = append(doc.Nodes, n)
 		applied.CreatedShotIDs[i] = n.ID
 		continues := shot.continuesPrevious(i)
@@ -190,6 +194,9 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 	}
 	if err := q.place(doc.Nodes, old, index); err != nil {
 		return result, err
+	}
+	if doc.RequiredGraphVersion() == CanvasCharacterVersion && q.GraphVersion < CanvasCharacterVersion {
+		return CanvasDirectorPatchCompilation{}, ErrCanvasConflict
 	}
 	lineage, err := doc.ValidatedLineage()
 	if err != nil {

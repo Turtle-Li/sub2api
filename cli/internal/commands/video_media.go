@@ -214,6 +214,13 @@ func mixedVideoMedia(payload map[string]any, first, last string, refs []videoRef
 }
 
 func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
+	characterCount := 0
+	switch cast := payload["characters"].(type) {
+	case []string:
+		characterCount = len(cast)
+	case []any:
+		characterCount = len(cast)
+	}
 	modelName, _ := payload["model"].(string)
 	if isNativeLongClipDigitalHuman(modelName) {
 		size, _ := payload["size"].(string)
@@ -262,7 +269,7 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 				return errors.New("media cannot be combined with legacy media fields")
 			}
 		}
-		return lim.validateVideoMedia(modelName, media)
+		return lim.validateVideoMedia(modelName, media, characterCount)
 	}
 	for key, path := range map[string]string{"first_frame": first, "last_frame": last} {
 		if path == "" {
@@ -333,7 +340,7 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 		materials = append(materials, url)
 	}
 	if lim.supportsMedia || lim.perKind {
-		if err := lim.validateVideoMedia(modelName, media); err != nil {
+		if err := lim.validateVideoMedia(modelName, media, characterCount); err != nil {
 			return err
 		}
 	}
@@ -387,9 +394,17 @@ func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string,
 	return nil
 }
 
-func (lim videoLimits) validateVideoMedia(modelName string, media []any) error {
+func (lim videoLimits) validateVideoMedia(modelName string, media []any, characterCount int) error {
 	if isDigitalHumanCLIModel(modelName) {
-		if err := validateDigitalHumanMedia(modelName, media); err != nil {
+		if characterCount > 0 {
+			if characterCount != 1 || len(media) != 1 {
+				return errors.New("数字人需要一个角色和一条驱动音频")
+			}
+			m, _ := media[0].(map[string]any)
+			if m["type"] != "reference_voice" && m["type"] != "reference_audio" {
+				return errors.New("请使用 --ref-audio 指定驱动音频")
+			}
+		} else if err := validateDigitalHumanMedia(modelName, media); err != nil {
 			return err
 		}
 	}

@@ -78,6 +78,12 @@
       "template_sha256": "6470c8b0950dae93c18f041e164cba6d374c844ca332586b5f5850feaeea8a50",
       "summary": "随 CLI 2.2.14 新增视频拆解、复刻规划与画布导入指南",
       "breaking": false
+    },
+    {
+      "revision": 14,
+      "template_sha256": "dd2faca4d644988a7558e4f89010c46575ef513f0c500a28b4d712f7aed45031",
+      "summary": "CLI 2.3.0 角色卡、跨媒体生成和画布 v5",
+      "breaking": false
     }
   ]
 }

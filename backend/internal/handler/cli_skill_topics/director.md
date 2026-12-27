@@ -1,5 +1,7 @@
 # TTAPI AI 导演：从创意到分镜
 
+可重复传 --character @标识。带角色的分镜使用 graph_version=5，授权信息由服务端写入。
+
 先查 `ttapi capabilities --module director --compact --json` 和 `skill.agent_policy`。
 导演仅用永久余额（团队成员优先走团队公账，个人余额为 0 属正常，以 `quote.billing` 为准）。输入、缓存、输出的每百万 token 价格和倍率以实时返回为准，报价是估算区间。
 以下示例按任务选用，不要整段执行。每次生成、润色或咨询前先按相同参数 `quote` 或 `--dry-run`，结合估算区间与 `billing` 状态请用户确认费用后再提交。

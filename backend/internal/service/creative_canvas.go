@@ -59,20 +59,22 @@ type CanvasImage struct {
 	Index int    `json:"index"`
 }
 type CanvasNode struct {
-	ID               string       `json:"id"`
-	Kind             string       `json:"kind"`
-	X                float64      `json:"x"`
-	Y                float64      `json:"y"`
-	Title            string       `json:"title,omitempty"`
-	Prompt           string       `json:"prompt,omitempty"`
-	Image            *CanvasImage `json:"image,omitempty"`
-	VideoID          string       `json:"video_id,omitempty"`
-	PinnedID         string       `json:"pinned_id,omitempty"`
-	Width            float64      `json:"width,omitempty"`
-	Height           float64      `json:"height,omitempty"`
-	Color            string       `json:"color,omitempty"`
-	Narration        string       `json:"narration,omitempty"`
-	VoiceoverAudioID string       `json:"voiceover_audio_id,omitempty"`
+	CharacterRef     string               `json:"character_ref,omitempty"`
+	Characters       []CanvasCharacterRef `json:"characters,omitempty"`
+	ID               string               `json:"id"`
+	Kind             string               `json:"kind"`
+	X                float64              `json:"x"`
+	Y                float64              `json:"y"`
+	Title            string               `json:"title,omitempty"`
+	Prompt           string               `json:"prompt,omitempty"`
+	Image            *CanvasImage         `json:"image,omitempty"`
+	VideoID          string               `json:"video_id,omitempty"`
+	PinnedID         string               `json:"pinned_id,omitempty"`
+	Width            float64              `json:"width,omitempty"`
+	Height           float64              `json:"height,omitempty"`
+	Color            string               `json:"color,omitempty"`
+	Narration        string               `json:"narration,omitempty"`
+	VoiceoverAudioID string               `json:"voiceover_audio_id,omitempty"`
 }
 type CanvasEdge struct {
 	Source string `json:"source"`
@@ -307,6 +309,9 @@ func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
 		}
 		if !n.validStyle() {
 			return CanvasLineage{}, canvasInvalidf("nodes[%d] (%s, kind=%s) 尺寸或颜色样式字段无效（width/height/color 仅支持 note/group 节点）", idx, n.ID, n.Kind)
+		}
+		if n.CharacterRef != "" && (n.Kind != "note" || !validCharacterID(n.CharacterRef)) || !validCanvasCharacters(n.Characters) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] 角色引用无效", idx)
 		}
 		if (n.Narration != "" || n.VoiceoverAudioID != "") && n.Kind != "video-draft" && n.Kind != "video" {
 			return CanvasLineage{}, canvasInvalidf("nodes[%d] (kind=%s) 不支持 narration 或 voiceover_audio_id（仅 video/video-draft 支持）", idx, n.Kind)

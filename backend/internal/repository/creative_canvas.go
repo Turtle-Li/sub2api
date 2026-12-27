@@ -167,7 +167,7 @@ type canvasBindingSnapshot struct {
 // Keep legacy image, video and text identities unchanged. Role-bearing bindings also persist
 // edge identities, so deleting and later restoring a draft cannot substitute an equivalent edge.
 func canvasInputSnapshot(in service.CanvasDraftInput, edges []service.CanvasEdge) ([]byte, error) {
-	if slices.ContainsFunc(edges, func(e service.CanvasEdge) bool { return e.Role != "" }) {
+	if len(in.Characters) > 0 || slices.ContainsFunc(edges, func(e service.CanvasEdge) bool { return e.Role != "" }) {
 		return json.Marshal(canvasBindingSnapshot{CanvasDraftInput: in, Edges: edges})
 	}
 	if in.VideoID != "" {

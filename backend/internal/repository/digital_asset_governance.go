@@ -388,6 +388,7 @@ func (r *TeamWorkspaceRepository) GetAdminDigitalAssetsOverview(ctx context.Cont
 	out := &service.AdminDigitalAssetsOverview{
 		ByType: map[string]int64{
 			string(service.DigitalAssetTypeVoice):               0,
+			string(service.DigitalAssetTypeCharacterCard):       0,
 			string(service.DigitalAssetTypeCharacterTurnaround): 0,
 			string(service.DigitalAssetTypeDigitalHumanPlate):   0,
 			string(service.DigitalAssetTypeAudioAsset):          0,
@@ -455,6 +456,7 @@ func (r *TeamWorkspaceRepository) ListAdminUserDigitalAssetUsage(ctx context.Con
 				da.owner_user_id AS user_id,
 				COUNT(*) FILTER (WHERE da.asset_type <> 'voice') AS persistent_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'voice') AS voice_count,
+				COUNT(*) FILTER (WHERE da.asset_type = 'character_card') AS character_card_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'character_turnaround') AS turnaround_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'digital_human_plate') AS digital_human_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'audio_asset') AS audio_asset_count,
@@ -478,6 +480,7 @@ func (r *TeamWorkspaceRepository) ListAdminUserDigitalAssetUsage(ctx context.Con
 			mt.media_storage_quota_mb,
 			COALESCE(aa.persistent_count, 0),
 			COALESCE(aa.voice_count, 0),
+			COALESCE(aa.character_card_count, 0),
 			COALESCE(aa.turnaround_count, 0),
 			COALESCE(aa.digital_human_count, 0),
 			COALESCE(aa.audio_asset_count, 0),
@@ -525,7 +528,7 @@ func (r *TeamWorkspaceRepository) ListAdminUserDigitalAssetUsage(ctx context.Con
 		)
 		if err := rows.Scan(
 			&rec.UserID, &rec.Username, &rec.Email, &rec.MembershipLevel, &tierQuotaMB,
-			&rec.PersistentCount, &rec.VoiceCount, &rec.TurnaroundCount, &rec.DigitalHumanCount,
+			&rec.PersistentCount, &rec.VoiceCount, &rec.CharacterCardCount, &rec.TurnaroundCount, &rec.DigitalHumanCount,
 			&rec.AudioAssetCount, &rec.ReferenceMediaCount,
 			&rec.PersistentBytes, &rec.EphemeralBytes,
 			&rec.Disabled, &rec.DisabledReason, &overrideMax, &overrideQMB, &rec.UpdatedAt,
@@ -647,6 +650,7 @@ func (r *TeamWorkspaceRepository) ListAdminTeamDigitalAssetUsage(ctx context.Con
 				da.owner_team_id AS team_id,
 				COUNT(*) FILTER (WHERE da.asset_type <> 'voice') AS persistent_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'voice') AS voice_count,
+				COUNT(*) FILTER (WHERE da.asset_type = 'character_card') AS character_card_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'character_turnaround') AS turnaround_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'digital_human_plate') AS digital_human_count,
 				COUNT(*) FILTER (WHERE da.asset_type = 'audio_asset') AS audio_asset_count,
@@ -677,6 +681,7 @@ func (r *TeamWorkspaceRepository) ListAdminTeamDigitalAssetUsage(ctx context.Con
 			mt.media_storage_quota_mb,
 			COALESCE(aa.persistent_count, 0),
 			COALESCE(aa.voice_count, 0),
+			COALESCE(aa.character_card_count, 0),
 			COALESCE(aa.turnaround_count, 0),
 			COALESCE(aa.digital_human_count, 0),
 			COALESCE(aa.audio_asset_count, 0),
@@ -712,7 +717,7 @@ func (r *TeamWorkspaceRepository) ListAdminTeamDigitalAssetUsage(ctx context.Con
 		)
 		if err := rows.Scan(
 			&rec.TeamID, &rec.TeamName, &rec.TeamStatus, &rec.MembershipLevel, &tierQuotaMB,
-			&rec.PersistentCount, &rec.VoiceCount, &rec.TurnaroundCount, &rec.DigitalHumanCount,
+			&rec.PersistentCount, &rec.VoiceCount, &rec.CharacterCardCount, &rec.TurnaroundCount, &rec.DigitalHumanCount,
 			&rec.AudioAssetCount, &rec.ReferenceMediaCount, &rec.SharedInCount,
 			&rec.PersistentBytes, &rec.BaseStorageQuotaMB, &rec.BaseMaxPersistent,
 			&rec.AssetsDisabled, &rec.AssetsDisabledReason,

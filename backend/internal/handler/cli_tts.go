@@ -285,7 +285,7 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 				o.reject(c, qErr)
 				return
 			}
-			response.Success(c, gin.H{
+			response.Success(c, characterQuote(c, gin.H{
 				"model":                 q.Model,
 				"voice":                 q.Voice,
 				"estimated_chars":       chars,
@@ -297,7 +297,7 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 				"bonus_balance_allowed": false,
 				"dry_run":               true,
 				"billing":               buildCLIQuoteBillingPayload(eval, "permanent_balance_only"),
-			})
+			}))
 			return
 		}
 		decision, e := o.fund(c, price, q.Model)

@@ -149,7 +149,7 @@ func TestCanvasGraphVersionProtectsFieldsAndAffectedDrafts(t *testing.T) {
 	require.Equal(t, CanvasExtensionVersion, doc.RequiredGraphVersion())
 	require.ErrorIs(t, CheckCanvasGraphVersion(CanvasContinuationVersion, doc.RequiredGraphVersion()), ErrCanvasConflict)
 	require.NoError(t, CheckCanvasGraphVersion(CanvasExtensionVersion, doc.RequiredGraphVersion()))
-	for _, invalid := range []int{-1, CanvasAudioVersion + 1} {
+	for _, invalid := range []int{-1, CanvasCharacterVersion + 1} {
 		require.ErrorIs(t, CheckCanvasGraphVersion(invalid, doc.RequiredGraphVersion()), ErrCanvasInvalid)
 	}
 	lineage, err := doc.ValidatedLineage()

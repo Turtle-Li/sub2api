@@ -69,6 +69,7 @@ func (a *App) cmdDirectorExec(ctx context.Context, api *apiHelper, fixedMode str
 		subName = "quote"
 	}
 	fs := flag.NewFlagSet("director "+subName, flag.ContinueOnError)
+	cast := registerCharacterFlags(fs)
 
 	var modeFlag *string
 	if fixedMode == "" {
@@ -101,7 +102,7 @@ func (a *App) cmdDirectorExec(ctx context.Context, api *apiHelper, fixedMode str
 	case fixedMode == "storyboard":
 		usageLine = "ttapi director storyboard --prompt TEXT [--preset cinematic|commercial|anime|vlog] [--shots 1-8] [--model ID] [--board-id ID [--apply]] [--out FILE] [--json]"
 		notes = []string{
-			"Produces a validated graph_version=4 blueprint + storyboard_request (anchors, shots, narration, packaging).",
+			"Produces a validated blueprint (graph_version=5 with characters) + storyboard_request (anchors, shots, narration, packaging).",
 			"Pass --board-id <id> --apply to write directly into a creative canvas, or --out storyboard.json to save for review.",
 		}
 	case fixedMode == "optimize":
@@ -130,6 +131,7 @@ func (a *App) cmdDirectorExec(ctx context.Context, api *apiHelper, fixedMode str
 	reqBody := map[string]any{
 		"mode": mode,
 	}
+	cast.apply(reqBody)
 	if m := strings.TrimSpace(*model); m != "" {
 		reqBody["model"] = m
 	}

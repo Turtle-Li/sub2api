@@ -102,7 +102,7 @@ type CapabilityQueryOptions struct {
 	Compact bool
 }
 
-var supportedCapabilityModules = []string{"image", "video", "digital_human", "audio_tts", "voice_clone", "bgm", "canvas", "director"}
+var supportedCapabilityModules = []string{"image", "video", "digital_human", "audio_tts", "voice_clone", "bgm", "canvas", "director", "characters"}
 
 // NormalizeCapabilityModules parses a comma-separated module filter query into canonical module names.
 func NormalizeCapabilityModules(raw string) ([]string, error) {
@@ -247,11 +247,14 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 	if want("director") {
 		modules["director"] = s.directorCapabilities(directorWallet)
 	}
+	if want("characters") {
+		modules["characters"] = map[string]any{"enabled": true, "operations": []string{"list", "get", "resolve", "create", "assemble", "update", "upload", "delete"}, "max_characters": 4, "slots": append(characterCardSlots(), "plate_video"), "modes": []string{"auto", "prompt", "refs"}, "prompt_limit_bytes": 8192, "graph_version": CanvasCharacterVersion, "usage": "角色卡可用 da_cc_ ID 或 @handle 寻址。画布 v5 支持 note.character_ref 和分镜 characters，声纹权限独立校验。"}
+	}
 	if want("canvas") {
 		modules["canvas"] = map[string]any{
 			"enabled":          g.CreativeCanvasEnabled,
 			"read_only_in_cli": false,
-			"graph_version":    CanvasAudioVersion,
+			"graph_version":    CanvasCharacterVersion,
 			"operations": []string{
 				"list", "get", "create", "update", "duplicate", "storyboard", "director_patch", "bind", "delete",
 				"audio_assets_list", "audio_assets_get", "audio_assets_upload", "audio_assets_delete", "audio_presets_download",

@@ -274,6 +274,11 @@ func ProvideHandlers(
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
+	if teamWorkspace != nil && videoBreakdownHandler != nil && videoBreakdownHandler.svc != nil {
+		if store, ok := teamWorkspace.repo.(service.DigitalAssetStore); ok {
+			videoBreakdownHandler.svc.SetCharacterStore(store)
+		}
+	}
 	return &Handlers{
 		TeamWorkspace:    teamWorkspace,
 		MediaActivity:    mediaActivity,

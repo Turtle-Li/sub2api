@@ -15,21 +15,24 @@ const (
 )
 
 type CanvasStoryboardAnchor struct {
-	Key     string `json:"key,omitempty"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	Color   string `json:"color,omitempty"`
+	CharacterID string `json:"character_id,omitempty"`
+	Key         string `json:"key,omitempty"`
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	Color       string `json:"color,omitempty"`
 }
 
 type CanvasStoryboardShot struct {
-	Title      string   `json:"title"`
-	Prompt     string   `json:"prompt"`
-	Narration  string   `json:"narration,omitempty"`
-	Continuity string   `json:"continuity,omitempty"`
-	AnchorKeys []string `json:"anchor_keys,omitempty"`
+	Characters *[]CanvasCharacterRef `json:"characters,omitempty"`
+	Title      string                `json:"title"`
+	Prompt     string                `json:"prompt"`
+	Narration  string                `json:"narration,omitempty"`
+	Continuity string                `json:"continuity,omitempty"`
+	AnchorKeys []string              `json:"anchor_keys,omitempty"`
 }
 
 type CanvasStoryboardApplyRequest struct {
+	Characters     []CanvasCharacterRef     `json:"characters,omitempty"`
 	Revision       int64                    `json:"revision"`
 	GraphVersion   int                      `json:"graph_version,omitempty"`
 	Title          string                   `json:"title"`
@@ -55,6 +58,9 @@ type CanvasStoryboardCompilation struct {
 }
 
 func (q CanvasStoryboardApplyRequest) validate() error {
+	if !validCanvasCharacters(q.Characters) {
+		return ErrCanvasInvalid
+	}
 	if q.Revision < 1 {
 		return canvasInvalidf("storyboard.revision 必须为 >= 1 的正整数")
 	}
@@ -119,7 +125,7 @@ func (a CanvasStoryboardAnchor) valid(keys map[string]bool) bool {
 
 func (a CanvasStoryboardAnchor) note() CanvasNode {
 	n := CanvasNode{
-		ID: uuid.NewString(), Kind: "note", Title: strings.TrimSpace(a.Title), Prompt: a.Content, Color: a.Color,
+		ID: uuid.NewString(), Kind: "note", CharacterRef: a.CharacterID, Title: strings.TrimSpace(a.Title), Prompt: a.Content, Color: a.Color,
 		Width: canvasStoryboardCardWidth, Height: canvasStoryboardNoteHeight,
 	}
 	if n.Color == "" {
@@ -230,6 +236,11 @@ func (q CanvasStoryboardApplyRequest) Compile(old CanvasDocument) (CanvasStorybo
 	}
 	for i, shot := range q.Shots {
 		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
+		if shot.Characters != nil {
+			n.Characters = cloneCanvasCharacters(*shot.Characters)
+		} else {
+			n.Characters = cloneCanvasCharacters(q.Characters)
+		}
 		n.X, n.Y = layout.shotPosition(i)
 		doc.Nodes = append(doc.Nodes, n)
 		// An omitted continuity has always meant a continuation for storyboard requests.
@@ -250,6 +261,9 @@ func (q CanvasStoryboardApplyRequest) Compile(old CanvasDocument) (CanvasStorybo
 	}
 	if q.Assembly != nil {
 		doc.Assembly = mergeCanvasAssembly(doc.Assembly, q.Assembly)
+	}
+	if doc.RequiredGraphVersion() == CanvasCharacterVersion && q.GraphVersion < CanvasCharacterVersion {
+		return CanvasStoryboardCompilation{}, ErrCanvasConflict
 	}
 	lineage, err := doc.ValidatedLineage()
 	if err != nil {

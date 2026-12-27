@@ -200,7 +200,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		nodeID := fs.String("node", "", "Target canvas node ID")
 		reqID := fs.String("request-id", "", "Attempt request ID to bind")
 		revision := fs.Int64("revision", 0, "Expected canvas revision")
-		graphVersion := fs.Int("graph-version", 4, "Canvas graph protocol version (default: 4)")
+		graphVersion := fs.Int("graph-version", 5, "Canvas graph protocol version (default: 5)")
 		usageLine := "ttapi canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]"
 		if hasLeadingHelpArg(args) {
 			return formatFlagHelp(fs, usageLine), nil
@@ -296,6 +296,7 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		sub = "quote"
 	}
 	fs := flag.NewFlagSet("image "+sub, flag.ContinueOnError)
+	cast := registerCharacterFlags(fs)
 	filePath := fs.String("file", "", "Raw BatchImageSubmitRequest JSON file")
 	model := fs.String("model", "", "Image model ID")
 	prompt := fs.String("prompt", "", "Single-item image prompt")
@@ -396,6 +397,17 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		body, _ = json.Marshal(payload)
 	}
 
+	if cast.active() {
+		var payload map[string]any
+		if json.Unmarshal(body, &payload) != nil || payload == nil {
+			return nil, errors.New("图片请求必须是 JSON 对象")
+		}
+		cast.apply(payload)
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if isDryRun {
 		quoteBody, qErr := lightweightImageQuoteBody(body)
 		if qErr != nil {
@@ -849,6 +861,7 @@ func (a *App) cmdVideoWrite(ctx context.Context, api *apiHelper, subcmd string, 
 
 func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string, args []string, forceDryRun bool) (any, error) {
 	fs := flag.NewFlagSet("video "+subcmd, flag.ContinueOnError)
+	cast := registerCharacterFlags(fs)
 	filePath := fs.String("file", "", "VideoStudio JSON payload file")
 	var first, last string
 	for name, dst := range map[string]*string{"first-frame": &first, "last-frame": &last} {
@@ -976,6 +989,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		modelID = canonical
 		payload["model"] = canonical
 	}
+	cast.apply(payload)
 	limits := api.videoLimits(ctx, modelID)
 	if err := limits.validateDuration(payload, strings.TrimSpace(*filePath) != ""); err != nil {
 		return nil, err
@@ -1020,10 +1034,11 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 			return nil, fmt.Errorf("fetch video quote before submit: %w", err)
 		}
 		var qResp struct {
-			QuoteID         string `json:"quote_id"`
-			PricingRevision string `json:"pricing_revision"`
-			DurationSeconds int    `json:"duration_seconds"`
-			Billing         *struct {
+			CharacterRevision string `json:"character_revision"`
+			QuoteID           string `json:"quote_id"`
+			PricingRevision   string `json:"pricing_revision"`
+			DurationSeconds   int    `json:"duration_seconds"`
+			Billing           *struct {
 				Sufficient       *bool  `json:"sufficient"`
 				InsufficientCode string `json:"insufficient_code"`
 				Message          string `json:"message"`
@@ -1031,6 +1046,9 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		}
 		if err := json.Unmarshal(quoteRaw, &qResp); err != nil {
 			return nil, fmt.Errorf("decode video quote: %w", err)
+		}
+		if _, ok := payload["character_revision"]; !ok && qResp.CharacterRevision != "" {
+			payload["character_revision"] = qResp.CharacterRevision
 		}
 		if isDigitalHumanCLIModel(modelID) && qResp.DurationSeconds > 0 {
 			if _, hasSec := payload["seconds"]; !hasSec {

@@ -225,14 +225,21 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 // The signature varies on every request. Bind retries to the authenticated
 // asset URI, not its ephemeral delivery credential.
 func (q studioSubmission) fingerprintForContext(ctx context.Context) string {
-	if q.Model == service.GoodPutWan27R2VModel {
-		if assets, _ := ctx.Value(studioAssetURIsKey{}).(map[string]string); len(assets) > 0 {
-			q.References = slices.Clone(q.References)
-			for i, v := range q.References {
-				if uri := assets[v]; uri != "" {
-					q.References[i] = uri
-				}
+	if assets, _ := ctx.Value(studioAssetURIsKey{}).(map[string]string); len(assets) > 0 {
+		stable := func(v string) string {
+			if id := assets[v]; id != "" {
+				return id
 			}
+			return v
+		}
+		q.First, q.Last = stable(q.First), stable(q.Last)
+		q.References = slices.Clone(q.References)
+		for i, v := range q.References {
+			q.References[i] = stable(v)
+		}
+		q.Media = slices.Clone(q.Media)
+		for i, v := range q.Media {
+			q.Media[i].URL = stable(v.URL)
 		}
 	}
 	return q.fingerprint()

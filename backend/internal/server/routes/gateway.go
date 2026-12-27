@@ -527,6 +527,9 @@ func RegisterGatewayRoutes(
 		gateway.PATCH("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "update"))
 		gateway.DELETE("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "delete"))
 		if h.TeamWorkspace != nil {
+			gateway.GET("/digital-assets/characters", h.TeamWorkspace.ListCharacterCards)
+			gateway.GET("/digital-assets/:public_id/character-bundle", h.TeamWorkspace.GetCharacterCardBundle)
+			gateway.POST("/digital-assets/characters/resolve", h.TeamWorkspace.ResolveCharacterCards)
 			gateway.GET("/digital-assets", h.TeamWorkspace.GatewayListDigitalAssets)
 			gateway.GET("/digital-assets/:public_id", h.TeamWorkspace.GatewayGetDigitalAsset)
 			gateway.POST("/digital-assets/:public_id/resolve", h.TeamWorkspace.GatewayResolveDigitalAsset)

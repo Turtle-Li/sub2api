@@ -110,10 +110,10 @@ sub2api-src/
 │   ├── 4i. 视频拆解与爆款复刻（Video Breakdown & Viral Clone）
 │   │     ├── Core：backend/internal/{config/video_breakdown.go,service/video_breakdown_*.go,handler/video_breakdown.go,server/routes/{video_breakdown,cli}.go}；独立计算 Worker，不新增 DB 迁移
 │   │     └── CLI 2.2.14：cli/internal/commands/breakdown.go，ttapi guide --topic breakdown（在线/离线 Skill revision 13）
-│   └── 4f. Digital Assets 资产库（asset://）、MediaCloud 留存清理与媒体活动观测
-│         ├── Core：backend/internal/server/routes/team_workspace.go（/api/v1/assets/*）, gateway.go（/v1/digital-assets/*）, handler/{digital_asset*,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,media_cloud,media_activity_repo}.go
-│         ├── 核心表：digital_assets, digital_asset_items, digital_asset_shares, user_digital_asset_policies, media_activity_logs（按月分区）, media_activity_hourly
-│         └── 前端/CLI：frontend/src/views/{user/DigitalAssetsView,admin/DigitalAssetsAdminView}.vue, cli/internal/commands/assets.go
+│   └── 4f. Digital Assets 资产库（`asset://`）与统一 IP 角色卡（`character_card`，`da_cc_`）、MediaCloud 留存清理与媒体活动观测；全站三大创作工作台（生图/视频/数字人）统一升级 Studio V2 视觉规范（见 `DESIGN.md` 与 `frontend/src/styles/studio-workbench.css`）
+│         ├── Core：backend/internal/server/routes/{team_workspace,cli,gateway,image_studio,video_studio,audio_studio,creative_canvas}.go（三端统一 `/characters`、`/characters/resolve`、`/:public_id/character-bundle`、`ExpandCharacters` 服务端角色展开 + 1 跳透明 `asset://` 穿透二次鉴权 + 稳定逻辑指纹）, handler/{digital_asset*,character_generation,character_media,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,digital_asset_character_card,character_resolve,creative_canvas_character,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,creative_canvas,media_cloud,media_activity_repo}.go（画布版本升至 `CanvasCharacterVersion = 5`，兼容 v1–v4）
+│         ├── 核心表：digital_assets（含 `character_card` 类型与 `idx_digital_assets_character_card_handle` 索引，迁移 `fork_202612272330_character_cards.sql`）, digital_asset_items, digital_asset_shares, user_digital_asset_policies, media_activity_logs（按月分区）, media_activity_hourly
+│         └── 前端/CLI 2.3.0：frontend/src/{views/user/DigitalAssetsView.vue,views/admin/DigitalAssetsAdminView.vue,features/character-cards/{CharacterCastStudio.vue,CharacterCardDrawer.vue,CharacterMentionPicker.{vue,tsx},handoff.ts,characterStudio.css}}（六大工作台全链路闭环：视频多图零上传参考、数字人一键出镜+专属声纹两步口播、画布 v5 角色锚点便签+AI 导演演员表+批量渲染注入、爆款复刻选角换主角、生图批量锁角、音色克隆反绑）, cli/internal/commands/{assets,characters}.go + 全媒体命令 `--character` / `breakdown clone --character-card` + 双端 Skill `characters.md`（revision 14）与 `capabilities --module characters`
 │
 ├── [5] TTAPI CLI、内置 Skill 与文档知识库（部署：东京 Core 托管分发 + docs-site/weknora）
 │   ├── 5a. TTAPI CLI 客户端（独立 Go Module）与服务端 OAuth/分发

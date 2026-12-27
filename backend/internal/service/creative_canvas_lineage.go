@@ -25,13 +25,14 @@ func (a CanvasInput) Equal(b CanvasInput) bool {
 }
 
 type CanvasDraftInput struct {
+	Characters []CanvasCharacterRef `json:"characters,omitempty"`
 	CanvasInput
 	LastFrame  *CanvasInput  `json:"last_frame,omitempty"`
 	References []CanvasInput `json:"references,omitempty"`
 }
 
 func (a CanvasDraftInput) Equal(b CanvasDraftInput) bool {
-	return a.CanvasInput.Equal(b.CanvasInput) &&
+	return slices.EqualFunc(a.Characters, b.Characters, equalCanvasCharacter) && a.CanvasInput.Equal(b.CanvasInput) &&
 		(a.LastFrame == nil) == (b.LastFrame == nil) &&
 		(a.LastFrame == nil || a.LastFrame.Equal(*b.LastFrame)) &&
 		slices.EqualFunc(a.References, b.References, CanvasInput.Equal)
@@ -60,6 +61,7 @@ type CanvasResolvedInput struct {
 }
 
 type CanvasLineage struct {
+	characters   map[string][]CanvasCharacterRef
 	Parent       map[string]CanvasEdge
 	Incoming     map[string][]CanvasEdge
 	Input        map[string]CanvasInput
@@ -75,7 +77,7 @@ func (g CanvasLineage) EdgeInput(e CanvasEdge) CanvasInput {
 }
 
 func (g CanvasLineage) DraftInput(id string) CanvasDraftInput {
-	in := CanvasDraftInput{CanvasInput: g.Input[id]}
+	in := CanvasDraftInput{CanvasInput: g.Input[id], Characters: cloneCanvasCharacters(g.characters[id])}
 	for _, e := range g.Incoming[id] {
 		switch e.Role {
 		case CanvasEdgeRoleLastFrame:
@@ -92,10 +94,16 @@ const (
 	CanvasContinuationVersion = 2
 	CanvasExtensionVersion    = 3
 	CanvasAudioVersion        = 4
+	CanvasCharacterVersion    = 5
 )
 
 // RequiredGraphVersion protects newer fields that older editors would drop on save.
 func (d CanvasDocument) RequiredGraphVersion() int {
+	for _, n := range d.Nodes {
+		if n.CharacterRef != "" || len(n.Characters) > 0 {
+			return CanvasCharacterVersion
+		}
+	}
 	if d.Assembly != nil {
 		return CanvasAudioVersion
 	}
@@ -125,6 +133,9 @@ func (d CanvasDocument) RequiredGraphVersion() int {
 }
 
 func (g CanvasLineage) RequiredGraphVersionForDraft(id string) int {
+	if len(g.characters[id]) > 0 {
+		return CanvasCharacterVersion
+	}
 	if g.roleRequired[id] {
 		return CanvasExtensionVersion
 	}
@@ -135,8 +146,8 @@ func (g CanvasLineage) RequiredGraphVersionForDraft(id string) int {
 }
 
 func CheckCanvasGraphVersion(version, required int) error {
-	if version < 0 || version > CanvasAudioVersion {
-		return canvasInvalidf("graph_version %d 超出支持范围 (0–%d)", version, CanvasAudioVersion)
+	if version < 0 || version > CanvasCharacterVersion {
+		return canvasInvalidf("graph_version %d 超出支持范围 (0–%d)", version, CanvasCharacterVersion)
 	}
 	if required >= CanvasContinuationVersion && version < required {
 		return ErrCanvasConflict
@@ -148,7 +159,8 @@ func CheckCanvasGraphVersion(version, required int) error {
 // participates in cycle detection; pinning a take must not make a back-edge legal.
 func (d CanvasDocument) Lineage() (CanvasLineage, error) {
 	g := CanvasLineage{
-		Parent: make(map[string]CanvasEdge), Incoming: make(map[string][]CanvasEdge),
+		characters: make(map[string][]CanvasCharacterRef),
+		Parent:     make(map[string]CanvasEdge), Incoming: make(map[string][]CanvasEdge),
 		Input: make(map[string]CanvasInput), Continuation: make(map[string]bool),
 		roleRequired: make(map[string]bool),
 	}
@@ -158,6 +170,9 @@ func (d CanvasDocument) Lineage() (CanvasLineage, error) {
 	nodes := make(map[string]CanvasNode, len(d.Nodes))
 	for _, n := range d.Nodes {
 		nodes[n.ID] = n
+		if len(n.Characters) > 0 {
+			g.characters[n.ID] = cloneCanvasCharacters(n.Characters)
+		}
 	}
 	seen := make(map[[2]string]bool, len(d.Edges))
 	for idx, e := range d.Edges {

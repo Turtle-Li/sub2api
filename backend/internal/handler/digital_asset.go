@@ -187,6 +187,34 @@ func (h *TeamWorkspaceHandler) UpdateDigitalAsset(c *gin.Context) {
 		in.Tags = *body.Tags
 		in.TagsSet = true
 	}
+	if body.Spec != nil {
+		existing, getErr := store.GetDigitalAssetForUser(c.Request.Context(), actor, c.Param("public_id"))
+		if getErr != nil {
+			response.ErrorFrom(c, getErr)
+			return
+		}
+		if existing.AssetType == service.DigitalAssetTypeCharacterCard {
+			targetName := existing.Name
+			if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+				targetName = strings.TrimSpace(*in.Name)
+			}
+			spec, specErr := service.NormalizeCharacterCardSpec(targetName, body.Spec)
+			if specErr != nil {
+				response.ErrorFrom(c, specErr)
+				return
+			}
+			visible, bindErr := loadCharacterBindings(c.Request.Context(), store, actor, spec.BindingIDs(), true)
+			if bindErr != nil {
+				response.ErrorFrom(c, bindErr)
+				return
+			}
+			if verifyErr := visible.Verify(&spec); verifyErr != nil {
+				response.ErrorFrom(c, verifyErr)
+				return
+			}
+			in.Spec = spec.Map()
+		}
+	}
 	rec, err := store.UpdateDigitalAsset(c.Request.Context(), actor, c.Param("public_id"), in)
 	teamResult(c, rec, err, false)
 }
@@ -603,12 +631,23 @@ func (h *TeamWorkspaceHandler) ResolveDigitalAssetForUser(ctx context.Context, a
 	if ttl > 15*time.Minute {
 		ttl = 15 * time.Minute
 	}
-	ownerID := digitalAssetOwnerID(asset)
-	resolvedItems := make([]service.DigitalAssetResolvedItem, 0, len(asset.Items))
-	for _, it := range asset.Items {
-		if slotFilter != "" && strings.ToLower(strings.TrimSpace(it.Slot)) != slotFilter {
-			continue
+	var selected []assetSelection
+	if asset.AssetType == service.DigitalAssetTypeCharacterCard {
+		selected, err = selectCharacterMedia(ctx, store, actorUserID, asset, slotFilter, "", slotFilter == "")
+		if err != nil {
+			return nil, err
 		}
+	} else {
+		for i := range asset.Items {
+			if slotFilter == "" || strings.EqualFold(asset.Items[i].Slot, slotFilter) {
+				selected = append(selected, assetSelection{asset, &asset.Items[i]})
+			}
+		}
+	}
+	resolvedItems := make([]service.DigitalAssetResolvedItem, 0, len(asset.Items))
+	for _, sel := range selected {
+		asset, it := sel.source, sel.item
+		ownerID := digitalAssetOwnerID(asset)
 		if strings.TrimSpace(it.StorageKey) == "" {
 			continue
 		}

@@ -38,6 +38,10 @@ func breakdownRespond(c *gin.Context, value any, err error) {
 		response.Success(c, value)
 		return
 	}
+	if errors.Is(err, service.ErrCharacterNotFound) || errors.Is(err, service.ErrCharacterHandleAmbiguous) || errors.Is(err, service.ErrDigitalAssetInvalid) {
+		characterResult(c, nil, err)
+		return
+	}
 	var e *service.VideoBreakdownError
 	if !errors.As(err, &e) {
 		e = service.ErrBreakdownUnavailable

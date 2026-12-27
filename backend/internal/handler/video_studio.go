@@ -443,7 +443,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 						quotePayload["input_kind"] = params.InputKind
 					}
 				}
-				response.Success(c, quotePayload)
+				response.Success(c, characterQuote(c, quotePayload))
 				c.Abort()
 				return
 			}

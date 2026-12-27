@@ -43,6 +43,9 @@ func TestBreakdownCommands(t *testing.T) {
 		case "GET " + path + "/jobs/j1":
 			fmt.Fprint(w, `{"code":0,"data":{"job_id":"j1","status":"completed","breakdown":{"schema_version":"video_breakdown.v1"},"video_md":"video","timeline_md":"timeline","contact_sheet_b64":"anBn","shot_markdowns":{"shot_01.md":"shot"}}}`)
 		case "POST " + path + "/jobs/j1/clone-plan":
+			if body["target_character"] != "@文本人物" || body["target_character_card_id"] != "@青" {
+				t.Error(body)
+			}
 			if body["style"] != "organic" || body["target_product"] != "茶" || body["preferred_video_model"] != "video" {
 				t.Error(body)
 			}
@@ -87,7 +90,7 @@ func TestBreakdownCommands(t *testing.T) {
 		}
 	}
 	run("status", "j1", "--out", t.TempDir())
-	clone := []string{"clone", "j1", "--style", "organic", "--product", "茶", "--model", "video"}
+	clone := []string{"clone", "j1", "--style", "organic", "--product", "茶", "--model", "video", "--character", "@文本人物", "--character-card", "@青"}
 	run(clone...)
 	if writes.Load() != 0 {
 		t.Fatal("preview wrote a board")

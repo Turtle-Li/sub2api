@@ -12,13 +12,14 @@ import (
 var regexpTalking = regexp.MustCompile(`(?i)talking|portrait|person|speaker|human|口播|人物|人像|出镜`)
 
 type VideoBreakdownCloneRequest struct {
-	Style               string `json:"style"`
-	TargetProduct       string `json:"target_product"`
-	TargetCharacter     string `json:"target_character"`
-	BrandTone           string `json:"brand_tone"`
-	PreferredVideoModel string `json:"preferred_video_model"`
-	UseSourceVideoRef   *bool  `json:"use_source_video_ref"`
-	ReferenceAssets     struct {
+	TargetCharacterCardID string `json:"target_character_card_id,omitempty"`
+	Style                 string `json:"style"`
+	TargetProduct         string `json:"target_product"`
+	TargetCharacter       string `json:"target_character"`
+	BrandTone             string `json:"brand_tone"`
+	PreferredVideoModel   string `json:"preferred_video_model"`
+	UseSourceVideoRef     *bool  `json:"use_source_video_ref"`
+	ReferenceAssets       struct {
 		ProductImage      any   `json:"product_image"`
 		CharacterImage    any   `json:"character_image"`
 		UseSourceVideoRef *bool `json:"use_source_video_ref"`
@@ -27,6 +28,7 @@ type VideoBreakdownCloneRequest struct {
 }
 
 type VideoBreakdownCloneShot struct {
+	Characters                []CanvasCharacterRef `json:"characters,omitempty"`
 	ShotID                    int                  `json:"shot_id"`
 	StartMS                   int                  `json:"start_ms"`
 	EndMS                     int                  `json:"end_ms"`
@@ -40,6 +42,9 @@ type VideoBreakdownCloneShot struct {
 	StoryboardShot            CanvasStoryboardShot `json:"storyboard_shot"`
 }
 type VideoBreakdownClonePlan struct {
+	CharacterCardID     string                       `json:"character_card_id,omitempty"`
+	CharacterName       string                       `json:"character_name,omitempty"`
+	CharacterVoiceID    string                       `json:"character_voice_id,omitempty"`
 	JobID               string                       `json:"job_id"`
 	Style               string                       `json:"style"`
 	Summary             string                       `json:"summary"`
@@ -104,6 +109,11 @@ func breakdownHasAsset(value any) bool {
 	return false
 }
 
+func clipBreakdownPrompt(s string) string {
+	r := []rune(s)
+	return string(r[:min(4000, len(r))])
+}
+
 func breakdownStoryboard(shot VideoBreakdownShot, meta VideoBreakdownSourceMeta, first, video, narration string) CanvasStoryboardShot {
 	w, h := meta.Width, meta.Height
 	ratio := "原画幅"
@@ -114,7 +124,7 @@ func breakdownStoryboard(shot VideoBreakdownShot, meta VideoBreakdownSourceMeta,
 		}
 		ratio = fmt.Sprintf("%d:%d", w/a, h/a)
 	}
-	return CanvasStoryboardShot{Title: fmt.Sprintf("分镜 %02d", shot.ShotID), Prompt: fmt.Sprintf("时长 %d ms · 画幅 %s\n首帧：%s\n视频：%s", shot.DurationMS, ratio, first, video), Narration: narration, Continuity: "root"}
+	return CanvasStoryboardShot{Title: fmt.Sprintf("分镜 %02d", shot.ShotID), Prompt: clipBreakdownPrompt(fmt.Sprintf("时长 %d ms · 画幅 %s\n首帧：%s\n视频：%s", shot.DurationMS, ratio, first, video)), Narration: narration, Continuity: "root"}
 }
 
 func (s *VideoBreakdownService) completed(ctx context.Context, uid int64, id string) (*VideoBreakdownJob, error) {
@@ -153,6 +163,22 @@ func (s *VideoBreakdownService) BuildClonePlan(ctx context.Context, uid int64, i
 		direction += "；品牌语气：" + q.BrandTone
 	}
 	plan := &VideoBreakdownClonePlan{JobID: id, Style: q.Style, Summary: direction, StoryboardBlueprint: CanvasStoryboardApplyRequest{GraphVersion: CanvasAudioVersion, Revision: 1, Title: "爆款复刻"}}
+	var cast *CharacterPlan
+	if q.TargetCharacterCardID != "" {
+		cast, e = s.characters.ResolveCharacterCards(ctx, uid, CharacterResolveRequest{Target: "video", Characters: []string{q.TargetCharacterCardID}})
+		if e != nil {
+			return nil, e
+		}
+		c := cast.Characters[0]
+		plan.CharacterCardID, plan.CharacterName, plan.CharacterVoiceID = c.AssetID, c.Name, cast.Merged.VoiceID
+		if q.TargetCharacter == "" {
+			q.TargetCharacter = c.Name
+		}
+		if c.Prompt.Full != "" {
+			direction += "；人物外观：" + c.Prompt.Full
+		}
+		plan.Summary = direction
+	}
 	for i, shot := range j.Breakdown.Shots {
 		model, lane, strategy := breakdownShotModel(models, shot, q)
 		if s.private(model) {
@@ -175,11 +201,18 @@ func (s *VideoBreakdownService) BuildClonePlan(ctx context.Context, uid int64, i
 		if narration != "" && q.Style == "paid" && i == len(j.Breakdown.Shots)-1 {
 			narration += " 了解更多详情。"
 		}
-		first := direction + "。" + shot.CloneBlueprint.FirstFramePrompt
-		video := direction + "。" + shot.CloneBlueprint.VideoPrompt
+		first := clipBreakdownPrompt(direction + "。" + shot.CloneBlueprint.FirstFramePrompt)
+		video := clipBreakdownPrompt(direction + "。" + shot.CloneBlueprint.VideoPrompt)
 		storyboard := breakdownStoryboard(shot, j.SourceMeta, first, video, narration)
-		plan.Shots = append(plan.Shots, VideoBreakdownCloneShot{shot.ShotID, shot.StartMS, shot.EndMS, shot.DurationMS, model, lane, strategy, first, video, narration, storyboard})
+		plan.Shots = append(plan.Shots, VideoBreakdownCloneShot{ShotID: shot.ShotID, StartMS: shot.StartMS, EndMS: shot.EndMS, DurationMS: shot.DurationMS, RecommendedModel: model, RecommendedLane: lane, ReferenceStrategy: strategy, RewrittenFirstFramePrompt: first, RewrittenVideoPrompt: video, RewrittenNarration: narration, StoryboardShot: storyboard})
 		plan.StoryboardBlueprint.Shots = append(plan.StoryboardBlueprint.Shots, storyboard)
+	}
+	if cast != nil {
+		plan.StoryboardBlueprint.AttachCharacters(cast)
+		for i := range plan.Shots {
+			plan.Shots[i].StoryboardShot = plan.StoryboardBlueprint.Shots[i]
+			plan.Shots[i].Characters = cloneCanvasCharacters(plan.StoryboardBlueprint.Characters)
+		}
 	}
 	return plan, nil
 }
@@ -214,9 +247,19 @@ func (s *VideoBreakdownService) ToCanvas(ctx context.Context, uid int64, id stri
 	}
 	shots := j.Breakdown.Shots
 	var storyboard []CanvasStoryboardShot
+	var cast *CharacterPlan
 	if plan := q.ClonePlan; plan != nil {
 		if len(q.Shots) > 0 || plan.JobID != id || len(plan.Shots) != len(shots) {
 			return nil, ErrBreakdownInput
+		}
+		if plan.CharacterCardID != "" {
+			if !validCharacterID(plan.CharacterCardID) {
+				return nil, ErrBreakdownInput
+			}
+			cast, e = s.characters.ResolveCharacterCards(ctx, uid, CharacterResolveRequest{Target: "video", Characters: []string{plan.CharacterCardID}})
+			if e != nil {
+				return nil, e
+			}
 		}
 		for i, cs := range plan.Shots {
 			if cs.ShotID != shots[i].ShotID {
@@ -248,22 +291,28 @@ func (s *VideoBreakdownService) ToCanvas(ctx context.Context, uid int64, id stri
 			return nil, e
 		}
 	}
+	version := max(CanvasAudioVersion, board.Document.RequiredGraphVersion())
+	if cast != nil {
+		version = CanvasCharacterVersion
+	}
 	// Compile groups in memory, then one owner-scoped transaction. Never create an empty board first.
 	for group := range slices.Chunk(storyboard, CanvasStoryboardMaxShots) {
 		req := CanvasStoryboardApplyRequest{Title: title, GraphVersion: CanvasAudioVersion, Revision: board.Revision, Shots: group}
+		req.AttachCharacters(cast)
+		req.GraphVersion = version
 		compiled, e := req.Compile(board.Document)
 		if e != nil {
 			return nil, e
 		}
 		board.Document = compiled.Document
 	}
-	update := CanvasUpdate{Title: board.Title, Revision: board.Revision + 1, GraphVersion: CanvasAudioVersion, Document: board.Document}
+	update := CanvasUpdate{Title: board.Title, Revision: board.Revision + 1, GraphVersion: version, Document: board.Document}
 	raw, e := json.Marshal(update)
 	if e != nil || len(raw) > CanvasBodyLimit {
 		return nil, ErrCanvasLimit
 	}
 	if created {
-		board, e = s.canvas.Create(ctx, uid, CanvasCreate{GraphVersion: CanvasAudioVersion, Title: title, Document: &board.Document})
+		board, e = s.canvas.Create(ctx, uid, CanvasCreate{GraphVersion: version, Title: title, Document: &board.Document})
 	} else {
 		update.Revision = board.Revision
 		e = s.canvas.Save(ctx, uid, q.BoardID, update)

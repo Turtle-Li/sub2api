@@ -18,7 +18,12 @@ import (
 	"github.com/google/uuid"
 )
 
+func (s *VideoBreakdownService) SetCharacterStore(store DigitalAssetStore) {
+	s.characters = CharacterResolver{Store: store}
+}
+
 type VideoBreakdownService struct {
+	characters        CharacterResolver
 	cfg               config.VideoBreakdownConfig
 	providers         []config.VideoBreakdownProviderConfig
 	store             *breakdownStore

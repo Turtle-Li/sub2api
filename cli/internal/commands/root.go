@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.2.16"
+var Version = "2.3.0"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -171,6 +171,12 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		} else {
 			data, err = a.cmdVoice(ctx, profile, rest[1:])
 		}
+	case "characters", "char":
+		if authErr := a.requireAuth(); authErr != nil && len(rest) > 1 && !hasAnyHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdCharacters(ctx, profile, rest[1:])
+		}
 	case "assets":
 		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
 			err = authErr
@@ -223,7 +229,7 @@ func (h *apiHelper) doJSONGet(ctx context.Context, path string, query url.Values
 
 func (a *App) cmdCapabilities(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
-	module := fs.String("module", "", "Filter to one or more comma-separated modules (image,video,audio_tts,voice_clone,bgm,canvas)")
+	module := fs.String("module", "", "Filter to one or more comma-separated modules (image,video,audio_tts,voice_clone,bgm,canvas,director,characters)")
 	compact := fs.Bool("compact", false, "Request compact video pricing grid and emit single-line compact JSON")
 	if h, shown, err := parseFlagSet(fs, args, "ttapi capabilities [--module NAME[,NAME...]] [--compact] [--json]",
 		"Examples:\n  ttapi capabilities --module video --compact --json\n  ttapi capabilities --module audio_tts,voice_clone --json"); shown || err != nil {
@@ -842,7 +848,7 @@ Read & write commands:
   ttapi me
   ttapi capabilities [--module NAME] [--compact]
   ttapi director <capabilities|quote|storyboard|optimize|assist> [flags]
-      Plan graph_version=4 storyboards (--board-id <id> --apply), polish prompts, or get director advice (permanent balance only).
+      Plan storyboards (graph_version=5 with characters) (--board-id <id> --apply), polish prompts, or get director advice (permanent balance only).
   ttapi canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   ttapi canvas <audio-upload|audio-list|audio-delete <asset_id>>
   ttapi canvas <export|exports|export-get|export-download> <canvas_id>
@@ -855,10 +861,11 @@ Read & write commands:
   ttapi bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   ttapi tts <voices|quote|generate>
   ttapi voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
+  ttapi characters (char) <list|get|resolve|create|assemble|update|upload|delete> [flags]
   ttapi assets <list|get <id>|resolve <id>|ephemeral|promote|create|upload <id>|delete <id>> [flags]
   ttapi skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
   ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync]
-  ttapi guide [--topic director|media|digital_human|audio|canvas|tools|library|breakdown | --list-topics] [--offline] [--base-url URL] [--out FILE]
+  ttapi guide [--topic director|media|digital_human|audio|canvas|tools|library|breakdown|characters | --list-topics] [--offline] [--base-url URL] [--out FILE]
   ttapi library <meta|search|show|install|fetch> [flags] [--json]
   ttapi tools <quota|remove-bg|inpaint|face-restore|transcribe> [flags] [--json]
   ttapi breakdown <models|quote|analyze|status|clone|to-canvas> [flags] [--json]

@@ -208,7 +208,7 @@ func TestCanvasCreateStarterAndDuplicateDoNotFailAfterCommit(t *testing.T) {
 	}{
 		{"title only", "", service.CanvasCreate{Title: "Starter"}, 7, 0, 200, 0},
 		{"invalid document rejected", "", service.CanvasCreate{Title: "Starter", Document: &service.CanvasDocument{}, GraphVersion: 3}, 7, 0, 400, 0},
-		{"future protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: service.CanvasAudioVersion + 1}, 7, 0, 400, 0},
+		{"future protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: service.CanvasCharacterVersion + 1}, 7, 0, 400, 0},
 		{"old protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 2}, 7, 0, 409, 0},
 		{"foreign media rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 3}, 8, 0, 422, 1},
 		{"transient preflight failure", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 3}, 7, 1, 503, 1},
