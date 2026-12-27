@@ -46,7 +46,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(distDir, "ttapi-darwin-arm64"), binPayload, 0o600))
 	manifestBytes, err := json.Marshal(cliDistManifestFile{
-		Version: "2.3.0",
+		Version: "2.3.1",
 		Commit:  "abc12345",
 		BuiltAt: "2026-12-14T12:00:00Z",
 		Artifacts: map[string]cliDistArtifactRec{
@@ -80,7 +80,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		r.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Equal(t, "2.3.0", w.Header().Get("X-TTAPI-CLI-Latest"))
+		require.Equal(t, "2.3.1", w.Header().Get("X-TTAPI-CLI-Latest"))
 		require.Equal(t, "2.2.3", w.Header().Get("X-TTAPI-CLI-Min-Version"))
 		require.Equal(t, wantSkillVersion, w.Header().Get("X-TTAPI-Skill-Version"))
 		require.Empty(t, w.Header().Get("X-TTAI-CLI-Latest"))
@@ -90,7 +90,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		var got cliPublicManifest
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 		require.True(t, got.Available)
-		require.Equal(t, "2.3.0", got.LatestVersion)
+		require.Equal(t, "2.3.1", got.LatestVersion)
 		require.Equal(t, "2.2.3", got.MinVersion)
 		require.Equal(t, "https://www.example.com/cli/skill.md", got.SkillURL)
 		require.Equal(t, "https://www.example.com/cli/install.sh", got.InstallScripts["sh"])
@@ -109,8 +109,8 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		reqTTAI.Header.Set("X-TTAI-CLI-Version", "2.2.0")
 		r.ServeHTTP(wTTAI, reqTTAI)
 		require.Equal(t, http.StatusOK, wTTAI.Code)
-		require.Equal(t, "2.3.0", wTTAI.Header().Get("X-TTAPI-CLI-Latest"))
-		require.Equal(t, "2.3.0", wTTAI.Header().Get("X-TTAI-CLI-Latest"))
+		require.Equal(t, "2.3.1", wTTAI.Header().Get("X-TTAPI-CLI-Latest"))
+		require.Equal(t, "2.3.1", wTTAI.Header().Get("X-TTAI-CLI-Latest"))
 		require.Equal(t, "2.2.3", wTTAI.Header().Get("X-TTAI-CLI-Min-Version"))
 		require.Equal(t, wantSkillVersion, wTTAI.Header().Get("X-TTAI-Skill-Version"))
 		require.Empty(t, wTTAI.Header().Get("X-Sub2-CLI-Latest"))
@@ -121,8 +121,8 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		r.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Equal(t, "2.3.0", w.Header().Get("X-TTAPI-CLI-Latest"))
-		require.Equal(t, "2.3.0", w.Header().Get("X-Sub2-CLI-Latest"))
+		require.Equal(t, "2.3.1", w.Header().Get("X-TTAPI-CLI-Latest"))
+		require.Equal(t, "2.3.1", w.Header().Get("X-Sub2-CLI-Latest"))
 		require.Equal(t, "2.2.3", w.Header().Get("X-Sub2-CLI-Min-Version"))
 		require.Equal(t, wantSkillVersion, w.Header().Get("X-Sub2-Skill-Version"))
 	})
@@ -194,7 +194,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, true, relRequired["update_available"])
 		require.Equal(t, true, relRequired["update_required"])
 		require.Equal(t, "2.2.3", relRequired["min_version"])
-		require.Equal(t, "2.3.0", relRequired["latest_version"])
+		require.Equal(t, "2.3.1", relRequired["latest_version"])
 		require.Equal(t, "ttapi update", relRequired["update_command"])
 		require.Equal(t, "ttapi guide", skill["guide_command"])
 		require.Equal(t, wantSkillVersion, skill["version"])
@@ -203,7 +203,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, true, relOptional["update_available"])
 		require.Equal(t, false, relOptional["update_required"])
 
-		relCurrent, _ := h.cliReleaseSummary(t.Context(), "2.3.0")
+		relCurrent, _ := h.cliReleaseSummary(t.Context(), "2.3.1")
 		require.Equal(t, false, relCurrent["update_available"])
 		require.Equal(t, false, relCurrent["update_required"])
 	})

@@ -10,7 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 )
 
-func (s *OpenAIGatewayService) reconcileWorkBuddyVideo(ctx context.Context) {
+func (s *OpenAIGatewayService) reconcileWorkBuddyVideo(ctx context.Context) (archive *studioArchiveTask) {
 	if !runtimegate.SharedWorkAllowed() {
 		return
 	}
@@ -59,41 +59,43 @@ func (s *OpenAIGatewayService) reconcileWorkBuddyVideo(ctx context.Context) {
 		if len(receipt.Data) == 0 || strings.TrimSpace(receipt.Data[0].URL) == "" {
 			return // Not enough evidence to charge or to declare a failure.
 		}
-		s.settleWorkBuddyVideo(ctx, repo, job, account, receipt)
+		return s.settleWorkBuddyVideo(ctx, repo, job, account, receipt)
 	}
+	return nil
 }
 
-func (s *OpenAIGatewayService) settleWorkBuddyVideo(ctx context.Context, repo WorkBuddyVideoJobRepository, job *DurableVideoJob, account *Account, receipt workBuddyVideoReceipt) {
+func (s *OpenAIGatewayService) settleWorkBuddyVideo(ctx context.Context, repo WorkBuddyVideoJobRepository, job *DurableVideoJob, account *Account, receipt workBuddyVideoReceipt) *studioArchiveTask {
 	seconds := job.Seconds // Kling settles the confirmed quote, not upstream rounding (e.g. 5 -> 6).
 	if job.Model == GoodPutH3Model {
 		seconds = receipt.Usage.Duration
 		if seconds < 4 || seconds > job.Seconds {
 			applied, err := repo.ReviewWorkBuddyVideoJob(ctx, job.ID, GoodPutReviewUsageUnverified)
 			s.afterDurableVideoFinish(ctx, *job, "review", applied, err)
-			if applied {
+			if applied && err == nil {
 				job.State, job.ReviewReason = "review", GoodPutReviewUsageUnverified
-				s.captureWorkBuddyVideoPoster(ctx, job, account)
+				return s.workBuddyVideoArchive(*job, account)
 			}
-			return
+			return nil
 		}
 	}
 	applied, err := repo.CompleteWorkBuddyVideoJob(ctx, job.ID, seconds)
 	s.afterDurableVideoFinish(ctx, *job, "completed", applied, err)
-	if applied {
+	if applied && err == nil {
 		job.State = "completed"
 		slog.Info("workbuddy video settled", "task_id", job.PublicID, "model", job.Model,
 			"requested_seconds", job.Seconds, "billed_seconds", seconds, "provider_seconds", receipt.Usage.Duration, "provider_credits", receipt.Usage.Credit)
-		s.captureWorkBuddyVideoPoster(ctx, job, account)
+		return s.workBuddyVideoArchive(*job, account)
 	}
+	return nil
 }
 
-func (s *OpenAIGatewayService) captureWorkBuddyVideoPoster(ctx context.Context, job *DurableVideoJob, account *Account) {
+func (s *OpenAIGatewayService) workBuddyVideoArchive(job DurableVideoJob, account *Account) *studioArchiveTask {
 	if job.APIKeyID != VideoStudioWalletSlot || job.StudioRequestID == "" {
-		return
+		return nil
 	}
+	account = studioArchiveAccount(account)
 	src := &StudioPosterSource{receipt: job.PublicID, open: func(ctx context.Context) (*http.Response, error) {
-		return s.openWorkBuddyVideoContent(ctx, account, job)
+		return s.openWorkBuddyVideoContent(ctx, account, &job)
 	}}
-	s.CaptureVideoStudioPoster(ctx, VideoStudioJob{ID: job.StudioRequestID, UserID: job.UserID, GroupID: job.GroupID,
-		KeyID: job.APIKeyID, Model: job.Model, Receipt: job.PublicID, Status: "completed", CreatedAt: job.CreatedAt}, src, s.studioMediaWriter())
+	return studioArchiveFor(&job, src)
 }

@@ -3,7 +3,9 @@ package repository
 import (
 	"database/sql"
 	"testing"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -15,6 +17,57 @@ func newCLIReceiptTestRepo(t *testing.T) *cliOAuthRepository {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return &cliOAuthRepository{db: db}
+}
+
+func TestCLICompactExpiredOnlyBatchesLargeTerminalPayloads(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	r := &cliOAuthRepository{db: db}
+	cutoff := time.Now().Add(-24 * time.Hour).UTC()
+	n, err := r.CompactExpiredCLIIdempotencyPayloads(t.Context(), cutoff, 0)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	mock.ExpectExec(`WITH expired AS .*WHERE expires_at < \$1 AND expires_at < CURRENT_TIMESTAMP AND status IN \('completed', 'failed'\) AND response_body IS NOT NULL AND pg_column_size\(response_body\) >= 4096 ORDER BY expires_at LIMIT \$2 FOR UPDATE SKIP LOCKED .*UPDATE cli_idempotency_keys AS k SET response_body = jsonb_build_object\('payload_compacted', true, 'status', k.status, 'resource_id', k.resource_id\) FROM expired e WHERE \(k.user_id, k.grant_id, k.operation, k.key_hash\) = \(e.user_id, e.grant_id, e.operation, e.key_hash\)$`).
+		WithArgs(cutoff, 1000).WillReturnResult(sqlmock.NewResult(0, 2))
+	n, err = r.CompactExpiredCLIIdempotencyPayloads(t.Context(), cutoff, 10000)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCLICompactedTerminalClaimCannotReopen(t *testing.T) {
+	r := newCLIReceiptTestRepo(t)
+	_, err := r.db.Exec(`CREATE TABLE cli_idempotency_keys (
+ user_id INTEGER, grant_id TEXT, operation TEXT, key_hash TEXT, request_hash TEXT,
+ status TEXT, resource_id TEXT, response_status INTEGER, response_body TEXT,
+ PRIMARY KEY(user_id,grant_id,operation,key_hash));
+ INSERT INTO cli_idempotency_keys VALUES
+ (42,'g','image:create','key','hash','completed','batch',200,'{"payload_compacted":true,"status":"completed","resource_id":"batch"}'),
+ (42,'g','image:create','fail','hash','failed','batch',422,'{"payload_compacted":true,"status":"failed","resource_id":"batch"}'),
+ (42,'g','image:create','fresh','hash','completed','batch',201,'{"original":"full"}')`)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		key, state string
+		code       int
+		body       string
+	}{
+		{"key", "completed", 200, `{"payload_compacted":true,"status":"completed","resource_id":"batch"}`},
+		{"fail", "failed", 422, `{"payload_compacted":true,"status":"failed","resource_id":"batch"}`},
+		{"fresh", "completed", 201, `{"original":"full"}`},
+	} {
+		for _, hash := range []string{"hash", "conflict"} {
+			k := service.CLIPaidKey{UserID: 42, GrantID: "g", Operation: "image:create", KeyHash: tc.key, RequestHash: hash}
+			rec, owned, err := r.ClaimCLI(t.Context(), k, "new")
+			require.NoError(t, err)
+			require.False(t, owned)
+			require.Equal(t, "hash", rec.RequestHash)
+			require.Equal(t, tc.state, rec.State)
+			require.Equal(t, "batch", rec.Resource)
+			require.Equal(t, tc.code, rec.Code)
+			require.JSONEq(t, tc.body, string(rec.Body))
+		}
+	}
 }
 
 func TestReconcileCLIConcurrentCAS(t *testing.T) {

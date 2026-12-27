@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"mime/multipart"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
@@ -139,29 +140,20 @@ func (a *App) cmdBreakdown(ctx context.Context, profile string, args []string) (
 		}
 		return api.breakdownResult(ctx, id, raw, false, out)
 	}
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
 	key, e := ensureIdempotencyKey("")
 	if e != nil {
 		return nil, e
 	}
-	if e = writeToolFile(w, "file", file); e != nil {
-		return nil, e
-	}
-	if e = w.WriteField("model", model); e != nil {
-		return nil, e
-	}
-	if e = w.WriteField("idempotency_key", key); e != nil {
-		return nil, e
-	}
-	if e = w.Close(); e != nil {
-		return nil, e
-	}
-	raw, _, e := api.c.DoJSON(ctx, client.RequestOptions{Method: http.MethodPost, Path: "/video-breakdown/jobs", Body: buf.Bytes(), ContentType: w.FormDataContentType(), IdempotencyKey: key})
+	opts, e := multipartRequest("/video-breakdown/jobs", map[string]string{"model": model, "idempotency_key": key}, toolUploadFile("file", file))
 	if e != nil {
 		return nil, e
 	}
-	return api.breakdownResult(ctx, "", raw, wait || out != "", out)
+	opts.IdempotencyKey = key
+	raw, header, e := api.c.DoJSON(ctx, opts)
+	if e != nil {
+		return nil, e
+	}
+	return api.pollBreakdownResult(ctx, "", raw, wait || out != "", out, header.Get("Retry-After"), sleepBreakdownPoll)
 }
 
 type breakdownResponse struct {
@@ -175,9 +167,40 @@ type breakdownResponse struct {
 }
 
 func (api *apiHelper) breakdownResult(ctx context.Context, id string, raw json.RawMessage, wait bool, out string) (json.RawMessage, error) {
+	return api.pollBreakdownResult(ctx, id, raw, wait, out, "", sleepBreakdownPoll)
+}
+
+func breakdownPollDelay(attempt int, retryAfter string, now time.Time) time.Duration {
+	const ceiling = 15 * time.Second
+	if hint := strings.TrimSpace(retryAfter); hint != "" {
+		if secs, err := strconv.ParseUint(hint, 10, 64); err == nil && secs > 0 {
+			return time.Duration(min(secs, 15)) * time.Second
+		}
+		if date, err := http.ParseTime(hint); err == nil && date.After(now) {
+			return min(date.Sub(now), ceiling)
+		}
+	}
+	steps := [...]time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, ceiling}
+	base := steps[min(attempt, len(steps)-1)]
+	spread := base / 5
+	return min(base-spread+rand.N(2*spread+1), ceiling)
+}
+
+func sleepBreakdownPoll(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (api *apiHelper) pollBreakdownResult(ctx context.Context, id string, raw json.RawMessage, wait bool, out, retryAfter string, sleep func(context.Context, time.Duration) error) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	for {
+	for attempt := 0; ; attempt++ {
 		var result breakdownResponse
 		if json.Unmarshal(raw, &result) != nil || !breakdownJobID.MatchString(result.ID) || id != "" && result.ID != id {
 			return nil, errors.New("invalid breakdown response")
@@ -206,16 +229,16 @@ func (api *apiHelper) breakdownResult(ctx context.Context, id string, raw json.R
 		default:
 			return nil, errors.New("unknown breakdown status")
 		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for %s: %w", id, ctx.Err())
-		case <-time.After(2 * time.Second):
+		if err := sleep(ctx, breakdownPollDelay(attempt, retryAfter, time.Now())); err != nil {
+			return nil, fmt.Errorf("waiting for %s: %w", id, err)
 		}
 		var e error
-		raw, e = api.doJSONGet(ctx, "/video-breakdown/jobs/"+id, nil)
+		var headers http.Header
+		raw, headers, e = api.c.DoJSON(ctx, client.RequestOptions{Method: http.MethodGet, Path: "/video-breakdown/jobs/" + id})
 		if e != nil {
 			return nil, fmt.Errorf("status %s: %w", id, e)
 		}
+		retryAfter = headers.Get("Retry-After")
 	}
 }
 

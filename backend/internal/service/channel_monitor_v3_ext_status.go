@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -71,8 +73,14 @@ func (s *ChannelMonitorV3Service) WriteExtStatusSnapshot(ctx context.Context, sn
 	if err != nil {
 		return channelMonitorV3Invalid("Invalid status snapshot")
 	}
-	if len(raw) >= ExtMonitorV3BodyLimit {
-		return infraerrors.New(413, "PAYLOAD_TOO_LARGE", "Status snapshot must be smaller than 512 KiB")
+	if size := len(raw); size*5 >= ExtMonitorV3BodyLimit*4 {
+		log := slog.With("payload_bytes", size, "limit_bytes", ExtMonitorV3BodyLimit,
+			"group_count", len(snap.Groups), "utilization_pct", float64(size)*100/ExtMonitorV3BodyLimit)
+		if size >= ExtMonitorV3BodyLimit {
+			log.ErrorContext(ctx, "monitor status snapshot exceeds storage capacity")
+			return infraerrors.New(413, "PAYLOAD_TOO_LARGE", fmt.Sprintf("Status snapshot is %d bytes for %d groups, must be smaller than 512 KiB", size, len(snap.Groups)))
+		}
+		log.WarnContext(ctx, "monitor status snapshot nearing storage capacity")
 	}
 	ttl := min(extMonitorStatusTTL, snap.GeneratedAt.Add(extMonitorStatusTTL).Sub(now))
 	if ttl < time.Millisecond {

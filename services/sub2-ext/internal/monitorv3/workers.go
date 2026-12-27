@@ -2,6 +2,7 @@ package monitorv3
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,8 @@ const (
 	syncLock     int64 = 0x535542324d330001
 	probeLock    int64 = 0x535542324d330002
 	snapshotLock int64 = 0x535542324d330003
+	// Match Core's ExtMonitorV3BodyLimit without coupling the two Go modules.
+	statusSnapshotLimit = 512 << 10
 )
 
 type CoreMonitor interface {
@@ -155,8 +158,31 @@ func (e *Extension) PublishStatusSnapshotNow(ctx context.Context) error {
 				snap.Groups = append(snap.Groups, coreclient.ExtMonitorStatusGroup{GroupID: id, DisplayName: t.DisplayName, ProbeModel: t.Model, Status: status})
 			}
 		}
-		return e.core.WriteMonitorStatusSnapshot(ctx, snap)
+		return e.publishStatusSnapshot(ctx, snap)
 	})
+}
+
+func (e *Extension) publishStatusSnapshot(ctx context.Context, snap coreclient.ExtMonitorStatusSnapshot) error {
+	// coreclient.monitor marshals this exact value with encoding/json.
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("encode monitor status snapshot: %w", err)
+	}
+	size := len(raw)
+	if size*5 >= statusSnapshotLimit*4 {
+		log := e.log
+		if log == nil {
+			log = slog.Default()
+		}
+		log = log.With("payload_bytes", size, "limit_bytes", statusSnapshotLimit,
+			"group_count", len(snap.Groups), "utilization_pct", float64(size)*100/statusSnapshotLimit)
+		if size >= statusSnapshotLimit {
+			log.ErrorContext(ctx, "monitor status snapshot exceeds Core capacity")
+			return fmt.Errorf("monitor status snapshot is %d bytes for %d groups, must be below %d bytes", size, len(snap.Groups), statusSnapshotLimit)
+		}
+		log.WarnContext(ctx, "monitor status snapshot nearing Core capacity")
+	}
+	return e.core.WriteMonitorStatusSnapshot(ctx, snap)
 }
 
 func (e *Extension) Run(ctx context.Context, syncEvery, probeEvery, snapshotEvery time.Duration) {

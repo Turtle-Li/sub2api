@@ -4,13 +4,54 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
+
+func TestDigitalHumanMonthlyLedgerConditionalAggregates(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx := t.Context()
+	_, err = db.ExecContext(ctx, `CREATE TABLE digital_human_video_jobs (
+		id INTEGER PRIMARY KEY, is_segmented BOOLEAN, provider TEXT, created_at TIMESTAMP,
+		estimated_cost_usd REAL, state TEXT, tier TEXT);
+		CREATE TABLE digital_human_video_segments(parent_job_id INTEGER,provider TEXT,estimated_cost_usd REAL,state TEXT)`)
+	require.NoError(t, err)
+	r := digitalHumanVideoLedger{&usageBillingRepository{db: db}}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	read := func() service.DigitalHumanMonthlyLedgerSnapshot {
+		snap, err := r.QueryDigitalHumanMonthlyLedger(ctx, "modal", start.In(time.FixedZone("west", -8*3600)))
+		require.NoError(t, err)
+		return snap
+	}
+	require.Zero(t, read())
+	_, err = db.ExecContext(ctx, `INSERT INTO digital_human_video_jobs VALUES
+		(1,false,'modal',$1,2.25,'review','a1_latentsync'),
+		(2,false,'modal',$1,0,'pending','a1_latentsync'),
+		(3,false,'modal',$1,-1,'submitting','other'),
+		(4,false,'modal',$1,0,'generated','other'),
+		(5,true,'other',$1,88,'pending','a1_latentsync'),
+		(6,true,'modal',$1,99,'review','other'),
+		(7,false,'modal',$2,100,'review','other'),
+		(8,false,'other',$1,101,'pending','other'),
+		(9,false,'modal',$1,0,'review',NULL)`, start, start.Add(-time.Second))
+	require.NoError(t, err)
+	require.Equal(t, service.DigitalHumanMonthlyLedgerSnapshot{SettledUSD: 2.25, InFlightA1: 1, InFlightB1: 1}, read())
+	_, err = db.ExecContext(ctx, `INSERT INTO digital_human_video_segments VALUES
+		(5,'modal',1.5,'generated'),(5,'modal',0,'planned'),(5,'modal',0,'submitted'),
+		(6,'modal',-1,'review'),(6,'modal',0,'generated'),(6,'modal',0,'pending'),
+		(7,'modal',40,'generated'),(6,'other',42,'generated'),(8,'modal',0,'planned')`)
+	require.NoError(t, err)
+	require.Equal(t, service.DigitalHumanMonthlyLedgerSnapshot{SettledUSD: 3.75, InFlightA1: 3, InFlightB1: 4}, read())
+}
 
 func TestDigitalHumanReviewLeaseAndReceiptCAS(t *testing.T) {
 	db, mock, err := sqlmock.New()

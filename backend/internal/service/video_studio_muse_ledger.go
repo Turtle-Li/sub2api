@@ -96,14 +96,18 @@ func (s *OpenAIGatewayService) SubmitMuseStudioJob(ctx context.Context, c *gin.C
 }
 
 func (s *OpenAIGatewayService) ObserveMuseStudioJob(ctx context.Context, j *DurableVideoJob, receipt gin.H) {
+	s.observeMuseStudioJob(ctx, j, receipt)
+}
+
+func (s *OpenAIGatewayService) observeMuseStudioJob(ctx context.Context, j *DurableVideoJob, receipt gin.H) bool {
 	status, _ := receipt["status"].(string)
 	id, _ := receipt["id"].(string)
 	if j == nil || j.State != "pending" || !IsMuseVideoTaskID(id) || id != j.PublicID || (status != "completed" && status != "failed") {
-		return
+		return false
 	}
 	r := s.museStudioLedger()
 	if r == nil {
-		return
+		return false
 	}
 	applied, err := r.FinishVideoJob(ctx, j.ID, status)
 	s.afterDurableVideoFinish(ctx, *j, status, applied, err)
@@ -114,10 +118,11 @@ func (s *OpenAIGatewayService) ObserveMuseStudioJob(ctx context.Context, j *Dura
 		}
 		slog.WarnContext(ctx, "muse_studio.generation_failed", "studio_request_id", j.StudioRequestID, "reason", reason)
 	}
+	return applied && err == nil
 }
 
 // This worker never generates. A verified receipt may populate the bounded private cover cache.
-func (s *OpenAIGatewayService) reconcileMuseStudioWallet(ctx context.Context) {
+func (s *OpenAIGatewayService) reconcileMuseStudioWallet(ctx context.Context) (archive *studioArchiveTask) {
 	r := s.museStudioLedger()
 	if r == nil || !runtimegate.SharedWorkAllowed() {
 		return
@@ -171,10 +176,10 @@ func (s *OpenAIGatewayService) reconcileMuseStudioWallet(ctx context.Context) {
 	if json.Unmarshal(b, &task) != nil || task.ID != j.NativeID || (task.Kind != "" && task.Kind != "video") || (task.Status == "completed" && !museVideoFilename.MatchString(task.Result.Filename)) || !runtimegate.SharedWorkAllowed() {
 		return
 	}
-	s.ObserveMuseStudioJob(ctx, j, task.public(j.PublicID))
-	if task.Status == "completed" && j.StudioRequestID != "" {
+	if s.observeMuseStudioJob(ctx, j, task.public(j.PublicID)) && task.Status == "completed" && j.StudioRequestID != "" {
 		posterCtx, source := WatchStudioPosterSource(ctx)
-		s.bindMuseStudioPoster(posterCtx, j.PublicID, a, base, proxy, task.Result.Filename)
-		s.CaptureVideoStudioPoster(ctx, VideoStudioJob{ID: j.StudioRequestID, UserID: j.UserID, GroupID: j.GroupID, KeyID: j.APIKeyID, Model: j.Model, Receipt: j.PublicID, CreatedAt: j.CreatedAt, Status: "completed"}, source, s.studioMediaWriter())
+		s.bindMuseStudioPoster(posterCtx, j.PublicID, &Account{ID: a.ID, Concurrency: a.Concurrency}, base, proxy, task.Result.Filename)
+		return studioArchiveFor(j, source)
 	}
+	return nil
 }

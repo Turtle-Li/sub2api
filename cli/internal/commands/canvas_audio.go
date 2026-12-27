@@ -1,17 +1,13 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"mime"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -50,51 +46,23 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 		default:
 			return nil, fmt.Errorf("invalid --kind %q (supported: tts, bgm, sfx, upload)", *kind)
 		}
-		data, err := os.ReadFile(strings.TrimSpace(*filePath))
+		fields := map[string]string{"kind": resolvedKind}
+		if bid := strings.TrimSpace(*boardID); bid != "" {
+			fields["board_id"] = bid
+		}
+		if title := strings.TrimSpace(*title); title != "" {
+			fields["title"] = title
+		}
+		if mood := strings.TrimSpace(*mood); mood != "" {
+			fields["mood"] = mood
+		}
+		opts, err := multipartRequest("/canvases/audio/assets", fields, multipartFile{
+			field: "file", path: strings.TrimSpace(*filePath), maxBytes: canvasAudioMaxUploadBytes, audioMIME: true,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("read audio file %q: %w", *filePath, err)
 		}
-		if len(data) == 0 {
-			return nil, errors.New("audio file is empty")
-		}
-		if len(data) > canvasAudioMaxUploadBytes {
-			return nil, errors.New("audio file exceeds 20 MiB limit")
-		}
-
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		_ = mw.WriteField("kind", resolvedKind)
-		if bid := strings.TrimSpace(*boardID); bid != "" {
-			_ = mw.WriteField("board_id", bid)
-		}
-		if t := strings.TrimSpace(*title); t != "" {
-			_ = mw.WriteField("title", t)
-		}
-		if m := strings.TrimSpace(*mood); m != "" {
-			_ = mw.WriteField("mood", m)
-		}
-		filename := filepath.Base(strings.TrimSpace(*filePath))
-		contentType := detectAudioUploadMIME(filename, data)
-		partHeader := make(textproto.MIMEHeader)
-		partHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, filename))
-		partHeader.Set("Content-Type", contentType)
-		part, err := mw.CreatePart(partHeader)
-		if err != nil {
-			return nil, fmt.Errorf("create multipart file part: %w", err)
-		}
-		if _, err := part.Write(data); err != nil {
-			return nil, fmt.Errorf("write multipart audio bytes: %w", err)
-		}
-		if err := mw.Close(); err != nil {
-			return nil, fmt.Errorf("finalize multipart form: %w", err)
-		}
-
-		raw, _, err := api.doJSON(ctx, client.RequestOptions{
-			Method:      http.MethodPost,
-			Path:        "/canvases/audio/assets",
-			Body:        buf.Bytes(),
-			ContentType: mw.FormDataContentType(),
-		})
+		raw, _, err := api.doJSON(ctx, opts)
 		return raw, err
 
 	case "audio-list":

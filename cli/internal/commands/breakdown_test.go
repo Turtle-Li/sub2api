@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,67 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestBreakdownPollJitterAndRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	for attempt, seconds := range []time.Duration{2, 5, 10, 15, 15, 15} {
+		base := seconds * time.Second
+		for range 100 {
+			got := breakdownPollDelay(attempt, "invalid", now)
+			if got < base*4/5 || got > min(base*6/5, 15*time.Second) {
+				t.Fatalf("step %d delay %s", attempt, got)
+			}
+		}
+	}
+	for hint, want := range map[string]time.Duration{"3": 3 * time.Second, "1000000000000": 15 * time.Second,
+		now.Add(8 * time.Second).Format(http.TimeFormat): 8 * time.Second, now.Add(time.Hour).Format(http.TimeFormat): 15 * time.Second} {
+		if got := breakdownPollDelay(0, hint, now); got != want {
+			t.Fatalf("hint %q got %s want %s", hint, got, want)
+		}
+	}
+}
+
+func TestBreakdownPollUsesHeadersAndDeadline(t *testing.T) {
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/cli/v1/video-breakdown/jobs/j1" {
+			t.Error("unexpected poll")
+		}
+		switch polls.Add(1) {
+		case 1:
+			w.Header().Set("Retry-After", "60")
+			fmt.Fprint(w, `{"job_id":"j1","status":"transcribing"}`)
+		case 2:
+			fmt.Fprint(w, `{"job_id":"j1","status":"analyzing"}`)
+		default:
+			fmt.Fprint(w, `{"job_id":"j1","status":"completed"}`)
+		}
+	}))
+	defer srv.Close()
+	app, _, _ := newTestAppWithServer(t, srv.URL)
+	api := app.api("default")
+	var delays []time.Duration
+	sleep := func(ctx context.Context, d time.Duration) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 30*time.Minute || time.Until(deadline) < 29*time.Minute {
+			t.Fatal("unexpected deadline")
+		}
+		delays = append(delays, d)
+		return nil
+	}
+	queued := json.RawMessage(`{"job_id":"j1","status":"queued"}`)
+	raw, err := api.pollBreakdownResult(t.Context(), "", queued, true, "", "7", sleep)
+	if err != nil || !strings.Contains(string(raw), "completed") || len(delays) != 3 || delays[0] != 7*time.Second || delays[1] != 15*time.Second || delays[2] < 8*time.Second || delays[2] > 12*time.Second {
+		t.Fatalf("polls=%v raw=%s err=%v", delays, raw, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := api.breakdownResult(ctx, "", queued, true, ""); !errors.Is(err, context.Canceled) || polls.Load() != 3 {
+		t.Fatalf("cancelled poll: %v requests=%d", err, polls.Load())
+	}
+}
 
 func TestBreakdownCommands(t *testing.T) {
 	const path = "/api/v1/cli/v1/video-breakdown"

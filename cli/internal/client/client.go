@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
@@ -81,10 +82,14 @@ func (c *Client) httpClient() *http.Client {
 
 // RequestOptions configures an authenticated CLI API call.
 type RequestOptions struct {
-	Method         string
-	Path           string
-	Query          url.Values
-	Body           []byte
+	Method string
+	Path   string
+	Query  url.Values
+	Body   []byte
+	// BodyFactory takes precedence over Body. Each authenticated attempt
+	// receives a fresh stream, including the single retry after a 401.
+	BodyFactory    func() (io.ReadCloser, error)
+	ContentLength  int64
 	ContentType    string
 	IdempotencyKey string
 }
@@ -343,6 +348,13 @@ func (c *Client) doAuthenticatedStream(ctx context.Context, opts RequestOptions)
 	return resp, nil
 }
 
+type requestStream struct {
+	io.Reader
+	close func() error
+}
+
+func (s requestStream) Close() error { return s.close() }
+
 func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentials, opts RequestOptions) (*http.Response, error) {
 	method := opts.Method
 	if method == "" {
@@ -353,12 +365,28 @@ func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentia
 		fullURL += "?" + opts.Query.Encode()
 	}
 	var bodyReader io.Reader
-	if len(opts.Body) > 0 {
+	if opts.BodyFactory != nil {
+		body, err := opts.BodyFactory()
+		if err != nil {
+			return nil, err
+		}
+		if body == nil {
+			return nil, errors.New("request body factory returned a nil stream")
+		}
+		// net/http may close asynchronously. Also close on malformed requests
+		// or early responses before opening another stream for an auth retry.
+		stream := requestStream{Reader: body, close: sync.OnceValue(body.Close)}
+		defer func() { _ = stream.Close() }()
+		bodyReader = stream
+	} else if len(opts.Body) > 0 {
 		bodyReader = bytes.NewReader(opts.Body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
 		return nil, err
+	}
+	if opts.BodyFactory != nil && opts.ContentLength > 0 {
+		req.ContentLength = opts.ContentLength
 	}
 	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 	req.Header.Set("Accept", "application/json")

@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,14 +8,9 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"mime/multipart"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
-
-	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 )
 
 func (a *App) cmdTools(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
@@ -87,13 +81,10 @@ func (a *App) cmdTools(ctx context.Context, profile string, jsonOut bool, args [
 			return nil, errors.New("--weight must be between 0 and 1")
 		}
 	}
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
+	var files []multipartFile
 	for _, input := range []struct{ name, path string }{{"image", image}, {"mask", mask}, {"file", file}} {
 		if input.path != "" {
-			if err := writeToolFile(w, input.name, input.path); err != nil {
-				return nil, err
-			}
+			files = append(files, toolUploadFile(input.name, input.path))
 		}
 	}
 	fields := map[string]string{}
@@ -102,15 +93,10 @@ func (a *App) cmdTools(ctx context.Context, profile string, jsonOut bool, args [
 	} else if tool == "face-restore" {
 		fields["weight"] = strconv.FormatFloat(weight, 'f', -1, 64)
 	}
-	for k, v := range fields {
-		if err := w.WriteField(k, v); err != nil {
-			return nil, err
-		}
-	}
-	if err := w.Close(); err != nil {
+	opts, err := multipartRequest(path, fields, files...)
+	if err != nil {
 		return nil, err
 	}
-	opts := client.RequestOptions{Method: http.MethodPost, Path: path, ContentType: w.FormDataContentType(), Body: body.Bytes()}
 	if tool == "transcribe" {
 		raw, _, err := api.c.DoJSON(ctx, opts)
 		if err != nil {
@@ -163,28 +149,4 @@ func (a *App) cmdTools(ctx context.Context, profile string, jsonOut bool, args [
 		result["faces"] = n
 	}
 	return result, nil
-}
-
-func writeToolFile(w *multipart.Writer, name, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	// Bound the CLI buffer by the public ingress ceiling. The server applies
-	// the actual per-file limits published by tools quota.
-	const ceiling = 128 << 20
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > ceiling {
-		return fmt.Errorf("invalid --%s: expected a nonempty regular file up to 128 MiB", name)
-	}
-	dst, err := w.CreateFormFile(name, name+strings.ToLower(filepath.Ext(path)))
-	if err != nil {
-		return err
-	}
-	_, err = io.CopyN(dst, f, info.Size())
-	return err
 }

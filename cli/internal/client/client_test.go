@@ -3,11 +3,14 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +63,74 @@ func TestDoJSONRefreshesOn401AndUnwrapsEnvelope(t *testing.T) {
 	}
 	if payload["username"] != "creator" {
 		t.Fatalf("unexpected payload: %s", string(raw))
+	}
+}
+
+type trackedUpload struct {
+	io.Reader
+	closed *atomic.Int32
+}
+
+func (r *trackedUpload) Close() error {
+	r.closed.Add(1)
+	return nil
+}
+
+func TestDoJSONBodyFactoryRefreshesAndClosesEachAttempt(t *testing.T) {
+	const payload = "streamed request bytes"
+	var opened, closed, requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/cli/oauth/token" {
+			if closed.Load() != 1 {
+				t.Error("previous upload not closed before token refresh")
+			}
+			_ = json.NewEncoder(w).Encode(auth.TokenResponse{AccessToken: "s2cli_at_new", RefreshToken: "s2cli_rt_new", TokenType: "Bearer", ExpiresIn: 600, Scope: "account:read"})
+			return
+		}
+		requests.Add(1)
+		got, err := io.ReadAll(r.Body)
+		if err != nil || string(got) != payload || r.ContentLength != int64(len(payload)) || r.Header.Get("Idempotency-Key") != "same-key" || r.Header.Get("Content-Type") != "application/octet-stream" {
+			t.Errorf("bad upload %q length=%d err=%v", got, r.ContentLength, err)
+		}
+		if r.Header.Get("Authorization") != "Bearer s2cli_at_new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	store := auth.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	if err := store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL: srv.URL, ClientID: auth.DefaultClient, Resource: auth.CLIResourceURN, AccessToken: "s2cli_at_old", RefreshToken: "s2cli_rt_old",
+		AccessExpiresAt: time.Now().Add(10 * time.Minute), Scopes: []string{"account:read"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := New(auth.NewAuthenticator(store), auth.DefaultProfile)
+	opts := RequestOptions{Method: http.MethodPost, Path: "/upload", Body: []byte("ignored"), ContentLength: int64(len(payload)), ContentType: "application/octet-stream", IdempotencyKey: "same-key",
+		BodyFactory: func() (io.ReadCloser, error) {
+			opened.Add(1)
+			return &trackedUpload{Reader: strings.NewReader(payload), closed: &closed}, nil
+		}}
+	raw, _, err := c.DoJSON(t.Context(), opts)
+	if err != nil || string(raw) != `{"ok":true}` || opened.Load() != 2 || closed.Load() != 2 || requests.Load() != 2 {
+		t.Fatalf("raw=%s opened=%d closed=%d requests=%d err=%v", raw, opened.Load(), closed.Load(), requests.Load(), err)
+	}
+}
+
+func TestBodyFactoryClosesOnRequestFailure(t *testing.T) {
+	c := &Client{}
+	var closed atomic.Int32
+	opts := RequestOptions{Method: "bad method", BodyFactory: func() (io.ReadCloser, error) {
+		return &trackedUpload{Reader: strings.NewReader("x"), closed: &closed}, nil
+	}}
+	if _, err := c.execStreamOnce(t.Context(), auth.ProfileCredentials{}, opts); err == nil || closed.Load() != 1 {
+		t.Fatalf("malformed request leaked body: close=%d err=%v", closed.Load(), err)
+	}
+	openErr := errors.New("open rejected")
+	opts.BodyFactory = func() (io.ReadCloser, error) { return nil, openErr }
+	if _, err := c.execStreamOnce(t.Context(), auth.ProfileCredentials{}, opts); !errors.Is(err, openErr) {
+		t.Fatal(err)
 	}
 }
 

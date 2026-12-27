@@ -606,13 +606,19 @@ func (r digitalHumanVideoLedger) SumDigitalHumanMonthlyCostUSD(ctx context.Conte
 
 func (r digitalHumanVideoLedger) QueryDigitalHumanMonthlyLedger(ctx context.Context, provider string, monthStartUTC time.Time) (service.DigitalHumanMonthlyLedgerSnapshot, error) {
 	var snap service.DigitalHumanMonthlyLedgerSnapshot
-	err := r.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT SUM(estimated_cost_usd) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND estimated_cost_usd > 0), 0)
-		+ COALESCE((SELECT SUM(s.estimated_cost_usd) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.estimated_cost_usd > 0), 0),
-		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier='a1_latentsync'), 0)
-		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier='a1_latentsync'), 0),
-		COALESCE((SELECT COUNT(*) FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2 AND state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier <> 'a1_latentsync'), 0)
-		+ COALESCE((SELECT COUNT(*) FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id WHERE s.provider=$1 AND j.created_at >= $2 AND s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier <> 'a1_latentsync'), 0)`,
+	err := r.db.QueryRowContext(ctx, `SELECT jobs.cost + segments.cost, jobs.a1 + segments.a1, jobs.b1 + segments.b1
+	FROM (
+		SELECT COALESCE(SUM(estimated_cost_usd) FILTER (WHERE estimated_cost_usd > 0), 0) AS cost,
+			COUNT(*) FILTER (WHERE state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier='a1_latentsync') AS a1,
+			COUNT(*) FILTER (WHERE state IN ('pending','submitting','review') AND estimated_cost_usd <= 0 AND tier <> 'a1_latentsync') AS b1
+		FROM digital_human_video_jobs WHERE NOT is_segmented AND provider=$1 AND created_at >= $2
+	) jobs CROSS JOIN (
+		SELECT COALESCE(SUM(s.estimated_cost_usd) FILTER (WHERE s.estimated_cost_usd > 0), 0) AS cost,
+			COUNT(*) FILTER (WHERE s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier='a1_latentsync') AS a1,
+			COUNT(*) FILTER (WHERE s.state IN ('planned','submitted','review','generated') AND s.estimated_cost_usd <= 0 AND j.tier <> 'a1_latentsync') AS b1
+		FROM digital_human_video_segments s JOIN digital_human_video_jobs j ON j.id = s.parent_job_id
+		WHERE s.provider=$1 AND j.created_at >= $2
+	) segments`,
 		provider, monthStartUTC.UTC(),
 	).Scan(&snap.SettledUSD, &snap.InFlightA1, &snap.InFlightB1)
 	if err != nil {

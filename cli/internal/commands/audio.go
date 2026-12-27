@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -479,55 +478,28 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 	if strings.TrimSpace(*filePath) == "" {
 		return nil, errors.New("--model and --file <audio_path> are required (or pass --dry-run)")
 	}
-	sampleBytes, err := os.ReadFile(strings.TrimSpace(*filePath))
+	fields := map[string]string{"target_model": strings.TrimSpace(*targetModel), "provider": "dashscope"}
+	if normalizedScope != "" {
+		fields["scope"] = normalizedScope
+	}
+	if v := strings.TrimSpace(*name); v != "" {
+		fields["name"] = v
+	}
+	if v := strings.TrimSpace(*language); v != "" {
+		fields["language"] = v
+	}
+	if v := strings.TrimSpace(*sampleText); v != "" {
+		fields["text"] = v
+	}
+	opts, err := multipartRequest("/voices", fields, multipartFile{field: "file", path: strings.TrimSpace(*filePath), maxBytes: 10 << 20})
 	if err != nil {
 		return nil, fmt.Errorf("read audio sample %q: %w", *filePath, err)
 	}
-	if len(sampleBytes) == 0 {
-		return nil, errors.New("audio sample file is empty")
-	}
-	if len(sampleBytes) > 10<<20 {
-		return nil, errors.New("audio sample file exceeds 10 MiB limit")
-	}
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("target_model", strings.TrimSpace(*targetModel))
-	_ = mw.WriteField("provider", "dashscope")
-	if normalizedScope != "" {
-		_ = mw.WriteField("scope", normalizedScope)
-	}
-	if v := strings.TrimSpace(*name); v != "" {
-		_ = mw.WriteField("name", v)
-	}
-	if v := strings.TrimSpace(*language); v != "" {
-		_ = mw.WriteField("language", v)
-	}
-	if v := strings.TrimSpace(*sampleText); v != "" {
-		_ = mw.WriteField("text", v)
-	}
-	part, err := mw.CreateFormFile("file", filepath.Base(*filePath))
-	if err != nil {
-		return nil, fmt.Errorf("create multipart audio field: %w", err)
-	}
-	if _, err := part.Write(sampleBytes); err != nil {
-		return nil, fmt.Errorf("write multipart audio bytes: %w", err)
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("finalize multipart form: %w", err)
-	}
-
-	key, err := ensureIdempotencyKey(*idempKey)
+	opts.IdempotencyKey, err = ensureIdempotencyKey(*idempKey)
 	if err != nil {
 		return nil, err
 	}
-	raw, _, err := api.doJSON(ctx, client.RequestOptions{
-		Method:         http.MethodPost,
-		Path:           "/voices",
-		Body:           buf.Bytes(),
-		ContentType:    mw.FormDataContentType(),
-		IdempotencyKey: key,
-	})
+	raw, _, err := api.doJSON(ctx, opts)
 	return raw, err
 }
 

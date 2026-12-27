@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -93,6 +94,32 @@ func (r *cliOAuthRepository) ReconcileCLI(ctx context.Context, k service.CLIPaid
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// CompactExpiredCLIIdempotencyPayloads keeps the permanent claim and a valid
+// JSON receipt. A NULL body would look like a pending operation to audio and
+// director replays. Never reclaim keys, even when the original payload expires.
+func (r *cliOAuthRepository) CompactExpiredCLIIdempotencyPayloads(ctx context.Context, olderThan time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 || olderThan.IsZero() {
+		return 0, nil
+	}
+	res, err := r.db.ExecContext(ctx, `WITH expired AS (
+		SELECT user_id, grant_id, operation, key_hash
+		FROM cli_idempotency_keys
+		WHERE expires_at < $1 AND expires_at < CURRENT_TIMESTAMP
+			AND status IN ('completed', 'failed')
+			AND response_body IS NOT NULL AND pg_column_size(response_body) >= 4096
+		ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED
+	)
+	UPDATE cli_idempotency_keys AS k
+	SET response_body = jsonb_build_object('payload_compacted', true, 'status', k.status, 'resource_id', k.resource_id)
+	FROM expired e
+	WHERE (k.user_id, k.grant_id, k.operation, k.key_hash) = (e.user_id, e.grant_id, e.operation, e.key_hash)`,
+		olderThan.UTC(), min(batchSize, 1000))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // balance already excludes active holds. Ignore expired bonus buckets even

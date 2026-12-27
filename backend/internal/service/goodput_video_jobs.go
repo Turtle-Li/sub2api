@@ -281,7 +281,7 @@ func (s *OpenAIGatewayService) invalidateGoodPutWallet(ctx context.Context, user
 	}
 }
 
-func (s *OpenAIGatewayService) reconcileGoodPutVideo(ctx context.Context) {
+func (s *OpenAIGatewayService) reconcileGoodPutVideo(ctx context.Context) (archive *studioArchiveTask) {
 	repo := s.goodPutVideoJobs()
 	if repo == nil || !runtimegate.SharedWorkAllowed() {
 		return
@@ -322,22 +322,28 @@ func (s *OpenAIGatewayService) reconcileGoodPutVideo(ctx context.Context) {
 	}
 	switch {
 	case task.Completed():
-		if job.APIKeyID == VideoStudioWalletSlot && job.StudioRequestID != "" {
-			posterCtx, src := WatchStudioPosterSource(ctx)
-			s.BindGoodPutStudioPoster(posterCtx, account, task)
-			defer s.CaptureVideoStudioPoster(ctx, VideoStudioJob{ID: job.StudioRequestID, UserID: job.UserID, GroupID: job.GroupID, KeyID: job.APIKeyID, Model: job.Model, Receipt: job.PublicID, Status: "completed", CreatedAt: job.CreatedAt}, src, s.studioMediaWriter())
-		}
+		var applied bool
+		state := "completed"
 		if seconds := task.BillableSeconds(job.Model, job.Seconds, job.Resolution); seconds > 0 {
-			applied, err := repo.CompleteGoodPutVideoJob(ctx, job.ID, seconds)
-			s.afterDurableVideoFinish(ctx, *job, "completed", applied, err)
+			applied, err = repo.CompleteGoodPutVideoJob(ctx, job.ID, seconds)
 		} else {
-			applied, err := repo.ReviewGoodPutVideoJob(ctx, job.ID, GoodPutReviewUsageUnverified)
-			s.afterDurableVideoFinish(ctx, *job, "review", applied, err)
+			state = "review"
+			applied, err = repo.ReviewGoodPutVideoJob(ctx, job.ID, GoodPutReviewUsageUnverified)
+		}
+		s.afterDurableVideoFinish(ctx, *job, state, applied, err)
+		// A metering review may be polled again after a failed archive even
+		// though the durable review transition is already committed.
+		reviewed := job.State == "review" && job.ReviewReason == GoodPutReviewUsageUnverified
+		if err == nil && (applied || reviewed) && job.APIKeyID == VideoStudioWalletSlot && job.StudioRequestID != "" {
+			posterCtx, src := WatchStudioPosterSource(ctx)
+			s.BindGoodPutStudioPoster(posterCtx, studioArchiveAccount(account), task)
+			return studioArchiveFor(job, src)
 		}
 	case task.state == "failed":
 		task.LogFailure(job.Model, job.AccountID)
 		s.finishDurableVideo(context.WithValue(ctx, goodPutFailureDetailKey{}, task.FailureDetail()), repo, *job, "failed")
 	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) finishDurableVideo(ctx context.Context, repo DurableVideoJobRepository, job DurableVideoJob, state string) {
@@ -365,14 +371,22 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 		return
 	}
 	var stops []func()
+	var archives *studioArchiveQueue
+	startPoll := func(poll func(context.Context) *studioArchiveTask) {
+		if archives == nil {
+			// Leave two of the four shared capture slots for interactive work.
+			archives = s.newStudioArchiveQueue(2, 32)
+		}
+		stops = append(stops, startVideoReconciliation(archives.afterPoll(poll)))
+	}
 	if s.museStudioLedger() != nil {
-		stops = append(stops, startVideoReconciliation(s.reconcileMuseStudioWallet))
+		startPoll(s.reconcileMuseStudioWallet)
 	}
 	if s.goodPutVideoJobs() != nil {
-		stops = append(stops, startVideoReconciliation(s.reconcileGoodPutVideo))
+		startPoll(s.reconcileGoodPutVideo)
 	}
 	if s.workBuddyVideoJobs() != nil {
-		stops = append(stops, startVideoReconciliation(s.reconcileWorkBuddyVideo))
+		startPoll(s.reconcileWorkBuddyVideo)
 	}
 	if s.ccVideoJobs() != nil {
 		stops = append(stops, s.startCCVideoReconciliation())
@@ -386,6 +400,9 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 	s.stopDurableVideo = func() {
 		for _, stop := range stops {
 			stop()
+		}
+		if archives != nil {
+			archives.stop()
 		}
 	}
 }

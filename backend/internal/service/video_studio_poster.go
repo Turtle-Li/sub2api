@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
@@ -37,6 +39,114 @@ const (
 )
 
 var studioPosterSlots = make(chan struct{}, 4)
+var studioArchiveInFlight sync.Map // studio job IDs queued or running in this process
+
+// A poll returns only the verified download inputs. Returning unwinds the
+// account slot and receipt response before the queue can start a download.
+type studioArchiveTask struct {
+	job    VideoStudioJob
+	source StudioPosterSource
+}
+
+func studioArchiveFor(j *DurableVideoJob, src *StudioPosterSource) *studioArchiveTask {
+	if j.APIKeyID != VideoStudioWalletSlot || j.StudioRequestID == "" || src == nil || src.open == nil || src.receipt != j.PublicID {
+		return nil
+	}
+	return &studioArchiveTask{job: VideoStudioJob{
+		ID: j.StudioRequestID, UserID: j.UserID, GroupID: j.GroupID, KeyID: j.APIKeyID,
+		Model: j.Model, Receipt: j.PublicID, CreatedAt: j.CreatedAt, Status: "completed",
+	}, source: *src}
+}
+
+func studioArchiveAccount(a *Account) *Account {
+	snapshot := *a
+	snapshot.Credentials = maps.Clone(a.Credentials)
+	switch mapping := a.Credentials["model_mapping"].(type) {
+	case map[string]any:
+		snapshot.Credentials["model_mapping"] = maps.Clone(mapping)
+	case map[string]string:
+		snapshot.Credentials["model_mapping"] = maps.Clone(mapping)
+	}
+	if a.Proxy != nil {
+		proxy := *a.Proxy
+		snapshot.Proxy = &proxy
+	}
+	return &snapshot
+}
+
+// One queue per gateway lifecycle, shared by all three providers. The Redis
+// lease is still claimed only when a worker actually begins capture.
+type studioArchiveQueue struct {
+	mu      sync.Mutex
+	stopped bool
+	jobs    chan *studioArchiveTask
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+	done    chan struct{}
+}
+
+func (s *OpenAIGatewayService) newStudioArchiveQueue(workers, capacity int) *studioArchiveQueue {
+	ctx, cancel := context.WithCancel(context.Background())
+	q := &studioArchiveQueue{jobs: make(chan *studioArchiveTask, capacity), cancel: cancel, done: make(chan struct{})}
+	for range workers {
+		q.workers.Go(func() {
+			for task := range q.jobs {
+				if ctx.Err() == nil {
+					s.captureVideoStudioMedia(ctx, &task.job, &task.source, s.studioMediaWriter(), ctx)
+				}
+				studioArchiveInFlight.Delete(task.job.ID)
+			}
+		})
+	}
+	go func() {
+		q.workers.Wait()
+		close(q.done)
+	}()
+	return q
+}
+
+func (q *studioArchiveQueue) afterPoll(poll func(context.Context) *studioArchiveTask) func(context.Context) {
+	return func(ctx context.Context) {
+		if task := poll(ctx); task != nil {
+			q.submit(task)
+		}
+	}
+}
+
+func (q *studioArchiveQueue) submit(task *studioArchiveTask) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	id := task.job.ID
+	if q.stopped {
+		return false
+	}
+	if _, duplicate := studioArchiveInFlight.LoadOrStore(id, struct{}{}); duplicate {
+		return false
+	}
+	select {
+	case q.jobs <- task:
+		return true
+	default:
+		studioArchiveInFlight.Delete(id)
+		slog.Warn("video studio archive queue full", "job_id", id, "capacity", cap(q.jobs))
+		return false
+	}
+}
+
+func (q *studioArchiveQueue) stop() {
+	q.mu.Lock()
+	if !q.stopped {
+		q.stopped = true
+		q.cancel()
+		close(q.jobs)
+	}
+	q.mu.Unlock()
+	select {
+	case <-q.done:
+	case <-time.After(10 * time.Second):
+		slog.Warn("video studio archive shutdown timed out")
+	}
+}
 
 func (s *OpenAIGatewayService) SetMediaCloud(mc *MediaCloudService) {
 	if s == nil {
@@ -173,6 +283,12 @@ func (s *OpenAIGatewayService) CaptureVideoStudioPoster(ctx context.Context, j V
 // media archiving is enabled—persists the completed video and poster to COS so playback outlives
 // the short upstream download window. Updates *j in place when archive metadata or duration is recorded.
 func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *VideoStudioJob, src *StudioPosterSource, writer VideoStudioDurationWriter) int64 {
+	// Synchronous callers retain the original detached upload budget. Workers
+	// use their shutdown context for both transfer stages.
+	return s.captureVideoStudioMedia(ctx, j, src, writer, nil)
+}
+
+func (s *OpenAIGatewayService) captureVideoStudioMedia(ctx context.Context, j *VideoStudioJob, src *StudioPosterSource, writer VideoStudioDurationWriter, archiveRoot context.Context) int64 {
 	if !runtimegate.SharedWorkAllowed() || j == nil || src == nil || src.open == nil || src.receipt != j.Receipt {
 		return 0
 	}
@@ -260,7 +376,11 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 		jobSnapshot := *j
 		jobSnapshot.MediaProbe = nil
 		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte, probe *MediaStreamProbe) {
-			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 240*time.Second)
+			root := archiveRoot
+			if root == nil {
+				root = context.WithoutCancel(ctx)
+			}
+			archiveCtx, archiveCancel := context.WithTimeout(root, 240*time.Second)
 			defer archiveCancel()
 			snap := jobSnapshot
 			snap.MediaProbe = nil

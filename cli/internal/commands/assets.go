@@ -1,18 +1,13 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -318,38 +313,15 @@ ttapi image/video --ref / --ref-image / --ref-video without re-uploading.
 }
 
 func uploadDigitalAssetFile(ctx context.Context, api *apiHelper, assetID, slot, filePath, title string) (json.RawMessage, error) {
-	f, err := os.Open(filePath)
+	fields := map[string]string{"slot": slot}
+	if title != "" {
+		fields["title"] = title
+	}
+	opts, err := multipartRequest("/assets/"+url.PathEscape(assetID)+"/items", fields, multipartFile{field: "file", path: filePath})
 	if err != nil {
 		return nil, fmt.Errorf("open asset file %q: %w", filePath, err)
 	}
-	defer func() { _ = f.Close() }()
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("slot", slot); err != nil {
-		return nil, err
-	}
-	if title != "" {
-		if err := mw.WriteField("title", title); err != nil {
-			return nil, err
-		}
-	}
-	part, err := mw.CreateFormFile("file", filepath.Base(filePath))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return nil, fmt.Errorf("read asset file %q: %w", filePath, err)
-	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-	raw, _, err := api.doJSON(ctx, client.RequestOptions{
-		Method:      http.MethodPost,
-		Path:        "/assets/" + url.PathEscape(assetID) + "/items",
-		Body:        buf.Bytes(),
-		ContentType: mw.FormDataContentType(),
-	})
+	raw, _, err := api.doJSON(ctx, opts)
 	return raw, err
 }
 

@@ -2125,7 +2125,7 @@ func (r *mediaActivityRepository) reconcileBilledPendingVoices(ctx context.Conte
 
 var validMonthlyPartitionNameRe = regexp.MustCompile(`^media_activity_logs_\d{6}$`)
 
-func (r *mediaActivityRepository) execPartitionDDL(ctx context.Context, stmt string) error {
+func (r *mediaActivityRepository) withPartitionLockTimeout(ctx context.Context, work func(*sql.Tx) error) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -2134,10 +2134,126 @@ func (r *mediaActivityRepository) execPartitionDDL(ctx context.Context, stmt str
 	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1000ms'`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, stmt); err != nil {
+	if err := work(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *mediaActivityRepository) execPartitionDDL(ctx context.Context, statements ...string) error {
+	return r.withPartitionLockTimeout(ctx, func(tx *sql.Tx) error {
+		for _, stmt := range statements {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func expiredMediaMonth(name string, cutoff time.Time) bool {
+	if !validMonthlyPartitionNameRe.MatchString(name) {
+		return false
+	}
+	start, err := time.Parse("200601", strings.TrimPrefix(name, "media_activity_logs_"))
+	return err == nil && start.AddDate(0, 1, 0).Before(cutoff)
+}
+
+// Only consider ordinary tables in the parent's schema. Recheck the identity
+// and inheritance links under an exclusive lock before dropping an orphan.
+const mediaOrphanSQL = `SELECT c.oid, n.nspname, c.relname
+	FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+	JOIN pg_class p ON p.oid='media_activity_logs'::regclass AND p.relnamespace=c.relnamespace
+	WHERE c.relkind='r' AND NOT c.relispartition AND c.relowner=p.relowner
+	AND c.relname ~ '^media_activity_logs_[0-9]{6}$'
+	AND NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)`
+
+func (r *mediaActivityRepository) pruneMediaOrphans(ctx context.Context, cutoff time.Time) error {
+	rows, err := r.db.QueryContext(ctx, mediaOrphanSQL)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		oid          int64
+		schema, name string
+	}
+	var expired []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.oid, &c.schema, &c.name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if expiredMediaMonth(c.name, cutoff) {
+			expired = append(expired, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range expired {
+		table := pq.QuoteIdentifier(c.schema) + "." + pq.QuoteIdentifier(c.name)
+		err := r.withPartitionLockTimeout(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "LOCK TABLE ONLY "+table+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+			var safe bool
+			// A newly attached/replaced table, or one holding any retained
+			// activity, is not an expired orphan even if its name matches.
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+mediaOrphanSQL+`
+				AND c.oid=$1 AND c.oid=to_regclass($2))
+				AND NOT EXISTS (SELECT 1 FROM ONLY `+table+` WHERE created_at >= $3)`, c.oid, table, cutoff).Scan(&safe); err != nil {
+				return err
+			}
+			if !safe {
+				return errors.New("orphan identity or retention check failed")
+			}
+			_, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
+			return err
+		})
+		if err != nil {
+			slog.Warn("media_activity_drop_orphan_failed", "partition", c.name, "error", err)
+		} else {
+			slog.Warn("media_activity_dropped_orphan", "partition", c.name)
+		}
+	}
+	return nil
+}
+
+func (r *mediaActivityRepository) pruneMediaDefault(ctx context.Context, cutoff time.Time) error {
+	const batchSize, maxBatches = 1000, 5
+	// Count only one more than we can prune per pass, even after a long outage.
+	var count int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+		SELECT 1 FROM media_activity_logs_default WHERE created_at < $1 LIMIT $2
+	) expired`, cutoff, batchSize*maxBatches+1).Scan(&count); err != nil || count == 0 {
+		return err
+	}
+	var removed int64
+	defer func() { slog.Warn("media_activity_default_expired", "expired_at_least", count, "removed", removed) }()
+	for range maxBatches {
+		var n int64
+		err := r.withPartitionLockTimeout(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `WITH expired AS (
+				SELECT created_at,id FROM media_activity_logs_default WHERE created_at < $1
+				ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+			) DELETE FROM media_activity_logs_default d USING expired e
+			WHERE d.created_at=e.created_at AND d.id=e.id`, cutoff, batchSize)
+			if err != nil {
+				return err
+			}
+			n, err = res.RowsAffected()
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		removed += n
+		if n < batchSize || removed >= int64(count) {
+			break
+		}
+	}
+	return nil
 }
 
 // MaintainPartitions pre-creates the next 4 monthly partitions, drops monthly
@@ -2176,46 +2292,36 @@ func (r *mediaActivityRepository) MaintainPartitions(ctx context.Context, now ti
 	}
 
 	cutoff := now.UTC().AddDate(0, 0, -keepDays)
-	rows, err := r.db.QueryContext(ctx, `SELECT c.relname
+	rows, err := r.db.QueryContext(ctx, `SELECT c.relname, n.nspname
 		FROM pg_inherits i
-		JOIN pg_class p ON p.oid = i.inhparent
 		JOIN pg_class c ON c.oid = i.inhrelid
-		WHERE p.relname = 'media_activity_logs'`)
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE i.inhparent = 'media_activity_logs'::regclass`)
 	if err != nil {
 		return err
 	}
 	var toDrop []string
 	for rows.Next() {
-		var name string
-		if rows.Scan(&name) != nil || !validMonthlyPartitionNameRe.MatchString(name) {
-			continue
+		var name, schema string
+		if err := rows.Scan(&name, &schema); err != nil {
+			_ = rows.Close()
+			return err
 		}
-		ym := strings.TrimPrefix(name, "media_activity_logs_")
-		partStart, parseErr := time.Parse("200601", ym)
-		if parseErr != nil {
-			continue
-		}
-		partEnd := partStart.AddDate(0, 1, 0)
-		if partEnd.Before(cutoff) {
-			toDrop = append(toDrop, name)
+		if expiredMediaMonth(name, cutoff) {
+			toDrop = append(toDrop, pq.QuoteIdentifier(schema)+"."+pq.QuoteIdentifier(name))
 		}
 	}
-	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	for _, name := range toDrop {
-		if !validMonthlyPartitionNameRe.MatchString(name) {
-			continue
-		}
-		// Detach first under bounded lock_timeout, then drop so no long-lived table DELETE or WAL bloat occurs.
-		if err := r.execPartitionDDL(ctx, fmt.Sprintf(`ALTER TABLE media_activity_logs DETACH PARTITION %s`, name)); err != nil {
+		if err := r.execPartitionDDL(ctx,
+			"ALTER TABLE media_activity_logs DETACH PARTITION "+name,
+			"DROP TABLE IF EXISTS "+name); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return err
 			}
-			lastErr = err
-			slog.Warn("media_activity_detach_partition_failed", "partition", name, "error", err)
-			continue
-		}
-		if err := r.execPartitionDDL(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, name)); err != nil {
 			lastErr = err
 			slog.Warn("media_activity_drop_partition_failed", "partition", name, "error", err)
 		}
@@ -2225,6 +2331,12 @@ func (r *mediaActivityRepository) MaintainPartitions(ctx context.Context, now ti
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM media_activity_hourly WHERE bucket_hour < $1`, cutoff); err != nil {
 		lastErr = err
 		slog.Warn("media_activity_prune_hourly_failed", "error", err)
+	}
+	if err := r.pruneMediaOrphans(ctx, cutoff); err != nil {
+		slog.Warn("media_activity_scan_orphans_failed", "error", err)
+	}
+	if err := r.pruneMediaDefault(ctx, cutoff); err != nil {
+		slog.Warn("media_activity_prune_default_failed", "error", err)
 	}
 	return lastErr
 }
