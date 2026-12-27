@@ -117,7 +117,7 @@ func TestCanvasReadBindAndSaveVerifyAllMediaSlots(t *testing.T) {
 	require.Equal(t, http.StatusConflict, bind(a, 4, 2))
 	require.Equal(t, http.StatusConflict, bind(a, 5, 0))
 	require.Equal(t, http.StatusConflict, bind(a, 5, service.CanvasContinuationVersion))
-	require.Equal(t, http.StatusBadRequest, bind(a, 5, service.CanvasAudioVersion+1))
+	require.Equal(t, http.StatusBadRequest, bind(a, 5, service.CanvasCharacterVersion+1))
 	require.Equal(t, http.StatusNotFound, bind(group, 5, 2))
 	for _, test := range []struct {
 		node string
