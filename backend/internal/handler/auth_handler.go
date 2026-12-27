@@ -510,7 +510,13 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.GetProfile(c.Request.Context(), subject.UserID)
+	var user *service.User
+	var err error
+	if authenticated := middleware2.AuthenticatedJWTUser(c, subject.UserID); authenticated != nil {
+		user, err = h.userService.ProfileFromAuthUser(c.Request.Context(), authenticated)
+	} else {
+		user, err = h.userService.GetProfile(c.Request.Context(), subject.UserID)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

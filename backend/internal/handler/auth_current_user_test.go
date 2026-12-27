@@ -3,17 +3,71 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type currentUserJWTRepo struct {
+	userHandlerRepoStub
+	reads, avatars, bonusReads int
+}
+
+func (r *currentUserJWTRepo) GetByID(ctx context.Context, id int64) (*service.User, error) {
+	r.reads++
+	u, err := r.userHandlerRepoStub.GetByID(ctx, id)
+	u.AvatarURL = ""
+	return u, err
+}
+
+func (r *currentUserJWTRepo) GetUserAvatar(ctx context.Context, id int64) (*service.UserAvatar, error) {
+	r.avatars++
+	return r.userHandlerRepoStub.GetUserAvatar(ctx, id)
+}
+
+func (r *currentUserJWTRepo) GetActiveBonusBuckets(context.Context, int64) ([]service.UserBonusBucket, error) {
+	r.bonusReads++
+	return []service.UserBonusBucket{{RemainingAmount: 12.5}}, nil
+}
+
+func TestAuthHandlerGetCurrentUserJWTLoadsProfileOnce(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "jwt-profile-test-secret-32-bytes"
+	cfg.JWT.AccessTokenExpireMinutes = 60
+	repo := &currentUserJWTRepo{userHandlerRepoStub: userHandlerRepoStub{user: &service.User{
+		ID: 31, Email: "profile@example.com", Status: service.StatusActive, Role: service.RoleUser,
+		AvatarURL: "https://cdn.example.com/me.png", AvatarSource: "remote_url",
+	}}}
+	auth := service.NewAuthService(nil, repo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &AuthHandler{userService: service.NewUserService(repo, nil, nil, nil)}
+	token, err := auth.GenerateToken(context.Background(), repo.user)
+	require.NoError(t, err)
+	r := gin.New()
+	r.GET("/auth/me", gin.HandlerFunc(middleware2.NewJWTAuthMiddleware(auth, h.userService, nil, nil)), h.GetCurrentUser)
+	req := httptest.NewRequest("GET", "/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, 1, repo.reads)
+	require.Equal(t, 1, repo.avatars)
+	require.Equal(t, 1, repo.bonusReads)
+	var resp struct{ Data map[string]any }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, repo.user.AvatarURL, resp.Data["avatar_url"])
+	require.Equal(t, 12.5, resp.Data["bonus_balance"])
+	require.NotEmpty(t, resp.Data["last_active_at"])
+	require.Equal(t, config.RunModeStandard, resp.Data["run_mode"])
+}
 
 func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -21,9 +75,9 @@ func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T
 	verifiedAt := time.Date(2026, 4, 20, 8, 30, 0, 0, time.UTC)
 	repo := &userHandlerRepoStub{
 		user: &service.User{
-			ID:           31,
-			Email:        "me@example.com",
-			Username:     "linuxdo-handle",
+			ID:            31,
+			Email:         "me@example.com",
+			Username:      "linuxdo-handle",
 			Role:          service.RoleUser,
 			Status:        service.StatusActive,
 			CanCreateTeam: true,

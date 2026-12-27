@@ -113,6 +113,58 @@ func scanDigitalAsset(scanner interface{ Scan(dest ...any) error }) (service.Dig
 	return rec, nil
 }
 
+// Share the exact DML predicates with the list preflight. A tombstoned
+// public_id cannot be reinserted (ON CONFLICT DO NOTHING).
+const missingPersonalVoice = `FROM user_custom_voices ucv
+		WHERE ucv.user_id = $1
+		  AND ucv.team_id IS NULL
+		  AND ucv.deleted_at IS NULL
+		  AND NOT EXISTS (
+			  SELECT 1 FROM digital_assets da
+			  WHERE da.source_kind = 'custom_voice'
+			    AND da.source_ref_id = ucv.public_id
+			    AND da.deleted_at IS NULL
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM digital_assets existing
+		      WHERE existing.public_id = 'da_v_' || regexp_replace(ucv.public_id, '^cv_', '')
+		  )`
+
+const changedPersonalVoice = `WHERE da.source_kind = 'custom_voice'
+		  AND da.source_ref_id = ucv.public_id
+		  AND da.owner_space = 'personal'
+		  AND da.owner_user_id = $1
+		  AND da.deleted_at IS NULL
+		  AND (
+			  ucv.deleted_at IS NOT NULL
+			  OR da.name IS DISTINCT FROM COALESCE(NULLIF(ucv.preferred_name, ''), ucv.public_id)
+			  OR da.description IS DISTINCT FROM COALESCE(ucv.description, '')
+			  OR da.status IS DISTINCT FROM CASE
+					WHEN ucv.status IN ('draft', 'processing', 'ready', 'disabled_locally', 'failed', 'deleted') THEN ucv.status
+					WHEN ucv.status IN ('pending', 'pending_reconcile') THEN 'processing'
+					ELSE 'ready'
+				END
+		  )`
+
+const deletedPersonalAssetShare = `WHERE das.asset_id = da.id
+		  AND da.owner_space = 'personal'
+		  AND da.owner_user_id = $1
+		  AND da.deleted_at IS NOT NULL
+		  AND das.revoked_at IS NULL`
+
+func reconcilePersonalVoicesOnRead(ctx context.Context, db *sql.DB, userID int64) error {
+	var needed bool
+	err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 `+missingPersonalVoice+`)
+		    OR EXISTS (SELECT 1 FROM digital_assets da, user_custom_voices ucv `+changedPersonalVoice+`)
+		    OR EXISTS (SELECT 1 FROM digital_asset_shares das, digital_assets da `+deletedPersonalAssetShare+`)
+	`, userID).Scan(&needed)
+	if err != nil || !needed {
+		return err
+	}
+	return syncUserPersonalVoicesToDigitalAssets(ctx, db, userID)
+}
+
 // syncUserPersonalVoicesToDigitalAssets ensures personal voices created via CLI/API
 // are always mirrored into digital_assets and stay in sync on rename/delete.
 func syncUserPersonalVoicesToDigitalAssets(ctx context.Context, q teamExecQueryer, userID int64) error {
@@ -151,16 +203,7 @@ func syncUserPersonalVoicesToDigitalAssets(ctx context.Context, q teamExecQuerye
 			),
 			ucv.created_at,
 			ucv.updated_at
-		FROM user_custom_voices ucv
-		WHERE ucv.user_id = $1
-		  AND ucv.team_id IS NULL
-		  AND ucv.deleted_at IS NULL
-		  AND NOT EXISTS (
-			  SELECT 1 FROM digital_assets da
-			  WHERE da.source_kind = 'custom_voice'
-			    AND da.source_ref_id = ucv.public_id
-			    AND da.deleted_at IS NULL
-		  )
+		`+missingPersonalVoice+`
 		ON CONFLICT (public_id) DO NOTHING
 	`, userID); err != nil {
 		return err
@@ -179,21 +222,7 @@ func syncUserPersonalVoicesToDigitalAssets(ctx context.Context, q teamExecQuerye
 		    deleted_at = ucv.deleted_at,
 		    updated_at = GREATEST(da.updated_at, ucv.updated_at)
 		FROM user_custom_voices ucv
-		WHERE da.source_kind = 'custom_voice'
-		  AND da.source_ref_id = ucv.public_id
-		  AND da.owner_space = 'personal'
-		  AND da.owner_user_id = $1
-		  AND da.deleted_at IS NULL
-		  AND (
-			  ucv.deleted_at IS NOT NULL
-			  OR da.name IS DISTINCT FROM COALESCE(NULLIF(ucv.preferred_name, ''), ucv.public_id)
-			  OR da.description IS DISTINCT FROM COALESCE(ucv.description, '')
-			  OR da.status IS DISTINCT FROM CASE
-					WHEN ucv.status IN ('draft', 'processing', 'ready', 'disabled_locally', 'failed', 'deleted') THEN ucv.status
-					WHEN ucv.status IN ('pending', 'pending_reconcile') THEN 'processing'
-					ELSE 'ready'
-				END
-		  )
+		`+changedPersonalVoice+`
 	`, userID); err != nil {
 		return err
 	}
@@ -202,11 +231,7 @@ func syncUserPersonalVoicesToDigitalAssets(ctx context.Context, q teamExecQuerye
 		UPDATE digital_asset_shares das
 		SET revoked_at = NOW()
 		FROM digital_assets da
-		WHERE das.asset_id = da.id
-		  AND da.owner_space = 'personal'
-		  AND da.owner_user_id = $1
-		  AND da.deleted_at IS NOT NULL
-		  AND das.revoked_at IS NULL
+		`+deletedPersonalAssetShare+`
 	`, userID)
 	return err
 }
@@ -392,7 +417,7 @@ func (r *TeamWorkspaceRepository) ListPersonalDigitalAssets(ctx context.Context,
 		return nil, service.ErrTeamForbidden
 	}
 	// Best-effort sync of user's personal custom voices into digital_assets.
-	_ = syncUserPersonalVoicesToDigitalAssets(ctx, r.db, userID)
+	_ = reconcilePersonalVoicesOnRead(ctx, r.db, userID)
 
 	query := `SELECT ` + digitalAssetSelectColumns + digitalAssetBaseFrom + `
 		WHERE da.owner_space = 'personal'
@@ -725,7 +750,7 @@ func (r *TeamWorkspaceRepository) ListUsableDigitalAssets(ctx context.Context, u
 	if userID <= 0 {
 		return nil, service.ErrTeamForbidden
 	}
-	_ = syncUserPersonalVoicesToDigitalAssets(ctx, r.db, userID)
+	_ = reconcilePersonalVoicesOnRead(ctx, r.db, userID)
 	items, err := r.listUsableDigitalAssets(ctx, userID, filter, nil)
 	if err != nil {
 		return nil, err

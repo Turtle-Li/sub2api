@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -15,16 +16,24 @@ type cleanupStep struct {
 	fn   func() error
 }
 
+// Leave room for a 15s billing Apply, fallback settlement, flush and close.
+const defaultCleanupTimeout = 35 * time.Second
+
 // newPhasedLifecycle lets background work wind down during a long handoff.
 // The join is itself a bounded phase-1 producer: a stuck worker must never
 // block HTTP shutdown or allow the settlement chain to close underneath it.
 func newPhasedLifecycle(background func(context.Context) []cleanupStep, cleanup func(context.Context, bool, cleanupStep) error) *AppLifecycle {
+	return newPhasedLifecycleWithTimeout(defaultCleanupTimeout, background, cleanup)
+}
+
+func newPhasedLifecycleWithTimeout(cleanupTimeout time.Duration, background func(context.Context) []cleanupStep, cleanup func(context.Context, bool, cleanupStep) error) *AppLifecycle {
 	var stopOnce, cleanupOnce sync.Once
 	var stopErr, cleanupErr error
 	stop := func() {
 		stopOnce.Do(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 			defer cancel()
+			defer monitorCleanupPhase(ctx, "background")()
 			steps := background(ctx)
 			errs := make([]error, len(steps))
 			var wg sync.WaitGroup
@@ -41,7 +50,7 @@ func newPhasedLifecycle(background func(context.Context) []cleanupStep, cleanup 
 	}
 	return &AppLifecycle{StopBackground: stop, Cleanup: func(ingressDrained bool) error {
 		cleanupOnce.Do(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 			defer cancel()
 			cleanupErr = cleanup(ctx, ingressDrained, cleanupStep{"StopBackground", func() error {
 				stop()
@@ -50,6 +59,32 @@ func newPhasedLifecycle(background func(context.Context) []cleanupStep, cleanup 
 		})
 		return cleanupErr
 	}}
+}
+
+// Each phase shares the original deadline. Warn while a slow phase is still
+// running so operators can tell which work is consuming the final seconds.
+func monitorCleanupPhase(ctx context.Context, phase string) func() {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return func() {}
+	}
+	warn := func() {
+		slog.Warn("shutdown phase approaching deadline", "phase", phase, "remaining_budget", max(time.Until(deadline), 0))
+	}
+	var timer *time.Timer
+	if delay := time.Until(deadline) - 5*time.Second; delay > 0 {
+		timer = time.AfterFunc(delay, warn)
+	} else if ctx.Err() == nil {
+		warn()
+	}
+	return func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		if time.Until(deadline) <= 0 {
+			slog.Warn("shutdown phase exhausted cleanup budget", "phase", phase, "remaining_budget", time.Duration(0))
+		}
+	}
 }
 
 // executePhasedCleanup executes the strict causal shutdown sequence under ctx:
@@ -93,10 +128,11 @@ func executePhasedCleanup(
 		mu.Unlock()
 	}
 
-	runParallelBounded := func(steps []cleanupStep) bool {
+	runParallelBounded := func(phase string, steps []cleanupStep) bool {
 		if len(steps) == 0 {
 			return true
 		}
+		defer monitorCleanupPhase(ctx, phase)()
 		if ctx.Err() != nil {
 			markSkipped(steps)
 			return false
@@ -140,6 +176,7 @@ func executePhasedCleanup(
 	}
 
 	runSequentialBounded := func(steps []cleanupStep) bool {
+		defer monitorCleanupPhase(ctx, "infrastructure")()
 		for i, step := range steps {
 			if ctx.Err() != nil {
 				markSkipped(steps[i:])
@@ -168,7 +205,7 @@ func executePhasedCleanup(
 		return true
 	}
 
-	producersDone := runParallelBounded(producerSteps)
+	producersDone := runParallelBounded("producers", producerSteps)
 	if !ingressDrained {
 		recordFailure("IngressDrain", fmt.Errorf("HTTP/WebSocket ingress drain did not complete within budget; refusing to close settlement consumers and infra"))
 		markSkipped(usageConsumerSteps)
@@ -178,10 +215,10 @@ func executePhasedCleanup(
 		markSkipped(usageConsumerSteps)
 		markSkipped(flushSteps)
 		markSkipped(infraSteps)
-	} else if !runParallelBounded(usageConsumerSteps) {
+	} else if !runParallelBounded("usage", usageConsumerSteps) {
 		markSkipped(flushSteps)
 		markSkipped(infraSteps)
-	} else if !runParallelBounded(flushSteps) {
+	} else if !runParallelBounded("flush", flushSteps) {
 		markSkipped(infraSteps)
 	} else {
 		runSequentialBounded(infraSteps)

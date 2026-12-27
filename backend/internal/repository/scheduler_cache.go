@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -32,6 +33,7 @@ const (
 	schedulerAccountRetiredPrefix  = "sched:acc:retired:"
 	schedulerActivePrefix          = "sched:active:"
 	schedulerReadyPrefix           = "sched:ready:"
+	schedulerBindingRevisionKey    = "sched:empty:binding-rev"
 	schedulerVersionPrefix         = "sched:ver:"
 	schedulerEpochPrefix           = "sched:epoch:"
 	schedulerRetiredPrefix         = "sched:retired:"
@@ -51,6 +53,8 @@ const (
 	// snapshotGraceTTLSeconds 旧快照过期的宽限期（秒）。
 	// 替代立即 DEL，让正在读取旧版本的 reader 有足够时间完成 ZRANGE。
 	snapshotGraceTTLSeconds = 60
+	snapshotStagingTTL      = 10 * time.Minute
+	snapshotEmptyTTL        = 20 * time.Second
 
 	// schedulerSnapshotCacheMaxAge 是进程内快照缓存条目的直接复用时长，与 outbox_lag_rebuild_seconds 默认 10 秒的陈旧容忍度相同。
 	// 未推进修订号的精简记录改写在本进程的可见延迟不超过该时长与 schedulerSnapshotCacheStaleGrace 之和（另加一次加载耗时）。
@@ -152,12 +156,29 @@ redis.call('SET', KEYS[5], ARGV[1])
 return 1
 `)
 
+// Capture the active version and revisions in the epoch round trip, before
+// the database load. A late empty result must not mask a newer group binding.
+func schedulerWriteTokenScript(epochScript string) *redis.Script {
+	return redis.NewScript(`
+local function checkEpoch()
+` + epochScript + `
+end
+local epoch = checkEpoch()
+if epoch < 1 then return {epoch, ''} end
+local tags = {}
+for i = 5, #KEYS do
+    tags[#tags + 1] = redis.call('GET', KEYS[i]) or ''
+end
+return {epoch, table.concat(tags, ':')}
+`)
+}
+
 var (
 	// epoch 标识 bucket writer 的代际，retired key 是持久退休标记。
 	// Capture、allocate、activate 都在 Lua 内同时校验两者：-1 表示已退休，-2 表示 epoch 无效或与 token 代际不匹配；
 	// allocate 与 activate 的双重校验可拦截快照写入期间发生的 Retire。
 	// Retire 仅在首次退休时推进 epoch，Reopen 只清除标记并沿用该代际，因此重复调用保持幂等。
-	captureBucketWriteTokenScript = redis.NewScript(`
+	captureBucketWriteTokenScript = schedulerWriteTokenScript(`
 if redis.call('EXISTS', KEYS[2]) == 1 then
     return -1
 end
@@ -214,7 +235,7 @@ redis.call('DEL', KEYS[4], KEYS[5])
 return currentEpoch
 `)
 
-	reopenBucketScript = redis.NewScript(`
+	reopenBucketScript = schedulerWriteTokenScript(`
 local currentEpochRaw = redis.call('GET', KEYS[1])
 local currentEpoch = tonumber(currentEpochRaw)
 local retiredEpochRaw = redis.call('GET', KEYS[2])
@@ -267,11 +288,13 @@ return 0
 	// KEYS[4] = snapshotKey   (新写入的快照 key)
 	// KEYS[5] = epochKey
 	// KEYS[6] = retiredKey
+	// KEYS[7..] = metadata and binding revisions for confirmed empty writes
 	// ARGV[1] = 新版本号字符串
 	// ARGV[2] = bucket 字符串 (用于 SADD)
 	// ARGV[3] = 快照 key 前缀 (用于构造旧快照 key)
 	// ARGV[4] = 宽限期 TTL 秒数
 	// ARGV[5] = writer epoch
+	// ARGV[6..7] = optional pre-query guard and empty TTL in seconds
 	//
 	// 返回 1 = 已激活, 0 = 版本过旧未激活
 	activateSnapshotScript = redis.NewScript(`
@@ -298,8 +321,21 @@ if currentActive ~= false then
 	end
 end
 
+if ARGV[6] then
+    local revisions = {}
+    for i = 7, #KEYS do
+        revisions[#revisions + 1] = redis.call('GET', KEYS[i]) or ''
+    end
+    local suffix = ':' .. table.concat(revisions, ':')
+    if (currentActive or '') .. suffix ~= ARGV[6] then
+        return -2
+    end
+    redis.call('SET', KEYS[2], 'empty:' .. ARGV[1] .. suffix, 'EX', ARGV[7])
+else
+    redis.call('PERSIST', KEYS[4])
+    redis.call('SET', KEYS[2], '1')
+end
 redis.call('SET', KEYS[1], ARGV[1])
-redis.call('SET', KEYS[2], '1')
 redis.call('SADD', KEYS[3], ARGV[2])
 
 if currentActive ~= false and currentActive ~= ARGV[1] then
@@ -319,6 +355,7 @@ type schedulerCache struct {
 	now func() time.Time
 
 	snapshotMu      sync.RWMutex
+	bindingHooks    sync.Once
 	snapshotEntries map[string]*schedulerSnapshotEntry
 	// snapshotLoads 合并同一 bucket、同一组 (active, 修订号) 的条目加载。
 	snapshotLoads singleflight.Group
@@ -386,6 +423,61 @@ func newSchedulerCacheWithChunkSizes(rdb *redis.Client, mgetChunkSize, writeChun
 	}
 }
 
+// WatchSchedulerBindings is installed at startup on the shared Ent client.
+// Binding writes enqueue an outbox event in the same transaction. Invalidate
+// negative hits before the caller returns, without waiting for the next poll.
+func (c *schedulerCache) WatchSchedulerBindings(accounts service.AccountRepository) {
+	repo, ok := accounts.(*accountRepository)
+	if !ok || repo == nil || repo.client == nil {
+		return
+	}
+	c.bindingHooks.Do(func() {
+		repo.client.AccountGroup.Use(c.bindingMutationHook)
+		repo.client.Group.Use(c.bindingMutationHook)
+	})
+}
+
+func (c *schedulerCache) InvalidateEmptySnapshots(ctx context.Context) error {
+	return c.rdb.Set(ctx, schedulerBindingRevisionKey, newSchedulerAccountMetaRevision(), 0).Err()
+}
+
+func (c *schedulerCache) bindingMutationHook(next dbent.Mutator) dbent.Mutator {
+	return dbent.MutateFunc(func(ctx context.Context, m dbent.Mutation) (dbent.Value, error) {
+		result, err := next.Mutate(ctx, m)
+		if err != nil {
+			return result, err
+		}
+		invalidate := func() {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), schedulerAccountMetaRevisionWriteTimeout)
+			defer cancel()
+			if err := c.InvalidateEmptySnapshots(writeCtx); err != nil {
+				slog.Warn("scheduler binding invalidation failed", "error", err)
+			}
+		}
+		tx, err := m.(interface{ Tx() (*dbent.Tx, error) }).Tx()
+		if err != nil {
+			invalidate()
+			return result, nil
+		}
+		// Ent runs one mutation hook per bulk row. Only the outermost commit
+		// hook sends a Redis command, and rollback never advances revisions.
+		type bindingCommitKey struct{}
+		tx.OnCommit(func(next dbent.Committer) dbent.Committer {
+			return dbent.CommitFunc(func(ctx context.Context, tx *dbent.Tx) error {
+				if ctx.Value(bindingCommitKey{}) != nil {
+					return next.Commit(ctx, tx)
+				}
+				if err := next.Commit(context.WithValue(ctx, bindingCommitKey{}, true), tx); err != nil {
+					return err
+				}
+				invalidate()
+				return nil
+			})
+		})
+		return result, nil
+	})
+}
+
 // GetSnapshot 读取 bucket 的激活快照，语义与返回账号的使用约束同 GetSnapshotValues。
 func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
 	values, hit, err := c.GetSnapshotValues(ctx, bucket)
@@ -413,6 +505,9 @@ func (c *schedulerCache) GetSnapshotValues(ctx context.Context, bucket service.S
 	}
 	if entry == nil {
 		return nil, false, nil
+	}
+	if len(entry.accounts) == 0 {
+		return []service.Account{}, true, nil
 	}
 	accounts, err := c.snapshotAccountsFromEntry(ctx, entry)
 	if err != nil {
@@ -449,12 +544,25 @@ func (c *schedulerCache) snapshotEntry(ctx context.Context, bucket service.Sched
 		}
 		revisions = append(revisions, revision)
 	}
+	// The expiring ready value is the negative marker. Every hit (including
+	// L1) validates it in the same MGET as active and revisions. No stale grace.
+	now := c.now()
+	if activeVal != "" && strings.HasPrefix(readyVal, "empty:") &&
+		readyVal == "empty:"+activeVal+":"+strings.Join(revisions, ":") {
+		if entry := c.lookupSnapshotEntry(bucketKey); entry != nil && entry.matches(activeVal, revisions, now) {
+			return entry, nil
+		}
+		entry := &schedulerSnapshotEntry{active: activeVal, revisions: revisions, loadedAt: now}
+		c.storeSnapshotEntry(bucketKey, entry)
+		return entry, nil
+	}
 	if readyVal != "1" || activeVal == "" {
 		c.dropSnapshotEntry(bucketKey)
 		return nil, nil
 	}
 
-	now := c.now()
+	// The last tag fences only empty reads, without evicting populated pools.
+	revisions = revisions[:len(revisions)-1]
 	if entry := c.lookupSnapshotEntry(bucketKey); entry != nil && entry.sameVersion(activeVal, revisions) {
 		age := now.Sub(entry.loadedAt)
 		if age >= 0 && age < schedulerSnapshotCacheMaxAge {
@@ -517,8 +625,8 @@ func (c *schedulerCache) loadSnapshotEntry(ctx context.Context, bucket service.S
 		return nil, err
 	}
 	if len(ids) == 0 {
-		// 空快照视为缓存未命中，触发数据库回退查询
-		// 这解决了新分组创建后立即绑定账号时的竞态条件问题
+		// A missing ZSET alone never proves emptiness: it could be an
+		// incomplete publish, encoding failure or a concurrent group binding.
 		c.dropSnapshotEntry(bucketKey)
 		return nil, nil
 	}
@@ -718,7 +826,7 @@ func (c *schedulerCache) dropSnapshotEntry(bucketKey string) {
 // mixed 模式再加 antigravity 平台的修订号。按平台判定失效依赖 bucket 成员只取自 bucket 平台
 // （mixed 模式另含开启混合调度的 antigravity 账号）；账号平台发生变化时，写入方另行写入全局修订号。
 func schedulerSnapshotTagKeys(bucket service.SchedulerBucket) []string {
-	keys := make([]string, 0, 5)
+	keys := make([]string, 0, 6)
 	keys = append(keys,
 		schedulerBucketKey(schedulerReadyPrefix, bucket),
 		schedulerBucketKey(schedulerActivePrefix, bucket),
@@ -728,7 +836,7 @@ func schedulerSnapshotTagKeys(bucket service.SchedulerBucket) []string {
 	if bucket.Mode == service.SchedulerModeMixed && bucket.Platform != service.PlatformAntigravity {
 		keys = append(keys, schedulerAccountMetaRevisionKeyForPlatform(service.PlatformAntigravity))
 	}
-	return keys
+	return append(keys, schedulerBindingRevisionKey)
 }
 
 // schedulerAccountMetaRevisionKeyForPlatform 返回平台修订号的键；平台为空时返回全局修订号的键。
@@ -753,17 +861,45 @@ func schedulerCacheOptionalString(value any) (string, error) {
 }
 
 func (c *schedulerCache) CaptureBucketWriteToken(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerBucketWriteToken, error) {
-	result, err := captureBucketWriteTokenScript.Run(ctx, c.rdb, []string{
-		schedulerBucketKey(schedulerEpochPrefix, bucket),
-		schedulerBucketKey(schedulerRetiredPrefix, bucket),
-	}).Int64()
+	token, _, err := c.CaptureBucketWriteGuard(ctx, bucket)
+	return token, err
+}
+
+func (c *schedulerCache) CaptureBucketWriteGuard(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerBucketWriteToken, string, error) {
+	return c.bucketWriteGuard(ctx, bucket, captureBucketWriteTokenScript)
+}
+
+func (c *schedulerCache) bucketWriteGuard(ctx context.Context, bucket service.SchedulerBucket, script *redis.Script) (service.SchedulerBucketWriteToken, string, error) {
+	keys := []string{schedulerBucketKey(schedulerEpochPrefix, bucket), schedulerBucketKey(schedulerRetiredPrefix, bucket), schedulerBucketSetKey}
+	keys = append(keys, schedulerSnapshotTagKeys(bucket)...)
+	prefix := fmt.Sprintf("%s%d:%s:%s:v", schedulerSnapshotPrefix, bucket.GroupID, bucket.Platform, bucket.Mode)
+	result, err := script.Run(ctx, c.rdb, keys, bucket.String(), prefix, snapshotGraceTTLSeconds).Slice()
 	if err != nil {
-		return service.SchedulerBucketWriteToken{}, err
+		return service.SchedulerBucketWriteToken{}, "", err
 	}
-	if err := schedulerBucketWriteResultError(result, bucket); err != nil {
-		return service.SchedulerBucketWriteToken{}, err
+	if len(result) != 2 {
+		return service.SchedulerBucketWriteToken{}, "", service.ErrSchedulerBucketWriteFenced
 	}
-	return service.SchedulerBucketWriteToken{Bucket: bucket, Epoch: result}, nil
+	epoch, ok := result[0].(int64)
+	guard, valid := result[1].(string)
+	if !ok || !valid {
+		return service.SchedulerBucketWriteToken{}, "", service.ErrSchedulerBucketWriteFenced
+	}
+	if err := schedulerBucketWriteResultError(epoch, bucket); err != nil {
+		return service.SchedulerBucketWriteToken{}, "", err
+	}
+	return service.SchedulerBucketWriteToken{Bucket: bucket, Epoch: epoch}, guard, nil
+}
+
+func (c *schedulerCache) SetConfirmedEmptySnapshot(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken, guard string) error {
+	if !token.ValidFor(bucket) || guard == "" {
+		return service.ErrSchedulerBucketWriteFenced
+	}
+	version, err := c.allocateSnapshotVersion(ctx, bucket, token)
+	if err != nil {
+		return err
+	}
+	return c.activateGuardedSnapshot(ctx, bucket, token, version, guard)
 }
 
 func (c *schedulerCache) RetireBucket(ctx context.Context, bucket service.SchedulerBucket) error {
@@ -785,21 +921,12 @@ func (c *schedulerCache) RetireBucket(ctx context.Context, bucket service.Schedu
 }
 
 func (c *schedulerCache) ReopenBucket(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerBucketWriteToken, error) {
-	snapshotKeyPrefix := fmt.Sprintf("%s%d:%s:%s:v", schedulerSnapshotPrefix, bucket.GroupID, bucket.Platform, bucket.Mode)
-	result, err := reopenBucketScript.Run(ctx, c.rdb, []string{
-		schedulerBucketKey(schedulerEpochPrefix, bucket),
-		schedulerBucketKey(schedulerRetiredPrefix, bucket),
-		schedulerBucketSetKey,
-		schedulerBucketKey(schedulerReadyPrefix, bucket),
-		schedulerBucketKey(schedulerActivePrefix, bucket),
-	}, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds).Int64()
-	if err != nil {
-		return service.SchedulerBucketWriteToken{}, err
-	}
-	if err := schedulerBucketWriteResultError(result, bucket); err != nil {
-		return service.SchedulerBucketWriteToken{}, err
-	}
-	return service.SchedulerBucketWriteToken{Bucket: bucket, Epoch: result}, nil
+	token, _, err := c.ReopenBucketWithGuard(ctx, bucket)
+	return token, err
+}
+
+func (c *schedulerCache) ReopenBucketWithGuard(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerBucketWriteToken, string, error) {
+	return c.bucketWriteGuard(ctx, bucket, reopenBucketScript)
 }
 
 func (c *schedulerCache) TryAcquireGroupLifecycleLease(ctx context.Context, groupID int64, ttl time.Duration) (service.SchedulerGroupLifecycleLease, bool, error) {
@@ -959,7 +1086,7 @@ func (c *schedulerCache) writeSnapshotMembers(ctx context.Context, bucket servic
 		return nil
 	}
 	snapshotKey := schedulerSnapshotKey(bucket, version)
-	pipe := c.rdb.Pipeline()
+	pipe := c.rdb.TxPipeline()
 	for start := 0; start < len(members); start += c.writeChunkSize {
 		end := start + c.writeChunkSize
 		if end > len(members) {
@@ -967,11 +1094,16 @@ func (c *schedulerCache) writeSnapshotMembers(ctx context.Context, bucket servic
 		}
 		pipe.ZAdd(ctx, snapshotKey, members[start:end]...)
 	}
+	pipe.Expire(ctx, snapshotKey, snapshotStagingTTL)
 	_, err := pipe.Exec(ctx)
 	return err
 }
 
 func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken, version string) error {
+	return c.activateGuardedSnapshot(ctx, bucket, token, version, "")
+}
+
+func (c *schedulerCache) activateGuardedSnapshot(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken, version, emptyGuard string) error {
 	snapshotKey := schedulerSnapshotKey(bucket, version)
 	// Phase 2: 原子 CAS 切换版本，同时再次校验退休状态与 writer epoch。
 	// Lua 脚本保证：仅当新版本 >= 当前激活版本时才切换 active 指针，
@@ -990,6 +1122,10 @@ func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket ser
 		schedulerBucketKey(schedulerRetiredPrefix, bucket),
 	}
 	args := []any{version, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds, token.Epoch}
+	if emptyGuard != "" {
+		keys = append(keys, schedulerSnapshotTagKeys(bucket)[2:]...)
+		args = append(args, emptyGuard, int64(snapshotEmptyTTL/time.Second))
+	}
 
 	result, err := activateSnapshotScript.Run(ctx, c.rdb, keys, args...).Int64()
 	if err != nil {

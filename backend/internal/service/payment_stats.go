@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"math"
@@ -9,9 +10,12 @@ import (
 	"strconv"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/lib/pq"
 )
 
 // --- Dashboard & Analytics ---
@@ -26,18 +30,27 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 
 	paidStatuses := []string{OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging}
 
-	orders, err := s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.StatusIn(paidStatuses...),
-			paymentorder.PaidAtGTE(since),
-		).
-		All(ctx)
+	var st *DashboardStats
+	var err error
+	if paymentAuditDialect(s.entClient) == dialect.Postgres {
+		st, err = s.postgresDashboardStats(ctx, since, todayStart, days, paidStatuses)
+	} else {
+		// SQLite fixtures do not support PostgreSQL grouping sets.
+		var orders []*dbent.PaymentOrder
+		orders, err = s.entClient.PaymentOrder.Query().
+			Where(paymentorder.StatusIn(paidStatuses...), paymentorder.PaidAtGTE(since)).
+			All(ctx)
+		if err == nil {
+			st = &DashboardStats{}
+			computeBasicStats(st, orders, todayStart)
+			st.DailySeries = buildDailySeries(orders, since, days)
+			st.PaymentMethods = buildMethodDistribution(orders)
+			st.TopUsers = buildTopUsers(orders)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-
-	st := &DashboardStats{}
-	computeBasicStats(st, orders, todayStart)
 
 	st.PendingOrders, err = s.entClient.PaymentOrder.Query().
 		Where(paymentorder.StatusEQ(OrderStatusPending)).
@@ -45,11 +58,103 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 	if err != nil {
 		return nil, err
 	}
+	return st, nil
+}
 
-	st.DailySeries = buildDailySeries(orders, since, days)
-	st.PaymentMethods = buildMethodDistribution(orders)
-	st.TopUsers = buildTopUsers(orders)
+// Match PaymentOrderCurrency: only strings, trimmed and uppercased, with
+// exactly three ASCII letters. Use the same session time zone as Ent's
+// timestamptz reads. The rolling first partial day counts towards totals but
+// isn't a point in the fixed-length series. Fetch emails only for winners,
+// using the first order ID for users who changed email during the window.
+const dashboardStatsSQL = `
+WITH paid AS (
+	SELECT id, user_id, payment_type, pay_amount, paid_at,
+	       to_char(paid_at, 'YYYY-MM-DD') AS day,
+	       CASE WHEN code ~ '^[A-Z]{3}$' THEN code ELSE $4 END AS currency
+	FROM payment_orders
+	CROSS JOIN LATERAL (
+		SELECT upper(translate(btrim(provider_snapshot->>'currency', $5), 'ıſ', 'is') COLLATE "C") AS code
+	) normalized
+	WHERE status = ANY($1) AND paid_at >= $2
+), totals AS (
+	SELECT currency, day, payment_type, user_id, min(id) AS first_order,
+	       count(*) AS n, sum(pay_amount) AS amount,
+	       count(*) FILTER (WHERE paid_at >= $3) AS today_n,
+	       coalesce(sum(pay_amount) FILTER (WHERE paid_at >= $3), 0) AS today_amount
+	FROM paid
+	GROUP BY GROUPING SETS ((currency), (currency, day), (currency, payment_type), (currency, user_id))
+), ranked AS (
+	SELECT *, row_number() OVER (PARTITION BY currency ORDER BY amount DESC, user_id) AS rank
+	FROM totals WHERE user_id IS NOT NULL
+)
+SELECT currency, day, payment_type, n, amount, today_n, today_amount, NULL::bigint AS uid, '' AS email
+FROM totals WHERE user_id IS NULL
+UNION ALL
+SELECT r.currency, NULL, NULL, r.n, r.amount, 0, 0, r.user_id, o.user_email
+FROM ranked r JOIN payment_orders o ON o.id = r.first_order
+WHERE r.rank <= $6
+ORDER BY currency, amount DESC, uid`
 
+func (s *PaymentService) postgresDashboardStats(ctx context.Context, since, todayStart time.Time, days int, statuses []string) (*DashboardStats, error) {
+	// strings.TrimSpace uses the Unicode White_Space property.
+	const spaces = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+	rows, err := s.entClient.QueryContext(ctx, dashboardStatsSQL, pq.Array(statuses), since, todayStart, payment.DefaultPaymentCurrency, spaces, topUsersLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	st := &DashboardStats{
+		TotalAmount: make(CurrencyAmounts), TodayAmount: make(CurrencyAmounts), AvgAmount: make(CurrencyAmounts),
+		DailySeries: buildDailySeries(nil, since, days), PaymentMethods: []PaymentMethodStat{}, TopUsers: make(TopUsersByCurrency),
+	}
+	daily := make(map[string]*DailyStats, days)
+	for i := range st.DailySeries {
+		daily[st.DailySeries[i].Date] = &st.DailySeries[i]
+	}
+	methods := make(map[string]*PaymentMethodStat)
+	for rows.Next() {
+		var currency, email string
+		var day, method sql.NullString
+		var n, todayN int
+		var amount, todayAmount float64
+		var userID sql.NullInt64
+		if err := rows.Scan(&currency, &day, &method, &n, &amount, &todayN, &todayAmount, &userID, &email); err != nil {
+			return nil, err
+		}
+		switch {
+		case day.Valid:
+			if d := daily[day.String]; d != nil {
+				d.Count += n
+				d.Amount[currency] = roundAmount(amount)
+			}
+		case method.Valid:
+			m := methods[method.String]
+			if m == nil {
+				m = &PaymentMethodStat{Type: method.String, Amount: make(CurrencyAmounts)}
+				methods[method.String] = m
+			}
+			m.Amount[currency] = roundAmount(amount)
+			m.Count += n
+		case userID.Valid:
+			st.TopUsers[currency] = append(st.TopUsers[currency], TopUserStat{UserID: userID.Int64, Email: email, Amount: roundAmount(amount)})
+		default:
+			st.TotalCount += n
+			st.TotalAmount[currency] = roundAmount(amount)
+			st.AvgAmount[currency] = roundAmount(amount / float64(n))
+			if todayN > 0 {
+				st.TodayCount += todayN
+				st.TodayAmount[currency] = roundAmount(todayAmount)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, m := range methods {
+		st.PaymentMethods = append(st.PaymentMethods, *m)
+	}
+	sort.Slice(st.PaymentMethods, func(i, j int) bool { return st.PaymentMethods[i].Type < st.PaymentMethods[j].Type })
 	return st, nil
 }
 

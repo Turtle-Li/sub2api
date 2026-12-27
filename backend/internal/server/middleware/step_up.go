@@ -130,10 +130,14 @@ func enforceStepUp(c *gin.Context, grantChecker stepUpGrantChecker, userReader s
 		return false
 	}
 
-	user, err := userReader.GetByID(c.Request.Context(), subject.UserID)
-	if err != nil {
-		AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to load user")
-		return false
+	user := AuthenticatedJWTUser(c, subject.UserID)
+	if user == nil {
+		var err error
+		user, err = userReader.GetByID(c.Request.Context(), subject.UserID)
+		if err != nil || user == nil {
+			AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to load user")
+			return false
+		}
 	}
 	if !user.TotpEnabled {
 		AbortWithError(c, 403, "STEP_UP_TOTP_NOT_ENABLED",

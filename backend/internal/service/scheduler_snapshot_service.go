@@ -52,8 +52,39 @@ type batchSeenKey struct {
 }
 
 type schedulerBucketWriteTask struct {
-	bucket SchedulerBucket
-	token  SchedulerBucketWriteToken
+	bucket     SchedulerBucket
+	token      SchedulerBucketWriteToken
+	emptyGuard string
+}
+
+// Only an empty DB result may use this path. A non-empty input that produces
+// no encodable account IDs must continue to miss and fall back to the DB.
+type schedulerEmptySnapshotWriter interface {
+	CaptureBucketWriteGuard(context.Context, SchedulerBucket) (SchedulerBucketWriteToken, string, error)
+	ReopenBucketWithGuard(context.Context, SchedulerBucket) (SchedulerBucketWriteToken, string, error)
+	SetConfirmedEmptySnapshot(context.Context, SchedulerBucket, SchedulerBucketWriteToken, string) error
+}
+
+type schedulerBindingInvalidator interface {
+	WatchSchedulerBindings(AccountRepository)
+	InvalidateEmptySnapshots(context.Context) error
+}
+
+func (s *SchedulerSnapshotService) prepareSnapshotWrite(ctx context.Context, bucket SchedulerBucket, reopen bool) (schedulerBucketWriteTask, error) {
+	task := schedulerBucketWriteTask{bucket: bucket}
+	var err error
+	if cache, ok := s.cache.(schedulerEmptySnapshotWriter); ok {
+		if reopen {
+			task.token, task.emptyGuard, err = cache.ReopenBucketWithGuard(ctx, bucket)
+		} else {
+			task.token, task.emptyGuard, err = cache.CaptureBucketWriteGuard(ctx, bucket)
+		}
+	} else if reopen {
+		task.token, err = s.cache.ReopenBucket(ctx, bucket)
+	} else {
+		task.token, err = s.cache.CaptureBucketWriteToken(ctx, bucket)
+	}
+	return task, err
 }
 
 type schedulerAccountQueryKey struct {
@@ -169,6 +200,9 @@ func NewSchedulerSnapshotService(
 	maxQPS := 0
 	if cfg != nil {
 		maxQPS = cfg.Gateway.Scheduling.DbFallbackMaxQPS
+	}
+	if observer, ok := cache.(schedulerBindingInvalidator); ok {
+		observer.WatchSchedulerBindings(accountRepo)
 	}
 	return &SchedulerSnapshotService{
 		cache:         cache,
@@ -312,10 +346,10 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 	ctx, cancel := s.withSharedFallbackTimeout(ctx)
 	defer cancel()
 
-	var writeToken SchedulerBucketWriteToken
+	var task schedulerBucketWriteTask
 	canPublish := false
 	if s.cache != nil {
-		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
+		prepared, err := s.prepareSnapshotWrite(ctx, bucket, false)
 		if err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
@@ -323,7 +357,7 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 				logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache publish token failed: bucket=%s err=%v", bucket.String(), err)
 			}
 		} else {
-			writeToken = token
+			task = prepared
 			canPublish = true
 		}
 	}
@@ -338,7 +372,7 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 	}
 
 	if s.cache != nil && canPublish {
-		if err := s.cache.SetSnapshot(ctx, bucket, writeToken, accounts); err != nil {
+		if err := s.setRebuildSnapshot(ctx, task, accounts, nil); err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
 			} else {
@@ -573,6 +607,15 @@ func (s *SchedulerSnapshotService) cleanupConsumedOutbox(parent context.Context,
 }
 
 func (s *SchedulerSnapshotService) handleOutboxEvent(ctx context.Context, event SchedulerOutboxEvent, seen map[batchSeenKey]struct{}) error {
+	// Also cover writes from older processes and raw SQL group operations.
+	// Invalidate before rebuild locks, even if the rebuild is busy or fails.
+	if event.EventType == SchedulerOutboxEventAccountGroupsChanged || event.EventType == SchedulerOutboxEventGroupChanged {
+		if cache, ok := s.cache.(schedulerBindingInvalidator); ok {
+			if err := cache.InvalidateEmptySnapshots(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	switch event.EventType {
 	case SchedulerOutboxEventAccountLastUsed:
 		return s.handleLastUsedEvent(ctx, event.Payload)
@@ -863,11 +906,11 @@ func (s *SchedulerSnapshotService) prepareGroupLifecycle(ctx context.Context, gr
 		buckets := schedulerBucketsForGroup(groupID)
 		plan.tasks = make([]schedulerBucketWriteTask, 0, len(buckets))
 		for _, bucket := range buckets {
-			token, err := s.cache.ReopenBucket(lifecycleCtx, bucket)
+			task, err := s.prepareSnapshotWrite(lifecycleCtx, bucket, true)
 			if err != nil {
 				return schedulerGroupLifecyclePlan{}, err
 			}
-			plan.tasks = append(plan.tasks, schedulerBucketWriteTask{bucket: bucket, token: token})
+			plan.tasks = append(plan.tasks, task)
 		}
 	} else {
 		registered := knownHistorical
@@ -1025,7 +1068,7 @@ func (s *SchedulerSnapshotService) prepareBucketWriteTasks(ctx context.Context, 
 	tasks := make([]schedulerBucketWriteTask, 0, len(buckets))
 	var firstErr error
 	for _, bucket := range buckets {
-		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
+		task, err := s.prepareSnapshotWrite(ctx, bucket, false)
 		if err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				continue
@@ -1035,7 +1078,7 @@ func (s *SchedulerSnapshotService) prepareBucketWriteTasks(ctx context.Context, 
 			}
 			continue
 		}
-		tasks = append(tasks, schedulerBucketWriteTask{bucket: bucket, token: token})
+		tasks = append(tasks, task)
 	}
 	return tasks, firstErr
 }
@@ -1113,6 +1156,11 @@ func (s *SchedulerSnapshotService) setRebuildSnapshot(
 	accounts []Account,
 	queries *schedulerAccountQueryCache,
 ) error {
+	if len(accounts) == 0 && task.emptyGuard != "" {
+		if cache, ok := s.cache.(schedulerEmptySnapshotWriter); ok {
+			return cache.SetConfirmedEmptySnapshot(ctx, task.bucket, task.token, task.emptyGuard)
+		}
+	}
 	writer, ok := s.cache.(schedulerSnapshotAccountIDWriter)
 	key, reusable := schedulerAccountQueryKeyForBucket(task.bucket)
 	if !ok || queries == nil || !reusable {
@@ -1342,11 +1390,11 @@ func (s *SchedulerSnapshotService) captureFullRebuildCanonicalTasks(ctx context.
 	}
 	tasks := make([]schedulerBucketWriteTask, 0, len(buckets))
 	for _, bucket := range buckets {
-		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
+		task, err := s.prepareSnapshotWrite(ctx, bucket, false)
 		if err != nil {
 			return nil, err
 		}
-		tasks = append(tasks, schedulerBucketWriteTask{bucket: bucket, token: token})
+		tasks = append(tasks, task)
 	}
 	return tasks, nil
 }

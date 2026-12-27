@@ -325,18 +325,26 @@ func (s *UserService) GetFirstAdmin(ctx context.Context) (*User, error) {
 
 // GetProfile 获取用户资料
 func (s *UserService) GetProfile(ctx context.Context, userID int64) (*User, error) {
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.GetAuthUserByID(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
+		return nil, err
 	}
-	normalizeLoadedUserTokenVersion(user)
-	if err := s.hydrateUserBonusBalance(ctx, user); err != nil {
+	return s.ProfileFromAuthUser(ctx, user)
+}
+
+// ProfileFromAuthUser adds profile-only data without modifying the JWT subject.
+func (s *UserService) ProfileFromAuthUser(ctx context.Context, authUser *User) (*User, error) {
+	if authUser == nil {
+		return nil, ErrUserNotFound
+	}
+	user := *authUser
+	if err := s.hydrateUserBonusBalance(ctx, &user); err != nil {
 		return nil, fmt.Errorf("get user bonus balance: %w", err)
 	}
-	if err := s.hydrateUserAvatar(ctx, user); err != nil {
+	if err := s.hydrateUserAvatar(ctx, &user); err != nil {
 		return nil, fmt.Errorf("get user avatar: %w", err)
 	}
-	return user, nil
+	return &user, nil
 }
 
 func (s *UserService) GetProfileIdentitySummaries(ctx context.Context, userID int64, user *User) (UserIdentitySummarySet, error) {
@@ -1055,13 +1063,25 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, req Chan
 	return nil
 }
 
-// GetByID 根据ID获取用户（管理员功能）
-func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
+// GetAuthUserByID always reads live security, group and membership data.
+func (s *UserService) GetAuthUserByID(ctx context.Context, id int64) (*User, error) {
 	user, err := s.userRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
+	if user == nil {
+		return nil, ErrUserNotFound
+	}
 	normalizeLoadedUserTokenVersion(user)
+	return user, nil
+}
+
+// GetByID 根据ID获取用户（管理员功能）
+func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
+	user, err := s.GetAuthUserByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.hydrateUserAvatar(ctx, user); err != nil {
 		return nil, fmt.Errorf("get user avatar: %w", err)
 	}
@@ -1107,7 +1127,7 @@ func (s *UserService) TouchLastActiveForUser(ctx context.Context, user *User) {
 		}
 	}
 
-	_, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(user.ID, 10), func() (any, error) {
+	touched, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(user.ID, 10), func() (any, error) {
 		latest := time.Now()
 		if v, ok := s.lastActiveTouchL1.Load(user.ID); ok {
 			if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
@@ -1122,10 +1142,13 @@ func (s *UserService) TouchLastActiveForUser(ctx context.Context, user *User) {
 			return nil, fmt.Errorf("touch user last active: %w", err)
 		}
 		s.lastActiveTouchL1.Store(user.ID, latest.Add(userLastActiveMinTouch))
-		return nil, nil
+		return latest, nil
 	})
 	if err != nil {
 		slog.Warn("touch user last active failed", "user_id", user.ID, "error", err)
+	} else if activeAt, ok := touched.(time.Time); ok {
+		// /auth/me reuses this request's user after a successful touch.
+		user.LastActiveAt = &activeAt
 	}
 }
 

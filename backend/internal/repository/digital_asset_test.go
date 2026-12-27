@@ -10,6 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDigitalAssetPersonalVoiceReadReconcilesOnlyChanges(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	for _, changed := range []bool{false, true, false} {
+		mock.ExpectQuery("SELECT EXISTS .*user_custom_voices.*OR EXISTS .*digital_assets da.*OR EXISTS .*digital_asset_shares").
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"needed"}).AddRow(changed))
+		if changed {
+			for _, statement := range []string{"INSERT INTO digital_assets", "UPDATE digital_assets da", "UPDATE digital_asset_shares das"} {
+				mock.ExpectExec(statement).WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+		}
+		require.NoError(t, reconcilePersonalVoicesOnRead(context.Background(), db, 7))
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
+}
+
 func TestTeamWorkspaceRepository_GetDigitalAssetForUser_EnforcesSpaceAndShareIsolation(t *testing.T) {
 	now := time.Now().UTC()
 	assetCols := []string{

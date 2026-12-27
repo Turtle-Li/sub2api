@@ -189,7 +189,7 @@ func validateJWTForAdmin(
 	}
 
 	// 从数据库获取用户
-	user, err := userService.GetByID(c.Request.Context(), claims.UserID)
+	user, err := userService.GetAuthUserByID(c.Request.Context(), claims.UserID)
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
@@ -229,6 +229,7 @@ func validateJWTForAdmin(
 	c.Set(string(ContextKeyUserRole), user.Role)
 	c.Set(ContextKeyAuthEmail, user.Email)
 	c.Set(ContextKeySessionID, claims.SessionID)
+	c.Set(jwtAuthUserKey, user)
 	c.Set("auth_method", "jwt")
 
 	return true
@@ -236,18 +237,25 @@ func validateJWTForAdmin(
 
 // 每次请求查库，未登记的管理动作默认拒绝。
 func authenticateScopedAdminRequest(c *gin.Context, key string, settings *service.SettingService, users *service.UserService, audit *service.AuditLogService) {
-	if settings == nil || users == nil {
-		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
-		recordAdminKeyRequest(c, audit, nil)
-		return
-	}
 	item, err := settings.AuthenticateScopedAdminKey(c.Request.Context(), key, SecurityClientIP(c))
 	defer func() { recordAdminKeyRequest(c, audit, item) }()
 	if err != nil {
-		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
+		if errors.Is(err, service.ErrScopedAdminKeyInvalid) {
+			AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
+		} else {
+			AbortWithError(c, 503, "SERVICE_UNAVAILABLE", "Admin authentication unavailable")
+		}
 		return
 	}
-	user, err := users.GetByID(c.Request.Context(), item.CreatedBy)
+	if users == nil {
+		AbortWithError(c, 503, "SERVICE_UNAVAILABLE", "Admin authentication unavailable")
+		return
+	}
+	user, err := users.GetAuthUserByID(c.Request.Context(), item.CreatedBy)
+	if err != nil && !errors.Is(err, service.ErrUserNotFound) {
+		AbortWithError(c, 503, "SERVICE_UNAVAILABLE", "Admin authentication unavailable")
+		return
+	}
 	if err != nil || user == nil || !user.IsActive() || !user.IsAdmin() {
 		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
 		return

@@ -77,9 +77,8 @@ func TestCharacterCardListScopedBatch(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	repo := NewTeamWorkspaceRepository(db, nil, nil)
-	for _, query := range []string{"INSERT INTO digital_assets", "UPDATE digital_assets da", "UPDATE digital_asset_shares das"} {
-		mock.ExpectExec(query).WithArgs(11).WillReturnResult(sqlmock.NewResult(0, 0))
-	}
+	mock.ExpectQuery("SELECT EXISTS .*user_custom_voices.*digital_asset_shares").
+		WithArgs(11).WillReturnRows(sqlmock.NewRows([]string{"needed"}).AddRow(false))
 	rows := sqlmock.NewRows(make([]string, 25))
 	now := time.Now()
 	for i, id := range []string{"da_cc_1", "da_cc_2"} {
@@ -111,9 +110,8 @@ func TestCharacterCardListEditorGrants(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	repo := NewTeamWorkspaceRepository(db, nil, nil)
-	for _, query := range []string{"INSERT INTO digital_assets", "UPDATE digital_assets da", "UPDATE digital_asset_shares das"} {
-		mock.ExpectExec(query).WithArgs(11).WillReturnResult(sqlmock.NewResult(0, 0))
-	}
+	mock.ExpectQuery("SELECT EXISTS .*user_custom_voices.*digital_asset_shares").
+		WithArgs(11).WillReturnRows(sqlmock.NewRows([]string{"needed"}).AddRow(false))
 	rows := sqlmock.NewRows(make([]string, 25))
 	now := time.Now()
 	rows.AddRow(1, "da_cc_admin", "character_card", "team", nil, "", 7, "T", 11, "Alice", "A", "", []byte("[]"), "", "", "draft", "native", "", []byte("{}"), now, now, "team", 0, "", "admin")

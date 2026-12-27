@@ -21,7 +21,19 @@ func NewJWTAuthMiddleware(
 }
 
 type jwtUserReader interface {
-	GetByID(ctx context.Context, id int64) (*service.User, error)
+	GetAuthUserByID(ctx context.Context, id int64) (*service.User, error)
+}
+
+const jwtAuthUserKey = "jwt_authenticated_user"
+
+// AuthenticatedJWTUser returns the read-only user verified for this request.
+func AuthenticatedJWTUser(c *gin.Context, userID int64) *service.User {
+	value, _ := c.Get(jwtAuthUserKey)
+	user, _ := value.(*service.User)
+	if user == nil || userID <= 0 || user.ID != userID {
+		return nil
+	}
+	return user
 }
 
 type userActivityToucher interface {
@@ -69,7 +81,7 @@ func jwtAuth(
 		}
 
 		// 从数据库获取最新的用户信息
-		user, err := userService.GetByID(c.Request.Context(), claims.UserID)
+		user, err := userService.GetAuthUserByID(c.Request.Context(), claims.UserID)
 		if err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {
 				AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
@@ -97,6 +109,7 @@ func jwtAuth(
 			return
 		}
 
+		c.Set(jwtAuthUserKey, user)
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:               user.ID,
 			Concurrency:          user.EffectiveConcurrency(),

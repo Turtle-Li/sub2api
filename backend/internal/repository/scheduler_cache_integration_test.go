@@ -8,9 +8,53 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSchedulerEmptyBindingInvalidatesAtCommit(t *testing.T) {
+	ctx := context.Background()
+	client := dbent.NewClient(dbent.Driver(integrationEntClient.Driver()))
+	cache := NewSchedulerCache(testRedis(t)).(*schedulerCache)
+	repo := NewAccountRepository(client, integrationDB, cache).(*accountRepository)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.DbFallbackEnabled = true
+	svc := service.NewSchedulerSnapshotService(cache, nil, repo, nil, cfg)
+	group := mustCreateGroup(t, client, &service.Group{Name: "empty-binding", Platform: service.PlatformOpenAI})
+	account := mustCreateAccount(t, client, &service.Account{Name: "empty-binding", Platform: group.Platform})
+	b := service.SchedulerBucket{GroupID: group.ID, Platform: group.Platform, Mode: service.SchedulerModeSingle}
+	list := func() []service.Account {
+		t.Helper()
+		got, _, err := svc.ListSchedulableAccounts(ctx, &group.ID, group.Platform, false)
+		require.NoError(t, err)
+		return got
+	}
+	require.Empty(t, list())
+	check := func(wantHit bool) {
+		t.Helper()
+		got, hit, err := cache.GetSnapshot(ctx, b)
+		require.NoError(t, err)
+		require.Equal(t, wantHit, hit)
+		require.Empty(t, got)
+	}
+	check(true)
+	token, guard, err := cache.CaptureBucketWriteGuard(ctx, b)
+	require.NoError(t, err)
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	require.NoError(t, repo.AddToGroup(dbent.NewTxContext(ctx, tx), account.ID, group.ID, 1))
+	check(true)
+	require.NoError(t, tx.Rollback())
+	check(true)
+	require.NoError(t, repo.BindGroups(ctx, account.ID, []int64{group.ID}))
+	check(false)
+	require.ErrorIs(t, cache.SetConfirmedEmptySnapshot(ctx, b, token, guard), service.ErrSchedulerBucketWriteFenced)
+	got := list()
+	require.Len(t, got, 1)
+	require.Equal(t, account.ID, got[0].ID)
+}
 
 func TestSchedulerCacheSnapshotUsesSlimMetadataButKeepsFullAccount(t *testing.T) {
 	ctx := context.Background()

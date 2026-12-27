@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -121,7 +122,7 @@ func scopedAdminIPAllowed(allowed []string, ip string) bool {
 	return false
 }
 func (s *SettingService) scopedAdminKeys() (ScopedAdminKeyRepository, error) {
-	if s.scopedAdminKeyRepo == nil {
+	if s == nil || s.scopedAdminKeyRepo == nil {
 		return nil, errors.New("管理密钥存储未配置")
 	}
 	return s.scopedAdminKeyRepo, nil
@@ -240,6 +241,8 @@ func (s *SettingService) DeleteScopedAdminKeyRecord(ctx context.Context, id stri
 	return r.DeleteScopedAdminKeyRecord(ctx, id, time.Now().UTC())
 }
 
+const scopedAdminKeyTouchInterval = time.Minute
+
 func (s *SettingService) AuthenticateScopedAdminKey(ctx context.Context, key, ip string) (*ScopedAdminKey, error) {
 	parts := strings.Split(key, "_")
 	if len(parts) != 4 || parts[0] != "adm" || parts[1] != "sc" || len(parts[2]) != 24 || len(parts[3]) != 64 {
@@ -251,16 +254,28 @@ func (s *SettingService) AuthenticateScopedAdminKey(ctx context.Context, key, ip
 	}
 	item, e := r.GetScopedAdminKey(ctx, parts[2])
 	if e != nil {
+		if errors.Is(e, ErrScopedAdminKeyNotFound) {
+			return nil, ErrScopedAdminKeyInvalid
+		}
+		return nil, e
+	}
+	if item == nil || !verifyScopedAdminKey(key, item.Hash) {
 		return nil, ErrScopedAdminKeyInvalid
 	}
-	if !verifyScopedAdminKey(key, item.Hash) {
-		return nil, ErrScopedAdminKeyInvalid
-	}
-	if !item.Enabled || item.RevokedAt != nil || (item.ExpiresAt != nil && !item.ExpiresAt.After(time.Now())) || !scopedAdminIPAllowed(item.AllowedIPs, ip) {
+	now := time.Now().UTC()
+	if !item.Enabled || item.RevokedAt != nil || (item.ExpiresAt != nil && !item.ExpiresAt.After(now)) || !scopedAdminIPAllowed(item.AllowedIPs, ip) {
 		return item, ErrScopedAdminKeyInvalid
 	}
-	if e = r.TouchScopedAdminKey(ctx, item.ID, item.Hash, item.UpdatedAt, ip, time.Now().UTC()); e != nil {
-		return nil, ErrScopedAdminKeyInvalid
+	if item.LastUsedAt == nil || item.LastUsedIP != ip || now.Sub(*item.LastUsedAt) >= scopedAdminKeyTouchInterval {
+		e = r.TouchScopedAdminKey(ctx, item.ID, item.Hash, item.UpdatedAt, ip, now)
+		// A failed version predicate is positive evidence of a concurrent key
+		// change. Only telemetry I/O failures are safe to ignore.
+		if errors.Is(e, ErrScopedAdminKeyNotFound) || errors.Is(e, ErrScopedAdminKeyConflict) {
+			return nil, ErrScopedAdminKeyInvalid
+		}
+		if e != nil {
+			slog.Warn("admin key last use update failed", "key_id", item.ID)
+		}
 	}
 	return item, nil
 }
