@@ -14,6 +14,10 @@ import (
 // ErrBreakdownRedisNil marks a missing Redis key without importing go-redis in service.
 var ErrBreakdownRedisNil = errors.New("video breakdown redis nil")
 
+var ErrVideoBreakdownJobExpired = errors.New("video breakdown job expired or no longer writable")
+
+const breakdownSettlementWindow = 15 * time.Second
+
 // VideoBreakdownRedis isolates Redis operations for video breakdown jobs outside service.
 type VideoBreakdownRedis interface {
 	EvalText(ctx context.Context, script string, keys []string, args ...any) (string, error)
@@ -125,37 +129,74 @@ func (b *breakdownStore) used(ctx context.Context, uid int64) (int, error) {
 	return b.counts[key], nil
 }
 
-// Atomically finalize and refund a failed job once. The minute counter is never refunded.
+// The shared adapter exposes EvalText. Return the integer result as decimal
+// text so the caller can distinguish an expired reservation from a saved job.
+// Both keys must expire together, even if the summary was already evicted.
 const breakdownSave = `
 local current=redis.call('GET',KEYS[1])
-if not current then return 0 end
+if not current then return '0' end
+local ttl=redis.call('PTTL',KEYS[1])
+if ttl==-1 then ttl=tonumber(ARGV[4]) end
+if ttl<=0 or (ARGV[3]=='settling' and ttl<tonumber(ARGV[5])) then return '0' end
 local status=cjson.decode(current).status
-if status=='completed' or status=='failed' then return 0 end
+if status=='completed' and ARGV[3]=='completed' then return '1' end
+if status=='completed' or status=='failed' then return '0' end
+if status=='settling' and ARGV[3]~='completed' and ARGV[3]~='failed' then return '0' end
 if ARGV[3]=='failed' and tonumber(redis.call('GET',KEYS[3]) or '0')>0 then redis.call('DECR',KEYS[3]) end
-redis.call('SET',KEYS[1],ARGV[1],'KEEPTTL'); redis.call('SET',KEYS[2],ARGV[2],'KEEPTTL'); return 1`
+redis.call('SET',KEYS[1],ARGV[1],'PX',ttl)
+redis.call('SET',KEYS[2],ARGV[2],'PX',ttl)
+return '1'`
 
 func (b *breakdownStore) save(j VideoBreakdownJob) error {
 	j.UpdatedAt = time.Now()
 	day := breakdownDayKey(j.UserID, j.CreatedAt)
 	if b.redis != nil {
 		prefix := breakdownPrefix(j.UserID)
-		raw, e := json.Marshal(j)
+		var stored any = j
+		if j.Status == "settling" {
+			// Keep paid output outside the public job schema, including for
+			// readers on an older version during a rolling update.
+			stored = struct {
+				VideoBreakdownJob
+				Staged *VideoBreakdownJob `json:"staged"`
+			}{j.summary(), &j}
+		}
+		raw, e := json.Marshal(stored)
 		if e != nil {
 			return e
 		}
-		summary, _ := json.Marshal(j.summary())
+		summary, e := json.Marshal(j.summary())
+		if e != nil {
+			return e
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return b.redis.EvalErr(ctx, breakdownSave, []string{prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, day}, raw, summary, j.Status)
+		result, err := b.redis.EvalText(ctx, breakdownSave, []string{prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, day},
+			raw, summary, j.Status, b.ttl.Milliseconds(), breakdownSettlementWindow.Milliseconds())
+		if err != nil {
+			return err
+		}
+		switch result {
+		case "1":
+			return nil
+		case "0":
+			return ErrVideoBreakdownJobExpired
+		default:
+			return ErrBreakdownUnavailable
+		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if old, ok := b.jobs[j.JobID]; ok && old.Status != "failed" && old.Status != "completed" {
-		if j.Status == "failed" && b.counts[day] > 0 {
-			b.counts[day]--
-		}
-		b.jobs[j.JobID] = j
+	old, ok := b.jobs[j.JobID]
+	if !ok || old.Status == "failed" || old.Status == "completed" ||
+		(old.Status == "settling" && j.Status != "completed" && j.Status != "failed") ||
+		(j.Status == "settling" && time.Until(old.CreatedAt.Add(b.ttl)) < breakdownSettlementWindow) {
+		return ErrVideoBreakdownJobExpired
 	}
+	if j.Status == "failed" && b.counts[day] > 0 {
+		b.counts[day]--
+	}
+	b.jobs[j.JobID] = j
 	return nil
 }
 
@@ -180,6 +221,9 @@ func (s *VideoBreakdownService) GetJob(ctx context.Context, uid int64, id string
 	}
 	if j.UserID != uid || j.JobID != id {
 		return nil, ErrBreakdownNotFound
+	}
+	if j.Status == "settling" {
+		j = j.summary()
 	}
 	return &j, nil
 }

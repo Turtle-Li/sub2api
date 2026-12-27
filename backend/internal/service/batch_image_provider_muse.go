@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -25,13 +26,17 @@ const museImageMaxBytes = 20 * 1024 * 1024
 type museBatchMediaRequestKey struct{}
 
 type museImageTask struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
 	TaskID string `json:"task_id"`
 	Status string `json:"status"`
 	Data   []struct {
 		Base64 string `json:"b64_json"`
+		Kind   string `json:"kind"`
 	} `json:"data"`
 }
 type museImageBatchExecutor struct {
+	owner   *OpenAIImagesBatchProvider
 	store   BatchImageProviderObjectStore
 	gateway *OpenAIGatewayService
 }
@@ -40,6 +45,7 @@ func NewMuseImagesBatchProvider(store BatchImageProviderObjectStore, prefix stri
 	executor := &museImageBatchExecutor{store: store, gateway: gateway}
 	p := NewOpenAIImagesBatchProvider(store, executor, prefix)
 	p.providerName = BatchImageProviderMuse
+	executor.owner = p
 	return p
 }
 func (e *museImageBatchExecutor) Execute(ctx context.Context, account *Account, request OpenAIImageBatchItemRequest, before func() error) (*OpenAIImageBatchItemResult, error) {
@@ -63,7 +69,10 @@ func (e *museImageBatchExecutor) Execute(ctx context.Context, account *Account, 
 	if err != nil {
 		return nil, err
 	}
-	if task.TaskID == "" || len(task.TaskID) > 256 {
+	if task.TaskID == "" {
+		task.TaskID = task.ID
+	}
+	if task.TaskID == "" || len(task.TaskID) > 256 || (task.ID != "" && task.ID != task.TaskID) || (task.Kind != "" && task.Kind != "image") {
 		return nil, errors.New("missing valid Muse task ID")
 	}
 	receipt := []byte(task.TaskID)
@@ -73,28 +82,48 @@ func (e *museImageBatchExecutor) Execute(ctx context.Context, account *Account, 
 	return nil, errImageBatchItemPending
 }
 func (e *museImageBatchExecutor) Resume(ctx context.Context, account *Account, request OpenAIImageBatchItemRequest) (*OpenAIImageBatchItemResult, error) {
+	return e.owner.pollImageTask(ctx, request, func(ctx context.Context) (*OpenAIImageBatchItemResult, error) {
+		return e.lookup(ctx, account, request)
+	})
+}
+
+func (e *museImageBatchExecutor) lookup(ctx context.Context, account *Account, request OpenAIImageBatchItemRequest) (*OpenAIImageBatchItemResult, error) {
 	exists, err := e.store.Exists(ctx, request.StateKey)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		return nil, errImageBatchPollTransient
 	}
 	if !exists {
 		return nil, errors.New("submission outcome unknown for Muse; no durable task ID")
 	}
 	body, size, _, err := e.store.Open(ctx, request.StateKey)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		return nil, errImageBatchPollTransient
 	}
 	defer func() { _ = body.Close() }()
 	if size <= 0 || size > 256 {
-		return nil, errors.New("invalid Muse task receipt")
+		return nil, fmt.Errorf("%w: invalid Muse task receipt", errImageBatchPollReview)
 	}
 	receipt, err := io.ReadAll(io.LimitReader(body, 257))
 	if err != nil {
-		return nil, errImageBatchItemPending
+		return nil, errImageBatchPollTransient
 	}
-	task, err := e.call(ctx, account, http.MethodGet, string(receipt), nil, "", nil)
+	if int64(len(receipt)) != size {
+		return nil, errImageBatchPollTransient
+	}
+	id := string(receipt)
+	task, err := e.call(ctx, account, http.MethodGet, id, nil, "", nil)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		if errors.Is(err, errImageBatchPollTransient) || errors.Is(err, errBatchImageOpenAIAccountBusy) || errors.Is(err, errImageBatchPollReview) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: Muse lookup unavailable", errImageBatchPollReview)
+	}
+	// Some queued responses contain only status. Delivered bytes, however,
+	// must identify the exact durable task, and aliases must never disagree.
+	if (task.ID != "" && task.ID != id) || (task.TaskID != "" && task.TaskID != id) ||
+		(task.ID == "" && task.TaskID == "" && task.Status == "completed") ||
+		(task.Kind != "" && task.Kind != "image") {
+		return nil, fmt.Errorf("%w: Muse task identity conflict", errImageBatchPollReview)
 	}
 	switch task.Status {
 	case "queued", "processing":
@@ -102,12 +131,16 @@ func (e *museImageBatchExecutor) Resume(ctx context.Context, account *Account, r
 	case "failed":
 		return nil, errors.New("image task failed on Muse")
 	case "completed":
-		if len(task.Data) != 1 {
-			return nil, errors.New("invalid image count in Muse response")
+		if len(task.Data) != 1 || (task.Data[0].Kind != "" && task.Data[0].Kind != "image") {
+			return nil, fmt.Errorf("%w: invalid Muse image output", errImageBatchPollReview)
 		}
-		return decodeMuseImage(task.Data[0].Base64)
+		result, err := decodeMuseImage(task.Data[0].Base64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid Muse image bytes", errImageBatchPollReview)
+		}
+		return result, nil
 	default:
-		return nil, errors.New("unknown task status in Muse response")
+		return nil, fmt.Errorf("%w: unknown Muse status", errImageBatchPollReview)
 	}
 }
 func decodeMuseImage(encoded string) (*OpenAIImageBatchItemResult, error) {
@@ -184,6 +217,9 @@ func (e *museImageBatchExecutor) call(ctx context.Context, account *Account, met
 	}
 	resp, err := send(req, "", account)
 	if err != nil {
+		if method == http.MethodGet {
+			return nil, errImageBatchPollTransient
+		}
 		return nil, errors.New("transport failed for Muse")
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -192,10 +228,19 @@ func (e *museImageBatchExecutor) call(ctx context.Context, account *Account, met
 		expected = http.StatusAccepted
 	}
 	if resp.StatusCode != expected {
+		if method == http.MethodGet {
+			if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooEarly || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+				return nil, errImageBatchPollTransient
+			}
+			return nil, fmt.Errorf("%w: Muse HTTP %d", errImageBatchPollReview, resp.StatusCode)
+		}
 		return nil, errors.New("request rejected by Muse")
 	}
 	limit := int64(base64.StdEncoding.EncodedLen(museImageMaxBytes) + 65536)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil && method == http.MethodGet {
+		return nil, errImageBatchPollTransient
+	}
 	if err != nil || int64(len(data)) > limit {
 		return nil, errors.New("response from Muse exceeds size limit")
 	}

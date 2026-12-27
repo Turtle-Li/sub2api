@@ -354,7 +354,9 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	}
 	accountID := account.ID
 	holdID := BatchImageHoldRequestID(batchID)
-	holdAmount := pricingSnapshot.HoldAmount
+	// Quotes and request hashes retain their original precision. Quantize
+	// the aggregate once, before both job persistence and wallet reservation.
+	holdAmount := QuantizeUsageBillingAmount(pricingSnapshot.HoldAmount)
 	var billingUserIDPtr, teamIDPtr *int64
 	if bUID, tid := EffectiveCLIBillingUserID(ctx, owner.UserID); tid != nil && *tid > 0 && bUID > 0 {
 		billingUserIDPtr = &bUID

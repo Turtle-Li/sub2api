@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -215,13 +216,39 @@ func (h *SubscriptionHandler) UseResetCard(c *gin.Context) {
 		UserID:         subject.UserID,
 		SubscriptionID: subscriptionID,
 	}
-	executeUserIdempotentJSON(c, "user.subscriptions.reset-cards.use", payload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
-		subscription, execErr := h.subscriptionService.UseResetCard(ctx, subject.UserID, subscriptionID)
-		if execErr != nil {
-			return nil, execErr
+	const scope = "user.subscriptions.reset-cards.use"
+	present := func(sub *service.UserSubscription) any {
+		return dto.UserSubscriptionFromService(sub).Localized(c.GetHeader("Accept-Language"))
+	}
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if key == "" {
+		// Keep the coordinator's existing key-required / observe-only policy.
+		executeUserIdempotentJSON(c, scope, payload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+			sub, err := h.subscriptionService.UseResetCard(ctx, subject.UserID, subscriptionID)
+			if err != nil {
+				return nil, err
+			}
+			return present(sub), nil
+		})
+		return
+	}
+	result, err := h.subscriptionService.UseResetCardIdempotent(c.Request.Context(), subject.UserID, subscriptionID,
+		service.DefaultIdempotencyCoordinator(), service.IdempotencyExecuteOptions{
+			Scope: scope, ActorScope: "user:" + strconv.FormatInt(subject.UserID, 10),
+			Method: c.Request.Method, Route: c.FullPath(), IdempotencyKey: key,
+			Payload: payload, TTL: service.DefaultWriteIdempotencyTTL(), RequireKey: true,
+		}, present)
+	if err != nil {
+		if retryAfter := service.RetryAfterSecondsFromError(err); retryAfter > 0 {
+			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		return dto.UserSubscriptionFromService(subscription).Localized(c.GetHeader("Accept-Language")), nil
-	})
+		response.ErrorFrom(c, err)
+		return
+	}
+	if result.Replayed {
+		c.Header("X-Idempotency-Replayed", "true")
+	}
+	response.Success(c, result.Data)
 }
 
 // GetResetCardQuote returns the current server-derived price for exactly one

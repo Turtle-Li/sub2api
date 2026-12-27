@@ -146,12 +146,23 @@ func (r *mediaCloudRepository) ListExpiredVideoArchives(ctx context.Context, now
 		limit = 100
 	}
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT user_id, id::text, media_size_bytes, created_at,
+		SELECT user_id, CAST(id AS TEXT), media_size_bytes, created_at,
 		       COALESCE(media_object_key, ''), COALESCE(poster_object_key, '')
-		FROM video_studio_jobs
+		FROM video_studio_jobs v
 		WHERE media_object_key IS NOT NULL
- AND NOT EXISTS (SELECT 1 FROM cc_video_jobs cc WHERE cc.user_id=video_studio_jobs.user_id AND cc.studio_request_id=video_studio_jobs.id AND cc.state IN ('pending','review'))
- AND media_deleted_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM cc_video_jobs cc
+		      WHERE cc.user_id = v.user_id AND cc.studio_request_id = v.id
+		        AND cc.state IN ('pending','review')
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM digital_human_video_jobs dh
+		      WHERE dh.user_id = v.user_id
+		        -- Direct API jobs own their archive under the job ID.
+		        AND COALESCE(dh.studio_request_id, dh.id) = v.id
+		        AND dh.state IN ('submitting','pending','review')
+		  )
+		  AND media_deleted_at IS NULL
 		  AND media_expires_at IS NOT NULL
 		  AND media_expires_at <= $1
 		ORDER BY media_expires_at ASC

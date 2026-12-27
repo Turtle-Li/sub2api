@@ -418,22 +418,27 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 
 func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput, asr bool) {
 	// Leave time to commit the failure and refund before the reservation expires.
-	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(s.store.ttl-15*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(s.store.ttl-breakdownSettlementWindow))
 	defer cancel()
 	defer func() {
 		defer func() { <-s.admitted }()
-		if recover() != nil || j.Status != "completed" {
-			j.Status = "failed"
-			if j.ErrorCode == "" {
-				j.ErrorCode = "analysis_failed"
+		panicked := recover() != nil
+		if j.Status == "completed" || j.Charged {
+			if panicked {
+				slog.Error("video breakdown publication interrupted", "job_id", j.JobID, "user_id", j.UserID, "request_id", "video_breakdown:"+j.JobID)
 			}
-			if j.ErrorMessage == "" {
-				j.ErrorMessage = "视频拆解失败，请检查视频或稍后再试"
-			}
+			return
+		}
+		j.Status = "failed"
+		if j.ErrorCode == "" {
+			j.ErrorCode = "analysis_failed"
+		}
+		if j.ErrorMessage == "" {
+			j.ErrorMessage = "视频拆解失败，请检查视频或稍后再试"
 		}
 		j.ProgressPct = 100
-		if s.store.save(j) != nil {
-			slog.Warn("video breakdown final state unavailable")
+		if err := s.store.save(j); err != nil {
+			slog.Warn("video breakdown failed state unavailable", "job_id", j.JobID, "user_id", j.UserID, "err", err)
 		}
 	}()
 	select {
@@ -507,7 +512,23 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 		}
 		result, fail := s.analyze(ctx, resolved, m)
 		if fail == nil {
+			completed := j
+			completed.Breakdown = result
+			completed.ContactSheetB64 = m.ContactSheet
+			completed.ShotCount = len(result.Shots)
+			completed.Title = resolveBreakdownTitle(result, j.Title)
+			completed.renderMarkdown()
 			if cost > 0 {
+				completed.Status = "settling"
+				completed.ProgressPct = 95
+				if err := s.store.save(completed); err != nil {
+					slog.Warn("video breakdown staging failed before charge", "job_id", j.JobID, "user_id", j.UserID, "err", err)
+					j.ErrorCode = "storage_unavailable"
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
 				cmd := &UsageBillingCommand{
 					RequestID:            "video_breakdown:" + j.JobID,
 					APIKeyID:             0,
@@ -525,18 +546,28 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 					j.ErrorMessage = "余额扣费失败，请稍后重试"
 					return
 				}
-				if s.billingCache != nil {
-					_ = s.billingCache.InvalidateUserBalance(ctx, j.UserID)
-				}
-				j.Charged = true
-				j.ChargedCredits = cost
+				completed.Charged = true
+				completed.ChargedCredits = cost
 			}
-			j.Breakdown = result
-			j.ContactSheetB64 = m.ContactSheet
-			j.ShotCount = len(result.Shots)
-			j.Title = resolveBreakdownTitle(result, j.Title)
-			j.renderMarkdown()
+			j = completed
 			j.Status = "completed"
+			j.ProgressPct = 100
+			if err := s.store.save(j); err != nil {
+				// Only retry the status publication. The analysis and debit are
+				// already complete and must never be reissued here.
+				slog.Error("video breakdown publish failed", "job_id", j.JobID, "user_id", j.UserID,
+					"request_id", "video_breakdown:"+j.JobID, "charged_credits", j.ChargedCredits,
+					"provider_id", j.ResolvedProviderID, "recovery", "publish_staged_result", "err", err)
+				if !errors.Is(err, ErrVideoBreakdownJobExpired) {
+					if retryErr := s.store.save(j); retryErr != nil {
+						slog.Error("video breakdown publication requires recovery", "job_id", j.JobID, "user_id", j.UserID,
+							"request_id", "video_breakdown:"+j.JobID, "err", retryErr)
+					}
+				}
+			}
+			if j.Charged && s.billingCache != nil {
+				_ = s.billingCache.InvalidateUserBalance(ctx, j.UserID)
+			}
 			return
 		}
 		if !fail.RetryableFailover || ctx.Err() != nil {

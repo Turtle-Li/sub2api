@@ -124,6 +124,35 @@ func (r *subscriptionResetCardRepository) GrantToGroups(
 	return result, nil
 }
 
+type resetCardUseTx struct{ *dbent.Tx }
+
+func (r *subscriptionResetCardRepository) BeginResetCardUse(ctx context.Context) (context.Context, service.ResetCardUseTransaction, error) {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin reset card use: %w", err)
+	}
+	return dbent.NewTxContext(ctx, tx), resetCardUseTx{tx}, nil
+}
+
+func (tx resetCardUseTx) MarkResetCardSucceeded(ctx context.Context, claim service.IdempotencyExecutionClaim, status int, body string, expires time.Time) error {
+	res, err := tx.Client().ExecContext(ctx, `
+		UPDATE idempotency_records
+		SET status=$2, response_status=$3, response_body=$4, error_reason=NULL,
+		    locked_until=NULL, expires_at=$5, updated_at=NOW()
+		WHERE id=$1 AND status=$6 AND request_fingerprint=$7 AND locked_until=$8 AND expires_at=$9`,
+		claim.ID, service.IdempotencyStatusSucceeded, status, body, expires,
+		service.IdempotencyStatusProcessing, claim.RequestFingerprint, claim.LockedUntil, claim.ExpiresAt)
+	if err != nil {
+		return service.ErrIdempotencyStoreUnavail.WithCause(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return service.ErrIdempotencyStoreUnavail.WithCause(err)
+	} else if n != 1 {
+		return service.ErrIdempotencyInProgress
+	}
+	return nil
+}
+
 func (r *subscriptionResetCardRepository) GrantToSubscriptions(
 	ctx context.Context,
 	subscriptionIDs []int64,

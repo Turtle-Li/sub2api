@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"sort"
 	"time"
@@ -174,39 +175,132 @@ func validateResetCardGrant(count int, expiresAt time.Time) (time.Time, error) {
 	return now, nil
 }
 
-// UseResetCard validates ownership and availability in the repository, where
-// one card is consumed and all three subscription usage windows are reset in a
-// single transaction.
-func (s *SubscriptionService) UseResetCard(ctx context.Context, userID, subscriptionID int64) (*UserSubscription, error) {
-	if s.resetCardRepo == nil {
-		return nil, ErrResetCardRepositoryUnavailable
+// ResetCardUseTransaction spans the debit, the refreshed response and, for
+// keyed requests, the exact idempotency claim. All reads use its context.
+type ResetCardUseTransaction interface {
+	Commit() error
+	Rollback() error
+	MarkResetCardSucceeded(context.Context, IdempotencyExecutionClaim, int, string, time.Time) error
+}
+
+type resetCardUseRepository interface {
+	BeginResetCardUse(context.Context) (context.Context, ResetCardUseTransaction, error)
+}
+
+type resetCardUseCommit struct {
+	tx       ResetCardUseTransaction
+	response any
+}
+
+func (m *resetCardUseCommit) IdempotencyResponseData() any { return m.response }
+
+func (m *resetCardUseCommit) FinalizeIdempotencySuccess(ctx context.Context, claim IdempotencyExecutionClaim, status int, _ string, expires time.Time) error {
+	// Preserve the complete public DTO even if the generic log redactor
+	// truncates a subscription with a large number of grant batches.
+	body, err := json.Marshal(m.response)
+	if err != nil {
+		return ErrIdempotencyStoreUnavail.WithCause(err)
+	}
+	if err := m.tx.MarkResetCardSucceeded(ctx, claim, status, string(body), expires); err != nil {
+		return err
+	}
+	if err := m.tx.Commit(); err != nil {
+		return ErrIdempotencyStoreUnavail.WithCause(err)
+	}
+	return nil
+}
+
+func (s *SubscriptionService) prepareResetCardUse(ctx context.Context, userID, subscriptionID int64) (*UserSubscription, ResetCardUseTransaction, error) {
+	repo, ok := s.resetCardRepo.(resetCardUseRepository)
+	if !ok || s.userSubRepo == nil {
+		return nil, nil, ErrResetCardRepositoryUnavailable
 	}
 	if userID <= 0 || subscriptionID <= 0 {
-		return nil, ErrSubscriptionNotFound
+		return nil, nil, ErrSubscriptionNotFound
 	}
-
+	txCtx, tx, err := repo.BeginResetCardUse(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	prepared := false
+	defer func() {
+		if !prepared {
+			_ = tx.Rollback()
+		}
+	}()
 	now := time.Now()
-	groupID, err := s.resetCardRepo.ConsumeAndReset(ctx, userID, subscriptionID, now, startOfDay(now))
-	if err != nil {
-		return nil, err
+	if _, err := s.resetCardRepo.ConsumeAndReset(txCtx, userID, subscriptionID, now, startOfDay(now)); err != nil {
+		return nil, nil, err
 	}
-
-	// The reset is already committed at this point. Invalidate both local and
-	// shared caches (and notify peer instances), but never turn a successful
-	// card consumption into an API failure because cache invalidation failed.
-	if cacheErr := s.invalidateSubscriptionCaches(userID, groupID); cacheErr != nil {
-		log.Printf("Warning: failed to invalidate subscription caches after reset card use: user=%d group=%d err=%v", userID, groupID, cacheErr)
-	}
-
-	sub, err := s.userSubRepo.GetByID(ctx, subscriptionID)
+	sub, err := s.userSubRepo.GetByID(txCtx, subscriptionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	items := []UserSubscription{*sub}
-	if err := s.attachResetCardSummaries(ctx, items); err != nil {
+	if err := s.attachResetCardSummaries(txCtx, items); err != nil {
+		return nil, nil, err
+	}
+	prepared = true
+	return &items[0], tx, nil
+}
+
+func (s *SubscriptionService) invalidateAfterReset(userID, groupID int64) {
+	if err := s.invalidateSubscriptionCaches(userID, groupID); err != nil {
+		log.Printf("Warning: failed to invalidate subscription caches after reset card use: user=%d group=%d err=%v", userID, groupID, err)
+	}
+}
+
+func (s *SubscriptionService) UseResetCard(ctx context.Context, userID, subscriptionID int64) (*UserSubscription, error) {
+	sub, tx, err := s.prepareResetCardUse(ctx, userID, subscriptionID)
+	if err != nil {
 		return nil, err
 	}
-	return &items[0], nil
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.invalidateAfterReset(userID, sub.GroupID)
+	return sub, nil
+}
+
+// UseResetCardIdempotent owns rollback even when serialization or lease
+// validation fails before the coordinator invokes the finalizer.
+func (s *SubscriptionService) UseResetCardIdempotent(ctx context.Context, userID, subscriptionID int64, coordinator *IdempotencyCoordinator, opts IdempotencyExecuteOptions, present func(*UserSubscription) any) (*IdempotencyExecuteResult, error) {
+	if coordinator == nil {
+		return nil, ErrIdempotencyStoreUnavail
+	}
+	opts.RequireFencedFinalizer = true
+	var pending resetCardUseCommit
+	defer func() {
+		if pending.tx != nil {
+			_ = pending.tx.Rollback()
+		}
+	}()
+	var groupID int64
+	result, err := coordinator.Execute(ctx, opts, func(ctx context.Context) (any, error) {
+		sub, tx, err := s.prepareResetCardUse(ctx, userID, subscriptionID)
+		if err != nil {
+			return nil, err
+		}
+		pending.tx = tx
+		groupID = sub.GroupID
+		pending.response = present(sub)
+		return &pending, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Replayed && s.userSubRepo != nil {
+		// Repair invalidation after a lost commit acknowledgement. A failed
+		// cache repair must never change a committed response into a failure.
+		if sub, readErr := s.userSubRepo.GetByID(ctx, subscriptionID); readErr == nil && sub != nil {
+			groupID = sub.GroupID
+		}
+	}
+	if groupID > 0 {
+		s.invalidateAfterReset(userID, groupID)
+	}
+	return result, nil
 }
 
 func (s *SubscriptionService) attachResetCardSummaries(ctx context.Context, subscriptions []UserSubscription) error {

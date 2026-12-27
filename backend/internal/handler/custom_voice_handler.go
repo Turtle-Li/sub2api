@@ -279,35 +279,14 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 		return
 	}
 
-	if h.voiceQuotaResolver != nil {
-		limit, qErr := h.voiceQuotaResolver(c.Request.Context(), authSubject.UserID)
-		if qErr != nil {
-			h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Failed to verify custom voice quota")
-			return
-		}
-		if limit >= 0 {
-			if limit == 0 {
-				h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded: upgrade membership tier to enroll custom voices")
-				return
-			}
-			existing, listErr := h.customVoiceService.ListForUser(c.Request.Context(), authSubject.UserID, service.CustomVoiceListFilter{Limit: service.CustomVoiceMaxLimit})
-			if listErr != nil {
-				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to verify existing custom voices")
-				return
-			}
-			// Only count voices owned directly by authSubject.UserID (do not count shared team voices
-			// against a regular member's personal custom voice quota).
-			ownedCount := 0
-			for _, item := range existing {
-				if item != nil && item.UserID == authSubject.UserID {
-					ownedCount++
-				}
-			}
-			if ownedCount >= limit {
-				h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded")
-				return
-			}
-		}
+	admission, qErr := service.ResolveAPIKeyVoiceAdmission(c.Request.Context(), authSubject.UserID, h.voiceQuotaResolver)
+	if qErr != nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Failed to verify custom voice quota")
+		return
+	}
+	if admission.Limit == 0 {
+		h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded: upgrade membership tier to enroll custom voices")
+		return
 	}
 
 	parsed, err := parseCustomVoiceCreateRequest(c)
@@ -329,6 +308,26 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 	if targetPlatform == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "target_model (or model) is required to select a custom voice provider in this composite group")
 		return
+	}
+
+	// DashScope's transaction counts occupied personal slots under the user
+	// lock. Keep the legacy check for Grok and minimal resolver wiring only.
+	if admission.Limit > 0 && (targetPlatform == service.PlatformGrok || admission.Store == nil) {
+		existing, listErr := h.customVoiceService.ListForUser(c.Request.Context(), authSubject.UserID, service.CustomVoiceListFilter{Limit: service.CustomVoiceMaxLimit})
+		if listErr != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to verify existing custom voices")
+			return
+		}
+		owned := 0
+		for _, item := range existing {
+			if item != nil && item.UserID == authSubject.UserID {
+				owned++
+			}
+		}
+		if owned >= admission.Limit {
+			h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded")
+			return
+		}
 	}
 
 	enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency, chargeErr := h.gatewayService.ResolveVoiceEnrollmentCharge(c.Request.Context())
@@ -353,7 +352,7 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 		return
 	}
 
-	h.createDashScopeIsolatedCustomVoice(c, apiKey, authSubject.UserID, resolvedModel, parsed, enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency)
+	h.createDashScopeIsolatedCustomVoice(c, apiKey, authSubject.UserID, resolvedModel, parsed, admission, enrollmentSettlementCost, enrollmentSettlementCurrency, configuredPrice, configuredCurrency)
 }
 
 func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
@@ -362,6 +361,7 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 	userID int64,
 	targetModel string,
 	parsed *parsedCustomVoiceCreateInput,
+	admission service.APIKeyVoiceAdmission,
 	settlementCost float64,
 	settlementCurrency string,
 	configuredPrice float64,
@@ -392,6 +392,8 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 
 	failed := make(map[int64]struct{})
 	var selectedAccount *service.Account
+	publicID := service.GenerateCustomVoicePublicID()
+	operation := "apikey_voice:" + publicID
 	var enrollRes *service.DashScopeVoiceEnrollResult
 	var lastStatus int
 	var lastBody []byte
@@ -430,6 +432,44 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 			continue
 		}
 
+		if admission.Store != nil {
+			wallet := service.AudioStudioWalletConfig{
+				AccountVoiceSoftLimit: admission.AccountLimit, VoiceEnrollmentPrice: configuredPrice,
+				VoiceEnrollmentCurrency: configuredCurrency,
+			}
+			if wallet.VoiceEnrollmentCurrency == "" {
+				wallet.VoiceEnrollmentCurrency = "USD"
+			}
+			if apiKey.GroupID != nil {
+				wallet.GroupID = *apiKey.GroupID
+			}
+			reserved, reserveErr := admission.Store.ReserveVoice(c.Request.Context(), service.VoiceSlot{
+				UserID: userID, LedgerID: apiKey.ID, MaxCustomVoices: admission.Limit,
+				PublicID: publicID, Operation: operation, Wallet: wallet, SettlementCost: settlementCost,
+				EligibleIDs: []int64{account.ID}, Model: selectModel, Name: displayName,
+				Language: parsed.Language, Description: parsed.Description,
+			})
+			if reserveErr != nil || reserved != account.ID {
+				release()
+				switch {
+				case errors.Is(reserveErr, service.ErrVoiceCapacity):
+					// No provider request has started. Another eligible account may have space.
+					failed[account.ID] = struct{}{}
+					continue
+				case errors.Is(reserveErr, service.ErrVoiceQuota):
+					h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded")
+				case errors.Is(reserveErr, service.ErrVoiceRate):
+					h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many voice enrollment requests")
+				case errors.Is(reserveErr, service.ErrInsufficientBalance):
+					h.errorResponse(c, http.StatusPaymentRequired, "insufficient_balance", "Insufficient permanent balance")
+				default:
+					reqLog.Error("custom_voices.reservation_failed", zap.String("operation", operation), zap.Error(reserveErr))
+					h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Voice reservation unavailable")
+				}
+				return
+			}
+		}
+
 		res, status, respBody, err := func() (*service.DashScopeVoiceEnrollResult, int, []byte, error) {
 			defer release()
 			return h.gatewayService.EnrollDashScopeVoice(c.Request.Context(), account, service.DashScopeVoiceEnrollRequest{
@@ -444,6 +484,27 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 			selectedAccount = account
 			enrollRes = res
 			break
+		}
+		if admission.Store != nil {
+			// Keep an uncertain submission occupied. Only a definite rejection
+			// or a known leaked deployment may release the user's reservation.
+			state, upstream := "pending_reconcile", ""
+			if res != nil {
+				upstream = res.UpstreamVoiceID
+			}
+			if errors.Is(err, service.ErrVoiceDeployFailedUpstreamLeaked) && upstream != "" {
+				state = "disabled_locally"
+			} else if status >= 400 && status < 500 && status != http.StatusRequestTimeout && upstream == "" {
+				state = "failed"
+			}
+			finish, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+			transitionErr := admission.Store.TransitionVoice(finish, userID, operation, "pending", state, upstream)
+			cancel()
+			if transitionErr != nil || state == "pending_reconcile" {
+				reqLog.Error("custom_voices.enrollment_requires_reconciliation", zap.String("operation", operation), zap.Int64("account_id", account.ID), zap.Error(transitionErr))
+			}
+			h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Voice enrollment could not be confirmed")
+			return
 		}
 		// If CosyVoice created an upstream voice before deployment failed and immediate upstream
 		// deletion could not be confirmed, persist a disabled_locally record so VoiceUpstreamReaper
@@ -517,7 +578,7 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		groupID = &g
 	}
 	record := &service.UserCustomVoice{
-		PublicID:           service.GenerateCustomVoicePublicID(),
+		PublicID:           publicID,
 		UserID:             userID,
 		APIKeyID:           &apiKeyID,
 		GroupID:            groupID,
@@ -529,55 +590,114 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		Description:        parsed.Description,
 		Language:           parsed.Language,
 		UpstreamVoiceID:    enrollRes.UpstreamVoiceID,
-		Status:             "ready",
+		Status:             "pending_reconcile",
 		EnrollmentCost:     configuredPrice,
 		EnrollmentCurrency: configuredCurrency,
 		Metadata: map[string]any{
 			"upstream_request_id": enrollRes.RequestID,
 		},
 	}
-	if err := h.customVoiceService.CreateRecord(c.Request.Context(), record); err != nil {
-		// Compensate immediately with its own bounded context; if deletion times out or fails,
-		// persist the disabled_locally tombstone with a FRESH bounded context so deletion timeout
-		// can never starve tombstone persistence.
-		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
-		delErr := h.gatewayService.DeleteDashScopeVoice(delCtx, selectedAccount, enrollRes.UpstreamVoiceID)
-		delCancel()
-		if delErr != nil {
-			fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
-			fallbackRec := *record
-			fallbackRec.PublicID = service.GenerateCustomVoicePublicID()
-			fallbackRec.Status = "disabled_locally"
-			fallbackRec.Metadata = map[string]any{"cleanup_reason": "persist_failed_cleanup_unconfirmed"}
-			if fbErr := h.customVoiceService.CreateRecord(fbCtx, &fallbackRec); fbErr != nil {
-				reqLog.Error("custom_voices.persist_and_cleanup_failed",
-					zap.Int64("account_id", selectedAccount.ID),
-					zap.String("upstream_voice_id", enrollRes.UpstreamVoiceID),
-					zap.Error(delErr),
-					zap.NamedError("fallback_persist_err", fbErr),
-				)
-			}
-			fbCancel()
+	h.finishAPIKeyVoice(c, apiKey, selectedAccount, record, admission.Store, settlementCost, settlementCurrency)
+}
+
+// finishAPIKeyVoice publishes only a settled voice. Once the provider has
+// accepted the request, a lost client connection must not interrupt settlement.
+func (h *OpenAIGatewayHandler) finishAPIKeyVoice(c *gin.Context, key *service.APIKey, account *service.Account, voice *service.UserCustomVoice, store service.VoiceEnrollmentStore, cost float64, currency string) {
+	ctx := context.WithoutCancel(c.Request.Context())
+	op := "apikey_voice:" + voice.PublicID
+	log := requestLogger(c, "handler.openai_gateway.custom_voices", zap.String("operation", op),
+		zap.Int64("user_id", voice.UserID), zap.Int64("account_id", account.ID),
+		zap.String("provider", voice.Provider), zap.Float64("amount", cost), zap.String("currency", currency))
+	reconcile := func(stage string, err error) {
+		log.Error("custom_voices.enrollment_requires_reconciliation", zap.String("stage", stage), zap.Error(err))
+		h.errorResponse(c, http.StatusServiceUnavailable, "voice_enrollment_unsettled", "Voice enrollment requires reconciliation")
+	}
+	if store != nil {
+		save, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := store.TransitionVoice(save, voice.UserID, op, "pending", "pending_reconcile", voice.UpstreamVoiceID)
+		cancel()
+		if err != nil {
+			reconcile("save_receipt", err)
+			return
 		}
-		reqLog.Error("custom_voices.persist_failed", zap.Error(err))
-		h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to save custom voice profile")
+	}
+	if cost > 0 {
+		bill, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := h.gatewayService.BillVoiceEnrollment(bill, key, account, op, cost, currency)
+		cancel()
+		if err != nil {
+			// Grok and legacy wiring have no reservation row. Preserve the ID
+			// for reconciliation, since a failed ACK may follow a real debit.
+			if store == nil {
+				voice.Status = "pending_reconcile"
+				save, cancel := context.WithTimeout(ctx, 10*time.Second)
+				if saveErr := h.customVoiceService.CreateRecord(save, voice); saveErr != nil {
+					log.Error("custom_voices.pending_receipt_failed", zap.Error(saveErr))
+				}
+				cancel()
+			}
+			reconcile("billing", err)
+			return
+		}
+	}
+
+	save, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if store != nil {
+		status := "ready"
+		var err error
+		if returning, ok := store.(service.VoiceTransitionStatusStore); ok {
+			status, err = returning.TransitionVoiceReturningStatus(save, voice.UserID, op, "pending_reconcile", "ready", voice.UpstreamVoiceID)
+		} else {
+			err = store.TransitionVoice(save, voice.UserID, op, "pending_reconcile", "ready", voice.UpstreamVoiceID)
+		}
+		if err != nil || status != "ready" {
+			reconcile("activate", err)
+			return
+		}
+		voice.VoiceID, voice.Status = voice.PublicID, status
+		voice.OwnerScope, voice.WalletEnrollment = "personal", true
+		// The reservation owns both timestamps. A readback failure after
+		// activation must not invite a second paid enrollment.
+		if stored, readErr := h.customVoiceService.GetForUser(save, voice.UserID, voice.PublicID); readErr == nil && stored != nil {
+			voice.CreatedAt, voice.UpdatedAt = stored.CreatedAt, stored.UpdatedAt
+		}
+	} else {
+		voice.Status = "ready"
+		if err := h.customVoiceService.CreateRecord(save, voice); err != nil {
+			if cost > 0 {
+				// Never delete a paid voice after an ambiguous database commit.
+				reconcile("save_paid_voice", err)
+				return
+			}
+			h.cleanupUnsavedVoice(ctx, account, voice, log)
+			log.Error("custom_voices.persist_failed", zap.Error(err))
+			h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to save custom voice profile")
+			return
+		}
+	}
+	c.JSON(http.StatusCreated, voice)
+}
+
+func (h *OpenAIGatewayHandler) cleanupUnsavedVoice(ctx context.Context, account *service.Account, voice *service.UserCustomVoice, log *zap.Logger) {
+	del, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if voice.Provider == service.CustomVoiceProviderGrok {
+		_ = h.gatewayService.DeleteGrokCustomVoice(del, account, voice.UpstreamVoiceID)
 		return
 	}
-
-	if settlementCost > 0 {
-		billCtx, billCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
-		if billErr := h.gatewayService.BillVoiceEnrollment(billCtx, apiKey, selectedAccount, "apikey_voice:"+record.PublicID, settlementCost, settlementCurrency); billErr != nil {
-			reqLog.Error("custom_voices.bill_enrollment_failed",
-				zap.String("voice_id", record.PublicID),
-				zap.Float64("amount", settlementCost),
-				zap.String("currency", settlementCurrency),
-				zap.Error(billErr),
-			)
+	if err := h.gatewayService.DeleteDashScopeVoice(del, account, voice.UpstreamVoiceID); err != nil {
+		// A deletion timeout must not consume the tombstone write budget.
+		save, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		tombstone := *voice
+		tombstone.PublicID = service.GenerateCustomVoicePublicID()
+		tombstone.Status = "disabled_locally"
+		tombstone.Metadata = map[string]any{"cleanup_reason": "persist_failed_cleanup_unconfirmed"}
+		if saveErr := h.customVoiceService.CreateRecord(save, &tombstone); saveErr != nil {
+			log.Error("custom_voices.persist_and_cleanup_failed", zap.Error(err), zap.NamedError("fallback_persist_err", saveErr))
 		}
-		billCancel()
 	}
-
-	c.JSON(http.StatusCreated, record)
 }
 
 func (h *OpenAIGatewayHandler) createGrokIsolatedCustomVoice(
@@ -690,31 +810,11 @@ func (h *OpenAIGatewayHandler) createGrokIsolatedCustomVoice(
 		Description:        parsed.Description,
 		Language:           parsed.Language,
 		UpstreamVoiceID:    upstreamVoiceID,
-		Status:             "ready",
+		Status:             "pending_reconcile",
 		EnrollmentCost:     configuredPrice,
 		EnrollmentCurrency: configuredCurrency,
 	}
-	if err := h.customVoiceService.CreateRecord(c.Request.Context(), record); err != nil {
-		_ = h.gatewayService.DeleteGrokCustomVoice(context.Background(), selectedAccount, upstreamVoiceID)
-		reqLog.Error("custom_voices.grok_persist_failed", zap.Error(err))
-		h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to save custom voice profile")
-		return
-	}
-
-	if settlementCost > 0 {
-		billCtx, billCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
-		if billErr := h.gatewayService.BillVoiceEnrollment(billCtx, apiKey, selectedAccount, "apikey_voice:"+record.PublicID, settlementCost, settlementCurrency); billErr != nil {
-			reqLog.Error("custom_voices.grok_bill_enrollment_failed",
-				zap.String("voice_id", record.PublicID),
-				zap.Float64("amount", settlementCost),
-				zap.String("currency", settlementCurrency),
-				zap.Error(billErr),
-			)
-		}
-		billCancel()
-	}
-
-	c.JSON(http.StatusCreated, record)
+	h.finishAPIKeyVoice(c, apiKey, selectedAccount, record, nil, settlementCost, settlementCurrency)
 }
 
 // CustomVoicesList handles GET /v1/custom-voices and GET /custom-voices.

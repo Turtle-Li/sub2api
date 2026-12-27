@@ -66,6 +66,33 @@ func TestBatchImageAccountSupportsProviderModelRejectsUnsupportedMappedOpenAIMod
 func TestBatchImagePublicService_Submit(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("quantizes only the aggregate hold to wallet precision", func(t *testing.T) {
+		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		groupID := int64(7)
+		price := 0.150820714 / 2
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {ID: groupID, Platform: PlatformGemini, RateMultiplier: 1,
+				AllowImageGeneration: true, AllowBatchImageGeneration: true,
+				ImagePrice1K: &price, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
+		}}
+		owner := BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}
+		quote, _, err := svc.CLIImageQuote(ctx, owner, validBatchImageSubmitRequest())
+		require.NoError(t, err)
+		require.Equal(t, 0.150820714, quote.HoldAmount)
+		got, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "precision")
+		require.NoError(t, err)
+		job := repo.jobs[got.ID]
+		require.Equal(t, price, job.HoldUnitPrice)
+		require.Equal(t, 0.150820714, job.EstimatedCost)
+		require.Equal(t, 0.15082071, *job.HoldAmount)
+		again, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "precision")
+		require.NoError(t, err)
+		require.Equal(t, got.ID, again.ID)
+		reserves := svc.BillingRepo.(*fakeBatchImageBillingRepo).reserves
+		require.Len(t, reserves, 1)
+		require.Equal(t, *job.HoldAmount, reserves[0].HoldAmount)
+	})
+
 	t.Run("rejects when disabled", func(t *testing.T) {
 		svc, _, _, _, _ := newTestBatchImagePublicService(false)
 		_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")

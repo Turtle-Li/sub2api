@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strings"
@@ -640,6 +642,131 @@ const (
 	batchImageOpenAICancelCheckInterval  = 2 * time.Second
 )
 
+var (
+	errImageBatchPollReview    = errors.New("image task requires review")
+	errImageBatchPollTransient = errors.New("temporary image task lookup failure")
+)
+
+type imageBatchPollDelay struct{ delay time.Duration }
+
+func (e *imageBatchPollDelay) Error() string { return errImageBatchItemPending.Error() }
+func (e *imageBatchPollDelay) Unwrap() error { return errImageBatchItemPending }
+
+type directImagePollKey struct{}
+
+func imageBatchPollBackoff(elapsed time.Duration) time.Duration {
+	delay := 2 * time.Second
+	for elapsed >= delay && delay < 32*time.Second {
+		elapsed -= delay
+		delay *= 2
+	}
+	return delay + rand.N(delay/4)
+}
+
+// Both legacy and direct delivery write this immutable RFC3339 marker before
+// the paid POST. A worker restart or a new GET must never renew the deadline.
+func (p *OpenAIImagesBatchProvider) pollImageTask(ctx context.Context, req OpenAIImageBatchItemRequest, lookup func(context.Context) (*OpenAIImageBatchItemResult, error)) (*OpenAIImageBatchItemResult, error) {
+	started := time.Now()
+	if p != nil && strings.HasSuffix(req.StateKey, ".started.upstream") {
+		body, _, _, err := p.store.Open(ctx, strings.TrimSuffix(req.StateKey, ".upstream"))
+		var marker []byte
+		if err == nil {
+			marker, err = io.ReadAll(io.LimitReader(body, 65))
+			_ = body.Close()
+		}
+		if err != nil {
+			// A storage outage must not restart the clock forever. The job's
+			// submission time is a conservative fallback when the marker is unreadable.
+			if repo, ok := p.checkpoints.(BatchImageRepository); ok {
+				if job, readErr := repo.GetBatchImageJobByBatchID(ctx, req.BatchID); readErr == nil && job != nil {
+					since := job.CreatedAt
+					if job.SubmittedAt != nil {
+						since = *job.SubmittedAt
+					}
+					if !since.IsZero() && time.Since(since) >= batchImageOpenAIItemTimeout {
+						return nil, p.pollReview(ctx, req.BatchID, "ATTEMPT_TIME_UNAVAILABLE")
+					}
+				}
+			}
+			return nil, &imageBatchPollDelay{imageBatchPollBackoff(time.Minute)}
+		}
+		started, err = time.Parse(time.RFC3339Nano, string(marker))
+		if err != nil || started.After(time.Now().Add(time.Minute)) {
+			return nil, p.pollReview(ctx, req.BatchID, "INVALID_ATTEMPT_TIME")
+		}
+	}
+	limit := batchImageOpenAIItemTimeout
+	if p != nil && p.itemExecutionTimeout > 0 {
+		limit = p.itemExecutionTimeout
+	}
+	deadline := started.Add(limit)
+	if !time.Now().Before(deadline) {
+		return nil, p.pollReview(ctx, req.BatchID, "POLL_DEADLINE_EXCEEDED")
+	}
+	pollCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	result, err := lookup(pollCtx)
+	if err == nil {
+		return result, nil
+	}
+	if errors.Is(err, errImageBatchPollReview) {
+		return nil, p.pollReview(ctx, req.BatchID, strings.TrimPrefix(err.Error(), errImageBatchPollReview.Error()+": "))
+	}
+	if !errors.Is(err, errImageBatchItemPending) && !errors.Is(err, errImageBatchPollTransient) && !errors.Is(err, errBatchImageOpenAIAccountBusy) {
+		return nil, err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, p.pollReview(ctx, req.BatchID, "POLL_DEADLINE_EXCEEDED")
+	}
+	// The sequential driver uses a fixed queue interval. Its processor also
+	// honors the durable delivery retry table before calling the provider.
+	if p != nil && ctx.Value(directImagePollKey{}) == nil && errors.Is(err, errImageBatchPollTransient) {
+		if retries, ok := p.checkpoints.(BatchImageDeliveryRetryStore); ok {
+			if _, retryErr := retries.RecordBatchImageDeliveryFailure(ctx, req.BatchID, "provider_poll", "POLL_TRANSIENT"); retryErr != nil {
+				slog.WarnContext(ctx, "batch_image.poll_backoff_unavailable", "batch_id", req.BatchID, "error", retryErr)
+			}
+		}
+	}
+	return nil, &imageBatchPollDelay{min(remaining, imageBatchPollBackoff(time.Since(started)))}
+}
+
+func (p *OpenAIImagesBatchProvider) pollReview(ctx context.Context, batchID, reason string) error {
+	err := fmt.Errorf("%w: %s", errImageBatchPollReview, reason)
+	if ctx.Value(directImagePollKey{}) != nil || p == nil {
+		return err
+	}
+	// The sequential driver only understands pending or terminal item
+	// failures. Leave the attempt intact until the processor sees the fence.
+	if _, ok := p.checkpoints.(BatchImageRepository); ok {
+		if saveErr := p.holdForPollReview(ctx, batchID, reason); saveErr != nil {
+			slog.ErrorContext(ctx, "batch_image.poll_review_save_failed", "batch_id", batchID, "error", saveErr)
+		}
+		return errImageBatchItemPending
+	}
+	return err
+}
+
+func (p *OpenAIImagesBatchProvider) holdForPollReview(ctx context.Context, batchID, reason string) error {
+	repo, ok := p.checkpoints.(BatchImageRepository)
+	if !ok {
+		return fmt.Errorf("%w: %s", errImageBatchPollReview, reason)
+	}
+	// Write the review marker first. The indexing transition preserves it,
+	// and the processor then ACKs without settlement or receipt cleanup.
+	if err := repo.RecordBatchImageJobSubmitFailure(ctx, batchID, batchImageIndexReview, reason, false); err != nil {
+		return err
+	}
+	if err := repo.TransitionBatchImageJobStatus(ctx, batchID, BatchImageJobStatusIndexing, BatchImageTransitionOptions{
+		EventType: "provider_poll_review", EventPayload: map[string]any{"reason": reason},
+		ErrorCode: batchImageStringPtr(batchImageIndexReview), ErrorMessage: batchImageStringPtr(reason),
+	}); err != nil {
+		return err
+	}
+	slog.ErrorContext(ctx, "batch_image.poll_review_required", "batch_id", batchID, "provider", p.Name(), "reason", reason)
+	return nil
+}
+
 func (p *OpenAIImagesBatchProvider) usesDirectCheckpoints(job *BatchImageJob, shanghai bool) bool {
 	return p != nil &&
 		p.checkpoints != nil &&
@@ -779,6 +906,7 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 		realOutcomeStaged atomic.Bool
 		cancelSeen        atomic.Bool
 		hasPending        bool
+		pollDelay         time.Duration
 		hasBusy           bool
 		hasAlreadyClaim   bool
 		budgetExceeded    bool
@@ -948,7 +1076,7 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 				execute := p.executor.Execute
 				if previouslyStarted {
 					execute = func(execCtx context.Context, a *Account, r OpenAIImageBatchItemRequest, _ func() error) (*OpenAIImageBatchItemResult, error) {
-						return resumable.Resume(execCtx, a, r)
+						return resumable.Resume(context.WithValue(execCtx, directImagePollKey{}, true), a, r)
 					}
 				}
 				request := OpenAIImageBatchItemRequest{
@@ -1025,8 +1153,18 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 				if ctx.Err() != nil {
 					return
 				}
+				if errors.Is(executeErr, errImageBatchPollReview) {
+					stateMu.Lock()
+					firstFatalErr = executeErr
+					stateMu.Unlock()
+					return
+				}
 				if errors.Is(executeErr, errImageBatchItemPending) {
 					stateMu.Lock()
+					var wait *imageBatchPollDelay
+					if errors.As(executeErr, &wait) && wait.delay > pollDelay {
+						pollDelay = wait.delay
+					}
 					hasPending = true
 					stateMu.Unlock()
 					continue
@@ -1091,6 +1229,13 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if errors.Is(firstFatalErr, errImageBatchPollReview) {
+		if err := p.holdForPollReview(ctx, batchID, firstFatalErr.Error()); err != nil {
+			return nil, err
+		}
+		// Re-read the persisted review state without transitioning it to running.
+		return &BatchProviderStatus{RawState: "POLL_REVIEW", InternalState: BatchProviderStateQueued, SuggestedRequeueAfter: batchImageOpenAIContinueDelay}, nil
+	}
 	if firstFatalErr != nil {
 		return nil, firstFatalErr
 	}
@@ -1117,7 +1262,10 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 		return batchImageOpenAIRunningStatus(batchImageOpenAIContinueDelay), nil
 	}
 	if hasPending || hasBusy {
-		delay := 2 * time.Second
+		delay := pollDelay
+		if delay <= 0 {
+			delay = 2 * time.Second
+		}
 		if hasBusy && !hasPending {
 			delay = batchImageOpenAIAccountBusyDelay
 		}

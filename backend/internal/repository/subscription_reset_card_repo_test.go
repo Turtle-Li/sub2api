@@ -171,6 +171,97 @@ func TestSubscriptionResetCardRepository_ConsumeRejectsInactiveSubscriptionWitho
 	}
 }
 
+type resetCardReadback struct {
+	service.UserSubscriptionRepository
+	inTx bool
+}
+
+func (r *resetCardReadback) GetByID(ctx context.Context, id int64) (*service.UserSubscription, error) {
+	r.inTx = dbent.TxFromContext(ctx) != nil
+	return &service.UserSubscription{ID: id, UserID: 10, GroupID: 20}, nil
+}
+
+func TestResetCardAtomicResponse(t *testing.T) {
+	for _, scenario := range []string{"success", "stale claim", "lost ACK", "summary failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			defer client.Close()
+			subs := &resetCardReadback{}
+			svc := service.NewSubscriptionService(nil, subs, nil, client, nil)
+			svc.SetResetCardRepository(NewSubscriptionResetCardRepository(client))
+			opts := service.IdempotencyExecuteOptions{
+				Scope: "user.subscriptions.reset-cards.use", Route: "/subscriptions/:id/use-reset-card",
+				Method: "POST", ActorScope: "user:10", IdempotencyKey: "one-card", Payload: 7,
+			}
+			coordinator := service.NewIdempotencyCoordinator(NewIdempotencyRepository(client, db), service.DefaultIdempotencyConfig())
+			use := func() (*service.IdempotencyExecuteResult, error) {
+				return svc.UseResetCardIdempotent(t.Context(), 10, 7, coordinator, opts, func(sub *service.UserSubscription) any {
+					return map[string]int{"remaining": sub.ResetCardCount}
+				})
+			}
+			now := time.Now()
+			fp, err := service.BuildIdempotencyFingerprint(opts.Method, opts.Route, opts.ActorScope, opts.Payload)
+			require.NoError(t, err)
+			if scenario != "summary failed" {
+				mock.ExpectQuery("INSERT INTO idempotency_records").WillReturnRows(
+					sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(42, now, now))
+			}
+			mock.ExpectBegin()
+			mock.ExpectQuery(lockSubscriptionPattern).WillReturnRows(sqlmock.NewRows([]string{"group_id", "status", "expires_at", "family_key", "tier_rank"}).AddRow(20, "active", now.Add(time.Hour), nil, nil))
+			mock.ExpectQuery(lockResetCardPattern).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(55))
+			mock.ExpectExec(consumeResetCardPattern).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(resetSubscriptionPattern).WillReturnResult(sqlmock.NewResult(0, 1))
+			if scenario == "summary failed" {
+				mock.ExpectQuery(listResetCardsPattern).WillReturnError(errors.New("read failed"))
+				mock.ExpectRollback()
+				_, err := svc.UseResetCard(t.Context(), 10, 7)
+				require.ErrorContains(t, err, "read failed")
+				require.NoError(t, mock.ExpectationsWereMet())
+				return
+			}
+			mock.ExpectQuery(listResetCardsPattern).WillReturnRows(sqlmock.NewRows([]string{"subscription_id", "expires_at", "remaining"}).AddRow(7, now.Add(time.Hour), 1))
+			affected := int64(1)
+			if scenario == "stale claim" {
+				affected = 0
+			}
+			const body = `{"remaining":1}`
+			mock.ExpectExec(`(?s)UPDATE idempotency_records.*WHERE id=\$1 AND status=\$6 AND request_fingerprint=\$7 AND locked_until=\$8 AND expires_at=\$9`).
+				WithArgs(42, "succeeded", 200, body, sqlmock.AnyArg(), "processing", fp, sqlmock.AnyArg(), sqlmock.AnyArg()).
+				WillReturnResult(sqlmock.NewResult(0, affected))
+			switch scenario {
+			case "stale claim":
+				mock.ExpectRollback()
+			case "lost ACK":
+				mock.ExpectCommit().WillReturnError(errors.New("ack lost"))
+			default:
+				mock.ExpectCommit()
+			}
+			got, err := use()
+			require.True(t, subs.inTx)
+			switch scenario {
+			case "stale claim":
+				require.ErrorIs(t, err, service.ErrIdempotencyInProgress)
+			case "lost ACK":
+				require.Error(t, err)
+				mock.ExpectQuery("INSERT INTO idempotency_records").WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}))
+				mock.ExpectQuery("SELECT id, scope, idempotency_key_hash").WillReturnRows(
+					sqlmock.NewRows([]string{"id", "scope", "hash", "fingerprint", "status", "code", "body", "reason", "locked", "expires", "created", "updated"}).
+						AddRow(42, opts.Scope, service.HashIdempotencyKey(opts.IdempotencyKey), fp, "succeeded", 200, body, nil, nil, now.Add(time.Hour), now, now))
+				got, err = use()
+				require.NoError(t, err)
+				require.True(t, got.Replayed)
+				require.Equal(t, map[string]any{"remaining": float64(1)}, got.Data)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, map[string]int{"remaining": 1}, got.Data)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestSubscriptionResetCardRepository_ConsumeRejectsWhenCountIsExhausted(t *testing.T) {
 	repo, mock := newResetCardSQLMock(t)
 	now := time.Now().UTC()

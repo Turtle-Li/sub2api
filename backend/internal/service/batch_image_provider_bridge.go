@@ -23,6 +23,7 @@ import (
 )
 
 type bridgeImageExecutor struct {
+	owner    *OpenAIImagesBatchProvider
 	store    BatchImageProviderObjectStore
 	gateway  *OpenAIGatewayService
 	runner   imageBridgeRunner
@@ -84,6 +85,7 @@ func newBridgeImagesProvider(cfg *config.Config, store BatchImageProviderObjectS
 	}
 	p := NewOpenAIImagesBatchProvider(store, e, batchImageOpenAIStoragePrefix(cfg))
 	p.providerName = provider
+	e.owner = p
 	return p
 }
 func (e *bridgeImageExecutor) nativeProvider() string {
@@ -161,33 +163,64 @@ func (e *bridgeImageExecutor) Resume(ctx context.Context, a *Account, r OpenAIIm
 	if isGoodPutWanImageAccount(a, r.Model) {
 		return nil, errors.New("synchronous goodput wan image attempt outcome unknown; replay forbidden")
 	}
+	return e.owner.pollImageTask(ctx, r, func(ctx context.Context) (*OpenAIImageBatchItemResult, error) {
+		return e.lookupWan(ctx, a, r)
+	})
+}
+
+func (e *bridgeImageExecutor) lookupWan(ctx context.Context, a *Account, r OpenAIImageBatchItemRequest) (*OpenAIImageBatchItemResult, error) {
 	exists, err := e.store.Exists(ctx, r.StateKey)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		return nil, errImageBatchPollTransient
 	}
 	if !exists {
 		return nil, errors.New("bridge attempt outcome unknown; no task receipt")
 	}
 	body, size, _, err := e.store.Open(ctx, r.StateKey)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		return nil, errImageBatchPollTransient
 	}
 	defer func() { _ = body.Close() }()
 	if size < 1 || size > 128 {
-		return nil, errors.New("invalid bridge receipt")
+		return nil, fmt.Errorf("%w: invalid Wan receipt", errImageBatchPollReview)
 	}
 	receipt, err := io.ReadAll(io.LimitReader(body, 129))
-	if err != nil || !bridgeTaskID.Match(receipt) {
-		return nil, errors.New("invalid bridge receipt")
+	if err != nil || int64(len(receipt)) != size {
+		return nil, errImageBatchPollTransient
+	}
+	if !bridgeTaskID.Match(receipt) {
+		return nil, fmt.Errorf("%w: invalid Wan receipt", errImageBatchPollReview)
 	}
 	response, err := e.call(ctx, a, bridgeRequest{Provider: e.nativeProvider(), Operation: "collect", TaskID: string(receipt)}, nil)
 	if err != nil {
-		return nil, errImageBatchItemPending
+		if errors.Is(err, ErrBatchImageProviderInvalidInput) || errors.Is(err, ErrBatchImageProviderUnsupportedAccount) {
+			return nil, fmt.Errorf("%w: invalid Wan lookup configuration", errImageBatchPollReview)
+		}
+		return nil, errImageBatchPollTransient
 	}
-	if response.State == "accepted" || response.State == "outcome_unknown" {
-		return nil, errImageBatchItemPending
+	return wanBatchPollResult(response, string(receipt))
+}
+
+func wanBatchPollResult(response *bridgeResponse, id string) (*OpenAIImageBatchItemResult, error) {
+	if response == nil || (response.TaskID != "" && response.TaskID != id) {
+		return nil, fmt.Errorf("%w: Wan task identity conflict", errImageBatchPollReview)
 	}
-	return bridgeImageResult(response)
+	switch response.State {
+	case "accepted":
+		return nil, errImageBatchItemPending
+	case "outcome_unknown":
+		if response.Category == "provider_error" {
+			return nil, errImageBatchPollTransient
+		}
+	case "completed":
+		if response.TaskStatus == "FAILED" || response.TaskStatus == "CANCELED" {
+			return nil, errors.New("Wan image task failed")
+		}
+		if result, err := bridgeImageResult(response); err == nil {
+			return result, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: Wan collect rejected or malformed", errImageBatchPollReview)
 }
 func bridgeImageResult(response *bridgeResponse) (*OpenAIImageBatchItemResult, error) {
 	if response.State != "completed" || len(response.Images) != 1 {

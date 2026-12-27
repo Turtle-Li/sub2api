@@ -24,7 +24,34 @@ func (v VoiceSlot) EffectiveBillingUserID() int64 {
 	return v.UserID
 }
 
+// APIKeyVoiceAdmission uses the same quota and store as the bound Web/CLI
+// resolver. The existing handler wiring accepts a limit-only callback, so
+// carry the optional store alongside that lookup for this request only.
+type APIKeyVoiceAdmission struct {
+	Limit        int
+	Store        VoiceEnrollmentStore
+	AccountLimit int
+}
+
+type voiceAdmissionKey struct{}
+
+func ResolveAPIKeyVoiceAdmission(ctx context.Context, userID int64, resolve func(context.Context, int64) (int, error)) (APIKeyVoiceAdmission, error) {
+	admission := APIKeyVoiceAdmission{Limit: -1, AccountLimit: VoiceAccountHardLimit}
+	if resolve == nil {
+		return admission, nil
+	}
+	limit, err := resolve(context.WithValue(ctx, voiceAdmissionKey{}, &admission), userID)
+	admission.Limit = limit
+	return admission, err
+}
+
 func (s *CreativeCapabilityService) MaxCustomVoices(ctx context.Context, userID int64, w AudioStudioWalletConfig) (int, error) {
+	if admission, ok := ctx.Value(voiceAdmissionKey{}).(*APIKeyVoiceAdmission); ok && s != nil {
+		admission.Store = s.voices
+		if w.AccountVoiceSoftLimit > 0 {
+			admission.AccountLimit = min(VoiceAccountHardLimit, w.AccountVoiceSoftLimit)
+		}
+	}
 	if s == nil || s.membership == nil {
 		return w.MaxVoicesPerUser, nil
 	}

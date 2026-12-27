@@ -29,6 +29,15 @@ type resetCardRepositoryStub struct {
 	availableSubscriptionIDs []int64
 }
 
+type resetCardStubTx struct{ ResetCardUseTransaction }
+
+func (resetCardStubTx) Commit() error   { return nil }
+func (resetCardStubTx) Rollback() error { return nil }
+
+func (r *resetCardRepositoryStub) BeginResetCardUse(ctx context.Context) (context.Context, ResetCardUseTransaction, error) {
+	return ctx, resetCardStubTx{}, nil
+}
+
 func (r *resetCardRepositoryStub) GrantToGroups(_ context.Context, groupIDs []int64, quantity int, expiresAt time.Time, issuedBy int64, _ time.Time) (map[int64]int64, error) {
 	r.grantGroups = append([]int64(nil), groupIDs...)
 	r.grantQuantity = quantity
