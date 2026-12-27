@@ -437,13 +437,78 @@ describe('LibraryView', () => {
     window.localStorage.clear()
   })
 
+  it('never flashes "没有匹配的素材" while initial meta and items are still loading, and fetches both in parallel', async () => {
+    let resolveMeta: ((value: LibraryMeta) => void) | null = null
+    let resolveItems: ((value: LibraryPage) => void) | null = null
+
+    mockGetLibraryMeta.mockImplementation(
+      () =>
+        new Promise<LibraryMeta>((resolve) => {
+          resolveMeta = resolve
+        })
+    )
+    mockListLibraryItems.mockImplementation(
+      () =>
+        new Promise<LibraryPage>((resolve) => {
+          resolveItems = resolve
+        })
+    )
+
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    // Both requests fire in parallel instead of waterfalling
+    expect(mockGetLibraryMeta).toHaveBeenCalledTimes(1)
+    expect(mockListLibraryItems).toHaveBeenCalledTimes(1)
+
+    // While both are in-flight, skeleton is shown and empty state is NEVER flashed
+    expect(wrapper.find('.lib-skel-wrap').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('没有匹配的素材')
+
+    // Even after meta resolves while items are still in-flight, still show skeleton, no empty flash
+    resolveMeta!({
+      ...baseMeta,
+      media_base_url: 'https://cdn.example.test/library',
+    })
+    await flushPromises()
+    expect(wrapper.find('.lib-skel-wrap').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('没有匹配的素材')
+
+    // Dynamic preconnect link injected for media CDN origin
+    const preconnect = document.head.querySelector('link[rel="preconnect"][href="https://cdn.example.test"]')
+    expect(preconnect).not.toBeNull()
+
+    // Once items actually resolve with empty list, THEN empty state is shown
+    resolveItems!({
+      enabled: true,
+      tab: 'skills',
+      total: 0,
+      page: 1,
+      page_size: 24,
+      has_more: false,
+      items: [],
+    })
+    await flushPromises()
+    expect(wrapper.find('.lib-skel-wrap').exists()).toBe(false)
+    expect(wrapper.text()).toContain('没有匹配的素材')
+  })
+
   it('renders graceful disabled state when LIBRARY_ENABLED=false', async () => {
     mockGetLibraryMeta.mockResolvedValue({ enabled: false, counts: {} })
+    mockListLibraryItems.mockResolvedValue({
+      enabled: false,
+      tab: 'skills',
+      total: 0,
+      page: 1,
+      page_size: 24,
+      has_more: false,
+      items: [],
+    })
     const wrapper = mountLibrary()
     await flushPromises()
 
     expect(wrapper.text()).toContain('灵感与实测库尚未开启')
-    expect(mockListLibraryItems).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('没有匹配的素材')
   })
 
   it('prompts permanent-balance confirmation before enabling AI search, scopes AI search to active filters, renders native gallery cards, and supports returning to full gallery', async () => {
