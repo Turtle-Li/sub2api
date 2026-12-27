@@ -9,14 +9,25 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/redis/go-redis/v9"
 )
+
+// ErrBreakdownRedisNil marks a missing Redis key without importing go-redis in service.
+var ErrBreakdownRedisNil = errors.New("video breakdown redis nil")
+
+// VideoBreakdownRedis isolates Redis operations for video breakdown jobs outside service.
+type VideoBreakdownRedis interface {
+	EvalText(ctx context.Context, script string, keys []string, args ...any) (string, error)
+	EvalErr(ctx context.Context, script string, keys []string, args ...any) error
+	GetInt(ctx context.Context, key string) (int, error)
+	GetBytes(ctx context.Context, key string) ([]byte, error)
+	LRange(ctx context.Context, key string, start, stop int64) ([]string, error)
+	MGet(ctx context.Context, keys ...string) ([]any, error)
+}
 
 // A nil Redis client selects local mode. Never switch stores following a network
 // error: doing so could admit a duplicate paid analysis or bypass quota.
 type breakdownStore struct {
-	redis    *redis.Client
+	redis    VideoBreakdownRedis
 	ttl      time.Duration
 	mu       sync.Mutex
 	jobs     map[string]VideoBreakdownJob
@@ -54,7 +65,7 @@ func (s *VideoBreakdownService) reserve(ctx context.Context, j VideoBreakdownJob
 	var old string
 	if b.redis != nil {
 		raw, _ := json.Marshal(j)
-		v, err := b.redis.Eval(ctx, breakdownReserve, []string{receipt, minute, day, prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, prefix + "recent"}, s.cfg.PerMinuteLimit, s.cfg.DailyLimit, value, int64(b.ttl.Seconds()), raw, j.JobID, "new", space).Text()
+		v, err := b.redis.EvalText(ctx, breakdownReserve, []string{receipt, minute, day, prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, prefix + "recent"}, s.cfg.PerMinuteLimit, s.cfg.DailyLimit, value, int64(b.ttl.Seconds()), raw, j.JobID, "new", space)
 		if err != nil {
 			return "", ErrBreakdownUnavailable
 		}
@@ -103,8 +114,8 @@ func (b *breakdownStore) increment(key string, ttl time.Duration) {
 func (b *breakdownStore) used(ctx context.Context, uid int64) (int, error) {
 	key := breakdownDayKey(uid, time.Now())
 	if b.redis != nil {
-		n, e := b.redis.Get(ctx, key).Int()
-		if e != nil && !errors.Is(e, redis.Nil) {
+		n, e := b.redis.GetInt(ctx, key)
+		if e != nil && !errors.Is(e, ErrBreakdownRedisNil) {
 			return 0, ErrBreakdownUnavailable
 		}
 		return n, nil
@@ -135,7 +146,7 @@ func (b *breakdownStore) save(j VideoBreakdownJob) error {
 		summary, _ := json.Marshal(j.summary())
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return b.redis.Eval(ctx, breakdownSave, []string{prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, day}, raw, summary, j.Status).Err()
+		return b.redis.EvalErr(ctx, breakdownSave, []string{prefix + "job:" + j.JobID, prefix + "summary:" + j.JobID, day}, raw, summary, j.Status)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -155,8 +166,8 @@ func (s *VideoBreakdownService) GetJob(ctx context.Context, uid int64, id string
 	b := s.store
 	var j VideoBreakdownJob
 	if b.redis != nil {
-		raw, e := b.redis.Get(ctx, breakdownPrefix(uid)+"job:"+id).Bytes()
-		if errors.Is(e, redis.Nil) {
+		raw, e := b.redis.GetBytes(ctx, breakdownPrefix(uid)+"job:"+id)
+		if errors.Is(e, ErrBreakdownRedisNil) {
 			return nil, ErrBreakdownNotFound
 		}
 		if e != nil || json.Unmarshal(raw, &j) != nil {
@@ -191,7 +202,7 @@ func (s *VideoBreakdownService) ListJobs(ctx context.Context, uid int64) ([]Vide
 		return out[:min(len(out), 20)], nil
 	}
 	prefix := breakdownPrefix(uid)
-	keys, e := b.redis.LRange(ctx, prefix+"recent", 0, 19).Result()
+	keys, e := b.redis.LRange(ctx, prefix+"recent", 0, 19)
 	if e != nil {
 		return nil, ErrBreakdownUnavailable
 	}
@@ -201,7 +212,7 @@ func (s *VideoBreakdownService) ListJobs(ctx context.Context, uid int64) ([]Vide
 	for i := range keys {
 		keys[i] = prefix + "summary:" + keys[i]
 	}
-	items, e := b.redis.MGet(ctx, keys...).Result()
+	items, e := b.redis.MGet(ctx, keys...)
 	if e != nil {
 		return nil, ErrBreakdownUnavailable
 	}

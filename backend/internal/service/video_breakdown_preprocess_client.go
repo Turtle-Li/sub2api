@@ -72,7 +72,7 @@ func breakdownPost(ctx context.Context, endpoint, auth, key, contentType string,
 		}
 		return invalid
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch {
 	case resp.StatusCode == 429:
 		return &breakdownFailure{"busy", true}

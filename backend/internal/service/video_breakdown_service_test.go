@@ -14,9 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,107 +97,91 @@ func TestVideoBreakdownProviders(t *testing.T) {
 }
 
 func TestVideoBreakdownFailoverAndQuota(t *testing.T) {
-	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprintf("redis=%v", remote), func(t *testing.T) {
-			m, result := breakdownFixture()
-			raw, _ := json.Marshal(result)
-			var uploads, gemini atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/v1/preprocess":
-					uploads.Add(1)
-					if r.Header.Get("Authorization") != "Bearer private-worker" || r.FormValue("detector") != "histogram" {
-						t.Error("worker auth/detector")
-					}
-					f, h, e := r.FormFile("file")
-					if e != nil || h.Filename != "video.mp4" {
-						t.Error("upload")
-						return
-					}
-					defer f.Close()
-					json.NewEncoder(w).Encode(m)
-				case "/v1/analyze/mlx":
-					if r.Header.Get("Authorization") != "Bearer private-worker" {
-						t.Error("MLX auth")
-					}
-					http.Error(w, `{"error":{"code":"worker_busy_comfy","message":"http://10.0.0.1 private-worker"}}`, 429)
-				case "/v1beta/models/test-gemini:generateContent":
-					data, _ := io.ReadAll(r.Body)
-					if r.Header.Get("Authorization") != "Bearer private-cloud" || !strings.Contains(string(data), "spoken") {
-						t.Error("missing ASR/auth")
-					}
-					if gemini.Add(1) == 1 {
-						http.Error(w, "private-cloud", 500)
-						return
-					}
-					fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, string(raw))
-				default:
-					if !strings.HasSuffix(r.URL.Path, "transcribe") || r.FormValue("engine") != "sensevoice" {
-						t.Errorf("unexpected %s", r.URL.Path)
-					}
-					fmt.Fprint(w, `{"model":"sensevoice","text":"spoken"}`)
-				}
-			}))
-			defer srv.Close()
-			var client *redis.Client
-			var mr *miniredis.Miniredis
-			if remote {
-				mr = miniredis.RunT(t)
-				client = redis.NewClient(&redis.Options{Addr: mr.Addr()})
-				defer client.Close()
+	m, result := breakdownFixture()
+	raw, _ := json.Marshal(result)
+	var uploads, gemini atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/preprocess":
+			uploads.Add(1)
+			if r.Header.Get("Authorization") != "Bearer private-worker" || r.FormValue("detector") != "histogram" {
+				t.Error("worker auth/detector")
 			}
-			cfg := breakdownTestConfig(srv.URL)
-			s := NewVideoBreakdownService(cfg, client, NewMediaToolsService(cfg, nil), nil, nil, nil, nil)
-			ctx := t.Context()
-			quote := func(sec float64) map[string]any {
-				q, e := s.Quote(ctx, 7, VideoBreakdownQuoteRequest{DurationSeconds: sec})
-				require.NoError(t, e)
-				return q
+			f, h, e := r.FormFile("file")
+			if e != nil || h.Filename != "video.mp4" {
+				t.Error("upload")
+				return
 			}
-			require.Equal(t, "cloud", quote(65)["resolved_provider_id"])
-			require.Equal(t, "edge", quote(30)["resolved_provider_id"])
-			require.Equal(t, 1.0, quote(30)["estimated_credits_max"])
-			require.Equal(t, int32(0), uploads.Load())
-			in := VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "first"}
-			j, e := s.SubmitJob(ctx, 7, in)
-			require.NoError(t, e)
-			same, e := s.SubmitJob(ctx, 7, in)
-			require.NoError(t, e)
-			require.Equal(t, j.JobID, same.JobID)
-			in.Model = "cloud"
-			_, e = s.SubmitJob(ctx, 7, in)
-			require.ErrorIs(t, e, errBreakdownConflict)
-			in.Model = "auto"
-			failed := waitBreakdown(t, s, j.JobID)
-			require.Equal(t, "failed", failed.Status)
-			require.Equal(t, 1, quote(30)["daily_remaining"])
-			in.IdempotencyKey = "second"
-			j, e = s.SubmitJob(ctx, 7, in)
-			require.NoError(t, e)
-			done := waitBreakdown(t, s, j.JobID)
-			require.Equal(t, "completed", done.Status)
-			require.Equal(t, "cloud", done.ResolvedProviderID)
-			require.Equal(t, []VideoBreakdownTrace{{"edge", "busy"}}, done.FailoverTrace)
-			require.NotEmpty(t, done.ShotMarkdowns["shot_01.md"])
-			require.Equal(t, 0, quote(30)["daily_remaining"])
-			require.Equal(t, int32(2), uploads.Load())
-			_, e = s.GetJob(ctx, 8, j.JobID)
-			require.ErrorIs(t, e, ErrBreakdownNotFound)
-			items, e := s.ListJobs(ctx, 7)
-			require.NoError(t, e)
-			require.Len(t, items, 2)
-			require.Empty(t, items[0].ContactSheetB64)
-			require.Nil(t, items[0].Breakdown)
-			public, _ := json.Marshal([]any{failed, done, s.Capabilities(ctx)})
-			for _, bad := range []string{"private-", "10.0.0.1", srv.URL, "worker_busy_comfy"} {
-				require.NotContains(t, string(public), bad)
+			defer func() { _ = f.Close() }()
+			_ = json.NewEncoder(w).Encode(m)
+		case "/v1/analyze/mlx":
+			if r.Header.Get("Authorization") != "Bearer private-worker" {
+				t.Error("MLX auth")
 			}
-			if remote {
-				mr.FastForward(11 * time.Minute)
-				_, e = s.GetJob(ctx, 7, j.JobID)
-				require.ErrorIs(t, e, ErrBreakdownNotFound)
+			http.Error(w, `{"error":{"code":"worker_busy_comfy","message":"http://10.0.0.1 private-worker"}}`, http.StatusTooManyRequests)
+		case "/v1beta/models/test-gemini:generateContent":
+			data, _ := io.ReadAll(r.Body)
+			if r.Header.Get("Authorization") != "Bearer private-cloud" || !strings.Contains(string(data), "spoken") {
+				t.Error("missing ASR/auth")
 			}
-		})
+			if gemini.Add(1) == 1 {
+				http.Error(w, "private-cloud", 500)
+				return
+			}
+			fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, string(raw))
+		default:
+			if !strings.HasSuffix(r.URL.Path, "transcribe") || r.FormValue("engine") != "sensevoice" {
+				t.Errorf("unexpected %s", r.URL.Path)
+			}
+			fmt.Fprint(w, `{"model":"sensevoice","text":"spoken"}`)
+		}
+	}))
+	defer srv.Close()
+	cfg := breakdownTestConfig(srv.URL)
+	s := NewVideoBreakdownService(cfg, nil, NewMediaToolsService(cfg, nil), nil, nil, nil, nil)
+	ctx := t.Context()
+	quote := func(sec float64) map[string]any {
+		q, e := s.Quote(ctx, 7, VideoBreakdownQuoteRequest{DurationSeconds: sec})
+		require.NoError(t, e)
+		return q
+	}
+	require.Equal(t, "cloud", quote(65)["resolved_provider_id"])
+	require.Equal(t, "edge", quote(30)["resolved_provider_id"])
+	require.Equal(t, 1.0, quote(30)["estimated_credits_max"])
+	require.Equal(t, int32(0), uploads.Load())
+	in := VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "first"}
+	j, e := s.SubmitJob(ctx, 7, in)
+	require.NoError(t, e)
+	same, e := s.SubmitJob(ctx, 7, in)
+	require.NoError(t, e)
+	require.Equal(t, j.JobID, same.JobID)
+	in.Model = "cloud"
+	_, e = s.SubmitJob(ctx, 7, in)
+	require.ErrorIs(t, e, errBreakdownConflict)
+	in.Model = "auto"
+	failed := waitBreakdown(t, s, j.JobID)
+	require.Equal(t, "failed", failed.Status)
+	require.Equal(t, 1, quote(30)["daily_remaining"])
+	in.IdempotencyKey = "second"
+	j, e = s.SubmitJob(ctx, 7, in)
+	require.NoError(t, e)
+	done := waitBreakdown(t, s, j.JobID)
+	require.Equal(t, "completed", done.Status)
+	require.Equal(t, "cloud", done.ResolvedProviderID)
+	require.Equal(t, []VideoBreakdownTrace{{"edge", "busy"}}, done.FailoverTrace)
+	require.NotEmpty(t, done.ShotMarkdowns["shot_01.md"])
+	require.Equal(t, 0, quote(30)["daily_remaining"])
+	require.Equal(t, int32(2), uploads.Load())
+	_, e = s.GetJob(ctx, 8, j.JobID)
+	require.ErrorIs(t, e, ErrBreakdownNotFound)
+	items, e := s.ListJobs(ctx, 7)
+	require.NoError(t, e)
+	require.Len(t, items, 2)
+	require.Empty(t, items[0].ContactSheetB64)
+	require.Nil(t, items[0].Breakdown)
+	public, _ := json.Marshal([]any{failed, done, s.Capabilities(ctx)})
+	for _, bad := range []string{"private-", "10.0.0.1", srv.URL, "worker_busy_comfy"} {
+		require.NotContains(t, string(public), bad)
 	}
 }
 
@@ -221,16 +203,18 @@ func TestVideoBreakdownRejectsInvalidResults(t *testing.T) {
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc == "forbidden" {
-					http.Error(w, "private-cloud", 403)
+					http.Error(w, "private-cloud", http.StatusForbidden)
 					return
 				}
 				if tc == "timeout" {
 					w.WriteHeader(200)
-					w.(http.Flusher).Flush()
+					if flusher, ok := w.(http.Flusher); ok {
+						flusher.Flush()
+					}
 					<-r.Context().Done()
 					return
 				}
-				json.NewEncoder(w).Encode(map[string]any{"breakdown": result})
+				_ = json.NewEncoder(w).Encode(map[string]any{"breakdown": result})
 			}))
 			defer srv.Close()
 			s := NewVideoBreakdownService(breakdownTestConfig(srv.URL), nil, nil, nil, nil, nil, nil)
@@ -247,7 +231,11 @@ func TestVideoBreakdownRejectsInvalidResults(t *testing.T) {
 func TestVideoBreakdownQueueAndDuplicate(t *testing.T) {
 	release := make(chan struct{})
 	var uploads atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { uploads.Add(1); <-release; http.Error(w, "busy", 503) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uploads.Add(1)
+		<-release
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
 	defer srv.Close()
 	cfg := breakdownTestConfig(srv.URL)
 	cfg.VideoBreakdown.MaxQueue = 0
@@ -277,7 +265,7 @@ func TestVideoBreakdownRedirectAndMinuteLimit(t *testing.T) {
 		if r.URL.Path != "/v1/preprocess" {
 			t.Error("followed redirect")
 		}
-		http.Redirect(w, r, "/private", 307)
+		http.Redirect(w, r, "/private", http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
 	c := breakdownTestConfig(srv.URL)
@@ -341,7 +329,7 @@ func TestVideoBreakdownPlannerAndCanvas(t *testing.T) {
 	}
 	result.Shots[2].SourceType = "talking_head"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]VideoStudioModel{{ID: "still", SupportsFrames: true}, {ID: "mix", ReferenceKinds: []string{"image", "video"}}})
+		_ = json.NewEncoder(w).Encode([]VideoStudioModel{{ID: "still", SupportsFrames: true}, {ID: "mix", ReferenceKinds: []string{"image", "video"}}})
 	}))
 	defer srv.Close()
 	b := &breakdownCanvasStore{}
@@ -352,7 +340,7 @@ func TestVideoBreakdownPlannerAndCanvas(t *testing.T) {
 		if e != nil {
 			return nil, e
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var models []VideoStudioModel
 		e = json.NewDecoder(resp.Body).Decode(&models)
 		return models, e

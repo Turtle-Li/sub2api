@@ -14,7 +14,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 type VideoBreakdownService struct {
@@ -27,7 +26,7 @@ type VideoBreakdownService struct {
 	directory         func(context.Context, int64, *User) ([]VideoStudioModel, error)
 }
 
-func NewVideoBreakdownService(cfg *config.Config, rdb *redis.Client, media *MediaToolsService, canvas CreativeCanvasStore, gateway *OpenAIGatewayService, keys *APIKeyService, settings *SettingService) *VideoBreakdownService {
+func NewVideoBreakdownService(cfg *config.Config, rdb VideoBreakdownRedis, media *MediaToolsService, canvas CreativeCanvasStore, gateway *OpenAIGatewayService, keys *APIKeyService, settings *SettingService) *VideoBreakdownService {
 	s := &VideoBreakdownService{cfg: cfg.VideoBreakdown, media: media}
 	var err error
 	s.providers, err = s.cfg.Resolve()
@@ -455,7 +454,7 @@ func (j *VideoBreakdownJob) renderMarkdown() {
 	profile, _ := json.MarshalIndent(j.Breakdown.GlobalProfile, "", "  ")
 	j.VideoMD = fmt.Sprintf("# 视频拆解\n\n%d × %d · %d ms · %d 镜\n\n```json\n%s\n```\n\n[分镜时间线](timeline.md)\n", j.SourceMeta.Width, j.SourceMeta.Height, j.SourceMeta.DurationMS, len(j.Breakdown.Shots), profile)
 	var timeline strings.Builder
-	timeline.WriteString("# 分镜时间线\n\n")
+	_, _ = timeline.WriteString("# 分镜时间线\n\n")
 	j.ShotMarkdowns = map[string]string{}
 	for _, shot := range j.Breakdown.Shots {
 		name := fmt.Sprintf("shot_%02d.md", shot.ShotID)

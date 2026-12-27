@@ -37,7 +37,7 @@ func geminiBreakdown(ctx context.Context, p config.VideoBreakdownProviderConfig,
 	var text strings.Builder
 	for _, part := range result.Candidates[0].Content.Parts {
 		if !part.Thought {
-			text.WriteString(part.Text)
+			_, _ = text.WriteString(part.Text)
 		}
 	}
 	return parseBreakdown(text.String())

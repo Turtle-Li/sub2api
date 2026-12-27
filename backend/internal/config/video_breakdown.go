@@ -62,14 +62,14 @@ type VideoBreakdownProviderConfig struct {
 	Notes                  string   `json:"notes"`
 }
 
-var invalidBreakdownConfig = errors.New("invalid video breakdown configuration")
+var errInvalidBreakdownConfig = errors.New("invalid video breakdown configuration")
 var breakdownID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$`)
 
 func breakdownSecret(file, env, plain string) (string, error) {
 	if file != "" {
 		b, e := os.ReadFile(file)
 		if e != nil {
-			return "", invalidBreakdownConfig
+			return "", errInvalidBreakdownConfig
 		}
 		plain = string(b)
 	} else if env != "" {
@@ -77,7 +77,7 @@ func breakdownSecret(file, env, plain string) (string, error) {
 	}
 	plain = strings.TrimSpace(plain)
 	if (plain == "" && (file != "" || env != "")) || strings.ContainsAny(plain, "\r\n") {
-		return "", invalidBreakdownConfig
+		return "", errInvalidBreakdownConfig
 	}
 	return plain, nil
 }
@@ -94,7 +94,7 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 	}
 	c.PreprocessURL = strings.TrimRight(c.PreprocessURL, "/")
 	if !breakdownEndpoint(c.PreprocessURL) || c.MaxVideoBytes <= 0 || c.MaxVideoBytes > 1<<30 || c.MaxDurationSeconds <= 0 || c.MaxConcurrent < 1 || c.MaxConcurrent > 1024 || c.MaxQueue < 0 || c.MaxQueue > 10000 || c.DailyLimit <= 0 || c.PerMinuteLimit <= 0 || c.JobTTLMinutes <= 0 || c.JobTTLMinutes > 525600 {
-		return nil, invalidBreakdownConfig
+		return nil, errInvalidBreakdownConfig
 	}
 	var err error
 	c.PreprocessAPIKey, err = breakdownSecret(c.PreprocessAPIKeyFile, "", c.PreprocessAPIKey)
@@ -105,7 +105,7 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 	if c.ProvidersFile != "" {
 		raw, err = os.ReadFile(c.ProvidersFile)
 		if err != nil {
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 	}
 	var rows []struct {
@@ -113,14 +113,14 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 		Inline string `json:"api_key"`
 	}
 	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 {
-		return nil, invalidBreakdownConfig
+		return nil, errInvalidBreakdownConfig
 	}
 	seen := map[string]bool{"auto": true}
 	var out []VideoBreakdownProviderConfig
 	for _, r := range rows {
 		p := r.VideoBreakdownProviderConfig
 		if seen[p.ID] || !breakdownID.MatchString(p.ID) {
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 		seen[p.ID] = true
 		if !p.Enabled {
@@ -143,25 +143,25 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 			p.BaseURL = c.PreprocessURL
 		}
 		if !breakdownEndpoint(p.BaseURL) || p.MaxDurationSeconds < 1 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 3600 || p.EstimatedCreditsPerMin < 0 {
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 		p.MediaResolution = strings.ToLower(strings.TrimSpace(p.MediaResolution))
 		switch p.MediaResolution {
 		case "", "low", "medium", "high":
 		default:
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 		switch p.Driver {
 		case "gemini_native", "local_mlx":
 			if p.AdapterTier != "native_av" {
-				return nil, invalidBreakdownConfig
+				return nil, errInvalidBreakdownConfig
 			}
 		case "openai_compat":
 			if p.AdapterTier != "native_video_frames" && p.AdapterTier != "contact_sheet" {
-				return nil, invalidBreakdownConfig
+				return nil, errInvalidBreakdownConfig
 			}
 		default:
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 		if p.AuthMode == "" {
 			p.AuthMode = "bearer"
@@ -171,7 +171,7 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 			}
 		}
 		if p.AuthMode != "bearer" && p.AuthMode != "x-goog-api-key" {
-			return nil, invalidBreakdownConfig
+			return nil, errInvalidBreakdownConfig
 		}
 		p.APIKey, err = breakdownSecret(p.APIKeyFile, p.APIKeyEnv, r.Inline)
 		if err != nil {
