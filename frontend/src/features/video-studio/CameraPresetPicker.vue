@@ -159,9 +159,15 @@ function togglePreset(preset: CameraPreset) {
 <style scoped>
 .vs-cam-box {
   border: 1px solid var(--vs-line, var(--lg-border));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--vs-surface, var(--lg-field)) 72%, transparent);
-  padding: 8px 10px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--vs-surface, var(--lg-surface)) 82%, transparent);
+  backdrop-filter: blur(12px);
+  padding: 9px 12px;
+  transition: border-color 0.16s ease;
+}
+
+.vs-cam-box[open] {
+  border-color: var(--lg-border-strong);
 }
 
 .vs-cam-head {
@@ -181,10 +187,10 @@ function togglePreset(preset: CameraPreset) {
 }
 
 .vs-cam-active-pill {
-  padding: 1px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 700;
   background: var(--lg-accent-soft);
   color: var(--lg-accent);
   border: 1px solid var(--lg-accent-border);
@@ -194,7 +200,7 @@ function togglePreset(preset: CameraPreset) {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
-  margin-top: 9px;
+  margin-top: 10px;
 }
 
 .vs-cam-card {
@@ -202,32 +208,34 @@ function togglePreset(preset: CameraPreset) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 7px 4px;
+  gap: 5px;
+  padding: 9px 4px;
   border: 1px solid var(--vs-line, var(--lg-border));
-  border-radius: 9px;
-  background: var(--lg-surface-strong);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--lg-surface-strong) 90%, transparent);
   color: var(--lg-ink-2);
   font: inherit;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
 }
 
 .vs-cam-card:hover:not(:disabled) {
   border-color: var(--lg-accent-border);
   background: var(--lg-accent-soft);
   color: var(--lg-accent);
+  transform: translateY(-1px);
 }
 
 .vs-cam-card.is-active {
   border-color: var(--lg-accent);
   background: var(--lg-accent-soft);
   color: var(--lg-accent);
-  font-weight: 650;
+  font-weight: 700;
+  box-shadow: 0 6px 16px -8px var(--lg-accent-glow);
 }
 
 .vs-cam-card:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 

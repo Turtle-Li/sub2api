@@ -1,164 +1,94 @@
 <template>
   <div class="as-rail-body">
     <div v-if="!catalog?.bgm_enabled || bgmModels.length === 0" class="as-alert is-warn">
-      当前账号暂未开启 AI 写歌 / 配乐渠道（Suno）。请联系管理员启用后即可使用。
+      当前账号暂未开启 AI 音乐与写歌渠道（Suno），请联系管理员启用。
     </div>
 
     <template v-else>
-      <!-- Sub-mode toggle: Instrumental BGM vs Full Vocal Song -->
-      <div class="as-sub-switch" role="tablist" aria-label="音乐创作模式">
+      <!-- Mode Switch: Song vs Instrumental BGM -->
+      <div class="as-seg" role="tablist" aria-label="音乐创作模式">
         <button
           type="button"
           role="tab"
-          class="as-sub-btn"
+          class="as-seg-btn"
+          :class="{ 'is-active': mode === 'song' }"
+          :aria-selected="mode === 'song'"
+          @click="switchMode('song')"
+        >
+          AI 写歌（人声）
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="as-seg-btn"
           :class="{ 'is-active': mode === 'bgm' }"
           :aria-selected="mode === 'bgm'"
           @click="switchMode('bgm')"
         >
           纯音乐 BGM
         </button>
-        <button
-          type="button"
-          role="tab"
-          class="as-sub-btn"
-          :class="{ 'is-active': mode === 'song' }"
-          :aria-selected="mode === 'song'"
-          @click="switchMode('song')"
-        >
-          AI 完整写歌（人声）
-        </button>
       </div>
 
-      <!-- Model & Dual Take -->
-      <div class="as-row-2">
-        <label class="as-field">
-          <span class="as-field-head"><span>作曲模型</span></span>
-          <select v-model="selectedModelId" class="as-select" :disabled="submitting">
-            <option v-for="m in bgmModels" :key="m.id" :value="m.id">{{ m.name }}</option>
-          </select>
-        </label>
-
-        <label class="as-field">
-          <span class="as-field-head"><span>交付版本</span></span>
-          <select v-model="takeMode" class="as-select" :disabled="submitting">
-            <option value="single">单曲独享（1 首）</option>
-            <option value="dual">双版挑稿（2 首对比）</option>
-          </select>
-        </label>
-      </div>
-
-      <!-- Instrumental BGM Controls -->
-      <template v-if="mode === 'bgm'">
-        <div class="as-field">
-          <div class="as-field-head">
-            <span>场景声学标签</span>
-            <span class="as-field-meta">已选：{{ selectedTagLabel || '自由描述' }}</span>
-          </div>
-          <div class="as-chip-row" role="tablist" aria-label="配乐分类">
-            <button
-              v-for="cat in categories"
-              :key="cat.id"
-              type="button"
-              class="as-chip"
-              :class="{ 'is-active': activeCategory === cat.id }"
-              @click="activeCategory = cat.id"
-            >
-              {{ cat.label }}
-            </button>
-          </div>
-
-          <div class="as-preset-grid">
-            <button
-              v-for="tag in filteredTags"
-              :key="tag.id"
-              type="button"
-              class="as-preset-card"
-              :class="{ 'is-selected': selectedPresetTag === tag.id }"
-              @click="togglePresetTag(tag.id)"
-            >
-              <div class="as-preset-top">
-                <strong>{{ tag.label }}</strong>
-                <span v-if="tag.anti_japanese_guard" class="as-badge is-accent">国风防串</span>
-              </div>
-              <p class="as-preset-desc">{{ tag.description }}</p>
-            </button>
-          </div>
-        </div>
-
-        <label class="as-field">
-          <span class="as-field-head">
-            <span>曲风与情绪补充（可选）</span>
-            <span class="as-field-meta">{{ prompt.trim().length }} / 600</span>
-          </span>
-          <textarea
-            v-model="prompt"
-            class="as-textarea"
-            rows="3"
-            maxlength="600"
-            :disabled="submitting"
-            placeholder="例如：东方山水纪录片，古筝与竹笛轻缓开篇，中段弦乐与大鼓推向宽广高潮"
-          />
-        </label>
-      </template>
-
-      <!-- Full Vocal Song Controls -->
-      <template v-else>
-        <div class="as-row-2">
-          <label class="as-field">
-            <span class="as-field-head"><span>歌曲名称</span></span>
+      <!-- Full Vocal Song: Unified Songwriter Canvas -->
+      <template v-if="mode === 'song'">
+        <div class="as-canvas-box">
+          <div class="as-canvas-head">
             <input
               v-model="title"
               type="text"
               maxlength="80"
-              class="as-input"
+              class="as-inline-title"
               :disabled="submitting"
-              placeholder="例如：夏夜星海"
+              placeholder="输入歌名（选填，留空自动提取）"
             />
-          </label>
+            <div class="as-pill-group" role="radiogroup" aria-label="人声偏好">
+              <button type="button" class="as-pill-opt" :class="{ 'is-active': vocalGender === '' }" @click="vocalGender = ''">自动</button>
+              <button type="button" class="as-pill-opt" :class="{ 'is-active': vocalGender === 'f' }" @click="vocalGender = 'f'">女声</button>
+              <button type="button" class="as-pill-opt" :class="{ 'is-active': vocalGender === 'm' }" @click="vocalGender = 'm'">男声</button>
+            </div>
+          </div>
 
-          <div class="as-field">
-            <span class="as-field-head"><span>演唱人声</span></span>
-            <div class="as-sub-switch is-3" role="radiogroup" aria-label="演唱人声偏好">
+          <textarea
+            ref="lyricsInput"
+            v-model="lyrics"
+            class="as-canvas-textarea is-lyrics"
+            maxlength="5000"
+            :disabled="submitting"
+            placeholder="[Verse]&#10;写下你的主歌与故事画面…&#10;&#10;[Chorus]&#10;写下最想被唱出的副歌旋律…"
+          />
+
+          <div class="as-canvas-toolbar">
+            <div class="as-chip-row">
               <button
+                v-for="marker in lyricMarkers"
+                :key="marker"
                 type="button"
-                class="as-sub-btn"
-                :class="{ 'is-active': vocalGender === '' }"
-                @click="vocalGender = ''"
+                class="as-chip"
+                :disabled="submitting"
+                @click="insertLyricMarker(marker)"
               >
-                自动
+                {{ marker }}
               </button>
-              <button
-                type="button"
-                class="as-sub-btn"
-                :class="{ 'is-active': vocalGender === 'f' }"
-                @click="vocalGender = 'f'"
-              >
-                女声
-              </button>
-              <button
-                type="button"
-                class="as-sub-btn"
-                :class="{ 'is-active': vocalGender === 'm' }"
-                @click="vocalGender = 'm'"
-              >
-                男声
+              <button type="button" class="as-chip" :disabled="submitting" @click="fillSampleSong">
+                示例歌词
               </button>
             </div>
+            <span class="as-counter">{{ lyricsRunes }} / 5000</span>
           </div>
         </div>
 
-        <div class="as-field">
-          <div class="as-field-head">
-            <span>曲风与编曲提示</span>
-            <span class="as-field-meta">{{ prompt.trim().length }} / 400</span>
+        <div style="display: flex; flex-direction: column; gap: 7px">
+          <div class="as-section-head">
+            <span>曲风与编曲方向（选填）</span>
+            <span class="as-meta-hint">留空默认现代流行编曲</span>
           </div>
           <input
             v-model="prompt"
             type="text"
             maxlength="400"
-            class="as-input"
+            class="as-clean-input"
             :disabled="submitting"
-            placeholder="例如：华语抒情流行，温暖女声，钢琴与弦乐，副歌情绪递进，92 BPM"
+            placeholder="例如：华语抒情流行，清澈钢琴与暖弦乐，92 BPM"
           />
           <div class="as-chip-row">
             <button
@@ -173,79 +103,128 @@
             </button>
           </div>
         </div>
+      </template>
 
-        <div class="as-field">
-          <div class="as-field-head">
-            <span>歌词编排</span>
-            <span class="as-field-meta">{{ lyricsRunes }} / 5000 字</span>
+      <!-- Instrumental BGM: Mood Atmosphere Grid + Optional Custom Prompt -->
+      <template v-else>
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div class="as-section-head">
+            <span>声学场景预设</span>
+            <span class="as-meta-hint">{{ selectedTagLabel ? `已选 · ${selectedTagLabel}` : '自由描述' }}</span>
           </div>
-          <div class="as-chip-row">
+
+          <div class="as-chip-row" role="tablist" aria-label="场景分类">
             <button
-              v-for="marker in lyricMarkers"
-              :key="marker"
+              v-for="cat in categories"
+              :key="cat.id"
               type="button"
               class="as-chip"
-              :disabled="submitting"
-              @click="insertLyricMarker(marker)"
+              :class="{ 'is-active': activeCategory === cat.id }"
+              @click="activeCategory = cat.id"
             >
-              {{ marker }}
-            </button>
-            <button type="button" class="as-chip" :disabled="submitting" @click="fillSampleSong">
-              填入示例歌词
+              {{ cat.label }}
             </button>
           </div>
+
+          <div class="as-mood-grid">
+            <button
+              v-for="tag in filteredTags"
+              :key="tag.id"
+              type="button"
+              class="as-mood-tile"
+              :class="{ 'is-selected': selectedPresetTag === tag.id }"
+              @click="togglePresetTag(tag.id)"
+            >
+              <div class="as-mood-head">
+                <span class="as-mood-orb" :style="{ background: moodOrbColor(tag.category) }" aria-hidden="true" />
+                <span class="as-mood-name">{{ tag.label }}</span>
+                <span v-if="tag.anti_japanese_guard" class="as-tag-mini">国风</span>
+                <span v-else-if="tag.spare_pool_available" class="as-tag-mini">秒出</span>
+              </div>
+              <p class="as-mood-desc">{{ tag.description }}</p>
+            </button>
+          </div>
+        </div>
+
+        <div class="as-canvas-box">
+          <div class="as-canvas-head">
+            <input
+              v-model="title"
+              type="text"
+              maxlength="80"
+              class="as-inline-title"
+              :disabled="submitting"
+              placeholder="作品标题（选填）"
+            />
+          </div>
           <textarea
-            ref="lyricsInput"
-            v-model="lyrics"
-            class="as-textarea is-lyrics"
-            rows="7"
-            maxlength="5000"
+            v-model="prompt"
+            class="as-canvas-textarea"
+            style="min-height: 76px"
+            maxlength="600"
             :disabled="submitting"
-            placeholder="[Verse]&#10;路灯把雨夜拉得很长&#10;风吹过街角未熄的橱窗&#10;&#10;[Chorus]&#10;我们在星光落幕之前启航…"
+            placeholder="补充乐器、节奏或情绪（选填；留空按场景极速交付，填写自定义描述则私密生成 A/B 双版）"
           />
         </div>
       </template>
-
-      <label v-if="mode === 'bgm'" class="as-field">
-        <span class="as-field-head"><span>作品标题（选填）</span></span>
-        <input
-          v-model="title"
-          type="text"
-          maxlength="80"
-          class="as-input"
-          :disabled="submitting"
-          placeholder="留空自动使用标签或风格标题"
-        />
-      </label>
 
       <div v-if="errorMessage" class="as-alert is-error" role="alert">{{ errorMessage }}</div>
     </template>
   </div>
 
   <div v-if="catalog?.bgm_enabled && bgmModels.length > 0" class="as-rail-foot">
-    <div class="as-quote-summary">
-      <span v-if="quoting">正在实时核算报价…</span>
-      <span v-else-if="quote">
-        {{ takeMode === 'dual' ? '双版挑稿' : mode === 'song' ? '完整人声歌曲' : '独享纯音乐' }}
-        <strong>{{ formatAudioCost(quote.estimated_cost, quote.currency) }}</strong>
-        <span v-if="quote.spare_pool_hit && mode === 'bgm'" class="as-badge is-live" style="margin-left: 6px">极速交付</span>
+    <!-- Smart Delivery Contract Strip -->
+    <div class="as-delivery-strip">
+      <span class="as-delivery-left">
+        <span class="as-delivery-dot" aria-hidden="true" />
+        <span v-if="effectiveDual">
+          <strong>A/B 双版全交付</strong>（私密独享 · 2 首对比）
+        </span>
+        <span v-else>
+          <strong>标准场景单曲</strong>
+          <template v-if="quote?.spare_pool_hit"> · 命中极速库存</template>
+          <template v-else> · 场景精配</template>
+        </span>
       </span>
-      <span v-else-if="activeModel">
-        参考价 <strong>{{ formatAudioCost(activeModel.price_per_request, activeModel.currency) }}</strong> / 次
-      </span>
-      <span class="as-field-meta">仅永久余额</span>
+      <button
+        v-if="canTogglePresetDual"
+        type="button"
+        class="as-delivery-toggle"
+        @click="preferDualOnPreset = !preferDualOnPreset"
+      >
+        {{ preferDualOnPreset ? '切回极速单曲' : '改要双版对比' }}
+      </button>
     </div>
+
     <div v-if="quote?.can_fund === false" class="as-alert is-warn">
-      当前永久余额不足（AI 写歌与配乐不支持赠金），请先充值后再提交。
+      当前永久余额不足（不支持赠金），请先充值后再创作。
     </div>
-    <button
-      type="button"
-      class="as-btn is-primary"
-      :disabled="!canSubmit || submitting || quote?.can_fund === false"
-      @click="submit"
-    >
-      {{ submitting ? '正在提交作曲任务…' : mode === 'song' ? '生成完整 AI 歌曲' : '生成专属纯音乐 BGM' }}
-    </button>
+
+    <div class="as-action-row">
+      <select
+        v-model="selectedModelId"
+        class="as-select-chip"
+        aria-label="作曲模型"
+        :disabled="submitting"
+      >
+        <option v-for="m in bgmModels" :key="m.id" :value="m.id">{{ m.name }}</option>
+      </select>
+
+      <button
+        type="button"
+        class="as-cta-btn"
+        :disabled="!canSubmit || submitting || quote?.can_fund === false"
+        @click="submit"
+      >
+        <span>{{ submitting ? '正在提交创作…' : mode === 'song' ? '创作 AI 歌曲' : '生成纯音乐' }}</span>
+        <span v-if="displayPrice" class="as-cta-price">{{ displayPrice }}</span>
+      </button>
+    </div>
+
+    <div class="as-foot-meta">
+      <span>{{ quoting ? '实时核算费用…' : '仅永久余额计费 · 失败自动退额' }}</span>
+      <span>{{ effectiveDual ? '一次生成 2 首' : '一次交付 1 首' }}</span>
+    </div>
   </div>
 </template>
 
@@ -273,9 +252,9 @@ const emit = defineEmits<{
   created: [asset: CanvasAudioAsset]
 }>()
 
-const mode = ref<'bgm' | 'song'>(props.initialSubMode === 'song' ? 'song' : 'bgm')
+const mode = ref<'bgm' | 'song'>(props.initialSubMode === 'bgm' ? 'bgm' : 'song')
 const selectedModelId = ref('')
-const takeMode = ref<'single' | 'dual'>('single')
+const preferDualOnPreset = ref(false)
 const activeCategory = ref('all')
 const selectedPresetTag = ref('ecommerce-promo')
 const prompt = ref('')
@@ -313,16 +292,46 @@ const selectedTagLabel = computed(() => presetTags.value.find(t => t.id === sele
 const activeModel = computed(() => bgmModels.value.find(m => m.id === selectedModelId.value) ?? bgmModels.value[0] ?? null)
 const lyricsRunes = computed(() => Array.from(lyrics.value).length)
 
+// Only pure official scene preset (BGM + tag selected + no custom prompt) qualifies for single-take spare pool.
+const isPurePresetBgm = computed(() => {
+  return mode.value === 'bgm' && Boolean(selectedPresetTag.value) && prompt.value.trim().length === 0
+})
+
+const canTogglePresetDual = computed(() => isPurePresetBgm.value)
+
+const effectiveDual = computed(() => {
+  if (mode.value === 'song') return true
+  if (!isPurePresetBgm.value) return true
+  return preferDualOnPreset.value
+})
+
+const displayPrice = computed(() => {
+  if (quote.value) return formatAudioCost(quote.value.estimated_cost, quote.value.currency)
+  if (activeModel.value) return formatAudioCost(activeModel.value.price_per_request, activeModel.value.currency)
+  return ''
+})
+
 const songStylePresets = [
   { label: '华语流行抒情', value: 'Mandopop ballad, emotional vocal, warm piano, sweeping strings, 86 BPM' },
-  { label: '国风戏腔流行', value: 'Chinese guofeng pop, guzheng, bamboo flute, crisp percussion, lyrical vocal' },
-  { label: '轻快城市民谣', value: 'Indie acoustic folk pop, fingerpicked guitar, airy vocal, warm sunset vibe' },
-  { label: '燃向二次元摇滚', value: 'Anime pop rock, energetic electric guitar, driving live drums, soaring chorus' },
-  { label: '赛博电子流行', value: 'Synthpop, shimmering neon arpeggios, punchy bass, modern vocal production' },
+  { label: '国风流行', value: 'Chinese guofeng pop, guzheng, bamboo flute, crisp percussion, lyrical vocal' },
+  { label: '城市民谣', value: 'Indie acoustic folk pop, fingerpicked guitar, airy vocal, warm sunset vibe' },
+  { label: '燃向摇滚', value: 'Anime pop rock, energetic electric guitar, driving live drums, soaring chorus' },
+  { label: '赛博电子', value: 'Synthpop, shimmering neon arpeggios, punchy bass, modern vocal production' },
   { label: 'R&B 律动', value: 'Chill Chinese R&B, smooth electric piano, laid-back groove, silky vocal' },
 ] as const
 
-const lyricMarkers = ['[Verse]', '[Pre-Chorus]', '[Chorus]', '[Bridge]', '[Outro]'] as const
+const lyricMarkers = ['[Verse]', '[Chorus]', '[Bridge]', '[Outro]'] as const
+
+function moodOrbColor(category: string): string {
+  switch (category) {
+    case 'cultural': return 'linear-gradient(135deg, #10b981, #06b6d4)'
+    case 'tech': return 'linear-gradient(135deg, #6366f1, #38bdf8)'
+    case 'lifestyle': return 'linear-gradient(135deg, #f59e0b, #fb7185)'
+    case 'narrative': return 'linear-gradient(135deg, #f43f5e, #7c3aed)'
+    case 'corporate': return 'linear-gradient(135deg, #3b82f6, #14b8a6)'
+    default: return 'linear-gradient(135deg, #0d9488, #34d399)'
+  }
+}
 
 watch(
   () => props.initialSubMode,
@@ -418,7 +427,7 @@ const canSubmit = computed(() => {
 
 function buildPayload(withRequestId: boolean): AudioStudioBGMPayload {
   const isSong = mode.value === 'song'
-  const baseMode = takeMode.value === 'dual' ? 'custom_dual' : 'auto'
+  const baseMode = effectiveDual.value ? 'custom_dual' : 'auto'
   return {
     model: activeModel.value?.id || 'suno-v6',
     mode: baseMode,
@@ -456,7 +465,7 @@ async function refreshQuote() {
 }
 
 watch(
-  [mode, selectedModelId, takeMode, selectedPresetTag, prompt, lyrics, vocalGender, () => props.catalog?.bgm_enabled],
+  [mode, selectedModelId, preferDualOnPreset, selectedPresetTag, prompt, lyrics, vocalGender, () => props.catalog?.bgm_enabled],
   () => {
     if (quoteTimer) clearTimeout(quoteTimer)
     quoteTimer = setTimeout(() => {

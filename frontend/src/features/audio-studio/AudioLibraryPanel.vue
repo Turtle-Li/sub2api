@@ -1,22 +1,18 @@
 <template>
   <section class="as-stage" aria-label="音频作品与声纹列表">
-    <!-- Voice Library View when on Voice Clone tab -->
+    <!-- Voice Library View -->
     <template v-if="activeTab === 'voice'">
       <div class="as-stage-toolbar">
-        <div class="as-filter-tabs">
-          <button
-            v-if="railCollapsed"
-            type="button"
-            class="as-expand-rail-btn"
-            @click="emit('expandRail')"
-          >
-            展开克隆栏
+        <div class="as-filter-pills">
+          <button v-if="railCollapsed" type="button" class="as-icon-btn" @click="emit('expandRail')">
+            展开采集舱
           </button>
-          <strong style="font-size: 14.5px">我的声纹库（{{ voices.length }}）</strong>
-          <span class="as-field-meta">点击任意声纹可直接跳回配音工作台选用</span>
+          <strong style="font-size: 14px; letter-spacing: -0.015em">我的声纹库</strong>
+          <span class="as-badge">{{ voices.length }}</span>
+          <span class="as-meta-hint">选中即可一键用于配音与数字人</span>
         </div>
-        <button type="button" class="as-btn is-sm" :disabled="voicesLoading" @click="emit('refreshVoices')">
-          {{ voicesLoading ? '刷新中…' : '刷新列表' }}
+        <button type="button" class="as-icon-btn" :disabled="voicesLoading" @click="emit('refreshVoices')">
+          {{ voicesLoading ? '刷新中…' : '刷新' }}
         </button>
       </div>
 
@@ -24,32 +20,35 @@
         <strong>正在读取声纹档案…</strong>
       </div>
       <div v-else-if="voices.length === 0" class="as-empty">
-        <strong>还没有自定义声纹</strong>
-        <p>在左侧上传 10–30 秒清晰人声样本（或直接用麦克风录制），几秒即可建档专属音色并复用于 TTS 配音与数字人口播。</p>
+        <strong>还没有专属声纹</strong>
+        <p>在左侧点击麦克风现场录制 10–30 秒清晰干声，或上传人声音频，几秒即可建档你的专属音色。</p>
       </div>
       <div v-else class="as-voice-grid">
         <article v-for="voice in voices" :key="resolveCustomVoiceId(voice)" class="as-voice-card">
-          <div class="as-voice-card-top">
+          <div class="as-voice-head">
+            <span class="as-voice-avatar" :style="{ background: voiceGradient(resolveCustomVoiceId(voice)) }" aria-hidden="true">
+              {{ resolveCustomVoiceName(voice).slice(0, 1).toUpperCase() }}
+            </span>
             <div style="min-width: 0; flex: 1">
               <template v-if="editingVoiceId === resolveCustomVoiceId(voice)">
                 <input
                   v-model.trim="editingName"
                   type="text"
                   maxlength="64"
-                  class="as-input"
+                  class="as-clean-input"
                   style="height: 30px; margin-bottom: 6px"
                   @keyup.enter="saveRename(voice)"
                 />
                 <div class="as-chip-row">
-                  <button type="button" class="as-btn is-sm" :disabled="renaming || !editingName" @click="saveRename(voice)">
+                  <button type="button" class="as-chip is-active" :disabled="renaming || !editingName" @click="saveRename(voice)">
                     {{ renaming ? '保存中…' : '保存' }}
                   </button>
-                  <button type="button" class="as-btn is-sm" @click="cancelRename">取消</button>
+                  <button type="button" class="as-chip" @click="cancelRename">取消</button>
                 </div>
               </template>
               <template v-else>
                 <h3 class="as-voice-name">{{ resolveCustomVoiceName(voice) }}</h3>
-                <div class="as-chip-row" style="margin-top: 5px">
+                <div class="as-chip-row" style="margin-top: 4px">
                   <span class="as-badge is-accent">{{ scopeLabel(voice.owner_scope) }}</span>
                   <span v-if="voice.language" class="as-badge">{{ voice.language.toUpperCase() }}</span>
                   <span v-if="voice.target_model" class="as-badge">{{ voice.target_model }}</span>
@@ -61,67 +60,73 @@
           <p v-if="voice.description" class="as-voice-desc">{{ voice.description }}</p>
           <p v-else class="as-voice-desc">ID: <code>{{ resolveCustomVoiceId(voice) }}</code></p>
 
-          <div class="as-voice-actions">
-            <button type="button" class="as-btn is-sm" @click="emit('useVoice', resolveCustomVoiceId(voice))">
-              去配音使用
+          <div class="as-voice-foot">
+            <button type="button" class="as-chip is-active" @click="emit('useVoice', resolveCustomVoiceId(voice))">
+              立即去配音 →
             </button>
-            <button
-              v-if="canEditVoice(voice) && editingVoiceId !== resolveCustomVoiceId(voice)"
-              type="button"
-              class="as-btn is-sm"
-              @click="startRename(voice)"
-            >
-              重命名
-            </button>
-            <button
-              v-if="canDeleteVoice(voice)"
-              type="button"
-              class="as-btn is-sm is-danger"
-              :disabled="deletingVoiceId === resolveCustomVoiceId(voice)"
-              @click="confirmDeleteVoice(voice)"
-            >
-              {{ deletingVoiceId === resolveCustomVoiceId(voice) ? '删除中…' : '删除' }}
-            </button>
+            <div class="as-chip-row">
+              <button
+                v-if="canEditVoice(voice) && editingVoiceId !== resolveCustomVoiceId(voice)"
+                type="button"
+                class="as-icon-btn is-ghost"
+                title="重命名"
+                aria-label="重命名声纹"
+                @click="startRename(voice)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                </svg>
+              </button>
+              <button
+                v-if="canDeleteVoice(voice)"
+                type="button"
+                class="as-icon-btn is-ghost is-danger"
+                title="删除个人声纹"
+                aria-label="删除声纹"
+                :disabled="deletingVoiceId === resolveCustomVoiceId(voice)"
+                @click="confirmDeleteVoice(voice)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                </svg>
+              </button>
+            </div>
           </div>
         </article>
       </div>
     </template>
 
-    <!-- Audio Asset Library View when on TTS / Music tab -->
+    <!-- Studio Record-Label Track Feed -->
     <template v-else>
       <div class="as-stage-toolbar">
-        <div class="as-filter-tabs" role="tablist" aria-label="音频筛选">
-          <button
-            v-if="railCollapsed"
-            type="button"
-            class="as-expand-rail-btn"
-            @click="emit('expandRail')"
-          >
-            展开创作栏
+        <div class="as-filter-pills" role="tablist" aria-label="音频筛选">
+          <button v-if="railCollapsed" type="button" class="as-icon-btn" @click="emit('expandRail')">
+            展开创作舱
           </button>
           <button
             v-for="tab in filterTabs"
             :key="tab.id"
             type="button"
             role="tab"
-            class="as-chip"
+            class="as-filter-pill"
             :class="{ 'is-active': filter === tab.id }"
             :aria-selected="filter === tab.id"
             @click="filter = tab.id"
           >
-            {{ tab.label }}（{{ tab.count }}）
+            <span>{{ tab.label }}</span>
+            <span class="as-filter-count">{{ tab.count }}</span>
           </button>
         </div>
 
-        <div class="as-search-wrap">
+        <div class="as-toolbar-right">
           <input
             v-model.trim="query"
             type="search"
-            class="as-search-input"
-            placeholder="搜索标题、模型、歌词…"
+            class="as-search"
+            placeholder="搜索曲名、模型、歌词…"
             aria-label="搜索音频作品"
           />
-          <label class="as-btn is-sm" style="cursor: pointer">
+          <label class="as-icon-btn" style="cursor: pointer" title="上传本地音频">
             <input
               type="file"
               accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac"
@@ -129,10 +134,15 @@
               :disabled="uploading"
               @change="onUploadLocalAudio"
             />
-            {{ uploading ? '上传中…' : '上传音频' }}
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" />
+            </svg>
+            <span>{{ uploading ? '上传中…' : '上传' }}</span>
           </label>
-          <button type="button" class="as-btn is-sm" :disabled="assetsLoading" @click="emit('refreshAssets')">
-            {{ assetsLoading ? '刷新中…' : '刷新' }}
+          <button type="button" class="as-icon-btn is-ghost" title="刷新作品库" aria-label="刷新作品库" :disabled="assetsLoading" @click="emit('refreshAssets')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" />
+            </svg>
           </button>
         </div>
       </div>
@@ -144,12 +154,12 @@
       </div>
 
       <div v-else-if="filteredEntries.length === 0" class="as-empty">
-        <strong>{{ query ? '没有匹配的音频作品' : '音频库还是空的' }}</strong>
+        <strong>{{ query ? '没有找到匹配的音频作品' : '开始你的第一首 AI 声音创作' }}</strong>
         <p>
           {{
             query
-              ? '换个关键词试试，或切回「全部」查看历史记录。'
-              : '在左侧输入文案合成配音、用场景标签生成专属 BGM，或切到「AI 完整写歌」创作带人声演唱的完整歌曲。'
+              ? '试试其他关键词，或切换至「全部」浏览历史记录。'
+              : '在左侧写下几句歌词一键生成双版人声歌曲，选择声学场景秒出专属 BGM，或用自定义声纹合成自然配音。'
           }}
         </p>
       </div>
@@ -158,24 +168,27 @@
         <article
           v-for="entry in filteredEntries"
           :key="entry.key"
-          class="as-track-card"
+          class="as-track-row"
           :class="{ 'is-playing': playingAssetId === activeAsset(entry).id }"
         >
           <div class="as-track-main">
+            <!-- Generative Artwork Cover + Live Equalizer / Play -->
             <button
               type="button"
-              class="as-play-circle"
-              :class="{ 'is-playing': playingAssetId === activeAsset(entry).id && isPlaying }"
+              class="as-cover"
+              :style="{ background: coverGradient(activeAsset(entry)) }"
               :disabled="activeAsset(entry).status !== 'completed'"
               :aria-label="playingAssetId === activeAsset(entry).id && isPlaying ? '暂停播放' : '试听音频'"
               @click="emit('togglePlay', activeAsset(entry))"
             >
-              <svg v-if="playingAssetId === activeAsset(entry).id && isPlaying" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M8 5.5v13l11-6.5-11-6.5z" />
-              </svg>
+              <span class="as-cover-overlay">
+                <span v-if="playingAssetId === activeAsset(entry).id && isPlaying" class="as-eq" aria-hidden="true">
+                  <span /><span /><span />
+                </span>
+                <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                </svg>
+              </span>
             </button>
 
             <div class="as-track-info">
@@ -194,9 +207,9 @@
                   {{ BGM_PRESET_TAG_LABELS[activeAsset(entry).metadata!.preset_tag!] }}
                 </span>
                 <span v-if="activeAsset(entry).status === 'processing' || activeAsset(entry).status === 'pending'" class="as-badge is-live">
-                  生成中…
+                  作曲中…
                 </span>
-                <span v-else-if="activeAsset(entry).status === 'failed'" class="as-badge" style="color: #dc2626">
+                <span v-else-if="activeAsset(entry).status === 'failed'" class="as-badge is-error">
                   生成失败
                 </span>
               </div>
@@ -204,71 +217,88 @@
               <div class="as-track-meta">
                 <span v-if="activeAsset(entry).duration_ms">{{ formatAudioDuration(activeAsset(entry).duration_ms) }}</span>
                 <span v-if="activeAsset(entry).model">{{ activeAsset(entry).model }}</span>
-                <span v-if="activeAsset(entry).metadata?.voice_name">音色：{{ activeAsset(entry).metadata?.voice_name }}</span>
+                <span v-if="activeAsset(entry).metadata?.voice_name">{{ activeAsset(entry).metadata?.voice_name }}</span>
                 <span v-if="activeAsset(entry).byte_size">{{ formatBytes(activeAsset(entry).byte_size) }}</span>
                 <span>{{ formatTime(activeAsset(entry).created_at) }}</span>
               </div>
             </div>
 
+            <!-- Crisp A/B Dual-Take Capsule + Minimal Icon Actions -->
             <div class="as-track-actions">
-              <div v-if="entry.isDualTake && entry.takeB" class="as-ab-switch" role="group" aria-label="双版切换">
+              <div v-if="entry.isDualTake && entry.takeB" class="as-ab-switch" role="group" aria-label="A/B 双版切换">
                 <button
                   type="button"
                   class="as-ab-btn"
                   :class="{ 'is-active': activeAsset(entry).id === entry.takeA.id }"
-                  @click="selectTake(entry.key, 'A')"
+                  @click="selectTake(entry, 'A')"
                 >
-                  A 版
+                  A
                 </button>
                 <button
                   type="button"
                   class="as-ab-btn"
                   :class="{ 'is-active': activeAsset(entry).id === entry.takeB.id }"
-                  @click="selectTake(entry.key, 'B')"
+                  @click="selectTake(entry, 'B')"
                 >
-                  B 版
+                  B
                 </button>
               </div>
 
               <button
                 v-if="hasLyricsOrText(activeAsset(entry))"
                 type="button"
-                class="as-btn is-sm"
+                class="as-icon-btn is-ghost"
+                :title="expandedTextIds.has(activeAsset(entry).id) ? '收起文本' : activeAsset(entry).metadata?.lyrics ? '查看歌词' : '查看文案'"
+                :aria-label="activeAsset(entry).metadata?.lyrics ? '查看歌词' : '查看文案'"
                 @click="toggleExpandText(activeAsset(entry).id)"
               >
-                {{ expandedTextIds.has(activeAsset(entry).id) ? '收起文本' : activeAsset(entry).metadata?.lyrics ? '歌词' : '文案' }}
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" x2="8" y1="13" y2="13" /><line x1="16" x2="8" y1="17" y2="17" />
+                </svg>
               </button>
 
               <button
                 v-if="activeAsset(entry).status === 'completed'"
                 type="button"
-                class="as-btn is-sm"
-                @click="emit('downloadAsset', activeAsset(entry))"
-              >
-                下载
-              </button>
-
-              <button
-                v-if="activeAsset(entry).status === 'completed'"
-                type="button"
-                class="as-btn is-sm"
+                class="as-icon-btn is-ghost"
+                title="转存为永久长期资产"
+                aria-label="存长期资产"
                 @click="emit('savePersistent', activeAsset(entry))"
               >
-                存长期资产
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+                </svg>
+              </button>
+
+              <button
+                v-if="activeAsset(entry).status === 'completed'"
+                type="button"
+                class="as-icon-btn is-ghost"
+                title="下载音频"
+                aria-label="下载音频"
+                @click="emit('downloadAsset', activeAsset(entry))"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" />
+                </svg>
               </button>
 
               <button
                 v-if="activeAsset(entry).status !== 'processing' && activeAsset(entry).status !== 'pending'"
                 type="button"
-                class="as-btn is-sm is-danger"
+                class="as-icon-btn is-ghost is-danger"
+                title="删除作品"
+                aria-label="删除作品"
                 @click="emit('deleteAsset', activeAsset(entry))"
               >
-                删除
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                </svg>
               </button>
             </div>
           </div>
 
-          <!-- Real energy waveform bar when available -->
+          <!-- Real energy waveform strip when available -->
           <div v-if="waveformBars(activeAsset(entry)).length > 0" class="as-waveform" aria-hidden="true">
             <span
               v-for="(bar, idx) in waveformBars(activeAsset(entry))"
@@ -337,7 +367,7 @@ const emit = defineEmits<{
   expandRail: []
 }>()
 
-type FilterKind = 'all' | 'tts' | 'song' | 'bgm' | 'upload'
+type FilterKind = 'all' | 'song' | 'bgm' | 'tts' | 'upload'
 const filter = ref<FilterKind>('all')
 const query = ref('')
 const uploading = ref(false)
@@ -353,6 +383,31 @@ const deletingVoiceId = ref('')
 
 const groupedEntries = computed(() => groupBgmAssetsByBatch(props.assets))
 
+const COVER_PALETTES = [
+  'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
+  'linear-gradient(135deg, #6366f1 0%, #ec4899 100%)',
+  'linear-gradient(135deg, #0f766e 0%, #34d399 100%)',
+  'linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)',
+  'linear-gradient(135deg, #d97706 0%, #f43f5e 100%)',
+  'linear-gradient(135deg, #334155 0%, #0ea5e9 100%)',
+] as const
+
+function hashGradient(seed: string): string {
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  }
+  return COVER_PALETTES[hash % COVER_PALETTES.length]!
+}
+
+function coverGradient(a: CanvasAudioAsset): string {
+  return hashGradient(a.id || a.title || 'track')
+}
+
+function voiceGradient(id: string): string {
+  return hashGradient(`voice:${id}`)
+}
+
 function isVocalSong(a: CanvasAudioAsset): boolean {
   return a.source === 'ai_bgm_generated' && a.metadata?.instrumental === false
 }
@@ -364,18 +419,24 @@ function activeAsset(entry: GroupedBgmAssetEntry): CanvasAudioAsset {
   return entry.takeA
 }
 
-function selectTake(key: string, label: 'A' | 'B') {
-  selectedTakes[key] = label
+function selectTake(entry: GroupedBgmAssetEntry, label: 'A' | 'B') {
+  const wasPlayingThisEntry =
+    props.playingAssetId === entry.takeA.id || (entry.takeB && props.playingAssetId === entry.takeB.id)
+  selectedTakes[entry.key] = label
+  const next = label === 'B' && entry.takeB ? entry.takeB : entry.takeA
+  if (wasPlayingThisEntry && props.playingAssetId !== next.id && next.status === 'completed') {
+    emit('togglePlay', next)
+  }
 }
 
 const filterTabs = computed(() => {
   const list = groupedEntries.value
   return [
     { id: 'all' as const, label: '全部', count: list.length },
-    { id: 'tts' as const, label: '配音 TTS', count: list.filter(e => e.primary.kind === 'tts').length },
     { id: 'song' as const, label: 'AI 歌曲', count: list.filter(e => isVocalSong(e.primary)).length },
-    { id: 'bgm' as const, label: '纯音乐 BGM', count: list.filter(e => e.primary.kind === 'bgm' && !isVocalSong(e.primary)).length },
-    { id: 'upload' as const, label: '上传素材', count: list.filter(e => e.primary.source === 'user_upload').length },
+    { id: 'bgm' as const, label: '纯音乐', count: list.filter(e => e.primary.kind === 'bgm' && !isVocalSong(e.primary)).length },
+    { id: 'tts' as const, label: '配音', count: list.filter(e => e.primary.kind === 'tts').length },
+    { id: 'upload' as const, label: '上传', count: list.filter(e => e.primary.source === 'user_upload').length },
   ]
 })
 
@@ -404,10 +465,10 @@ const filteredEntries = computed(() => {
 })
 
 function trackBadgeLabel(a: CanvasAudioAsset): string {
-  if (a.kind === 'tts') return 'TTS 配音'
-  if (isVocalSong(a)) return 'AI 人声歌曲'
-  if (a.source === 'ai_bgm_generated') return 'AI 纯音乐'
-  if (a.source === 'user_upload') return '本地上传'
+  if (a.kind === 'tts') return '配音'
+  if (isVocalSong(a)) return 'AI 歌曲'
+  if (a.source === 'ai_bgm_generated') return '纯音乐'
+  if (a.source === 'user_upload') return '上传'
   return '音频'
 }
 
@@ -429,7 +490,7 @@ function toggleExpandText(id: string) {
 function waveformBars(a: CanvasAudioAsset): Array<{ pct: number; hot: boolean }> {
   const curve = a.metadata?.energy_curve
   if (!Array.isArray(curve) || curve.length === 0) return []
-  const target = 40
+  const target = 44
   const step = Math.max(1, curve.length / target)
   const bars: Array<{ pct: number; hot: boolean }> = []
   for (let i = 0; i < target; i++) {

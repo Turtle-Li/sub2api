@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import CameraPresetPicker from '@/features/video-studio/CameraPresetPicker.vue'
+import AudioMusicPanel from '@/features/audio-studio/AudioMusicPanel.vue'
+import { audioStudioApi, type AudioStudioCatalog } from '@/features/creative-canvas/audioApi'
 import {
   normalizeSummaryModels,
   resolveCustomVoiceId,
@@ -46,5 +49,74 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
 
     expect(resolveCustomVoiceId({ public_id: 'cv_123', voice_id: 'old' })).toBe('cv_123')
     expect(resolveCustomVoiceName({ preferred_name: '主讲人', public_id: 'cv_123' })).toBe('主讲人')
+  })
+
+  it('automatically delivers dual takes for vocal songs and custom BGM while keeping pure preset BGM on standard single-take pool', async () => {
+    const quoteSpy = vi.spyOn(audioStudioApi, 'quoteBGM').mockResolvedValue({
+      model: 'suno-v6',
+      provider: 'kie_suno',
+      mode: 'custom_dual',
+      spare_pool_hit: false,
+      takes_count: 2,
+      estimated_cost: 0.73,
+      pool_miss_cost: 0.73,
+      currency: 'CNY',
+      user_balance: 100,
+      can_fund: true,
+      funding_source: 'permanent_balance_only',
+      bonus_balance_allowed: false,
+      dry_run: true,
+    })
+
+    const catalog: AudioStudioCatalog = {
+      tts_enabled: true,
+      bgm_enabled: true,
+      vocal_song_enabled: true,
+      models: [],
+      system_voices: [],
+      custom_voices: [],
+      preset_bgm_tracks: [],
+      bgm_models: [{ id: 'suno-v6', name: 'Suno V6', provider: 'kie_suno', price_per_request: 0.73, currency: 'CNY', supports_speed: false, supports_custom_voice: false }],
+      bgm_preset_tags: [
+        {
+          id: 'ecommerce-promo',
+          label: '电商宣传',
+          category: 'commercial',
+          description: '明亮紧凑',
+          mood: 'bright-brand',
+          style_hint: 'upbeat pop',
+          default_prompt: '明亮开场',
+          anti_japanese_guard: false,
+          spare_pool_available: true,
+        },
+      ],
+      user_balance: 100,
+      max_text_runes: 1200,
+      max_upload_bytes: 20 * 1024 * 1024,
+    }
+
+    const wrapper = mount(AudioMusicPanel, {
+      props: { catalog, initialSubMode: 'song' },
+    })
+
+    // Vocal song mode always delivers A/B dual takes
+    expect(wrapper.text()).toContain('A/B 双版全交付')
+    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
+
+    // Switch to pure instrumental BGM with official scene tag and empty custom prompt -> standard preset pool
+    const bgmTab = wrapper.findAll('button[role="tab"]').find(b => b.text().includes('纯音乐 BGM'))
+    await bgmTab!.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('标准场景单曲')
+    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(true)
+
+    // Typing any custom BGM prompt switches automatically to private A/B dual takes
+    const promptArea = wrapper.find('textarea.as-canvas-textarea')
+    await promptArea.setValue('80年代复古迪斯科配心跳声')
+    await nextTick()
+    expect(wrapper.text()).toContain('A/B 双版全交付')
+    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
+
+    quoteSpy.mockRestore()
   })
 })

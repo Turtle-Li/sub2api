@@ -1,18 +1,18 @@
 <template>
   <div class="audio-studio">
-    <!-- Top workbench bar -->
+    <!-- Frameless Studio Topbar -->
     <header class="as-header">
-      <div class="as-header-brand">
+      <div class="as-brand">
         <span class="as-brand-mark" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 18V5l12-2v13" />
             <circle cx="6" cy="18" r="3" />
             <circle cx="18" cy="16" r="3" />
           </svg>
         </span>
-        <div class="as-header-title-wrap">
-          <h1 class="as-header-title">音频工坊</h1>
-          <p class="as-header-sub">语音配音 · AI 完整写歌与纯音乐 BGM · 个人/团队声纹克隆</p>
+        <div class="as-title-block">
+          <h1 class="as-title">音频工坊</h1>
+          <p class="as-sub">AI 完整写歌 · 纯音乐配乐 · 语音合成 · 声纹克隆</p>
         </div>
       </div>
 
@@ -21,11 +21,24 @@
           type="button"
           role="tab"
           class="as-mode-tab"
+          :class="{ 'is-active': activeTab === 'music' }"
+          :aria-selected="activeTab === 'music'"
+          @click="setTab('music')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+          </svg>
+          音乐与写歌
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="as-mode-tab"
           :class="{ 'is-active': activeTab === 'tts' }"
           :aria-selected="activeTab === 'tts'"
           @click="setTab('tts')"
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
             <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" />
           </svg>
@@ -35,25 +48,12 @@
           type="button"
           role="tab"
           class="as-mode-tab"
-          :class="{ 'is-active': activeTab === 'music' }"
-          :aria-selected="activeTab === 'music'"
-          @click="setTab('music')"
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
-          </svg>
-          AI 写歌与配乐
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="as-mode-tab"
           :class="{ 'is-active': activeTab === 'voice' }"
           :aria-selected="activeTab === 'voice'"
           @click="setTab('voice')"
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M2 12h3m3-6v12m4-9v6m4-11v16m4-10v4m2-2h0" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12h3m3-6v12m4-9v6m4-11v16m4-10v4" />
           </svg>
           声纹克隆
         </button>
@@ -61,40 +61,47 @@
 
       <div class="as-header-actions">
         <span v-if="catalog" class="as-balance-pill">
-          <span>永久余额</span>
+          <span>余额</span>
           <strong>¥{{ Number(catalog.user_balance || 0).toFixed(2) }}</strong>
         </span>
-        <RouterLink to="/video-studio?mode=digital_human" class="as-link-btn">去数字人口播</RouterLink>
-        <RouterLink to="/assets" class="as-link-btn">长期资产库</RouterLink>
+        <RouterLink to="/video-studio?mode=digital_human" class="as-ghost-link">数字人</RouterLink>
+        <RouterLink to="/assets" class="as-ghost-link">资产库</RouterLink>
       </div>
     </header>
 
     <div v-if="catalogError" class="as-alert is-error" role="alert">
       {{ catalogError }}
-      <button type="button" class="as-btn is-sm" style="margin-left: 8px" @click="loadCatalog">重试</button>
+      <button type="button" class="as-icon-btn" style="margin-left: 8px" @click="loadCatalog">重试</button>
     </div>
 
     <!-- Main 2-column studio -->
     <div class="as-workspace" :class="{ 'is-rail-collapsed': railCollapsed }">
       <aside class="as-rail" aria-label="音频创作面板">
-        <div class="as-rail-head">
-          <h2 class="as-rail-title">{{ railTitle }}</h2>
-          <button type="button" class="as-btn is-sm" @click="railCollapsed = true">收起</button>
+        <div class="as-rail-top">
+          <span class="as-rail-eyebrow">
+            <span class="as-live-dot" aria-hidden="true" />
+            <span>{{ railTitle }}</span>
+          </span>
+          <button type="button" class="as-icon-btn is-ghost" title="收起创作栏" aria-label="收起创作栏" @click="railCollapsed = true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
         </div>
 
+        <AudioMusicPanel
+          v-if="activeTab === 'music'"
+          :catalog="catalog"
+          :initial-sub-mode="initialMusicSubMode"
+          @created="onAudioCreated"
+        />
+
         <AudioTtsPanel
-          v-if="activeTab === 'tts'"
+          v-else-if="activeTab === 'tts'"
           :catalog="catalog"
           :preferred-voice-id="preferredVoiceId"
           @created="onAudioCreated"
           @go-voice-clone="setTab('voice')"
-        />
-
-        <AudioMusicPanel
-          v-else-if="activeTab === 'music'"
-          :catalog="catalog"
-          :initial-sub-mode="initialMusicSubMode"
-          @created="onAudioCreated"
         />
 
         <AudioVoiceClonePanel
@@ -129,25 +136,26 @@
       />
     </div>
 
-    <!-- Sticky Bottom Audio Player Dock -->
+    <!-- Floating Glass Studio Player Dock -->
     <div v-if="playingAsset" class="as-player-dock" role="region" aria-label="音频播放器">
       <button
         type="button"
-        class="as-play-circle is-playing"
+        class="as-dock-cover"
+        :style="{ background: coverGradient(playingAsset) }"
         :aria-label="isPlaying ? '暂停' : '播放'"
         @click="toggleDockPlay"
       >
-        <svg v-if="isPlaying" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <svg v-if="isPlaying" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
         </svg>
-        <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M8 5.5v13l11-6.5-11-6.5z" />
         </svg>
       </button>
 
       <div class="as-dock-meta">
         <span class="as-dock-title">{{ playingAsset.title || '未命名音频' }}</span>
-        <span class="as-dock-sub">{{ playingLoading ? '正在加载音频流…' : playingError || (playingAsset.model || '音频作品') }}</span>
+        <span class="as-dock-sub">{{ playingLoading ? '正在缓冲音频…' : playingError || (playingAsset.model || '音频作品') }}</span>
       </div>
 
       <div class="as-dock-scrubber">
@@ -165,8 +173,16 @@
         <span class="as-dock-time">{{ formatClock(duration) }}</span>
       </div>
 
-      <button type="button" class="as-btn is-sm" @click="downloadAsset(playingAsset)">下载</button>
-      <button type="button" class="as-btn is-sm" aria-label="关闭播放器" @click="stopPlayer">关闭</button>
+      <button type="button" class="as-icon-btn is-ghost" title="下载音频" aria-label="下载音频" @click="downloadAsset(playingAsset)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" />
+        </svg>
+      </button>
+      <button type="button" class="as-icon-btn is-ghost" title="关闭播放器" aria-label="关闭播放器" @click="stopPlayer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" x2="6" y1="6" y2="18" /><line x1="6" x2="18" y1="6" y2="18" />
+        </svg>
+      </button>
     </div>
 
     <SaveAsPersistentAssetModal
@@ -202,9 +218,9 @@ import './audioStudio.css'
 const route = useRoute()
 const router = useRouter()
 
-type StudioTab = 'tts' | 'music' | 'voice'
-const activeTab = ref<StudioTab>('tts')
-const initialMusicSubMode = ref<'bgm' | 'song'>('bgm')
+type StudioTab = 'music' | 'tts' | 'voice'
+const activeTab = ref<StudioTab>('music')
+const initialMusicSubMode = ref<'bgm' | 'song'>('song')
 const railCollapsed = ref(false)
 const preferredVoiceId = ref('')
 
@@ -235,19 +251,39 @@ const blobUrlCache = new Map<string, string>()
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const railTitle = computed(() => {
-  if (activeTab.value === 'music') return 'AI 写歌与纯音乐作曲'
-  if (activeTab.value === 'voice') return '创建专属克隆声纹'
-  return '语音配音合成（TTS）'
+  if (activeTab.value === 'music') return 'AI 音乐创作舱'
+  if (activeTab.value === 'voice') return '声学声纹采集舱'
+  return '语音配音台本舱'
 })
+
+const COVER_PALETTES = [
+  'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
+  'linear-gradient(135deg, #6366f1 0%, #ec4899 100%)',
+  'linear-gradient(135deg, #0f766e 0%, #34d399 100%)',
+  'linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)',
+  'linear-gradient(135deg, #d97706 0%, #f43f5e 100%)',
+  'linear-gradient(135deg, #334155 0%, #0ea5e9 100%)',
+] as const
+
+function coverGradient(asset: CanvasAudioAsset): string {
+  const seed = asset.id || asset.title || 'audio'
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  }
+  return COVER_PALETTES[hash % COVER_PALETTES.length]!
+}
 
 function syncTabFromRoute() {
   const raw = String(Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab || '').toLowerCase()
   if (raw === 'song') {
     activeTab.value = 'music'
     initialMusicSubMode.value = 'song'
-  } else if (raw === 'music' || raw === 'bgm') {
+  } else if (raw === 'bgm') {
     activeTab.value = 'music'
     initialMusicSubMode.value = 'bgm'
+  } else if (raw === 'music') {
+    activeTab.value = 'music'
   } else if (raw === 'voice' || raw === 'clone') {
     activeTab.value = 'voice'
   } else if (raw === 'tts') {

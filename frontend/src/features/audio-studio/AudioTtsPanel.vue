@@ -1,38 +1,26 @@
 <template>
   <div class="as-rail-body">
     <div v-if="!catalog?.tts_enabled || models.length === 0" class="as-alert is-warn">
-      当前账号暂无可用的按量 TTS 语音合成模型。请联系管理员配置 TTS 模型分组后再试。
+      当前账号暂无可用的按量 TTS 语音合成模型，请联系管理员配置后再试。
     </div>
 
     <template v-else>
-      <label class="as-field">
-        <span class="as-field-head">
-          <span>合成模型</span>
-          <span v-if="activeModel" class="as-field-meta">
-            {{ activeModel.char_weight_mode === 'qwen_han2' ? '汉字按 2 字符计费' : '按字符数计费' }}
-          </span>
-        </span>
-        <select v-model="selectedModelKey" class="as-select" :disabled="submitting">
-          <option v-for="m in models" :key="modelKey(m)" :value="modelKey(m)">
-            {{ m.name }}{{ m.group_name ? ` · ${m.group_name}` : '' }}
-          </option>
-        </select>
-      </label>
-
-      <div class="as-field">
-        <div class="as-field-head">
-          <span>选择音色</span>
-          <button type="button" class="as-chip" @click="emit('goVoiceClone')">
-            克隆我的音色
+      <!-- Voice Selector Strip -->
+      <div style="display: flex; flex-direction: column; gap: 7px">
+        <div class="as-section-head">
+          <span>配音音色</span>
+          <button type="button" class="as-delivery-toggle" @click="emit('goVoiceClone')">
+            + 克隆我的声音
           </button>
         </div>
-        <select v-model="selectedVoiceId" class="as-select" :disabled="submitting">
+
+        <select v-model="selectedVoiceId" class="as-select-chip" style="height: 38px; width: 100%" :disabled="submitting" aria-label="选择配音音色">
           <optgroup v-if="teamVoices.length > 0" label="团队自有声纹">
             <option v-for="v in teamVoices" :key="`t:${v.id}`" :value="v.id">
               {{ v.name }}（团队）
             </option>
           </optgroup>
-          <optgroup v-if="teamSharedVoices.length > 0" label="团队成员共享声纹">
+          <optgroup v-if="teamSharedVoices.length > 0" label="团队成员共享">
             <option v-for="v in teamSharedVoices" :key="`ts:${v.id}`" :value="v.id">
               {{ v.name }}（共享）
             </option>
@@ -48,113 +36,121 @@
             </option>
           </optgroup>
         </select>
+
         <div v-if="activeVoice?.tags?.length || activeVoice?.description" class="as-chip-row">
           <span v-for="tag in activeVoice.tags || []" :key="tag" class="as-badge is-accent">{{ tag }}</span>
-          <span v-if="activeVoice?.description" class="as-field-meta">{{ activeVoice.description }}</span>
+          <span v-if="activeVoice?.description" class="as-meta-hint">{{ activeVoice.description }}</span>
         </div>
       </div>
 
-      <div class="as-row-2">
-        <label v-if="activeModel?.supports_speed !== false" class="as-field">
-          <span class="as-field-head">
-            <span>语速</span>
-            <span class="as-field-meta">{{ speed.toFixed(2) }}x</span>
-          </span>
-          <select v-model.number="speed" class="as-select" :disabled="submitting">
-            <option :value="0.75">0.75x 舒缓叙事</option>
-            <option :value="0.9">0.90x 稳重讲解</option>
-            <option :value="1.0">1.00x 标准语速</option>
-            <option :value="1.15">1.15x 短视频明快</option>
-            <option :value="1.3">1.30x 紧凑口播</option>
-            <option :value="1.5">1.50x 高速播报</option>
-          </select>
-        </label>
+      <!-- Unified Script Composer Canvas -->
+      <div class="as-canvas-box">
+        <div class="as-canvas-head">
+          <input
+            v-model="title"
+            type="text"
+            maxlength="80"
+            class="as-inline-title"
+            :disabled="submitting"
+            placeholder="旁白标题（选填，留空自动按文案截取）"
+          />
+          <span v-if="activeModel?.supports_speed !== false" class="as-badge">{{ speed.toFixed(2) }}×</span>
+        </div>
 
-        <label class="as-field">
-          <span class="as-field-head"><span>输出格式</span></span>
-          <select v-model="format" class="as-select" :disabled="submitting">
-            <option value="wav">WAV（无损 / 数字人推荐）</option>
-            <option value="mp3">MP3（轻量通用）</option>
-            <option value="flac">FLAC（无损压缩）</option>
-            <option value="opus">Opus（低体积流式）</option>
-          </select>
-        </label>
-      </div>
-
-      <label class="as-field">
-        <span class="as-field-head">
-          <span>配音文案</span>
-          <span class="as-field-meta">{{ runeCount }} / {{ maxRunes }} 字</span>
-        </span>
         <textarea
           v-model="text"
-          class="as-textarea"
-          rows="5"
+          class="as-canvas-textarea"
           :maxlength="maxRunes"
           :disabled="submitting"
           placeholder="输入要合成的旁白、口播脚本或商品讲解文案…"
         />
-        <div class="as-chip-row">
-          <button
-            v-for="sample in sampleScripts"
-            :key="sample.label"
-            type="button"
-            class="as-chip"
-            :disabled="submitting"
-            @click="applySample(sample)"
-          >
-            {{ sample.label }}
-          </button>
+
+        <div class="as-canvas-toolbar">
+          <div class="as-chip-row">
+            <button
+              v-for="sample in sampleScripts"
+              :key="sample.label"
+              type="button"
+              class="as-chip"
+              :disabled="submitting"
+              @click="applySample(sample)"
+            >
+              {{ sample.label }}
+            </button>
+          </div>
+          <span class="as-counter">{{ runeCount }} / {{ maxRunes }}</span>
         </div>
-      </label>
+      </div>
 
-      <label class="as-field">
-        <span class="as-field-head">
-          <span>作品标题（选填）</span>
-          <span class="as-field-meta">留空自动按文案截取</span>
-        </span>
-        <input
-          v-model="title"
-          type="text"
-          maxlength="80"
-          class="as-input"
-          :disabled="submitting"
-          placeholder="例如：新品发布开场旁白"
-        />
-      </label>
+      <!-- Progressive Disclosure: Speed / Format / Style Instructions -->
+      <details class="as-disclosure">
+        <summary>
+          <span>精细控制（语速 · 格式 · 语气指令）</span>
+          <span class="as-meta-hint">{{ format.toUpperCase() }}</span>
+        </summary>
+        <div class="as-disclosure-body">
+          <div class="as-row-2">
+            <label v-if="activeModel?.supports_speed !== false" style="display: flex; flex-direction: column; gap: 4px">
+              <span class="as-meta-hint">语速</span>
+              <select v-model.number="speed" class="as-select-chip" :disabled="submitting">
+                <option :value="0.75">0.75× 舒缓</option>
+                <option :value="0.9">0.90× 稳重</option>
+                <option :value="1.0">1.00× 标准</option>
+                <option :value="1.15">1.15× 明快</option>
+                <option :value="1.3">1.30× 紧凑</option>
+                <option :value="1.5">1.50× 高速</option>
+              </select>
+            </label>
 
-      <label class="as-field">
-        <span class="as-field-head">
-          <span>情感 / 语气指令（选填）</span>
-          <span class="as-field-meta">部分模型支持</span>
-        </span>
-        <input
-          v-model="instructions"
-          type="text"
-          maxlength="200"
-          class="as-input"
-          :disabled="submitting"
-          placeholder="例如：温柔笃定，像纪录片旁白一样略带呼吸停顿"
-        />
-      </label>
+            <label style="display: flex; flex-direction: column; gap: 4px">
+              <span class="as-meta-hint">音频格式</span>
+              <select v-model="format" class="as-select-chip" :disabled="submitting">
+                <option value="wav">WAV 无损</option>
+                <option value="mp3">MP3 通用</option>
+                <option value="flac">FLAC 无损</option>
+                <option value="opus">Opus 轻量</option>
+              </select>
+            </label>
+          </div>
+
+          <input
+            v-model="instructions"
+            type="text"
+            maxlength="200"
+            class="as-clean-input"
+            :disabled="submitting"
+            placeholder="语气指令（选填，例如：温柔笃定，像纪录片旁白一样略带呼吸停顿）"
+          />
+        </div>
+      </details>
 
       <div v-if="errorMessage" class="as-alert is-error" role="alert">{{ errorMessage }}</div>
     </template>
   </div>
 
   <div v-if="catalog?.tts_enabled && models.length > 0" class="as-rail-foot">
-    <div class="as-quote-summary">
-      <span>预计 {{ estimate.chars }} 计费字符 · <strong>{{ formattedEstimate }}</strong></span>
-      <span class="as-field-meta">仅永久余额</span>
+    <div class="as-action-row">
+      <select v-model="selectedModelKey" class="as-select-chip" style="max-width: 152px" aria-label="语音合成模型" :disabled="submitting">
+        <option v-for="m in models" :key="modelKey(m)" :value="modelKey(m)">
+          {{ m.name }}
+        </option>
+      </select>
+
+      <button
+        type="button"
+        class="as-cta-btn"
+        :disabled="!canSubmit || submitting"
+        @click="submit"
+      >
+        <span>{{ submitting ? '正在合成…' : '生成语音配音' }}</span>
+        <span v-if="estimate.chars > 0" class="as-cta-price">{{ formattedEstimate }}</span>
+      </button>
     </div>
-    <button
-      type="button"
-      class="as-btn is-primary"
-      :disabled="!canSubmit || submitting"
-      @click="submit"
-    >
-      {{ submitting ? '正在合成语音…' : '生成语音配音' }}
-    </button>
+
+    <div class="as-foot-meta">
+      <span>预计 {{ estimate.chars }} 计费字符</span>
+      <span>{{ activeModel?.char_weight_mode === 'qwen_han2' ? '汉字按 2 字符计费' : '按字符数计费' }}</span>
+    </div>
   </div>
 </template>
 
@@ -204,17 +200,17 @@ const runeCount = computed(() => Array.from(text.value).length)
 
 const sampleScripts = [
   {
-    label: '知识口播示例',
+    label: '知识口播',
     title: '知识口播开场',
     text: '很多人做短视频总觉得画面不够高级，其实真正的分水岭，往往藏在前三秒的声画节奏里。今天用三十秒，带你拆解一条可直接复用的制作配方。',
   },
   {
-    label: '电商带货示例',
+    label: '电商卖点',
     title: '新品亮点口播',
     text: '轻至一百八十克，单手也能稳稳拿住。这次我们把旗舰级降噪塞进掌心大小，通勤地铁里一键安静下来，现在点击下方即可体验首发价。',
   },
   {
-    label: '纪录片旁白示例',
+    label: '纪录片旁白',
     title: '人文纪录片旁白',
     text: '清晨五点半，山谷里的薄雾还未散去。老匠人推开木门，第一缕阳光刚好落在案头那块温润的青瓷之上。',
   },
@@ -254,7 +250,6 @@ watch(
   (voiceId) => {
     if (!voiceId) return
     selectedVoiceId.value = voiceId
-    // If this custom voice specifies a target_model, align model automatically.
     const matched = customVoices.value.find(v => v.id === voiceId)
     if (matched?.target_model) {
       const m = models.value.find(item => item.id.toLowerCase() === matched.target_model!.toLowerCase())

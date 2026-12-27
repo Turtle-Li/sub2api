@@ -3,144 +3,126 @@
     <div v-if="summaryLoading" class="as-alert">正在读取声纹配额与可用模型…</div>
     <div v-else-if="summaryError" class="as-alert is-error" role="alert">
       {{ summaryError }}
-      <button type="button" class="as-btn is-sm" style="margin-left: 8px" @click="emit('refreshSummary')">重试</button>
+      <button type="button" class="as-icon-btn" style="margin-left: 8px" @click="emit('refreshSummary')">重试</button>
     </div>
 
     <template v-else>
-      <!-- Quota Meters -->
-      <div class="as-quota-meter">
-        <div class="as-quota-row">
-          <span>个人声纹配额</span>
-          <strong>{{ personalQuota.used }} / {{ personalQuota.max }}（剩余 {{ personalQuota.remaining }}）</strong>
+      <!-- Compact Quota Capsule Strip -->
+      <div class="as-quota-strip">
+        <div class="as-quota-chip">
+          <span>个人配额</span>
+          <strong>{{ personalQuota.used }} / {{ personalQuota.max }}</strong>
         </div>
-        <div class="as-quota-track">
-          <div class="as-quota-fill" :style="{ transform: `scaleX(${personalPct / 100})` }" />
-        </div>
-        <template v-if="teamQuota">
-          <div class="as-quota-row" style="margin-top: 6px">
-            <span>团队「{{ teamQuota.team_name }}」共享池</span>
-            <strong>{{ teamQuota.team_used }} / {{ teamQuota.team_max }}（可用 {{ teamQuota.team_available }}）</strong>
-          </div>
-          <div class="as-quota-track">
-            <div class="as-quota-fill" :style="{ transform: `scaleX(${teamPct / 100})` }" />
-          </div>
-        </template>
-      </div>
-
-      <!-- Scope -->
-      <div class="as-field">
-        <span class="as-field-head">
-          <span>声纹归属池</span>
-          <span class="as-field-meta">团队声纹全员可复用</span>
-        </span>
-        <div class="as-sub-switch is-3" role="radiogroup" aria-label="声纹归属池">
-          <button type="button" class="as-sub-btn" :class="{ 'is-active': scope === 'auto' }" @click="scope = 'auto'">
-            自动优选
-          </button>
-          <button type="button" class="as-sub-btn" :class="{ 'is-active': scope === 'personal' }" @click="scope = 'personal'">
-            个人私密
-          </button>
-          <button
-            type="button"
-            class="as-sub-btn"
-            :class="{ 'is-active': scope === 'team' }"
-            :disabled="!teamQuota"
-            @click="scope = 'team'"
-          >
-            团队共享
-          </button>
+        <div v-if="teamQuota" class="as-quota-chip">
+          <span>{{ teamQuota.team_name }}</span>
+          <strong>{{ teamQuota.team_used }} / {{ teamQuota.team_max }}</strong>
         </div>
       </div>
 
-      <!-- Target model & Language -->
-      <div class="as-row-2">
-        <label class="as-field">
-          <span class="as-field-head"><span>目标克隆模型</span></span>
-          <select v-model="targetModel" class="as-select" :disabled="submitting || models.length === 0">
-            <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.id }}</option>
-          </select>
-        </label>
-
-        <label class="as-field">
-          <span class="as-field-head"><span>样本语种</span></span>
-          <select v-model="language" class="as-select" :disabled="submitting">
-            <option value="zh">中文</option>
-            <option value="en">英文</option>
-            <option value="ja">日语</option>
-            <option value="ko">韩语</option>
-            <option value="yue">粤语</option>
-          </select>
-        </label>
+      <!-- Scope Switch -->
+      <div class="as-seg is-3" role="radiogroup" aria-label="声纹归属池">
+        <button type="button" class="as-seg-btn" :class="{ 'is-active': scope === 'auto' }" @click="scope = 'auto'">
+          自动优选
+        </button>
+        <button type="button" class="as-seg-btn" :class="{ 'is-active': scope === 'personal' }" @click="scope = 'personal'">
+          个人私密
+        </button>
+        <button
+          type="button"
+          class="as-seg-btn"
+          :class="{ 'is-active': scope === 'team' }"
+          :disabled="!teamQuota"
+          @click="scope = 'team'"
+        >
+          团队共享
+        </button>
       </div>
 
-      <!-- Name & Description -->
-      <label class="as-field">
-        <span class="as-field-head">
-          <span>音色名称</span>
-          <span class="as-field-meta">必填</span>
-        </span>
-        <input
-          v-model.trim="preferredName"
-          type="text"
-          maxlength="64"
-          class="as-input"
+      <!-- Acoustic Capture Deck (Mic Record + Drag/Drop Audio Unified) -->
+      <div
+        class="as-capture-deck"
+        :class="{ 'is-recording': recording }"
+        @dragover.prevent
+        @drop.prevent="onDropFile"
+      >
+        <button
+          type="button"
+          class="as-mic-orb"
+          :class="{ 'is-recording': recording }"
           :disabled="submitting"
-          placeholder="例如：品牌主讲人-沉稳男声"
-        />
-      </label>
-
-      <label class="as-field">
-        <span class="as-field-head"><span>音色备注（选填）</span></span>
-        <input
-          v-model.trim="description"
-          type="text"
-          maxlength="160"
-          class="as-input"
-          :disabled="submitting"
-          placeholder="记录使用场景或说话风格，方便后续筛选"
-        />
-      </label>
-
-      <!-- Sample audio upload + Browser microphone recorder -->
-      <div class="as-field">
-        <span class="as-field-head">
-          <span>人声样本（推荐 10–30 秒安静无背景乐干声）</span>
-          <span class="as-field-meta">WAV / MP3 / M4A ≤ 10MB</span>
-        </span>
-
-        <label class="as-dropzone" @dragover.prevent @drop.prevent="onDropFile">
-          <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" :disabled="submitting || recording" @change="onPickFile" />
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3v12m0-12-4 4m4-4 4 4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          :aria-label="recording ? '停止录音' : '开始现场录音'"
+          @click="toggleRecording"
+        >
+          <svg v-if="recording" width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="6" width="12" height="12" rx="2.5" />
           </svg>
-          <strong>{{ sampleFile ? sampleFile.name : '点击选择或拖放本地音频文件' }}</strong>
-          <small>{{ sampleFile ? `${(sampleFile.size / 1024).toFixed(0)} KB · 已就绪` : '建议清晰单人朗读，避免混响与 BGM' }}</small>
-        </label>
+          <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+        </button>
 
-        <div class="as-mic-row">
-          <div style="display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--lg-ink-2)">
-            <span v-if="recording" class="as-rec-dot" aria-hidden="true" />
-            <span v-if="recording">正在录制麦克风样本 · {{ recordSeconds }}s</span>
-            <span v-else>也可以直接使用本机麦克风现场录制</span>
-          </div>
-          <button
-            type="button"
-            class="as-btn is-sm"
-            :class="{ 'is-danger': recording }"
-            :disabled="submitting"
-            @click="toggleRecording"
-          >
-            {{ recording ? '停止并转 WAV' : '开始录音' }}
+        <div class="as-capture-title">
+          <template v-if="recording">正在采集人声 · {{ String(recordSeconds).padStart(2, '0') }}s / 30s</template>
+          <template v-else-if="sampleFile">{{ sampleFile.name }}</template>
+          <template v-else>点击麦克风直录，或拖放音频样本</template>
+        </div>
+
+        <div class="as-capture-sub">
+          <template v-if="recording">再次点击停止并自动无损转为 16-bit WAV</template>
+          <template v-else-if="sampleFile">{{ (sampleFile.size / 1024).toFixed(0) }} KB · 已就绪</template>
+          <template v-else>推荐 10–30 秒安静无背景乐干声 · WAV / MP3 / M4A ≤ 10MB</template>
+        </div>
+
+        <div class="as-chip-row" style="justify-content: center">
+          <label class="as-upload-trigger">
+            <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" :disabled="submitting || recording" @change="onPickFile" />
+            <span>{{ sampleFile ? '更换样本文件' : '选择本地音频' }}</span>
+          </label>
+          <button v-if="sampleFile && !recording" type="button" class="as-chip" @click="setSample(null)">
+            清除
           </button>
         </div>
 
-        <audio v-if="samplePreviewUrl" :src="samplePreviewUrl" controls preload="metadata" style="width: 100%; height: 34px" />
+        <audio v-if="samplePreviewUrl" :src="samplePreviewUrl" controls preload="metadata" style="width: 100%; height: 34px; margin-top: 2px" />
       </div>
 
-      <!-- Consent -->
-      <label class="as-consent-label">
+      <!-- Compact Metadata Inputs -->
+      <input
+        v-model.trim="preferredName"
+        type="text"
+        maxlength="64"
+        class="as-clean-input"
+        :disabled="submitting"
+        placeholder="音色名称（必填，例如：品牌主讲人-沉稳男声）"
+      />
+
+      <div class="as-row-2">
+        <select v-model="targetModel" class="as-select-chip" aria-label="目标克隆模型" :disabled="submitting || models.length === 0">
+          <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.id }}</option>
+        </select>
+
+        <select v-model="language" class="as-select-chip" aria-label="样本语种" :disabled="submitting">
+          <option value="zh">中文（普通话）</option>
+          <option value="en">英文</option>
+          <option value="yue">粤语</option>
+          <option value="ja">日语</option>
+          <option value="ko">韩语</option>
+        </select>
+      </div>
+
+      <input
+        v-model.trim="description"
+        type="text"
+        maxlength="160"
+        class="as-clean-input"
+        :disabled="submitting"
+        placeholder="备注适用场景或风格（选填）"
+      />
+
+      <label class="as-consent-row">
         <input v-model="consentConfirmed" type="checkbox" :disabled="submitting" />
-        <span>我已确认该声音样本为本人录制或已获得声音权利人的明确合法授权，同意仅用于合规配音创作。</span>
+        <span>确认该声音样本为本人录制或已获权利人合法授权，仅用于合规配音创作。</span>
       </label>
 
       <div v-if="errorMessage" class="as-alert is-error" role="alert">{{ errorMessage }}</div>
@@ -149,26 +131,26 @@
   </div>
 
   <div class="as-rail-foot">
-    <div class="as-quote-summary">
-      <span v-if="quoting">正在核算声纹克隆报价…</span>
-      <span v-else-if="quote">
-        单次创建
-        <strong>{{ quote.estimated_cost <= 0 ? '免费' : formatAudioCost(quote.estimated_cost, quote.currency) }}</strong>
-        · {{ quote.owner_scope === 'team' ? '团队公账' : '个人永久余额' }}
-      </span>
-      <span v-else class="as-field-meta">请先选择可用克隆模型</span>
-    </div>
     <div v-if="quote?.billing && quote.billing.sufficient === false" class="as-alert is-warn">
       {{ quote.billing.message || '当前配额或永久余额不足，请调整归属池或充值后再试。' }}
     </div>
+
     <button
       type="button"
-      class="as-btn is-primary"
+      class="as-cta-btn"
       :disabled="!canSubmit || submitting"
       @click="submit"
     >
-      {{ submitting ? '正在克隆并建档声纹…' : '确认创建专属声纹' }}
+      <span>{{ submitting ? '正在克隆并建档…' : '创建专属克隆声纹' }}</span>
+      <span v-if="quote" class="as-cta-price">
+        {{ quote.estimated_cost <= 0 ? '免费' : formatAudioCost(quote.estimated_cost, quote.currency) }}
+      </span>
     </button>
+
+    <div class="as-foot-meta">
+      <span>{{ quoting ? '实时核算声纹报价…' : quote ? (quote.owner_scope === 'team' ? '团队公账结算 · 全员可复用' : '个人永久余额 · 仅本人可见') : '请先选择克隆模型' }}</span>
+      <span>幂等防重扣</span>
+    </div>
   </div>
 </template>
 
@@ -208,8 +190,6 @@ const personalQuota = computed(() => {
   return { max, used, remaining }
 })
 const teamQuota = computed(() => props.summary?.team_quota ?? props.summary?.team ?? null)
-const personalPct = computed(() => (personalQuota.value.max > 0 ? Math.min(100, Math.round((personalQuota.value.used / personalQuota.value.max) * 100)) : 0))
-const teamPct = computed(() => (teamQuota.value && teamQuota.value.team_max > 0 ? Math.min(100, Math.round((teamQuota.value.team_used / teamQuota.value.team_max) * 100)) : 0))
 
 const scope = ref<VoiceEnrollScope>('auto')
 const targetModel = ref('')
