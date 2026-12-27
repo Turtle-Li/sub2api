@@ -37,6 +37,7 @@ type Batch struct {
 	ID, Hash, Message string
 	Expires           time.Time
 	Attention         []string
+	AlertIDs          []string `json:"-"`
 	Items             []BatchItem
 }
 type BatchItem struct {
@@ -61,6 +62,9 @@ func (s *Store) QueueBatch(b Batch, snapshot []byte) error {
 	return s.Transaction(func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`INSERT INTO approval_batches(id,digest,expires,attention,snapshot) VALUES(?,?,?,?,?)`, b.ID, b.Hash, b.Expires.Unix(), plugin.JSON(b.Attention), snapshot); e != nil {
 			return e
+		}
+		if err := bindAlerts(tx, b.ID, b.AlertIDs); err != nil {
+			return err
 		}
 		for i, x := range b.Items {
 			p := x.P

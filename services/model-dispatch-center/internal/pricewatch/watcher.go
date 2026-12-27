@@ -688,7 +688,7 @@ func diffKieSnapshots(prev, curr KieSnapshot, suppressCovered ...bool) ([]string
 				changes = append(changes, fmt.Sprintf("%s 价格解析异常：%s [%s]", newItem.Label, q.UnparsedReason, newItem.Numbers))
 				continue
 			}
-			if suppress && oldItem.Present && q.UnparsedReason == "" {
+			if suppress && oldItem.Present && coveredKieChange(k, oldItem, newItem, curr) {
 				continue
 			}
 		}
@@ -703,9 +703,11 @@ func diffKieSnapshots(prev, curr KieSnapshot, suppressCovered ...bool) ([]string
 			continue
 		}
 		if strings.HasPrefix(k, "index:") {
-			covered := len(kieCoverage[k]) > 0
-			for _, detail := range kieCoverage[k] {
-				covered = covered && curr.Items[detail].Present
+			detail, known := kieCoverage[k]
+			covered := known && curr.Items[detail].Present
+			if detail == seedream {
+				// An index change may be the undispatched input-image charge.
+				covered = covered && !suppress && curr.Items[seedreamEdit].Present
 			}
 			if oldItem.Unit == newItem.Unit && (covered || oldItem.FromCredits == newItem.FromCredits && oldItem.FromUSD == newItem.FromUSD) {
 				continue

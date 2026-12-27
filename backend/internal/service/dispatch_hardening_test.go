@@ -206,25 +206,45 @@ func expectDispatchIdentity(mock sqlmock.Sqlmock, revision string, version int64
 	mock.ExpectQuery("SELECT .*dispatch_site_instance_id").WillReturnRows(sqlmock.NewRows([]string{"site", "writes", "l1", "revision", "version"}).AddRow("site", true, true, revision, version))
 }
 
+func TestDispatchReplayCannotFinishActiveVerification(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	d := NewWorkerDispatchRuntime(db, nil)
+	b := dispatchApply{Site: "site", Key: "test"}
+	raw, err := json.Marshal(dispatchResult{Applied: true, Status: publicationPending, New: seedRevision, Version: 2})
+	require.NoError(t, err)
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT pointer_version").WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(2))
+	mock.ExpectExec("SELECT key FROM settings").WillReturnResult(sqlmock.NewResult(0, 1))
+	expectDispatchIdentity(mock, seedRevision, 2)
+	mock.ExpectQuery("SELECT request_hash,response_json").WithArgs("write:test", "site").WillReturnRows(
+		sqlmock.NewRows([]string{"hash", "receipt"}).AddRow(ccHash([]any{"apply", b}), raw))
+	mock.ExpectRollback()
+	_, err = d.apply(t.Context(), "apply", b)
+	require.EqualError(t, err, "VERIFY_PENDING")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestDispatchPublicationQueries(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	d := NewWorkerDispatchRuntime(db, nil)
-	for _, status := range []string{"NOT_FOUND", publicationVerified, publicationRolledBack, publicationRollbackFailed, publicationPending, "recover"} {
+	for _, status := range []string{"NOT_FOUND", publicationVerified, publicationRolledBack, publicationRollbackFailed, publicationPending, "recover", "legacy-pending"} {
 		expectDispatchIdentity(mock, seedRevision, 2)
 		mock.ExpectBegin()
 		rows := sqlmock.NewRows([]string{"response", "updated"})
 		state := status
-		if status == "recover" {
-			state = publicationPending
+		if status == "recover" || status == "legacy-pending" {
+			state = ""
 		}
 		if status != "NOT_FOUND" {
 			raw, _ := json.Marshal(dispatchResult{Applied: true, Status: state, Verified: state == publicationVerified, New: seedRevision, Version: 2})
 			rows.AddRow(raw, time.Now())
 		}
 		mock.ExpectQuery("SELECT response_json,COALESCE").WithArgs("site", "write:test").WillReturnRows(rows)
-		if state == publicationPending {
+		if state == "" {
 			proof, _ := json.Marshal(newPublicationProof(compiledSeed, nil, nil, llmPublication{}))
 			mock.ExpectQuery("SELECT verification,domain").WillReturnRows(sqlmock.NewRows([]string{"proof", "domain"}).AddRow(proof, "video.cc:l2_approved"))
 			if status == "recover" {
@@ -234,6 +254,7 @@ func TestDispatchPublicationQueries(t *testing.T) {
 				status = publicationVerified
 			} else {
 				expectDispatchIdentity(mock, seedRevision, 3)
+				status = publicationPending
 			}
 		}
 		mock.ExpectRollback()
@@ -242,6 +263,7 @@ func TestDispatchPublicationQueries(t *testing.T) {
 		result, ok := got.(dispatchResult)
 		require.True(t, ok)
 		require.Equal(t, status, result.Status)
+		require.Equal(t, status == publicationVerified, result.Verified)
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }

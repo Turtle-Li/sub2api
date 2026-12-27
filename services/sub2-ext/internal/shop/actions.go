@@ -46,7 +46,9 @@ func (s *ShopService) orderIDs(ctx context.Context, sql string, args ...any) ([]
 func (s *ShopService) RecoverShopActions(ctx context.Context) error {
 	var first error
 	if s.actionsCfg.Enabled {
-		first = s.repairShopActionOutbox(ctx)
+		repairCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		first = s.repairShopActionOutbox(repairCtx)
+		cancel()
 	}
 	ids, err := s.orderIDs(ctx, `SELECT a.order_id FROM shop_order_actions a LEFT JOIN ext_shop_payment_mirror m USING(order_id) WHERE a.next_attempt_at<=now() AND (a.lease_until IS NULL OR a.lease_until<=now()) AND (a.status='COMPENSATING' OR a.status IN ('RUNNING','PENDING') AND ($1 OR m.pending_completion IS NOT NULL)) ORDER BY a.next_attempt_at,a.id LIMIT 3`, s.actionsCfg.Enabled)
 	if err != nil {
@@ -64,9 +66,20 @@ func (s *ShopService) RecoverShopActions(ctx context.Context) error {
 	return first
 }
 func (s *ShopService) claimShopAction(ctx context.Context, id int64, now time.Time) (*shopOrderActionClaim, error) {
-	o, err := s.liveState(ctx, id)
+	stateCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	o, err := s.liveState(stateCtx, id)
+	cancel()
 	if err != nil {
-		return nil, err
+		// Pre-claim failures must rotate behind other due orders without
+		// consuming a delivery attempt or mutating an active lease.
+		_, retryErr := s.db.Exec(ctx, `UPDATE shop_order_actions SET
+ next_attempt_at=now()+CASE WHEN error_kind='LIVE_STATE_UNAVAILABLE'
+ THEN LEAST(interval '15 minutes', GREATEST(interval '30 seconds', (next_attempt_at-updated_at)*2))
+ ELSE interval '30 seconds' END,
+ error_kind='LIVE_STATE_UNAVAILABLE',updated_at=now()
+ WHERE order_id=$1 AND status IN ('PENDING','RUNNING','COMPENSATING')
+ AND next_attempt_at<=$2 AND (lease_until IS NULL OR lease_until<=$2)`, id, now)
+		return nil, errors.Join(err, retryErr)
 	}
 	return transact(ctx, s, func(tx pgx.Tx) (*shopOrderActionClaim, error) {
 		f, err := lockShopFulfillment(ctx, tx, id)
@@ -99,6 +112,10 @@ func (s *ShopService) claimShopAction(ctx context.Context, id int64, now time.Ti
 			if !pending.Auto || row.Status != shopaction.Running {
 				return nil, shopConflict()
 			}
+		case o.Status == "COMPLETED" && reason != "ADMIN_REVOKE":
+			// A missing receipt or an old automatic compensation decision
+			// cannot override Core's durable completed state.
+			return nil, reviewCompletion(ctx, tx, f, true)
 		case row.Status == shopaction.Compensating || reason != "":
 			state = shopaction.Compensating
 		case f.Status == ShopCompleted || f.Status == ShopClosed:

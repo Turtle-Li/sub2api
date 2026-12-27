@@ -7,7 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
 	"github.com/Turtle-Li/sub2-ext/internal/dblock"
+	"github.com/Turtle-Li/sub2-ext/internal/shoperrors"
 )
 
 const syncOverlap = 5 * time.Second
@@ -26,6 +28,23 @@ func (s *ShopService) Notify(id int64) {
 	default:
 	}
 }
+
+// Only permanent identity conflicts are safe to skip. Use a terminal
+// outbox entry so a crash before the cursor update is idempotent and no
+// worker will try to interpret a financial review as a delivery request.
+func (s *ShopService) quarantineMirror(ctx context.Context, o coreclient.ShopOrder, cause error) error {
+	var conflict *shoperrors.Error
+	if !errors.As(cause, &conflict) || conflict.Status != 409 ||
+		(conflict.Code != "IDEMPOTENCY_KEY_CONFLICT" && conflict.Code != "SHOP_DAYPASS_CARD_UNAVAILABLE") {
+		return cause
+	}
+	key := fmt.Sprintf("%d:%d", o.ID, o.UpdatedAt.UnixMicro())
+	_, err := s.db.Exec(ctx, `INSERT INTO ext_outbox_jobs(kind,operation_key,user_id,payload,status,last_error_code)
+ VALUES('shop_mirror_review',$1,$2,jsonb_build_object('order_id',$3::bigint,'order_updated_at',$4::timestamptz),'dead_letter',$5)
+ ON CONFLICT(kind,operation_key) DO NOTHING`, key, o.UserID, o.ID, o.UpdatedAt, conflict.Code)
+	return err
+}
+
 func (s *ShopService) SyncPayments(ctx context.Context) error {
 	var watermark *time.Time
 	var durableID int64
@@ -49,7 +68,9 @@ func (s *ShopService) SyncPayments(ctx context.Context) error {
 				return errors.New("Core shop sync order is not after cursor")
 			}
 			if err = s.project(ctx, o, observed, false); err != nil {
-				return fmt.Errorf("project Shop order %d: %w", o.ID, err)
+				if err = s.quarantineMirror(ctx, o, err); err != nil {
+					return fmt.Errorf("project Shop order %d: %w", o.ID, err)
+				}
 			}
 			stamp := o.UpdatedAt
 			cursor, cursorID = &stamp, o.ID

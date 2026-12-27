@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math/rand/v2"
+	"sync"
 	"time"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
@@ -115,9 +117,80 @@ func (s *Service) response(a Action, err error, at time.Time) *callback.CardActi
 	return out
 }
 
-// RunLongConn maintains an outbound encrypted WebSocket connection to Feishu
-// for receiving interactive card callbacks without exposing an inbound port.
-func (s *Service) RunLongConn(ctx context.Context) error {
+// ApprovalStatus reports callback availability without exposing SDK error text.
+type ApprovalStatus struct {
+	State           string     `json:"state"`
+	LastConnectedAt *time.Time `json:"last_connected_at,omitempty"`
+	LastErrorAt     *time.Time `json:"last_error_at,omitempty"`
+}
+
+type ApprovalChannel struct {
+	mu     sync.RWMutex
+	status ApprovalStatus
+}
+
+func NewApprovalChannel(longConn bool) *ApprovalChannel {
+	state := "webhook"
+	if longConn {
+		state = "connecting"
+	}
+	return &ApprovalChannel{status: ApprovalStatus{State: state}}
+}
+
+func (c *ApprovalChannel) Status() ApprovalStatus {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.status
+}
+
+func (c *ApprovalChannel) set(state string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now().UTC()
+	c.status.State = state
+	switch state {
+	case "connected":
+		c.status.LastConnectedAt = &now
+	case "disconnected":
+		c.status.LastErrorAt = &now
+	}
+}
+
+func (c *ApprovalChannel) Supervise(ctx context.Context, run func(context.Context, func()) error) {
+	c.supervise(ctx, run, func(ctx context.Context, d time.Duration) {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	})
+}
+
+func (c *ApprovalChannel) supervise(ctx context.Context, run func(context.Context, func()) error, wait func(context.Context, time.Duration)) {
+	defer c.set("stopped")
+	delay := time.Second
+	for ctx.Err() == nil {
+		c.set("connecting")
+		err := run(ctx, func() { c.set("connected") })
+		if ctx.Err() != nil {
+			return
+		}
+		status := c.Status()
+		if status.State == "connected" && time.Since(*status.LastConnectedAt) >= time.Minute {
+			delay = time.Second
+		}
+		c.set("disconnected")
+		backoff := delay/2 + rand.N(delay/2)
+		// SDK errors can include URLs. Keep them out of logs and telemetry.
+		log.Printf("feishu long connection stopped (%T), retry in %s", err, backoff)
+		wait(ctx, backoff)
+		delay = min(2*delay, time.Minute)
+	}
+}
+
+// RunLongConn runs one outbound connection. The supervisor owns retries.
+func (s *Service) RunLongConn(ctx context.Context, ready func()) error {
 	if s.AppID == "" || s.AppSecret == "" {
 		return errors.New("feishu long connection requires app credentials")
 	}
@@ -127,6 +200,8 @@ func (s *Service) RunLongConn(ctx context.Context) error {
 		s.AppID,
 		s.AppSecret,
 		ws.WithEventHandler(handler),
+		ws.WithAutoReconnect(false),
+		ws.WithOnReady(ready),
 		ws.WithLogLevel(larkcore.LogLevelInfo),
 	)
 	log.Print("feishu: starting outbound WebSocket long connection for card callbacks")

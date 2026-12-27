@@ -170,6 +170,16 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject("STALE_FENCING_TOKEN")
 			return
 		}
+		if s.mode == "APPLY_ROLLBACK_FAILED" || s.mode == "ROLLBACK_FAILED" {
+			s.receipts[key] = mainclient.Result{Applied: true, Status: "ROLLBACK_FAILED"}
+			if s.mode == "ROLLBACK_FAILED" {
+				reject(s.mode)
+			} else {
+				w.WriteHeader(500)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "reason": s.mode})
+			}
+			return
+		}
 		if s.mode == "delist" {
 			reject("DELIST_EVIDENCE_STALE")
 			return
@@ -558,6 +568,45 @@ func TestT15RestartQueryOnly(t *testing.T) {
 			defer site.mu.Unlock()
 			if site.reads != 1 || state == "approved" && (got.State != "stale" || site.applies != 0) || state != "approved" && (got.State != "verified" || site.applies != 1) {
 				t.Fatal(got.State, site.reads, site.applies)
+			}
+		})
+	}
+}
+
+func TestFailedCompensationChecksReceiptAndFreezes(t *testing.T) {
+	for _, reason := range []string{"APPLY_ROLLBACK_FAILED", "ROLLBACK_FAILED"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx := t.Context()
+			s := newSite(t, reason)
+			k := s.kernel(filepath.Join(t.TempDir(), "db"))
+			queueOne(t, k)
+			if err := k.drain(ctx, k.Sources["video.cc"]); err != nil {
+				t.Fatal(err)
+			}
+			p, v, err := k.DB.Pending("plan1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := ref("ok")
+			if err = k.DB.Decide(p.ID, a, false); err != nil {
+				t.Fatal(err)
+			}
+			if err = k.apply(ctx, p, v, &a, "approved"); err == nil {
+				t.Fatal("rollback failure accepted")
+			}
+			got, err := k.DB.Lookup(ctx, v.ID)
+			if err != nil || got.State != "quarantined_financial" {
+				t.Fatal(got.State, err)
+			}
+			for key, want := range map[string]string{"freeze:video.cc": "l2", "halt:video.cc": "manual"} {
+				if v, err := k.DB.Meta(key); err != nil || v != want {
+					t.Fatal(key, v, err)
+				}
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.reads != 1 || s.applies != 1 {
+				t.Fatal(s.reads, s.applies)
 			}
 		})
 	}

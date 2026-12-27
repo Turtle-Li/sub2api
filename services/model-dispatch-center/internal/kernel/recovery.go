@@ -132,6 +132,17 @@ func (k *Kernel) reconcile(ctx context.Context, a store.Attempt) error {
 	}
 	return k.finish(ctx, a, r)
 }
+
+// An explicit failed compensation is authoritative even when the status
+// endpoint is unreachable or the terminal CAS has not yet become visible.
+func (k *Kernel) rollbackFailed(ctx context.Context, a store.Attempt) error {
+	err := k.halt(ctx, a, "回滚失败，已冻结发布，请立即人工对账。")
+	r, readErr := k.Main.GetPublicationStatus(ctx, "apply_"+a.P.ID)
+	if readErr == nil && r.Status != "ROLLBACK_FAILED" {
+		readErr = errors.New("主站回滚失败与发布记录不一致，需人工对账")
+	}
+	return errors.Join(err, readErr)
+}
 func (k *Kernel) halt(ctx context.Context, a store.Attempt, msg string) error {
 	if e := k.DB.Set("halt:"+a.P.Domain, "manual"); e != nil {
 		return e
@@ -146,7 +157,7 @@ func (k *Kernel) finish(ctx context.Context, a store.Attempt, r mainclient.Resul
 	switch r.Status {
 	case "ROLLED_BACK":
 		return k.stop(ctx, p, a.State, "rolled_back", "主站已回滚本次变更，请核查原因。")
-	case "ROLLBACK_FAILED":
+	case "ROLLBACK_FAILED", "APPLY_ROLLBACK_FAILED":
 		return k.halt(ctx, a, "回滚失败，已冻结发布，请立即人工对账。")
 	case "COMMITTED_VERIFYING":
 		if a.State != "applied" {

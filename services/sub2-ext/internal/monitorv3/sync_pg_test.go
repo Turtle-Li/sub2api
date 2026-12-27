@@ -124,6 +124,44 @@ func TestPausedMirrorDrainsButRetainsExpiredRows(t *testing.T) {
 	require.Zero(t, scanOne[int64](t, r, `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='account_id' AND table_name LIKE 'ext_monitor_v3_%'`))
 }
 
+func TestSyncCleanupBoundedAndIndependentOfCursorPG(t *testing.T) {
+	r := monitorRepository(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Minute)
+	old := now.Add(-ChannelMonitorV3History - 25*time.Hour)
+	p := coreclient.ExtMonitorSyncPage{Mode: "v3", ServerTime: now, NextProbeID: 1,
+		Probes: []coreclient.ExtMonitorDesensitizedProbe{{ID: 1, GroupID: 1, Model: "m", Slot: old, FinishedAt: old, Outcome: "success"}}}
+	apply := func(paused bool) {
+		t.Helper()
+		q, err := r.syncQuery(ctx)
+		require.NoError(t, err)
+		require.NoError(t, r.applyPage(ctx, q, p, true, paused))
+	}
+	apply(true)
+	_, err := r.db.Exec(ctx, `INSERT INTO ext_monitor_v3_group_probes SELECT n,(p).* FROM generate_series(2,$1::int) n,
+ LATERAL (SELECT group_id,model,slot,finished_at,outcome,latency_ms,ttft_ms,cache_input_tokens,cache_read_tokens,input_tokens,output_tokens,attempt_count,missing_usage_attempts,probe_metrics_version FROM ext_monitor_v3_group_probes WHERE id=1) p`, cleanupBatchSize+5)
+	require.NoError(t, err)
+	p.Probes = nil
+	// A lagging producer's confirmed boundary, not wall time, owns retention.
+	lagging := now.Add(-2 * time.Hour)
+	p.NextWatermark = &lagging
+	apply(false)
+	require.EqualValues(t, cleanupBatchSize+5, scanOne[int64](t, r, "SELECT count(*) FROM ext_monitor_v3_group_probes"))
+	p.NextWatermark = &now
+	apply(false)
+	require.EqualValues(t, 5, scanOne[int64](t, r, "SELECT count(*) FROM ext_monitor_v3_group_probes"))
+	_, err = r.db.Exec(ctx, `CREATE FUNCTION block_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cleanup unavailable'; END $$;
+ CREATE TRIGGER block_cleanup BEFORE DELETE ON ext_monitor_v3_group_probes FOR EACH ROW EXECUTE FUNCTION block_cleanup()`)
+	require.NoError(t, err)
+	p.NextProbeID = 1001
+	p.Probes = []coreclient.ExtMonitorDesensitizedProbe{{ID: 1001, GroupID: 1, Model: "m", Slot: now, FinishedAt: now, Outcome: "success"}}
+	apply(false)
+	q, err := r.syncQuery(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1001, q.ProbeAfterID)
+	require.EqualValues(t, 6, scanOne[int64](t, r, "SELECT count(*) FROM ext_monitor_v3_group_probes"))
+}
+
 func TestSharedProbeUsesMatchingNonemptyFingerprintsAndLiveAdmission(t *testing.T) {
 	r := monitorRepository(t)
 	ctx := t.Context()

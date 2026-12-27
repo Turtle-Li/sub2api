@@ -440,7 +440,8 @@ func TestDispatchMediaPricePlanApplyReadback(t *testing.T) {
 					mock.ExpectRollback()
 					expectPublicationStatus(mock, publicationRollbackFailed)
 					_, err = d.Execute(ctx, "apply", nil, body)
-					require.EqualError(t, err, "REVISION_CONFLICT")
+					require.EqualError(t, err, "APPLY_ROLLBACK_FAILED")
+					require.Equal(t, 500, err.(*DispatchError).Status)
 					require.Equal(t, []int64{50}, cache.ids)
 				}
 			default:

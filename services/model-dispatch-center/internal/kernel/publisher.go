@@ -45,13 +45,8 @@ func (k *Kernel) Ready() bool {
 }
 
 func (k *Kernel) alert(ctx context.Context, text string) {
-	log.Print(text)
-	if r := collection(ctx); r != nil {
-		r.Attention = append(r.Attention, text)
-		return
-	}
-	if k.Notify.Alert(ctx, text) != nil {
-		log.Print("alert delivery failed")
+	if e := k.incident(ctx, "", "", text); e != nil {
+		log.Print("alert persistence failed")
 	}
 }
 
@@ -112,6 +107,9 @@ func (k *Kernel) failure(ctx context.Context, p plugin.Proposal, from string, er
 		return k.stop(ctx, p, from, "retry_wait", "租约切换中，重新获取后再规划。")
 	}
 	var refusal *mainclient.Refusal
+	if from == "applying" && errors.As(err, &refusal) && (refusal.Reason == "APPLY_ROLLBACK_FAILED" || refusal.Reason == "ROLLBACK_FAILED") {
+		return k.rollbackFailed(ctx, store.Attempt{P: p, State: from})
+	}
 	if errors.As(err, &refusal) && refusal.HTTP >= 400 && refusal.HTTP < 500 && refusal.HTTP != 429 && refusal.HTTP != 408 && refusal.Reason != "VERIFY_PENDING" {
 		if refusal.Reason == "PLAN_MISMATCH" {
 			return k.stop(ctx, p, from, "stale", "审批依据已更新。")
@@ -402,7 +400,11 @@ func (k *Kernel) single(ctx context.Context, p plugin.Proposal, v plugin.Plan) e
 	} else {
 		snapshot = plugin.JSON(store.Attempt{P: p, V: v})
 	}
-	if e := k.DB.QueueCard(p.ID, v.ID, snapshot); e != nil {
+	var alertIDs []string
+	if b := collection(ctx); b != nil {
+		alertIDs = b.AlertIDs
+	}
+	if e := k.DB.QueueCard(p.ID, v.ID, snapshot, alertIDs...); e != nil {
 		return e
 	}
 	return k.flush(ctx)

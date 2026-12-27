@@ -308,6 +308,17 @@ func extShopReplay[T any](ctx context.Context, client *dbent.Client, scope, hash
 	return result, rows.Err()
 }
 
+// The idempotency cache expires after seven days. The locked order and
+// original audit event are the durable evidence for a lost completion ACK.
+func replayExtShopCompletion(o *dbent.PaymentOrder, req ExtShopCompleteRequest, auditMatches bool) (ExtShopCompleteReceipt, error) {
+	if !auditMatches || o.OrderType != payment.OrderTypeManualShop || o.Status != OrderStatusCompleted || o.UserID <= 0 ||
+		o.PaidAt == nil || !o.PaidAt.Equal(req.ExpectedPaidAt) || o.CompletedAt == nil ||
+		!o.CompletedAt.Equal(req.CompletedAt.Truncate(time.Microsecond)) {
+		return ExtShopCompleteReceipt{}, infraerrors.Conflict("SHOP_ALREADY_COMPLETED_REVIEW", "订单已完成，交付回执待人工核对")
+	}
+	return ExtShopCompleteReceipt{o.ID, o.Status, *o.CompletedAt}, nil
+}
+
 func (s *ShopService) CompleteExtShopOrder(ctx context.Context, caller string, id int64, req ExtShopCompleteRequest) (ExtShopCompleteReceipt, error) {
 	if req.ExpectedPaidAt.IsZero() || req.CompletedAt.IsZero() || req.CompletedAt.Before(req.ExpectedPaidAt) ||
 		!extShopTextOK(req.AuditEvent, 50) || !extShopTextOK(req.AuditActor, 100) {
@@ -315,6 +326,22 @@ func (s *ShopService) CompleteExtShopOrder(ctx context.Context, caller string, i
 	}
 	req.ExpectedPaidAt, req.CompletedAt = req.ExpectedPaidAt.UTC(), req.CompletedAt.UTC()
 	return extShopWrite(ctx, s, caller, "ext:shop:complete", "/orders/"+strconv.FormatInt(id, 10)+"/complete", req.IdempotencyKey, id, true, req, func(client *dbent.Client, o *dbent.PaymentOrder) (ExtShopCompleteReceipt, error) {
+		if o.Status == OrderStatusCompleted {
+			detail, err := json.Marshal(req.AuditDetail)
+			if err != nil {
+				return ExtShopCompleteReceipt{}, err
+			}
+			rows, err := client.QueryContext(ctx, `SELECT 1 FROM payment_audit_logs WHERE order_id=$1 AND action=$2 AND operator=$3 AND detail=$4 LIMIT 1`, strconv.FormatInt(id, 10), req.AuditEvent, req.AuditActor, string(detail))
+			if err != nil {
+				return ExtShopCompleteReceipt{}, err
+			}
+			defer func() { _ = rows.Close() }()
+			matched := rows.Next()
+			if err := rows.Err(); err != nil {
+				return ExtShopCompleteReceipt{}, err
+			}
+			return replayExtShopCompletion(o, req, matched)
+		}
 		if !shopPaidActionAllowed(o) || !o.PaidAt.Equal(req.ExpectedPaidAt) {
 			return ExtShopCompleteReceipt{}, infraerrors.Conflict("SHOP_PAYMENT_NOT_ACTIONABLE", "订单支付状态不可操作")
 		}

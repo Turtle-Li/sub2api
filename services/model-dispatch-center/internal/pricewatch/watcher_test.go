@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -308,6 +309,37 @@ func TestQuoteDetailsAndCoverage(t *testing.T) {
 		if changes, high := diffKieSnapshots(prev, curr, true); !high || len(changes) == 0 {
 			t.Fatal(changes)
 		}
+	}
+}
+
+func TestSeedreamOnlyDispatchedDimensionsAreSuppressed(t *testing.T) {
+	snap := func(t2i, edit string) KieSnapshot {
+		s := KieSnapshot{Items: map[string]KieItemSnapshot{}}
+		for key, txt := range map[string]string{seedream: t2i, seedreamEdit: edit} {
+			s.Items[key] = KieItemSnapshot{Present: true, Label: key, PricingText: txt, Numbers: extractKiePricingNumbers(txt)}
+		}
+		return s
+	}
+	const t2i = "1K images: 4 credits ($0.02); 2K images: 6 credits ($0.03); 3K images: 9 credits ($0.045)"
+	const edit = "2K output images: 6 credits ($0.03). Each input image: 2 credits ($0.01)"
+	prev := snap(t2i, edit)
+	indexOld, indexNew := snap(t2i, edit), snap(t2i, edit)
+	indexOld.Items["index:seedream-5-5"] = KieItemSnapshot{Present: true, FromCredits: "1"}
+	indexNew.Items["index:seedream-5-5"] = KieItemSnapshot{Present: true, FromCredits: "2"}
+	if changes, high := diffKieSnapshots(indexOld, indexNew, true); !high || len(changes) != 1 {
+		t.Fatal(changes)
+	}
+	for _, next := range []KieSnapshot{
+		snap(t2i, strings.Replace(edit, "6 credits ($0.03)", "8 credits ($0.04)", 1)),
+		snap(t2i, strings.Replace(edit, "2 credits ($0.01)", "4 credits ($0.02)", 1)),
+		snap(strings.Replace(t2i, "9 credits ($0.045)", "10 credits ($0.05)", 1), edit),
+	} {
+		if changes, high := diffKieSnapshots(prev, next, true); !high || len(changes) != 1 {
+			t.Fatal(changes)
+		}
+	}
+	if changes, _ := diffKieSnapshots(prev, snap(strings.Replace(t2i, "6 credits ($0.03)", "8 credits ($0.04)", 1), edit), true); len(changes) != 0 {
+		t.Fatal(changes)
 	}
 }
 

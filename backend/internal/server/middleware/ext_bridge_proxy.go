@@ -126,27 +126,30 @@ func NewExtBridgeProxy(cfg config.ExtBridgeConfig, users ExtBridgeUserReader, me
 		circuits: make(map[string]*extBridgeCircuit, 3)}
 	for _, name := range []string{"echo", "rewards", "channel_monitor_v3", "shop"} {
 		p.circuits[name] = &extBridgeCircuit{requests: make(map[int]uint64)}
+		p.circuits[name+":read"] = &extBridgeCircuit{requests: make(map[int]uint64)}
 	}
 	return p
 }
 
 func (p *ExtBridgeProxy) Snapshot(module string) ExtBridgeSnapshot {
 	result := ExtBridgeSnapshot{CircuitState: "closed", RequestsTotal: make(map[int]uint64)}
-	s := p.circuits[module]
-	if s == nil {
-		return result
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for code, n := range s.requests {
-		result.RequestsTotal[code] = n
-	}
-	result.HMACRejectedTotal = s.rejected
-	result.LatencySeconds = s.latency.Seconds()
-	if s.probe {
-		result.CircuitState = "half_open"
-	} else if !s.openUntil.IsZero() {
-		result.CircuitState = "open"
+	for _, key := range []string{module, module + ":read"} {
+		s := p.circuits[key]
+		if s == nil {
+			continue
+		}
+		s.mu.Lock()
+		for code, n := range s.requests {
+			result.RequestsTotal[code] += n
+		}
+		result.HMACRejectedTotal += s.rejected
+		result.LatencySeconds += s.latency.Seconds()
+		if s.probe && result.CircuitState == "closed" {
+			result.CircuitState = "half_open"
+		} else if !s.probe && !s.openUntil.IsZero() {
+			result.CircuitState = "open"
+		}
+		s.mu.Unlock()
 	}
 	return result
 }
@@ -166,7 +169,11 @@ func (p *ExtBridgeProxy) Middleware(module string, authenticated bool) gin.Handl
 				AbortWithError(c, http.StatusServiceUnavailable, "MAINTENANCE_WINDOW", "Module is read-only during maintenance")
 			}
 		case "ext":
-			p.forward(c, p.circuits[module], authenticated, module == service.ExtMonitorV3Module, module == "shop")
+			key := module
+			if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+				key += ":read"
+			}
+			p.forward(c, p.circuits[key], authenticated, module == service.ExtMonitorV3Module, module == "shop")
 		default:
 			extBridgeUnavailable(c)
 		}
@@ -356,6 +363,7 @@ func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authentica
 	}
 	defer func() { _ = resp.Body.Close() }()
 	rejected = (resp.StatusCode == 401 || resp.StatusCode == 403) && resp.Header.Get("X-Sub2-HMAC-Rejected") != ""
+	businessPending := resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("X-Sub2-Ext-NonInfra-503") == "1"
 	stripExtBridgeHeaders(resp.Header, false)
 	for name, values := range resp.Header {
 		if shopHeaders {
@@ -376,7 +384,10 @@ func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authentica
 		outcome = 1
 	}
 	bodyReader := &extResponseReader{Reader: resp.Body}
-	_, _ = io.Copy(c.Writer, bodyReader)
+	_, copyErr := io.Copy(c.Writer, bodyReader)
+	if businessPending && copyErr == nil {
+		outcome = 0
+	}
 	if bodyReader.failed && original.Context().Err() == nil && resp.StatusCode/100 != 4 {
 		outcome = 1
 	}

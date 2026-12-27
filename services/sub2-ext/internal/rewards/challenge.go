@@ -103,11 +103,17 @@ func (t *rewardTx) validateChallenge(client RewardClient, action, id string, raw
 }
 
 // CAPTCHA is a network call and must never run while the gameplay wallet is locked.
+// Two captcha calls plus the grant reserve two seconds of the bridge's
+// twelve-second budget for database work and the response.
+const captchaCallTimeout = 2 * time.Second
+
 func (s *RewardsService) verifyCaptcha(ctx context.Context, cfg RewardSystemConfig, client RewardClient, proof RewardProof, required bool) error {
 	if !required || !cfg.AntiAbuse.RequireCaptcha {
 		return nil
 	}
-	status, err := s.captchaStatus(ctx)
+	configCtx, cancel := context.WithTimeout(ctx, captchaCallTimeout)
+	status, err := s.captchaStatus(configCtx)
+	cancel()
 	if err != nil {
 		return ErrServiceUnavailable
 	}
@@ -118,7 +124,9 @@ func (s *RewardsService) verifyCaptcha(ctx context.Context, cfg RewardSystemConf
 	if status.ActiveProvider == "aliyun" {
 		token = proof.AliyunParam
 	}
-	if err = s.core.VerifyCaptcha(ctx, coreclient.CaptchaProof{Token: token, TencentTicket: proof.TencentTicket, TencentRandstr: proof.TencentRandstr}, client.address()); err != nil {
+	verifyCtx, cancel := context.WithTimeout(ctx, captchaCallTimeout)
+	defer cancel()
+	if err = s.core.VerifyCaptcha(verifyCtx, coreclient.CaptchaProof{Token: token, TencentTicket: proof.TencentTicket, TencentRandstr: proof.TencentRandstr}, client.address()); err != nil {
 		return fromCoreError(err)
 	}
 	return nil

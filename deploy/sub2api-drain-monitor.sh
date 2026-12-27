@@ -8,6 +8,7 @@ ACTIVE_CONTAINER="${ACTIVE_CONTAINER:-}"
 REQUIRED_CADDY_UPSTREAM="${REQUIRED_CADDY_UPSTREAM:-}"
 FORBIDDEN_CADDY_UPSTREAM="${FORBIDDEN_CADDY_UPSTREAM:-}"
 CADDY_CONTAINER="${CADDY_CONTAINER:-sub2api-caddy}"
+SUB2_INT_BRIDGE_CONTAINER="${SUB2_INT_BRIDGE_CONTAINER:-sub2-int-bridge}"
 CADDY_ACTIVE_CONFIG_PATH="${CADDY_ACTIVE_CONFIG_PATH:-/etc/caddy/Caddyfile}"
 CADDYFILE="${CADDYFILE:-${APP_DIR}/Caddyfile}"
 PORT="${PORT:-8080}"
@@ -137,6 +138,54 @@ require_caddy_ok() {
   fi
 }
 
+# The mTLS bridge has its own map and HAProxy workers. A successful main
+# router handover says nothing about the separate path-triggered USR2.
+internal_bridge_converged() {
+  local containers bridge service expected route ticks
+  case "$DRAIN_CONTAINER" in
+    sub2api-blue) expected=100 ;;
+    sub2api-green) expected=0 ;;
+    *) return 0 ;; # the bridge has no legacy backend
+  esac
+  # A failed Docker lookup is not proof of absence. Also handle Compose's
+  # generated project-service-1 name, and require every running replica.
+  containers="$(docker ps --format '{{.Names}} {{.Label "com.docker.compose.service"}}')" || return 1
+  while read -r bridge service; do
+    [ "$bridge" = "$SUB2_INT_BRIDGE_CONTAINER" ] || [ "$service" = "$SUB2_INT_BRIDGE_CONTAINER" ] || continue
+    case "$ACTIVE_CONTAINER:$expected" in
+      sub2api-green:100|sub2api-blue:0) ;;
+      *) return 1 ;;
+    esac
+    route="$(docker exec "$bridge" cat /run/router/route.map)" || return 1
+    [ "$route" = "green $expected" ] || return 1
+    ticks="$(getconf CLK_TCK)" || return 1
+    # Prefer the runtime map where a stats socket is configured. The stock
+    # bridge uses -W without a socket. Reject old workers predating the map,
+    # including the old generation still draining after a reload.
+    docker exec -i "$bridge" sh -se -- "$expected" "$ticks" <<'BRIDGE_CHECK' || return 1
+map=/run/router/route.map
+cfg=/usr/local/etc/haproxy/haproxy.cfg
+socket="$(awk '$1=="stats" && $2=="socket" {print $3; exit}' "$cfg")"
+if [ -n "$socket" ]; then
+  live="$(printf 'show map %s\n' "$map" | socat -T2 - "UNIX-CONNECT:$socket")"
+  printf '%s\n' "$live" | awk -v weight="$1" 'NR==1 && NF==3 && $1~/^0x[0-9a-fA-F]+$/ && $2=="green" && $3==weight {ok=1} END {exit !(ok && NR==1)}'
+else
+  modified="$(stat -c %Y "$map")"
+  boot="$(awk '$1=="btime"{print $2}' /proc/stat)"
+  # /proc/stat boot time and stat %Y have whole-second granularity.
+  awk -v boot="$boot" -v ticks="$2" -v modified="$modified" '
+    $1!=1 && $2~/^\(haproxy/ {
+      workers++
+      if (boot + $22/ticks + 1 < modified) stale=1
+    }
+    END {exit !(workers && !stale && boot>0 && ticks>0 && modified>0)}
+  ' /proc/[0-9]*/stat
+fi
+[ "$(cat "$map")" = "green $1" ]
+BRIDGE_CHECK
+  done <<<"$containers"
+}
+
 established_count() {
   local container="$1"
   local port_hex
@@ -241,6 +290,17 @@ while true; do
             sleep "$INTERVAL_SECONDS"
             continue
           fi
+        fi
+        if ! internal_bridge_converged; then
+          log "internal mTLS bridge has not converged to $ACTIVE_CONTAINER; delaying stop of $DRAIN_CONTAINER"
+          flock -u 8
+          if [ "$overall_deadline" -gt 0 ] && [ "$(date +%s)" -ge "$overall_deadline" ]; then
+            exit 2
+          fi
+          sleep "$INTERVAL_SECONDS"
+          continue
+        fi
+        if [ "$ROUTER_DRAIN" = true ]; then
           docker stop "$ROUTER_DRAIN_CONTAINER_ID" >/dev/null
         else
           docker stop "$DRAIN_CONTAINER" >/dev/null

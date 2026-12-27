@@ -25,6 +25,19 @@ import (
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
 )
 
+// A disconnected approval channel affects readiness only. Catalog polling
+// and publication recovery keep running, and liveness remains available.
+func approvalHealth(approvals *feishu.ApprovalChannel, ready func(context.Context) bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status := approvals.Status()
+		w.Header().Set("Content-Type", "application/json")
+		if ready != nil && (!ready(r.Context()) || status.State != "webhook" && status.State != "connected") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"approval_channel": status})
+	}
+}
+
 func main() {
 	file := flag.String("env", "", "optional mode-0600 env file")
 	health := flag.Bool("healthcheck", false, "check health endpoint")
@@ -76,19 +89,16 @@ func run(c config.Config) error {
 	fs.Decide = k.Decide
 	fs.LoadSnapshot = db.Snapshot
 	fs.LoadBatch = db.Batch
+	approvals := feishu.NewApprovalChannel(c.FeishuLongConn)
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/feishu/card", fs)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !k.Ready() || db.PingContext(r.Context()) != nil {
-			w.WriteHeader(503)
-			return
-		}
-		w.WriteHeader(200)
-	})
+	mux.HandleFunc("GET /healthz", approvalHealth(approvals, nil))
+	mux.HandleFunc("GET /readyz", approvalHealth(approvals, func(ctx context.Context) bool {
+		return k.Ready() && db.PingContext(ctx) == nil
+	}))
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"storage": db.Metrics(r.Context()), "site_instance_id": mc.Site(), "leader_writable": k.Ready(), "execution_mode": c.Mode, "l1_available": k.Ready() && mc.L1() && c.Mode == "l1" && db.Automatic("video.cc", time.Now()), "llm_enabled": c.Ref != ""})
+		json.NewEncoder(w).Encode(map[string]any{"approval_channel": approvals.Status(), "storage": db.Metrics(r.Context()), "site_instance_id": mc.Site(), "leader_writable": k.Ready(), "execution_mode": c.Mode, "l1_available": k.Ready() && mc.L1() && c.Mode == "l1" && db.Automatic("video.cc", time.Now()), "llm_enabled": c.Ref != ""})
 	})
 	mux.HandleFunc("GET /api/video-availability", func(w http.ResponseWriter, r *http.Request) {
 		var snapshot string
@@ -123,11 +133,7 @@ func run(c config.Config) error {
 		wg.Go(func() { pw.Run(ctx) })
 	}
 	if c.FeishuLongConn {
-		wg.Go(func() {
-			if err := fs.RunLongConn(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("feishu long connection stopped: %v", err)
-			}
-		})
+		wg.Go(func() { approvals.Supervise(ctx, fs.RunLongConn) })
 	}
 	ch := make(chan error, 1)
 	go func() { ch <- server.ListenAndServe() }()

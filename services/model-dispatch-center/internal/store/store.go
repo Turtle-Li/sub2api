@@ -45,7 +45,14 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("WAL unavailable: %v", e)
 	}
-	if e = migrate(db); e != nil {
+	if e = migrate(db); e == nil {
+		_, e = db.Exec(`CREATE INDEX IF NOT EXISTS idx_shadow_reconcile_source_at_clean ON shadow_reconcile_samples(source, at) WHERE drift = 0;
+CREATE TABLE IF NOT EXISTS pending_alerts(
+ id TEXT PRIMARY KEY, incident_key TEXT UNIQUE, body TEXT NOT NULL, card_id TEXT,
+ due INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_alerts_due ON pending_alerts(due);`)
+	}
+	if e != nil {
 		db.Close()
 		return nil, e
 	}

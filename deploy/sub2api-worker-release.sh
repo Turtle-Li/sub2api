@@ -95,7 +95,7 @@ stop_worker() {
   docker update --restart=no "$container" >/dev/null || return 1
   running="$(inspect "$container" '{{.State.Running}}')" || return 1
   case "$running" in
-    true) docker stop --time 25 "$container" >/dev/null || return 1 ;;
+    true) docker stop --time 45 "$container" >/dev/null || return 1 ;;
     false) ;;
     *) return 1 ;;
   esac
@@ -207,7 +207,7 @@ gateway_only_env_key() {
 
 verify_new_worker() {
   local id="$1" env_file="$2" expected_mounts="$3" actual
-  [ "$(inspect "$id" '{{.Image}} {{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.StopTimeout}}')" = "$image_id $NETWORK unless-stopped 25" ] \
+  [ "$(inspect "$id" '{{.Image}} {{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.StopTimeout}}')" = "$image_id $NETWORK unless-stopped 45" ] \
     && [ "$(inspect "$id" '{{json .Config.Cmd}}')" = '["/app/sub2api","--mode=worker"]' ] \
     && [ "$(inspect "$id" '{{json .Config.Entrypoint}}')" = '["/app/docker-entrypoint.sh"]' ] \
     || return 1
@@ -475,7 +475,7 @@ if [ -n "$old_id" ]; then
 fi
 health_cmd="wget -Y off -q -T 5 -O /dev/null http://${WORKER_HEALTH_ADDR}/internal/readyz"
 candidate="$(docker create --name "$WORKER_CONTAINER" --network "$NETWORK" --env-file "$runtime_env" \
-  --label "com.sub2api.worker-release=$operation_id" "${mount_args[@]}" --stop-timeout 25 --restart unless-stopped \
+  --label "com.sub2api.worker-release=$operation_id" "${mount_args[@]}" --stop-timeout 45 --restart unless-stopped \
   --health-cmd "$health_cmd" --health-interval 15s --health-timeout 5s --health-start-period 15s --health-retries 3 \
   "$image_id" /app/sub2api --mode=worker)" || die "could not create replacement Worker"
 [[ "$candidate" =~ ^[0-9a-f]{64}$ ]] || die "could not identify replacement Worker"

@@ -292,6 +292,11 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 		if res.Status == publicationRolledBack || res.Status == publicationRollbackFailed {
 			return nil, reject(409, res.Status)
 		}
+		// A replay can race the original post-commit verifier. Only legacy
+		// records without a status can be recovered from the stored proof.
+		if res.Status == publicationPending {
+			return nil, reject(409, "VERIFY_PENDING")
+		}
 		if !res.Verified {
 			ok, e := provePublication(ctx, tx, b.Site, key, res)
 			if e != nil {
@@ -503,12 +508,10 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 			rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer stop()
 			if err = d.compensateMediaPrice(rollbackCtx, media, res, b.Site, key); err != nil {
+				// Even a failed status CAS must not turn a committed, uncompensated
+				// write into a pre-commit revision conflict.
 				if e := savePublicationStatus(rollbackCtx, d.db, b.Site, key, publicationRollbackFailed); e != nil {
-					return nil, e
-				}
-				var conflict *DispatchError
-				if errors.As(err, &conflict) && conflict.Reason == "REVISION_CONFLICT" {
-					return nil, err
+					return nil, errors.Join(reject(500, "APPLY_ROLLBACK_FAILED"), e)
 				}
 				return nil, reject(500, "APPLY_ROLLBACK_FAILED")
 			}

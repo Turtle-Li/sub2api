@@ -100,7 +100,7 @@ func (k *Kernel) sendRound(ctx context.Context, src plugin.Source, b *store.Batc
 	switch len(b.Items) {
 	case 0:
 		if attention != "" {
-			return k.Notify.Alert(ctx, attention)
+			return k.deliverAlerts(ctx, b.AlertIDs, attention)
 		}
 		return nil
 	case 1:

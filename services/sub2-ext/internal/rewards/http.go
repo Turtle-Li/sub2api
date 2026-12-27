@@ -134,6 +134,7 @@ func rewardErrorFrom(c *gin.Context, err error) bool {
 		e = &rewardError{500, "", "internal error"}
 	}
 	if errors.Is(err, errRewardPending) {
+		c.Header("X-Sub2-Ext-NonInfra-503", "1")
 		c.Header("Retry-After", "2")
 	}
 	out := gin.H{"code": e.Status, "message": e.Message}

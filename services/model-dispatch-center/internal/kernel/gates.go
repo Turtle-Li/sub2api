@@ -368,23 +368,29 @@ type Sample struct {
 }
 
 func Reconcile(db *store.Store, s Sample) (bool, error) {
+	var alert bool
+	e := db.Transaction(func(tx *sql.Tx) error {
+		var err error
+		alert, err = reconcileSample(tx, s)
+		return err
+	})
+	return alert && e == nil, e
+}
+
+func reconcileSample(tx *sql.Tx, s Sample) (bool, error) {
 	if s.ID == "" || s.Model == "" || s.Domain != "video.cc" && s.Domain != "llm" || !plugin.Positive(s.Book) || !plugin.Positive(s.Actual) && s.Actual != "0" {
 		return false, errors.New("bad sample")
 	}
 	d := new(big.Rat).Sub(plugin.Rat(s.Actual), plugin.Rat(s.Book))
 	drift := d.Abs(d).Mul(d, big.NewRat(10, 1)).Cmp(plugin.Rat(s.Book)) > 0
-	var alert bool
-	e := db.Transaction(func(tx *sql.Tx) error {
-		r, e := tx.Exec("INSERT OR IGNORE INTO shadow_reconcile_samples VALUES(?,?,?,?,?,unixepoch(),?)", s.ID, s.Domain, s.Model, s.Book.String(), s.Actual.String(), drift)
-		if e != nil {
-			return e
-		}
-		n, e := r.RowsAffected()
-		if e == nil && n == 1 && drift {
-			alert = true
-			_, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+s.Domain)
-		}
-		return e
-	})
-	return alert, e
+	r, e := tx.Exec("INSERT OR IGNORE INTO shadow_reconcile_samples VALUES(?,?,?,?,?,unixepoch(),?)", s.ID, s.Domain, s.Model, s.Book.String(), s.Actual.String(), drift)
+	if e != nil {
+		return false, e
+	}
+	n, e := r.RowsAffected()
+	if e != nil || n == 0 || !drift {
+		return false, e
+	}
+	_, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+s.Domain)
+	return e == nil, e
 }

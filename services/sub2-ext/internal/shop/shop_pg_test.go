@@ -182,6 +182,10 @@ func (f *coreFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fixtureJSON(w, 200, receipt)
 			return
 		}
+		if f.mode[id] == "already-completed" {
+			fixtureError(w, 409, "SHOP_ALREADY_COMPLETED_REVIEW")
+			return
+		}
 		if f.mode[id] == "fence" {
 			fixtureError(w, 409, "SHOP_FINANCIAL_REVIEW")
 			return
@@ -289,6 +293,51 @@ func makeOrder(id int64, sel CheckoutSelection, price int64, at time.Time) corec
 const api = "/api/v1/shop"
 const admin = "/api/v1/admin/shop"
 const hook = "/ext-internal/v1/shop"
+
+func TestMirrorQuarantineAndActionRotationPG(t *testing.T) {
+	ctx := t.Context()
+	s, f, _ := newPGFixture(t)
+	_, err := s.db.Exec(ctx, `INSERT INTO ext_shop_checkout_intents(out_trade_no,user_id,payment_type,product_id,product_revision,price_fen,product_snapshot) VALUES('bad',7,'alipay',1,1,700,'{}')`)
+	require.NoError(t, err)
+	f.put(makeOrder(1, CheckoutSelection{OutTradeNo: "bad", UserID: 8}, 700, baseTime))
+	f.put(makeOrder(2, CheckoutSelection{OutTradeNo: "good", UserID: 7}, 700, baseTime.Add(time.Second)))
+	_, err = s.db.Exec(ctx, `CREATE FUNCTION block_quarantine() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no storage''; END';
+ CREATE TRIGGER block_quarantine BEFORE INSERT ON ext_outbox_jobs FOR EACH ROW EXECUTE FUNCTION block_quarantine()`)
+	require.NoError(t, err)
+	require.Error(t, s.SyncPayments(ctx))
+	var cursor, quarantined, mirrored int
+	require.NoError(t, s.db.QueryRow(ctx, "SELECT last_order_id FROM ext_shop_sync_state").Scan(&cursor))
+	require.Zero(t, cursor)
+	_, err = s.db.Exec(ctx, "DROP TRIGGER block_quarantine ON ext_outbox_jobs")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, s.SyncPayments(ctx))
+	}
+	require.NoError(t, s.db.QueryRow(ctx, `SELECT last_order_id,
+ (SELECT count(*) FROM ext_outbox_jobs WHERE kind='shop_mirror_review' AND status='dead_letter' AND payload->>'order_id'='1'),
+ (SELECT count(*) FROM ext_shop_payment_mirror WHERE order_id=2) FROM ext_shop_sync_state`).Scan(&cursor, &quarantined, &mirrored))
+	require.Equal(t, 2, cursor)
+	require.Equal(t, 1, quarantined)
+	require.Equal(t, 1, mirrored)
+	// Missing live orders fail before any delivery attempt. Even a fourth
+	// unavailable order must be reached on the next worker tick.
+	s.actionsCfg.Enabled = true
+	_, err = s.db.Exec(ctx, `INSERT INTO shop_order_actions(order_id,action_key,snapshot,snapshot_hash,deadline_at)
+ SELECT id,'action'||id,'{}','hash',now()+interval '1 hour' FROM generate_series(10,13) id`)
+	require.NoError(t, err)
+	for _, want := range []int{3, 4} {
+		require.Error(t, s.RecoverShopActions(ctx))
+		var count int
+		require.NoError(t, s.db.QueryRow(ctx, `SELECT count(*) FROM shop_order_actions WHERE error_kind='LIVE_STATE_UNAVAILABLE' AND attempts=0 AND next_attempt_at>now()`).Scan(&count))
+		require.Equal(t, want, count)
+	}
+	_, err = s.db.Exec(ctx, "UPDATE shop_order_actions SET next_attempt_at=now()-interval '1 second',updated_at=now()-interval '31 seconds' WHERE order_id=10")
+	require.NoError(t, err)
+	require.Error(t, s.RecoverShopActions(ctx))
+	var delay float64
+	require.NoError(t, s.db.QueryRow(ctx, "SELECT extract(epoch FROM (next_attempt_at-updated_at))::float8 FROM shop_order_actions WHERE order_id=10").Scan(&delay))
+	require.Equal(t, 60.0, delay)
+}
 
 func TestCheckoutMaterializationAndHistoricalReplayPG(t *testing.T) {
 	s, f, r := newPGFixture(t)
@@ -524,7 +573,7 @@ func TestNativeDaypassActionsAndRefundFencePG(t *testing.T) {
 		id      int64
 		failure string
 		final   string
-	}{{301, "", shopaction.Succeeded}, {302, "fence", shopaction.Revoked}, {303, "closed-socket", shopaction.Succeeded}, {304, "not-actionable", shopaction.Revoked}, {305, "lost-ack", shopaction.Succeeded}} {
+	}{{301, "", shopaction.Succeeded}, {302, "fence", shopaction.Revoked}, {303, "closed-socket", shopaction.Succeeded}, {304, "not-actionable", shopaction.Revoked}, {305, "lost-ack", shopaction.Succeeded}, {306, "expired-receipt", shopaction.Review}, {307, "already-completed", shopaction.Review}} {
 		t.Run(strconv.FormatInt(tc.id, 10), func(t *testing.T) {
 			daypass := &shopaction.DaypassCardSelection{Action: "new"}
 			if tc.id == 301 {
@@ -540,6 +589,9 @@ func TestNativeDaypassActionsAndRefundFencePG(t *testing.T) {
 			f.put(makeOrder(tc.id, sel, 700, time.Now().UTC().Truncate(time.Microsecond)))
 			f.mu.Lock()
 			f.mode[tc.id] = tc.failure
+			if tc.failure == "expired-receipt" {
+				f.mode[tc.id] = "lost-ack"
+			}
 			f.mu.Unlock()
 			require.NoError(t, s.SyncPayments(ctx))
 			endpoint := fmt.Sprintf("%s/orders/%d/refund-review", hook, tc.id)
@@ -548,11 +600,17 @@ func TestNativeDaypassActionsAndRefundFencePG(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, aval[tc.id])
 			err = s.RecoverShopActions(ctx)
-			if tc.failure == "closed-socket" || tc.failure == "lost-ack" {
+			if tc.failure == "closed-socket" || tc.failure == "lost-ack" || tc.failure == "expired-receipt" {
 				require.Error(t, err)
 				stage, e := getPending(ctx, s.db, tc.id)
 				require.NoError(t, e)
 				require.NotNil(t, stage)
+				if tc.failure == "expired-receipt" {
+					f.mu.Lock()
+					delete(f.completions, stage.Request.Key)
+					f.mode[tc.id] = ""
+					f.mu.Unlock()
+				}
 				receiverMu.Lock()
 				count := revokes[tc.id]
 				receiverMu.Unlock()
@@ -574,7 +632,15 @@ func TestNativeDaypassActionsAndRefundFencePG(t *testing.T) {
 			made, revoked := provision[tc.id], revokes[tc.id]
 			receiverMu.Unlock()
 			require.Equal(t, 1, made)
-			if tc.final == shopaction.Succeeded {
+			if tc.final == shopaction.Review {
+				require.Zero(t, revoked)
+				stage, e := getPending(ctx, s.db, tc.id)
+				require.NoError(t, e)
+				require.NotNil(t, stage)
+				require.True(t, stage.Review)
+				require.NotEmpty(t, stage.Ciphertext)
+				require.NoError(t, s.RecoverShopActions(ctx))
+			} else if tc.final == shopaction.Succeeded {
 				require.Zero(t, revoked)
 				d := request(t, r, 200, "GET", fmt.Sprintf("%s/orders/%d", api, tc.id), "user", 7, nil)
 				require.Contains(t, string(d), "sk-fixture-")

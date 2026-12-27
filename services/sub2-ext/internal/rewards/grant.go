@@ -261,6 +261,8 @@ type committedReward struct {
 	drops    rewardDeltas
 }
 
+const bonusGrantTimeout = 6 * time.Second
+
 func (s *RewardsService) grantHandler() outbox.Handler {
 	return outbox.Handler{
 		Send: func(ctx context.Context, j outbox.Job) outbox.Result {
@@ -268,7 +270,9 @@ func (s *RewardsService) grantHandler() outbox.Handler {
 			if err != nil {
 				return outbox.HTTPResult(422, nil)
 			}
-			r, err := s.core.GrantBonusCredits(ctx, j.OperationKey, p.Request)
+			grantCtx, cancel := context.WithTimeout(ctx, bonusGrantTimeout)
+			r, err := s.core.GrantBonusCredits(grantCtx, j.OperationKey, p.Request)
+			cancel()
 			if err == nil && r.HTTPStatus == 200 {
 				_, err = parseGrantReceipt(p, r.Body)
 			}
@@ -428,7 +432,7 @@ func (s *RewardsService) finishSync(ctx context.Context, id int64) (RewardData, 
 		}
 		// Match Core gameplay's feature-specific balance cap guidance.
 		var action string
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		rctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		_ = s.pool.QueryRow(rctx, `SELECT payload->>'action' FROM ext_outbox_jobs WHERE id=$1`, id).Scan(&action)
 		msg := "The active bonus balance cap has been reached"

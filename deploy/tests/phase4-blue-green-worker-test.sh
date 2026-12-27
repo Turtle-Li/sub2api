@@ -115,6 +115,7 @@ elif cmd == "create":
     assert set(flags) == {"--name", "--network", "--env-file", "--label", "--stop-timeout", "--restart",
                           "--health-cmd", "--health-interval", "--health-timeout", "--health-start-period", "--health-retries"}
     assert flags["--name"] == worker and args[0] in {old_image, new_image}
+    assert flags["--stop-timeout"] == "45"
     assert args[1:] == ["/app/sub2api", "--mode=worker"]
     event("create", args[0])
     if fault == "create":
@@ -153,7 +154,7 @@ elif cmd in {"update", "stop", "rename", "start", "rm"}:
         row["restart"] = args[0].split("=", 1)[1]
         event("update", gen, row["restart"])
     elif cmd == "stop":
-        assert args[:2] == ["--time", "25"] and row["restart"] == "no"
+        assert args[:2] == ["--time", "45"] and row["restart"] == "no"
         event("stop", gen)
         if fault == "cannot-stop-old" and gen == "old":
             sys.exit(1)

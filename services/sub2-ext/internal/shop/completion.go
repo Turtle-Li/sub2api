@@ -16,6 +16,7 @@ type pendingCompletion struct {
 	InputRevision int                       `json:"input_revision"`
 	AdminID       int64                     `json:"admin_id,omitempty"`
 	Auto          bool                      `json:"auto"`
+	Review        bool                      `json:"review,omitempty"`
 	Ciphertext    string                    `json:"ciphertext,omitempty"`
 	Note          string                    `json:"note,omitempty"`
 	Receipt       string                    `json:"receipt,omitempty"`
@@ -38,6 +39,36 @@ func setPending(ctx context.Context, tx pgx.Tx, id int64, p *pendingCompletion) 
 func coreFenceConflict(err error) bool {
 	var e *coreclient.HTTPError
 	return errors.As(err, &e) && e.Status == 409 && (e.Code == "SHOP_FINANCIAL_REVIEW" || e.Code == "SHOP_PAYMENT_NOT_ACTIONABLE")
+}
+
+// A rolling upgrade can still reach Core versions that conflate an expired
+// completion receipt with a payment rejection. Confirm that ambiguous 409
+// against live Core state before allowing an irreversible revocation.
+func (s *ShopService) completionReview(ctx context.Context, id int64, remote error) (bool, error) {
+	var e *coreclient.HTTPError
+	if !errors.As(remote, &e) || e.Status != 409 {
+		return false, nil
+	}
+	switch e.Code {
+	case "SHOP_ALREADY_COMPLETED_REVIEW":
+		return true, nil
+	case "SHOP_PAYMENT_NOT_ACTIONABLE":
+		state, err := s.core.ShopState(ctx, id)
+		return state.Status == "COMPLETED", err
+	}
+	return false, nil
+}
+
+func reviewCompletion(ctx context.Context, tx pgx.Tx, f *fulfillment, automatic bool) error {
+	if automatic {
+		if _, err := tx.Exec(ctx, `UPDATE shop_order_actions SET status='REVIEW_REQUIRED',error_kind='ALREADY_COMPLETED',lease_until=NULL,updated_at=now() WHERE order_id=$1`, f.OrderID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE shop_fulfillments SET status_note='订单已完成，交付回执待人工核对。',updated_at=now() WHERE order_id=$1`, f.OrderID); err != nil {
+		return err
+	}
+	return queueShopNotification(ctx, tx, f, "action_review", "feishu")
 }
 
 // Persisted input plus Core's receipt makes retries safe even if either commit's ACK is lost.
@@ -74,8 +105,29 @@ func (s *ShopService) sendCompletion(ctx context.Context, id int64, p *pendingCo
 				return result{}, errShopActionLeaseLost
 			}
 		}
+		if saved.Review {
+			return result{}, financeHeld()
+		}
 		receipt, remote := s.core.ShopComplete(ctx, id, saved.Request)
 		if remote != nil {
+			review, err := s.completionReview(ctx, id, remote)
+			if err != nil {
+				return result{}, err
+			}
+			if review {
+				// Preserve the encrypted delivery and original completion facts.
+				saved.Review = true
+				if err = setPending(ctx, tx, id, saved); err != nil {
+					return result{}, err
+				}
+				if err = reviewCompletion(ctx, tx, f, c != nil); err != nil {
+					return result{}, err
+				}
+				if c == nil {
+					return result{remote: financeHeld()}, nil
+				}
+				return result{}, nil
+			}
 			if !coreFenceConflict(remote) {
 				return result{}, remote
 			}
@@ -170,7 +222,9 @@ func (s *ShopService) completeShopAction(ctx context.Context, c *shopOrderAction
 	return s.sendCompletion(ctx, id, p, c)
 }
 func (s *ShopService) recoverManualCompletions(ctx context.Context) error {
-	rows, err := s.db.Query(ctx, `SELECT order_id,pending_completion FROM ext_shop_payment_mirror WHERE pending_completion IS NOT NULL AND pending_completion->>'auto'='false' ORDER BY synced_at,order_id LIMIT 8`)
+	ctx, cancel := context.WithTimeout(ctx, 32*time.Second)
+	defer cancel()
+	rows, err := s.db.Query(ctx, `SELECT order_id,pending_completion FROM ext_shop_payment_mirror WHERE pending_completion IS NOT NULL AND pending_completion->>'auto'='false' AND pending_completion->>'review' IS DISTINCT FROM 'true' ORDER BY synced_at,order_id LIMIT 4`)
 	if err != nil {
 		return err
 	}
@@ -193,6 +247,9 @@ func (s *ShopService) recoverManualCompletions(ctx context.Context) error {
 	}
 	var first error
 	for _, x := range batch {
+		if ctx.Err() != nil {
+			return errors.Join(first, ctx.Err())
+		}
 		if err = s.sendCompletion(ctx, x.id, &x.pending, nil); err != nil && first == nil {
 			first = err
 		}

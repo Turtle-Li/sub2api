@@ -125,9 +125,11 @@ const (
 	wanPro       = "detail:wan/2-7-image-pro"
 )
 
-var kieCoverage = map[string][]string{
-	"index:suno": {suno}, "index:seedream-5-5": {seedream, seedreamEdit},
-	"index:wan-2-7-image": {wan}, "index:wan-2-7-image-pro": {wanPro},
+// Each dispatched quote is derived from exactly one detail endpoint.
+// Seedream edit and input-image charges are monitored but never dispatched.
+var kieCoverage = map[string]string{
+	"index:suno": suno, "index:seedream-5-5": seedream,
+	"index:wan-2-7-image": wan, "index:wan-2-7-image-pro": wanPro,
 }
 
 // A pair must belong to the same price clause. Never scan past a different
@@ -197,11 +199,53 @@ func kieQuote(key string, item KieItemSnapshot) MediaQuote {
 	return q
 }
 
+// Strip only the exact credit/USD clauses used by kieQuote. Other tiers
+// or input charges on the same page still need ordinary price alerts.
+func uncoveredNumbers(key, text string) string {
+	var offsets []int
+	switch key {
+	case suno:
+		if loc := kieCreditNumPattern.FindStringIndex(text); loc != nil {
+			offsets = append(offsets, loc[0])
+		}
+	case seedream:
+		for _, m := range seedPrice.FindAllStringIndex(text, -1) {
+			offsets = append(offsets, m[1])
+		}
+	case wan, wanPro:
+		for _, m := range wanPrice.FindAllStringSubmatchIndex(text, -1) {
+			if (m[2] >= 0) == (key == wanPro) {
+				offsets = append(offsets, m[1])
+			}
+		}
+	}
+	for _, i := range slices.Backward(offsets) {
+		if pair := pricePair.FindStringIndex(text[i:]); pair != nil {
+			text = text[:i] + " " + text[i+pair[1]:]
+		}
+	}
+	return extractKiePricingNumbers(text)
+}
+
+func coveredKieChange(key string, old, current KieItemSnapshot, snapshot KieSnapshot) bool {
+	for index, detail := range kieCoverage {
+		if key != detail {
+			continue
+		}
+		if item, ok := snapshot.Items[index]; ok && !item.Present {
+			return false
+		}
+		return kieQuote(key, old).Kind() != "" && kieQuote(key, current).Kind() != "" &&
+			uncoveredNumbers(key, old.PricingText) == uncoveredNumbers(key, current.PricingText)
+	}
+	return false
+}
+
 func ExtractKieQuotes(s KieSnapshot) []MediaQuote {
 	var out []MediaQuote
 	for _, index := range slices.Sorted(maps.Keys(kieCoverage)) {
-		keys := kieCoverage[index]
-		q := kieQuote(keys[0], s.Items[keys[0]])
+		key := kieCoverage[index]
+		q := kieQuote(key, s.Items[key])
 		if item, ok := s.Items[index]; ok && !item.Present {
 			q = q.invalid("目录条目已下架")
 		}

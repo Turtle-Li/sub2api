@@ -2,15 +2,20 @@ package kernel
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
@@ -18,33 +23,116 @@ import (
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/store"
 )
 
+type sampleCursor struct {
+	Dev, Inode   uint64
+	Size, Offset int64
+	Tail         string
+	Unterminated bool
+}
+
+// A bounded boundary check also catches truncation followed by regrowth
+// between polls, even when the inode and final file size are unchanged.
+func sampleTail(f *os.File, offset int64) (string, error) {
+	buf := make([]byte, min(offset, 128))
+	if _, err := f.ReadAt(buf, offset-int64(len(buf))); err != nil {
+		return "", err
+	}
+	return plugin.Hash(buf), nil
+}
+
 func (k *Kernel) samples(ctx context.Context) error {
 	if k.Samples == "" {
 		return nil
 	}
-	f, e := os.Open(k.Samples)
-	if e != nil {
-		return e
+	f, err := os.Open(k.Samples)
+	if err != nil {
+		return err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		if !k.Main.Ready() {
-			return mainclient.ErrPaused
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return errors.New("invalid sample file")
+	}
+	cursor := sampleCursor{Dev: uint64(st.Dev), Inode: uint64(st.Ino), Size: info.Size()}
+	const key = "shadow_samples_cursor"
+	saved, err := k.DB.Meta(key)
+	if err != nil {
+		return err
+	}
+	var prev sampleCursor
+	if json.Unmarshal([]byte(saved), &prev) == nil && prev.Dev == cursor.Dev && prev.Inode == cursor.Inode && prev.Size <= cursor.Size && prev.Offset >= 0 && prev.Offset <= prev.Size {
+		tail, err := sampleTail(f, prev.Offset)
+		if err != nil {
+			return err
 		}
-		var s Sample
-		if plugin.Strict(sc.Bytes(), &s) != nil {
-			return errors.New("invalid sample data")
-		}
-		alert, e := Reconcile(k.DB, s)
-		if e != nil {
-			return e
-		}
-		if alert {
-			k.alert(ctx, "P0 账面偏差 >10%，冻结 L2："+s.Domain+" "+s.Model)
+		if prev.Tail == tail {
+			cursor.Offset = prev.Offset
+			cursor.Unterminated = prev.Unterminated
 		}
 	}
-	return sc.Err()
+	if cursor.Offset == cursor.Size && prev.Offset == cursor.Offset && saved != "" {
+		return nil
+	}
+	reader := bufio.NewReaderSize(io.NewSectionReader(f, cursor.Offset, cursor.Size-cursor.Offset), 64*1024)
+	hasAlerts := false
+	err = k.DB.Transaction(func(tx *sql.Tx) error {
+		for cursor.Offset < cursor.Size {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !k.Main.Ready() {
+				return mainclient.ErrPaused
+			}
+			line, err := reader.ReadSlice('\n')
+			if err != nil && err != io.EOF {
+				return err
+			}
+			if len(line) == 0 {
+				return io.ErrUnexpectedEOF
+			}
+			// An export may end without a newline. A subsequent append
+			// can supply that delimiter before the next complete record.
+			if cursor.Unterminated && (bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n"))) {
+				cursor.Offset += int64(len(line))
+				cursor.Unterminated = false
+				continue
+			}
+			cursor.Unterminated = err == io.EOF
+			var s Sample
+			if plugin.Strict(bytes.TrimSpace(line), &s) != nil {
+				return errors.New("invalid sample data")
+			}
+			alert, err := reconcileSample(tx, s)
+			if err != nil {
+				return err
+			}
+			if alert {
+				if err = store.QueueSampleAlert(tx, "P0 账面偏差 >10%，冻结 L2："+s.Domain+" "+s.Model); err != nil {
+					return err
+				}
+				hasAlerts = true
+			}
+			cursor.Offset += int64(len(line))
+		}
+		tail, err := sampleTail(f, cursor.Offset)
+		if err != nil {
+			return err
+		}
+		cursor.Tail = tail
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO meta VALUES(?,?)", key, string(plugin.JSON(cursor)))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if hasAlerts && k.retryAlerts(ctx) != nil {
+		log.Print("采样告警待重试")
+	}
+	return nil
 }
 
 func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
@@ -104,13 +192,11 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 	}
 	slices.Sort(missing)
 	if len(missing) < 2 {
-		result, err := k.DB.ExecContext(ctx, `UPDATE incidents SET resolved_at=unixepoch() WHERE incident_key=? AND resolved_at IS NULL`, src.Domain()+":missing")
+		changed, err := k.DB.ResolveIncident(src.Domain() + ":missing")
 		if err != nil {
 			return err
 		}
-		if n, e := result.RowsAffected(); e != nil {
-			return e
-		} else if n > 0 {
+		if changed {
 			k.alert(ctx, "已解除多个模型同时缺失的下架保护。仍缺失的模型将重新计算连续缺失时间。")
 		}
 	}
@@ -130,16 +216,34 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 }
 
 func (k *Kernel) incident(ctx context.Context, key, proof, msg string) error {
-	result, e := k.DB.ExecContext(ctx, `INSERT INTO incidents VALUES(?,?,unixepoch(),unixepoch(),NULL) ON CONFLICT(incident_key) DO UPDATE SET evidence_hash=excluded.evidence_hash,opened_at=unixepoch(),last_notified_at=unixepoch(),resolved_at=NULL WHERE resolved_at IS NOT NULL OR evidence_hash<>excluded.evidence_hash OR last_notified_at<unixepoch()-86400`, key, plugin.Hash([]byte(proof)))
-	if e != nil {
+	id, e := k.DB.QueueAlert(key, plugin.Hash([]byte(proof)), msg)
+	if e != nil || id == "" {
 		return e
 	}
-	if n, e := result.RowsAffected(); e != nil {
-		return e
-	} else if n > 0 {
-		k.alert(ctx, msg)
+	log.Print(msg)
+	if r := collection(ctx); r != nil {
+		r.Attention = append(r.Attention, msg)
+		r.AlertIDs = append(r.AlertIDs, id)
+		return nil
+	}
+	// Delivery failure is retryable. Do not interrupt the safety action.
+	if err := k.deliverAlerts(ctx, []string{id}, msg); err != nil {
+		log.Print("alert delivery pending")
 	}
 	return nil
+}
+
+func (k *Kernel) deliverAlerts(ctx context.Context, ids []string, body string) error {
+	err := k.Notify.Alert(ctx, body)
+	return errors.Join(err, k.DB.AlertResult(ids, err == nil))
+}
+
+func (k *Kernel) retryAlerts(ctx context.Context) error {
+	ids, bodies, err := k.DB.DueAlerts(ctx)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	return k.deliverAlerts(ctx, ids, strings.Join(bodies, "\n"))
 }
 
 // Collect all policy and planning incidents from the same sample before delivery.
@@ -267,6 +371,9 @@ func (k *Kernel) Run(ctx context.Context, interval time.Duration) {
 	var next time.Time
 	startup := true
 	for {
+		if k.Main.Ready() && k.retryAlerts(ctx) != nil {
+			log.Print("告警待重试")
+		}
 		if !k.Main.Ready() {
 			k.reconciled.Store(false)
 			startup = true

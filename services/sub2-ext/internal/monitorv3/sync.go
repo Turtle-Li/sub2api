@@ -2,6 +2,7 @@ package monitorv3
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
@@ -14,7 +15,8 @@ func (r *channelMonitorV3Repository) applyPage(ctx context.Context, q coreclient
 	if err := checkPage(q, p, groups); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+	drained := !p.HasMoreFacts && !p.HasMoreProbes && (!groups || !p.HasMoreGroups)
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		var b pgx.Batch
 		for _, f := range p.Metrics {
 			b.Queue(`INSERT INTO ext_monitor_v3_v2_metrics VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -69,16 +71,40 @@ func (r *channelMonitorV3Repository) applyPage(ctx context.Context, q coreclient
 			}
 		}
 		b.Queue(`UPDATE ext_monitor_v3_sync_state SET mode=$1,v3_active=$2,data_through=$3,facts_watermark=$4,facts_cursor=$5,probe_after_id=$6,last_synced_at=$7,updated_at=clock_timestamp() WHERE id=1`, p.Mode, p.V3Active, through, p.NextWatermark, p.NextFactsCursor, p.NextProbeID, p.ServerTime)
-		drained := !p.HasMoreFacts && !p.HasMoreProbes && (!groups || !p.HasMoreGroups)
 		if drained {
 			b.Queue(`UPDATE ext_monitor_v3_sync_state SET initial_sync_complete=TRUE WHERE id=1 AND NOT initial_sync_complete`)
 		}
-		if drained && !paused {
-			cutoff := p.ServerTime.Add(-ChannelMonitorV3History - 24*time.Hour)
-			for _, table := range []string{"ext_monitor_v3_v2_metrics", "ext_monitor_v3_v2_errors", "ext_monitor_v3_v2_latency", "ext_monitor_v3_group_probes"} {
-				b.Queue(`DELETE FROM `+table+` WHERE slot < $1`, cutoff)
-			}
-		}
 		return tx.SendBatch(ctx, &b).Close()
 	})
+	if err != nil || !drained || paused {
+		return err
+	}
+	// Never age data out ahead of the fully committed producer watermark.
+	// Probe-only pages can lack a facts watermark.
+	through := p.ServerTime
+	for _, stamp := range []*time.Time{p.NextWatermark, p.DataThrough} {
+		if stamp != nil && stamp.Before(through) {
+			through = *stamp
+		}
+	}
+	if err := r.cleanupHistory(ctx, through.Add(-ChannelMonitorV3History-24*time.Hour)); err != nil {
+		slog.WarnContext(ctx, "monitor history cleanup deferred", "error", err)
+	}
+	return nil
+}
+
+const cleanupBatchSize = 300
+
+func (r *channelMonitorV3Repository) cleanupHistory(ctx context.Context, cutoff time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// Each statement commits independently. Skip busy tuples rather than
+	// extending the sync lock for historical rows.
+	for _, table := range []string{"ext_monitor_v3_v2_metrics", "ext_monitor_v3_v2_errors", "ext_monitor_v3_v2_latency", "ext_monitor_v3_group_probes"} {
+		if _, err := r.db.Exec(ctx, `DELETE FROM `+table+` WHERE ctid IN
+ (SELECT ctid FROM `+table+` WHERE slot < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)`, cutoff, cleanupBatchSize); err != nil {
+			return err
+		}
+	}
+	return nil
 }

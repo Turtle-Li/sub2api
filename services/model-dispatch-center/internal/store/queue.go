@@ -197,13 +197,16 @@ func (s *Store) Outstanding(ctx context.Context) ([]Attempt, error) {
 	return all, rows.Err()
 }
 
-func (s *Store) QueueCard(id, plan string, snapshot []byte) error {
+func (s *Store) QueueCard(id, plan string, snapshot []byte, alertIDs ...string) error {
 	return s.Transaction(func(tx *sql.Tx) error {
 		if e := one(tx.Exec(`UPDATE proposals SET status='pending_approval',batch_id=NULL,body=json_remove(body,'$.BatchID') WHERE id=? AND plan_id=? AND status='planned' AND expires>unixepoch()`, id, plan)); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO notification_outbox(plan_id,card_snapshot) VALUES(?,?)`, plan, snapshot)
-		return e
+		if e != nil {
+			return e
+		}
+		return bindAlerts(tx, plan, alertIDs)
 	})
 }
 func (s *Store) Snapshot(ctx context.Context, plan string) ([]byte, error) {
@@ -229,6 +232,9 @@ func (s *Store) Delivered(plan, msg string, ok bool) error {
 			err = one(tx.Exec(`UPDATE notification_outbox SET sent=?,message_id=?,due=unixepoch()+min(900,10*(1 << min(7,attempts))),attempts=attempts+1 WHERE plan_id=? AND sent=0`, ok, msg, plan))
 		}
 		if err != nil || !ok {
+			return err
+		}
+		if err = acknowledgeAlerts(tx, plan, nil); err != nil {
 			return err
 		}
 		// Persist one notification per archive epoch atomically with delivery.

@@ -98,8 +98,8 @@ func provePublication(ctx context.Context, q dispatchDB, site, key string, res d
 	return true, nil
 }
 
-// GET is read-only: the fact and its proof are taken from one MVCC snapshot.
-// A later replay of the same write may persist that proof without reapplying.
+// Only legacy responses without an explicit status use snapshot proof.
+// For current writes the verifier owns the terminal CAS, including rollback.
 func (d *DispatchRuntime) publication(ctx context.Context, site, key string) (any, error) {
 	if strings.TrimSpace(key) == "" || len(key) > 160 {
 		return nil, invalidDispatch()
@@ -124,13 +124,16 @@ func (d *DispatchRuntime) publication(ctx context.Context, site, key string) (an
 		return nil, revisionConflict()
 	}
 	res.Updated = &at
-	if res.Status == "" {
-		res.Status = publicationPending
-		if res.Verified {
-			res.Status = publicationVerified
+	if res.Status != "" {
+		if res.Status != publicationVerified {
+			res.Verified = false
 		}
+		return res, nil
 	}
-	if res.Status == publicationPending {
+	if res.Verified {
+		res.Status = publicationVerified
+	} else {
+		res.Status = publicationPending
 		ok, e := provePublication(ctx, tx, site, key, res)
 		if e != nil {
 			return nil, e
