@@ -40,16 +40,20 @@ import {
   buildStoryboardDirectorSystemPrompt,
   collectCanvasSecretTokens,
   DEFAULT_DIRECTOR_PRESETS,
+  enforceCanonicalCastOnBlueprint,
   parseStoryboardBlueprint,
   QUICK_POLISH_ACTIONS,
   toStoryboardApplyRequest,
+  type DirectorCastCharacter,
   type DirectorMode,
   type DirectorStyleOption,
   type PolishActionId,
   type StoryboardBlueprint,
 } from './directorProtocol'
+import { buildCharacterShortAnchor } from '@/features/character-cards/handoff'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import { createCanvasUuid } from './document'
-import type { CanvasDocument, CanvasEdgeRole, CanvasNodeDoc, CanvasNodeKind, CreativeCanvas } from './types'
+import type { CanvasCharacterRef, CanvasDocument, CanvasEdgeRole, CanvasNodeDoc, CanvasNodeKind, CreativeCanvas } from './types'
 
 export interface DirectorModelOption {
   readonly id: string
@@ -520,6 +524,38 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     if (uid && modelId) saveModelPref(uid, modelId)
   }
 
+  const castCharacters = ref<CharacterCardBundle[]>([])
+  const boundCastSnapshot = shallowRef<DirectorCastCharacter[]>([])
+
+  function toDirectorCastCharacter(bundle: CharacterCardBundle): DirectorCastCharacter {
+    return {
+      asset_id: bundle.asset.id,
+      handle: bundle.handle || '',
+      mention_token: bundle.mention_token || (bundle.handle ? `@${bundle.handle}` : bundle.asset.name),
+      name: bundle.asset.name,
+      short_anchor: buildCharacterShortAnchor(bundle, 120),
+      full_anchor: (bundle.appearance_prompt || bundle.prompt_snippet || bundle.role_title || bundle.asset.name).trim(),
+      voice_id: bundle.voice?.voice_id,
+      voice_accessible: Boolean(bundle.voice?.accessible),
+    }
+  }
+
+  function addCastCharacter(bundle: CharacterCardBundle): boolean {
+    if (!bundle?.asset?.id) return false
+    if (castCharacters.value.some(item => item.asset.id === bundle.asset.id)) return true
+    if (castCharacters.value.length >= 4) return false
+    castCharacters.value = [...castCharacters.value, bundle]
+    return true
+  }
+
+  function removeCastCharacter(assetId: string): void {
+    castCharacters.value = castCharacters.value.filter(item => item.asset.id !== assetId)
+  }
+
+  function clearCastCharacters(): void {
+    castCharacters.value = []
+  }
+
   function detachBoundStoryboardSource(): void {
     boundStoryboardSource.value = null
     storyboardApplyError.value = ''
@@ -794,6 +830,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     readonly graphContext?: CanvasGraphContext | null
     readonly snapshotAssistantTarget?: BoundNodeSnapshot | null
     readonly snapshotStoryboardSource?: BoundStoryboardSourceSnapshot | null
+    readonly snapshotCast?: readonly DirectorCastCharacter[]
   }): Promise<boolean> {
     if (disposed || runLock || isRunning.value || applying.value) return false
     runLock = true
@@ -840,6 +877,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       storyboardApplyNeedsReload.value = false
       storyboardApplyLocked.value = false
       boundStoryboardSource.value = input.snapshotStoryboardSource ?? null
+      boundCastSnapshot.value = input.snapshotCast ? [...input.snapshotCast] : []
     } else if (input.kind === 'optimize') {
       patchGeneration += 1
       patchPlan.value = null
@@ -945,7 +983,11 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
             rawOutput.value += ev.text
             if (input.kind === 'storyboard') {
               const parsed = parseStoryboardBlueprint(rawOutput.value)
-              if (parsed) blueprint.value = parsed
+              if (parsed) {
+                blueprint.value = boundCastSnapshot.value.length
+                  ? enforceCanonicalCastOnBlueprint(parsed, boundCastSnapshot.value)
+                  : parsed
+              }
             } else if (input.kind === 'optimize' && input.graphContext) {
               const parsed = parseCanvasPatchPlan(rawOutput.value, input.graphContext)
               if (parsed) patchPlan.value = parsed
@@ -1003,12 +1045,15 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       }
 
       if (input.kind === 'storyboard') {
-        const finalParsed = parseStoryboardBlueprint(rawOutput.value)
-        if (!finalParsed || finalParsed.shots.length === 0) {
+        const rawParsed = parseStoryboardBlueprint(rawOutput.value)
+        if (!rawParsed || rawParsed.shots.length === 0) {
           status.value = 'error'
           runError.value = '模型未返回可解析的分镜 JSON，请点击「重生成」或切换模型重试。'
           return false
         }
+        const finalParsed = boundCastSnapshot.value.length
+          ? enforceCanonicalCastOnBlueprint(rawParsed, boundCastSnapshot.value)
+          : rawParsed
         blueprint.value = finalParsed
         if (!finalParsed.complete || sawLengthTruncation) {
           blueprintIncomplete.value = true
@@ -1115,6 +1160,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       ? collectCanvasSecretTokens(currentDoc, currentDoc.edges, currentBoard?.attempts)
       : undefined
     const linkedNotes = validSource ? findLinkedNotesForNode(currentDoc, validSource.id) : []
+    const activeCast = castCharacters.value.slice(0, 4).map(toDirectorCastCharacter)
 
     const systemPrompt = buildStoryboardDirectorSystemPrompt({
       shotCount: shotCount.value,
@@ -1124,6 +1170,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       sourceNode: validSource,
       sourceEdgeRole: snapshotSource?.edgeRole,
       existingNotes: linkedNotes,
+      cast: activeCast,
       knownSecrets,
     })
     return runStream({
@@ -1133,6 +1180,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       maxTokens: Math.min(4096, Math.max(1800, shotCount.value * 480)),
       originBoardId,
       snapshotStoryboardSource: snapshotSource,
+      snapshotCast: activeCast,
     })
   }
 
@@ -1291,10 +1339,17 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
           )
           if (!existsNow) return null
         }
+        const defaultCharacters: CanvasCharacterRef[] = boundCastSnapshot.value.map(member => ({
+          character_id: member.asset_id,
+          ...(member.handle ? { handle: member.handle } : {}),
+          ...(member.name ? { name: member.name } : {}),
+          ...(member.voice_accessible && member.voice_id ? { voice_id: member.voice_id } : {}),
+        }))
         return toStoryboardApplyRequest(currentBlueprint, {
           revision: latestBoard.revision,
           sourceNodeId: boundSource?.id,
           sourceEdgeRole: boundSource?.edgeRole,
+          ...(defaultCharacters.length ? { characters: defaultCharacters } : {}),
         })
       })
 
@@ -1439,6 +1494,10 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     boundBoardId,
     boundAssistantTarget,
     boundStoryboardSource,
+    castCharacters,
+    addCastCharacter,
+    removeCastCharacter,
+    clearCastCharacters,
     runError,
     usage,
     applying,

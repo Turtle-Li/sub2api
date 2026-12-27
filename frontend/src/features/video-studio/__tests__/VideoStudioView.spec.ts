@@ -797,7 +797,7 @@ describe('作品、跟踪、取片与移动端', () => {
     await click('已过期'); await flushPromises()
     expect(video.list).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), 'expired', 'wallet')
     expect(current!.findAll('.vs-card')).toHaveLength(1)
-    expect(current!.find('.vs-gallery-head .vs-ai-guide-btn').exists()).toBe(true)
+    expect(current!.find('.wb-studio-header .vs-ai-guide-btn, .vs-gallery-head .vs-ai-guide-btn').exists()).toBe(true)
     expect(current!.text()).not.toContain('管理生视频 Key')
     expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(video.list).toHaveBeenCalledTimes(3)
   })

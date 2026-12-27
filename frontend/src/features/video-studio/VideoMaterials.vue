@@ -237,10 +237,28 @@ import {
   type VideoReferenceKind,
   type VideoSubmission,
 } from '@/features/video-studio/api'
+import digitalAssetAPI from '@/api/digitalAsset'
 import type { VideoMaterialMode } from './quote'
 
 type Source = NonNullable<ReturnType<typeof pendingImage>>
-type Asset = { label: string; file: File; preview: string; kind: VideoReferenceKind } | { label: string; source: Source; preview?: never; kind: 'image' }
+type Asset =
+  | { label: string; file: File; preview: string; kind: VideoReferenceKind }
+  | { label: string; source: Source; preview?: never; kind: 'image' }
+  | { label: string; assetUri: string; mimeType: string; preview?: string; kind: VideoReferenceKind; slot?: string }
+
+export interface CharacterAssetReferenceInput {
+  readonly uri: string
+  readonly label: string
+  readonly mimeType?: string
+  readonly contentPath?: string
+  readonly slot?: string
+}
+
+export interface CharacterAssetApplyResult {
+  readonly attached: number
+  readonly mode: 'refs' | 'frames' | 'combined' | 'none'
+  readonly dropped: number
+}
 type Mode = 'frames' | 'refs'
 type Change = { model: VideoModel; mode: Mode; keepReferences: boolean }
 const props = withDefaults(defineProps<{ model: VideoModel; userId: number; source: Source | null; disabled: boolean; tailFrame?: boolean; canvasSourceRequired?: boolean }>(), {
@@ -393,7 +411,7 @@ const canvasSourceBrokenReason = computed(() => {
 })
 const ready = computed(() => !change.value && !invalidRoles.value && !fileError.value && !inspecting.value && canvasSourceIntact.value)
 const isUsableAsset = (asset: Asset | null | undefined) =>
-  Boolean(asset && ('file' in asset || (!spentSource.value && asset.source.userId === props.userId)))
+  Boolean(asset && ('file' in asset || 'assetUri' in asset || (!spentSource.value && asset.source.userId === props.userId)))
 const hasUsableMaterial = computed(() => {
   if (combinedMode.value) {
     return (
@@ -414,6 +432,9 @@ const conversionText = computed(() => {
 function typeLabel(asset: Asset) {
   if ('source' in asset && props.tailFrame) {
     return '尾帧 PNG · 确认时提取'
+  }
+  if ('assetUri' in asset) {
+    return asset.kind === 'video' ? '角色资产视频 · 零上传' : '角色资产图 · 零上传'
   }
   return ({ image: '图片', video: '视频', audio: '音频', file: 'PDF 文档' } as const)[asset.kind]
 }
@@ -731,6 +752,10 @@ async function pickReferenceVideo(event: Event) {
   await inspectAndAssign(targetIndex, file, { onlyVideo: true, switchToRefs: mode.value === 'frames' })
 }
 async function encodeAsset(asset: Asset, signal: AbortSignal): Promise<string> {
+  if ('assetUri' in asset) {
+    validateVideoReference(asset.assetUri, asset.mimeType)
+    return asset.assetUri
+  }
   if ('source' in asset && asset.source.userId !== props.userId) throw new Error('无权读取这张原图，请移除或替换。')
   let url: string
   if ('source' in asset) {
@@ -819,10 +844,88 @@ async function setFirstFrameFile(file: File): Promise<boolean> {
   return !fileError.value && Boolean(slots.value[0])
 }
 
+async function setCharacterAssetReferences(
+  items: readonly CharacterAssetReferenceInput[],
+  options?: { preferFirstFrame?: boolean },
+): Promise<CharacterAssetApplyResult> {
+  if (props.disabled || !items.length) {
+    return { attached: 0, mode: 'none', dropped: items.length }
+  }
+  const imageCap = Math.min(3, kindLimit('image'))
+  const supportsRefImages = imageCap > 0 && referenceKinds.value.includes('image')
+  const buildAsset = async (item: CharacterAssetReferenceInput): Promise<Asset> => {
+    let preview = ''
+    if (item.contentPath) {
+      try {
+        preview = await digitalAssetAPI.fetchAuthorizedBlobUrl(item.contentPath)
+      } catch {
+        preview = ''
+      }
+    }
+    return {
+      label: item.label,
+      assetUri: item.uri,
+      mimeType: item.mimeType || 'image/png',
+      preview,
+      kind: 'image',
+      slot: item.slot,
+    }
+  }
+
+  if (combinedMode.value && supportsRefImages) {
+    const allowed = Math.min(imageCap, refLimit(props.model))
+    const picked = items.slice(0, allowed)
+    const built = await Promise.all(picked.map(buildAsset))
+    extraRefs.value.forEach(a => dispose(a, false))
+    extraRefs.value = built
+    fileError.value = ''
+    change.value = null
+    return { attached: built.length, mode: 'combined', dropped: Math.max(0, items.length - built.length) }
+  }
+
+  if (supportsRefImages && !options?.preferFirstFrame) {
+    const allowed = Math.min(imageCap, refLimit(props.model))
+    const picked = items.slice(0, allowed)
+    const built = await Promise.all(picked.map(buildAsset))
+    slots.value.forEach(a => dispose(a, false))
+    mode.value = 'refs'
+    slots.value = built
+    fileError.value = ''
+    change.value = null
+    return { attached: built.length, mode: 'refs', dropped: Math.max(0, items.length - built.length) }
+  }
+
+  if (options?.preferFirstFrame && canFrame(props.model)) {
+    const first = items[0]
+    if (!first) return { attached: 0, mode: 'none', dropped: 0 }
+    const built = await buildAsset(first)
+    dispose(slots.value[0], true)
+    mode.value = 'frames'
+    const next = [...slots.value]
+    next[0] = built
+    slots.value = next
+    fileError.value = ''
+    change.value = null
+    return { attached: 1, mode: 'frames', dropped: Math.max(0, items.length - 1) }
+  }
+
+  return { attached: 0, mode: 'none', dropped: items.length }
+}
+
 async function primaryImageFile(): Promise<File | null> {
-  const first = slots.value.find(item => item && item.kind === 'image') ?? null
+  const first = slots.value.find(item => item && item.kind === 'image') ?? extraRefs.value.find(item => item.kind === 'image') ?? null
   if (!first) return null
   if ('file' in first) return first.file
+  if ('assetUri' in first) {
+    if (!first.preview) return null
+    try {
+      const res = await fetch(first.preview)
+      const blob = await res.blob()
+      return new File([blob], `${first.label || 'character-ref'}.png`, { type: blob.type || first.mimeType || 'image/png' })
+    } catch {
+      return null
+    }
+  }
   const ctrl = new AbortController()
   const dataUrl = await readImage(first.source, ctrl.signal)
   const res = await fetch(dataUrl)
@@ -830,5 +933,5 @@ async function primaryImageFile(): Promise<File | null> {
   return new File([blob], 'first-frame.png', { type: blob.type || 'image/png' })
 }
 
-defineExpose({ chooseModel, prepare, reset, setFirstFrameFile, primaryImageFile, ready, materialMode, hasUsableMaterial, hasReferenceVideo, canvasSourceIntact, restoreCanvasSource })
+defineExpose({ chooseModel, prepare, reset, setFirstFrameFile, setCharacterAssetReferences, primaryImageFile, ready, materialMode, hasUsableMaterial, hasReferenceVideo, canvasSourceIntact, restoreCanvasSource })
 </script>

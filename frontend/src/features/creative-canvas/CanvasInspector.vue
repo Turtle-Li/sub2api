@@ -173,6 +173,39 @@
         />
       </div>
 
+      <div class="cc-kv cc-inspector-cast" data-testid="canvas-inspector-cast">
+        <div class="cc-kv-label-row">
+          <b>本镜角色（{{ (node.characters || []).length }} / 4）</b>
+        </div>
+        <div v-if="node.characters?.length" class="cc-inspector-cast-chips">
+          <span
+            v-for="ch in node.characters"
+            :key="ch.character_id"
+            class="cc-inspector-cast-chip"
+            :title="ch.character_id"
+          >
+            <strong>{{ ch.handle ? `@${ch.handle}` : ch.name || ch.character_id }}</strong>
+            <span v-if="ch.name && ch.handle">{{ ch.name }}</span>
+            <button
+              type="button"
+              class="cc-inspector-cast-rm"
+              :disabled="isBound"
+              :title="isBound ? '该分镜已有提交记录，不可变更绑定角色' : '移除角色'"
+              :aria-label="`移除角色 ${ch.name || ch.character_id}`"
+              @click="removeNodeCharacter(ch.character_id)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <CharacterMentionPicker
+          v-if="!isBound && (node.characters?.length || 0) < 4"
+          mode="canvas"
+          label="+ 绑定本镜 IP 角色"
+          @select="attachNodeCharacter"
+        />
+      </div>
+
       <NodeVoiceoverSection
         v-if="boardId"
         :board-id="boardId"
@@ -429,9 +462,13 @@ import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
 import type { IncomingMediaEdge } from './document'
 import NodeDigitalHumanSection, { type PrepareDigitalHumanBindFn } from './NodeDigitalHumanSection.vue'
 import NodeVoiceoverSection from './NodeVoiceoverSection.vue'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import { mergeCharacterPrompt } from '@/features/character-cards/handoff'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import { isUsableTake } from './upstreamAdapter'
 import type {
   CanvasAssetStatus,
+  CanvasCharacterRef,
   CanvasEdgeRole,
   CanvasNodeColor,
   CanvasNodeDoc,
@@ -481,6 +518,7 @@ const emit = defineEmits<{
   locateNode: [nodeId: string]
   updateTitle: [nodeId: string, title: string]
   updatePrompt: [nodeId: string, prompt: string]
+  updateCharacters: [nodeId: string, characters: CanvasCharacterRef[]]
   updateNarration: [nodeId: string, narration: string]
   setVoiceoverAudio: [nodeId: string, audioId: string | null]
   openBatchVoiceover: [shotIds: string[]]
@@ -510,6 +548,30 @@ function triggerPolish(action: PolishActionId): void {
   if (!props.node || props.directorBusy) return
   polishMenuOpen.value = false
   emit('aiPolish', props.node.id, action)
+}
+
+function attachNodeCharacter(bundle: CharacterCardBundle): void {
+  if (!props.node || isBound.value) return
+  const existing = props.node.characters ? [...props.node.characters] : []
+  if (existing.some(item => item.character_id === bundle.asset.id) || existing.length >= 4) return
+  const nextRef: CanvasCharacterRef = {
+    character_id: bundle.asset.id,
+    ...(bundle.handle ? { handle: bundle.handle } : {}),
+    ...(bundle.asset.name ? { name: bundle.asset.name } : {}),
+    ...(bundle.voice?.accessible && bundle.voice?.voice_id ? { voice_id: bundle.voice.voice_id } : {}),
+  }
+  emit('updateCharacters', props.node.id, [...existing, nextRef])
+  const mergedPrompt = mergeCharacterPrompt(props.node.prompt || '', bundle)
+  if (mergedPrompt !== (props.node.prompt || '')) {
+    emit('updatePrompt', props.node.id, mergedPrompt)
+    emit('commitEdit')
+  }
+}
+
+function removeNodeCharacter(characterId: string): void {
+  if (!props.node || isBound.value) return
+  const next = (props.node.characters || []).filter(item => item.character_id !== characterId)
+  emit('updateCharacters', props.node.id, next)
 }
 
 const isBound = computed(() => props.takes.length > 0)
@@ -578,3 +640,46 @@ function takeStatusLabel(take: CanvasTake): string {
   return map[take.job.status] || take.job.status
 }
 </script>
+
+<style scoped>
+.cc-inspector-cast {
+  display: grid;
+  gap: 6px;
+}
+.cc-inspector-cast-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cc-inspector-cast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(139, 92, 246, 0.34);
+  background: rgba(139, 92, 246, 0.12);
+  font-size: 0.72rem;
+}
+.cc-inspector-cast-chip strong {
+  color: #a78bfa;
+  font-weight: 700;
+}
+.cc-inspector-cast-rm {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+.cc-inspector-cast-rm:hover:not(:disabled) {
+  opacity: 1;
+}
+.cc-inspector-cast-rm:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+</style>

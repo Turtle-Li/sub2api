@@ -61,6 +61,7 @@
         <div>
           <label class="input-label">资产类型</label>
           <select v-model="form.target_asset_type" data-test="quick-save-type-select" class="input mt-1 w-full">
+            <option v-if="source.source_kind !== 'canvas_audio'" value="character_card">IP 角色卡（定妆照 / 三视图 / 数字人底片）</option>
             <option v-if="source.source_kind === 'batch_image'" value="character_turnaround">角色三视图（正面/侧面/背面）</option>
             <option value="digital_human_plate">数字人底片（视频底片 / 人像底图）</option>
             <option value="reference_media">长期参考图/视频</option>
@@ -167,6 +168,14 @@ const form = reactive({
 })
 
 const fallbackSlots: Record<Exclude<DigitalAssetType, 'voice'>, DigitalAssetSlotSpec[]> = {
+  character_card: [
+    { slot: 'portrait', label: '主定妆照', required: false, accept_mime: 'image/*', description: '' },
+    { slot: 'front', label: '正面设定图', required: false, accept_mime: 'image/*', description: '' },
+    { slot: 'side', label: '侧面设定图', required: false, accept_mime: 'image/*', description: '' },
+    { slot: 'back', label: '背面设定图', required: false, accept_mime: 'image/*', description: '' },
+    { slot: 'sheet', label: '三视图合集板', required: false, accept_mime: 'image/*', description: '' },
+    { slot: 'plate_video', label: '数字人底片视频', required: false, accept_mime: 'video/*', description: '' },
+  ],
   character_turnaround: [
     { slot: 'front', label: '正面视图', required: true, accept_mime: 'image/*', description: '' },
     { slot: 'side', label: '侧面视图', required: false, accept_mime: 'image/*', description: '' },

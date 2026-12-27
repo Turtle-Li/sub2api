@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getAudioAsset: vi.fn(),
   fetchAudioBlob: vi.fn(),
   listUsable: vi.fn(),
+  listCharacters: vi.fn(),
 }))
 
 vi.mock('@/features/video-studio/api', async (importOriginal) => {
@@ -59,6 +60,7 @@ vi.mock('@/api/digitalAsset', async (importOriginal) => {
     default: {
       ...actual.default,
       listUsable: mocks.listUsable,
+      listCharacters: mocks.listCharacters,
     },
   }
 })
@@ -139,6 +141,7 @@ describe('CreativeCanvas NodeDigitalHumanSection', () => {
       mime_type: 'audio/wav',
       status: 'completed',
     })
+    mocks.listCharacters.mockResolvedValue([])
     mocks.listUsable.mockImplementation(async ({ type }: { type?: string }) => {
       if (type === 'digital_human_plate') {
         return [

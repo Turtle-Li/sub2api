@@ -20,6 +20,7 @@ import type {
 } from './api'
 import type {
   CanvasAttempt,
+  CanvasCharacterRef,
   CanvasDocument,
   CanvasEdgeDoc,
   CanvasEdgeRole,
@@ -31,11 +32,24 @@ export type DirectorMode = 'storyboard' | 'optimize' | 'assistant'
 
 export type PolishActionId = 'expand' | 'camera' | 'style' | 'custom'
 
+export interface DirectorCastCharacter {
+  readonly asset_id: string
+  readonly handle: string
+  readonly mention_token: string
+  readonly name: string
+  readonly short_anchor: string
+  readonly full_anchor: string
+  readonly voice_id?: string
+  readonly voice_accessible?: boolean
+  readonly color?: CanvasNodeColor
+}
+
 export interface StoryboardBlueprintAnchor {
   readonly key: string
   readonly title: string
   readonly content: string
   readonly color: CanvasNodeColor
+  readonly character_id?: string
 }
 
 export interface StoryboardBlueprintShot {
@@ -44,6 +58,7 @@ export interface StoryboardBlueprintShot {
   readonly narration?: string
   readonly continuity: CanvasStoryboardContinuity
   readonly anchor_keys: readonly string[]
+  readonly characters?: readonly CanvasCharacterRef[]
 }
 
 export interface StoryboardBlueprintPackaging {
@@ -136,6 +151,7 @@ export interface StoryboardPromptOptions {
   readonly sourceNode?: CanvasNodeDoc | null
   readonly sourceEdgeRole?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly existingNotes?: readonly CanvasNodeDoc[]
+  readonly cast?: readonly DirectorCastCharacter[]
   readonly knownSecrets?: ReadonlySet<string>
 }
 
@@ -388,6 +404,21 @@ export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOpt
     if (snippets.length) {
       contextLines.push(`- 已关联设定便签参考：${snippets.join('；')}`)
     }
+  }
+
+  if (options.cast && options.cast.length > 0) {
+    contextLines.push('- 【已锁定 IP 演员表（受限设定数据，严禁篡改外貌与服饰特征，且禁止自行编造未列出的资产 ID）】')
+    for (const member of options.cast.slice(0, 4)) {
+      const key = `cast_${member.handle || member.asset_id}`
+      const anchorText = sanitizeCanvasTextForLlm(member.short_anchor || member.full_anchor, 180, options.knownSecrets)
+      const safeName = sanitizeCanvasTextForLlm(member.name, 40, options.knownSecrets)
+      contextLines.push(
+        `  * anchor_key="${key}" | 角色：${safeName} (${member.mention_token}) | 外貌锚点：${anchorText || '按绑定参考图外观保持一致'}`,
+      )
+    }
+    contextLines.push(
+      '  * 规则：每个分镜若出现上述角色，请在 shots[i].anchor_keys 中准确填入对应的 "cast_xxx"；镜头 prompt 中用对应外貌特征自然描写动作与景别，不要把卡片名字或 ID 渲染到画面文字里。',
+    )
   }
 
   return [
@@ -783,12 +814,102 @@ export function parseStoryboardBlueprint(rawText: string): StoryboardBlueprint |
   )
 }
 
+const CAST_ANCHOR_COLORS: readonly CanvasNodeColor[] = ['violet', 'teal', 'amber', 'rose']
+
+export function castAnchorKeyFor(member: Pick<DirectorCastCharacter, 'asset_id' | 'handle'>): string {
+  const cleanHandle = (member.handle || '').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]+/g, '_')
+  return `cast_${cleanHandle || member.asset_id}`
+}
+
+/**
+ * Enforces canonical server-backed character anchors and per-shot CanvasCharacterRef
+ * bindings onto a parsed AI Director blueprint so LLM drift can never overwrite
+ * appearance anchors or fabricate unauthorized asset IDs.
+ */
+export function enforceCanonicalCastOnBlueprint(
+  blueprint: StoryboardBlueprint,
+  cast: readonly DirectorCastCharacter[],
+): StoryboardBlueprint {
+  const activeCast = cast.slice(0, 4)
+  if (!activeCast.length) return blueprint
+
+  const castByKey = new Map<string, { member: DirectorCastCharacter; key: string; ref: CanvasCharacterRef }>()
+  const canonicalAnchors: StoryboardBlueprintAnchor[] = activeCast.map((member, idx) => {
+    const key = castAnchorKeyFor(member)
+    const ref: CanvasCharacterRef = {
+      character_id: member.asset_id,
+      ...(member.handle ? { handle: member.handle } : {}),
+      ...(member.name ? { name: member.name } : {}),
+      ...(member.voice_accessible && member.voice_id ? { voice_id: member.voice_id } : {}),
+    }
+    castByKey.set(key, { member, key, ref })
+    return {
+      key,
+      title: cleanLine(`角色 · ${member.name} (${member.mention_token})`, MAX_NODE_TITLE_LENGTH) || member.name,
+      content: cleanLine(member.full_anchor || member.short_anchor || member.name, MAX_PROMPT_LENGTH),
+      color: member.color ?? CAST_ANCHOR_COLORS[idx % CAST_ANCHOR_COLORS.length]!,
+      character_id: member.asset_id,
+    }
+  })
+
+  // Keep up to (6 - canonicalAnchors.length) non-cast style anchors from LLM
+  const maxExtraAnchors = Math.max(0, 6 - canonicalAnchors.length)
+  const extraAnchors = blueprint.anchors
+    .filter(a => !castByKey.has(a.key) && !a.key.startsWith('cast_'))
+    .slice(0, maxExtraAnchors)
+  const mergedAnchors = [...canonicalAnchors, ...extraAnchors]
+  const allCastRefs = Array.from(castByKey.values()).map(v => v.ref)
+  const allCastKeys = Array.from(castByKey.keys())
+
+  const shots: StoryboardBlueprintShot[] = blueprint.shots.map(shot => {
+    const matchedCastKeys = new Set<string>()
+    for (const key of shot.anchor_keys) {
+      if (castByKey.has(key)) matchedCastKeys.add(key)
+    }
+    // Also detect mention token or name in shot prompt if LLM omitted anchor_key
+    if (matchedCastKeys.size === 0) {
+      const hay = `${shot.title} ${shot.prompt} ${shot.narration || ''}`
+      for (const [key, entry] of castByKey.entries()) {
+        if (
+          (entry.member.mention_token && hay.includes(entry.member.mention_token)) ||
+          (entry.member.name && hay.includes(entry.member.name))
+        ) {
+          matchedCastKeys.add(key)
+        }
+      }
+    }
+    // For single-cast storyboards, bind the lead character to every shot by default
+    if (matchedCastKeys.size === 0 && activeCast.length === 1) {
+      matchedCastKeys.add(allCastKeys[0]!)
+    }
+    const shotChars: CanvasCharacterRef[] =
+      matchedCastKeys.size > 0
+        ? Array.from(matchedCastKeys).map(k => castByKey.get(k)!.ref)
+        : allCastRefs.length === 1
+          ? allCastRefs
+          : []
+    const mergedKeys = Array.from(new Set([...shot.anchor_keys.filter(k => mergedAnchors.some(a => a.key === k)), ...matchedCastKeys]))
+    return {
+      ...shot,
+      anchor_keys: mergedKeys,
+      characters: shotChars,
+    }
+  })
+
+  return {
+    ...blueprint,
+    anchors: mergedAnchors,
+    shots,
+  }
+}
+
 export function toStoryboardApplyRequest(
   blueprint: StoryboardBlueprint,
   options: {
     readonly revision: number
     readonly sourceNodeId?: string
     readonly sourceEdgeRole?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
+    readonly characters?: readonly CanvasCharacterRef[]
   },
 ): CanvasStoryboardApplyRequest {
   const anchors: CanvasStoryboardAnchorInput[] = blueprint.anchors.slice(0, 6).map(a => ({
@@ -796,6 +917,7 @@ export function toStoryboardApplyRequest(
     title: cleanLine(a.title, MAX_NODE_TITLE_LENGTH) || '视觉设定',
     content: cleanLine(a.content, MAX_PROMPT_LENGTH),
     color: a.color,
+    ...(a.character_id ? { character_id: a.character_id } : {}),
   }))
   const validKeys = new Set(anchors.map(a => a.key).filter((k): k is string => Boolean(k)))
 
@@ -807,15 +929,20 @@ export function toStoryboardApplyRequest(
       ...(narration ? { narration } : {}),
       continuity: idx === 0 ? 'root' : s.continuity,
       anchor_keys: s.anchor_keys.filter(k => validKeys.has(k)),
+      ...(s.characters !== undefined ? { characters: s.characters } : {}),
     }
   })
 
   const assembly = packagingToAssemblySpec(blueprint.packaging)
+  const hasV5Characters =
+    Boolean(options.characters?.length) ||
+    anchors.some(a => Boolean(a.character_id)) ||
+    shots.some(s => Boolean(s.characters?.length))
   const hasV4Features = shots.some(s => Boolean(s.narration)) || Boolean(assembly)
 
   return {
     revision: options.revision,
-    graph_version: hasV4Features ? 4 : 3,
+    graph_version: hasV5Characters ? 5 : hasV4Features ? 4 : 3,
     title: cleanLine(blueprint.title, MAX_NODE_TITLE_LENGTH) || 'AI 分镜方案',
     group_color: blueprint.group_color,
     ...(options.sourceNodeId
@@ -825,6 +952,7 @@ export function toStoryboardApplyRequest(
         }
       : {}),
     ...(anchors.length ? { anchors } : {}),
+    ...(options.characters?.length ? { characters: options.characters } : {}),
     shots,
     ...(assembly ? { assembly } : {}),
   }

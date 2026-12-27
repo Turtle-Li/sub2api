@@ -98,7 +98,7 @@
           </div>
           <div v-if="subjectAssetOpen" class="cc-dh-asset-list">
             <p v-if="!subjectAssets.length && !loadingSubjectAssets" class="cc-dh-muted">
-              暂无可用的底片（digital_human_plate）或角色人像（character_turnaround）长期资产。
+              暂无可用的 IP 角色卡、底片（digital_human_plate）或角色人像（character_turnaround）长期资产。
             </p>
             <button
               v-for="asset in subjectAssets"
@@ -108,7 +108,7 @@
               @click="selectSubjectAsset(asset)"
             >
               <span>{{ asset.name }}</span>
-              <small>{{ asset.assetType === 'digital_human_plate' ? '底片' : '人像' }}</small>
+              <small>{{ asset.slot === 'plate_video' || asset.assetType === 'digital_human_plate' ? '底片 V2V' : '人像 I2V' }}</small>
             </button>
           </div>
         </div>
@@ -289,7 +289,10 @@ const upstreamImageLocator = computed<CanvasImageLocator | null>(() => {
 
 const subjectInputKind = computed<'video' | 'image' | null>(() => {
   if (pickedSubjectAsset.value) {
-    return pickedSubjectAsset.value.assetType === 'digital_human_plate' ? 'video' : 'image'
+    if (pickedSubjectAsset.value.slot === 'plate_video' || pickedSubjectAsset.value.assetType === 'digital_human_plate') {
+      return 'video'
+    }
+    return 'image'
   }
   if (upstreamVideoId.value) return 'video'
   if (upstreamImageLocator.value) return 'image'
@@ -444,11 +447,44 @@ async function toggleSubjectAssets() {
   if (!subjectAssetOpen.value) return
   loadingSubjectAssets.value = true
   try {
-    const [plates, chars] = await Promise.all([
+    const loadCharacters =
+      typeof digitalAssetAPI.listCharacters === 'function'
+        ? Promise.resolve(digitalAssetAPI.listCharacters({ limit: 20 })).catch(() => [])
+        : Promise.resolve([])
+    const [characterCards, plates, chars] = await Promise.all([
+      loadCharacters,
       digitalAssetAPI.listUsable({ type: 'digital_human_plate', limit: 20 }),
       digitalAssetAPI.listUsable({ type: 'character_turnaround', limit: 20 }),
     ])
     const out: DigitalHumanAssetOption[] = []
+    for (const card of characterCards) {
+      const label = `${card.asset.name} (${card.mention_token || `@${card.handle}`})`
+      if (card.plate_video?.asset_uri) {
+        out.push({
+          assetId: card.asset.id,
+          name: `${label} · 角色底片`,
+          assetType: 'character_card',
+          slot: 'plate_video',
+          uri: `asset://${card.asset.id}#plate_video`,
+          mimeType: card.plate_video.mime_type || 'video/mp4',
+          byteSize: card.plate_video.byte_size ?? 0,
+          durationMs: card.plate_video.duration_ms ?? null,
+        })
+      }
+      const portrait = card.cover_media || card.reference_images?.[0]
+      if (portrait?.asset_uri) {
+        out.push({
+          assetId: card.asset.id,
+          name: `${label} · 角色定妆`,
+          assetType: 'character_card',
+          slot: portrait.slot || 'portrait',
+          uri: portrait.asset_uri,
+          mimeType: portrait.mime_type || 'image/png',
+          byteSize: portrait.byte_size ?? 0,
+          durationMs: null,
+        })
+      }
+    }
     for (const item of plates) {
       const parsed = extractDigitalHumanAssetOption(item, 'video')
       if (parsed) out.push(parsed)

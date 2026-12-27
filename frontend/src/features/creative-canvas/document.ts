@@ -11,6 +11,7 @@ import type {
 } from './exportApi'
 import type {
   CanvasAttempt,
+  CanvasCharacterRef,
   CanvasDocument,
   CanvasDraftContinuationMode,
   CanvasEdgeDoc,
@@ -27,6 +28,57 @@ const ZERO_UUID = '00000000-0000-0000-0000-000000000000'
 const VALID_KINDS = new Set<CanvasNodeKind>(['image', 'video', 'video-draft', 'note', 'group'])
 const VALID_COLORS = new Set<CanvasNodeColor>(['slate', 'teal', 'blue', 'violet', 'amber', 'rose'])
 const VALID_EDGE_ROLES = new Set<CanvasEdgeRole>(['first_frame', 'last_frame', 'reference'])
+const CHARACTER_CARD_ID_RE = /^da_cc_[A-Za-z0-9_-]{4,64}$/
+const CHARACTER_SLOT_RE = /^[a-z0-9_]{1,32}$/
+
+export function isCanvasCharacterId(value: unknown): value is string {
+  return typeof value === 'string' && CHARACTER_CARD_ID_RE.test(value.trim())
+}
+
+export function sanitizeCanvasCharacterRefs(raw: unknown): CanvasCharacterRef[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: CanvasCharacterRef[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<CanvasCharacterRef>
+    const id = typeof rec.character_id === 'string' ? rec.character_id.trim() : ''
+    if (!isCanvasCharacterId(id) || seen.has(id)) continue
+    seen.add(id)
+    const entry: {
+      character_id: string
+      handle?: string
+      name?: string
+      slots?: string[]
+      voice_id?: string
+      revision?: string
+    } = { character_id: id }
+    const handle = sanitizeOptionalText(rec.handle, 64)
+    if (handle) entry.handle = handle
+    const name = sanitizeOptionalText(rec.name, 80)
+    if (name) entry.name = name
+    if (Array.isArray(rec.slots)) {
+      const cleanSlots = rec.slots
+        .filter((s): s is string => typeof s === 'string')
+        .map(s => s.trim().toLowerCase())
+        .filter(s => CHARACTER_SLOT_RE.test(s))
+        .slice(0, 6)
+      if (cleanSlots.length) entry.slots = cleanSlots
+    }
+    const voiceId = sanitizeOptionalText(rec.voice_id, 128)
+    if (voiceId) entry.voice_id = voiceId
+    const rev = sanitizeOptionalText(rec.revision, 64)
+    if (rev) entry.revision = rev
+    out.push(entry)
+    if (out.length >= 4) break
+  }
+  return out.length ? out : undefined
+}
+
+export function documentUsesCanvasCharacters(doc: Pick<CanvasDocument, 'nodes'> | null | undefined): boolean {
+  if (!doc || !Array.isArray(doc.nodes)) return false
+  return doc.nodes.some(node => Boolean(node.character_ref) || Boolean(node.characters && node.characters.length > 0))
+}
 
 export const MAX_BOARD_TITLE_LENGTH = 100
 export const MAX_NODE_TITLE_LENGTH = 120
@@ -189,6 +241,8 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
     color?: CanvasNodeColor
     narration?: string
     voiceover_audio_id?: string
+    character_ref?: string
+    characters?: CanvasCharacterRef[]
   } = {
     id: input.id,
     kind,
@@ -234,6 +288,17 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
     }
     if (isCanvasNodeColor(input.color)) {
       node.color = input.color
+    }
+  }
+
+  if (kind === 'note' && isCanvasCharacterId(input.character_ref)) {
+    node.character_ref = input.character_ref.trim()
+  }
+
+  if (kind !== 'group') {
+    const characters = sanitizeCanvasCharacterRefs(input.characters)
+    if (characters) {
+      node.characters = characters
     }
   }
 

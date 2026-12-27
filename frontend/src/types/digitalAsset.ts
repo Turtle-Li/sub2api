@@ -1,9 +1,92 @@
 export type DigitalAssetType =
+  | 'character_card'
   | 'voice'
   | 'character_turnaround'
   | 'digital_human_plate'
   | 'audio_asset'
   | 'reference_media'
+
+export type CharacterCardGender = '' | 'female' | 'male' | 'neutral' | 'other'
+
+export interface CharacterCardSpec {
+  handle?: string
+  role_title?: string
+  gender?: CharacterCardGender
+  age_range?: string
+  style_tags?: string[]
+  appearance_prompt?: string
+  negative_prompt?: string
+  personality?: string
+  voice_style_instruction?: string
+  bound_voice_id?: string
+  bound_voice_asset_id?: string
+  bound_voice_name?: string
+  bound_turnaround_asset_id?: string
+  bound_plate_asset_id?: string
+  default_reference_slots?: string[]
+}
+
+export interface CharacterCardMediaRef {
+  source_asset_id: string
+  source_kind: 'self' | 'turnaround' | 'plate'
+  item_id: number
+  slot: string
+  title?: string
+  mime_type: string
+  byte_size?: number
+  width?: number
+  height?: number
+  duration_ms?: number
+  asset_uri: string
+  content_path: string
+}
+
+export interface CharacterCardVoiceBinding {
+  voice_id?: string
+  voice_asset_id?: string
+  name?: string
+  style_instruction?: string
+  accessible: boolean
+  source?: 'custom_voice' | 'system_preset' | 'unverified'
+}
+
+export interface CharacterCardCompleteness {
+  has_portrait: boolean
+  has_turnaround: boolean
+  has_plate_video: boolean
+  has_voice: boolean
+  has_prompt: boolean
+  score: number
+}
+
+export interface CharacterCardBundle {
+  asset: DigitalAsset
+  handle: string
+  mention_token: string
+  role_title?: string
+  gender?: CharacterCardGender
+  age_range?: string
+  style_tags: string[]
+  appearance_prompt?: string
+  negative_prompt?: string
+  personality?: string
+  prompt_snippet?: string
+  cover_media?: CharacterCardMediaRef | null
+  reference_images: CharacterCardMediaRef[]
+  plate_video?: CharacterCardMediaRef | null
+  voice?: CharacterCardVoiceBinding | null
+  completeness: CharacterCardCompleteness
+  missing_bindings?: string[]
+}
+
+export interface CharacterCardAssemblePayload {
+  space?: 'personal' | 'team'
+  team_id?: number
+  name: string
+  description?: string
+  tags?: string[]
+  spec: CharacterCardSpec
+}
 
 export type DigitalAssetRetentionTier = 'persistent' | 'ephemeral'
 
@@ -175,6 +258,7 @@ export interface AdminUserDigitalAssetUsage {
   email: string
   membership_level: number
   persistent_count: number
+  character_card_count?: number
   voice_count: number
   turnaround_count: number
   digital_human_count: number
@@ -197,6 +281,7 @@ export interface AdminTeamDigitalAssetUsage {
   team_status: string
   membership_level: number
   persistent_count: number
+  character_card_count?: number
   voice_count: number
   turnaround_count: number
   digital_human_count: number
@@ -287,4 +372,123 @@ export interface DigitalAssetUpdatePayload {
   description?: string
   tags?: string[]
   spec?: Record<string, unknown>
+}
+
+export type CharacterResolveTarget = 'image' | 'video' | 'digital_human' | 'tts' | 'director' | 'breakdown'
+export type CharacterResolveMode = 'auto' | 'prompt' | 'refs'
+
+export interface CharacterResolveRequest {
+  characters: string[]
+  target: CharacterResolveTarget
+  model?: string
+  slots?: string[]
+  character_slots?: string[]
+  character_mode?: CharacterResolveMode
+  no_character_prompt?: boolean
+  character_revision?: string
+  max_references?: number
+  prompt_limit_bytes?: number
+}
+
+export interface CharacterBlockingIssue {
+  code: string
+  affects: string[]
+  message: string
+  fix: string
+}
+
+export interface CharacterAllottedRef {
+  uri: string
+  source_uri?: string
+  source_asset_id?: string
+  item_id?: number
+  slot: string
+  mime_type?: string
+  media_kind?: 'image' | 'video' | 'audio' | string
+  image_index?: number
+  character_id?: string
+}
+
+export interface CharacterResolvePlateVideo {
+  uri: string
+  source_uri?: string
+  source_asset_id?: string
+  item_id?: number
+  slot: string
+  mime_type?: string
+  duration_ms?: number
+}
+
+export interface CharacterResolveVoice {
+  voice_id?: string
+  voice_name?: string
+  style_instruction?: string
+  source?: 'custom_voice' | 'preset' | 'none' | string
+  accessible: boolean
+}
+
+export interface CharacterResolveItem {
+  asset_id: string
+  handle: string
+  mention_token: string
+  name: string
+  access: {
+    scope: DigitalAssetAccessScope | string
+    editable: boolean
+  }
+  ready_for: {
+    image_ref: boolean
+    video_ref: boolean
+    digital_human_video: boolean
+    digital_human_image: boolean
+    tts: boolean
+  }
+  blocking?: CharacterBlockingIssue[]
+  prompt: {
+    short: string
+    full: string
+    negative?: string
+    lang?: string
+  }
+  allotted_refs?: CharacterAllottedRef[]
+  plate_video?: CharacterResolvePlateVideo | null
+  voice?: CharacterResolveVoice | null
+}
+
+export interface CharacterDroppedRef {
+  character_id?: string
+  uri: string
+  slot?: string
+  reason: string
+}
+
+export interface CharacterMergedPlan {
+  prompt_prefix: string
+  negative_prompt?: string
+  references?: CharacterAllottedRef[]
+  plate_video_uri?: string
+  plate_video_mime_type?: string
+  voice_id?: string
+  voice_style_instruction?: string
+  dropped?: CharacterDroppedRef[]
+  prompt_bytes: number
+  prompt_limit_bytes: number
+  prompt_truncated?: boolean
+}
+
+export interface CharacterResolveResponse {
+  target: CharacterResolveTarget | string
+  model?: string
+  character_revision: string
+  characters: CharacterResolveItem[]
+  merged: CharacterMergedPlan
+  usage_hints?: string[] | Record<string, string>
+}
+
+export interface CharacterHandleConflictCandidate {
+  asset_id: string
+  name: string
+  handle: string
+  access_scope: DigitalAssetAccessScope | string
+  team_name?: string
 }

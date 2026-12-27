@@ -40,6 +40,7 @@ import VideoWorkspace from '@/features/video-studio/VideoWorkspace.vue'
 import { useAuthStore } from '@/stores/auth'
 import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
 import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
+import { consumeCharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -82,6 +83,12 @@ onMounted(() => {
     void nextTick(() => {
       const applied = workspace.value?.applyLibraryPrompt(consumed.prompt, false)
       libraryAutoFilled.value = Boolean(applied)
+    })
+  }
+  const charHandoff = consumeCharacterWorkbenchHandoff(['video', 'digital_human'])
+  if (charHandoff) {
+    void nextTick(() => {
+      void workspace.value?.applyCharacterHandoff(charHandoff)
     })
   }
   window.addEventListener('storage', onStorage)

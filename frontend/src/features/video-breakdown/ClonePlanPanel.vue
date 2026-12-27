@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { videoBreakdownAPI as api, type ClonePlan, type CloneRequest } from '@/api/videoBreakdown'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import BreakdownShotCard from './BreakdownShotCard.vue'
 import BreakdownShotInspector from './BreakdownShotInspector.vue'
 
@@ -16,6 +18,7 @@ const { t } = useI18n()
 const styles = ['faithful', 'organic', 'paid'] as const
 const fields = ['target_product', 'target_character', 'brand_tone'] as const
 const form = reactive<CloneRequest>({ style: 'faithful', use_source_video_ref: false })
+const selectedCharacter = ref<CharacterCardBundle | null>(null)
 const busy = ref(false)
 const failed = ref(false)
 const activeIdx = ref(0)
@@ -23,6 +26,16 @@ const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
 watch(form, () => { plan.value = undefined; failed.value = false; activeIdx.value = 0 })
 watch(plan, () => { activeIdx.value = 0 })
+
+function selectCharacterCard(bundle: CharacterCardBundle) {
+  selectedCharacter.value = bundle
+  form.target_character_card_id = bundle.asset.id
+}
+
+function clearCharacterCard() {
+  selectedCharacter.value = null
+  form.target_character_card_id = undefined
+}
 
 const activeShot = computed(() => plan.value?.shots?.[activeIdx.value] ?? plan.value?.shots?.[0])
 
@@ -70,6 +83,20 @@ async function generate() {
           </label>
         </div>
 
+        <div class="vb-char-cast-row" data-testid="breakdown-character-picker">
+          <div class="vb-char-cast-copy">
+            <span class="vb-micro-label">替换为我的 IP 角色卡（可选）</span>
+            <small class="vb-char-cast-hint">自动注入角色外貌锚点、参考图与声纹，并在导入画布时自动生成角色锚点。</small>
+          </div>
+          <CharacterMentionPicker
+            mode="breakdown"
+            :disabled="busy || disabled"
+            :active-character="selectedCharacter"
+            @select="selectCharacterCard"
+            @clear="clearCharacterCard"
+          />
+        </div>
+
         <div class="vb-fields">
           <label v-for="name in fields" :key="name" class="vb-slot-input">
             <span class="vb-micro-label">{{ t(`videoBreakdown.${name}`) }}</span>
@@ -103,6 +130,9 @@ async function generate() {
     <template v-if="plan">
       <div class="vb-plan-summary">
         <span class="vb-chip vb-chip-accent">{{ t(`videoBreakdown.${plan.style}`) }}</span>
+        <span v-if="plan.character_name || plan.character_card_id" class="vb-chip vb-chip-char">
+          IP 主角：{{ plan.character_name || plan.character_card_id }}
+        </span>
         <p>{{ plan.summary }}</p>
       </div>
       <div class="vb-master-detail">
@@ -129,3 +159,30 @@ async function generate() {
     </template>
   </section>
 </template>
+
+<style scoped>
+.vb-char-cast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(139, 92, 246, 0.24);
+  background: rgba(139, 92, 246, 0.06);
+}
+.vb-char-cast-copy {
+  display: grid;
+  gap: 2px;
+}
+.vb-char-cast-hint {
+  font-size: 0.72rem;
+  opacity: 0.72;
+}
+.vb-chip-char {
+  border-color: rgba(139, 92, 246, 0.35);
+  background: rgba(139, 92, 246, 0.14);
+  color: #a78bfa;
+}
+</style>

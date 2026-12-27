@@ -1,5 +1,114 @@
 <template>
-  <div class="video-studio vs-workspace wb-root" :class="{ 'is-rail-collapsed': !mobile && railCollapsed }">
+  <div class="video-studio vs-workspace wb-root" :class="{ 'is-rail-collapsed': !mobile && railCollapsed, 'is-dh-theme': activeComposerMode === 'digital_human' }">
+    <!-- Frameless Studio V2 Topbar (Aligned with Audio Studio & Video Breakdown) -->
+    <header class="wb-studio-header">
+      <div class="wb-studio-brand">
+        <span class="wb-brand-mark" :class="{ 'is-dh': activeComposerMode === 'digital_human' }" aria-hidden="true">
+          <svg v-if="activeComposerMode === 'digital_human'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9.5" cy="7.5" r="3.5" />
+            <path d="M3.5 19c.7-3.3 3-5 6-5s5.3 1.7 6 5" />
+            <path d="M17 8a4 4 0 0 1 0 6M19.8 5.5a7.5 7.5 0 0 1 0 11" />
+          </svg>
+          <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="14" height="14" rx="2.5" />
+            <path d="m16 10 6-3v10l-6-3z" />
+          </svg>
+        </span>
+        <div class="wb-studio-title-block">
+          <h1 class="wb-studio-title">{{ activeComposerMode === 'digital_human' ? '数字人演播室' : '视频工坊' }}</h1>
+          <p class="wb-studio-sub">
+            {{ activeComposerMode === 'digital_human'
+              ? 'IP 角色卡一键出镜 · 多档画质驱动 · 专属声纹两步口播闭环'
+              : '文生视频 · 图生首尾帧 · 多参考角色一致 · 可视化运镜' }}
+          </p>
+        </div>
+      </div>
+
+      <div class="wb-studio-actions">
+        <StudioCloudBadge :user-id="userId" :refresh-key="cloudRefreshKey" />
+        <button
+          class="wb-header-pill"
+          type="button"
+          data-test="video-open-library-btn"
+          title="打开爆款广告原片库寻找分镜与运镜灵感"
+          @click="emit('openLibrary')"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+          </svg>
+          找灵感
+        </button>
+        <button type="button" class="wb-header-pill" :class="{ 'is-accent': activeComposerMode === 'digital_human' }" @click="navigateTo('/assets?tab=characters')">角色卡</button>
+        <button v-if="activeComposerMode === 'digital_human'" type="button" class="wb-header-pill" @click="navigateTo('/audio-studio')">音频工坊</button>
+        <button v-else type="button" class="wb-header-pill" @click="navigateTo('/assets')">资产库</button>
+        <button
+          v-if="showAiGuide"
+          class="wb-header-pill vs-ai-guide-btn"
+          type="button"
+          aria-haspopup="dialog"
+          title="查看 API 接入指南，让你的 AI 直接调用生视频"
+          @click="emit('openAiGuide')"
+        >
+          <Icon name="book" size="xs" aria-hidden="true" />
+          接入 AI
+        </button>
+      </div>
+    </header>
+
+    <!-- Top Wide Studio Mode Switcher (Standard Video vs Digital Human Studio) -->
+    <nav
+      v-if="digitalHumanModelCount > 0"
+      class="wb-mode-tabs"
+      role="tablist"
+      aria-label="创作模式切换"
+      data-testid="vs-composer-mode-tabs"
+    >
+      <button
+        type="button"
+        role="tab"
+        class="wb-mode-tab"
+        :aria-selected="activeComposerMode !== 'digital_human'"
+        :disabled="standardModelCount === 0"
+        data-testid="vs-mode-tab-standard"
+        @click="selectWorkspaceMode('standard')"
+      >
+        <span class="wb-mode-tab-icon is-teal" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="14" height="14" rx="2.5" />
+            <path d="m16 10 6-3v10l-6-3z" />
+          </svg>
+        </span>
+        <span class="wb-mode-tab-text">
+          <strong>常规生视频</strong>
+          <span>即梦 Seedance · 可灵 · 万相多参考与首尾帧镜头</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="wb-mode-tab is-dh"
+        :aria-selected="activeComposerMode === 'digital_human'"
+        data-testid="vs-mode-tab-digital-human"
+        @click="selectWorkspaceMode('digital_human')"
+      >
+        <span class="wb-mode-tab-icon is-violet" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9.5" cy="7.5" r="3.5" />
+            <path d="M3.5 19c.7-3.3 3-5 6-5s5.3 1.7 6 5" />
+            <path d="M17 8a4 4 0 0 1 0 6M19.8 5.5a7.5 7.5 0 0 1 0 11" />
+          </svg>
+        </span>
+        <span class="wb-mode-tab-text">
+          <strong>
+            数字人演播室
+            <span class="wb-mode-badge">{{ digitalHumanModelCount }} 档</span>
+          </strong>
+          <span>视频底片与单图直出 · 专属声纹两步口播</span>
+        </span>
+      </button>
+    </nav>
+
     <div v-if="!mobile" class="wb-rail-pocket-anchor">
       <button
         type="button"
@@ -46,11 +155,11 @@
     </nav>
     <VideoComposer ref="composer" :source="source" :user-id="userId" :mobile="mobile" :collapsed="!mobile && railCollapsed" :transition-state="railTransition" :held-id="heldId"
       :held-status="heldStatus" :submitting="Boolean(heldId && inFlightIds.includes(heldId))" :failed="heldStatus === 'failed'" :unconfirmed="Boolean(heldId && unconfirmedOutstanding.includes(heldId))" :example="example" :reserve="reserve"
-      :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas" :requested-mode="requestedMode"
+      :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas" :requested-mode="requestedMode" :external-mode-tabs="true"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
-      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
-      @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" />
+      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @mode-change="onComposerModeChange" @collapse="setRailCollapsed(true)" />
+    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide" :digital-human-mode="activeComposerMode === 'digital_human'" :external-top-actions="true"
+      @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" @cloud-refresh="cloudRefreshKey += 1" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
@@ -73,6 +182,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
+import Icon from '@/components/icons/Icon.vue'
+import StudioCloudBadge from '@/features/studio-ui/StudioCloudBadge.vue'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
 import { isCanvasUuid } from '@/features/creative-canvas/document'
@@ -83,12 +194,13 @@ import {
 } from '@/features/creative-canvas/handoff'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import { clearImage, pendingImage } from '@/features/video-studio/source'
-import { videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
+import { isDigitalHumanVideoModel, videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { parseCanvasDraftQuery, stripCanvasDraftQuery, verifyCanvasDraft, type CanvasDraftState, type CanvasRouteRef } from './canvasDraft'
 import { isConfirmedVideoJobStatus, selectMonotonicStatus } from './jobState'
 import VideoComposer from './VideoComposer.vue'
 import VideoGallery from './VideoGallery.vue'
+import type { CharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
 import './studio.css'
 import '@/styles/studio-workbench.css'
 
@@ -238,14 +350,34 @@ if (!canvasRoute.value.present && source.value && heldByScope.value.standalone) 
   remember()
 }
 
+const cloudRefreshKey = ref(0)
+const activeComposerMode = ref<'standard' | 'digital_human'>(requestedMode.value === 'digital_human' ? 'digital_human' : 'standard')
+const digitalHumanModelCount = ref(0)
+const standardModelCount = ref(0)
 const modelLabels = shallowRef<Record<string, string>>({})
 function syncModelLabels(items: readonly VideoModel[]) {
   const next: Record<string, string> = {}
+  let dh = 0
+  let std = 0
   for (const item of items) {
     const label = videoModelDisplayName(item)
     if (label) next[item.id] = label
+    if (isDigitalHumanVideoModel(item)) dh += 1
+    else std += 1
   }
   modelLabels.value = next
+  digitalHumanModelCount.value = dh
+  standardModelCount.value = std
+}
+function onComposerModeChange(mode: 'standard' | 'digital_human') {
+  activeComposerMode.value = mode
+}
+function selectWorkspaceMode(mode: 'standard' | 'digital_human') {
+  composer.value?.setComposerMode?.(mode)
+  activeComposerMode.value = mode
+}
+function navigateTo(target: string) {
+  void router?.push?.(target)
 }
 
 function closeCanvasDialog() {
@@ -469,7 +601,12 @@ function applyLibraryPrompt(text: string, force = false): boolean {
   return Boolean(composer.value?.applyLibraryPrompt(text, force))
 }
 
-defineExpose({ applyLibraryPrompt })
+async function applyCharacterHandoff(handoff: CharacterWorkbenchHandoff) {
+  if (!mobile.value && railCollapsed.value) setRailCollapsed(false)
+  await composer.value?.applyCharacterHandoff(handoff)
+}
+
+defineExpose({ applyLibraryPrompt, applyCharacterHandoff })
 
 watch(
   [() => canvasRoute.value.present, () => canvasRoute.value.canvasId, () => canvasRoute.value.nodeId, canvasEnabled],

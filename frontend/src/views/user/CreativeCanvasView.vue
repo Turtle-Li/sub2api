@@ -369,6 +369,7 @@
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
             @update-prompt="handleUpdatePrompt"
+            @update-characters="handleUpdateCharacters"
             @update-narration="handleUpdateNarration"
             @set-voiceover-audio="handleSetVoiceoverAudio"
             @open-batch-voiceover="openBatchVoiceover"
@@ -519,6 +520,7 @@
       @close="importModalOpen = false"
       @import-image="handleImportImage"
       @import-video="handleImportVideo"
+      @import-character="handleImportCharacter"
     />
 
     <CanvasConfirmModal
@@ -1805,6 +1807,14 @@ async function handleImportVideo(payload: { videoId: string; title: string }) {
   await editor.save()
 }
 
+async function handleImportCharacter(bundle: import('@/types/digitalAsset').CharacterCardBundle) {
+  const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
+  const id = editor.addCharacterAnchorNote(bundle, at)
+  if (!id) return
+  handleSelectNode(id)
+  await editor.save()
+}
+
 function handleAddNote() {
   const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
   const id = editor.addNote(at)
@@ -1890,6 +1900,12 @@ function handleUpdateTitle(nodeId: string, title: string) {
 
 function handleUpdatePrompt(nodeId: string, prompt: string) {
   editor.changeNode(nodeId, { prompt })
+}
+
+function handleUpdateCharacters(nodeId: string, characters: import('@/features/creative-canvas/types').CanvasCharacterRef[]) {
+  if (editor.updateNodeCharacters(nodeId, characters)) {
+    void editor.save()
+  }
 }
 
 function handleUpdateNarration(nodeId: string, narration: string) {

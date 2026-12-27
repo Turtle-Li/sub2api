@@ -1,4 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import type { CharacterResolveResponse } from '@/types/digitalAsset'
 import { studioAPI, readImage as blobToDataURL } from '@/features/image-studio/api'
 import {
   acceptsVideoImage,
@@ -606,6 +608,7 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
 
   const planByNodeId = new Map<string, BatchTopologyEntry>()
   const completedVideoByNodeId = new Map<string, string>()
+  const resolvedCharacterCache = new Map<string, CharacterResolveResponse>()
 
   let runController: AbortController | null = null
   let activeRunToken = 0
@@ -841,20 +844,66 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
 
       // Validate media compatibility & build submission body
       const liveNode = deps.getDoc().nodes.find(n => n.id === item.nodeId && n.kind === 'video-draft')
-      const promptText = liveNode?.prompt?.trim() || plan.prompt
+      let promptText = liveNode?.prompt?.trim() || plan.prompt
       if (!promptText) {
         throw new Error('画面提示词为空，未提交。')
       }
 
+      // Resolve shot-bound IP character cards (without disrupting continuation tail-frame chains)
+      let characterRefUris: string[] = []
+      const nodeCharacters = liveNode?.characters?.filter(c => Boolean(c.character_id)) ?? []
+      if (nodeCharacters.length > 0) {
+        const charIds = nodeCharacters.map(c => c.character_id)
+        const cacheKey = `${model.id}::${charIds.join(',')}`
+        let resolvedPlan = resolvedCharacterCache.get(cacheKey) ?? null
+        if (!resolvedPlan) {
+          try {
+            resolvedPlan = await digitalAssetAPI.resolveCharacters({
+              characters: charIds,
+              target: 'video',
+              model: model.id,
+            })
+            resolvedCharacterCache.set(cacheKey, resolvedPlan)
+          } catch {
+            resolvedPlan = null
+          }
+        }
+        if (resolvedPlan?.merged) {
+          const prefix = resolvedPlan.merged.prompt_prefix?.trim()
+          if (prefix && !promptText.includes(prefix)) {
+            promptText = `${prefix}\n${promptText}`
+          }
+          const supportsImageRefs =
+            model.max_references > 0 &&
+            (!model.reference_kinds?.length || model.reference_kinds.includes('image'))
+          const canAttachWithPrimary = !primaryImageDataUrl || Boolean(model.supports_combined_frames_and_references)
+          if (supportsImageRefs && canAttachWithPrimary && resolvedPlan.merged.references?.length) {
+            const cap = Math.min(model.max_references, nodeCharacters.length === 1 ? 3 : 4)
+            characterRefUris = resolvedPlan.merged.references
+              .filter(r => r.media_kind !== 'video')
+              .map(r => r.uri)
+              .filter(Boolean)
+              .slice(0, cap)
+          }
+        }
+      }
+
       const mediaFields: Partial<VideoSubmission> = primaryImageDataUrl
         ? model.supports_frames
-          ? { first_frame: primaryImageDataUrl }
+          ? {
+              first_frame: primaryImageDataUrl,
+              ...(characterRefUris.length && model.supports_combined_frames_and_references
+                ? { references: characterRefUris }
+                : {}),
+            }
           : model.max_references > 0
-            ? { references: [primaryImageDataUrl] }
+            ? { references: [primaryImageDataUrl, ...characterRefUris].slice(0, model.max_references) }
             : (() => {
                 throw new Error(`当前模型「${model.label || model.id}」不支持首帧图/参考图输入，未提交。`)
               })()
-        : {}
+        : characterRefUris.length
+          ? { references: characterRefUris }
+          : {}
 
       const requestId = createCanvasUuid()
       const isAuto = videoDurationMode(model) === 'automatic'

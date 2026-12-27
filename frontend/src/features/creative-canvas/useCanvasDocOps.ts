@@ -32,6 +32,7 @@ import {
   sliceUnicodeCodePoints,
 } from './document'
 import type {
+  CanvasCharacterRef,
   CanvasDocument,
   CanvasEdgeDoc,
   CanvasEdgeRole,
@@ -40,6 +41,7 @@ import type {
   CanvasViewport,
   CreativeCanvas,
 } from './types'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import { isUsableTake, placeNewCanvasNode, resolveContinuationTake, resolveDraftTakes } from './upstreamAdapter'
 
 export function isCanvasDirty(
@@ -187,6 +189,60 @@ export function useCanvasDocOps(
     })
     commit()
     return id
+  }
+
+  function addCharacterAnchorNote(bundle: CharacterCardBundle, at?: { x: number; y: number }): string | null {
+    if (!board.value || !bundle?.asset?.id) return null
+    const current = doc.value
+    if (current.nodes.length >= MAX_CANVAS_NODES) return null
+    const pos = placeNewCanvasNode({
+      existingNodes: current.nodes,
+      explicitDropPosition: at ?? null,
+      kind: 'note',
+    })
+    const id = createCanvasUuid()
+    const token = bundle.mention_token || (bundle.handle ? `@${bundle.handle}` : '')
+    const title = `角色 · ${bundle.asset.name}${token ? ` (${token})` : ''}`.slice(0, MAX_NODE_TITLE_LENGTH)
+    const prompt = (bundle.appearance_prompt || bundle.prompt_snippet || bundle.role_title || bundle.asset.name).trim()
+    const noteNode: CanvasNodeDoc = {
+      id,
+      kind: 'note',
+      x: pos.x,
+      y: pos.y,
+      title,
+      prompt,
+      color: 'violet',
+      character_ref: bundle.asset.id,
+      characters: [
+        {
+          character_id: bundle.asset.id,
+          ...(bundle.handle ? { handle: bundle.handle } : {}),
+          ...(bundle.asset.name ? { name: bundle.asset.name } : {}),
+          ...(bundle.voice?.accessible && bundle.voice?.voice_id ? { voice_id: bundle.voice.voice_id } : {}),
+        },
+      ],
+    }
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: [...current.nodes, noteNode],
+      edges: current.edges,
+    })
+    commit()
+    return id
+  }
+
+  function updateNodeCharacters(id: string, characters: readonly CanvasCharacterRef[]): boolean {
+    if (!board.value) return false
+    const current = doc.value
+    const target = current.nodes.find(n => n.id === id && n.kind !== 'group')
+    if (!target) return false
+    const nextChars = characters.slice(0, 4)
+    const nodes = current.nodes.map(n =>
+      n.id === id ? { ...n, characters: nextChars.length ? nextChars : undefined } : n,
+    )
+    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    commit()
+    return true
   }
 
   function addImageNode(
@@ -679,6 +735,8 @@ export function useCanvasDocOps(
     branchFromNode: newDraft,
     addRootDraft,
     addNote,
+    addCharacterAnchorNote,
+    updateNodeCharacters,
     addGroup,
     addImageNode,
     addVideoNode,

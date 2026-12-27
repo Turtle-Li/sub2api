@@ -12,19 +12,30 @@
     </div>
     <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" :save-asset-enabled="saveAssetEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @extend-frame="(job, file, label, opener) => emit('extendFrame', job, file, label, opener)" @canvas="job => emit('canvas', job)" @save-asset="job => emit('saveAsset', job)" />
     <div class="vs-gallery-head wb-gallery-head">
-      <div class="vs-title-line wb-gallery-title"><h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">我的视频</h2><span v-if="visibleJobs.length" class="vs-count wb-gallery-count">已加载 {{ visibleJobs.length }} 条</span></div>
-      <div class="vs-filters" role="group" aria-label="筛选视频作品">
-        <button v-for="option in filters" :key="option.value" type="button" :aria-pressed="filter === option.value" @click="selectFilter(option.value)">{{ option.label }}</button>
+      <div class="vs-title-line wb-gallery-title">
+        <h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">{{ digitalHumanMode && onlyDigitalHuman ? '数字人作品' : '我的视频' }}</h2>
+        <span v-if="visibleJobs.length" class="vs-count wb-gallery-count">已加载 {{ visibleJobs.length }} 条</span>
       </div>
-      <button class="vs-button vs-refresh" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="refreshAll"><Icon name="refresh" size="sm" aria-hidden="true" />刷新索引</button>
-      <StudioCloudBadge :user-id="userId" :refresh-key="cloudRefreshKey" />
-      <button class="vs-button vs-ai-guide-btn" type="button" data-test="video-open-library-btn" title="打开爆款广告原片库寻找分镜与运镜灵感" @click="emit('openLibrary')">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
-        </svg>
-        找灵感
-      </button>
-      <button v-if="showAiGuide" class="vs-button vs-ai-guide-btn" type="button" aria-haspopup="dialog" title="查看 API 接入指南，让你的 AI 直接调用生视频" @click="emit('openAiGuide')"><Icon name="book" size="sm" aria-hidden="true" />接入 AI</button>
+      <div class="vs-gallery-scope-strip">
+        <div v-if="digitalHumanMode" class="wb-filter-strip" role="group" aria-label="数字人作品范围">
+          <button type="button" :aria-pressed="onlyDigitalHuman" @click="onlyDigitalHuman = true">仅看数字人</button>
+          <button type="button" :aria-pressed="!onlyDigitalHuman" @click="onlyDigitalHuman = false">全部视频</button>
+        </div>
+        <div class="vs-filters wb-filter-strip" role="group" aria-label="筛选视频作品">
+          <button v-for="option in filters" :key="option.value" type="button" :aria-pressed="filter === option.value" @click="selectFilter(option.value)">{{ option.label }}</button>
+        </div>
+      </div>
+      <button class="vs-button vs-refresh wb-header-pill" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="refreshAll"><Icon name="refresh" size="xs" aria-hidden="true" />刷新索引</button>
+      <template v-if="!externalTopActions">
+        <StudioCloudBadge :user-id="userId" :refresh-key="cloudRefreshKey" />
+        <button class="vs-button vs-ai-guide-btn" type="button" data-test="video-open-library-btn" title="打开爆款广告原片库寻找分镜与运镜灵感" @click="emit('openLibrary')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+          </svg>
+          找灵感
+        </button>
+        <button v-if="showAiGuide" class="vs-button vs-ai-guide-btn" type="button" aria-haspopup="dialog" title="查看 API 接入指南，让你的 AI 直接调用生视频" @click="emit('openAiGuide')"><Icon name="book" size="sm" aria-hidden="true" />接入 AI</button>
+      </template>
     </div>
     <div v-if="listError" class="vs-notice" role="alert">无法读取视频列表。已显示的记录不会被清空。
       <button class="vs-text" type="button" :disabled="listing" @click="load(retryMore)">重新读取</button></div>
@@ -64,6 +75,7 @@
               <span v-else-if="isLocalInFlight(job.id)" class="vs-inflight-tag">等待确认</span>
             </div>
           </div>
+          <p v-if="jobCardSummary(job)" class="vs-card-summary">{{ jobCardSummary(job) }}</p>
           <div v-if="job.parameters?.material_mode === 'references' || job.billing_review || isDeliveryDelayedJob(job)" class="vs-card-flags">
             <span v-if="job.parameters?.material_mode === 'references'">{{ referenceFlag(job) }}</span><span v-if="isDeliveryDelayedJob(job)" class="vs-billing-tag">费用冻结未扣</span><span v-if="job.billing_review" class="vs-billing-tag">账务待核对</span>
           </div>
@@ -76,10 +88,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import StudioCloudBadge from '@/features/studio-ui/StudioCloudBadge.vue'
-import { videoModelDisplayName, videoStudio, type VideoJob } from '@/features/video-studio/api'
+import { isDigitalHumanVideoId, videoModelDisplayName, videoStudio, type VideoJob } from '@/features/video-studio/api'
 import VideoDelivery from './VideoDelivery.vue'
 import VideoPoster from './VideoPoster.vue'
 import { useGalleryLayout } from './galleryLayout'
@@ -98,6 +110,8 @@ const props = withDefaults(defineProps<{
   saveAssetEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
   showAiGuide?: boolean
+  digitalHumanMode?: boolean
+  externalTopActions?: boolean
 }>(), {
   userId: undefined,
   inFlightIds: () => [],
@@ -106,13 +120,20 @@ const props = withDefaults(defineProps<{
   saveAssetEnabled: false,
   modelLabels: () => ({}),
   showAiGuide: false,
+  digitalHumanMode: false,
+  externalTopActions: false,
 })
 const cloudRefreshKey = ref(0)
+const onlyDigitalHuman = ref(props.digitalHumanMode)
+watch(() => props.digitalHumanMode, next => {
+  onlyDigitalHuman.value = Boolean(next)
+})
 function refreshAll() {
   cloudRefreshKey.value += 1
+  emit('cloudRefresh')
   void load()
 }
-const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: []; openLibrary: [] }>()
+const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: []; openLibrary: []; cloudRefresh: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const isDeliveryDelayedJob = (job: VideoJob) => job.status !== 'completed' && job.status !== 'failed' && job.phase === 'delivery_delayed'
 function jobStatusState(job: VideoJob): VideoJob['status'] {
@@ -185,7 +206,24 @@ const filters: { value: Filter; label: string }[] = [
 ]
 const filter = ref<Filter>('all')
 const listScope = computed<'current' | 'expired'>(() => (filter.value === 'expired' ? 'expired' : 'current'))
+function jobCardSummary(job: VideoJob): string {
+  const parts: string[] = []
+  if (isDigitalHumanVideoId(job.model)) {
+    parts.push(job.parameters?.input_kind === 'image' ? '数字人单图口播' : '数字人底片口播')
+  } else if (job.parameters?.material_mode === 'first_last_frame') {
+    parts.push('首尾帧过渡')
+  } else if (job.parameters?.material_mode === 'first_frame') {
+    parts.push('首帧驱动')
+  } else if (job.parameters?.material_mode === 'references') {
+    parts.push('多参考一致')
+  } else {
+    parts.push('文生视频')
+  }
+  if (job.size) parts.push(aspectLabel(job.size))
+  return parts.join(' · ')
+}
 const visibleJobs = computed(() => jobs.value.filter(job => {
+  if (props.digitalHumanMode && onlyDigitalHuman.value && !isDigitalHumanVideoId(job.model)) return false
   if (filter.value === 'expired') return job.status === 'expired'
   if (filter.value === 'active') return ['submitting', 'queued', 'running'].includes(job.status)
   if (filter.value === 'completed') return job.status === 'completed'

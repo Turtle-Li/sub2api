@@ -22,6 +22,7 @@
           <strong>¥{{ Number(catalog.user_balance || 0).toFixed(2) }}</strong>
         </span>
         <RouterLink to="/video-studio?mode=digital_human" class="as-ghost-link">数字人</RouterLink>
+        <RouterLink to="/assets?tab=characters" class="as-ghost-link">角色卡</RouterLink>
         <RouterLink to="/assets" class="as-ghost-link">资产库</RouterLink>
       </div>
     </header>
@@ -122,6 +123,7 @@
           :catalog-loading="catalogLoading"
           :catalog-error="catalogError"
           :preferred-voice-id="preferredVoiceId"
+          :preferred-instructions="preferredInstructions"
           @created="onAudioCreated"
           @go-voice-clone="setTab('voice')"
         />
@@ -237,6 +239,7 @@ import AudioMusicPanel from './AudioMusicPanel.vue'
 import AudioVoiceClonePanel from './AudioVoiceClonePanel.vue'
 import AudioLibraryPanel from './AudioLibraryPanel.vue'
 import '@/styles/liquid-glass.css'
+import { consumeCharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
 import './audioStudio.css'
 
 const route = useRoute()
@@ -247,6 +250,7 @@ const activeTab = ref<StudioTab>('music')
 const initialMusicSubMode = ref<'bgm' | 'song'>('song')
 const railCollapsed = ref(false)
 const preferredVoiceId = ref('')
+const preferredInstructions = ref('')
 
 const catalog = ref<AudioStudioCatalog | null>(null)
 const catalogLoading = ref(true)
@@ -564,6 +568,16 @@ if (audioEl) {
 watch(() => route.query.tab, syncTabFromRoute, { immediate: true })
 
 onMounted(() => {
+  const voiceParam = String(Array.isArray(route.query.voice) ? route.query.voice[0] : route.query.voice || '').trim()
+  if (voiceParam) {
+    preferredVoiceId.value = voiceParam
+  }
+  const charHandoff = consumeCharacterWorkbenchHandoff(['audio_tts'])
+  if (charHandoff) {
+    activeTab.value = 'tts'
+    if (charHandoff.voice_id) preferredVoiceId.value = charHandoff.voice_id
+    if (charHandoff.voice_style_instruction) preferredInstructions.value = charHandoff.voice_style_instruction
+  }
   void loadCatalog()
   void loadAssets()
   if (activeTab.value === 'voice') {

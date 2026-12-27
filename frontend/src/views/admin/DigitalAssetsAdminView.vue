@@ -92,7 +92,7 @@
             {{ formatStorageBytes(overview.persistent_bytes) }}
           </div>
           <div class="mt-1 text-[11px] text-gray-400">
-            声纹 {{ overview.by_type.voice || 0 }} · 三视图 {{ overview.by_type.character_turnaround || 0 }} · 底片 {{ overview.by_type.digital_human_plate || 0 }}
+            角色卡 {{ overview.by_type.character_card || 0 }} · 声纹 {{ overview.by_type.voice || 0 }} · 三视图 {{ overview.by_type.character_turnaround || 0 }} · 底片 {{ overview.by_type.digital_human_plate || 0 }}
           </div>
         </div>
 
@@ -182,7 +182,7 @@
                     共 {{ u.persistent_count }} 件
                   </div>
                   <div class="mt-0.5 text-[10.5px] text-gray-400">
-                    声纹 {{ u.voice_count }} · 三视图 {{ u.turnaround_count }} · 底片 {{ u.digital_human_count }} · 音频 {{ u.audio_asset_count }} · 参考 {{ u.reference_media_count }}
+                    角色卡 {{ u.character_card_count ?? 0 }} · 声纹 {{ u.voice_count }} · 三视图 {{ u.turnaround_count }} · 底片 {{ u.digital_human_count }} · 音频 {{ u.audio_asset_count }} · 参考 {{ u.reference_media_count }}
                   </div>
                 </td>
                 <td class="px-4 py-3 font-mono">
@@ -279,7 +279,7 @@
                     共 {{ tm.persistent_count }} 件
                   </div>
                   <div class="mt-0.5 text-[10.5px] text-gray-400">
-                    声纹 {{ tm.voice_count }} · 三视图 {{ tm.turnaround_count }} · 底片 {{ tm.digital_human_count }} · 音频 {{ tm.audio_asset_count }} · 参考 {{ tm.reference_media_count }}
+                    角色卡 {{ tm.character_card_count ?? 0 }} · 声纹 {{ tm.voice_count }} · 三视图 {{ tm.turnaround_count }} · 底片 {{ tm.digital_human_count }} · 音频 {{ tm.audio_asset_count }} · 参考 {{ tm.reference_media_count }}
                   </div>
                 </td>
                 <td class="px-4 py-3 font-mono">

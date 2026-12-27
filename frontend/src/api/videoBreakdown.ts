@@ -107,6 +107,7 @@ export interface CloneRequest {
   style: 'faithful' | 'organic' | 'paid'
   target_product?: string
   target_character?: string
+  target_character_card_id?: string
   brand_tone?: string
   preferred_video_model?: string
   use_source_video_ref?: boolean
@@ -115,6 +116,9 @@ export interface ClonePlan {
   job_id: string
   style: CloneRequest['style']
   summary: string
+  character_card_id?: string
+  character_name?: string
+  character_voice_id?: string
   shots: (ShotRange & {
     recommended_model: string
     recommended_lane: string
@@ -122,6 +126,12 @@ export interface ClonePlan {
     rewritten_first_frame_prompt: string
     rewritten_video_prompt: string
     rewritten_narration: string
+    characters?: {
+      character_id: string
+      handle?: string
+      name?: string
+      voice_id?: string
+    }[]
   })[]
 }
 export interface CanvasRequest { board_id?: string; title?: string; use_clone_plan?: boolean; clone_plan?: ClonePlan }

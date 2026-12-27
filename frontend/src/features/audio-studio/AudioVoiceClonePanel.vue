@@ -138,6 +138,22 @@
 
       <div v-if="errorMessage" class="as-alert is-error" role="alert">{{ errorMessage }}</div>
       <div v-if="successMessage" class="as-alert is-ok" role="status">{{ successMessage }}</div>
+
+      <!-- One-Click Bind Newly Cloned Voice to IP Character Card -->
+      <div v-if="lastEnrolledVoice" class="as-bind-char-card" data-testid="voice-clone-bind-character">
+        <div class="as-bind-char-head">
+          <strong>将声纹「{{ lastEnrolledVoice.preferred_name || lastEnrolledVoice.name }}」绑定到 IP 角色卡</strong>
+          <small>绑定后可在配音、数字人与 AI 导演中一键召唤此声纹</small>
+        </div>
+        <CharacterMentionPicker
+          mode="audio"
+          label="+ 选择目标角色卡"
+          :disabled="bindingCharacter"
+          :applying="bindingCharacter"
+          @select="bindVoiceToCharacter"
+        />
+        <p v-if="bindMessage" class="as-bind-char-msg" :class="{ 'is-error': bindError }" role="status">{{ bindMessage }}</p>
+      </div>
     </template>
   </div>
 
@@ -170,6 +186,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { formatAudioCost } from '@/features/creative-canvas/audioApi'
 import { createCanvasUuid } from '@/features/creative-canvas/document'
 import { getApiErrorMessage } from '@/features/creative-canvas/api'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import {
   customVoiceStudioApi,
   normalizeSummaryModels,
@@ -373,11 +392,45 @@ const canSubmit = computed(() => {
   return true
 })
 
+const lastEnrolledVoice = ref<CustomVoiceRecord | null>(null)
+const bindingCharacter = ref(false)
+const bindMessage = ref('')
+const bindError = ref(false)
+
+async function bindVoiceToCharacter(bundle: CharacterCardBundle) {
+  const voice = lastEnrolledVoice.value
+  if (!voice?.voice_id || bindingCharacter.value) return
+  bindingCharacter.value = true
+  bindMessage.value = ''
+  bindError.value = false
+  try {
+    // Ensure corresponding voice asset record is discovered if synced so Verify passes cleanly
+    const voiceAssets = await digitalAssetAPI.listUsable({ type: 'voice', limit: 60 }).catch(() => [])
+    const matchedAsset = voiceAssets.find(item => item.source_ref_id === voice.voice_id)
+    const nextSpec: Record<string, unknown> = {
+      ...(bundle.asset.spec || {}),
+      bound_voice_id: voice.voice_id,
+      bound_voice_name: voice.preferred_name || voice.name || voice.voice_id,
+      ...(matchedAsset ? { bound_voice_asset_id: matchedAsset.id } : {}),
+    }
+    await digitalAssetAPI.updateAsset(bundle.asset.id, { spec: nextSpec })
+    const token = bundle.mention_token || `@${bundle.handle || bundle.asset.name}`
+    bindMessage.value = `已成功将声纹绑定至角色 ${token}！`
+  } catch (err) {
+    bindError.value = true
+    bindMessage.value = getApiErrorMessage(err, '绑定角色卡失败，请前往角色卡抽屉手动绑定。')
+  } finally {
+    bindingCharacter.value = false
+  }
+}
+
 async function submit() {
   if (!canSubmit.value || !sampleFile.value || submitting.value) return
   submitting.value = true
   errorMessage.value = ''
   successMessage.value = ''
+  bindMessage.value = ''
+  bindError.value = false
   try {
     const voice = await customVoiceStudioApi.enroll({
       file: sampleFile.value,
@@ -389,6 +442,7 @@ async function submit() {
       consent_confirmed: true,
       idempotency_key: `web-voice-${createCanvasUuid()}`,
     })
+    lastEnrolledVoice.value = voice
     successMessage.value = `声纹「${voice.preferred_name || voice.name || preferredName.value}」创建成功，现在即可用于配音！`
     preferredName.value = ''
     description.value = ''
@@ -407,3 +461,33 @@ onBeforeUnmount(() => {
   if (samplePreviewUrl.value) URL.revokeObjectURL(samplePreviewUrl.value)
 })
 </script>
+
+<style scoped>
+.as-bind-char-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(20, 184, 166, 0.28);
+  background: rgba(20, 184, 166, 0.08);
+}
+.as-bind-char-head {
+  display: grid;
+  gap: 2px;
+}
+.as-bind-char-head strong {
+  font-size: 0.78rem;
+}
+.as-bind-char-head small {
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+.as-bind-char-msg {
+  margin: 0;
+  font-size: 0.74rem;
+  color: #14b8a6;
+}
+.as-bind-char-msg.is-error {
+  color: #f43f5e;
+}
+</style>

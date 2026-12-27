@@ -47,6 +47,7 @@ import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/co
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
 import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
 import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
+import { consumeCharacterWorkbenchHandoff, type CharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
 
 const host = ref<HTMLElement>()
 const toolTarget = shallowRef<{ element: HTMLSpanElement; original: StudioOriginal; owner: number } | null>(null)
@@ -66,6 +67,7 @@ const canvasDialogOpen = ref(false)
 const canvasPayload = shallowRef<AddToCanvasPayload | null>(null)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
+const characterHandoff = shallowRef<CharacterWorkbenchHandoff | null>(null)
 const libraryPromptSeed = shallowRef<{ text: string; key: number; force: boolean } | null>(null)
 const libraryAutoFilled = ref(false)
 let librarySeedCounter = 0
@@ -134,7 +136,9 @@ function render() {
     key: userId,
     userId,
     initialPrompt: libraryPromptSeed.value ?? undefined,
+    characterHandoff: characterHandoff.value,
     onOpenLibrary: () => { void router.push('/library/skills') },
+    onManageCharacters: () => { void router.push({ path: '/assets', query: { tab: 'characters' } }) },
     onAiGuide: () => aiGuide.value?.openDialog(),
     onToolsTarget: (element, original) => {
       toolTarget.value = element && original && auth.user?.id === userId ? { element, original, owner: userId } : null
@@ -153,6 +157,7 @@ onMounted(() => {
     libraryPromptSeed.value = { text: consumed.prompt.trim(), key: librarySeedCounter, force: false }
     libraryAutoFilled.value = true
   }
+  characterHandoff.value = consumeCharacterWorkbenchHandoff(['image', 'image_turnaround'])
   if (host.value) { root = createRoot(host.value); render() }
 })
 watch([() => auth.user?.id, videoEnabled, canvasEnabled], ([nextUser, , nextCanvas], [prevUser]) => {

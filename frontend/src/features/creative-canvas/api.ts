@@ -2,6 +2,7 @@ import apiClient from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import {
   CANVAS_BODY_LIMIT_BYTES,
+  documentUsesCanvasCharacters,
   isCanvasUuid,
   MAX_BOARD_TITLE_LENGTH,
   sanitizeDocument,
@@ -9,6 +10,7 @@ import {
 } from './document'
 import type { CanvasAssemblySpec } from './exportApi'
 import type {
+  CanvasCharacterRef,
   CanvasDocument,
   CanvasEdgeRole,
   CanvasNodeColor,
@@ -71,6 +73,7 @@ export interface CanvasStoryboardAnchorInput {
   readonly title: string
   readonly content: string
   readonly color?: CanvasNodeColor
+  readonly character_id?: string
 }
 
 export type CanvasStoryboardContinuity = 'root' | 'continue_prev'
@@ -81,6 +84,7 @@ export interface CanvasStoryboardShotInput {
   readonly narration?: string
   readonly continuity?: CanvasStoryboardContinuity
   readonly anchor_keys?: readonly string[]
+  readonly characters?: readonly CanvasCharacterRef[]
 }
 
 export interface CanvasStoryboardApplyRequest {
@@ -92,6 +96,7 @@ export interface CanvasStoryboardApplyRequest {
   readonly source_edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly anchors?: readonly CanvasStoryboardAnchorInput[]
   readonly shots: readonly CanvasStoryboardShotInput[]
+  readonly characters?: readonly CanvasCharacterRef[]
   readonly assembly?: CanvasAssemblySpec
 }
 
@@ -131,6 +136,7 @@ export interface CanvasDirectorAppendShotInput {
   readonly narration?: string
   readonly continuity?: CanvasStoryboardContinuity
   readonly anchor_keys?: readonly string[]
+  readonly characters?: readonly CanvasCharacterRef[]
 }
 
 export interface CanvasDirectorPatchRequest {
@@ -172,6 +178,11 @@ function canvasPath(id: string): string {
 }
 
 export const CANVAS_GRAPH_VERSION = 4
+export const CANVAS_CHARACTER_GRAPH_VERSION = 5
+
+export function requiredCanvasGraphVersion(doc?: CanvasDocument | null): number {
+  return documentUsesCanvasCharacters(doc) ? CANVAS_CHARACTER_GRAPH_VERSION : CANVAS_GRAPH_VERSION
+}
 
 /** Board titles follow the server rule: no rejected control characters, trimmed, at most 100. */
 export function cleanCanvasTitle(title: string): string {
@@ -246,11 +257,12 @@ export const creativeCanvasApi = {
 
   async create(title: string, signal?: AbortSignal, initialDocument?: CanvasDocument): Promise<CreativeCanvas> {
     const cleanTitle = cleanCanvasTitle(title) || '未命名画布'
-    const payload = initialDocument
+    const sanitized = initialDocument ? sanitizeDocument(initialDocument) : undefined
+    const payload = sanitized
       ? {
           title: cleanTitle,
-          graph_version: CANVAS_GRAPH_VERSION,
-          document: sanitizeDocument(initialDocument),
+          graph_version: requiredCanvasGraphVersion(sanitized),
+          document: sanitized,
         }
       : { title: cleanTitle }
     assertCanvasBodyFits(payload)
@@ -285,7 +297,7 @@ export const creativeCanvasApi = {
     const cleanTitle = cleanCanvasTitle(payload.title) || '未命名画布'
     const cleanDoc = sanitizeDocument(payload.document)
     const body = {
-      graph_version: CANVAS_GRAPH_VERSION,
+      graph_version: requiredCanvasGraphVersion(cleanDoc),
       revision: payload.revision,
       title: cleanTitle,
       document: cleanDoc,
@@ -329,7 +341,7 @@ export const creativeCanvasApi = {
     const config = sessionConfig(signal)
     await apiClient.post(
       `${canvasPath(canvasId)}/nodes/${encodeURIComponent(nodeId)}/attempts`,
-      { request_id: requestId, revision, graph_version: CANVAS_GRAPH_VERSION },
+      { request_id: requestId, revision, graph_version: CANVAS_CHARACTER_GRAPH_VERSION },
       {
         ...config,
         skipAuthReplay: true,
@@ -390,9 +402,13 @@ export const creativeCanvasApi = {
     payload: CanvasStoryboardApplyRequest,
     signal?: AbortSignal,
   ): Promise<CanvasStoryboardApplyResponse> {
+    const usesCharacters =
+      Boolean(payload.characters?.length) ||
+      Boolean(payload.anchors?.some(a => Boolean(a.character_id))) ||
+      payload.shots.some(s => Boolean(s.characters?.length))
     const body: CanvasStoryboardApplyRequest = {
       ...payload,
-      graph_version: payload.graph_version ?? CANVAS_GRAPH_VERSION,
+      graph_version: payload.graph_version ?? (usesCharacters ? CANVAS_CHARACTER_GRAPH_VERSION : CANVAS_GRAPH_VERSION),
     }
     const path = `${canvasPath(id)}/storyboard`
     assertCanvasBodyFits(body)
@@ -420,9 +436,10 @@ export const creativeCanvasApi = {
     payload: CanvasDirectorPatchRequest,
     signal?: AbortSignal,
   ): Promise<CanvasDirectorPatchResponse> {
+    const usesCharacters = Boolean(payload.append_shots?.some(s => Boolean(s.characters?.length)))
     const body: CanvasDirectorPatchRequest = {
       ...payload,
-      graph_version: payload.graph_version ?? CANVAS_GRAPH_VERSION,
+      graph_version: payload.graph_version ?? (usesCharacters ? CANVAS_CHARACTER_GRAPH_VERSION : CANVAS_GRAPH_VERSION),
     }
     const path = `${canvasPath(id)}/director/patch`
     assertCanvasBodyFits(body)

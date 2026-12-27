@@ -4,7 +4,10 @@
   <Teleport v-if="rail && sheet" :to="mobile ? sheet : rail">
     <form class="vs-form" novalidate @submit.prevent="submit">
       <div class="vs-form-head wb-rail-head">
-        <h2 id="vs-compose-title" ref="heading" tabindex="-1">创作设置</h2>
+        <h2 id="vs-compose-title" ref="heading" tabindex="-1" class="wb-rail-eyebrow">
+          <span class="wb-live-dot" :class="{ 'is-violet': isDigitalHumanMode }" aria-hidden="true" />
+          <span>{{ isDigitalHumanMode ? '数字人演播舱' : '视频创作舱' }}</span>
+        </h2>
         <button
           v-if="!mobile"
           type="button"
@@ -61,7 +64,7 @@
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
         <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
-          <div v-if="hasDigitalHumanModels" class="vs-mode-block">
+          <div v-if="hasDigitalHumanModels && !externalModeTabs" class="vs-mode-block">
             <div
               class="vs-mode-tabs"
               role="tablist"
@@ -192,7 +195,7 @@
               </div>
             </span>
             <div class="vs-slider-box" :class="{ 'is-dragging': sliderActive }">
-              <div class="vs-slider-shell" :style="{ '--vs-progress': `${durationProgress}%` }">
+              <div class="vs-slider-shell" :style="{ '--vs-progress': `${durationProgress}%`, '--vs-progress-ratio': String(durationProgress / 100) }">
                 <div class="vs-slider-bubble" aria-hidden="true">{{ seconds }}s</div>
                 <div class="vs-slider-track" aria-hidden="true">
                   <div class="vs-slider-fill" />
@@ -262,18 +265,49 @@
           <p v-if="activeSizeTier === '4k'" class="vs-hint" role="note" data-testid="video-4k-risk-hint">
             4K 分辨率目前生成失败概率相对较高；若生成失败将自动全额退还预扣额度，不产生任何费用。
           </p>
-          <label class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">画面与运镜描述</span><small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small></span>
-            <textarea ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
-              placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
-          </label>
-          <PromptAssistantBar
-            :prompt="prompt"
-            target="video"
-            :disabled="busy || !!heldId"
-            :has-current-image="Boolean(materials?.hasUsableMaterial)"
-            :resolve-current-image="resolveComposerPrimaryImage"
-            @apply-prompt="prompt = $event"
-          />
+          <div class="wb-canvas-box is-elastic vs-prompt-canvas">
+            <div class="wb-canvas-head">
+              <label for="vs-prompt-textarea" class="wb-label">画面与运镜描述</label>
+              <small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small>
+            </div>
+            <div class="wb-canvas-body">
+              <textarea id="vs-prompt-textarea" ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
+                placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
+            </div>
+            <div class="wb-canvas-toolbar vs-prompt-toolbar">
+              <CharacterMentionPicker
+                mode="video"
+                :disabled="busy || !!heldId"
+                :applying="applyingCharacter"
+                :active-character="activeCharacter"
+                @select="onSelectCharacter"
+                @clear="clearActiveCharacter"
+              />
+              <PromptAssistantBar
+                :prompt="prompt"
+                target="video"
+                :disabled="busy || !!heldId"
+                :has-current-image="Boolean(materials?.hasUsableMaterial)"
+                :resolve-current-image="resolveComposerPrimaryImage"
+                @apply-prompt="prompt = $event"
+              />
+            </div>
+          </div>
+          <div
+            v-if="showCharacterFirstFrameOptIn"
+            class="vs-char-optin"
+            data-testid="video-character-first-frame-optin"
+          >
+            <span>当前模型仅支持首尾帧（未自动锁静态定妆照为首帧）</span>
+            <button
+              type="button"
+              class="vs-text"
+              :disabled="busy || !!heldId || applyingCharacter"
+              @click="applyActiveCharacterAsFirstFrame"
+            >
+              将定妆照设为首帧
+            </button>
+          </div>
           <CameraPresetPicker
             :prompt="prompt"
             :disabled="busy || !!heldId"
@@ -429,6 +463,13 @@ import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
 import CameraPresetPicker from './CameraPresetPicker.vue'
 import PromptAssistantBar from '@/features/studio-ui/PromptAssistantBar.vue'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import {
+  mergeCharacterPrompt,
+  pickCharacterImageMediaRefs,
+  type CharacterWorkbenchHandoff,
+} from '@/features/character-cards/handoff'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import './composer.css'
 
 const props = withDefaults(defineProps<{
@@ -447,6 +488,7 @@ const props = withDefaults(defineProps<{
   canvasDraft?: CanvasDraftState
   canReturnCanvas?: boolean
   requestedMode?: 'standard' | 'digital_human' | null
+  externalModeTabs?: boolean
 }>(), {
   collapsed: false,
   transitionState: 'idle',
@@ -455,6 +497,7 @@ const props = withDefaults(defineProps<{
   canvasDraft: () => ({ status: 'none' }),
   canReturnCanvas: false,
   requestedMode: null,
+  externalModeTabs: false,
 })
 const emit = defineEmits<{
   accepted: [job: VideoJob]
@@ -468,6 +511,7 @@ const emit = defineEmits<{
   returnCanvas: []
   canvasConflict: [message: string]
   modelsLoaded: [models: readonly VideoModel[]]
+  modeChange: [mode: 'standard' | 'digital_human']
   collapse: []
 }>()
 const auth = useAuthStore()
@@ -1535,7 +1579,142 @@ async function continueFromFrame(job: VideoJob, file: File, label = '尾帧', tr
   void nextTick(() => promptInput.value?.focus())
 }
 
-defineExpose({ open, close, useExample, applyLibraryPrompt, reuse, continueFromFrame })
+const activeCharacter = ref<CharacterCardBundle | null>(null)
+const applyingCharacter = ref(false)
+const pendingDhCharacterId = ref('')
+
+const showCharacterFirstFrameOptIn = computed(() => {
+  if (!activeCharacter.value || !model.value || composerMode.value === 'digital_human') return false
+  const hasImageRef = pickCharacterImageMediaRefs(activeCharacter.value, 1).length > 0
+  return hasImageRef && model.value.supports_frames && videoReferenceLimit(model.value, 'image') === 0
+})
+
+function clearActiveCharacter() {
+  activeCharacter.value = null
+}
+
+watch(
+  () => [isDigitalHumanMode.value, digitalHumanSection.value, pendingDhCharacterId.value] as const,
+  ([dhMode, section, charId]) => {
+    if (dhMode && section && charId) {
+      pendingDhCharacterId.value = ''
+      void section.applyCharacter(charId)
+    }
+  },
+  { flush: 'post' },
+)
+
+async function applyActiveCharacterAsFirstFrame() {
+  if (!activeCharacter.value) return
+  const refs = pickCharacterImageMediaRefs(activeCharacter.value, 1)
+  if (!refs.length) return
+  applyingCharacter.value = true
+  try {
+    const res = await materials.value?.setCharacterAssetReferences(
+      refs.map(ref => ({
+        uri: ref.asset_uri,
+        label: `${activeCharacter.value?.asset.name || '角色'} · ${ref.slot}`,
+        mimeType: ref.mime_type || 'image/png',
+        contentPath: ref.content_path,
+        slot: ref.slot,
+      })),
+      { preferFirstFrame: true },
+    )
+    if (res?.attached) {
+      notice.value = `已将 ${activeCharacter.value.mention_token || `@${activeCharacter.value.handle}`} 主定妆照零上传载入首帧。`
+    }
+  } finally {
+    applyingCharacter.value = false
+  }
+}
+
+async function onSelectCharacter(bundle: CharacterCardBundle) {
+  activeCharacter.value = bundle
+  prompt.value = mergeCharacterPrompt(prompt.value, bundle)
+  const refs = pickCharacterImageMediaRefs(bundle, 3)
+  const token = bundle.mention_token || `@${bundle.handle}`
+  if (!refs.length) {
+    notice.value = `已注入角色 ${token} 的外观锚点词。`
+    return
+  }
+  applyingCharacter.value = true
+  try {
+    await nextTick()
+    const res = await materials.value?.setCharacterAssetReferences(
+      refs.map(ref => ({
+        uri: ref.asset_uri,
+        label: `${bundle.asset.name} · ${ref.slot}`,
+        mimeType: ref.mime_type || 'image/png',
+        contentPath: ref.content_path,
+        slot: ref.slot,
+      })),
+      { preferFirstFrame: false },
+    )
+    if (res && res.attached > 0) {
+      const dropHint = res.dropped > 0 ? `（按当前模型上限自动精简 ${res.dropped} 张）` : ''
+      notice.value = `已召唤角色 ${token}，自动注入外观锚点并零上传挂载 ${res.attached} 张多角度参考图${dropHint}。`
+    } else if (model.value?.supports_frames) {
+      notice.value = `已注入角色 ${token} 的外观锚点词。当前模型仅支持首尾帧，未默认将定妆照锁为首帧，可按需点击「将定妆照设为首帧」。`
+    } else {
+      notice.value = `已注入角色 ${token} 的外观锚点词（当前模型不支持参考图输入）。`
+    }
+  } catch {
+    notice.value = `已注入角色 ${token} 的外观锚点词。`
+  } finally {
+    applyingCharacter.value = false
+  }
+}
+
+async function applyCharacterHandoff(handoff: CharacterWorkbenchHandoff) {
+  if (!handoff) return
+  if (handoff.target === 'digital_human') {
+    composerMode.value = 'digital_human'
+    pendingDhCharacterId.value = handoff.character_id
+    await nextTick()
+    if (isDigitalHumanMode.value && digitalHumanSection.value) {
+      pendingDhCharacterId.value = ''
+      await digitalHumanSection.value.applyCharacter(handoff.character_id)
+    }
+    notice.value = `已带入角色 ${handoff.mention_token} 至数字人工作台，正在自动匹配可用底片与绑定声纹。`
+    return
+  }
+  composerMode.value = 'standard'
+  if (handoff.prompt.trim()) {
+    prompt.value = prompt.value.trim() ? `${handoff.prompt.trim()}\n${prompt.value.trim()}` : handoff.prompt.trim()
+  }
+  const refs = (handoff.reference_images || []).slice(0, 3)
+  if (!refs.length) {
+    notice.value = `已载入角色 ${handoff.mention_token} 的外观描述。`
+    return
+  }
+  applyingCharacter.value = true
+  try {
+    await nextTick()
+    const res = await materials.value?.setCharacterAssetReferences(
+      refs.map(ref => ({
+        uri: ref.asset_uri,
+        label: `${handoff.name} · ${ref.slot}`,
+        mimeType: ref.mime_type || 'image/png',
+        contentPath: ref.content_path,
+        slot: ref.slot,
+      })),
+      { preferFirstFrame: false },
+    )
+    notice.value = res && res.attached > 0
+      ? `已带入角色 ${handoff.mention_token}（外观描述 + ${res.attached} 张零上传参考图）。`
+      : `已载入角色 ${handoff.mention_token} 的外观描述。`
+  } catch {
+    notice.value = `已载入角色 ${handoff.mention_token} 的外观描述。`
+  } finally {
+    applyingCharacter.value = false
+  }
+}
+
+watch(isDigitalHumanMode, next => {
+  emit('modeChange', next ? 'digital_human' : 'standard')
+}, { immediate: true })
+
+defineExpose({ open, close, useExample, applyLibraryPrompt, applyCharacterHandoff, reuse, continueFromFrame, setComposerMode: switchComposerMode })
 </script>
 
 <style scoped>
@@ -1588,6 +1767,18 @@ defineExpose({ open, close, useExample, applyLibraryPrompt, reuse, continueFromF
 }
 .vs-mode-tab:hover:not(:disabled):not([aria-selected='true']) .vs-mode-tab-icon {
   color: var(--vs-ink);
+}
+.vs-char-optin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--vs-line-strong);
+  background: color-mix(in srgb, var(--vs-field) 84%, var(--vs-surface));
+  font-size: 0.72rem;
+  color: var(--vs-muted);
 }
 .vs-mode-tab[aria-selected='true'] {
   border-color: var(--vs-accent);
@@ -1745,11 +1936,19 @@ defineExpose({ open, close, useExample, applyLibraryPrompt, reuse, continueFromF
 }
 .vs-slider-fill {
   height: 100%;
-  width: var(--vs-progress, 0%);
+  width: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #38bdf8 0%, #6366f1 52%, var(--vs-accent) 100%);
   box-shadow: 0 0 12px color-mix(in srgb, var(--vs-accent) 55%, transparent);
-  transition: width 0.06s linear;
+  transform-origin: left center;
+  transform: scaleX(calc(var(--vs-progress-ratio, 0)));
+  transition: transform 0.08s ease-out;
+}
+.vs-prompt-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 .vs-slider-dots {
   position: absolute;

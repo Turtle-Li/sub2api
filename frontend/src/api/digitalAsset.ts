@@ -5,6 +5,10 @@ import type {
   AdminTeamDigitalAssetUsage,
   AdminUserDigitalAssetPolicyPayload,
   AdminUserDigitalAssetUsage,
+  CharacterCardAssemblePayload,
+  CharacterCardBundle,
+  CharacterResolveRequest,
+  CharacterResolveResponse,
   DigitalAsset,
   DigitalAssetCreatePayload,
   DigitalAssetItem,
@@ -227,6 +231,42 @@ export const digitalAssetAPI = {
   async promoteEphemeral(payload: PromoteEphemeralAssetPayload): Promise<DigitalAsset> {
     const { data } = await apiClient.post<DigitalAsset>('/assets/ephemeral/promote', payload)
     return data
+  },
+
+  async listCharacters(params?: {
+    q?: string
+    space?: 'all' | 'personal' | 'team' | 'team_shared'
+    limit?: number
+  }): Promise<CharacterCardBundle[]> {
+    const { data } = await apiClient.get<{ items: CharacterCardBundle[] }>('/assets/characters', {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async getCharacterBundle(publicId: string): Promise<CharacterCardBundle> {
+    const { data } = await apiClient.get<CharacterCardBundle>(
+      `/assets/${encodeURIComponent(publicId)}/character-bundle`
+    )
+    return data
+  },
+
+  async assembleCharacterCard(payload: CharacterCardAssemblePayload): Promise<CharacterCardBundle> {
+    const { data } = await apiClient.post<CharacterCardBundle>('/assets/characters/assemble', payload)
+    return data
+  },
+
+  async resolveCharacters(payload: CharacterResolveRequest): Promise<CharacterResolveResponse> {
+    const { data } = await apiClient.post<CharacterResolveResponse>('/assets/characters/resolve', payload)
+    return data
+  },
+
+  async fetchContentBlob(contentPath: string): Promise<Blob> {
+    const clean = String(contentPath || '').trim()
+    if (!clean) throw new Error('无效的资产内容路径')
+    const rel = clean.startsWith('/api/v1/') ? clean.slice('/api/v1'.length) : clean
+    const res = await apiClient.get<Blob>(rel, { responseType: 'blob' })
+    return res.data
   },
 }
 

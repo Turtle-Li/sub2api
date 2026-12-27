@@ -1,189 +1,202 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-6">
-      <!-- Page Header: Strict Personal Space Identity -->
-      <div class="rounded-3xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-dark-800">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="inline-flex items-center rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                个人云资产空间
-              </span>
-              <h1 class="text-xl font-bold tracking-tight text-gray-900 dark:text-white">
-                个人数字资产与云空间
-              </h1>
-            </div>
-            <p class="mt-1.5 max-w-2xl text-xs leading-5 text-gray-500 dark:text-gray-400">
-              统一管理<strong>长期数字资产</strong>（声纹、角色三视图、数字人底片、长期音频 TTS/BGM、参考素材，永久保存但受数量上限控制）与<strong>临时创作云盘</strong>（生图、生视频、TTS、BGM，按会员等级到期自动清空，可一键免上传转存为长期资产）。个人资产默认仅本人可用，可按需只读共享给活跃团队。
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <RouterLink
-              to="/teams"
-              class="btn btn-secondary btn-sm"
-            >
-              前往团队空间 →
-            </RouterLink>
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              :disabled="loading || loadingEphemeral"
-              @click="spaceTier === 'ephemeral' ? loadEphemeral() : loadAssets()"
-            >
-              刷新
-            </button>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              data-test="open-create-personal-asset-btn"
-              :disabled="Boolean(storageQuota?.disabled)"
-              @click="openCreateModal()"
-            >
-              新建长期资产
-            </button>
+    <div class="cc-studio-page mx-auto max-w-7xl">
+      <!-- Frameless Modern Studio Header (Aligned with Audio Studio & Video Breakdown) -->
+      <header class="cc-header">
+        <div class="cc-brand">
+          <span class="cc-brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M5 20a7 7 0 0 1 14 0" />
+            </svg>
+          </span>
+          <div class="cc-title-block">
+            <h1 class="cc-title">IP 角色卡与个人数字资产</h1>
+            <p class="cc-sub">统一管理角色档案 · 长期数字资产（声纹/三视图/底片/音频）· 临时创作云盘</p>
           </div>
         </div>
 
-        <!-- Disabled Policy Banner -->
-        <div
-          v-if="storageQuota?.disabled"
-          data-test="personal-space-disabled-banner"
-          class="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
-        >
-          <strong>个人资产空间已受限或禁用：</strong>
-          {{ storageQuota.disabled_reason || '管理员已限制当前账号的新增与上传权限，已有资产的只读查看与清理不受影响。' }}
-        </div>
-
-        <!-- Personal Cloud Storage & Persistent Asset Count Dual Quota Bar -->
-        <div
-          v-if="storageQuota"
-          data-test="personal-storage-quota-bar"
-          class="mt-4 grid gap-3 lg:grid-cols-12"
-        >
-          <div class="rounded-2xl border border-gray-200/80 bg-gray-50/70 px-4 py-3 dark:border-white/[0.06] dark:bg-dark-900/50 lg:col-span-7">
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-semibold text-gray-800 dark:text-gray-100">个人云空间上限</span>
-                <span class="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
-                  个人会员 Lv.{{ storageQuota.membership_level }}
-                </span>
-                <span v-if="storageQuota.retention_days" class="rounded-full bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                  临时云盘保留 {{ storageQuota.retention_days }} 天
-                </span>
-              </div>
-              <div class="font-mono text-xs font-semibold tabular-nums text-gray-900 dark:text-white">
-                {{ formatStorageBytes(storageQuota.used_bytes) }} / {{ formatStorageMB(storageQuota.effective_quota_mb) }}
-                <span class="ml-1 font-normal text-gray-400">({{ storageUsedPercent }}%)</span>
-              </div>
-            </div>
-            <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200/80 dark:bg-white/10">
-              <div
-                class="h-full rounded-full transition-all"
-                :class="storageUsedPercent >= 85 ? 'bg-amber-500' : 'bg-sky-500'"
-                :style="{ width: `${Math.min(100, storageUsedPercent)}%` }"
-              />
-            </div>
-            <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400 dark:text-gray-500">
-              <span>长期资产 {{ formatStorageBytes(storageQuota.digital_asset_bytes) }} · 临时创作 {{ formatStorageBytes(storageQuota.ephemeral_bytes ?? Math.max(0, storageQuota.used_bytes - storageQuota.digital_asset_bytes)) }}</span>
-              <span>共享给团队的个人资产不占团队空间</span>
-            </div>
-          </div>
-
-          <div
-            data-test="personal-persistent-count-bar"
-            class="rounded-2xl border border-gray-200/80 bg-gray-50/70 px-4 py-3 dark:border-white/[0.06] dark:bg-dark-900/50 lg:col-span-5"
+        <nav class="cc-mode-tabs" role="tablist" aria-label="资产与角色空间模式">
+          <button
+            type="button"
+            role="tab"
+            data-test="space-tier-characters"
+            class="cc-mode-tab"
+            :class="{ 'is-active': spaceTier === 'characters' }"
+            :aria-selected="spaceTier === 'characters'"
+            @click="switchSpaceTier('characters')"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="font-semibold text-gray-800 dark:text-gray-100">长期资产数量上限</span>
-                <span class="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
-                  永久保留
-                </span>
-              </div>
-              <div class="font-mono text-xs font-semibold tabular-nums text-gray-900 dark:text-white">
-                {{ persistentCountDisplay }} / {{ maxPersistentDisplay }} 个
-              </div>
+            <span>IP 角色卡</span>
+            <span class="cc-tab-count">{{ characters.length || typeCounts.character_card || 0 }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-test="space-tier-persistent"
+            class="cc-mode-tab"
+            :class="{ 'is-active': spaceTier === 'persistent' }"
+            :aria-selected="spaceTier === 'persistent'"
+            @click="switchSpaceTier('persistent')"
+          >
+            <span>长期数字资产</span>
+            <span class="cc-tab-count">{{ totalCount }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-test="space-tier-ephemeral"
+            class="cc-mode-tab"
+            :class="{ 'is-active': spaceTier === 'ephemeral' }"
+            :aria-selected="spaceTier === 'ephemeral'"
+            @click="switchSpaceTier('ephemeral')"
+          >
+            <span>临时创作云盘</span>
+            <span v-if="ephemeralView" class="cc-tab-count">{{ ephemeralView.items.length }}</span>
+          </button>
+        </nav>
+
+        <div class="cc-header-actions">
+          <RouterLink to="/teams" class="cc-ghost-btn">
+            团队空间 →
+          </RouterLink>
+          <button
+            type="button"
+            class="cc-ghost-btn"
+            :disabled="loading || loadingEphemeral || loadingCharacters"
+            @click="refreshCurrentTier"
+          >
+            刷新
+          </button>
+          <button
+            v-if="spaceTier === 'characters'"
+            type="button"
+            class="cc-primary-btn"
+            :disabled="Boolean(storageQuota?.disabled)"
+            @click="openCharacterDrawer(null)"
+          >
+            + 新建角色卡
+          </button>
+          <button
+            v-else
+            type="button"
+            class="cc-primary-btn"
+            data-test="open-create-personal-asset-btn"
+            :disabled="Boolean(storageQuota?.disabled)"
+            @click="openCreateModal()"
+          >
+            + 新建长期资产
+          </button>
+        </div>
+      </header>
+
+      <!-- Disabled Policy Banner -->
+      <div
+        v-if="storageQuota?.disabled"
+        data-test="personal-space-disabled-banner"
+        class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+      >
+        <strong>个人资产空间已受限或禁用：</strong>
+        {{ storageQuota.disabled_reason || '管理员已限制当前账号的新增与上传权限，已有资产的只读查看与清理不受影响。' }}
+      </div>
+
+      <!-- Compact Liquid-Glass Dual Quota Strip -->
+      <div v-if="storageQuota" class="cc-quota-strip">
+        <div data-test="personal-storage-quota-bar" class="cc-quota-card">
+          <div class="cc-quota-top">
+            <div class="cc-quota-title-wrap">
+              <span class="cc-quota-title">个人云空间上限</span>
+              <span class="cc-pill-badge">个人会员 Lv.{{ storageQuota.membership_level }}</span>
+              <span v-if="storageQuota.retention_days" class="cc-pill-badge is-amber">
+                临时云盘保留 {{ storageQuota.retention_days }} 天
+              </span>
             </div>
-            <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200/80 dark:bg-white/10">
-              <div
-                class="h-full rounded-full transition-all"
-                :class="persistentCountPercent >= 85 ? 'bg-amber-500' : 'bg-emerald-500'"
-                :style="{ width: `${Math.min(100, persistentCountPercent)}%` }"
-              />
+            <div class="font-mono text-xs font-semibold tabular-nums text-[var(--cc-ink)]">
+              {{ formatStorageBytes(storageQuota.used_bytes) }} / {{ formatStorageMB(storageQuota.effective_quota_mb) }}
+              <span class="ml-1 font-normal text-[var(--cc-muted)]">({{ storageUsedPercent }}%)</span>
             </div>
-            <div class="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">
-              声纹、底片、三视图、固定音频与参考素材不随临时清理过期，按等级严控件数。
-            </div>
+          </div>
+          <div class="cc-quota-bar-track">
+            <div
+              class="cc-quota-bar-fill"
+              :class="{ 'is-warn': storageUsedPercent >= 85 }"
+              :style="{ width: `${Math.min(100, storageUsedPercent)}%` }"
+            />
+          </div>
+          <div class="cc-quota-meta">
+            <span>长期资产 {{ formatStorageBytes(storageQuota.digital_asset_bytes) }} · 临时创作 {{ formatStorageBytes(storageQuota.ephemeral_bytes ?? Math.max(0, storageQuota.used_bytes - storageQuota.digital_asset_bytes)) }}</span>
+            <span>共享给团队的个人资产不占团队空间</span>
           </div>
         </div>
 
-        <!-- Primary Space Tier Switcher: Persistent vs Ephemeral -->
-        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-4 dark:border-white/[0.06]">
-          <div class="inline-flex items-center gap-1 rounded-2xl border border-gray-200/80 bg-gray-50 p-1 dark:border-white/[0.08] dark:bg-dark-900/60">
-            <button
-              type="button"
-              data-test="space-tier-persistent"
-              class="rounded-xl px-4 py-1.5 text-xs font-semibold transition"
-              :class="spaceTier === 'persistent'
-                ? 'bg-white text-gray-900 shadow-xs dark:bg-white dark:text-zinc-950'
-                : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
-              @click="switchSpaceTier('persistent')"
-            >
-              长期数字资产（永久保留）
-              <span class="ml-1 font-mono text-[10.5px] opacity-75">{{ totalCount }}</span>
-            </button>
-            <button
-              type="button"
-              data-test="space-tier-ephemeral"
-              class="rounded-xl px-4 py-1.5 text-xs font-semibold transition"
-              :class="spaceTier === 'ephemeral'
-                ? 'bg-white text-gray-900 shadow-xs dark:bg-white dark:text-zinc-950'
-                : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
-              @click="switchSpaceTier('ephemeral')"
-            >
-              临时创作云盘（生图 · 视频 · TTS · BGM）
-              <span v-if="ephemeralView" class="ml-1 font-mono text-[10.5px] opacity-75">{{ ephemeralView.items.length }}</span>
-            </button>
+        <div data-test="personal-persistent-count-bar" class="cc-quota-card">
+          <div class="cc-quota-top">
+            <div class="cc-quota-title-wrap">
+              <span class="cc-quota-title">长期资产数量上限</span>
+              <span class="cc-pill-badge">永久保留</span>
+            </div>
+            <div class="font-mono text-xs font-semibold tabular-nums text-[var(--cc-ink)]">
+              {{ persistentCountDisplay }} / {{ maxPersistentDisplay }} 个
+            </div>
           </div>
-          <div class="text-[11px] text-gray-400 dark:text-gray-500">
-            AI / Codex / CLI 可通过 <code class="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-600 dark:bg-white/10 dark:text-gray-300">ttapi assets list</code> 与 <code class="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-600 dark:bg-white/10 dark:text-gray-300">asset://&lt;id&gt;#&lt;slot&gt;</code> 免上传直调
+          <div class="cc-quota-bar-track">
+            <div
+              class="cc-quota-bar-fill"
+              :class="{ 'is-warn': persistentCountPercent >= 85 }"
+              :style="{ width: `${Math.min(100, persistentCountPercent)}%` }"
+            />
+          </div>
+          <div class="cc-quota-meta">
+            <span>角色卡、三视图、底片与长期音视频永久保留</span>
+            <code class="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[10.5px] dark:bg-white/10">asset://&lt;id&gt;#&lt;slot&gt;</code>
           </div>
         </div>
+      </div>
 
+      <!-- IP Character Cards Studio Tier -->
+      <CharacterCastStudio
+        v-if="spaceTier === 'characters'"
+        :characters="characters"
+        :loading="loadingCharacters"
+        :disabled="Boolean(storageQuota?.disabled)"
+        @create="openCharacterDrawer(null)"
+        @select="openCharacterDrawer"
+        @launch="launchCharacterToWorkbench"
+      />
+
+      <!-- Persistent Assets Section -->
+      <template v-if="spaceTier === 'persistent'">
         <!-- Space Boundary Strip (Persistent Modalities) -->
-        <div v-if="spaceTier === 'persistent'" class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <div
             v-for="desc in typeCards"
             :key="desc.type"
             class="cursor-pointer rounded-2xl border p-3.5 transition"
             :class="activeType === desc.type
-              ? 'border-primary-400 bg-primary-50/40 dark:border-primary-500/60 dark:bg-primary-500/10'
-              : 'border-gray-200/80 bg-gray-50/60 hover:border-gray-300 dark:border-white/[0.06] dark:bg-dark-900/50 dark:hover:border-white/15'"
+              ? 'border-teal-500/60 bg-teal-50/50 dark:border-teal-400/60 dark:bg-teal-500/10'
+              : 'border-[var(--cc-border)] bg-[var(--cc-surface)] hover:border-[var(--cc-border-strong)]'"
             @click="selectType(activeType === desc.type ? '' : desc.type)"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-gray-900 dark:text-white">{{ desc.label }}</span>
+              <span class="text-xs font-semibold text-[var(--cc-ink)]">{{ desc.label }}</span>
               <span
                 class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                :class="desc.pipeline_status === 'active'
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'"
+                :class="desc.type === 'character_card'
+                  ? 'bg-teal-500/14 text-teal-700 dark:text-teal-300'
+                  : desc.pipeline_status === 'active'
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'"
               >
-                {{ desc.pipeline_status === 'active' ? '直调可用' : '长期档案' }}
+                {{ desc.type === 'character_card' ? '@召唤' : desc.pipeline_status === 'active' ? '直调可用' : '长期档案' }}
               </span>
             </div>
-            <div class="mt-1.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+            <div class="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[var(--cc-ink)]">
               {{ typeCounts[desc.type] ?? 0 }}
             </div>
-            <p class="mt-1 line-clamp-2 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+            <p class="mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--cc-muted)]">
               {{ desc.description }}
             </p>
           </div>
         </div>
-      </div>
-
-      <!-- Persistent Assets Section -->
-      <template v-if="spaceTier === 'persistent'">
 
       <!-- Filter Bar -->
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -589,6 +602,7 @@
         <div>
           <label class="input-label">资产类型</label>
           <select v-model="createForm.asset_type" data-test="create-asset-type-select" class="input mt-1 w-full">
+            <option value="character_card">IP 角色卡（外观锚点 / 三视图 / 声纹 / 底片统一绑定）</option>
             <option value="character_turnaround">角色三视图（正面/侧面/背面一致性参考）</option>
             <option value="digital_human_plate">数字人底片（口播底片视频/人像底图）</option>
             <option value="audio_asset">长期音频资产（TTS 固定旁白 / BGM 背景音乐）</option>
@@ -794,20 +808,37 @@
       @close="filesTarget = null"
       @changed="loadAssets"
     />
+
+    <!-- Slide-Over IP Character Card Studio Drawer -->
+    <CharacterCardDrawer
+      :open="characterDrawerOpen"
+      :bundle="activeCharacterBundle"
+      :shareable-teams="shareableTeams"
+      :storage-enabled="storageQuota?.storage_enabled !== false"
+      @close="characterDrawerOpen = false"
+      @saved="onCharacterSaved"
+      @deleted="onCharacterDeleted"
+      @launch="launchCharacterToWorkbench"
+    />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DigitalAssetFilesModal from '@/components/digital-assets/DigitalAssetFilesModal.vue'
 import DigitalAssetThumbnail from '@/components/digital-assets/DigitalAssetThumbnail.vue'
+import CharacterCastStudio from '@/features/character-cards/CharacterCastStudio.vue'
+import CharacterCardDrawer from '@/features/character-cards/CharacterCardDrawer.vue'
+import { saveCharacterWorkbenchHandoff, type CharacterHandoffTarget } from '@/features/character-cards/handoff'
+import '@/features/character-cards/characterStudio.css'
 import { buildAssetReferenceURI, digitalAssetAPI, formatStorageBytes, formatStorageMB } from '@/api/digitalAsset'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import type {
+  CharacterCardBundle,
   DigitalAsset,
   DigitalAssetSlotSpec,
   DigitalAssetStorageQuota,
@@ -820,8 +851,10 @@ import type {
 import { extractTeamErrorMessage, formatDateTime } from '@/features/team-workspace/utils'
 
 const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
 
-const spaceTier = ref<'persistent' | 'ephemeral'>('persistent')
+const spaceTier = ref<'characters' | 'persistent' | 'ephemeral'>('persistent')
 const loading = ref(false)
 const activeType = ref<DigitalAssetType | ''>('')
 const searchQuery = ref('')
@@ -831,6 +864,7 @@ const typeRegistry = ref<DigitalAssetTypeDescriptor[]>([])
 const storageQuota = ref<DigitalAssetStorageQuota | null>(null)
 const filesTarget = ref<DigitalAsset | null>(null)
 const typeCounts = ref<Record<DigitalAssetType, number>>({
+  character_card: 0,
   voice: 0,
   character_turnaround: 0,
   digital_human_plate: 0,
@@ -838,6 +872,11 @@ const typeCounts = ref<Record<DigitalAssetType, number>>({
   reference_media: 0,
 })
 const copiedId = ref('')
+
+const loadingCharacters = ref(false)
+const characters = ref<CharacterCardBundle[]>([])
+const characterDrawerOpen = ref(false)
+const activeCharacterBundle = ref<CharacterCardBundle | null>(null)
 
 const loadingEphemeral = ref(false)
 const ephemeralKind = ref('')
@@ -880,6 +919,23 @@ const persistentCountPercent = computed(() => {
 })
 
 const defaultTypeRegistry: DigitalAssetTypeDescriptor[] = [
+  {
+    type: 'character_card',
+    label: 'IP 角色卡',
+    short_label: '角色卡',
+    description: '统一绑定定妆照、三视图、数字人底片与专属声纹，全站工作台一键 @角色 召唤。',
+    supports_direct_create: true,
+    supports_team_share: true,
+    pipeline_status: 'active',
+    slots: [
+      { slot: 'portrait', label: '主定妆照', required: false, accept_mime: 'image/*', description: '角色选角封面与主面部锚点' },
+      { slot: 'front', label: '正面设定图', required: false, accept_mime: 'image/*', description: '标准正面设定图' },
+      { slot: 'side', label: '侧面设定图', required: false, accept_mime: 'image/*', description: '侧面轮廓细节参考图' },
+      { slot: 'back', label: '背面设定图', required: false, accept_mime: 'image/*', description: '背面服饰参考图' },
+      { slot: 'sheet', label: '三视图合集板', required: false, accept_mime: 'image/*', description: '完整角色三视图设定板' },
+      { slot: 'plate_video', label: '数字人底片视频', required: false, accept_mime: 'video/*', description: '口播数字人驱动底片视频' },
+    ],
+  },
   {
     type: 'voice',
     label: '声纹资产',
@@ -950,6 +1006,7 @@ const typeCards = computed(() => (typeRegistry.value.length > 0 ? typeRegistry.v
 
 const totalCount = computed(
   () =>
+    (typeCounts.value.character_card ?? 0) +
     (typeCounts.value.voice ?? 0) +
     (typeCounts.value.character_turnaround ?? 0) +
     (typeCounts.value.digital_human_plate ?? 0) +
@@ -959,6 +1016,7 @@ const totalCount = computed(
 
 const filterTabs = computed<Array<{ value: DigitalAssetType | ''; label: string; count: number }>>(() => [
   { value: '', label: '全部资产', count: totalCount.value },
+  { value: 'character_card', label: 'IP 角色卡', count: typeCounts.value.character_card ?? 0 },
   { value: 'voice', label: '声纹', count: typeCounts.value.voice ?? 0 },
   { value: 'character_turnaround', label: '三视图', count: typeCounts.value.character_turnaround ?? 0 },
   { value: 'digital_human_plate', label: '数字人底片', count: typeCounts.value.digital_human_plate ?? 0 },
@@ -1021,6 +1079,7 @@ async function loadAssets() {
     }
     if (view.type_counts) {
       typeCounts.value = {
+        character_card: view.type_counts.character_card ?? 0,
         voice: view.type_counts.voice ?? 0,
         character_turnaround: view.type_counts.character_turnaround ?? 0,
         digital_human_plate: view.type_counts.digital_human_plate ?? 0,
@@ -1041,15 +1100,84 @@ async function loadAssets() {
   }
 }
 
+async function loadCharacters() {
+  if (typeof digitalAssetAPI.listCharacters !== 'function') return
+  loadingCharacters.value = true
+  try {
+    characters.value = await digitalAssetAPI.listCharacters({ limit: 80 })
+  } catch (err) {
+    appStore.showError(extractTeamErrorMessage(err))
+  } finally {
+    loadingCharacters.value = false
+  }
+}
+
+function openCharacterDrawer(bundle: CharacterCardBundle | null) {
+  activeCharacterBundle.value = bundle
+  characterDrawerOpen.value = true
+}
+
+function onCharacterSaved(bundle: CharacterCardBundle) {
+  activeCharacterBundle.value = bundle
+  const idx = characters.value.findIndex((c) => c.asset.id === bundle.asset.id)
+  if (idx >= 0) {
+    characters.value.splice(idx, 1, bundle)
+  } else {
+    characters.value.unshift(bundle)
+  }
+  appStore.showSuccess('角色卡档案已保存')
+  void loadAssets()
+}
+
+function onCharacterDeleted(assetId: string) {
+  characters.value = characters.value.filter((c) => c.asset.id !== assetId)
+  characterDrawerOpen.value = false
+  activeCharacterBundle.value = null
+  appStore.showSuccess('角色卡已删除')
+  void loadAssets()
+}
+
+function launchCharacterToWorkbench(target: CharacterHandoffTarget, bundle: CharacterCardBundle) {
+  saveCharacterWorkbenchHandoff(target, bundle)
+  characterDrawerOpen.value = false
+  if (target === 'image' || target === 'image_turnaround') {
+    void router?.push('/image-studio')
+  } else if (target === 'video') {
+    void router?.push('/video-studio')
+  } else if (target === 'digital_human') {
+    void router?.push({ path: '/video-studio', query: { mode: 'digital_human' } })
+  } else if (target === 'audio_tts') {
+    void router?.push({
+      path: '/audio-studio',
+      query: {
+        tab: 'tts',
+        ...(bundle.voice?.accessible && bundle.voice.voice_id ? { voice: bundle.voice.voice_id } : {}),
+      },
+    })
+  }
+}
+
+function refreshCurrentTier() {
+  if (spaceTier.value === 'ephemeral') {
+    void loadEphemeral()
+  } else if (spaceTier.value === 'characters') {
+    void Promise.all([loadCharacters(), loadAssets()])
+  } else {
+    void loadAssets()
+  }
+}
+
 function selectType(t: DigitalAssetType | '') {
   activeType.value = t
   void loadAssets()
 }
 
-function switchSpaceTier(tier: 'persistent' | 'ephemeral') {
+function switchSpaceTier(tier: 'characters' | 'persistent' | 'ephemeral') {
   spaceTier.value = tier
   if (tier === 'ephemeral' && !ephemeralView.value) {
     void loadEphemeral()
+  } else if (tier === 'characters' && characters.value.length === 0) {
+    void loadCharacters()
   }
 }
 
@@ -1220,6 +1348,10 @@ async function toggleShare(asset: DigitalAsset, teamId: number) {
 }
 
 function openCreateModal() {
+  if (activeType.value === 'character_card') {
+    openCharacterDrawer(null)
+    return
+  }
   if (
     activeType.value === 'digital_human_plate' ||
     activeType.value === 'audio_asset' ||
@@ -1262,6 +1394,25 @@ async function submitCreate() {
 }
 
 function openEditModal(asset: DigitalAsset) {
+  if (asset.asset_type === 'character_card') {
+    const cached = characters.value.find((c) => c.asset.id === asset.id)
+    if (cached) {
+      openCharacterDrawer(cached)
+      return
+    }
+    if (typeof digitalAssetAPI.getCharacterBundle === 'function') {
+      void digitalAssetAPI
+        .getCharacterBundle(asset.id)
+        .then((bundle) => openCharacterDrawer(bundle))
+        .catch(() => {
+          editTarget.value = asset
+          editForm.name = asset.name || ''
+          editForm.description = asset.description || ''
+          editForm.tagsText = (asset.tags || []).join(', ')
+        })
+      return
+    }
+  }
   editTarget.value = asset
   editForm.name = asset.name || ''
   editForm.description = asset.description || ''
@@ -1321,6 +1472,8 @@ async function copyID(id: string) {
 
 function assetTypeLabel(t: DigitalAssetType): string {
   switch (t) {
+    case 'character_card':
+      return 'IP 角色卡'
     case 'voice':
       return '声纹资产'
     case 'character_turnaround':
@@ -1336,6 +1489,8 @@ function assetTypeLabel(t: DigitalAssetType): string {
 
 function assetTypeBadgeClass(t: DigitalAssetType): string {
   switch (t) {
+    case 'character_card':
+      return 'bg-teal-500/14 text-teal-700 dark:text-teal-300'
     case 'voice':
       return 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
     case 'character_turnaround':
@@ -1374,6 +1529,14 @@ function statusBadgeClass(status: string): string {
 }
 
 onMounted(() => {
+  const tab = String(route?.query?.tab || '').toLowerCase()
+  if (tab === 'characters' || tab === 'cast') {
+    spaceTier.value = 'characters'
+  } else if (tab === 'ephemeral') {
+    spaceTier.value = 'ephemeral'
+    void loadEphemeral()
+  }
   void loadAssets()
+  void loadCharacters()
 })
 </script>

@@ -31,9 +31,9 @@ const files = computed(() => [
 ])
 
 const cliSnippet = computed(() => [
-  `ttapi breakdown inspect ${props.job.job_id}`,
-  `ttapi breakdown clone ${props.job.job_id} --style organic`,
-  'ttapi breakdown --help',
+  `ttapi breakdown status ${props.job.job_id}`,
+  `ttapi breakdown clone ${props.job.job_id} --style organic --character-card @your_handle --apply`,
+  'ttapi characters list',
 ].join('\n'))
 
 function save(file: typeof files.value[number]) {

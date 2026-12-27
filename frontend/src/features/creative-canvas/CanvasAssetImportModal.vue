@@ -36,6 +36,17 @@
               视频成片
               <span v-if="videoItems.length" class="cc-import-tab-count">{{ videoItems.length }}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              class="cc-import-tab"
+              :aria-selected="activeTab === 'character'"
+              data-testid="canvas-import-tab-character"
+              @click="switchTab('character')"
+            >
+              IP 角色卡
+              <span v-if="characterItems.length" class="cc-import-tab-count">{{ characterItems.length }}</span>
+            </button>
           </div>
           <div class="cc-switcher-head-actions">
             <button
@@ -67,13 +78,13 @@
             v-model="query"
             type="search"
             class="cc-switcher-search-input"
-            :placeholder="activeTab === 'image' ? '搜索原图提示词或模型…' : '搜索视频模型或尺寸…'"
+            :placeholder="activeTab === 'image' ? '搜索原图提示词或模型…' : activeTab === 'video' ? '搜索视频模型或尺寸…' : '搜索角色名、@短名或定位…'"
             aria-label="搜索素材"
           />
         </div>
 
         <div v-if="loading" class="cc-import-status" role="status">
-          正在读取{{ activeTab === 'image' ? '生图原图' : '视频成片' }}列表…
+          正在读取{{ activeTab === 'image' ? '生图原图' : activeTab === 'video' ? '视频成片' : 'IP 角色卡' }}列表…
         </div>
 
         <div v-else-if="loadError" class="cc-import-status is-error" role="alert">
@@ -120,7 +131,7 @@
         </div>
 
         <!-- Video Gallery Grid -->
-        <div v-else class="cc-import-body">
+        <div v-else-if="activeTab === 'video'" class="cc-import-body">
           <div v-if="filteredVideos.length" class="cc-import-grid is-video" role="list" aria-label="可导入的视频成片">
             <button
               v-for="job in filteredVideos"
@@ -155,14 +166,52 @@
           </div>
         </div>
 
+        <!-- Character Card Gallery Grid -->
+        <div v-else class="cc-import-body" data-testid="canvas-import-characters-grid">
+          <div v-if="filteredCharacters.length" class="cc-import-grid" role="list" aria-label="可导入的 IP 角色卡">
+            <button
+              v-for="item in filteredCharacters"
+              :key="item.bundle.asset.id"
+              type="button"
+              class="cc-import-card"
+              :disabled="busy"
+              :title="item.bundle.appearance_prompt || item.bundle.asset.name"
+              @click="pickCharacter(item.bundle)"
+            >
+              <div
+                class="cc-import-thumb"
+                :style="!item.thumbUrl ? { background: characterCoverGradient(item.bundle.asset.id + item.bundle.asset.name) } : undefined"
+              >
+                <img v-if="item.thumbUrl" :src="item.thumbUrl" :alt="item.bundle.asset.name" loading="lazy" />
+                <div v-else class="cc-import-thumb-fallback" style="color: #fff; font-weight: 700; font-size: 1.1rem" aria-hidden="true">
+                  {{ Array.from(item.bundle.asset.name || 'IP').slice(0, 2).join('') }}
+                </div>
+                <span class="cc-mini-badge">{{ item.bundle.completeness.score }}%</span>
+                <span class="cc-import-hover-cta">+ 角色锚点</span>
+              </div>
+              <div class="cc-import-card-copy">
+                <strong :title="item.bundle.asset.name">{{ item.bundle.asset.name }}</strong>
+                <small>{{ item.bundle.mention_token || `@${item.bundle.handle}` }}<template v-if="item.bundle.role_title"> · {{ item.bundle.role_title }}</template></small>
+              </div>
+            </button>
+          </div>
+          <div v-else class="cc-switcher-empty" role="status">
+            <strong>{{ characterItems.length ? '没有匹配的 IP 角色卡' : '暂无可用 IP 角色卡' }}</strong>
+            <p>{{ characterItems.length ? '试试更换关键词。' : '先去数字资产中心创建或组装 IP 角色卡，即可在此一键加入画布作为角色锚点。' }}</p>
+            <button type="button" class="cc-btn is-sm is-primary" @click="goToStudio('/assets?tab=characters')">
+              前往 IP 角色卡中心
+            </button>
+          </div>
+        </div>
+
         <footer class="cc-import-foot">
-          <span class="cc-meta">点击任意卡片即可直接加入当前画布</span>
+          <span class="cc-meta">{{ activeTab === 'character' ? '点击角色卡即作为「IP 角色锚点便签」加入当前画布' : '点击任意卡片即可直接加入当前画布' }}</span>
           <button
             type="button"
             class="cc-text-link"
-            @click="goToStudio(activeTab === 'image' ? '/image-studio' : '/video-studio')"
+            @click="goToStudio(activeTab === 'image' ? '/image-studio' : activeTab === 'video' ? '/video-studio' : '/assets?tab=characters')"
           >
-            {{ activeTab === 'image' ? '去生图工作台新创作 →' : '去视频工作台新创作 →' }}
+            {{ activeTab === 'image' ? '去生图工作台新创作 →' : activeTab === 'video' ? '去视频工作台新创作 →' : '管理 IP 角色卡 →' }}
           </button>
         </footer>
       </div>
@@ -176,6 +225,9 @@ import { useRouter } from 'vue-router'
 import { listKeys, studioWalletRoute, taskDisplay, type StudioWalletMode } from '@/features/image-studio/api'
 import { workspaceAPI, type StudioOriginal } from '@/features/image-studio/workspaceAPI'
 import { videoModelDisplayName, videoStudio, type VideoJob } from '@/features/video-studio/api'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import { characterCoverGradient } from '@/features/character-cards/handoff'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import { formatBoardTime } from './screenModel'
 
 interface ImportableImageItem {
@@ -186,9 +238,14 @@ interface ImportableImageItem {
   thumbUrl: string
 }
 
+interface ImportableCharacterItem {
+  readonly bundle: CharacterCardBundle
+  thumbUrl: string
+}
+
 const props = defineProps<{
   open: boolean
-  initialTab: 'image' | 'video'
+  initialTab: 'image' | 'video' | 'character'
   userId?: number
   busy?: boolean
 }>()
@@ -197,16 +254,18 @@ const emit = defineEmits<{
   close: []
   importImage: [payload: { original: StudioOriginal; title: string }]
   importVideo: [payload: { videoId: string; title: string }]
+  importCharacter: [bundle: CharacterCardBundle]
 }>()
 
 const router = useRouter()
 const searchRef = ref<HTMLInputElement>()
-const activeTab = ref<'image' | 'video'>('image')
+const activeTab = ref<'image' | 'video' | 'character'>('image')
 const query = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const imageItems = ref<ImportableImageItem[]>([])
 const videoItems = ref<VideoJob[]>([])
+const characterItems = ref<ImportableCharacterItem[]>([])
 let activeController: AbortController | null = null
 const createdBlobUrls = new Set<string>()
 
@@ -228,6 +287,16 @@ const filteredVideos = computed(() => {
   if (!q) return videoItems.value
   return videoItems.value.filter(job =>
     `${videoTitle(job)} ${videoMeta(job)} ${job.id}`.toLowerCase().includes(q),
+  )
+})
+
+const filteredCharacters = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return characterItems.value
+  return characterItems.value.filter(({ bundle }) =>
+    `${bundle.asset.name} ${bundle.handle} ${bundle.mention_token} ${bundle.role_title || ''} ${(bundle.style_tags || []).join(' ')}`
+      .toLowerCase()
+      .includes(q),
   )
 })
 
@@ -302,6 +371,28 @@ async function loadVideos(signal: AbortSignal) {
   videoItems.value = (page.items || []).filter(job => job.status === 'completed')
 }
 
+async function loadCharacters(signal: AbortSignal) {
+  const bundles = await digitalAssetAPI.listCharacters({ limit: 50 })
+  signal.throwIfAborted()
+  const rows = bundles.map(bundle => reactive<ImportableCharacterItem>({ bundle, thumbUrl: '' }))
+  characterItems.value = rows
+  for (const row of rows.slice(0, 24)) {
+    const coverPath = row.bundle.cover_media?.content_path || row.bundle.reference_images?.[0]?.content_path
+    if (!coverPath) continue
+    void digitalAssetAPI
+      .fetchAuthorizedBlobUrl(coverPath)
+      .then(url => {
+        if (signal.aborted) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        createdBlobUrls.add(url)
+        row.thumbUrl = url
+      })
+      .catch(() => {})
+  }
+}
+
 async function reloadCurrentTab() {
   activeController?.abort()
   const controller = new AbortController()
@@ -312,8 +403,11 @@ async function reloadCurrentTab() {
     if (activeTab.value === 'image') {
       clearBlobUrls()
       await loadImages(controller.signal)
-    } else {
+    } else if (activeTab.value === 'video') {
       await loadVideos(controller.signal)
+    } else {
+      clearBlobUrls()
+      await loadCharacters(controller.signal)
     }
   } catch (err) {
     if (controller.signal.aborted) return
@@ -323,7 +417,7 @@ async function reloadCurrentTab() {
   }
 }
 
-function switchTab(tab: 'image' | 'video') {
+function switchTab(tab: 'image' | 'video' | 'character') {
   if (activeTab.value === tab) return
   activeTab.value = tab
   query.value = ''
@@ -337,6 +431,11 @@ function pickImage(item: ImportableImageItem) {
 
 function pickVideo(job: VideoJob) {
   emit('importVideo', { videoId: job.id, title: videoTitle(job).slice(0, 60) })
+  emit('close')
+}
+
+function pickCharacter(bundle: CharacterCardBundle) {
+  emit('importCharacter', bundle)
   emit('close')
 }
 

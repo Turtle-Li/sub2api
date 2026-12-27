@@ -15,6 +15,12 @@ import GalleryTail from './GalleryTail'
 import { DetailModal, type ToolsTarget } from './DetailModal'
 import { CloudStorageBadge } from './CloudStorageBadge'
 import { LiquidSelect } from '@/features/studio-ui/LiquidSelect'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
+import {
+  fetchCharacterMediaAsDataURL,
+  mergeCharacterPrompt,
+  type CharacterWorkbenchHandoff,
+} from '@/features/character-cards/handoff'
 import './studio.css'
 import '@/styles/studio-workbench.css'
 
@@ -22,7 +28,9 @@ type OriginalAction = (original: StudioOriginal) => Promise<void>
 interface StudioProps {
   readonly userId: number
   readonly initialPrompt?: { readonly text: string; readonly key: number; readonly force?: boolean }
+  readonly characterHandoff?: CharacterWorkbenchHandoff | null
   readonly onOpenLibrary?: () => void
+  readonly onManageCharacters?: () => void
   readonly onAiGuide?: () => void
   readonly onOpenMembership?: () => void
   readonly onVideo?: OriginalAction
@@ -31,6 +39,12 @@ interface StudioProps {
   readonly onSaveAsset?: OriginalAction
 }
 const galleryFilters = [['all', '全部'], ['pending', '生成中'], ['completed', '可查看'], ['failed', '失败'], ['expired', '已过期']] as const
+const starterImageRecipes = [
+  { title: '电影级雨夜人物海报', sub: '35mm 柯达胶片 · 青琥珀霓虹布光', prompt: '电影级赛博雨夜街头人物海报，35mm 柯达胶片颗粒，米白色廓形风衣被青碧与暖琥珀霓虹勾勒边缘光，浅景深微雨氛围，杂志封面构图' },
+  { title: '高定奢品玻璃棚拍', sub: '清晨柔光折射 · 极简杂志主视觉', prompt: '极简高定香水水晶瓶身商业棚拍特写，清晨金色柔光穿透玻璃与流动水波折射光影，纯净石材底座，超清广告级质感' },
+  { title: '电商质感产品主图', sub: '商业暖光质地 · 高级微距细节', prompt: '北欧极简磨砂金属意式咖啡机电商主图，浓缩咖啡倾泻拉出绵密金黄油脂，清晨自然侧逆光与微距蒸汽细节，柔和暖色调' },
+  { title: 'IP 角色定妆立绘', sub: '锁定面部与服装 · 适配三视图', prompt: '高精细度原创 IP 角色正面全身定妆立绘，轮廓清晰，服装材质纹理丰富，柔和中性棚拍布光，纯色微渐变背景便于后续三视图拆解' },
+] as const
 type GalleryFilter = (typeof galleryFilters)[number][0]
 function defaultStudioModel(models: readonly BatchImageModel[]) {
   const preferred = models.find(model => modelIdentity(model) === 'openai_images:gpt-image-2.6-sunburst')
@@ -42,7 +56,7 @@ export function Studio(props: StudioProps) {
   return <StudioSession key={props.userId} {...props} />
 }
 
-function StudioSession({ userId, initialPrompt, onOpenLibrary, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
+function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
   const [error, setError] = useState('')
@@ -60,12 +74,12 @@ function StudioSession({ userId, initialPrompt, onOpenLibrary, onAiGuide, onOpen
   return <div className="image-studio wb-root">
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
-      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} onOpenLibrary={onOpenLibrary} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
+      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} characterHandoff={characterHandoff} onOpenLibrary={onOpenLibrary} onManageCharacters={onManageCharacters} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
       : <div className="studio-empty" role="status">{keys === null && !error ? '正在读取可用模型…' : <p>暂无可用的生图权限，请联系管理员。</p>}</div>}
   </div>
 }
 
-function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOpenLibrary, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
+function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
@@ -134,6 +148,9 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
   const selectedAspect = capabilities?.aspect_ratios.includes(aspectRatio) ? aspectRatio : capabilities?.aspect_ratios.includes(capabilities.default_aspect_ratio) ? capabilities.default_aspect_ratio : capabilities?.aspect_ratios[0]
   useEffect(() => { setImageSize(selectedSize || ''); setAspectRatio(selectedAspect || '') }, [selectedSize, selectedAspect])
   const [prompt, setPrompt] = useState('')
+  const [activeCharacter, setActiveCharacter] = useState<CharacterCardBundle | null>(null)
+  const [applyingCharacter, setApplyingCharacter] = useState(false)
+  const appliedHandoffAtRef = useRef<number | null>(null)
   const appliedPromptKeyRef = useRef<number | null>(null)
   useEffect(() => {
     if (!initialPrompt?.text) return
@@ -142,7 +159,92 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
     setPrompt(current => (initialPrompt.force || !current.trim() ? initialPrompt.text : current))
     if (!mobile && railCollapsed) updateRailCollapsed(false)
   }, [initialPrompt, mobile, railCollapsed, updateRailCollapsed])
+
+  useEffect(() => {
+    if (!characterHandoff || appliedHandoffAtRef.current === characterHandoff.created_at) return
+    appliedHandoffAtRef.current = characterHandoff.created_at
+    if (characterHandoff.prompt.trim()) {
+      setPrompt(characterHandoff.prompt.trim())
+    }
+    if (!mobile && railCollapsed) updateRailCollapsed(false)
+    const refLimit = capabilities?.max_reference_images
+    const maxToLoad = refLimit === 0 ? 0 : Math.min(refLimit ?? 3, 3)
+    const candidates = (characterHandoff.reference_images || []).slice(0, maxToLoad)
+    if (candidates.length === 0) {
+      setNotice(`已载入角色 ${characterHandoff.mention_token} 的外观提示词。`)
+      return
+    }
+    let cancelled = false
+    setApplyingCharacter(true)
+    Promise.allSettled(candidates.map(media => fetchCharacterMediaAsDataURL(media)))
+      .then(results => {
+        if (cancelled) return
+        const loaded = results
+          .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled' && Boolean(r.value))
+          .map(r => r.value)
+        if (loaded.length > 0) {
+          setRefs(prev => Array.from(new Set([...loaded, ...prev])).slice(0, refLimit ?? 6))
+          setNotice(`已带入角色 ${characterHandoff.mention_token}（含 ${loaded.length} 张定妆参考图与外观锚点）。`)
+        } else {
+          setNotice(`已带入角色 ${characterHandoff.mention_token} 的外观提示词。`)
+        }
+      })
+      .finally(() => { if (!cancelled) setApplyingCharacter(false) })
+    return () => { cancelled = true }
+  }, [characterHandoff, capabilities?.max_reference_images, mobile, railCollapsed, updateRailCollapsed])
+
   const [parent, setParent] = useState<StudioTask | null>(null)
+  const handleSelectCharacter = useCallback(async (bundle: CharacterCardBundle) => {
+    setActiveCharacter(bundle)
+    const inBatch = batchMode && !parent
+    const negSuffix = bundle.negative_prompt?.trim()
+      ? `\n避免：${bundle.negative_prompt.trim()}`
+      : ''
+    const injectIntoPrompt = (base: string) => {
+      const merged = mergeCharacterPrompt(base, bundle)
+      if (!negSuffix || merged.includes(bundle.negative_prompt!.trim())) return merged
+      return `${merged}${negSuffix}`
+    }
+    if (inBatch) {
+      setBatchItems(prev => prev.map(item => ({ ...item, prompt: injectIntoPrompt(item.prompt) })))
+    } else {
+      setPrompt(current => injectIntoPrompt(current))
+    }
+    const refLimit = capabilities?.max_reference_images
+    if (refLimit === 0) {
+      setNotice(`已注入角色 ${bundle.mention_token || `@${bundle.handle}`} 的外观锚点（当前模型不支持参考图）。`)
+      return
+    }
+    const maxToLoad = Math.min(refLimit ?? 3, 3)
+    const candidates = (bundle.reference_images || []).slice(0, maxToLoad)
+    if (candidates.length === 0) {
+      setNotice(`已注入角色 ${bundle.mention_token || `@${bundle.handle}`} 的外观锚点。`)
+      return
+    }
+    setApplyingCharacter(true)
+    try {
+      const results = await Promise.allSettled(candidates.map(media => fetchCharacterMediaAsDataURL(media)))
+      const loaded = results
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled' && Boolean(r.value))
+        .map(r => r.value)
+      if (loaded.length > 0) {
+        if (inBatch) {
+          setBatchItems(prev =>
+            prev.map(item => ({
+              ...item,
+              refs: Array.from(new Set([...item.refs, ...loaded])).slice(0, refLimit ?? 6),
+            })),
+          )
+          setNotice(`已为整批任务锁定角色 ${bundle.mention_token || `@${bundle.handle}`}，并挂载 ${loaded.length} 张参考图。`)
+        } else {
+          setRefs(prev => Array.from(new Set([...prev, ...loaded])).slice(0, refLimit ?? 6))
+          setNotice(`已召唤角色 ${bundle.mention_token || `@${bundle.handle}`}，并挂载 ${loaded.length} 张参考图。`)
+        }
+      }
+    } finally {
+      setApplyingCharacter(false)
+    }
+  }, [batchMode, capabilities?.max_reference_images, parent])
   const overLimitBatchIdx = batchMode && !parent && capabilities
     ? batchItems.findIndex(item => item.refs.length > capabilities.max_reference_images)
     : -1
@@ -390,6 +492,107 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
       : <TaskGrid tasks={visible} previews={api.client.previews} layoutKey={railCollapsed} flipRectsRef={flipRectsRef} open={task => { dismissAllTooltips(); setDetail(task) }} edit={task => void edit(task)} />
     : null
   return <div ref={workspaceRef} className={`studio-workspace${!mobile && railCollapsed ? ' is-rail-collapsed' : ''}`}>
+    {/* Frameless Studio V2 Topbar (Aligned with Audio Studio & Video Breakdown) */}
+    <header className="wb-studio-header">
+      <div className="wb-studio-brand">
+        <span className="wb-brand-mark is-img" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="8.5" cy="8.5" r="1.6" />
+            <path d="m21 15-5-5L5 21" />
+          </svg>
+        </span>
+        <div className="wb-studio-title-block">
+          <h1 className="wb-studio-title">{parent ? '连续改图工坊' : '生图工坊'}</h1>
+          <p className="wb-studio-sub">多模型高清出图 · 连续改图 · IP 角色锁定 · 20 张批量矩阵</p>
+        </div>
+      </div>
+
+      <div className="wb-studio-actions">
+        <CloudStorageBadge userId={userId} refreshKey={refresh} onOpenMembership={onOpenMembership} />
+        {onOpenLibrary && (
+          <button
+            type="button"
+            className="wb-header-pill studio-ai-guide-btn"
+            data-test="studio-open-library-btn"
+            title="打开灵感与实测库挑选视觉风格与提示词配方"
+            onClick={onOpenLibrary}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+            </svg>
+            <span>找灵感</span>
+          </button>
+        )}
+        {onManageCharacters && (
+          <button type="button" className="wb-header-pill" onClick={onManageCharacters}>
+            <span>角色卡</span>
+          </button>
+        )}
+        {onAiGuide && (
+          <button
+            type="button"
+            className="wb-header-pill studio-ai-guide-btn"
+            aria-haspopup="dialog"
+            title="查看 API 接入指南，让你的 AI 直接调用生图"
+            onClick={onAiGuide}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            </svg>
+            <span>接入 AI</span>
+          </button>
+        )}
+      </div>
+    </header>
+
+    {/* Top Wide Studio Mode Switcher (Single vs Batch Creation) */}
+    {!parent && (
+      <nav className="wb-mode-tabs" aria-label="创作模式">
+        <button
+          type="button"
+          className={`wb-mode-tab${!batchMode ? ' is-active' : ''}`}
+          disabled={busy}
+          aria-pressed={!batchMode}
+          onClick={() => switchBatchMode(false)}
+        >
+          <span className="wb-mode-tab-icon is-teal" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <circle cx="8.5" cy="8.5" r="1.6" />
+              <path d="m21 15-5-5L5 21" />
+            </svg>
+          </span>
+          <span className="wb-mode-tab-text">
+            <strong>单张精创与改图</strong>
+            <span>精细构图、多参考垫图与多轮连续精修</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`wb-mode-tab${batchMode ? ' is-active' : ''}`}
+          disabled={busy}
+          aria-pressed={batchMode}
+          onClick={() => switchBatchMode(true)}
+        >
+          <span className="wb-mode-tab-icon is-amber" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            </svg>
+          </span>
+          <span className="wb-mode-tab-text">
+            <strong>批量矩阵创作</strong>
+            <span>一次并发提交最多 20 张分镜或电商 SKU</span>
+          </span>
+        </button>
+      </nav>
+    )}
+
     {!mobile && (
       <div className="wb-rail-pocket-anchor">
         <button
@@ -411,7 +614,10 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
     )}
     <dialog ref={composer} open={!mobile} className={`studio-composer${railTransition !== 'idle' ? ` is-${railTransition}` : ''}`} aria-label="创作设置" aria-modal={mobile || undefined} aria-hidden={!mobile && railCollapsed ? true : undefined} onClick={event => { if (mobile && event.target === event.currentTarget) composer.current?.close() }}>
       <div className="studio-composer-heading wb-rail-head">
-        <h2>{parent ? '继续改图' : '创作设置'}</h2>
+        <h2 className="wb-rail-eyebrow">
+          <span className="wb-live-dot" aria-hidden="true" />
+          <span>{parent ? '继续改图' : '生图创作舱'}</span>
+        </h2>
         {!mobile && (
           <button
             type="button"
@@ -442,6 +648,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
         prompt={prompt}
         setPrompt={setPrompt}
         editing={Boolean(parent)}
+        externalModeTabs={!parent}
         upload={files => void upload(files)}
         models={models}
         modelLoading={modelsUpdating}
@@ -459,10 +666,15 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
         onUpdateBatchPrompt={updateBatchPrompt}
         onUploadBatchRefs={(id, files) => void uploadBatchRefs(id, files)}
         onRemoveBatchRef={removeBatchRef}
+        activeCharacter={activeCharacter}
+        applyingCharacter={applyingCharacter}
+        onSelectCharacter={bundle => void handleSelectCharacter(bundle)}
+        onClearCharacter={() => setActiveCharacter(null)}
+        onManageCharacters={onManageCharacters}
       />
     </dialog>
     <section className="studio-gallery wb-gallery" aria-label="图片画廊"><div className="studio-toolbar wb-gallery-head"><div className="studio-gallery-heading wb-gallery-title"><h2>{parent ? '连续改图' : '我的作品'}</h2></div>
-      <div className="studio-tabs studio-gallery-tabs" aria-label="筛选任务">{filterOptions.map(([value, label]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}</div>
+      <div className="studio-tabs studio-gallery-tabs wb-filter-strip" aria-label="筛选任务">{filterOptions.map(([value, label]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}</div>
       <LiquidSelect
         className="studio-gallery-status"
         compact
@@ -476,36 +688,6 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
         }}
       />
       <div className="studio-toolbar-actions">{parent && <button onClick={() => { continuation.beginSelection(); setParent(null) }}>返回画廊</button>}
-        <CloudStorageBadge userId={userId} refreshKey={refresh} onOpenMembership={onOpenMembership} />
-        {onOpenLibrary && (
-          <button
-            type="button"
-            className="studio-ai-guide-btn"
-            data-test="studio-open-library-btn"
-            title="打开灵感与实测库挑选视觉风格与提示词配方"
-            onClick={onOpenLibrary}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
-            </svg>
-            <span>找灵感</span>
-          </button>
-        )}
-        {onAiGuide && (
-          <button
-            type="button"
-            className="studio-ai-guide-btn"
-            aria-haspopup="dialog"
-            title="查看 API 接入指南，让你的 AI 直接调用生图"
-            onClick={onAiGuide}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            </svg>
-            <span>接入 AI</span>
-          </button>
-        )}
         <button className="studio-search-toggle" aria-label="搜索作品" aria-expanded={searchOpen} aria-pressed={searchOpen || Boolean(search)} onClick={() => setSearchOpen(value => !value)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg></button>
         <button className="studio-refresh" aria-label="刷新作品" disabled={history.phase === 'reading'} onClick={refreshGallery}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-2L20 8M4 16l2.4 3A7 7 0 0 0 18 17" /></svg></button>
       </div>
@@ -517,7 +699,33 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, onOp
       ? <div className="studio-empty" role="status">正在搜索作品…</div>
       : galleryReadError || nextPageKey ? null
       : expiredHistory ? <div className="studio-expired-empty" role="status"><h3>{search ? '没有匹配的过期作品' : '暂无过期作品'}</h3><p className="studio-muted">{search ? '试试其他关键词。' : '图片到期或清理后，任务记录会出现在这里。'}</p></div>
-      : <div className="studio-empty"><svg width="52" height="52" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><path d="m3 17 6-6 4 4 3-3 5 5M15 7h.01" /></svg><h2>{search || filter !== 'all' ? '没有匹配的任务' : '从一个想法开始'}</h2>{filter === 'completed' ? <p>{parent ? '目前没有匹配的可查看作品。' : '目前没有匹配的可查看作品。过期记录可在「已过期」中查看。'}</p> : (search || filter !== 'all') ? <p>试试其他筛选条件。</p> : <p>写下画面描述，或上传参考图。<br />生成结果会保存在这里。</p>}</div>)}
+      : <div className="studio-empty">
+        <span className="studio-empty-orb" aria-hidden="true">
+          <svg width="26" height="26" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4" strokeWidth="1.7" /><path strokeWidth="1.7" d="m3 17 6-6 4 4 3-3 5 5M15 7h.01" /></svg>
+        </span>
+        <h2>{search || filter !== 'all' ? '没有匹配的任务' : '从一个视觉灵感开始'}</h2>
+        {filter === 'completed' ? <p>{parent ? '目前没有匹配的可查看作品。' : '目前没有匹配的可查看作品。过期记录可在「已过期」中查看。'}</p> : (search || filter !== 'all') ? <p>试试其他筛选条件。</p> : <>
+          <p>在左侧写下画面描述，或点击下方精选配方一键填入开拍</p>
+          <div className="studio-empty-recipes" role="group" aria-label="快速灵感配方">
+            {starterImageRecipes.map(recipe => (
+              <button
+                key={recipe.title}
+                type="button"
+                className="studio-recipe-chip"
+                onClick={() => {
+                  setBatchMode(false)
+                  setPrompt(recipe.prompt)
+                  if (mobile) composer.current?.showModal()
+                  else if (railCollapsed) updateRailCollapsed(false)
+                }}
+              >
+                <strong>{recipe.title}</strong>
+                <span>{recipe.sub}</span>
+              </button>
+            ))}
+          </div>
+        </>}
+      </div>)}
     {!showInitialLoading && !searching && (visible.length > 0 || nextPageKey || galleryReadError) && <GalleryTail
       pageKey={nextPageKey}
       loading={history.phase !== 'idle'}

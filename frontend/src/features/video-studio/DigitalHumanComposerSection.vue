@@ -128,6 +128,31 @@
 
     <!-- 3. Subject & Driving Audio Inputs -->
     <section class="vs-field wb-field dh-section">
+      <!-- IP Character Card Quick Casting Bar -->
+      <div class="dh-cast-card" data-testid="dh-character-cast-bar">
+        <div class="dh-cast-head">
+          <span class="dh-cast-title">按 IP 角色卡一键出镜</span>
+          <small class="wb-label-meta">零上传直填底片 · 联动专属声纹</small>
+        </div>
+        <CharacterMentionPicker
+          mode="digital_human"
+          :disabled="disabled"
+          :applying="applyingCharacter"
+          :active-character="activeCharacter"
+          @select="onSelectCharacterBundle"
+          @clear="clearActiveCharacter"
+        />
+        <div v-if="characterStatusHint" class="dh-cast-status" :class="{ 'is-warn': characterBlockingIssues.length > 0 }">
+          <span>{{ characterStatusHint }}</span>
+        </div>
+        <ul v-if="characterBlockingIssues.length" class="dh-blocking-list" data-testid="dh-character-blocking">
+          <li v-for="issue in characterBlockingIssues" :key="issue.code" class="dh-blocking-item">
+            <strong>{{ issue.message }}</strong>
+            <small v-if="issue.fix">建议：{{ issue.fix }}</small>
+          </li>
+        </ul>
+      </div>
+
       <div class="vs-label-row wb-label-row dh-head-with-seg">
         <span class="wb-label">人物素材</span>
         <div class="dh-mini-seg" role="group" aria-label="选择人物输入方式">
@@ -248,7 +273,51 @@
         </div>
         <button type="button" class="vs-text dh-clear-btn" :disabled="disabled" @click="clearAudio">更换</button>
       </div>
-      <div v-else class="dh-source-actions">
+      <div v-if="generatedVoicePreviewUrl" class="dh-tts-preview" data-testid="dh-tts-preview">
+        <span class="dh-tts-preview-badge">步骤 1 完成 · 先试听，再确认下方数字人报价</span>
+        <audio :src="generatedVoicePreviewUrl" controls preload="metadata" class="dh-tts-audio-player" />
+      </div>
+
+      <!-- 2-Step Character Voice TTS Loop -->
+      <div
+        v-if="activeCharacterVoice && activeCharacterVoice.accessible && activeCharacterVoice.voice_id"
+        class="dh-char-tts-card"
+        data-testid="dh-character-tts-panel"
+      >
+        <div class="dh-char-tts-head">
+          <div class="dh-char-tts-title">
+            <strong>用 {{ activeCharacterToken }} 专属声纹生成口播音频</strong>
+            <span class="dh-char-voice-pill">{{ activeCharacterVoice.voice_name || activeCharacterVoice.voice_id }}</span>
+          </div>
+          <small class="wb-label-meta">两步计费：先生成配音试听 → 再确认数字人报价</small>
+        </div>
+        <textarea
+          v-model="ttsScript"
+          rows="2"
+          maxlength="800"
+          class="dh-char-tts-input"
+          :disabled="disabled || generatingVoice"
+          placeholder="输入口播台词，点击生成后自动试听并填入驱动音频轨…"
+        />
+        <div class="dh-char-tts-foot">
+          <small v-if="activeCharacterVoice.style_instruction" class="dh-char-tts-style">
+            语气指令：{{ activeCharacterVoice.style_instruction }}
+          </small>
+          <span v-else class="dh-char-tts-style">将使用该角色绑定声纹生成驱动干声</span>
+          <button
+            type="button"
+            class="dh-char-tts-btn"
+            :disabled="disabled || generatingVoice || !ttsScript.trim()"
+            data-testid="dh-character-tts-generate"
+            @click="generateCharacterDrivingAudio"
+          >
+            {{ generatingVoice ? '正在生成口播…' : '① 生成配音并试听' }}
+          </button>
+        </div>
+        <p v-if="ttsGenerateError" class="vs-error" role="alert">{{ ttsGenerateError }}</p>
+      </div>
+
+      <div v-if="!audioSelection" class="dh-source-actions">
         <label class="dh-upload-btn" :class="{ 'is-disabled': disabled }">
           <input
             ref="audioFileInput"
@@ -354,8 +423,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import digitalAssetAPI, { formatStorageBytes } from '@/api/digitalAsset'
+import { audioStudioApi, type AudioStudioCatalog } from '@/features/creative-canvas/audioApi'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import type {
+  CharacterBlockingIssue,
+  CharacterCardBundle,
+  CharacterResolveItem,
+  CharacterResolveVoice,
+} from '@/types/digitalAsset'
 import { canonicalDigitalHumanId, acceptsDigitalHumanSubject, digitalHumanPricing, isStylizedVideoOnlyModel } from './digitalHumanPolicy'
 import { type DigitalHumanCropMode, type VideoMediaInput, type VideoModel } from './api'
 import { videoQuoteUnitRate } from './quote'
@@ -448,6 +525,233 @@ const audioAssetError = ref('')
 const audioAssets = shallowRef<DigitalHumanAssetOption[]>([])
 const audioFileInput = ref<HTMLInputElement>()
 
+const activeCharacter = ref<CharacterCardBundle | null>(null)
+const activeResolvedCharacter = ref<CharacterResolveItem | null>(null)
+const applyingCharacter = ref(false)
+const characterStatusHint = ref('')
+const characterBlockingIssues = ref<CharacterBlockingIssue[]>([])
+const ttsScript = ref('')
+const generatingVoice = ref(false)
+const ttsGenerateError = ref('')
+const generatedVoicePreviewUrl = ref('')
+let cachedAudioCatalog: AudioStudioCatalog | null = null
+
+const activeCharacterToken = computed(() => {
+  if (activeResolvedCharacter.value?.mention_token) return activeResolvedCharacter.value.mention_token
+  if (activeCharacter.value?.mention_token) return activeCharacter.value.mention_token
+  if (activeCharacter.value?.handle) return `@${activeCharacter.value.handle}`
+  return activeCharacter.value?.asset.name || '角色'
+})
+
+const activeCharacterVoice = computed<CharacterResolveVoice | null>(() => {
+  if (activeResolvedCharacter.value?.voice) return activeResolvedCharacter.value.voice
+  const v = activeCharacter.value?.voice
+  if (!v) return null
+  return {
+    voice_id: v.voice_id,
+    voice_name: v.name,
+    style_instruction: v.style_instruction,
+    source: v.voice_id?.startsWith('cv_') ? 'custom_voice' : 'preset',
+    accessible: Boolean(v.accessible),
+  }
+})
+
+function revokeGeneratedVoicePreview() {
+  if (generatedVoicePreviewUrl.value) {
+    URL.revokeObjectURL(generatedVoicePreviewUrl.value)
+    generatedVoicePreviewUrl.value = ''
+  }
+}
+
+onBeforeUnmount(() => {
+  revokeGeneratedVoicePreview()
+})
+
+function applyResolvedCharacterToSubject(
+  resolved: CharacterResolveItem | null,
+  bundle: CharacterCardBundle | null,
+) {
+  characterBlockingIssues.value = []
+  characterStatusHint.value = ''
+  const token = resolved?.mention_token || bundle?.mention_token || (bundle?.handle ? `@${bundle.handle}` : bundle?.asset.name || '角色')
+
+  const plateUri = resolved?.plate_video?.uri || bundle?.plate_video?.asset_uri || ''
+  const plateDurationMs = resolved?.plate_video?.duration_ms ?? bundle?.plate_video?.duration_ms ?? null
+  const portraitRef = resolved?.allotted_refs?.find(r => r.media_kind !== 'video')
+  const portraitUri = portraitRef?.uri || bundle?.cover_media?.asset_uri || bundle?.reference_images?.[0]?.asset_uri || ''
+  const blocking = resolved?.blocking || []
+
+  if (supportsPlateVideo.value && plateUri) {
+    inputKind.value = 'video'
+    subjectError.value = ''
+    subjectPickerOpen.value = false
+    subjectSelection.value = {
+      kind: 'video',
+      source: 'asset',
+      label: `${bundle?.asset.name || resolved?.name || token} · 数字人底片`,
+      meta: `${plateUri}${plateDurationMs ? ` · ${(plateDurationMs / 1000).toFixed(1)}s` : ''} · 零上传`,
+      assetUri: plateUri,
+    }
+    characterStatusHint.value = `已零上传载入 ${token} 的数字人视频底片。`
+    if (blocking.length) {
+      characterBlockingIssues.value = blocking.filter(item => !item.affects?.includes('digital_human_video'))
+    }
+    return
+  }
+
+  if (supportsPortraitImage.value && portraitUri) {
+    inputKind.value = 'image'
+    subjectError.value = ''
+    subjectPickerOpen.value = false
+    subjectSelection.value = {
+      kind: 'image',
+      source: 'asset',
+      label: `${bundle?.asset.name || resolved?.name || token} · 主定妆照`,
+      meta: `${portraitUri} · 零上传`,
+      assetUri: portraitUri,
+    }
+    characterStatusHint.value = supportsPlateVideo.value
+      ? `该角色暂无可用视频底片，已自动切换「单张人像」并零上传载入 ${token} 定妆照。`
+      : `已零上传载入 ${token} 的正面定妆照。`
+    characterBlockingIssues.value = blocking.filter(item => item.code === 'plate_inaccessible' || item.code === 'voice_inaccessible')
+    return
+  }
+
+  // No usable subject media for current tier — surface clear blocking issues
+  if (blocking.length) {
+    characterBlockingIssues.value = blocking
+  } else if (!supportsPortraitImage.value && !plateUri) {
+    characterBlockingIssues.value = [
+      {
+        code: 'plate_missing',
+        affects: ['digital_human_video'],
+        message: `${token} 尚未绑定数字人视频底片，当前档位仅支持视频底片。`,
+        fix: '可切换至 Pulse / Aura / Nova / Aria 使用单张人像，或前往角色卡上传底片视频。',
+      },
+    ]
+  } else {
+    characterBlockingIssues.value = [
+      {
+        code: 'subject_missing',
+        affects: ['digital_human_video', 'digital_human_image'],
+        message: `${token} 暂无可用的底片视频或正面定妆照。`,
+        fix: '请前往 IP 角色卡上传定妆照或绑定数字人底片后再出镜。',
+      },
+    ]
+  }
+}
+
+async function resolveAndApplyCharacter(characterId: string, prefetchedBundle?: CharacterCardBundle | null) {
+  const cleanId = String(characterId || '').trim()
+  if (!cleanId) return
+  applyingCharacter.value = true
+  ttsGenerateError.value = ''
+  try {
+    let bundle = prefetchedBundle ?? null
+    if (!bundle) {
+      try {
+        bundle = await digitalAssetAPI.getCharacterBundle(cleanId)
+      } catch {
+        bundle = null
+      }
+    }
+    if (bundle) {
+      activeCharacter.value = bundle
+    }
+    let resolvedItem: CharacterResolveItem | null = null
+    try {
+      const resolved = await digitalAssetAPI.resolveCharacters({
+        characters: [cleanId],
+        target: 'digital_human',
+        model: props.selectedModel?.id,
+      })
+      resolvedItem = resolved.characters?.[0] ?? null
+    } catch {
+      resolvedItem = null
+    }
+    activeResolvedCharacter.value = resolvedItem
+    applyResolvedCharacterToSubject(resolvedItem, bundle)
+  } finally {
+    applyingCharacter.value = false
+  }
+}
+
+async function onSelectCharacterBundle(bundle: CharacterCardBundle) {
+  await resolveAndApplyCharacter(bundle.asset.id, bundle)
+}
+
+function clearActiveCharacter() {
+  activeCharacter.value = null
+  activeResolvedCharacter.value = null
+  characterStatusHint.value = ''
+  characterBlockingIssues.value = []
+  ttsGenerateError.value = ''
+}
+
+async function applyCharacter(characterId: string) {
+  await resolveAndApplyCharacter(characterId)
+}
+
+async function generateCharacterDrivingAudio() {
+  const voice = activeCharacterVoice.value
+  const text = ttsScript.value.trim()
+  if (!voice?.accessible || !voice.voice_id || !text || generatingVoice.value) return
+  generatingVoice.value = true
+  ttsGenerateError.value = ''
+  audioError.value = ''
+  try {
+    if (!cachedAudioCatalog) {
+      cachedAudioCatalog = await audioStudioApi.catalog()
+    }
+    const ttsModels = cachedAudioCatalog.models || []
+    const isCustom = voice.voice_id.startsWith('cv_') || voice.source === 'custom_voice'
+    const pickedModel =
+      (isCustom ? ttsModels.find(m => m.supports_custom_voice) : null) ||
+      ttsModels.find(m => m.recommended) ||
+      ttsModels[0]
+    if (!pickedModel) {
+      throw new Error('当前没有可用的语音合成模型，请稍后重试。')
+    }
+    const generated = await audioStudioApi.generateTTS({
+      model: pickedModel.id,
+      text,
+      voice: voice.voice_id,
+      ...(voice.style_instruction ? { instructions: voice.style_instruction } : {}),
+      title: `${activeCharacterToken.value} 数字人口播`,
+      format: 'mp3',
+    })
+    const blob = await audioStudioApi.fetchAssetBlob(generated.id)
+    const mime = blob.type || generated.mime_type || 'audio/mpeg'
+    const ext = mime.includes('wav') ? 'wav' : 'mp3'
+    const file = new File([blob], `${activeCharacter.value?.handle || 'character'}-tts.${ext}`, { type: mime })
+    revokeGeneratedVoicePreview()
+    generatedVoicePreviewUrl.value = URL.createObjectURL(blob)
+
+    probingAudio.value = true
+    const durationMs = generated.duration_ms && generated.duration_ms > 0
+      ? generated.duration_ms
+      : await probeAudioFileDurationMs(file)
+    probingAudio.value = false
+
+    audioSelection.value = {
+      source: 'file',
+      label: `${activeCharacterToken.value} 专属声纹配音`,
+      meta: `${formatStorageBytes(file.size)} · ${voice.voice_name || voice.voice_id}`,
+      file,
+      durationMs,
+    }
+    if (durationMs !== null) {
+      const resolved = resolveDigitalHumanBilledSeconds(durationMs, minSeconds.value, maxSeconds.value)
+      emit('updateSeconds', resolved.seconds)
+    }
+  } catch (err) {
+    probingAudio.value = false
+    ttsGenerateError.value = err instanceof Error ? err.message : '生成角色专属配音失败，请稍后重试。'
+  } finally {
+    generatingVoice.value = false
+  }
+}
+
 const rateFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 const formatRate = (value: number) => rateFormatter.format(value)
 
@@ -538,6 +842,9 @@ const billingInfo = computed(() =>
 watch([supportsPlateVideo, supportsPortraitImage], ([video, image]) => {
   if (!video) switchInputKind('image')
   else if (!image) switchInputKind('video')
+  if (activeCharacter.value || activeResolvedCharacter.value) {
+    applyResolvedCharacterToSubject(activeResolvedCharacter.value, activeCharacter.value)
+  }
 }, { immediate: true })
 
 watch(
@@ -573,6 +880,7 @@ function clearAudio() {
   audioSelection.value = null
   audioError.value = ''
   probingAudio.value = false
+  revokeGeneratedVoicePreview()
   if (audioFileInput.value) audioFileInput.value.value = ''
 }
 
@@ -782,11 +1090,13 @@ async function prepare(): Promise<{
 function reset() {
   clearSubject()
   clearAudio()
+  clearActiveCharacter()
+  ttsScript.value = ''
   subjectPickerOpen.value = false
   audioPickerOpen.value = false
 }
 
-defineExpose({ ready, validationMessage, prepare, reset })
+defineExpose({ ready, validationMessage, prepare, reset, applyCharacter })
 </script>
 
 <style scoped>
@@ -847,44 +1157,49 @@ defineExpose({ ready, validationMessage, prepare, reset })
   cursor: not-allowed;
 }
 
-/* 1. Compact Radio Tier Cards */
+/* 1. Compact 2-Column Tier Grid (Saves vertical space while preserving all radio controls in DOM) */
 .dh-tier-list {
   display: grid;
-  gap: 7px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .dh-tier-card {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 14px minmax(0, 1fr);
   align-items: start;
-  gap: 9px;
+  gap: 7px;
   width: 100%;
-  padding: 9px 11px;
-  border: 1px solid var(--vs-line-strong);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--vs-field) 88%, var(--vs-surface));
+  padding: 7px 9px;
+  border: 1px solid var(--vs-line);
+  border-radius: 12px;
+  background: var(--wb-canvas, var(--vs-field));
   color: var(--vs-ink);
   text-align: left;
   cursor: pointer;
   transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
+.dh-tier-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .dh-tier-card:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--vs-accent) 45%, var(--vs-line-strong));
+  border-color: var(--wb-violet-border, var(--vs-line-strong));
   background: var(--vs-hover);
 }
 
 .dh-tier-card.is-selected {
-  border-color: var(--vs-accent);
-  background: color-mix(in srgb, var(--vs-soft) 86%, var(--vs-surface));
-  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.25);
+  border-color: var(--wb-violet-border, var(--vs-accent));
+  background: color-mix(in srgb, var(--wb-violet-soft, var(--vs-soft)) 65%, var(--wb-canvas, var(--vs-surface)));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .dh-tier-radio {
   position: relative;
   display: inline-block;
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   margin-top: 2px;
   border: 1.5px solid var(--vs-line-strong);
   border-radius: 50%;
@@ -893,21 +1208,21 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-tier-card.is-selected .dh-tier-radio {
-  border-color: var(--vs-accent);
-  background: var(--vs-accent);
+  border-color: var(--wb-violet, var(--vs-accent));
+  background: var(--wb-violet, var(--vs-accent));
 }
 
 .dh-tier-card.is-selected .dh-tier-radio::after {
   content: '';
   position: absolute;
-  inset: 3.5px;
+  inset: 3px;
   border-radius: 50%;
-  background: var(--vs-on-accent);
+  background: #ffffff;
 }
 
 .dh-tier-body {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -915,18 +1230,19 @@ defineExpose({ ready, validationMessage, prepare, reset })
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
 .dh-tier-title-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
 .dh-tier-title-wrap strong {
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--vs-ink);
   white-space: nowrap;
@@ -935,21 +1251,21 @@ defineExpose({ ready, validationMessage, prepare, reset })
 .dh-tier-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 0px 5px;
   border-radius: 999px;
-  border: 1px solid var(--vs-line-strong);
-  background: var(--vs-surface);
+  border: 1px solid var(--vs-line);
+  background: var(--wb-surface-2, var(--vs-surface));
   color: var(--vs-muted);
-  font-size: 0.64rem;
+  font-size: 0.61rem;
   font-weight: 650;
-  line-height: 1.3;
+  line-height: 1.4;
   white-space: nowrap;
 }
 
 .dh-tier-badge.is-rec {
-  border-color: transparent;
-  background: var(--vs-accent);
-  color: var(--vs-on-accent);
+  border-color: var(--wb-violet-border, transparent);
+  background: var(--wb-violet-soft, var(--vs-accent));
+  color: var(--wb-violet, var(--vs-on-accent));
 }
 
 .dh-tier-price {
@@ -958,24 +1274,24 @@ defineExpose({ ready, validationMessage, prepare, reset })
   gap: 2px;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-  color: var(--vs-accent);
+  color: var(--wb-violet, var(--vs-accent));
 }
 
 .dh-tier-price strong {
-  font-size: 0.88rem;
+  font-size: 0.78rem;
   font-weight: 750;
 }
 
 .dh-tier-price small {
   margin-left: 0;
-  font-size: 0.68rem;
+  font-size: 0.62rem;
   color: var(--vs-muted);
 }
 
 .dh-tier-sub {
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   color: var(--vs-muted);
-  line-height: 1.38;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1007,18 +1323,18 @@ defineExpose({ ready, validationMessage, prepare, reset })
 .dh-ratio-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  gap: 6px;
 }
 
 .dh-ratio-btn {
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 3px;
-  padding: 9px 6px 8px;
-  border: 1px solid var(--vs-line-strong);
+  gap: 2px;
+  padding: 6px 5px;
+  border: 1px solid var(--vs-line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--vs-field) 88%, var(--vs-surface));
+  background: var(--wb-canvas, var(--vs-field));
   color: var(--vs-ink);
   text-align: center;
   cursor: pointer;
@@ -1026,42 +1342,42 @@ defineExpose({ ready, validationMessage, prepare, reset })
 }
 
 .dh-ratio-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--vs-accent) 45%, var(--vs-line-strong));
+  border-color: var(--wb-accent-border, var(--vs-line-strong));
   background: var(--vs-hover);
 }
 
 .dh-ratio-btn[aria-pressed='true'] {
-  border-color: var(--vs-accent);
-  background: color-mix(in srgb, var(--vs-soft) 88%, var(--vs-surface));
-  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.25);
+  border-color: var(--wb-accent-border, var(--vs-accent));
+  background: color-mix(in srgb, var(--wb-accent-soft, var(--vs-soft)) 75%, var(--wb-canvas, var(--vs-surface)));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .dh-ratio-glyph {
   display: block;
-  margin-bottom: 2px;
-  border: 1.5px solid var(--vs-muted);
-  border-radius: 2.5px;
+  margin-bottom: 1px;
+  border: 1.4px solid var(--vs-muted);
+  border-radius: 2px;
   background: transparent;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .dh-ratio-glyph.is-9-16 {
-  width: 11px;
-  height: 17px;
+  width: 9px;
+  height: 13px;
 }
 
 .dh-ratio-glyph.is-16-9 {
-  width: 19px;
-  height: 11px;
-  margin-top: 3px;
-  margin-bottom: 5px;
+  width: 15px;
+  height: 9px;
+  margin-top: 2px;
+  margin-bottom: 3px;
 }
 
 .dh-ratio-glyph.is-1-1 {
-  width: 14px;
-  height: 14px;
-  margin-top: 1.5px;
-  margin-bottom: 3.5px;
+  width: 11px;
+  height: 11px;
+  margin-top: 1px;
+  margin-bottom: 2px;
 }
 
 .dh-ratio-btn[aria-pressed='true'] .dh-ratio-glyph {
@@ -1408,6 +1724,182 @@ defineExpose({ ready, validationMessage, prepare, reset })
 
 .dh-prompt-body textarea {
   min-height: 68px;
+}
+
+.dh-cast-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--wb-violet-border, var(--vs-line-strong));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--wb-violet-soft, var(--vs-soft)) 45%, var(--wb-canvas, var(--vs-surface))),
+    var(--wb-canvas, var(--vs-field))
+  );
+}
+
+.dh-cast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dh-cast-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--vs-ink);
+}
+
+.dh-cast-status {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--vs-accent);
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vs-soft) 72%, transparent);
+}
+
+.dh-cast-status.is-warn {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.dh-blocking-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dh-blocking-item {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.dh-blocking-item strong {
+  color: var(--vs-ink);
+  font-weight: 600;
+}
+
+.dh-blocking-item small {
+  color: var(--vs-muted);
+}
+
+.dh-tts-preview {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--vs-accent) 26%, var(--vs-line));
+  background: color-mix(in srgb, var(--vs-soft) 50%, var(--vs-surface));
+}
+
+.dh-tts-preview-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--vs-accent);
+}
+
+.dh-tts-audio-player {
+  width: 100%;
+  height: 32px;
+}
+
+.dh-char-tts-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--vs-line-strong);
+  background: color-mix(in srgb, var(--vs-field) 86%, var(--vs-surface));
+}
+
+.dh-char-tts-head {
+  display: grid;
+  gap: 3px;
+}
+
+.dh-char-tts-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dh-char-tts-title strong {
+  font-size: 0.76rem;
+  color: var(--vs-ink);
+}
+
+.dh-char-voice-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--vs-soft-line);
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.dh-char-tts-input {
+  width: 100%;
+  min-height: 58px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--vs-line-strong);
+  background: var(--vs-surface);
+  color: var(--vs-ink);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.dh-char-tts-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dh-char-tts-style {
+  font-size: 0.7rem;
+  color: var(--vs-muted);
+  flex: 1 1 140px;
+}
+
+.dh-char-tts-btn {
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--vs-accent);
+  background: var(--vs-accent);
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.dh-char-tts-btn:hover:not(:disabled) {
+  opacity: 0.92;
+  transform: translateY(-0.5px);
+}
+
+.dh-char-tts-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (max-width: 820px) {

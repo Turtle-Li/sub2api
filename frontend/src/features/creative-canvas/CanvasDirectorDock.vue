@@ -234,8 +234,10 @@
               v-for="anchor in director.blueprint.value.anchors"
               :key="anchor.key"
               class="cc-dir-anchor-pill"
+              :class="{ 'is-character': Boolean(anchor.character_id) }"
               :title="anchor.content"
             >
+              <span v-if="anchor.character_id" class="cc-dir-anchor-badge">IP</span>
               {{ anchor.title }}
             </span>
           </div>
@@ -828,6 +830,46 @@
       </label>
     </div>
 
+    <!-- 演员表（Cast · 最多 4 位 IP 角色卡） -->
+    <div
+      v-if="director.mode.value === 'storyboard'"
+      class="cc-dir-cast-bar"
+      data-testid="director-cast-bar"
+    >
+      <div class="cc-dir-cast-head">
+        <span class="cc-dir-cast-label">出场角色（Cast）</span>
+        <small class="cc-dir-muted-mini">{{ director.castCharacters.value.length }} / 4</small>
+      </div>
+      <div v-if="director.castCharacters.value.length" class="cc-dir-cast-chips">
+        <span
+          v-for="member in director.castCharacters.value"
+          :key="member.asset.id"
+          class="cc-dir-cast-chip"
+          :title="member.appearance_prompt || member.asset.name"
+        >
+          <strong>{{ member.mention_token || `@${member.handle}` }}</strong>
+          <span>{{ member.asset.name }}</span>
+          <span v-if="member.voice?.accessible && member.voice?.voice_id" class="cc-dir-cast-voice" title="已绑定专属声纹">音</span>
+          <button
+            type="button"
+            class="cc-dir-cast-remove"
+            :disabled="director.isRunning.value"
+            :aria-label="`移除角色 ${member.asset.name}`"
+            @click="director.removeCastCharacter(member.asset.id)"
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <CharacterMentionPicker
+        v-if="director.castCharacters.value.length < 4"
+        mode="video"
+        :disabled="director.isRunning.value || director.applying.value"
+        :label="director.castCharacters.value.length ? '+ 再添一位角色' : '+ 锁定 IP 出场角色'"
+        @select="director.addCastCharacter($event)"
+      />
+    </div>
+
     <form class="cc-dir-composer" @submit.prevent="handleSubmit">
       <textarea
         ref="inputRef"
@@ -893,6 +935,7 @@ import { BGM_PRESET_TAG_LABELS } from './audioApi'
 import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
 import type { useCanvasDirector } from './useCanvasDirector'
 import CanvasDirectorModelPicker from './CanvasDirectorModelPicker.vue'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
 
 const SHOT_COUNT_CHOICES = [3, 4, 6, 8] as const
 
@@ -1354,3 +1397,79 @@ function focusInput(): void {
 
 defineExpose({ focusInput })
 </script>
+
+<style scoped>
+.cc-dir-cast-bar {
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--cc-line, rgba(148, 163, 184, 0.2));
+  background: color-mix(in srgb, var(--cc-surface, rgba(255, 255, 255, 0.04)) 82%, transparent);
+}
+.cc-dir-cast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cc-dir-cast-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--cc-ink, inherit);
+}
+.cc-dir-cast-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cc-dir-cast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  background: rgba(139, 92, 246, 0.12);
+  font-size: 0.72rem;
+  color: var(--cc-ink, inherit);
+}
+.cc-dir-cast-chip strong {
+  color: #a78bfa;
+  font-weight: 700;
+}
+.cc-dir-cast-voice {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(20, 184, 166, 0.18);
+  color: #14b8a6;
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+.cc-dir-cast-remove {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+.cc-dir-cast-remove:hover {
+  opacity: 1;
+}
+.cc-dir-anchor-pill.is-character {
+  border-color: rgba(139, 92, 246, 0.4);
+  background: rgba(139, 92, 246, 0.14);
+}
+.cc-dir-anchor-badge {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(139, 92, 246, 0.25);
+  color: #c4b5fd;
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+</style>

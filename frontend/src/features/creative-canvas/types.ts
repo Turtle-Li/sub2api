@@ -21,6 +21,15 @@ export type CanvasNodeColor = 'slate' | 'teal' | 'blue' | 'violet' | 'amber' | '
 
 export type CanvasEdgeRole = 'first_frame' | 'last_frame' | 'reference'
 
+export interface CanvasCharacterRef {
+  readonly character_id: string
+  readonly handle?: string
+  readonly name?: string
+  readonly slots?: readonly string[]
+  readonly voice_id?: string
+  readonly revision?: string
+}
+
 export interface CanvasNodeDoc {
   readonly id: string
   readonly kind: CanvasNodeKind
@@ -36,6 +45,8 @@ export interface CanvasNodeDoc {
   readonly color?: CanvasNodeColor
   readonly narration?: string
   readonly voiceover_audio_id?: string
+  readonly character_ref?: string
+  readonly characters?: readonly CanvasCharacterRef[]
 }
 
 export interface CanvasEdgeDoc {

@@ -469,6 +469,7 @@ const emit = defineEmits<{
 const appStore = useAppStore()
 
 const assetTabs: Array<{ type: DigitalAssetType; label: string }> = [
+  { type: 'character_card', label: 'IP 角色卡' },
   { type: 'voice', label: '声纹资产' },
   { type: 'character_turnaround', label: '角色三视图' },
   { type: 'digital_human_plate', label: '数字人底片' },
@@ -495,6 +496,16 @@ const storageUsedPercent = computed(() => {
 function slotsForType(t: DigitalAssetType): DigitalAssetSlotSpec[] {
   const found = typeRegistry.value.find((d) => d.type === t)
   if (found?.slots?.length) return found.slots
+  if (t === 'character_card') {
+    return [
+      { slot: 'portrait', label: '主定妆照', required: false, accept_mime: 'image/*', description: '角色选角封面与主面部锚点' },
+      { slot: 'front', label: '正面设定图', required: false, accept_mime: 'image/*', description: '正面设定图' },
+      { slot: 'side', label: '侧面设定图', required: false, accept_mime: 'image/*', description: '侧面设定图' },
+      { slot: 'back', label: '背面设定图', required: false, accept_mime: 'image/*', description: '背面设定图' },
+      { slot: 'sheet', label: '三视图合集板', required: false, accept_mime: 'image/*', description: '完整角色三视图设定板' },
+      { slot: 'plate_video', label: '数字人底片视频', required: false, accept_mime: 'video/*', description: '数字人驱动底片视频' },
+    ]
+  }
   if (t === 'digital_human_plate') {
     return [
       { slot: 'plate_video', label: '底片视频', required: false, accept_mime: 'video/*', description: '数字人驱动底片视频' },
@@ -526,6 +537,7 @@ function openFilesModal(asset: DigitalAsset, allowUpload: boolean) {
   filesCanUpload.value = allowUpload && !storageQuota.value?.disabled
 }
 const typeCounts = ref<Record<DigitalAssetType, number>>({
+  character_card: 0,
   voice: 0,
   character_turnaround: 0,
   digital_human_plate: 0,
@@ -533,6 +545,7 @@ const typeCounts = ref<Record<DigitalAssetType, number>>({
   reference_media: 0,
 })
 const sharedTypeCounts = ref<Record<DigitalAssetType, number>>({
+  character_card: 0,
   voice: 0,
   character_turnaround: 0,
   digital_human_plate: 0,
@@ -577,6 +590,7 @@ async function loadTeamAssets() {
     }
     if (view.type_counts) {
       typeCounts.value = {
+        character_card: view.type_counts.character_card ?? 0,
         voice: view.type_counts.voice ?? 0,
         character_turnaround: view.type_counts.character_turnaround ?? 0,
         digital_human_plate: view.type_counts.digital_human_plate ?? 0,
@@ -586,6 +600,7 @@ async function loadTeamAssets() {
     }
     if (view.shared_type_counts) {
       sharedTypeCounts.value = {
+        character_card: view.shared_type_counts.character_card ?? 0,
         voice: view.shared_type_counts.voice ?? 0,
         character_turnaround: view.shared_type_counts.character_turnaround ?? 0,
         digital_human_plate: view.shared_type_counts.digital_human_plate ?? 0,
@@ -608,6 +623,7 @@ function selectModality(type: DigitalAssetType) {
 
 function openCreateModal() {
   if (
+    assetTypeTab.value === 'character_card' ||
     assetTypeTab.value === 'digital_human_plate' ||
     assetTypeTab.value === 'audio_asset' ||
     assetTypeTab.value === 'reference_media'
@@ -702,6 +718,8 @@ async function copyID(id: string) {
 
 function assetTypeLabel(t: DigitalAssetType): string {
   switch (t) {
+    case 'character_card':
+      return 'IP 角色卡'
     case 'voice':
       return '声纹资产'
     case 'character_turnaround':

@@ -24,6 +24,14 @@
           </button>
         </div>
 
+        <CharacterMentionPicker
+          mode="audio"
+          :disabled="submitting"
+          :active-character="activeCharacter"
+          @select="applyCharacterVoice"
+          @clear="activeCharacter = null"
+        />
+
         <select v-model="selectedVoiceId" class="as-select-chip" style="height: 38px; width: 100%" :disabled="submitting" aria-label="选择配音音色">
           <optgroup v-if="teamVoices.length > 0" label="团队自有声纹">
             <option v-for="v in teamVoices" :key="`t:${v.id}`" :value="v.id">
@@ -182,6 +190,8 @@ import {
 } from '@/features/creative-canvas/audioApi'
 import { createCanvasUuid } from '@/features/creative-canvas/document'
 import { getApiErrorMessage } from '@/features/creative-canvas/api'
+import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
 import AudioModelPicker, { type AudioModelOption } from './AudioModelPicker.vue'
 
 const props = defineProps<{
@@ -189,6 +199,7 @@ const props = defineProps<{
   catalogLoading?: boolean
   catalogError?: string
   preferredVoiceId?: string
+  preferredInstructions?: string
 }>()
 
 const isInitialLoading = computed(() => Boolean(props.catalogLoading && !props.catalog))
@@ -207,6 +218,7 @@ const personalVoices = computed(() => customVoices.value.filter(v => !v.owner_sc
 
 const selectedModelKey = ref('')
 const selectedVoiceId = ref('')
+const activeCharacter = ref<CharacterCardBundle | null>(null)
 const speed = ref(1.0)
 const format = ref<'wav' | 'mp3' | 'flac' | 'opus'>('wav')
 const text = ref('')
@@ -304,6 +316,38 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  () => props.preferredInstructions,
+  (inst) => {
+    if (!inst) return
+    if (!instructions.value.trim()) {
+      instructions.value = inst
+    }
+  },
+  { immediate: true },
+)
+
+function applyCharacterVoice(bundle: CharacterCardBundle) {
+  activeCharacter.value = bundle
+  errorMessage.value = ''
+  if (bundle.voice?.accessible && bundle.voice.voice_id) {
+    selectedVoiceId.value = bundle.voice.voice_id
+    const matched = customVoices.value.find(v => v.id === bundle.voice?.voice_id)
+    if (matched?.target_model) {
+      const m = models.value.find(item => item.id.toLowerCase() === matched.target_model!.toLowerCase())
+      if (m) selectedModelKey.value = modelKey(m)
+    }
+  } else {
+    errorMessage.value = `角色「${bundle.asset.name}」暂未绑定可用声纹，可在角色档案中绑定专属声纹，当前保留已选音色。`
+  }
+  if (bundle.voice?.style_instruction) {
+    instructions.value = bundle.voice.style_instruction
+  }
+  if (!title.value.trim()) {
+    title.value = `${bundle.asset.name} · 角色配音`
+  }
+}
 
 const estimate = computed(() => estimateTTSCost(activeModel.value, text.value))
 const formattedEstimate = computed(() => formatAudioCost(estimate.value.cost, estimate.value.currency))

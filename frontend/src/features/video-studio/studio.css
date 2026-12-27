@@ -1,60 +1,61 @@
 .video-studio {
-  --vs-surface: #fff;
-  --vs-field: #f8fafc;
-  --vs-hover: #eef2f6;
-  --vs-ink: #111827;
-  --vs-muted: #5b6675;
-  --vs-line: #e5e7eb;
-  --vs-line-strong: #d1d5db;
-  --vs-accent: #0f766e;
-  --vs-accent-hover: #115e59;
-  --vs-soft: #ecfdf5;
-  --vs-soft-line: #a7f3d0;
-  --vs-active: #0369a1;
-  --vs-active-bg: #f0f9ff;
-  --vs-active-line: #bae6fd;
+  --vs-surface: var(--wb-surface, rgba(255, 255, 255, 0.88));
+  --vs-field: var(--wb-canvas, #ffffff);
+  --vs-hover: var(--wb-surface-hover, rgba(15, 23, 42, 0.045));
+  --vs-ink: var(--wb-ink, #0f172a);
+  --vs-muted: var(--wb-muted, #64748b);
+  --vs-line: var(--wb-border, rgba(15, 23, 42, 0.08));
+  --vs-line-strong: var(--wb-border-strong, rgba(15, 23, 42, 0.14));
+  --vs-accent: var(--wb-accent, #0d9488);
+  --vs-accent-hover: #0f766e;
+  --vs-soft: var(--wb-accent-soft, rgba(13, 148, 136, 0.1));
+  --vs-soft-line: var(--wb-accent-border, rgba(13, 148, 136, 0.32));
+  --vs-active: #0284c7;
+  --vs-active-bg: rgba(2, 132, 199, 0.1);
+  --vs-active-line: rgba(2, 132, 199, 0.3);
   --vs-queued: #526175;
-  --vs-queued-bg: #f1f5f9;
-  --vs-queued-line: #cbd5e1;
-  --vs-on-accent: #fff;
-  --vs-warn: #a45109;
-  --vs-warn-bg: #fffbeb;
-  --vs-warn-line: #fde68a;
-  --vs-error: #b91c1c;
-  --vs-error-bg: #fef2f2;
-  --vs-error-line: #fecaca;
-  --vs-film: #6f9293;
+  --vs-queued-bg: rgba(100, 116, 139, 0.1);
+  --vs-queued-line: rgba(100, 116, 139, 0.28);
+  --vs-on-accent: var(--wb-cta-ink, #ffffff);
+  --vs-warn: #b45309;
+  --vs-warn-bg: rgba(217, 119, 6, 0.1);
+  --vs-warn-line: rgba(217, 119, 6, 0.3);
+  --vs-error: #dc2626;
+  --vs-error-bg: rgba(220, 38, 38, 0.09);
+  --vs-error-line: rgba(220, 38, 38, 0.28);
+  --vs-film: #64748b;
   color: var(--vs-ink);
   font: inherit;
   font-size: .875rem;
   line-height: 1.55;
 }
-.dark .video-studio {
-  --vs-surface: #121a22;
-  --vs-field: #16202a;
-  --vs-hover: #21303f;
-  --vs-ink: #f1f5f9;
-  --vs-muted: #a9b6c5;
-  --vs-line: #2b3948;
-  --vs-line-strong: #3b4d60;
-  --vs-accent: #5eead4;
-  --vs-accent-hover: #2dd4bf;
-  --vs-soft: #153935;
-  --vs-soft-line: #27675f;
+.dark .video-studio,
+.us-app-root .video-studio {
+  --vs-surface: var(--wb-surface, rgba(17, 23, 35, 0.84));
+  --vs-field: var(--wb-canvas, #0f1522);
+  --vs-hover: var(--wb-surface-hover, rgba(255, 255, 255, 0.06));
+  --vs-ink: var(--wb-ink, #f8fafc);
+  --vs-muted: var(--wb-muted, #8b9bb4);
+  --vs-line: var(--wb-border, rgba(255, 255, 255, 0.08));
+  --vs-line-strong: var(--wb-border-strong, rgba(255, 255, 255, 0.15));
+  --vs-accent: var(--wb-accent, #2dd4bf);
+  --vs-accent-hover: #5eead4;
+  --vs-soft: var(--wb-accent-soft, rgba(45, 212, 191, 0.12));
+  --vs-soft-line: var(--wb-accent-border, rgba(45, 212, 191, 0.36));
   --vs-active: #7dd3fc;
-  --vs-active-bg: #172f42;
-  --vs-active-line: #285a78;
-  --vs-queued: #b6c2d1;
-  --vs-queued-bg: #25303d;
-  --vs-queued-line: #455468;
-  --vs-on-accent: #073632;
+  --vs-active-bg: rgba(56, 189, 248, 0.14);
+  --vs-active-line: rgba(56, 189, 248, 0.34);
+  --vs-queued: #94a3b8;
+  --vs-queued-bg: rgba(148, 163, 184, 0.12);
+  --vs-queued-line: rgba(148, 163, 184, 0.28);
+  --vs-on-accent: var(--wb-cta-ink, #04201d);
   --vs-warn: #fcd34d;
-  --vs-warn-bg: #382e20;
-  --vs-warn-line: #715c25;
+  --vs-warn-bg: rgba(251, 191, 36, 0.12);
+  --vs-warn-line: rgba(251, 191, 36, 0.32);
   --vs-error: #fca5a5;
-  --vs-error-bg: #3b2228;
-  --vs-error-line: #71363d;
-  --vs-film: #85a6a7;
+  --vs-error-bg: rgba(248, 113, 113, 0.13);
+  --vs-error-line: rgba(248, 113, 113, 0.32);
+  --vs-film: #64748b;
   color-scheme: dark;
 }
 .vs-workspace {
@@ -165,8 +166,9 @@
   text-decoration: none;
   transition: background-color .15s, border-color .15s;
 }
-.video-studio .vs-primary { background: var(--vs-accent); border: 1px solid transparent; color: var(--vs-on-accent); padding: 10px 16px; }
-.video-studio .vs-primary:not(:disabled):hover { background: var(--vs-accent-hover); }
+.video-studio .vs-primary { background: var(--wb-cta-bg, var(--vs-accent)); border: 0; border-radius: 12px; color: var(--wb-cta-ink, var(--vs-on-accent)); padding: 10px 16px; font-weight: 700; box-shadow: var(--wb-cta-shadow, none); transition: transform .14s ease, box-shadow .18s ease, background .18s ease, opacity .16s ease; }
+.video-studio .vs-primary:not(:disabled):hover { background: var(--wb-cta-hover, var(--vs-accent-hover)); transform: translateY(-0.5px); }
+.video-studio .vs-primary:disabled { box-shadow: none; }
 .video-studio .vs-button, .video-studio .vs-icon { background: var(--vs-surface); border: 1px solid var(--vs-line); color: var(--vs-ink); }
 .video-studio .vs-button { padding: 7px 12px; }
 .video-studio .vs-icon { width: 36px; flex: 0 0 auto; padding: 0; }
@@ -253,11 +255,11 @@
 .vs-filters button:hover { background: var(--vs-hover); color: var(--vs-ink); }
 .vs-filters button[aria-pressed=true] { background: var(--vs-soft); color: var(--vs-accent); }
 .vs-filter-note { flex-basis: 100%; color: var(--vs-muted); font-size: .6875rem; text-align: right; }
-.vs-empty, .vs-loading, .vs-filter-empty { border: 1px solid var(--vs-line); border-radius: 12px; background: var(--vs-surface); text-align: center; }
-.vs-empty { display: grid; justify-items: center; align-content: center; min-height: 370px; padding: 35px 20px; }
-.vs-film { margin-bottom: 15px; color: var(--vs-film); }
+.vs-empty, .vs-loading, .vs-filter-empty { border: 1px solid var(--vs-line); border-radius: 20px; background: var(--vs-surface); box-shadow: var(--wb-card-shadow, none); text-align: center; }
+.vs-empty { display: grid; justify-items: center; align-content: center; min-height: 440px; padding: 40px 24px; }
+.vs-film { margin-bottom: 15px; color: var(--vs-accent); opacity: 0.85; }
 .vs-empty > p { color: var(--vs-muted); margin-top: 5px; }
-.vs-example { max-width: 340px; margin-top: 23px; padding-top: 15px; border-top: 1px solid var(--vs-line); font-size: .8125rem; color: var(--vs-muted); text-wrap: pretty; }
+.vs-example { max-width: 380px; margin-top: 20px; padding: 14px 16px; border: 1px solid var(--vs-line); border-radius: 14px; background: var(--vs-field); font-size: .8125rem; color: var(--vs-muted); text-wrap: pretty; }
 .vs-example .vs-text { margin-top: 5px; }
 .vs-loading, .vs-filter-empty { padding: 40px 15px; color: var(--vs-muted); }
 .vs-loading div { margin: 0 auto 14px; width: 50px; height: 32px; border-radius: 4px; background: var(--vs-hover); }
@@ -269,11 +271,16 @@
 .vs-follow code { margin-top: 2px; }
 .vs-cards { --vs-gallery-columns: 3; --vs-gallery-gap: 14px; position: relative; display: grid; grid-template-columns: repeat(var(--vs-gallery-columns), minmax(0, 1fr)); align-items: start; gap: var(--vs-gallery-gap); list-style: none; padding: 0; }
 .vs-cards[data-layout=ready] { display: block; }
-.vs-card { align-self: start; width: 100%; min-width: 0; margin: 0; border: 1px solid var(--vs-line); border-radius: 14px; background: var(--vs-surface); overflow: hidden; overflow-wrap: anywhere; box-shadow: 0 1px 2px #0f172a0d; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.vs-card { align-self: start; width: 100%; min-width: 0; margin: 0; border: 1px solid var(--vs-line); border-radius: 16px; background: var(--vs-surface); overflow: hidden; overflow-wrap: anywhere; box-shadow: var(--wb-card-shadow, 0 8px 24px -14px rgba(0, 0, 0, 0.35)); transition: border-color .16s ease, box-shadow .18s ease, transform .16s ease; }
 .vs-cards[data-layout=ready] > .vs-card { position: absolute; }
-.vs-card:hover { border-color: var(--vs-line-strong); box-shadow: 0 8px 24px #0f172a14; transform: translateY(-1px); }
+.vs-card:hover { border-color: var(--vs-line-strong); box-shadow: 0 14px 32px -16px rgba(0, 0, 0, 0.55); transform: translateY(-1px); }
 .vs-card.is-tracked { border-color: var(--vs-accent); box-shadow: 0 0 0 2px var(--vs-soft); }
 .vs-card.is-failed { border-color: var(--vs-error-line); }
+.video-studio .vs-card-actions .vs-icon { width: 28px; min-height: 28px; border-color: transparent; background: var(--wb-surface-2, var(--vs-hover)); color: var(--vs-muted); border-radius: 8px; }
+.video-studio .vs-card-actions .vs-icon:hover:not(:disabled) { border-color: var(--vs-soft-line); background: var(--vs-soft); color: var(--vs-accent); }
+.vs-card-summary { margin: 0; font-size: .75rem; color: var(--vs-muted); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vs-card-body { display: grid; gap: 7px; padding: 11px 12px 12px; cursor: pointer; }
+.vs-gallery-scope-strip { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .video-studio .vs-card-stage { position: relative; display: block; width: 100%; aspect-ratio: 7 / 4; padding: 0; border-radius: 0; background: var(--vs-field); overflow: hidden; text-align: left; }
 .video-studio .vs-card-stage.is-portrait { aspect-ratio: 4 / 5; }
 .video-studio .vs-card-stage.is-square { aspect-ratio: 1; }

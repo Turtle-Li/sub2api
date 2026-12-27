@@ -285,7 +285,15 @@ export function acceptsVideoImage(blob: Blob): boolean {
   return blob.size > 0 && blob.size <= VIDEO_IMAGE_MAX_BYTES && imageTypes.has(blob.type)
 }
 
+const DIGITAL_ASSET_URI_RE = /^asset:\/\/[A-Za-z0-9._-]+(?:#[A-Za-z0-9._-]+)?$/
+
+export function isDigitalAssetURI(value: string): boolean {
+  const clean = String(value || '').trim()
+  return DIGITAL_ASSET_URI_RE.test(clean) && !clean.includes('..')
+}
+
 export function validateVideoImage(value: string): void {
+  if (isDigitalAssetURI(value)) return
   const prefix = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(value)
   if (!prefix) throw new TypeError('请选择 PNG、JPEG 或 WebP 原图，不支持图片链接。')
   const payload = value.slice(prefix[0].length)
@@ -304,12 +312,36 @@ export const videoReferenceTypes: Record<VideoReferenceKind, readonly string[]> 
   file: ['application/pdf'],
 }
 
-export function videoReferenceKind(value: string): VideoReferenceKind | '' {
+export function videoReferenceKindFromMime(mime?: string): VideoReferenceKind | '' {
+  const normalized = String(mime || '').trim().toLowerCase().split(';')[0]
+  if (!normalized) return ''
+  if (normalized.startsWith('image/')) return 'image'
+  if (normalized.startsWith('video/')) return 'video'
+  if (normalized.startsWith('audio/')) return 'audio'
+  if (normalized === 'application/pdf') return 'file'
+  return ''
+}
+
+export function videoReferenceKind(value: string, declaredMime?: string): VideoReferenceKind | '' {
+  if (isDigitalAssetURI(value)) {
+    const byMime = videoReferenceKindFromMime(declaredMime)
+    if (byMime) return byMime
+    const slot = value.includes('#') ? value.slice(value.indexOf('#') + 1).toLowerCase() : ''
+    if (slot.includes('video')) return 'video'
+    if (slot.includes('audio') || slot.includes('voice')) return 'audio'
+    if (slot === 'pdf' || slot === 'document') return 'file'
+    return 'image'
+  }
   const mime = /^data:([^;,]+);base64,/.exec(value)?.[1]
   return (Object.keys(videoReferenceTypes) as VideoReferenceKind[]).find(kind => videoReferenceTypes[kind].includes(mime || '')) || ''
 }
 
-export function validateVideoReference(value: string): void {
+export function validateVideoReference(value: string, declaredMime?: string): void {
+  if (isDigitalAssetURI(value)) {
+    const kind = videoReferenceKind(value, declaredMime)
+    if (!kind) throw new TypeError('无效的长期数字资产引用格式。')
+    return
+  }
   const kind = videoReferenceKind(value)
   if (!kind) throw new TypeError('参考素材须为本地 Base64 图片、MP4/WebM、MP3/WAV 或 PDF，不支持远程地址。')
   if (kind === 'image') { validateVideoImage(value); return }
