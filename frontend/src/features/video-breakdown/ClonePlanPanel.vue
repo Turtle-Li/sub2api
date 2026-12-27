@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { videoBreakdownAPI as api, type ClonePlan, type CloneRequest } from '@/api/videoBreakdown'
 import BreakdownShotCard from './BreakdownShotCard.vue'
+import BreakdownShotInspector from './BreakdownShotInspector.vue'
 
 const props = defineProps<{
   jobId: string
@@ -17,9 +18,13 @@ const fields = ['target_product', 'target_character', 'brand_tone'] as const
 const form = reactive<CloneRequest>({ style: 'faithful', use_source_video_ref: false })
 const busy = ref(false)
 const failed = ref(false)
+const activeIdx = ref(0)
 const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
-watch(form, () => { plan.value = undefined; failed.value = false })
+watch(form, () => { plan.value = undefined; failed.value = false; activeIdx.value = 0 })
+watch(plan, () => { activeIdx.value = 0 })
+
+const activeShot = computed(() => plan.value?.shots?.[activeIdx.value] ?? plan.value?.shots?.[0])
 
 async function generate() {
   if (busy.value || props.disabled) return
@@ -100,13 +105,24 @@ async function generate() {
         <span class="vb-chip vb-chip-accent">{{ t(`videoBreakdown.${plan.style}`) }}</span>
         <p>{{ plan.summary }}</p>
       </div>
-      <div class="vb-shot-grid">
-        <BreakdownShotCard
-          v-for="(shot, index) in plan.shots"
-          :key="shot.shot_id"
-          :shot="shot"
+      <div class="vb-master-detail">
+        <div class="vb-shot-list">
+          <BreakdownShotCard
+            v-for="(shot, index) in plan.shots"
+            :key="shot.shot_id"
+            :shot="shot"
+            :sheet="sheet"
+            :shot-index="index"
+            :total-shots="totalShots || plan.shots.length"
+            :active="activeIdx === index"
+            @select="activeIdx = index"
+          />
+        </div>
+        <BreakdownShotInspector
+          v-if="activeShot"
+          :shot="activeShot"
           :sheet="sheet"
-          :shot-index="index"
+          :shot-index="activeIdx"
           :total-shots="totalShots || plan.shots.length"
         />
       </div>

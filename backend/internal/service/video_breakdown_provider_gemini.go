@@ -13,7 +13,11 @@ func geminiBreakdown(ctx context.Context, p config.VideoBreakdownProviderConfig,
 		return nil, invalidBreakdownOutput
 	}
 	parts := []any{map[string]any{"inline_data": map[string]string{"mime_type": "video/mp4", "data": m.Analysis}}, map[string]string{"text": breakdownPrompt(m)}}
-	body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": parts}}, "generationConfig": map[string]any{"responseMimeType": "application/json", "temperature": 0}}
+	genCfg := map[string]any{"responseMimeType": "application/json", "temperature": 0}
+	if p.MediaResolution != "" {
+		genCfg["mediaResolution"] = "MEDIA_RESOLUTION_" + strings.ToUpper(p.MediaResolution)
+	}
+	body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": parts}}, "generationConfig": genCfg}
 	var result struct {
 		Candidates []struct {
 			Content struct {

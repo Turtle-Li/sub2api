@@ -53,6 +53,7 @@ type VideoBreakdownProviderConfig struct {
 	Priority               int      `json:"priority"`
 	FallbackTo             []string `json:"fallback_to"`
 	SupportsAudio          bool     `json:"supports_audio"`
+	MediaResolution        string   `json:"media_resolution"`
 	MaxDurationSeconds     int      `json:"max_duration_seconds"`
 	TimeoutSeconds         int      `json:"timeout_seconds"`
 	EstimatedCreditsPerMin float64  `json:"estimated_credits_per_min"`
@@ -142,6 +143,12 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 			p.BaseURL = c.PreprocessURL
 		}
 		if !breakdownEndpoint(p.BaseURL) || p.MaxDurationSeconds < 1 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 3600 || p.EstimatedCreditsPerMin < 0 {
+			return nil, invalidBreakdownConfig
+		}
+		p.MediaResolution = strings.ToLower(strings.TrimSpace(p.MediaResolution))
+		switch p.MediaResolution {
+		case "", "low", "medium", "high":
+		default:
 			return nil, invalidBreakdownConfig
 		}
 		switch p.Driver {

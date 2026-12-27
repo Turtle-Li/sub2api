@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { videoBreakdownAPI as api, type CanvasReceipt, type ClonePlan, type VideoBreakdownJob, type VideoBreakdownResult } from '@/api/videoBreakdown'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Icon from '@/components/icons/Icon.vue'
 import BreakdownShotCard from './BreakdownShotCard.vue'
+import BreakdownShotInspector from './BreakdownShotInspector.vue'
 import ClonePlanPanel from './ClonePlanPanel.vue'
 import BreakdownExport from './BreakdownExport.vue'
 
@@ -14,13 +16,15 @@ const tab = ref<typeof tabs[number]>('storyboard')
 const profile = computed(() => props.result.global_profile)
 const shots = computed(() => props.result.shots ?? [])
 const totalDurationMs = computed(() => shots.value.reduce((acc, s) => acc + Math.max(s.duration_ms || (s.end_ms - s.start_ms) || 1000, 1), 0))
-const activeShotId = ref<string | number | null>(null)
+const activeShotIndex = ref(0)
+const overviewOpen = ref(false)
 const sheet = computed(() => {
   const raw = props.job.contact_sheet_b64
   if (!raw) return ''
   if (/^data:image\/(jpeg|webp|png);base64,/.test(raw)) return raw
   return `data:image/${raw.startsWith('iVBOR') ? 'png' : raw.startsWith('UklGR') ? 'webp' : 'jpeg'};base64,${raw}`
 })
+const activeShot = computed(() => shots.value[activeShotIndex.value] ?? shots.value[0])
 const zoom = ref(false)
 const plan = shallowRef<ClonePlan>()
 const usePlan = ref(false)
@@ -31,17 +35,21 @@ const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
 watch(plan, next => { usePlan.value = !!next })
 watch([plan, usePlan, () => props.boardId], () => { receipt.value = undefined; failed.value = false })
+watch(() => props.job.job_id, () => { activeShotIndex.value = 0; overviewOpen.value = false })
 
 function shotDurationSec(durationMs: number, startMs: number, endMs: number) {
   const ms = durationMs > 0 ? durationMs : Math.max(0, endMs - startMs)
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-function focusShot(shotId: string | number) {
-  activeShotId.value = shotId
-  const el = document.getElementById(`vb-shot-${String(shotId)}`)
-  if (el && typeof el.scrollIntoView === 'function') {
-    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+function selectShot(index: number, scroll = false) {
+  activeShotIndex.value = index
+  if (scroll) {
+    const shot = shots.value[index]
+    const el = shot ? document.getElementById(`vb-shot-${String(shot.shot_id)}`) : null
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
   }
 }
 
@@ -106,21 +114,29 @@ async function send() {
   <p v-if="failed" class="vb-banner vb-banner-danger" role="alert">{{ t('videoBreakdown.importError') }}</p>
 
   <template v-if="tab === 'storyboard'">
-    <section class="vb-panel vb-overview">
+    <section class="vb-summary-bar">
+      <div class="vb-summary-main">
+        <span class="vb-hook-badge">{{ t('videoBreakdown.hook') }}</span>
+        <p class="vb-summary-hook" :title="profile.hook_0_3s">{{ profile.hook_0_3s }}</p>
+      </div>
+      <div class="vb-summary-meta">
+        <span class="vb-chip vb-chip-accent">{{ t('videoBreakdown.count', { n: shots.length }) }}</span>
+        <span v-if="shots.length" class="vb-chip">{{ (totalDurationMs / 1000).toFixed(1) }}s</span>
+        <span v-if="job.resolved_provider_id" class="vb-chip vb-chip-subtle">{{ job.resolved_provider_id }}</span>
+        <button v-if="sheet" type="button" class="vb-summary-btn" @click="zoom = true">
+          <Icon name="grid" size="xs" />
+          <span>{{ t('videoBreakdown.sheet') }}</span>
+        </button>
+        <button type="button" class="vb-summary-btn" :aria-expanded="overviewOpen" @click="overviewOpen = !overviewOpen">
+          <span>{{ t(overviewOpen ? 'common.collapse' : 'common.expand') }}</span>
+          <Icon :name="overviewOpen ? 'chevronUp' : 'chevronDown'" size="xs" />
+        </button>
+      </div>
+    </section>
+
+    <section v-if="overviewOpen" class="vb-panel vb-overview">
       <div class="vb-overview-main">
-        <div class="vb-overview-head">
-          <h2>{{ profile.category }}</h2>
-          <div class="vb-overview-pills">
-            <span class="vb-chip vb-chip-accent">{{ t('videoBreakdown.count', { n: shots.length }) }}</span>
-            <span v-if="shots.length" class="vb-chip">{{ (totalDurationMs / 1000).toFixed(1) }}s</span>
-          </div>
-        </div>
-
-        <div class="vb-hook-callout">
-          <span class="vb-callout-label">{{ t('videoBreakdown.hook') }}</span>
-          <p>{{ profile.hook_0_3s }}</p>
-        </div>
-
+        <h2>{{ profile.category }}</h2>
         <div class="vb-overview-notes">
           <div class="vb-note-block">
             <span class="vb-micro-label">{{ t('videoBreakdown.visual') }}</span>
@@ -131,7 +147,6 @@ async function send() {
             <p>{{ profile.audio_summary }}</p>
           </div>
         </div>
-
         <div v-if="profile.narrative_formula?.length" class="vb-formula-row">
           <span class="vb-micro-label">{{ t('videoBreakdown.formula') }}</span>
           <ol class="vb-formula-track">
@@ -142,22 +157,15 @@ async function send() {
           </ol>
         </div>
       </div>
-
       <button v-if="sheet" type="button" class="vb-sheet" @click="zoom = true">
         <img :src="sheet" :alt="t('videoBreakdown.sheet')" />
-        <span class="vb-sheet-overlay">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5M11 8v6M8 11h6" />
-          </svg>
-          <span>{{ t('videoBreakdown.sheet') }} · {{ t('videoBreakdown.zoom') }}</span>
-        </span>
+        <span class="vb-sheet-overlay">{{ t('videoBreakdown.sheet') }} · {{ t('videoBreakdown.zoom') }}</span>
       </button>
-
-      <BaseDialog v-if="zoom" :show="zoom" width="full" :title="t('videoBreakdown.sheet')" @close="zoom = false">
-        <img :src="sheet" class="w-full" :alt="t('videoBreakdown.sheet')" />
-      </BaseDialog>
     </section>
+
+    <BaseDialog v-if="zoom" :show="zoom" width="full" :title="t('videoBreakdown.sheet')" @close="zoom = false">
+      <img :src="sheet" class="w-full" :alt="t('videoBreakdown.sheet')" />
+    </BaseDialog>
 
     <div v-if="shots.length" class="vb-timeline" aria-label="Shot timeline">
       <div class="vb-timeline-track">
@@ -166,9 +174,9 @@ async function send() {
           :key="shot.shot_id"
           type="button"
           class="vb-tl-seg"
-          :class="{ 'is-active': activeShotId === shot.shot_id, 'has-dissolve': isDissolve(shot.transition_out) }"
+          :class="{ 'is-active': activeShotIndex === index, 'has-dissolve': isDissolve(shot.transition_out) }"
           :style="{ flexGrow: Math.max(shot.duration_ms || (shot.end_ms - shot.start_ms) || 1000, 500) }"
-          @click="focusShot(shot.shot_id)"
+          @click="selectShot(index, true)"
         >
           <span class="vb-tl-id">{{ String(index + 1).padStart(2, '0') }}</span>
           <span class="vb-tl-dur">{{ shotDurationSec(shot.duration_ms, shot.start_ms, shot.end_ms) }}</span>
@@ -177,16 +185,26 @@ async function send() {
       </div>
     </div>
 
-    <div class="vb-shot-grid">
-      <BreakdownShotCard
-        v-for="(shot, index) in shots"
-        :key="shot.shot_id"
-        :shot="shot"
+    <div class="vb-master-detail">
+      <div class="vb-shot-list">
+        <BreakdownShotCard
+          v-for="(shot, index) in shots"
+          :key="shot.shot_id"
+          :shot="shot"
+          :sheet="sheet"
+          :shot-index="index"
+          :total-shots="shots.length"
+          :active="activeShotIndex === index"
+          @select="selectShot(index)"
+        />
+      </div>
+
+      <BreakdownShotInspector
+        v-if="activeShot"
+        :shot="activeShot"
         :sheet="sheet"
-        :shot-index="index"
+        :shot-index="activeShotIndex"
         :total-shots="shots.length"
-        :active="activeShotId === shot.shot_id"
-        @select="activeShotId = shot.shot_id"
       />
     </div>
   </template>

@@ -216,6 +216,22 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 	}
 	remaining := max(0, s.cfg.DailyLimit-used)
 	estSec := int(math.Ceil(q.DurationSeconds)) + 15
+	roundQuote := func(rate float64, up bool) float64 {
+		if rate <= 0 {
+			return 0
+		}
+		raw := rate * q.DurationSeconds / 60
+		var v float64
+		if up {
+			v = math.Ceil(raw*10000) / 10000
+		} else {
+			v = math.Floor(raw*10000) / 10000
+		}
+		if v < 0.01 {
+			return 0.01
+		}
+		return v
+	}
 	return map[string]any{
 		"requested_model":        reqModel,
 		"resolved_provider_id":   p.ID,
@@ -223,8 +239,8 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 		"resolved_label":         p.Label,
 		"adapter_tier":           p.AdapterTier,
 		"supports_audio":         p.SupportsAudio,
-		"estimated_credits_min":  math.Floor(low*q.DurationSeconds/60*100) / 100,
-		"estimated_credits_max":  math.Ceil(high*q.DurationSeconds/60*100) / 100,
+		"estimated_credits_min":  roundQuote(low, false),
+		"estimated_credits_max":  roundQuote(high, true),
 		"daily_remaining":        remaining,
 		"remaining_today":        remaining,
 		"estimated_seconds":      estSec,

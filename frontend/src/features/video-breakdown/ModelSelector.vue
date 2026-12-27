@@ -5,6 +5,11 @@ import type { BreakdownModel } from '@/api/videoBreakdown'
 defineProps<{ models: BreakdownModel[] }>()
 const selected = defineModel<string>({ required: true })
 const { t } = useI18n()
+const rateFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
+
+function formatRate(value: number) {
+  return rateFormat.format(value)
+}
 </script>
 
 <template>
@@ -41,11 +46,12 @@ const { t } = useI18n()
               <strong>{{ model.label }}</strong>
               <small v-if="!model.available" class="vb-unavail-pill">{{ t('videoBreakdown.unavailable') }}</small>
             </span>
-            <span class="vb-model-rate">{{ t('videoBreakdown.rate', { n: model.estimated_credits_per_min }) }}</span>
+            <span v-if="model.estimated_credits_per_min > 0" class="vb-model-rate">
+              {{ t('videoBreakdown.rate', { n: formatRate(model.estimated_credits_per_min) }) }}
+            </span>
           </span>
           <span class="vb-model-tags">
             <span class="vb-tier-pill" :class="`is-${model.adapter_tier}`">{{ t(`videoBreakdown.${model.adapter_tier}`) }}</span>
-            <span v-if="model.driver === 'local_mlx'" class="vb-tier-pill is-local">{{ t('videoBreakdown.local') }}</span>
             <span v-if="model.supports_audio" class="vb-audio-pill" :title="t('videoBreakdown.audio')">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" :aria-label="t('videoBreakdown.audio')">
                 <title>{{ t('videoBreakdown.audio') }}</title>

@@ -9,6 +9,7 @@ import ModelSelector from './ModelSelector.vue'
 const props = defineProps<{ caps: BreakdownCapabilities }>()
 const emit = defineEmits<{ created: [job: VideoBreakdownJob]; remaining: [count: number] }>()
 const { t } = useI18n()
+const numFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 const model = ref(props.caps.models.some(m => m.available && m.id === props.caps.default_model) ? props.caps.default_model : 'auto')
 const detector = ref<Detector>('histogram')
 const transcribe = ref(props.caps.use_media_tools_asr)
@@ -150,16 +151,8 @@ async function submit() {
         <div class="vb-control-row">
           <span class="vb-control-label">{{ t('videoBreakdown.detector') }}</span>
           <div class="vb-seg vb-seg-sm" role="group" :aria-label="t('videoBreakdown.detector')">
-            <button
-              type="button"
-              :aria-pressed="detector === 'histogram'"
-              @click="detector = 'histogram'"
-            >{{ t('videoBreakdown.histogram') }}</button>
-            <button
-              type="button"
-              :aria-pressed="detector === 'content'"
-              @click="detector = 'content'"
-            >{{ t('videoBreakdown.content') }}</button>
+            <button type="button" :aria-pressed="detector === 'histogram'" @click="detector = 'histogram'">{{ t('videoBreakdown.histogram') }}</button>
+            <button type="button" :aria-pressed="detector === 'content'" @click="detector = 'content'">{{ t('videoBreakdown.content') }}</button>
           </div>
         </div>
 
@@ -174,7 +167,7 @@ async function submit() {
 
       <div v-if="quote" class="vb-estimate" role="status">
         <div class="vb-estimate-top">
-          <strong>{{ t('videoBreakdown.estimate', { min: quote.estimated_credits_min, max: quote.estimated_credits_max, s: quote.estimated_seconds_hint }) }}</strong>
+          <strong>{{ t('videoBreakdown.estimate', { min: numFormat.format(quote.estimated_credits_min), max: numFormat.format(quote.estimated_credits_max), s: quote.estimated_seconds_hint }) }}</strong>
           <span class="vb-estimate-pill">{{ t('videoBreakdown.freeQuote') }}</span>
         </div>
         <small>{{ quote.resolved_label }}</small>
