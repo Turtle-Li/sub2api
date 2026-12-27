@@ -83,6 +83,9 @@ func TestSeedanceRecoveryAndManualHandoff(t *testing.T) {
 				cat.Groups = plugin.JSON(b.Groups)
 			}
 			p, z := recoveryProposal(t, v, cat, obs)
+			if !slices.Contains(z.Model.Tags, "最高4K") || slices.Contains(z.Model.Tags, "最高720P") || !strings.Contains(z.Model.Best, fourK) {
+				t.Fatalf("restored metadata: %v %q", z.Model.Tags, z.Model.Best)
+			}
 			if *calls != 1 || p.Action != "upsert_model" || z.Model.Min != 5 || len(z.Model.ArchivedResolutions) != 0 || !slices.Equal(z.Model.Res, []string{"720p", "1080p", "4k"}) || !strings.Contains(p.Diff, "4–30 秒 → 5–30 秒") || !strings.Contains(p.Diff, "恢复启用") {
 				t.Fatalf("calls=%d action=%s reason=%s diff=%s", *calls, p.Action, p.Reason, p.Diff)
 			}
@@ -93,6 +96,9 @@ func TestSeedanceRecoveryAndManualHandoff(t *testing.T) {
 			}
 			if !priceAt(z.Updates[0].Tiers, z.Model, "720p").HasPerSec() {
 				t.Fatalf("ramp not restored: %v", z.Updates)
+			}
+			if _, ok := v.StripOptionalDecreases(p, cat); ok || *calls != 1 {
+				t.Fatal("restoring the old ramp at 5s still discounts every common duration")
 			}
 		})
 	}
@@ -273,17 +279,68 @@ func TestSpikeArbitrationControls(t *testing.T) {
 
 func TestFlagshipSpikeRepricesAboveFloor(t *testing.T) {
 	b, _ := approved()
+	b.Model.Tags = []string{"人工保留标签"}
 	x := &b.SKUs[0]
 	x.Cost, x.Low, x.High = "0.28", "0.14", "0.90"
 	v, calls := mockAIPlugin(t, arbitration("remediate_spec", nil, []string{x.ID}))
 	cat, obs := recoveryObservations(t, v, b, []offer{{Name: x.ID, Unit: "second", Price: 0.56, Description: "0 视频", Groups: []string{"default"}}})
 	obs[0].PriceSpike = true
 	p, z := recoveryProposal(t, v, cat, obs)
+	if !slices.Equal(z.Model.Tags, b.Model.Tags) || z.Model.Best != b.Model.Best {
+		t.Fatal("arbitration-only edit changed metadata")
+	}
 	if *calls != 1 || !slices.Equal(p.ApprovedSpikeSKUs, []string{x.ID}) || p.Mode != "l2" || !strings.Contains(p.Summary, "暴涨复核放行") || !strings.Contains(string(plugin.JSON(p.View)), "暴涨复核放行") || len(z.SKUs) != 1 {
 		t.Fatalf("bad approval %s %s", p.Action, p.Reason)
 	}
 	s := z.SKUs[0]
 	if rat(s.Cost).Cmp(rat("0.56")) != 0 || rat(s.Low).Cmp(rat("0.28")) != 0 || rat(s.High).Cmp(rat("1.12")) != 0 || rat(z.Updates[0].Tiers[s.Res]).Cmp(rat("0.728")) < 0 {
 		t.Fatalf("cost/floor: %s", p.Video)
+	}
+}
+
+func TestNonAIRestoreRefreshesFinalMetadata(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.36", "1080p": "0.54", "4k": "0.72"}, "720p")
+	at := time.Now().UTC().Add(-time.Hour)
+	b.Model.ArchivedResolutions = map[string]time.Time{"1080p": at, "4k": at}
+	rows := []offer{channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.20"), channel(&b, "cc-sd2.6-1080", "1080p", "all", "second", "0.30"), channel(&b, "cc-sd2.6-4k", "4k", "all", "second", "0.40")}
+	archiveSKUs(b.SKUs, b.Model.ArchivedResolutions)
+	v, calls := mockAIPlugin(t, arbitration("escalate", nil, nil))
+	cat, obs := recoveryObservations(t, v, b, rows)
+	p, z := recoveryProposal(t, v, cat, obs)
+	if *calls != 0 || p.Kind != "档位恢复" || !slices.Contains(z.Model.Tags, "最高4K") || slices.Contains(z.Model.Tags, "最高720P") || !strings.Contains(z.Model.Best, fourK) {
+		t.Fatalf("%d calls: %s %+v", *calls, p.Reason, z.Model)
+	}
+}
+
+func TestDecisionEditMatrix(t *testing.T) {
+	for _, decision := range []string{"keep_quarantined", "remediate_spec", "adopt_manual_card", "escalate", "defer_additions"} {
+		r := arbitration(decision, []string{}, []string{})
+		switch decision {
+		case "keep_quarantined":
+			r.KeepQuarantinedSKUs = []string{"private-id"}
+		case "remediate_spec":
+			r.AllowSpikeSKUs = []string{"private-id"}
+		case "defer_additions":
+			r.DropIncompatibleAdditions = []string{"new"}
+		}
+		if _, err := parseRemediationJSON(string(plugin.JSON(r))); err != nil {
+			t.Fatalf("%s: %v", decision, err)
+		}
+		blank := r
+		blank.DisableSKUs = []string{" "}
+		if _, err := parseRemediationJSON(string(plugin.JSON(blank))); err == nil {
+			t.Fatalf("%s silently dropped a blank edit", decision)
+		}
+		r.KeepQuarantinedSKUs = []string{"private-id"}
+		if decision == "keep_quarantined" {
+			r.AllowSpikeSKUs = []string{"other-id"}
+		}
+		_, err := parseRemediationJSON(string(plugin.JSON(r)))
+		if err == nil || strings.Contains(err.Error(), "private-id") {
+			t.Fatalf("unsafe %s: %v", decision, err)
+		}
+		if decision != "remediate_spec" && !strings.Contains(err.Error(), `unexpected arbitration edits decision="`+decision+`" keep=1 allow=`) {
+			t.Fatal(err)
+		}
 	}
 }

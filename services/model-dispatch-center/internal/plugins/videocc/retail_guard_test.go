@@ -1,0 +1,191 @@
+package videocc
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+func TestRetailCurveAndSupplyModes(t *testing.T) {
+	for _, tc := range []struct {
+		sec, req bool
+		baseline Price
+		want     []string
+	}{
+		{false, false, Price{}, nil},
+		{true, false, Price{}, []string{"per_second"}},
+		{false, true, Price{}, []string{"base_plus_second"}},
+		{true, true, Price{Base: "1", Step: "0.05"}, []string{"base_plus_second"}},
+		{true, true, Price{PerSec: "0.29"}, []string{"per_second", "hybrid_ramp"}},
+	} {
+		if got := allowedPricingModes(tierSupply{SecFull: tc.sec, ReqFull: tc.req}, tc.baseline); !slices.Equal(got, tc.want) {
+			t.Fatalf("%+v: %v", tc, got)
+		}
+	}
+	for _, bad := range []Price{
+		{Base: "1.44", Step: "0.39", Min: 5},
+		{PerSec: "0.29", Base: "1.45", Step: "0.10", Min: 5},
+		{PerSec: "0.29", Base: "6.20", Step: "0.10", Min: 5},
+		{PerSec: "0.29", Base: "7", Step: "0.10", Min: 5},
+		{PerSec: "0.29", Base: "3", Step: "0.29", Min: 5},
+	} {
+		if validateRetailCurve(bad, 5, 30) {
+			t.Fatalf("invalid curve accepted: %+v", bad)
+		}
+	}
+	if !validateRetailCurve(Price{PerSec: "0.29", Base: "6.19", Step: "0.10", Min: 5}, 5, 30) {
+		t.Fatal("true crossover rejected")
+	}
+}
+
+func TestRampOriginAndNoOpCooldown(t *testing.T) {
+	v := &Plugin{}
+	b := legacy("seedance-2.6", "base_plus_second", 0, map[string]N{"720p:base": "8.1", "720p:step": "0.13"}, "720p")
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	z := Payload{Model: b.Model, SKUs: b.SKUs, Dry: true}
+	z.Model.Min = 5
+	key := b.Model.ID + ":720p"
+	p := plugin.Proposal{Domain: v.Domain(), Action: "upsert_model", Before: plugin.JSON(b), Risk: plugin.L2, Mode: "l2", Observations: []plugin.Observation{{Model: b.Model.ID, Tier: key}}}
+	if _, err := v.tariffs(t.Context(), &p, &z, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(z.Updates[0].Tiers) != 0 || !p.Observations[0].Lower || p.RepriceReasons[key] != "min_seconds_shift" || !slices.Equal(p.RetailTiers, []string{key}) {
+		t.Fatalf("missed implicit change %+v %v", p, z.Updates)
+	}
+	p.Video = plugin.JSON(z)
+	c := plugin.MainCatalog{Registry: plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}), Groups: plugin.JSON(b.Groups)}
+	if _, ok := v.StripOptionalDecreases(p, c); ok {
+		t.Fatal("implicit ramp decrease survived fallback")
+	}
+	z.Model = b.Model
+	z.Updates[0].Tiers = map[string]N{"720p:base": "8.0", "720p:step": "0.13"}
+	p.Video = plugin.JSON(z)
+	p.RepriceReasons[key] = "overprice_or_drop"
+	if _, ok := v.StripOptionalDecreases(p, c); ok {
+		t.Fatal("empty repricing survived fallback")
+	}
+	// Reinstating keys must not hide an unrelated structural edit or a required increase.
+	z.Model.Max = 29
+	z.SKUs = slices.Clone(z.SKUs)
+	z.SKUs[0].Max = 29
+	p.Video = plugin.JSON(z)
+	alt, ok := v.StripOptionalDecreases(p, c)
+	if !ok || len(alt.RetailTiers) > 0 || alt.Observations[0].Lower || !p.Observations[0].Lower || !strings.Contains(alt.Diff, "29") {
+		t.Fatalf("lost structural edit %t %s", ok, alt.Diff)
+	}
+	z.Updates[0].Tiers = map[string]N{"720p:base": "8.1", "720p:step": "2.1"}
+	p.Video = plugin.JSON(z)
+	if v.CheckPlan(p, "1") == nil {
+		t.Fatal("invalid final managed ramp accepted")
+	}
+}
+
+func testPricingAdvisor(t *testing.T, reply pricingTierOutput, inspect func(pricingAdvisorRequest)) Analyzer {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var envelope struct{ Messages []struct{ Content string } }
+		var req pricingAdvisorRequest
+		if json.NewDecoder(r.Body).Decode(&envelope) != nil || len(envelope.Messages) != 2 || json.Unmarshal([]byte(envelope.Messages[1].Content), &req) != nil || len(req.Tiers) != 1 {
+			t.Error("bad pricing request")
+			return
+		}
+		inspect(req)
+		content := plugin.JSON(pricingAdvisorResponse{Tiers: []pricingTierOutput{reply}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(content)}}}})
+	}))
+	t.Cleanup(s.Close)
+	return Analyzer{Base: s.URL, Model: "test", HTTP: s.Client(), PricingAdvisorEnabled: true}
+}
+
+func TestSeedanceAdvisorRecovery(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p:base": "7.6", "720p:step": "0.12"}, "720p")
+	b.Model.Min = 5
+	channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.16")
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	b.SKUs[0].Status = "disabled"
+	for _, reply := range []pricingTierOutput{
+		{Resolution: "720p", Mode: "base_plus_second", Base: "1.44", Step: "0.39"},
+		{Resolution: "720p", Mode: "per_second", PerSec: "0.27", Step: "0.01"},
+		{Resolution: "720p", Mode: "hybrid_ramp", PerSec: "0.27", Base: "8.20", Step: "0.01"},
+	} {
+		v := &Plugin{AI: testPricingAdvisor(t, reply, func(req pricingAdvisorRequest) {
+			x := req.Tiers[0]
+			if !slices.Equal(x.AllowedModes, []string{"per_second", "hybrid_ramp"}) || x.RepriceReason != "per_sec_recovered" || x.TargetMaxMarkup != "" || x.PerSecondCeiling != "0.29" {
+				t.Errorf("bad input %+v", x)
+			}
+		})}
+		z := Payload{Model: b.Model, SKUs: slices.Clone(b.SKUs)}
+		z.SKUs[0].Status = "active"
+		p := plugin.Proposal{Observations: []plugin.Observation{{Tier: "seedance-2.6:720p"}}}
+		note, err := v.tariffs(t.Context(), &p, &z, b)
+		if err != nil || !strings.Contains(note, "回退") || len(z.Updates) != 1 {
+			t.Fatalf("expected fallback, %s %v", note, err)
+		}
+		price := priceAt(z.Updates[0].Tiers, z.Model, "720p")
+		if price.Shape() != "per_second" || price.PerSec != "0.29" || price.atRat(30).Cmp(rat("8.70")) != 0 || !p.Observations[0].Lower || p.RepriceReasons["seedance-2.6:720p"] != "per_sec_recovered" {
+			t.Fatalf("bad recovery %+v %+v", price, p)
+		}
+	}
+}
+
+func TestCooldownPreservesMandatoryGroupPrice(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p:base": "8.1", "720p:step": "0.13"}, "720p")
+	sec := channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.16")
+	req := channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	b.SKUs[0].Status = "disabled"
+	g := b.Groups[0]
+	g.ID = 51
+	g.Cards = slices.Clone(g.Cards)
+	g.Cards[0].Tiers = map[string]N{"720p": "0.10"}
+	b.Groups = append(b.Groups, g)
+	v, calls := mockAIPlugin(t, arbitration("escalate", nil, nil))
+	cat, obs := recoveryObservations(t, v, b, []offer{sec, req})
+	p, _ := recoveryProposal(t, v, cat, obs)
+	alt, ok := v.StripOptionalDecreases(p, cat)
+	var z Payload
+	if !ok || *calls != 0 || json.Unmarshal(alt.Video, &z) != nil || len(z.Updates) != 2 || len(z.Updates[0].Tiers) != 0 || z.Updates[1].Tiers["720p"] != "0.29" || len(alt.RepriceReasons) != 1 || alt.RepriceReasons["seedance-2.6:720p#51"] != "floor_guard" || !slices.Equal(alt.RetailTiers, []string{"seedance-2.6:720p"}) || alt.Observations[0].Lower {
+		t.Fatalf("mandatory update lost: %v %v %v %s", ok, p.RepriceReasons, alt.RepriceReasons, alt.Video)
+	}
+}
+
+func TestAdvisorRequestGuards(t *testing.T) {
+	b := legacy("seedance-2.6", "base_plus_second", 0, map[string]N{"720p:base": "9", "720p:step": "0.05"}, "720p")
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	z := Payload{Model: b.Model, SKUs: b.SKUs}
+	z.Model.Min = 5
+	base, err := deterministicTierTarget(Rules{}, z, "720p", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ reason, perSec, step, want string }{
+		{"new_tier", "0.20", "0.10", "invalid tariff shape"},
+		{"new_tier", "", "0.26", "overpriced"},
+		{"per_sec_recovered", "", "0.10", "optimization increased"},
+		{"overprice_or_drop", "", "0.10", "optimization increased"},
+		{"overprice_or_drop", "", "0.09", ""}, // 10.30 = old 9 + (30-4)*0.05
+	} {
+		a := testPricingAdvisor(t, pricingTierOutput{Resolution: "720p", Mode: "base_plus_second", PerSec: tc.perSec, Base: "8.05", Step: tc.step}, func(req pricingAdvisorRequest) {
+			x := req.Tiers[0]
+			if x.TargetMaxMarkup == "" || x.PerSecondCeiling != "" || x.CurrentMin != 4 {
+				t.Errorf("bad request-only input %+v", x)
+			}
+		})
+		groups := []pricingGroup{{current: map[string]Price{"720p": priceAt(b.Groups[0].Cards[0].Tiers, b.Model, "720p")}, reasons: map[string]string{"720p": tc.reason}}}
+		advise := func(modes map[string][]string) error {
+			_, err := a.advisePricing(t.Context(), z, b, "1", Rules{}, z.Model.Res, modes, groups, map[string]Price{"720p": base})
+			return err
+		}
+		if err := advise(nil); err == nil || !strings.Contains(err.Error(), "no allowed modes") {
+			t.Fatalf("empty modes: %v", err)
+		}
+		err := advise(map[string][]string{"720p": {"base_plus_second"}})
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}

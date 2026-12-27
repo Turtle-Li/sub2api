@@ -132,20 +132,27 @@ type CardView struct {
 	Attention []string  `json:"attention,omitempty"`
 }
 
+// CooldownFallback can remove optional discounts without recompilation or AI.
+type CooldownFallback interface {
+	StripOptionalDecreases(Proposal, MainCatalog) (Proposal, bool)
+}
+
 type Proposal struct {
-	HoldUntilChange                    bool            `json:",omitempty"`
-	QuarantinedSKUs, ApprovedSpikeSKUs []string        `json:",omitempty"`
-	BatchID, Diff, Reason              string          `json:",omitempty"`
-	RetailTiers                        []string        `json:",omitempty"`
-	LadderTiers                        []string        `json:",omitempty"`
-	PureArchive                        bool            `json:",omitempty"`
-	Remediated                         bool            `json:",omitempty"`
-	Deferred                           bool            `json:",omitempty"`
-	Required                           int             `json:",omitempty"`
-	IntentID                           int64           `json:",omitempty"`
-	Kind, StructureHash, CostHash      string          `json:",omitempty"`
-	Before                             json.RawMessage `json:",omitempty"`
-	View                               *CardView       `json:",omitempty"`
+	AIBlocked                          bool              `json:"-"` // transient scheduling hint, never an arbitration decision
+	RepriceReasons                     map[string]string `json:",omitempty"`
+	HoldUntilChange                    bool              `json:",omitempty"`
+	QuarantinedSKUs, ApprovedSpikeSKUs []string          `json:",omitempty"`
+	BatchID, Diff, Reason              string            `json:",omitempty"`
+	RetailTiers                        []string          `json:",omitempty"`
+	LadderTiers                        []string          `json:",omitempty"`
+	PureArchive                        bool              `json:",omitempty"`
+	Remediated                         bool              `json:",omitempty"`
+	Deferred                           bool              `json:",omitempty"`
+	Required                           int               `json:",omitempty"`
+	IntentID                           int64             `json:",omitempty"`
+	Kind, StructureHash, CostHash      string            `json:",omitempty"`
+	Before                             json.RawMessage   `json:",omitempty"`
+	View                               *CardView         `json:",omitempty"`
 	ID, Domain, Action, Mode           string
 	Observations                       []Observation
 	Risk                               RiskLevel

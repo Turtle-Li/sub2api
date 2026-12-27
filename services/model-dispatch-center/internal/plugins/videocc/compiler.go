@@ -135,8 +135,9 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			err = policyReason("%s", msg)
 		}
-		if errors.Is(err, errPolicy) && !hasRawL3 {
-			if !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && v.AI.Base != "" && v.AI.Model != "" && v.AI.HTTP != nil {
+		canRemediate := !hasRawL3 && !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && id != wanID
+		if errors.Is(err, errPolicy) && canRemediate {
+			if v.AI.Base != "" && v.AI.Model != "" && v.AI.HTTP != nil {
 				if caps == nil {
 					if a, e := v.Main.GetCapabilities(ctx); e == nil {
 						caps = &a
@@ -158,7 +159,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 		}
 		if errors.Is(err, errPolicy) {
-			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err)}
+			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err), AIBlocked: canRemediate || p.AIBlocked}
 		} else if err != nil {
 			return nil, err
 		}
@@ -305,6 +306,7 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 			x.Spec = t
 		} else {
 			x, err = v.AI.extract(ctx, text.String(), t, c)
+			p.AIBlocked = errors.Is(err, errPolicy)
 		}
 		if err != nil {
 			if errors.Is(err, errPolicy) {
@@ -406,7 +408,6 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 				}
 			}
 		}
-		metadata(&m)
 	}
 	m.ArchivedResolutions = maps.Clone(m.ArchivedResolutions)
 	if len(restored) > 0 {
@@ -500,12 +501,23 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 			}
 		}
 	}
-	if !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res) {
+	repair := !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res)
+	if repair {
 		if e := enforceFamily(&m); e != nil {
 			return p, e
 		}
-		metadata(&m)
 		p.Kind = "规格修复"
+	}
+	// MergeModelSpec already refreshed additions against the final resolution set.
+	refresh := len(restored) > 0 || adj != nil && (m.Min != b.Model.Min || m.Max != b.Model.Max || m.Videos != b.Model.Videos || !slices.Equal(m.Res, b.Model.Res))
+	if repair || refresh && len(additions) == 0 {
+		metadata(&m)
+	}
+	if repair || refresh || len(additions) > 0 {
+		ordered := tierOrder(nil, m.Res)
+		if len(ordered) == 0 || !slices.Contains(m.Tags, "最高"+strings.ToUpper(ordered[len(ordered)-1])) || strings.Contains(m.Best, fourK) != slices.Contains(m.Res, "4k") {
+			return p, policyReason("模型 %s 的最高分辨率标签或 4K 提示与最终档位不一致。", m.ID)
+		}
 	}
 	slices.SortFunc(payload.SKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
 	payload.Model = m

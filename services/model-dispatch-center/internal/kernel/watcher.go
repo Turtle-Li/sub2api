@@ -251,11 +251,8 @@ func (k *Kernel) drain(ctx context.Context, src plugin.Source) error {
 				continue
 			}
 			if errors.Is(e, store.Conflict) {
-				why := "版本或状态冲突，稍后重新规划。"
-				if len(p.RetailTiers) > 0 {
-					why = "版本、状态或售价冷却期冲突，同档调价须间隔 24 小时，零售降价须间隔 7 天。"
-				}
-				if e = retry(why); e != nil {
+				// Publish handles price cooldowns separately; only CAS conflicts retry here.
+				if e = retry("版本或状态冲突，稍后重新规划。"); e != nil {
 					return e
 				}
 				continue

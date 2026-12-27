@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -32,8 +33,15 @@ func MatchSpikeDecision(tx *sql.Tx, source, key, ec, cap string, eligible bool) 
 		return false, err
 	}
 	var d spikeDecision
-	if eligible && json.Unmarshal([]byte(raw), &d) == nil && d.Decision == "keep_quarantined" && d.EC == ec && (d.Cap == "" || d.Cap == cap) {
-		return true, nil
+	if eligible && json.Unmarshal([]byte(raw), &d) == nil && d.Decision == "keep_quarantined" && d.EC == ec {
+		if d.Cap == "" || d.Cap == cap {
+			return true, nil
+		}
+		if !strings.HasPrefix(d.Cap, "cap2:") && strings.HasPrefix(cap, "cap2:") {
+			d.Cap = cap
+			err = one(tx.Exec(`UPDATE meta SET value=? WHERE key=?`, string(plugin.JSON(d)), spikeKey(source, key)))
+			return err == nil, err
+		}
 	}
 	_, err = tx.Exec(`DELETE FROM meta WHERE key=?`, spikeKey(source, key))
 	return false, err

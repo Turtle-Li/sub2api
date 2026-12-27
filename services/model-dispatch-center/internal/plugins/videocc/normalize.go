@@ -447,7 +447,11 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 			x.Cost = ""
 			// A sibling approval may change the registered spec or tariff without
 			// changing this offer. Reset stability, but not its quarantine decision.
-			o.Capability = plugin.Hash(plugin.JSON([]any{mergedDescriptions[id], row.material, row.Unit, row.Billing, psUnit}))
+			if known {
+				o.Capability = "cap2:" + plugin.Hash(plugin.JSON([]any{x.Res, material, x.Unit, row.Unit, row.Billing, psUnit, skuMin, skuMax, durationOK, unfamiliar(row.Description), descSec, descReq}))
+			} else {
+				o.Capability = plugin.Hash(plugin.JSON([]any{mergedDescriptions[id], row.material, row.Unit, row.Billing, psUnit}))
+			}
 			o.Policy = plugin.Hash(plugin.JSON([]any{x, m}))
 			out = append(out, o)
 		}

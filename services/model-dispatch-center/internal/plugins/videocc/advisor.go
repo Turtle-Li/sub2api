@@ -12,12 +12,16 @@ import (
 )
 
 type pricingAdvisorTierInput struct {
-	Resolution     string             `json:"resolution"`
-	AllowedModes   []string           `json:"allowed_modes"`
-	AvailableSKUs  []pricingSKUDetail `json:"available_skus"`
-	CurrentTariff  *pricingTierOutput `json:"current_tariff,omitempty"`
-	BaselineTariff pricingTierOutput  `json:"baseline_tariff"`
-	CostCurve      map[string]string  `json:"best_cost_by_seconds"`
+	RepriceReason    string             `json:"reprice_reason"`
+	TargetMaxMarkup  string             `json:"target_max_duration_markup_rate,omitempty"`
+	PerSecondCeiling N                  `json:"per_second_ceiling,omitempty"`
+	CurrentMin       int                `json:"current_min_seconds,omitempty"`
+	Resolution       string             `json:"resolution"`
+	AllowedModes     []string           `json:"allowed_modes"`
+	AvailableSKUs    []pricingSKUDetail `json:"available_skus"`
+	CurrentTariff    *pricingTierOutput `json:"current_tariff,omitempty"`
+	BaselineTariff   pricingTierOutput  `json:"baseline_tariff"`
+	CostCurve        map[string]string  `json:"best_cost_by_seconds"`
 }
 
 type pricingSKUDetail struct {
@@ -36,7 +40,6 @@ type pricingAdvisorRequest struct {
 	MinFactor        string                    `json:"min_effective_factor"`
 	FloorMarkup      string                    `json:"floor_markup_rate"`
 	TargetBaseMarkup string                    `json:"target_base_markup_rate"`
-	TargetMaxMarkup  string                    `json:"target_max_duration_markup_rate"`
 	Tiers            []pricingAdvisorTierInput `json:"tiers"`
 }
 
@@ -85,7 +88,7 @@ func sampleSeconds(minSec, maxSec int) []int {
 
 func normalizeMoneyN(raw string) (N, bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "0" || raw == "0.00" {
+	if raw == "" || raw == "0" || strings.HasPrefix(raw, "0.") && len(raw) > 2 && strings.Trim(raw[2:], "0") == "" {
 		return "", true
 	}
 	n := N(raw)
@@ -99,13 +102,17 @@ func normalizeMoneyN(raw string) (N, bool) {
 	return N(rat(n).FloatString(2)), true
 }
 
-func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, factor N, rules Rules, targetRes []string, allowedModes map[string][]string, groupCurrents []map[string]Price, baselines map[string]Price) (pricingAdvice, error) {
+type pricingGroup struct {
+	current map[string]Price
+	reasons map[string]string
+}
+
+func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, factor N, rules Rules, targetRes []string, allowedModes map[string][]string, groups []pricingGroup, baselines map[string]Price) (pricingAdvice, error) {
 	if !a.PricingAdvisorEnabled || a.Base == "" || a.Model == "" || a.HTTP == nil || len(targetRes) == 0 {
 		return pricingAdvice{}, errors.New("pricing advisor disabled")
 	}
-	var current map[string]Price
-	if len(groupCurrents) > 0 {
-		current = groupCurrents[0]
+	if !plugin.Positive(factor) {
+		return pricingAdvice{}, errors.New("invalid pricing factor")
 	}
 	m := z.Model
 	orderedAll := tierOrder(nil, m.Res)
@@ -116,7 +123,6 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		MinFactor:        string(factor),
 		FloorMarkup:      string(rules.Floor()),
 		TargetBaseMarkup: string(rules.Default()),
-		TargetMaxMarkup:  string(rules.MaxDur()),
 	}
 	samples := sampleSeconds(m.Min, m.Max)
 	for _, res := range orderedAll {
@@ -126,7 +132,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		tier := tierPayload(z, res, b)
 		modes := allowedModes[res]
 		if len(modes) == 0 {
-			modes = []string{"per_second", "base_plus_second", "hybrid_ramp"}
+			return pricingAdvice{}, fmt.Errorf("no allowed modes for %s", res)
 		}
 		tIn := pricingAdvisorTierInput{
 			Resolution:     res,
@@ -134,9 +140,23 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 			BaselineTariff: priceToOutput(res, baselines[res]),
 			CostCurve:      map[string]string{},
 		}
-		if cur, ok := current[res]; ok && cur.Valid() {
-			co := priceToOutput(res, cur)
-			tIn.CurrentTariff = &co
+		if len(modes) == 1 && modes[0] == "base_plus_second" {
+			tIn.TargetMaxMarkup = string(rules.MaxDur())
+		}
+		if sup := analyzeTierSupply(tier, res); sup.SecFull {
+			tIn.PerSecondCeiling = rules.calcPerSec(sup.WorstSec.Cost, factor, res, m.Min, m.Max)
+		}
+		for _, g := range groups {
+			if reason := g.reasons[res]; reason != "" {
+				tIn.RepriceReason = reason
+				if cur := g.current[res]; cur.Valid() {
+					co := priceToOutput(res, cur)
+					tIn.CurrentTariff, tIn.CurrentMin = &co, cur.Min
+				}
+				if optionalDecrease(reason) {
+					break
+				}
+			}
 		}
 		for _, x := range tier.SKUs {
 			if x.Model == m.ID && x.Res == res && live(x) {
@@ -185,12 +205,14 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		"Design retail tariffs for the requested video resolution tiers based ONLY on the structured JSON facts provided.",
 		"Hard business & mathematical rules (all verified deterministically after your response):",
 		"1. NEVER lose money or drop below the hard markup floor: at min_effective_factor, for EVERY duration s in [min_seconds, max_seconds], sale(s) * min_effective_factor >= (1 + floor_markup_rate) * worst_best_upstream_cost(s).",
-		"2. Target ~80%-100%+ markup for standard durations; longer durations on per-request or hybrid tiers should gently increase margin (no flat cap!) without absurd overpricing.",
-		"3. Three tariff modes are allowed per resolution tier:",
+		"2. Total sale(s) must strictly increase, but both sale(s)/s and marginal increases must never rise. Require step * min_seconds <= base. Never exceed per_second_ceiling * s when supplied. Only use target_max_duration_markup_rate where provided.",
+		"For per_sec_recovered or overprice_or_drop, sale(s) <= current(s) at EVERY shared duration, using current_min_seconds for the old ramp. No short discount with a long increase.",
+		"3. Use ONLY the tier's allowed_modes, with unused prices empty or zero:",
 		"   - per_second: set per_sec (>0), base=\"\", step=\"\". User pays per_sec * s.",
 		"   - base_plus_second: set per_sec=\"\", base (>0), step (>0). User pays base + (s - min_seconds) * step.",
 		"   - hybrid_ramp: set per_sec (>0), base (>0), step (>0) with step < per_sec. User pays min(per_sec * s, base + (s - min_seconds) * step) — linear per-second for short clips, gentle monotonic ramp after crossover, never flat-capped.",
-		"4. Higher resolution must stay strictly more expensive than lower resolution at both min_seconds and max_seconds.",
+		"Require a true hybrid crossover in (min_seconds,max_seconds]: 0 < step < per_sec, base > per_sec * min_seconds and base + (max_seconds-min_seconds)*step < per_sec * max_seconds.",
+		"4. Higher resolution must stay strictly more expensive than lower resolution at every second.",
 		"5. Round all prices to 2 decimal places (CNY). Keep summary concise in Simplified Chinese (<= 100 chars).",
 	}, "\n")
 
@@ -218,21 +240,11 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		if !ok1 || !ok2 || !ok3 {
 			return pricingAdvice{}, fmt.Errorf("invalid price precision for %s", item.Resolution)
 		}
-		var p Price
-		switch item.Mode {
-		case "per_second":
-			p = Price{PerSec: perSec, Min: m.Min}
-		case "base_plus_second":
-			p = Price{Base: base, Step: step, Min: m.Min}
-		case "hybrid_ramp":
-			p = Price{PerSec: perSec, Base: base, Step: step, Min: m.Min}
-		default:
-			return pricingAdvice{}, fmt.Errorf("unsupported mode %s", item.Mode)
-		}
+		p := Price{PerSec: perSec, Base: base, Step: step, Min: m.Min}
 		if !p.Valid() || p.Shape() != item.Mode {
 			return pricingAdvice{}, fmt.Errorf("invalid tariff shape for %s", item.Resolution)
 		}
-		if modes := allowedModes[item.Resolution]; len(modes) > 0 && !slices.Contains(modes, item.Mode) {
+		if modes := allowedModes[item.Resolution]; !slices.Contains(modes, item.Mode) {
 			return pricingAdvice{}, fmt.Errorf("mode %s disallowed for %s (allowed %v)", item.Mode, item.Resolution, modes)
 		}
 		proposed[item.Resolution] = p
@@ -243,46 +255,43 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 
 	// Deterministic big.Rat financial guardrails: zero trust in AI math.
 	floor := rules.Floor()
-	for _, res := range targetRes {
+	for _, input := range req.Tiers {
+		res := input.Resolution
 		p := proposed[res]
 		baseP := baselines[res]
 		tier := tierPayload(z, res, b)
 		if !coverageAt(tier, res, p, factor, floor) {
 			return pricingAdvice{}, fmt.Errorf("tier %s violated %.0f%% floor", res, ratFloat(floor)*100)
 		}
-		// Prevent absurd runaway pricing: cap at max(3.5x best cost, 2.5x deterministic baseline) for every second.
+		if !validateRetailCurve(p, m.Min, m.Max) || isTierOverpriced(tier, res, p, rules) {
+			return pricingAdvice{}, fmt.Errorf("tier %s invalid or overpriced curve", res)
+		}
+		ceiling := Price{PerSec: input.PerSecondCeiling, Min: m.Min}
+		// Both caps apply at each duration: 3.2x best cost and 1.5x baseline.
 		for s := m.Min; s <= m.Max; s++ {
-			sale := rat(p.At(s))
+			sale := p.atRat(s)
 			cost, ok := worstCellCheapestCost(tier, res, s)
 			if !ok {
 				return pricingAdvice{}, fmt.Errorf("tier %s missing cost at %ds", res, s)
 			}
-			upper := maxRat(mul(cost, rat("4.00")), mul(rat(baseP.At(s)), rat("2.50")))
-			if sale.Cmp(upper) > 0 {
-				return pricingAdvice{}, fmt.Errorf("tier %s price %s at %ds exceeds guardrail %s", res, sale.FloatString(2), s, upper.FloatString(2))
+			if sale.Cmp(mul(cost, rat("3.20"))) > 0 || sale.Cmp(mul(baseP.atRat(s), rat("1.50"))) > 0 || ceiling.HasPerSec() && sale.Cmp(ceiling.atRat(s)) > 0 {
+				return pricingAdvice{}, fmt.Errorf("tier %s exceeds ceiling at %ds", res, s)
 			}
-		}
-		// Ensure strict monotonic progression with duration.
-		prev := rat(p.At(m.Min))
-		for s := m.Min + 1; s <= m.Max; s++ {
-			cur := rat(p.At(s))
-			if cur.Cmp(prev) <= 0 {
-				return pricingAdvice{}, fmt.Errorf("tier %s non-monotonic at %ds", res, s)
+			for _, g := range groups {
+				if optionalDecrease(g.reasons[res]) && s >= b.Model.Min && s <= b.Model.Max && sale.Cmp(g.current[res].atRat(s)) > 0 {
+					return pricingAdvice{}, fmt.Errorf("tier %s optimization increased price at %ds", res, s)
+				}
 			}
-			prev = cur
 		}
 	}
 	// Check resolution ladder monotonicity across ALL target groups and ALL seconds (P2-01).
-	checkGroups := groupCurrents
-	if len(checkGroups) == 0 {
-		checkGroups = []map[string]Price{{}}
-	}
-	for _, gCur := range checkGroups {
+	for _, g := range groups {
 		effective := map[string]Price{}
 		for _, res := range orderedAll {
-			if p, ok := proposed[res]; ok {
+			if p, ok := proposed[res]; ok && g.reasons[res] != "" {
 				effective[res] = p
-			} else if p, ok := gCur[res]; ok && p.Valid() {
+			} else if p, ok := g.current[res]; ok && p.Valid() {
+				p.Min = m.Min
 				effective[res] = p
 			}
 		}

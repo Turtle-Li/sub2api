@@ -22,6 +22,9 @@ func TestTierArchiveRestoreAndReadback(t *testing.T) {
 	if !p.PureArchive || p.Required != 3 || p.Kind != "档位归档" || json.Unmarshal(p.Video, &z) != nil || v.CheckPlan(p, "1") != nil || len(z.Updates[0].Tiers) != 0 || len(z.SKUs) != 2 || len(z.Model.ArchivedResolutions) != 1 {
 		t.Fatal(p.Summary, string(p.Video))
 	}
+	if !slices.Equal(z.Model.Tags, b.Model.Tags) || z.Model.Best != b.Model.Best {
+		t.Fatal("pure archive changed metadata")
+	}
 	at := time.Now().UTC().Add(2 * time.Second)
 	z.Model.ArchivedResolutions["1080p"] = at
 	archiveSKUs(z.SKUs, z.Model.ArchivedResolutions)

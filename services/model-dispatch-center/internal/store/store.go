@@ -155,10 +155,33 @@ func (s *Store) Expire(now time.Time) error {
 }
 
 func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
+	_, err := s.DraftWithCooldown(p, now)
+	return err
+}
+
+// DraftWithCooldown distinguishes a local retail gate from other CAS conflicts.
+func (s *Store) DraftWithCooldown(p plugin.Proposal, now time.Time) (string, error) {
 	if len(p.Observations) == 0 {
-		return Conflict
+		return "", Conflict
 	}
-	return s.Transaction(func(tx *sql.Tx) error {
+	var cooldown string
+	err := s.Transaction(func(tx *sql.Tx) error {
+		checkCooldown := func(tier string, lower bool) error {
+			var recent, drop bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND last_change>?),
+ EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND last_drop>?)`, p.Domain, tier, now.Unix()-86400, p.Domain, tier, now.Unix()-7*86400).Scan(&recent, &drop); err != nil {
+				return err
+			}
+			if lower && drop {
+				cooldown = "price_decrease_cooldown"
+			} else if recent {
+				cooldown = "price_change_cooldown"
+			}
+			if cooldown != "" {
+				return Conflict
+			}
+			return nil
+		}
 		model := p.Observations[0].Model
 		for _, o := range p.Observations {
 			if o.Model != model {
@@ -166,22 +189,14 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 			}
 			exempt := o.NewModel || len(o.Previous) == 0
 			if !o.Internal && !exempt && (o.Lower || p.Action == "update_price" && len(p.RetailTiers) == 0 || slices.Contains(p.RetailTiers, o.Tier)) {
-				var cooling bool
-				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.Lower, now.Unix()-7*86400).Scan(&cooling); e != nil {
-					return e
-				}
-				if cooling {
-					return Conflict
+				if err := checkCooldown(o.Tier, o.Lower); err != nil {
+					return err
 				}
 			}
 		}
 		for _, tier := range p.LadderTiers {
-			var cooling bool
-			if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR last_drop>?))", p.Domain, tier, now.Unix()-86400, now.Unix()-7*86400).Scan(&cooling); e != nil {
-				return e
-			}
-			if cooling {
-				return Conflict
+			if err := checkCooldown(tier, true); err != nil {
+				return err
 			}
 		}
 		if p.IntentID != 0 {
@@ -192,6 +207,7 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body,intent_id,batch_id) VALUES(?,?,?,'draft',?,?,?,nullif(?,0),nullif(?,''))", p.ID, p.Domain, model, now.Unix(), now.Add(plugin.ApprovalTTL).Unix(), plugin.JSON(p), p.IntentID, p.BatchID)
 		return one(r, e)
 	})
+	return cooldown, err
 }
 
 func one(r sql.Result, e error) error {

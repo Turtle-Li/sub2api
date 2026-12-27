@@ -183,16 +183,18 @@ func (a Analyzer) adviseRemediation(ctx context.Context, req remediationRequest)
 		"2. NEVER archive every resolution: at least 1 active resolution must remain.",
 		"3. You may ONLY put a resolution in archive_resolutions if either (a) all of its live SKUs are absent upstream (unavailable_skus / shrink_res), OR (b) the model keeps max_reference_videos > 0 and all live SKUs on that tier lost reference-video support (nv / no_video_skus).",
 		"4. drop_incompatible_additions may ONLY contain new SKUs (is_new_sku=true); never drop existing registered SKUs.",
-		"5. Any manual price card (card_owner='manual') cannot have its prices edited directly, and if card_has_base_step=true, changing min_seconds is also forbidden while manual. Use decision='adopt_manual_card' first when a manual card blocks necessary repricing or min_seconds adjustment (unless card_locked=true).",
+		"5. Never edit manual prices or move the origin of manual base+step. The system can stage a separate L2 adoption first for unlocked cards when necessary.",
 		"",
-		"Strategic playbook:",
-		"- For every price_spike (>=50%), compare family_peers, current alternatives, materials and billing units. If a legacy tier is no longer competitive (e.g. 2.5 vs cheaper flagship 2.6), choose keep_quarantined listing ALL spike/restore SKUs in keep_quarantined_skus with no other edits. Never swallow routine changes: for mixed batches use remediate_spec with keep_quarantined_skus instead.",
-		"- For a commercially valuable flagship or essential tier at its new sustained cost, choose remediate_spec with allow_spike_skus for deterministic repricing and human L2 approval. Assign every spike exactly once to keep or allow; only spikes can be allowed, only spikes or archived returns can be held. Return [] for unused arrays.",
-		"- For archive returns narrowing 4-30s to 5-30s and reenable_sku per-second savings, weigh losing 4s against restoring 1080p/4k and cheaper routing. Prefer remediate_spec with set_min_seconds=5 if justified, adopt_manual_card first for blocking manual base+step. Otherwise hold unwanted archive returns until facts change.",
-		"- Upstream per-second SKU raised min_seconds (e.g. 4-45s -> 10-45s) causing short clips to lose money on per-request fallback: if no manual card has card_has_base_step=true, prefer decision='remediate_spec' with set_min_seconds=10 so all durations run profitably on per-second SKUs without raising user prices. Otherwise adopt_manual_card first.",
+		"Choose exactly ONE decision. Return [] for every unused array and null for every unused integer. Compare family_peers, alternatives, materials and billing units.",
+		"- keep_quarantined: ONLY if ALL observations are spikes or archived returns worth holding. List ALL their IDs in keep_quarantined_skus; allow_spike_skus=[]; no other edits. For an uncompetitive legacy spike on a manual card, choose this, NOT adopt_manual_card or escalate.",
+		"- remediate_spec: mixed batches, valuable flagship spikes or necessary spec/SKU edits. ONLY for this decision assign EVERY price_spike exactly once to keep_quarantined_skus or allow_spike_skus. Only spikes or archived returns may be held; only spikes may be allowed. For allowed spikes or justified duration narrowing blocked by an unlocked manual card, still choose remediate_spec; the system will stage adopt_manual_card first.",
+		"- adopt_manual_card: standalone adoption of a blocking unlocked manual card. keep_quarantined_skus=[], allow_spike_skus=[], all other arrays [], integers null.",
+		"- escalate: no safe fix. keep_quarantined_skus=[], allow_spike_skus=[], all other arrays [], integers null.",
+		"- defer_additions: exclusively new additions; put ALL new IDs in drop_incompatible_additions. keep_quarantined_skus=[], allow_spike_skus=[], every other array [], integers null.",
+		"Examples within this matrix: weigh losing 4s against restoring 1080p/4k and cheaper routing. If justified, use remediate_spec with set_min_seconds=5.",
 		"- Model is portrait/no-video oriented (primary per-second SKUs are all nv / 0视频, only a legacy per-request SKU was 'all' causing short-clip margin failure): prefer decision='remediate_spec' with set_max_reference_videos=0 to keep all tiers healthy at current retail prices.",
 		"- Upstream simultaneously removed some tiers (e.g. 1080p/4k unavailable) AND downgraded another tier (e.g. 480p) to 0视频(nv) while a core tier (e.g. 720p) keeps 10视频(all): ALWAYS archive the unavailable tiers; for the nv tier, decide whether to (a) archive the nv tier too so the model preserves reference-video capability, OR (b) set_max_reference_videos=0 so the cheap nv tier stays online. Explain the tradeoff clearly.",
-		"- Upstream added new tier SKUs whose duration range is narrower than the current model (e.g. model is 4-30s 720p, new 480p SKUs are 5-30s): if manual card has card_has_base_step=true and you want to onboard the new tier at 5-30s, pick decision='adopt_manual_card'; if keeping 4s on existing tiers is more valuable than onboarding ANY of the new SKUs in this batch, pick decision='defer_additions' and list ALL new SKU IDs in drop_incompatible_additions (to skip only a subset while keeping others, use decision='remediate_spec' + drop_incompatible_additions); if card allows min_seconds narrowing, pick decision='remediate_spec' with set_min_seconds=5.",
+		"- To skip only a subset of additions while keeping others, use remediate_spec with drop_incompatible_additions.",
 		"- If the failure is genuinely unfixable via spec/card remediation (e.g. missing upstream account credentials/permissions, all tiers missing, or locked manual card), choose decision='escalate' and explain concrete operator steps.",
 		"",
 		"Keep reasoning concise in Simplified Chinese (<= 160 chars), stating root cause, chosen action, and business impact.",
@@ -308,9 +310,9 @@ func parseRemediationJSON(content string) (remediationResponse, error) {
 			return remediationResponse{}, fmt.Errorf("invalid remediation JSON: field %q invalid array: %w", arrKey, err)
 		}
 		for idx, el := range elems {
-			trimmed := strings.TrimSpace(string(el))
-			if len(trimmed) == 0 || trimmed[0] != '"' {
-				return remediationResponse{}, fmt.Errorf("invalid remediation JSON: field %q[%d] must be a string", arrKey, idx)
+			var id string
+			if json.Unmarshal(el, &id) != nil || strings.TrimSpace(id) == "" {
+				return remediationResponse{}, fmt.Errorf("invalid remediation JSON: field %q[%d] must be a non-empty string", arrKey, idx)
 			}
 		}
 	}
@@ -338,20 +340,31 @@ func parseRemediationJSON(content string) (remediationResponse, error) {
 		}
 	}
 	if out.Decision != "remediate_spec" && (len(out.AllowSpikeSKUs) > 0 || out.Decision != "keep_quarantined" && len(out.KeepQuarantinedSKUs) > 0) {
-		return remediationResponse{}, errors.New("invalid remediation JSON: unexpected arbitration edits")
+		return remediationResponse{}, fmt.Errorf("invalid remediation JSON: unexpected arbitration edits decision=%q keep=%d allow=%d", out.Decision, len(out.KeepQuarantinedSKUs), len(out.AllowSpikeSKUs))
 	}
 	if out.Reasoning == "" {
 		return remediationResponse{}, errors.New("invalid remediation JSON: reasoning must be non-empty")
 	}
 	switch out.Decision {
 	case "remediate_spec":
+		for _, id := range out.AllowSpikeSKUs {
+			if slices.Contains(out.KeepQuarantinedSKUs, id) {
+				return remediationResponse{}, errors.New("invalid remediation JSON: conflicting arbitration edits")
+			}
+		}
 		return out, nil
 	case "adopt_manual_card", "escalate", "keep_quarantined":
+		if out.Decision == "keep_quarantined" && len(out.KeepQuarantinedSKUs) == 0 {
+			return remediationResponse{}, errors.New("invalid remediation JSON: missing quarantine targets")
+		}
 		if out.hasSpecOrSKUEdits() {
 			return remediationResponse{}, fmt.Errorf("invalid remediation JSON: decision %q must not carry spec/SKU edits", out.Decision)
 		}
 		return out, nil
 	case "defer_additions":
+		if len(out.DropIncompatibleAdditions) == 0 {
+			return remediationResponse{}, errors.New("invalid remediation JSON: missing additions")
+		}
 		if len(out.ArchiveResolutions) > 0 || len(out.DisableSKUs) > 0 ||
 			out.SetMaxReferenceVideos != nil || out.SetMinSeconds != nil || out.SetMaxSeconds != nil {
 			return remediationResponse{}, errors.New("invalid remediation JSON: decision \"defer_additions\" must not carry spec/archive/disable edits")
@@ -504,9 +517,9 @@ func buildRemediationRequest(obs []plugin.Observation, b baseline, failure strin
 	}
 	if hasManual {
 		if hasManualBaseStep {
-			req.Hints = append(req.Hints, "存在未锁定的人工价卡且含 base/step 阶梯键：直接改价或修改 min_seconds 会被主站拒绝，需先 adopt_manual_card 或保持原 min_seconds。")
+			req.Hints = append(req.Hints, "未锁定人工卡含 base/step：若确需放行暴涨或调整 min_seconds，可选 remediate_spec，系统先单独提托管审批。")
 		} else {
-			req.Hints = append(req.Hints, "存在未锁定的人工价卡（纯按秒无 base/step）：允许不改价直接修改 min_seconds/max_reference_videos/归档档位；如需改价则需先 adopt_manual_card。")
+			req.Hints = append(req.Hints, "未锁定人工卡纯按秒：可不改价调整 min_seconds/max_reference_videos 或归档；如需放行暴涨并改价，可选 remediate_spec，系统先单独提托管审批。")
 		}
 	}
 	if hasNewIncompatible {
@@ -1146,7 +1159,7 @@ func (v *Plugin) Remediate(ctx context.Context, obs []plugin.Observation, c plug
 		return plugin.Proposal{}, false, nil
 	}
 	if v.AI.Base == "" || v.AI.Model == "" || v.AI.HTTP == nil {
-		return plugin.Proposal{}, false, nil
+		return plugin.Proposal{AIBlocked: true}, false, nil
 	}
 	var reg Registry
 	var groups []Group
