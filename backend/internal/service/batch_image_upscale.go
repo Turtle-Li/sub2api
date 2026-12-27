@@ -10,6 +10,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -159,6 +160,7 @@ type batchImageUpscaleDelivery struct {
 	store       BatchImageUpscaleObjectStore
 	writeFencer BatchImageUpscaleWriteFencer
 	checkpoints BatchImageResultCheckpointStore
+	writeMu     *sync.Mutex
 	thumbnails  *batchImageThumbnailCapture
 }
 
@@ -167,10 +169,19 @@ func validBatchImageFinalCheckpoint(cp *BatchImageResultCheckpoint) bool {
 	return err == nil && w == cp.Width && h == cp.Height && mime == normalizeUpscaleMime(cp.MimeType)
 }
 
-// computeUpscale performs lock-free checkpoint lookup and pure upscaling without
-// taking the batch_image_jobs FOR UPDATE row lock, so multiple items in a batch
-// can safely upscale in parallel while checkpoint writes and publish stay strictly
-// serialized on the main indexing goroutine.
+// Keep expensive compute parallel, but stage a paid result before waiting for
+// siblings, probing COS or returning it to the ordered publisher.
+func (d batchImageUpscaleDelivery) computeAndPersist(ctx, upscaleCtx context.Context, job *BatchImageJob, customID, encoded string) (*BatchImageResultCheckpoint, bool, error) {
+	cp, recovered, err := d.computeUpscale(ctx, upscaleCtx, job, customID, encoded)
+	if err != nil || recovered || d.checkpoints == nil {
+		return cp, recovered, err
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	cp, err = d.persistCheckpoint(ctx, job, customID, cp)
+	return cp, false, err
+}
+
 func (d batchImageUpscaleDelivery) computeUpscale(
 	ctx, upscaleCtx context.Context,
 	job *BatchImageJob,
@@ -212,8 +223,7 @@ func (d batchImageUpscaleDelivery) computeUpscale(
 	return &BatchImageResultCheckpoint{Data: result.Data, MimeType: result.MimeType, Width: result.Width, Height: result.Height}, false, nil
 }
 
-// persistCheckpoint saves the final checkpoint on the main indexing goroutine
-// (strictly serialized with publish's FOR UPDATE write fence) and returns the
+// persistCheckpoint saves the final checkpoint under the job write fence and returns the
 // canonical checkpoint to publish. On error, candidate.Data is cleared.
 func (d batchImageUpscaleDelivery) persistCheckpoint(
 	ctx context.Context,

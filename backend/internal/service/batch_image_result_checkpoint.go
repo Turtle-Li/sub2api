@@ -59,7 +59,7 @@ func checkpointBatchImageResult(ctx context.Context, store BatchImageResultCheck
 		attemptCtx, cancelAttempt := context.WithTimeout(persistCtx, 6*time.Second)
 		created, err = store.SaveBatchImageCheckpoint(attemptCtx, batchID, customID, stage, value)
 		cancelAttempt()
-		if err == nil || errors.Is(err, ErrBatchImageIndexStateConflict) || errors.Is(err, ErrBatchImageCheckpointImportPending) {
+		if err == nil || errors.Is(err, ErrBatchImageIndexStateConflict) || errors.Is(err, ErrBatchImageCheckpointImportPending) || errors.Is(err, ErrMediaDBCapacityExceeded) {
 			return created, err
 		}
 		if attempt < 2 {

@@ -12,7 +12,7 @@ import (
 func TestMediaCloudExpiryProtectsUnsettledDigitalHumanArchives(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	ctx := t.Context()
 	_, err = db.ExecContext(ctx, `

@@ -159,6 +159,8 @@ sub2api-src/
 
 ### 4i. 视频拆解与爆款复刻（Video Breakdown & Viral Clone）
 
+- 2026-12-28 本地整合：Web / CLI 原片流式写入 0600 临时文件并计算 SHA-256，上传和排队共用每进程 512 MiB 实际字节预算。单文件超限返回 413，盘预算不足返回 503。幂等复用、拒收、失败及预处理结束均释放文件和配额。仅预处理明确返回 429 时重开文件，最多退避重试三次（1、2、4 秒加抖动），共用 3 分钟截止时间。
+
 - JWT `/api/v1/video-breakdown` 与 CLI OAuth `/api/v1/cli/v1/video-breakdown` 共用处理器。`GET /capabilities` 返回 `models[]` 与顶层限制；`POST /quote` 接收 `duration_seconds,model`，返回 `estimated_credits_min/max`（4 位小数精度，收费档最低 0.01 点起）`,estimated_seconds,adapter_tier,resolved_provider_id,daily_remaining,charged:false`。`GET /jobs` 仅返回本人最近 20 条 `items` 摘要（含 `title,thumbnail_b64,shot_count,source_meta`），`GET /jobs/:id`、`GET /jobs/:id/markdown` 同样限本人（以上 CLI 需 AccountRead）。他人或过期任务统一 404。
 - `POST /jobs`（VideoCreate）仅 multipart `file`，可选 `model=auto`、`detector=histogram|content`、`transcribe`、`idempotency_key`（也支持同值请求头）。只接受 MP4/MOV/WebM 魔数，不收 URL。收费模型（`estimated_credits_per_min > 0`）强制走单账本永久余额计费（fail-closed：未接线 `UserRepository`/`UsageBillingRepository` 拒绝放行）：入口按 10 秒起步价预检余额不足返回 `402 insufficient_balance`，预处理产出拼图、320×180 `cover_thumb_b64` 与精确 `duration_ms` 后在调用上游模型前再次按真实时长核验余额（不足立即中止，0 上游消耗），分析成功后按实际成功供应商单价通过 `UsageBillingRepository.Apply`（`DisallowBonusBalance: true`, `RequestID: "video_breakdown:"+job_id`）原子扣减永久余额、失效 `BillingCacheService` 缓存并写入 `charged`/`charged_credits`；失败或扣费异常不吐结果且 0 扣费。先预处理，再按需复用 MediaTools SenseVoice 及其独立配额，最后分析（模型同步产出 10–18 字 `global_profile.title` 回填任务标题）。`video_breakdown.v1` 的毫秒时间轴必须逐镜匹配 Worker；`video_md,timeline_md,shot_markdowns,contact_sheet_b64` 仅详情携带，Markdown 接口不传拼图。不要重放状态不明的提交。
 - `VIDEO_BREAKDOWN_` 前缀：`ENABLED=false` 默认关闭，`PREPROCESS_URL` 指向可信 Worker 根地址，`PREPROCESS_API_KEY_FILE` 优先于 `PREPROCESS_API_KEY`。`PROVIDERS_FILE` 优先于 `PROVIDERS_JSON`，内容为 JSON 数组，逐项配置 `id,label,enabled,driver,adapter_tier,account_id,model,base_url,api_key_file|api_key_env,auth_mode,priority,fallback_to,supports_audio,media_resolution(low|medium|high),max_duration_seconds,timeout_seconds,estimated_credits_per_min,tags,notes`。支持 `account_id` 运行时从数据库激活 `accounts` 直连读取 `api_key`、`base_url` 与 `model_mapping`（无需重复落盘明文密钥或额外建 Vault 条目），静态密钥文件优先于指定环境变量再优先于内联值，禁止将含密钥的配置、地址或原始异常回显或加入部署透传。`local_mlx` 默认同 Worker，独立地址须另配授权；`gemini_native` 根地址自动拼 `/v1beta/models/...:generateContent`（配置 `media_resolution` 时透传 `MEDIA_RESOLUTION_*`），官方默认 x-goog-api-key，其余默认 bearer。两者用 `native_av`。`openai_compat` 的 URL 需包含版本前缀，拼 `/chat/completions`，选 `native_video_frames`（最多 24 帧）或 `contact_sheet`（1 张）。`auto` 按可用时长、priority 升序选首项；仅 429、5xx、超时与账号不可用按显式 `fallback_to` 依序去重降级，授权需覆盖所有潜在接收方。禁跟随重定向。
@@ -171,6 +173,8 @@ sub2api-src/
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| 团队充值退款 | 按 `team_payment_orders` 确认主体。预占按订单、团队、用户、资金来源顺序加锁，按余额扣除业务冻结、有效订阅钱包预留和 Redis 在途，净额最低为零并限制可退本金。已经移出余额的退款冻结不再扣减。Redis 读取失败拒绝自动退款。 | 毛余额超退或重复扣除退款预占。 |
+| 跨媒体数据库暂存 | 图片检查点、CC 交付字节和可选重试输入共用 1 GiB 逻辑字节上限。事务锁后重新统计，再写入并提交。图片保留私有暂存，CC 归档按 `db_capacity_exceeded` 重试，重试输入装不下仍保存回执。 | 并发写穿容量或丢失付费回执。 |
 | 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
 | **灵感与实测库（`/library`）频道、字段或存储配置** | ① 核对后端 `service/library.go`、`frontend/src/api/library.ts`、`features/library/formatters.ts` 与 CLI `commands/library.go` 四端契约一致；② 严禁在业务代码中硬编码 R2 生产桶名或域名；③ 改 CLI 同步过 `check-version-bump.sh` 与 `cli_skill_sync_test.go`；④ 线上启用时需确认 `LIBRARY_*` 非敏感变量已随发布配置正确注入容器（不混用已备案国内域名） | 卡片指标空显示、架构守卫阻断、CLI 路由失配或线上配置未透传导致页面显示“尚未开启” |
 | **团队扣费或新增媒体结算入口** | 核对冻结捕获、即时直扣、人工确认及网关专用归因；联查成员预算、钱包流水、总览 Top 5、报表和 CSV。新增 `ref_type` 要核对计费模式、任务元数据、去重键及历史投影范围。 | 只记账不归因会漏统；网关重复投影会双算。 |
@@ -196,6 +200,14 @@ sub2api-src/
 - **数字人运行信息边界**：同一跳后续空回执不能清掉已知 Worker 或冷启动标记，下一跳不继承。相同任务的不同活动记录独立保存调度快照和轨迹，详情探测不得改动其他记录。A1 即使同为 L4 也须区分 Modal 预装容器与 Colab 卡池，避免延误超时提示。
 
 > 说明：凡**已彻底清理**的项标记为 `✅ 已清理`；凡**待后续排期重构/修复**的真暗雷按 `High / Medium / Low` 登记精确 `file:line`，供后续立项逐个拔除；凡属于**有意保留的安全护栏**则标注“保留为文档检查项”。
+
+### 本地整合（2026-12-28，未发布）
+
+- 超分直接交付和旧索引均按完成顺序串行写 `final_image`，再按原顺序持写栅栏发布。恢复优先读已提交的检查点，冲突只认已落库的内容。
+- Core 清理总预算 35 秒。入口排空后在生产者阶段等待 Live 观察器，子截止时间最多 10 秒，失败保留结算和基础设施栅栏。Worker 容器停止窗口 45 秒。
+- OpenAI 网关未启用流式首输出期限时，响应头等待上限只约束收到响应头之前的阶段。客户端断开后仍可在排空预算内读取用量，响应体关闭即释放本次请求上下文。
+- Ext 和 Core 按 MonitorV3 状态快照 JSON 字节数在 80% 告警，达到 512 KiB 即拒绝发布。CLI 2.3.1 使用可重建的流式 multipart 和有界轮询。
+- Ext 商城 `Prepare` 在事务外检查交付、续卡就绪和买家卡片。事务内优先核对已有幂等记录，锁商品后复查版本、白名单、SKU 与历史卡归属证明。
 
 ### 已清理（2026-12-24）
 - ✅ **上海中继二级子目录与窄 MIME 静态白名单**（提交 `075cddb7d4`）：已从 `backend/internal/pkg/shanghaidelivery/{protocol.go,fetch.go}` 移除 `allowedObjectSubprefixes` 与硬编码 MIME 枚举；`digital-human-staging/`、`digital-assets/` 及未来新目录/合法 MIME 全部自动走上海中继（上线需先更新上海节点 `image-delivery` 再发东京 Core）。

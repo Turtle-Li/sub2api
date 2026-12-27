@@ -39,7 +39,7 @@ func TestScopedAdminGroupModelsPostgresScopeAndAtomicWrite(t *testing.T) {
 		_ = base.Close()
 	})
 	_, err = db.Exec(`CREATE TABLE groups(id BIGINT PRIMARY KEY, name TEXT DEFAULT '模型组', platform TEXT DEFAULT 'openai',
-		model_allowlist JSONB DEFAULT '{}', rate_multiplier NUMERIC DEFAULT 9, status TEXT DEFAULT 'active', updated_at TIMESTAMPTZ DEFAULT NOW(), deleted_at TIMESTAMPTZ);
+		models_list_config JSONB DEFAULT '{}', rate_multiplier NUMERIC DEFAULT 9, status TEXT DEFAULT 'active', updated_at TIMESTAMPTZ DEFAULT NOW(), deleted_at TIMESTAMPTZ);
 		CREATE TABLE scheduler_outbox(id BIGSERIAL PRIMARY KEY, event_type TEXT, account_id BIGINT, group_id BIGINT, payload JSONB, dedup_key TEXT);
 		CREATE UNIQUE INDEX outbox_dedup ON scheduler_outbox(dedup_key) WHERE dedup_key IS NOT NULL;
 		INSERT INTO groups(id,platform,deleted_at) VALUES (2,'openai',NULL),(3,'openai',NULL),(4,'anthropic',NULL),(5,'openai',NOW());`)
@@ -87,7 +87,7 @@ func TestScopedAdminGroupModelsPostgresScopeAndAtomicWrite(t *testing.T) {
 	require.Equal(t, cfg, updated.ModelAllowlist)
 	var configJSON, status string
 	var rate float64
-	require.NoError(t, db.QueryRow(`SELECT model_allowlist::text,rate_multiplier,status FROM groups WHERE id=2`).Scan(&configJSON, &rate, &status))
+	require.NoError(t, db.QueryRow(`SELECT models_list_config::text,rate_multiplier,status FROM groups WHERE id=2`).Scan(&configJSON, &rate, &status))
 	require.JSONEq(t, `{"enabled":true,"models":["custom-model","other-model"]}`, configJSON)
 	require.Equal(t, 9.0, rate)
 	require.Equal(t, "active", status)
@@ -100,6 +100,6 @@ func TestScopedAdminGroupModelsPostgresScopeAndAtomicWrite(t *testing.T) {
 	_, err = repo.ScopedAdminUpdateGroupModels(ctx, 2, service.GroupModelAllowlist{Models: []string{"must-rollback"}})
 	require.Error(t, err)
 	var after string
-	require.NoError(t, db.QueryRow(`SELECT model_allowlist::text FROM groups WHERE id=2`).Scan(&after))
+	require.NoError(t, db.QueryRow(`SELECT models_list_config::text FROM groups WHERE id=2`).Scan(&after))
 	require.JSONEq(t, configJSON, after)
 }

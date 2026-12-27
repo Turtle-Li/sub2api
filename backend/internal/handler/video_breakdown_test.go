@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -18,6 +19,13 @@ import (
 )
 
 func TestVideoBreakdownHandlerPrivacy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Cleanup(func() {
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, files)
+	})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "private-credential http://10.1.2.3/", 500)
 	}))
@@ -64,6 +72,19 @@ func TestVideoBreakdownHandlerPrivacy(t *testing.T) {
 	require.Contains(t, call("/capabilities", false, "").Body.String(), `"edge"`)
 	require.Equal(t, 413, call("/jobs", false, "0000ftypisom0123456789012345678901234567").Code)
 	require.Equal(t, 400, call("/jobs", false, "not-a-video").Code)
+	var malformed bytes.Buffer
+	writer := multipart.NewWriter(&malformed)
+	part, err := writer.CreateFormFile("file", "valid.mp4")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(part, "0000ftypisom")
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteField("unknown", "invalid tail"))
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, "/jobs", &malformed)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, 400, rec.Code)
 	w := call("/jobs", false, "0000ftypisom")
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var resp struct{ Data service.VideoBreakdownJob }

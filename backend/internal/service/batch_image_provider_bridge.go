@@ -214,7 +214,7 @@ func wanBatchPollResult(response *bridgeResponse, id string) (*OpenAIImageBatchI
 		}
 	case "completed":
 		if response.TaskStatus == "FAILED" || response.TaskStatus == "CANCELED" {
-			return nil, errors.New("Wan image task failed")
+			return nil, errors.New("wan image task failed")
 		}
 		if result, err := bridgeImageResult(response); err == nil {
 			return result, nil

@@ -35,7 +35,7 @@ func scopedPermissionsTestDB(t *testing.T, options ...dbent.Option) (*dbent.Clie
 	require.NoError(t, err)
 	client := dbent.NewClient(append([]dbent.Option{dbent.Driver(entsql.OpenDB(dialect.Postgres, db))}, options...)...)
 	t.Cleanup(func() { _ = client.Close(); _, _ = base.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); _ = base.Close() })
-	_, err = db.Exec(`CREATE TABLE groups(id BIGINT PRIMARY KEY, name TEXT DEFAULT '分组', platform TEXT DEFAULT 'openai', status TEXT DEFAULT 'active', model_allowlist JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ);
+	_, err = db.Exec(`CREATE TABLE groups(id BIGINT PRIMARY KEY, name TEXT DEFAULT '分组', platform TEXT DEFAULT 'openai', status TEXT DEFAULT 'active', models_list_config JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ);
 	CREATE TABLE accounts(id BIGINT PRIMARY KEY, name TEXT DEFAULT '账户', notes TEXT, platform TEXT DEFAULT 'openai', type TEXT DEFAULT 'oauth', status TEXT DEFAULT 'active', schedulable BOOLEAN DEFAULT true, concurrency INT DEFAULT 1, priority INT DEFAULT 1, credentials JSONB DEFAULT '{}', extra JSONB DEFAULT '{}', expires_at TIMESTAMPTZ, rate_limit_reset_at TIMESTAMPTZ, overload_until TIMESTAMPTZ, temp_unschedulable_until TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW(), deleted_at TIMESTAMPTZ);
 	CREATE TABLE account_groups(account_id BIGINT, group_id BIGINT, priority INT DEFAULT 50, created_at TIMESTAMPTZ DEFAULT NOW());
 	INSERT INTO groups(id,platform,status) VALUES (1,'openai','active'),(2,'openai','active'),(3,'anthropic','active'),(4,'openai','inactive');
@@ -148,7 +148,7 @@ func TestScopedAdminPermissionsWeeklySnapshotPostgres(t *testing.T) {
 
 func TestScopedAdminPermissionBasicGroupRepositoryRedactsModels(t *testing.T) {
 	client, db := scopedPermissionsTestDB(t)
-	_, err := db.Exec(`UPDATE groups SET model_allowlist='{"enabled":true,"models":["private-model"]}'`)
+	_, err := db.Exec(`UPDATE groups SET models_list_config='{"enabled":true,"models":["private-model"]}'`)
 	require.NoError(t, err)
 	repo := newGroupRepositoryWithSQL(client, db)
 	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{

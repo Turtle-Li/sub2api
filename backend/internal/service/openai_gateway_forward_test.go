@@ -55,7 +55,7 @@ type delayedOpenAIResponseStream struct{ HTTPUpstream }
 func (*delayedOpenAIResponseStream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	reader, writer := io.Pipe()
 	go func() {
-		defer writer.Close()
+		defer func() { _ = writer.Close() }()
 		select {
 		case <-req.Context().Done():
 			_ = writer.CloseWithError(req.Context().Err())

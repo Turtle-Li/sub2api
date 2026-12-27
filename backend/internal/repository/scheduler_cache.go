@@ -454,8 +454,13 @@ func (c *schedulerCache) bindingMutationHook(next dbent.Mutator) dbent.Mutator {
 				slog.Warn("scheduler binding invalidation failed", "error", err)
 			}
 		}
-		tx, err := m.(interface{ Tx() (*dbent.Tx, error) }).Tx()
-		if err != nil {
+		transactional, ok := m.(interface{ Tx() (*dbent.Tx, error) })
+		if !ok {
+			invalidate()
+			return result, nil
+		}
+		tx, err := transactional.Tx()
+		if err != nil || tx == nil {
 			invalidate()
 			return result, nil
 		}

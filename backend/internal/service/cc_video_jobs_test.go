@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -1080,6 +1081,46 @@ type ccFailedPut struct{ *fakeMediaCloudObjectStore }
 
 func (*ccFailedPut) Put(context.Context, string, string, io.Reader, int64) error {
 	return errors.New("COS unavailable")
+}
+
+type ccCapacityLedger struct {
+	*ccTestLedger
+	full bool
+	size int64
+}
+
+func (r *ccCapacityLedger) CheckMediaDBCapacity(_ context.Context, size int64) error {
+	r.size = size
+	if r.full {
+		return ErrMediaDBCapacityExceeded
+	}
+	return nil
+}
+
+func TestCCVideoDBCapacityPreflightAndLockedRecheck(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "video")
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	_, err = f.WriteString("movie")
+	require.NoError(t, err)
+	file := &ccVideoFile{File: f, size: 5}
+	for _, limit := range []int64{VideoArchiveMaxBytes, ccVideoDBFallbackMaxBytes} {
+		for _, full := range []bool{true, false} {
+			repo := &ccCapacityLedger{full: full}
+			called := false
+			err = saveCCDatabaseArchive(t.Context(), repo, "job", file, limit, func(data []byte) error {
+				called = true
+				require.Equal(t, "movie", string(data))
+				return ErrMediaDBCapacityExceeded
+			})
+			require.Equal(t, !full, called)
+			require.EqualValues(t, 5, repo.size)
+			var failure ccArchiveError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, "db_capacity_exceeded", failure.code)
+			require.False(t, failure.hard)
+		}
+	}
 }
 
 func TestCCVideoDBFallbackAndSlowDownload(t *testing.T) {

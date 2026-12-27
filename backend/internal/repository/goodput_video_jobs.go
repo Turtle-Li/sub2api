@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -329,6 +330,18 @@ func (r videoJobLedger) attachVideoReceipt(ctx context.Context, id, publicID, na
 		query = `WITH bound AS (` + query + ` RETURNING *), studio AS (
  UPDATE video_studio_jobs j SET receipt=b.public_id,state=CASE WHEN j.state IN ('submitting','uncertain') THEN 'queued' ELSE j.state END FROM bound b
  WHERE j.id=b.studio_request_id AND j.user_id=b.user_id AND j.group_id=b.group_id AND j.api_key_id=0 AND j.model=b.model AND (j.receipt IS NULL OR j.receipt=b.public_id)) SELECT id FROM bound`
+	}
+	if r.table == ccVideoTable && len(payload) > 0 {
+		err := r.writeCCBytes(ctx, payload, func(q batchImageSQLExecutor) error {
+			return q.QueryRowContext(ctx, query, args...).Scan(&attached)
+		})
+		if !errors.Is(err, service.ErrMediaDBCapacityExceeded) {
+			return err
+		}
+		// A receipt is mandatory even when its optional overload retry input
+		// cannot be retained. No retry may run without that input.
+		slog.WarnContext(ctx, "cc_video.retry_db_capacity_exceeded", "job_id", id, "bytes", len(payload))
+		args[3] = nil
 	}
 	return r.db.QueryRowContext(ctx, query, args...).Scan(&attached)
 }

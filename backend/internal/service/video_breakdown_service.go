@@ -354,11 +354,30 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 var breakdownIdempotency = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in VideoBreakdownInput) (*VideoBreakdownJob, error) {
+	started, space := false, false
+	defer func() {
+		if !started {
+			in.ReleaseFile()
+			if space {
+				<-s.admitted
+			}
+		}
+	}()
+	if in.FilePath != "" {
+		if err := in.prepareFile(s.cfg.MaxVideoBytes); err != nil {
+			return nil, err
+		}
+		in.File = nil
+	}
 	if !s.cfg.Enabled {
 		return nil, ErrBreakdownUnavailable
 	}
-	if int64(len(in.File)) > s.cfg.MaxVideoBytes {
+	if int64(len(in.File)) > s.cfg.MaxVideoBytes || in.FileSize > s.cfg.MaxVideoBytes {
 		return nil, ErrBreakdownTooLarge
+	}
+	if in.FilePath == "" {
+		in.extension = breakdownExtension(in.File)
+		in.FileSHA256 = fmt.Sprintf("%x", sha256.Sum256(in.File))
 	}
 	if in.Model == "" {
 		in.Model = "auto"
@@ -369,7 +388,7 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 	if in.IdempotencyKey == "" {
 		in.IdempotencyKey = uuid.NewString()
 	}
-	if uid <= 0 || breakdownExtension(in.File) == "" || !breakdownIdempotency.MatchString(in.IdempotencyKey) || (in.Detector != "histogram" && in.Detector != "content") {
+	if uid <= 0 || in.extension == "" || !breakdownIdempotency.MatchString(in.IdempotencyKey) || (in.Detector != "histogram" && in.Detector != "content") {
 		return nil, ErrBreakdownInput
 	}
 	chain, e := s.chain(in.Model, 0)
@@ -393,10 +412,9 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 		}
 	}
 	asr := s.cfg.UseMediaToolsASR && (in.Transcribe == nil || *in.Transcribe)
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%t:%x", in.Model, in.Detector, asr, sha256.Sum256(in.File)))))
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%t:%s", in.Model, in.Detector, asr, in.FileSHA256))))
 	now := time.Now()
 	j := VideoBreakdownJob{JobID: uuid.NewString(), UserID: uid, Title: breakdownFilenameTitle(in.Filename), RequestedModel: in.Model, Status: "queued", FailoverTrace: []VideoBreakdownTrace{}, CreatedAt: now, UpdatedAt: now}
-	space := false
 	select {
 	case s.admitted <- struct{}{}:
 		space = true
@@ -404,19 +422,18 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 	}
 	id, e := s.reserve(ctx, j, fmt.Sprintf("%x", sha256.Sum256([]byte(in.IdempotencyKey))), digest, space)
 	if e != nil || id != j.JobID {
-		if space {
-			<-s.admitted
-		}
 		if e != nil {
 			return nil, e
 		}
 		return s.GetJob(ctx, uid, id)
 	}
 	go s.run(j, in, asr)
+	started = true
 	return &j, nil
 }
 
 func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput, asr bool) {
+	defer in.ReleaseFile()
 	// Leave time to commit the failure and refund before the reservation expires.
 	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(s.store.ttl-breakdownSettlementWindow))
 	defer cancel()
@@ -453,7 +470,7 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 		return
 	}
 	m, failure := s.preprocess(ctx, in)
-	in.File = nil
+	in.ReleaseFile()
 	if failure != nil {
 		j.ErrorCode = "preprocess_failed"
 		return

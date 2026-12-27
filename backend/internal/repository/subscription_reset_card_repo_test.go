@@ -187,7 +187,7 @@ func TestResetCardAtomicResponse(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
-			defer client.Close()
+			defer func() { _ = client.Close() }()
 			subs := &resetCardReadback{}
 			svc := service.NewSubscriptionService(nil, subs, nil, client, nil)
 			svc.SetResetCardRepository(NewSubscriptionResetCardRepository(client))

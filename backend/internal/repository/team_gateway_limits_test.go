@@ -14,7 +14,7 @@ func TestTeamBudgetExactSummaryLifecycle(t *testing.T) {
 	ctx := t.Context()
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	cache := &billingCache{rdb: client}
 	dims := []service.TeamBudgetDimension{
 		{Scope: "team", ID: 7, Period: "daily", Key: "d", Cap: 100000000000},

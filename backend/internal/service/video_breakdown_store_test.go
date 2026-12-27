@@ -11,37 +11,38 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/redistest"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
 type breakdownTestRedis struct {
 	VideoBreakdownRedis
-	client     *redis.Client
+	server     *redistest.Server
 	beforeSave func(string) error
 }
 
 func (r *breakdownTestRedis) EvalText(ctx context.Context, script string, keys []string, args ...any) (string, error) {
 	if script == breakdownSave && r.beforeSave != nil {
-		if err := r.beforeSave(args[2].(string)); err != nil {
+		status, ok := args[2].(string)
+		if !ok {
+			return "", errors.New("invalid breakdown status")
+		}
+		if err := r.beforeSave(status); err != nil {
 			return "", err
 		}
 	}
-	return r.client.Eval(ctx, script, keys, args...).Text()
+	return r.server.Client.Eval(ctx, script, keys, args...).Text()
 }
 
 func (r *breakdownTestRedis) GetBytes(ctx context.Context, key string) ([]byte, error) {
-	return r.client.Get(ctx, key).Bytes()
+	return r.server.Client.Get(ctx, key).Bytes()
 }
 
-func newBreakdownTestRedis(t *testing.T) (*breakdownTestRedis, *miniredis.Miniredis) {
+func newBreakdownTestRedis(t *testing.T) (*breakdownTestRedis, *redistest.Server) {
 	t.Helper()
-	mr := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	return &breakdownTestRedis{client: client}, mr
+	mr := redistest.New(t)
+	return &breakdownTestRedis{server: mr}, mr
 }
 
 func TestVideoBreakdownSaveChecksExpiryAndSummaryTTL(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 func TestDigitalAssetPersonalVoiceReadReconcilesOnlyChanges(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	for _, changed := range []bool{false, true, false} {
 		mock.ExpectQuery("SELECT EXISTS .*user_custom_voices.*OR EXISTS .*digital_assets da.*OR EXISTS .*digital_asset_shares").
 			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"needed"}).AddRow(changed))

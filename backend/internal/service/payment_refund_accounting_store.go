@@ -32,12 +32,105 @@ func parseRefundDecimal(raw string) (decimal.Decimal, error) {
 	return value, nil
 }
 
-func loadPaymentWalletRefundState(ctx context.Context, client *dbent.Client, orderID, userID int64, lock bool) (*paymentWalletFunding, *dbent.User, error) {
+func refundTableExists(ctx context.Context, client *dbent.Client, table string) (bool, error) {
+	query := "SELECT to_regclass($1) IS NOT NULL"
+	if paymentAuditDialect(client) == dialect.SQLite {
+		query = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name=$1)"
+	}
+	var exists bool
+	err := scanTeamPaymentRow(ctx, client, &exists, query, table)
+	return exists, err
+}
+
+// The order row is locked first. Serialize with CLI wallet mutations on teams
+// before loadPaymentWalletRefundState takes the user and funding locks.
+func refundTeamID(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder, lock bool) (int64, error) {
+	if exists, err := refundTableExists(ctx, client, "team_payment_orders"); err != nil || !exists {
+		return 0, err
+	}
+	var teamID, principal int64
+	err := scanTeamPaymentRow(ctx, client, &teamID, "SELECT team_id FROM team_payment_orders WHERE order_id=$1", order.ID)
+	if errors.Is(err, stdsql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	query := "SELECT principal_user_id FROM teams WHERE id=$1"
+	if lock && paymentAuditDialect(client) == dialect.Postgres {
+		query += " FOR NO KEY UPDATE"
+	}
+	if err := scanTeamPaymentRow(ctx, client, &principal, query, teamID); err != nil {
+		return 0, err
+	}
+	if teamID <= 0 || principal != order.UserID {
+		return 0, ErrTeamSettlementUnavailable
+	}
+	return teamID, nil
+}
+
+func teamRefundAvailable(ctx context.Context, client *dbent.Client, teamID int64, u *dbent.User) (decimal.Decimal, error) {
+	// Refund reservations, unlike business holds, already moved out of balance.
+	var refunds, leases decimal.Decimal
+	if err := scanTeamPaymentRow(ctx, client, &refunds, `SELECT COALESCE(SUM(reserved_paid_amount + reserved_gift_amount),0)
+		FROM payment_wallet_fundings WHERE user_id=$1`, u.ID); err != nil {
+		return decimal.Zero, err
+	}
+	if exists, err := refundTableExists(ctx, client, "team_subscription_funding_holds"); err != nil {
+		return decimal.Zero, err
+	} else if exists {
+		if err := scanTeamPaymentRow(ctx, client, &leases, `SELECT COALESCE(SUM(reserved_wallet),0)
+			FROM team_subscription_funding_holds WHERE team_id=$1 AND status='held' AND lease_expires_at > CURRENT_TIMESTAMP`, teamID); err != nil {
+			return decimal.Zero, err
+		}
+	}
+	inflight, err := ReadCLITeamRedisWalletInflight(ctx, u.ID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	frozen := decimal.NewFromFloat(u.FrozenBalance).Sub(refunds)
+	if frozen.IsNegative() || leases.IsNegative() {
+		return decimal.Zero, ErrTeamSettlementUnavailable
+	}
+	return nonNegativeDecimal(decimal.NewFromFloat(u.Balance).Sub(frozen).Sub(leases).Sub(inflight)), nil
+}
+
+func refundWalletUser(ctx context.Context, client *dbent.Client, userID int64, lock bool) (*dbent.User, error) {
 	userQuery := client.User.Query().Where(user.IDEQ(userID), user.DeletedAtIsNil())
 	if lock && paymentAuditDialect(client) == dialect.Postgres {
 		userQuery.ForUpdate()
 	}
-	user, err := userQuery.Only(ctx)
+	return userQuery.Only(ctx)
+}
+
+// A historical, unreserved refund may have succeeded before its callback was
+// delivered. Recover only uncommitted funds and leave any shortfall for review.
+func limitUnreservedRefund(ctx context.Context, order *dbent.PaymentOrder, amount float64) (float64, error) {
+	if order.OrderType != payment.OrderTypeBalance {
+		return amount, nil
+	}
+	tx := dbent.TxFromContext(ctx)
+	if tx == nil {
+		return 0, errors.New("refund settlement requires the locked order transaction")
+	}
+	client := tx.Client()
+	teamID, err := refundTeamID(ctx, client, order, true)
+	if err != nil || teamID == 0 {
+		return amount, err
+	}
+	u, err := refundWalletUser(ctx, client, order.UserID, true)
+	if err != nil {
+		return 0, err
+	}
+	available, err := teamRefundAvailable(ctx, client, teamID, u)
+	if err != nil {
+		return 0, err
+	}
+	return minDecimal(available, decimal.NewFromFloat(amount)).InexactFloat64(), nil
+}
+
+func loadPaymentWalletRefundState(ctx context.Context, client *dbent.Client, orderID, userID int64, lock bool) (*paymentWalletFunding, *dbent.User, error) {
+	user, err := refundWalletUser(ctx, client, userID, lock)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return nil, nil, errRefundAccountingMissing

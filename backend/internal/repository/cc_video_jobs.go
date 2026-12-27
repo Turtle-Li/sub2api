@@ -221,7 +221,10 @@ func (r videoJobLedger) MarkCCArchiveRetry(ctx context.Context, id, leaseToken s
 }
 
 func (r videoJobLedger) SaveCCPreSettlementDelivery(ctx context.Context, id, leaseToken, kind, objectKey string, data []byte) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs
+	var res sql.Result
+	err := r.writeCCBytes(ctx, data, func(q batchImageSQLExecutor) error {
+		var err error
+		res, err = q.ExecContext(ctx, `UPDATE cc_video_jobs
  SET state='pending', review_reason='', delivery_phase='archived', failure_code='', failure_message='',
      archived_at=NOW(),
      delivery_type=$3,
@@ -240,6 +243,8 @@ func (r videoJobLedger) SaveCCPreSettlementDelivery(ctx context.Context, id, lea
    AND (($3 LIKE 'video/%' AND octet_length($5::bytea)>0)
      OR ($3='cos' AND api_key_id>0 AND $4<>'')
      OR ($3='studio' AND api_key_id=0 AND $4<>''))`, id, leaseToken, kind, objectKey, data)
+		return err
+	})
 	if err != nil {
 		return false, err
 	}
@@ -277,12 +282,14 @@ func (r videoJobLedger) RecordCCFailureDetail(ctx context.Context, id, code, mes
 }
 
 func (r videoJobLedger) SaveCCDelivery(ctx context.Context, id, kind string, data []byte) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE cc_video_jobs SET archived_at=NOW(),delivery_phase='archived',delivery_type=$2,delivery_bytes=$3,
+	return r.writeCCBytes(ctx, data, func(q batchImageSQLExecutor) error {
+		_, err := q.ExecContext(ctx, `UPDATE cc_video_jobs SET archived_at=NOW(),delivery_phase='archived',delivery_type=$2,delivery_bytes=$3,
 	archive_lease_token='',archive_lease_until=NULL,
 	cleanup_at=CASE WHEN $2!='studio' THEN NOW()+INTERVAL '24 hours'
 	                WHEN input_count>0 THEN cleanup_at END
  WHERE id=$1 AND state='completed' AND archived_at IS NULL`, id, kind, data)
-	return err
+		return err
+	})
 }
 func (r videoJobLedger) ReadCCDelivery(ctx context.Context, id string) ([]byte, error) {
 	var data []byte

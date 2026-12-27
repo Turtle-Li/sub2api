@@ -102,7 +102,7 @@ func (s *PaymentService) postgresDashboardStats(ctx context.Context, since, toda
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	st := &DashboardStats{
 		TotalAmount: make(CurrencyAmounts), TodayAmount: make(CurrencyAmounts), AvgAmount: make(CurrencyAmounts),

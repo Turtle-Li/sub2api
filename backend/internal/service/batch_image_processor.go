@@ -490,6 +490,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 	}
 	upscaleDelivery := batchImageUpscaleDelivery{
 		config: i.Config, upscaler: i.Upscaler, store: i.UpscaleStore,
+		writeMu:     new(sync.Mutex),
 		writeFencer: writeFencer, checkpoints: checkpoints, thumbnails: thumbnails,
 	}
 	if (batchImageJobRequiresUpscale(job) || batchImageUsesDirectCheckpoints(job)) && writeFencer == nil {
@@ -551,9 +552,8 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 	}
 
 	type batchUpscaleOutcome struct {
-		checkpoint     *BatchImageResultCheckpoint
-		fromCheckpoint bool
-		err            error
+		checkpoint *BatchImageResultCheckpoint
+		err        error
 	}
 	type batchUpscaleFuture struct {
 		itemIdx  int
@@ -579,25 +579,10 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		return nil
 	}
 	drainPendingForError := func() {
-		// Fast-fail stops dispatching new items while letting already in-flight
-		// workers finish pure upscaling and durably persisting their final
-		// checkpoints serially on the main goroutine (avoiding FOR UPDATE row-lock
-		// contention while preserving any paid fallback work).
+		// Workers persist before signaling, even on an early indexing failure.
 		for _, fut := range pendingUpscale {
 			out := <-fut.done
-			if out.err == nil && out.checkpoint != nil {
-				cp := out.checkpoint
-				if !out.fromCheckpoint && upscaleDelivery.checkpoints != nil {
-					if saved, saveErr := upscaleDelivery.persistCheckpoint(ctx, job, fut.customID, cp); saveErr == nil && saved != nil {
-						cp = saved
-					} else {
-						cp = nil
-					}
-				}
-				if cp != nil {
-					clearBytes(cp.Data)
-				}
-			} else if out.checkpoint != nil {
+			if out.checkpoint != nil {
 				clearBytes(out.checkpoint.Data)
 			}
 		}
@@ -614,15 +599,10 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 			return applyUpscaleFailure(fut.itemIdx, out.err)
 		}
 		cp := out.checkpoint
-		if !out.fromCheckpoint {
-			var saveErr error
-			cp, saveErr = upscaleDelivery.persistCheckpoint(ctx, job, fut.customID, cp)
-			if saveErr != nil {
-				return applyUpscaleFailure(fut.itemIdx, saveErr)
-			}
-		}
 		defer clearBytes(cp.Data)
+		upscaleDelivery.writeMu.Lock()
 		output, publishErr := upscaleDelivery.publish(ctx, job, fut.customID, cp)
+		upscaleDelivery.writeMu.Unlock()
 		if publishErr != nil {
 			return applyUpscaleFailure(fut.itemIdx, publishErr)
 		}
@@ -716,8 +696,8 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 				encoded := parts.Images[0].Base64Data
 				ch := make(chan batchUpscaleOutcome, 1)
 				go func(cid, b64 string, outCh chan<- batchUpscaleOutcome) {
-					cp, fromCP, upErr := upscaleDelivery.computeUpscale(ctx, upscaleCtx, job, cid, b64)
-					outCh <- batchUpscaleOutcome{checkpoint: cp, fromCheckpoint: fromCP, err: upErr}
+					cp, _, upErr := upscaleDelivery.computeAndPersist(ctx, upscaleCtx, job, cid, b64)
+					outCh <- batchUpscaleOutcome{checkpoint: cp, err: upErr}
 				}(customID, encoded, ch)
 				pendingUpscale = append(pendingUpscale, batchUpscaleFuture{
 					itemIdx:  itemIdx,

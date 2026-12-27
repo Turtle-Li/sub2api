@@ -19,6 +19,21 @@ type cleanupStep struct {
 // Leave room for a 15s billing Apply, fallback settlement, flush and close.
 const defaultCleanupTimeout = 35 * time.Second
 
+func liveObserverCleanup(ctx context.Context, stop func(context.Context) error) cleanupStep {
+	return cleanupStep{"OpenAILiveObservers", func() error {
+		start := time.Now()
+		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		err := stop(stopCtx)
+		if err != nil {
+			slog.Warn("live observer drain failed", "elapsed", time.Since(start), "error", err)
+		} else {
+			slog.Info("live observer drain completed", "elapsed", time.Since(start))
+		}
+		return err
+	}}
+}
+
 // newPhasedLifecycle lets background work wind down during a long handoff.
 // The join is itself a bounded phase-1 producer: a stuck worker must never
 // block HTTP shutdown or allow the settlement chain to close underneath it.

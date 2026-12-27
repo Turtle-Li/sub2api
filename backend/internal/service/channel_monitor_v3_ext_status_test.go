@@ -10,17 +10,14 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/redistest"
 	"github.com/stretchr/testify/require"
 )
 
 func TestChannelMonitorV3ExtStatusCapacity(t *testing.T) {
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	defer rdb.Close()
+	mr := redistest.New(t)
 	now := time.Now().UTC()
-	s := &ChannelMonitorV3Service{ext: &ExtMonitorV3{redis: rdb, now: func() time.Time { return now }}}
+	s := &ChannelMonitorV3Service{ext: &ExtMonitorV3{redis: mr.Client, now: func() time.Time { return now }}}
 	const warn = (ExtMonitorV3BodyLimit*4 + 4) / 5
 	for i, size := range []int{warn - 1, warn, ExtMonitorV3BodyLimit - 1, ExtMonitorV3BodyLimit, ExtMonitorV3BodyLimit + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {

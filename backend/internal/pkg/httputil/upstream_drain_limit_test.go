@@ -52,7 +52,10 @@ func TestUpstreamDrainSaturationClosesStreamingResponse(t *testing.T) {
 	closed := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush streaming response: %v", err)
+			return
+		}
 		<-req.Context().Done()
 		close(closed)
 	}))
@@ -69,7 +72,7 @@ func TestUpstreamDrainSaturationClosesStreamingResponse(t *testing.T) {
 	require.NoError(t, err)
 	resp, err := upstream.Client().Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	disconnect()
 	select {

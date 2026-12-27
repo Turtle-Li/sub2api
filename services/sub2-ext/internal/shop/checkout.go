@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -119,6 +120,56 @@ func checkoutMatches(p ShopProduct, req CheckoutSelection) bool {
 func (in checkoutIntent) matches(r CheckoutSelection, p ShopProduct) bool {
 	return in.UserID == r.UserID && sameDaypass(in.Daypass, r.Daypass) && checkoutMatches(p, r)
 }
+func (s *ShopService) checkoutSelection(ctx context.Context, q querier, req CheckoutSelection, lock bool) (ShopProduct, error) {
+	query := `SELECT ` + productColumns + ` FROM shop_products WHERE id=$1`
+	if lock {
+		query += " FOR SHARE"
+	}
+	p, err := scanProduct(q.QueryRow(ctx, query, req.ProductID))
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!p.Enabled || p.Revision != req.ProductRevision) {
+		return ShopProduct{}, shopConflict()
+	}
+	if err != nil {
+		return ShopProduct{}, err
+	}
+	if !shopProductAllowedForUser(p, req.UserID) {
+		return ShopProduct{}, productNotAllowed()
+	}
+	return s.resolveShopSKU(p, *req.SKU)
+}
+
+type checkoutPreflight struct {
+	product     ShopProduct
+	card        *ShopDaypassCheckout
+	legacyProof bool
+}
+
+// Scan releases the pool connection before any adapter or cards request.
+// The intent probe is a hint only. The locked read below decides idempotency.
+func (s *ShopService) preflightCheckout(ctx context.Context, req CheckoutSelection) (checkoutPreflight, error) {
+	var out checkoutPreflight
+	var exists bool
+	err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM ext_shop_checkout_intents WHERE out_trade_no=$1)", req.OutTradeNo).Scan(&exists)
+	if err != nil || exists {
+		return out, err
+	}
+	out.product, err = s.checkoutSelection(ctx, s.db, req, false)
+	if err != nil {
+		return out, err
+	}
+	if err = s.requireActionsCheckout(ctx, out.product); err != nil {
+		return out, err
+	}
+	if nativeShopProduct(out.product) && req.Daypass != nil && req.Daypass.Valid() && req.Daypass.CardID != 0 {
+		out.legacyProof, err = lookupShopLegacyCardProof(ctx, s.db, shopCardSource{req.UserID, req.ProductID}, req.Daypass.CardID)
+		if err != nil {
+			return out, err
+		}
+	}
+	out.card, err = s.resolveDaypassCheckout(ctx, out.product, req, out.legacyProof)
+	return out, err
+}
+
 func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout, error) {
 	if err := s.ready(); err != nil {
 		return Checkout{}, err
@@ -126,6 +177,7 @@ func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout
 	if !req.valid() || (req.PaymentType != "alipay" && req.PaymentType != "wxpay") {
 		return Checkout{}, invalidRequest()
 	}
+	checked, preflightErr := s.preflightCheckout(ctx, req.CheckoutSelection)
 	return transact(ctx, s, func(tx pgx.Tx) (Checkout, error) {
 		if err := lockCheckout(ctx, tx, req.OutTradeNo); err != nil {
 			return Checkout{}, err
@@ -149,26 +201,26 @@ func (s *ShopService) Prepare(ctx context.Context, req PrepareRequest) (Checkout
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return Checkout{}, err
 		}
-		p, err := scanProduct(tx.QueryRow(ctx, `SELECT `+productColumns+` FROM shop_products WHERE id=$1 FOR SHARE`, req.ProductID))
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && (!p.Enabled || p.Revision != req.ProductRevision) {
+		// A concurrent, committed intent above wins even if our remote check failed.
+		if preflightErr != nil {
+			return Checkout{}, preflightErr
+		}
+		p, err := s.checkoutSelection(ctx, tx, req.CheckoutSelection, true)
+		if err != nil {
+			return Checkout{}, err
+		}
+		if !reflect.DeepEqual(checked.product, p) {
 			return Checkout{}, shopConflict()
 		}
-		if err != nil {
-			return Checkout{}, err
-		}
-		if !shopProductAllowedForUser(p, req.UserID) {
-			return Checkout{}, productNotAllowed()
-		}
-		p, err = s.resolveShopSKU(p, *req.SKU)
-		if err != nil {
-			return Checkout{}, err
-		}
-		if err = s.requireActionsCheckout(ctx, p); err != nil {
-			return Checkout{}, err
-		}
-		card, err := s.resolveDaypassCheckout(ctx, tx, p, req.CheckoutSelection)
-		if err != nil {
-			return Checkout{}, err
+		card := checked.card
+		if card != nil && card.CardID != 0 {
+			proof, err := lookupShopLegacyCardProof(ctx, tx, shopCardSource{req.UserID, p.ID}, card.CardID)
+			if err != nil {
+				return Checkout{}, err
+			}
+			if proof != checked.legacyProof {
+				return Checkout{}, shopConflict()
+			}
 		}
 		p.AllowedUserIDs = nil
 		raw, err := json.Marshal(p)

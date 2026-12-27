@@ -18,7 +18,9 @@ func emptySnapshotTestCache(t *testing.T) (*schedulerCache, *miniredis.Miniredis
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	return newSchedulerCacheWithChunkSizes(client, 8, 1).(*schedulerCache), mr
+	cache, ok := newSchedulerCacheWithChunkSizes(client, 8, 1).(*schedulerCache)
+	require.True(t, ok)
+	return cache, mr
 }
 
 func TestSchedulerStagedMembersExpireAndActivationPersists(t *testing.T) {

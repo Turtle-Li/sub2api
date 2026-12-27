@@ -146,7 +146,7 @@ func compareShopDaypassCards(a, b ShopDaypassCard) int {
 	return cmp.Compare(a.CardID, b.CardID)
 }
 
-func (s *ShopService) resolveDaypassCheckout(ctx context.Context, q querier, p ShopProduct, req CheckoutSelection) (*ShopDaypassCheckout, error) {
+func (s *ShopService) resolveDaypassCheckout(ctx context.Context, p ShopProduct, req CheckoutSelection, legacyProof bool) (*ShopDaypassCheckout, error) {
 	if !nativeShopProduct(p) {
 		if req.Daypass != nil {
 			return nil, infraerrors.BadRequest("SHOP_DAYPASS_PRODUCT_REQUIRED", "该商品不支持选卡")
@@ -165,14 +165,8 @@ func (s *ShopService) resolveDaypassCheckout(ctx context.Context, q querier, p S
 	}
 	checkout := &ShopDaypassCheckout{DaypassCardSelection: *req.Daypass}
 	query := shopDaypassCardQuery{UserID: req.UserID, CardID: checkout.CardID}
-	if checkout.CardID != 0 {
-		proof, err := lookupShopLegacyCardProof(ctx, q, shopCardSource{req.UserID, p.ID}, checkout.CardID)
-		if err != nil {
-			return nil, err
-		}
-		if proof {
-			query.LegacyOrders = []int64{checkout.CardID}
-		}
+	if legacyProof {
+		query.LegacyOrders = []int64{checkout.CardID}
 	}
 	list, err := gateway.BuyerCards(ctx, query)
 	if checkout.CardID != 0 && errors.Is(err, errShopDaypassCard) {

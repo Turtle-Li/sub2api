@@ -87,6 +87,11 @@ func (j VideoBreakdownJob) summary() VideoBreakdownJob {
 
 type VideoBreakdownInput struct {
 	File                                      []byte
+	FilePath                                  string `json:"-"`
+	FileSize                                  int64
+	FileSHA256                                string
+	extension                                 string
+	release                                   func()
 	Filename, Model, IdempotencyKey, Detector string
 	Transcribe                                *bool
 }

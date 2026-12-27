@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -109,19 +111,46 @@ func breakdownExtension(data []byte) string {
 func (s *VideoBreakdownService) preprocess(ctx context.Context, in VideoBreakdownInput) (*breakdownMedia, *breakdownFailure) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	for attempt := 0; ; attempt++ {
+		m, fail := s.preprocessOnce(ctx, in)
+		// Only an explicit busy response proves the single-worker lock refused
+		// admission. Never replay an ambiguous timeout or provider submission.
+		if fail == nil || fail.Reason != "busy" || attempt == 3 {
+			return m, fail
+		}
+		delay := time.Second << attempt
+		select {
+		case <-ctx.Done():
+			return nil, &breakdownFailure{"timeout", true}
+		case <-time.After(delay + rand.N(delay/4)):
+		}
+	}
+}
+
+func (s *VideoBreakdownService) preprocessOnce(ctx context.Context, in VideoBreakdownInput) (*breakdownMedia, *breakdownFailure) {
+	var src io.Reader = bytes.NewReader(in.File)
+	size, ext := int64(len(in.File)), breakdownExtension(in.File)
+	if in.FilePath != "" {
+		f, err := os.Open(in.FilePath)
+		if err != nil {
+			return nil, &breakdownFailure{"invalid_input", false}
+		}
+		defer func() { _ = f.Close() }()
+		src, size, ext = f, in.FileSize, in.extension
+	}
 	// Only buffer the multipart headers and trailer, not another copy of the upload.
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
 	if w.WriteField("detector", in.Detector) != nil {
 		return nil, &breakdownFailure{"invalid_input", false}
 	}
-	_, err := w.CreateFormFile("file", "video"+breakdownExtension(in.File))
+	_, err := w.CreateFormFile("file", "video"+ext)
 	split := b.Len()
 	if err != nil || w.Close() != nil {
 		return nil, &breakdownFailure{"invalid_input", false}
 	}
-	body := io.MultiReader(bytes.NewReader(b.Bytes()[:split]), bytes.NewReader(in.File), bytes.NewReader(b.Bytes()[split:]))
-	totalLen := int64(b.Len()) + int64(len(in.File))
+	body := io.MultiReader(bytes.NewReader(b.Bytes()[:split]), src, bytes.NewReader(b.Bytes()[split:]))
+	totalLen := int64(b.Len()) + size
 	var m breakdownMedia
 	if fail := breakdownPost(ctx, s.cfg.PreprocessURL+"/v1/preprocess", "bearer", s.cfg.PreprocessAPIKey, w.FormDataContentType(), body, totalLen, 128<<20, &m); fail != nil {
 		return nil, fail

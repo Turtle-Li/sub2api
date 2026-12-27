@@ -1090,16 +1090,24 @@ type liveObserverGroup struct {
 
 var liveObserverGroups sync.Map // weak.Pointer[OpenAIGatewayService] -> *liveObserverGroup
 
+func liveObserverGroupValue(value any) *liveObserverGroup {
+	group, ok := value.(*liveObserverGroup)
+	if !ok || group == nil {
+		panic("invalid live observer group in gateway registry")
+	}
+	return group
+}
+
 func (s *OpenAIGatewayService) liveObservers() *liveObserverGroup {
 	key := weak.Make(s)
 	if g, ok := liveObserverGroups.Load(key); ok {
-		return g.(*liveObserverGroup)
+		return liveObserverGroupValue(g)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	group := &liveObserverGroup{ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	if g, loaded := liveObserverGroups.LoadOrStore(key, group); loaded {
 		cancel()
-		return g.(*liveObserverGroup)
+		return liveObserverGroupValue(g)
 	}
 	runtime.AddCleanup(s, func(key weak.Pointer[OpenAIGatewayService]) {
 		liveObserverGroups.Delete(key)

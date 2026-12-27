@@ -571,6 +571,10 @@ func (s *PaymentService) reviewRefundWithClient(ctx context.Context, client *dbe
 }
 
 func (s *PaymentService) reviewBalanceRefund(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder, now time.Time, lock bool) (*RefundReview, error) {
+	teamID, err := refundTeamID(ctx, client, order, lock)
+	if err != nil {
+		return nil, err
+	}
 	funding, user, err := loadPaymentWalletRefundState(ctx, client, order.ID, order.UserID, lock)
 	if errors.Is(err, errRefundAccountingMissing) {
 		return manualRefundReview(order, now, "LEGACY_BALANCE_UNATTRIBUTED", "paid and gifted balance cannot be proven for this historical order"), nil
@@ -578,15 +582,23 @@ func (s *PaymentService) reviewBalanceRefund(ctx context.Context, client *dbent.
 	if err != nil {
 		return nil, err
 	}
+	available, paid := decimal.NewFromFloat(user.Balance), decimal.NewFromFloat(user.WalletAvailablePaid)
+	if teamID != 0 {
+		available, err = teamRefundAvailable(ctx, client, teamID, user)
+		if err != nil {
+			return nil, err
+		}
+		paid = minDecimal(paid, available)
+	}
 	quote := calculateWalletRefundQuote(walletRefundInputs{
 		OriginalPaid: funding.Paid, OriginalGift: funding.Gift,
 		RefundedPaid: funding.RefundedPaid, ReclaimedGift: funding.ReclaimedGift,
 		ReservedPaid: funding.ReservedPaid, ReservedGift: funding.ReservedGift,
 		CashPaidMinor: funding.CashPaidMinor, RefundedCash: funding.RefundedCashMinor,
 		ReservedCash:     funding.ReservedCashMinor,
-		AvailableBalance: decimal.NewFromFloat(user.Balance), AvailablePaid: decimal.NewFromFloat(user.WalletAvailablePaid),
+		AvailableBalance: available, AvailablePaid: paid,
 	})
-	availableGift := nonNegativeDecimal(decimal.NewFromFloat(user.Balance).Sub(decimal.NewFromFloat(user.WalletAvailablePaid)))
+	availableGift := nonNegativeDecimal(available.Sub(paid))
 	remainingPaid := nonNegativeDecimal(funding.Paid.Sub(funding.RefundedPaid).Sub(funding.ReservedPaid))
 	benefits, err := reviewPaymentRefundBenefits(ctx, client, order, nil, nil, lock)
 	if err != nil {
@@ -600,6 +612,9 @@ func (s *PaymentService) reviewBalanceRefund(ctx context.Context, client *dbent.
 		order.UpdatedAt.UTC().Format(time.RFC3339Nano), strconv.FormatInt(user.WalletComponentVersion, 10),
 		strconv.FormatInt(funding.Version, 10), funding.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
+	if teamID != 0 {
+		revisionParts = append(revisionParts, strconv.FormatInt(teamID, 10), available.String(), paid.String())
+	}
 	if benefits != nil {
 		revisionParts = append(revisionParts, benefits.ProofDigest)
 	}
@@ -612,8 +627,8 @@ func (s *PaymentService) reviewBalanceRefund(ctx context.Context, client *dbent.
 		EntitlementAmount:   quote.Entitlement.InexactFloat64(),
 		Balance: &BalanceRefundReview{
 			OriginalPaidCredit: funding.Paid.InexactFloat64(), OriginalGiftCredit: funding.Gift.InexactFloat64(),
-			RemainingPaidCredit: remainingPaid.InexactFloat64(), AvailableBalance: user.Balance,
-			AvailablePaidCredit: user.WalletAvailablePaid, AvailableGiftCredit: availableGift.InexactFloat64(),
+			RemainingPaidCredit: remainingPaid.InexactFloat64(), AvailableBalance: available.InexactFloat64(),
+			AvailablePaidCredit: paid.InexactFloat64(), AvailableGiftCredit: availableGift.InexactFloat64(),
 			PaidCreditToReclaim: quote.Principal.InexactFloat64(), GiftCreditToReclaim: quote.GiftReclaimed.InexactFloat64(),
 		},
 	}

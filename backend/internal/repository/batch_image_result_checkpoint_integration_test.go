@@ -17,6 +17,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBatchImageMediaByteaPostgresSerializesWriters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// Isolate the capacity arithmetic without allocating a GiB of test data.
+	schema := "media_" + uuid.New().String()[:8]
+	_, err := integrationDB.ExecContext(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	defer func() { _, _ = integrationDB.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE") }()
+	_, err = integrationDB.ExecContext(ctx, "CREATE TABLE "+schema+".batch_image_result_checkpoints(payload bytea)")
+	require.NoError(t, err)
+	begin := func() *sql.Tx {
+		tx, err := integrationDB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, "SET LOCAL search_path="+schema)
+		require.NoError(t, err)
+		return tx
+	}
+	first := begin()
+	defer func() { _ = first.Rollback() }()
+	require.NoError(t, lockMediaByteaCapacity(ctx, first, 3))
+	_, err = first.ExecContext(ctx, "INSERT INTO batch_image_result_checkpoints VALUES ('abc')")
+	require.NoError(t, err)
+	require.ErrorIs(t, checkMediaByteaCapacity(ctx, first, mediaByteaLimit-2), service.ErrMediaDBCapacityExceeded)
+	_, err = first.ExecContext(ctx, "CREATE TABLE cc_video_jobs(delivery_bytes bytea, retry_payload bytea)")
+	require.NoError(t, err)
+	_, err = first.ExecContext(ctx, "INSERT INTO cc_video_jobs VALUES ('def', 'ghi')")
+	require.NoError(t, err)
+	require.NoError(t, checkMediaByteaCapacity(ctx, first, mediaByteaLimit-9))
+	second := begin()
+	defer func() { _ = second.Rollback() }()
+	done := make(chan error, 1)
+	go func() { done <- lockMediaByteaCapacity(ctx, second, mediaByteaLimit-8) }()
+	select {
+	case err := <-done:
+		t.Fatalf("second writer passed the uncommitted capacity lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.NoError(t, first.Commit())
+	require.ErrorIs(t, <-done, service.ErrMediaDBCapacityExceeded)
+}
+
 func TestBatchImageCheckpointPostgresSettlesWalletOnceAfterFinalizationOutage(t *testing.T) {
 	ctx := t.Context()
 	client := testEntClient(t)

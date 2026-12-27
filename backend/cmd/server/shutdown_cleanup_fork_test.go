@@ -11,6 +11,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestShutdownLiveObserversFenceSettlement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), defaultCleanupTimeout)
+		defer cancel()
+		observer := liveObserverCleanup(ctx, func(stop context.Context) error {
+			<-stop.Done()
+			return stop.Err()
+		})
+		closed := false
+		step := cleanupStep{"billing", func() error { closed = true; return nil }}
+		start := time.Now()
+		err := executePhasedCleanup(ctx, true, []cleanupStep{observer}, []cleanupStep{step}, nil, nil)
+		require.ErrorContains(t, err, "OpenAILiveObservers")
+		require.Equal(t, 10*time.Second, time.Since(start))
+		require.False(t, closed)
+		require.NoError(t, ctx.Err())
+		var order []string
+		observer = liveObserverCleanup(ctx, func(context.Context) error { order = append(order, "live"); return nil })
+		step.fn = func() error { order = append(order, "billing"); return nil }
+		require.NoError(t, executePhasedCleanup(ctx, true, []cleanupStep{observer}, []cleanupStep{step}, nil, nil))
+		require.Equal(t, []string{"live", "billing"}, order)
+	})
+}
+
 func TestShutdownDefaultCleanupBudgetAllowsBillingAndFlush(t *testing.T) {
 	require.Equal(t, 35*time.Second, defaultCleanupTimeout)
 	synctest.Test(t, func(t *testing.T) {

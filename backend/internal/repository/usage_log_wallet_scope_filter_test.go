@@ -17,7 +17,7 @@ import (
 func TestWalletScopeCorrelatesOuterUsageLog(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
 		CREATE TABLE usage_logs (id INTEGER, request_id TEXT, api_key_id INTEGER);

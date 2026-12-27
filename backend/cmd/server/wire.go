@@ -319,6 +319,7 @@ func provideAppLifecycle(
 		// live requests must not close on a failed HTTP / WS drain.
 		producerSteps := []cleanupStep{joinBackground}
 		if ingressDrained {
+			producerSteps = append(producerSteps, liveObserverCleanup(ctx, openAIGateway.StopLiveObservers))
 			for _, step := range forkWorkers.Steps(forkext.StagePostIngress) {
 				producerSteps = append(producerSteps, cleanupStep{step.Name, func() error { return step.Fn(ctx) }})
 			}

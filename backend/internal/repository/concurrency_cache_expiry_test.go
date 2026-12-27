@@ -12,7 +12,7 @@ import (
 func TestConcurrencyCacheExpiryIndexMixedWritersAndRepair(t *testing.T) {
 	ctx := t.Context()
 	c, server := newAuthorizationFenceCacheForTest(t)
-	defer c.rdb.Close()
+	defer func() { _ = c.rdb.Close() }()
 	now := time.Unix(1800000000, 500000000)
 	server.SetTime(now)
 	const id = 41
@@ -66,7 +66,7 @@ func TestConcurrencyCacheExpiryIndexMixedWritersAndRepair(t *testing.T) {
 func TestConcurrencyCacheExpiryIndexFastPathAndFence(t *testing.T) {
 	ctx := t.Context()
 	c, server := newAuthorizationFenceCacheForTest(t)
-	defer c.rdb.Close()
+	defer func() { _ = c.rdb.Close() }()
 	now := time.Unix(1800000000, 0)
 	server.SetTime(now)
 	key := apiKeySlotKey(37)

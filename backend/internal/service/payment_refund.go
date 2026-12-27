@@ -1062,7 +1062,11 @@ func (s *PaymentService) applyRefundFinalDeduction(ctx context.Context, p *Refun
 		return nil
 	}
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		deducted, err := s.deductAvailableBalance(ctx, p.Order.UserID, p.BalanceToDeduct)
+		limit, err := limitUnreservedRefund(ctx, p.Order, p.BalanceToDeduct)
+		if err != nil {
+			return err
+		}
+		deducted, err := s.deductAvailableBalance(ctx, p.Order.UserID, limit)
 		if err != nil {
 			return fmt.Errorf("deduction: %w", err)
 		}

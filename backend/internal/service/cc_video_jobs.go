@@ -41,6 +41,33 @@ func ccArchiveBackoff(attempt int) time.Duration {
 	}
 }
 
+var ErrMediaDBCapacityExceeded = errors.New("shared media database capacity exceeded")
+
+type mediaDBCapacityChecker interface {
+	CheckMediaDBCapacity(context.Context, int64) error
+}
+
+// The preflight avoids allocating a large byte slice when full. The repository
+// repeats the check under the shared transaction lock before committing bytes.
+func saveCCDatabaseArchive(ctx context.Context, repo CCVideoJobRepository, id string, file *ccVideoFile, limit int64, save func([]byte) error) error {
+	var err error
+	if checker, ok := repo.(mediaDBCapacityChecker); ok {
+		err = checker.CheckMediaDBCapacity(ctx, file.size)
+	}
+	if err == nil {
+		var data []byte
+		data, err = file.dbBytes(limit)
+		if err == nil {
+			err = save(data)
+		}
+	}
+	if errors.Is(err, ErrMediaDBCapacityExceeded) {
+		logger.L().Warn("cc_video.archive_db_capacity_exceeded", zap.String("job_id", id), zap.Int64("bytes", file.size))
+		return ccArchiveError{"db_capacity_exceeded", "video database archive capacity exceeded", false}
+	}
+	return err
+}
+
 type CCVideoJobRepository interface {
 	DurableVideoJobRepository
 	ConsumeCCOverloadRetry(context.Context, string, int) (bool, error)
@@ -953,12 +980,9 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 		return err
 	}
 	defer func() { _ = file.Close() }()
+	saveDB := func(data []byte) error { return save(file.contentType, "", data) }
 	if !s.MediaCloudArchiveEnabled() {
-		b, err := file.dbBytes(VideoArchiveMaxBytes)
-		if err != nil {
-			return err
-		}
-		return save(file.contentType, "", b)
+		return saveCCDatabaseArchive(ctx, repo, j.ID, file, VideoArchiveMaxBytes, saveDB)
 	}
 	putCtx, stop := context.WithTimeout(ctx, 240*time.Second)
 	defer stop()
@@ -987,11 +1011,7 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 	if file.size > ccVideoDBFallbackMaxBytes {
 		return ccArchiveError{"cos_put_failed", "video object upload failed", false}
 	}
-	b, err := file.dbBytes(ccVideoDBFallbackMaxBytes)
-	if err != nil {
-		return err
-	}
-	if err = save(file.contentType, "", b); err != nil {
+	if err = saveCCDatabaseArchive(ctx, repo, j.ID, file, ccVideoDBFallbackMaxBytes, saveDB); err != nil {
 		return err
 	}
 	logger.L().Warn("cc_video.archive_cos_fallback_db", zap.String("job_id", j.ID), zap.Int64("bytes", file.size))
@@ -1048,9 +1068,9 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 	}
 	defer func() { _ = f.Close() }()
 	if !s.MediaCloudArchiveEnabled() {
-		if b, err := f.dbBytes(VideoArchiveMaxBytes); err == nil {
-			_ = repo.SaveCCDelivery(ctx, j.ID, f.contentType, b)
-		}
+		_ = saveCCDatabaseArchive(ctx, repo, j.ID, f, VideoArchiveMaxBytes, func(data []byte) error {
+			return repo.SaveCCDelivery(ctx, j.ID, f.contentType, data)
+		})
 		return
 	}
 	if j.APIKeyID == 0 {

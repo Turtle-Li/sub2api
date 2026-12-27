@@ -25,7 +25,7 @@ func TestMediaActivityMaintainPartitionsAtomicAndAdvisory(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			for range 5 {
 				expectMediaPartitionTx(mock)
 				mock.ExpectExec("CREATE TABLE IF NOT EXISTS media_activity_logs_").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -65,7 +65,7 @@ func TestMediaActivityMaintainPartitionsAtomicAndAdvisory(t *testing.T) {
 func TestMediaActivityOrphanRequiresLockedRecheck(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	cutoff := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 	mock.ExpectQuery("SELECT c.oid, n.nspname, c.relname .*NOT c.relispartition .*NOT EXISTS .*pg_inherits").WillReturnRows(sqlmock.NewRows([]string{"oid", "schema", "name"}).
 		AddRow(1, "public", "media_activity_logs_202604").
@@ -91,7 +91,7 @@ func TestMediaActivityOrphanRequiresLockedRecheck(t *testing.T) {
 func TestMediaActivityDefaultPruningBounded(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	cutoff := time.Now().UTC()
 	r := &mediaActivityRepository{db: db}
 	for _, n := range []int{0, 1002, 5001} {

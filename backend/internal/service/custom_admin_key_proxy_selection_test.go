@@ -22,6 +22,13 @@ type scopedSelectionProxyRepo struct {
 	id    int64
 }
 
+func (r *scopedSelectionProxyRepo) GetByID(_ context.Context, id int64) (*Proxy, error) {
+	if id <= 0 || id != r.id {
+		return nil, ErrProxyNotFound
+	}
+	return newFixedEgressUpdateProxy(id), nil
+}
+
 func (r *scopedSelectionProxyRepo) SelectAccountProxy(ctx context.Context, mode string) (int64, error) {
 	if dbent.TxFromContext(ctx) == nil {
 		panic("选择必须位于账户事务中")
@@ -32,6 +39,24 @@ func (r *scopedSelectionProxyRepo) SelectAccountProxy(ctx context.Context, mode 
 }
 
 type scopedSelectionAccountRepo struct{ *scopedAdminWriteTestRepo }
+
+func (r *scopedSelectionAccountRepo) ListByGroup(ctx context.Context, groupID int64) ([]Account, error) {
+	rows, err := r.login.sql(ctx).QueryContext(ctx, `SELECT a.id, a.platform FROM accounts a
+		JOIN account_groups ag ON ag.account_id=a.id WHERE ag.group_id=$1`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var accounts []Account
+	for rows.Next() {
+		var a Account
+		if err := rows.Scan(&a.ID, &a.Platform); err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, a)
+	}
+	return accounts, rows.Err()
+}
 
 func (r *scopedSelectionAccountRepo) Create(ctx context.Context, a *Account) error {
 	if err := r.scopedAdminWriteTestRepo.Create(ctx, a); err != nil {
@@ -56,7 +81,7 @@ func (r *scopedSelectionAccountRepo) GetByID(ctx context.Context, id int64) (*Ac
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if rows.Next() {
 		err = rows.Scan(&a.ProxyID)
 	}
@@ -124,22 +149,43 @@ func TestScopedAccountProxySelectionPermissionsAndRollback(t *testing.T) {
 	})
 	require.Equal(t, 403, infraerrors.Code(err))
 	require.Equal(t, calls, proxy.calls)
+	// A scoped edit must not bypass the fixed-egress compare-and-set endpoint.
+	updateCodex := func() (*Account, error) {
+		return s.ScopedAdminUpdateCodex(ctx, 1001, &UpdateAccountInput{Credentials: map[string]any{"access_token": "fixture"}, ProxyMode: "random"}, func(_ *Account, _ *UpdateAccountInput) error { return nil })
+	}
+	unchanged, err := updateCodex()
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *unchanged.ProxyID)
 	proxy.id = 8
-	updated, err := s.ScopedAdminWrite(ctx, 1001, "", fields, nil)
+	_, err = updateCodex()
+	require.ErrorIs(t, err, ErrFixedEgressCASRequired)
+	direct := map[string]json.RawMessage{"proxy_mode": json.RawMessage(`"direct"`)}
+	for _, change := range []map[string]json.RawMessage{fields, direct} {
+		_, err = s.ScopedAdminWrite(ctx, 1001, "", change, nil)
+		require.ErrorIs(t, err, ErrFixedEgressCASRequired)
+	}
+	fixed, err := repo.GetByID(ctx, 1001)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *fixed.ProxyID)
+
+	// Ordinary OAuth accounts still support selection, direct mode and rollback.
+	_, err = db.Exec(`INSERT INTO accounts(id,name,platform,type,proxy_id) VALUES(1004,'可切换','anthropic','oauth',7); INSERT INTO account_groups VALUES(1004,1)`)
+	require.NoError(t, err)
+	updated, err := s.ScopedAdminWrite(ctx, 1004, "", fields, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 8, *updated.ProxyID)
-	updated, err = s.ScopedAdminWrite(ctx, 1001, "", map[string]json.RawMessage{"proxy_mode": json.RawMessage(`"direct"`)}, nil)
+	updated, err = s.ScopedAdminWrite(ctx, 1004, "", direct, nil)
 	require.NoError(t, err)
 	require.Nil(t, updated.ProxyID)
-	updated, err = s.ScopedAdminUpdateCodex(ctx, 1001, &UpdateAccountInput{Credentials: map[string]any{"access_token": "fixture"}, ProxyMode: "random"}, func(_ *Account, _ *UpdateAccountInput) error { return nil })
+	updated, err = s.ScopedAdminWrite(ctx, 1004, "", map[string]json.RawMessage{"proxy_mode": json.RawMessage(`"random"`)}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 8, *updated.ProxyID)
 	// 更新后的后续分组失败应回滚代理绑定。
 	repo.failBind = true
-	_, err = s.ScopedAdminWrite(ctx, 1001, "", map[string]json.RawMessage{"proxy_mode": json.RawMessage(`"direct"`), "group_ids": json.RawMessage(`[1]`)}, nil)
-	require.Error(t, err)
+	_, err = s.ScopedAdminWrite(ctx, 1004, "", map[string]json.RawMessage{"proxy_mode": json.RawMessage(`"direct"`), "group_ids": json.RawMessage(`[1]`)}, nil)
+	require.ErrorContains(t, err, "模拟绑定失败")
 	repo.failBind = false
-	stored, err := repo.GetByID(ctx, 1001)
+	stored, err := repo.GetByID(ctx, 1004)
 	require.NoError(t, err)
 	require.EqualValues(t, 8, *stored.ProxyID)
 	proxy.id = 0

@@ -30,7 +30,7 @@ func TestUnifiedPaymentWebhookInboxClaimReclaimsStaleLease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			record := service.UnifiedWebhookInboxRecord{EventID: "cccccccc-dddd-4eee-8fff-000000000001", PaymentOrderID: "22222222-2222-4333-8444-555555555555",
 				ProductOrderNo: "order-1", EventType: "payment.order.paid", BodySHA256: strings.Repeat("a", 64), Sequence: tc.sequence, OccurredAt: time.Now().UTC()}
 			if tc.sameID {

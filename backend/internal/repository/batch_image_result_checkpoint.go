@@ -11,8 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-const batchImageCheckpointSoftLimitBytes = 1 << 30
-
 func (r *batchImageRepository) ListBatchImageShanghaiAcknowledgements(ctx context.Context, limit int) ([]service.BatchImageShanghaiAcknowledgement, error) {
 	rows, err := r.sql.QueryContext(ctx, `
 SELECT j.batch_id, i.custom_id
@@ -129,7 +127,7 @@ func (r *batchImageRepository) SaveBatchImageCheckpoint(ctx context.Context, bat
 		return created, dbErr
 	}
 	if spoolErr == nil {
-		return false, service.ErrBatchImageCheckpointImportPending
+		return false, errors.Join(service.ErrBatchImageCheckpointImportPending, dbErr)
 	}
 	return false, errors.Join(dbErr, spoolErr)
 }
@@ -168,37 +166,62 @@ func (r *batchImageRepository) reportBatchImageCheckpointAlert(ctx context.Conte
 }
 
 func (r *batchImageRepository) insertBatchImageCheckpoint(ctx context.Context, batchID, customID, stage string, checkpoint service.BatchImageResultCheckpoint) (bool, error) {
-	var eligible, inserted bool
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// Lock the same job row as publication, settlement and deletion. An old
 	// lease holder cannot create a checkpoint after the job advanced or expired.
-	err := r.sql.QueryRowContext(ctx, `
-WITH eligible AS (
-    SELECT j.batch_id FROM batch_image_jobs j
+	// Do not hold the global capacity lock while waiting for an ongoing COS put.
+	var eligible bool
+	err = tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+    SELECT 1 FROM batch_image_jobs j
     WHERE j.batch_id = $1 AND j.output_deleted_at IS NULL AND j.user_deleted_at IS NULL
       AND (($3::varchar = 'provider_result' AND j.status IN ('submitted', 'running'))
            OR ($3::varchar = 'final_image' AND j.status = 'indexing'))
       AND EXISTS (SELECT 1 FROM batch_image_items WHERE job_id = $1 AND custom_id = $2)
     FOR UPDATE OF j
-), inserted AS (
-    INSERT INTO batch_image_result_checkpoints (job_id, custom_id, stage, payload, mime_type, width, height)
-    SELECT batch_id, $2, $3, $4, $5, $6, $7 FROM eligible
-    ON CONFLICT (job_id, stage, custom_id) DO NOTHING
-    RETURNING 1
-)
-SELECT EXISTS (SELECT 1 FROM eligible), EXISTS (SELECT 1 FROM inserted)`,
-		batchID, customID, stage, checkpoint.Data, checkpoint.MimeType, checkpoint.Width, checkpoint.Height).Scan(&eligible, &inserted)
-	if err == nil && !eligible {
+)`, batchID, customID, stage).Scan(&eligible)
+	if err != nil {
+		return false, err
+	}
+	if !eligible {
 		return false, service.ErrBatchImageIndexStateConflict
 	}
-	return inserted, err
+	var exists bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM batch_image_result_checkpoints
+		WHERE job_id=$1 AND custom_id=$2 AND stage=$3)`, batchID, customID, stage).Scan(&exists)
+	if err != nil || exists {
+		return false, err
+	}
+	size := int64(len(checkpoint.Data))
+	if err = lockMediaByteaCapacity(ctx, tx, size); err != nil {
+		if errors.Is(err, service.ErrMediaDBCapacityExceeded) {
+			slog.WarnContext(ctx, "batch_image.checkpoint_db_capacity_exceeded", "batch_id", batchID, "stage", stage, "bytes", size)
+		}
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO batch_image_result_checkpoints (job_id, custom_id, stage, payload, mime_type, width, height)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (job_id, stage, custom_id) DO NOTHING`,
+		batchID, customID, stage, checkpoint.Data, checkpoint.MimeType, checkpoint.Width, checkpoint.Height)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 func (r *batchImageRepository) BatchImageCheckpointCapacityAvailable(ctx context.Context) (bool, error) {
-	var available bool
-	err := r.sql.QueryRowContext(ctx, `
-SELECT COALESCE(SUM(octet_length(payload)), 0) < $1 FROM batch_image_result_checkpoints`,
-		batchImageCheckpointSoftLimitBytes).Scan(&available)
-	return available, err
+	used, err := mediaByteaUsage(ctx, r.sql)
+	return err == nil && used < mediaByteaLimit, err
 }
 
 func (r *batchImageRepository) BatchImageDeliveryRetryAfter(ctx context.Context, batchID string) (time.Duration, error) {

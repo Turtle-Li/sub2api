@@ -16,7 +16,7 @@ func TestPaymentStatsAggregatesMatchDashboardContract(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	s := &PaymentService{entClient: client}
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	require.NoError(t, err)

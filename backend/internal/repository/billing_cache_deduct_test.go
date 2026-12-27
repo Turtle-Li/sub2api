@@ -19,7 +19,7 @@ func TestBillingCacheDeductRejectsConcurrentStaleRefill(t *testing.T) {
 			ctx := t.Context()
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-			defer client.Close()
+			defer func() { _ = client.Close() }()
 			c := &billingCache{rdb: client}
 			const id = 74
 			old, err := c.CaptureBalanceCacheFence(ctx, id)

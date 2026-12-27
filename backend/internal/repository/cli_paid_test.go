@@ -22,7 +22,7 @@ func newCLIReceiptTestRepo(t *testing.T) *cliOAuthRepository {
 func TestCLICompactExpiredOnlyBatchesLargeTerminalPayloads(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	r := &cliOAuthRepository{db: db}
 	cutoff := time.Now().Add(-24 * time.Hour).UTC()
 	n, err := r.CompactExpiredCLIIdempotencyPayloads(t.Context(), cutoff, 0)

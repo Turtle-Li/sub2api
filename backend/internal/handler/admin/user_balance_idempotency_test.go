@@ -15,8 +15,8 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -28,9 +28,13 @@ type balanceTestUsers struct {
 }
 
 func (r *balanceTestUsers) BeginAdminBalanceTx(ctx context.Context, id int64) (*service.AdminBalanceTx, error) {
-	tx, err := r.UserRepository.(interface {
+	starter, ok := r.UserRepository.(interface {
 		BeginAdminBalanceTx(context.Context, int64) (*service.AdminBalanceTx, error)
-	}).BeginAdminBalanceTx(ctx, id)
+	})
+	if !ok {
+		return nil, errors.New("test repository does not support balance transactions")
+	}
+	tx, err := starter.BeginAdminBalanceTx(ctx, id)
 	if err == nil && r.onBegin != nil {
 		r.onBegin(tx)
 	}
@@ -73,14 +77,15 @@ func newAdminBalanceFixture(t *testing.T) *balanceFixture {
 	require.NoError(t, err)
 	u := client.User.Create().SetEmail("member@example.test").SetPasswordHash("test-only").
 		SetUsername("member").SetBalance(10).SetNotes("内部备注").SaveX(t.Context())
-	users := &balanceTestUsers{UserRepository: repository.NewUserRepository(client, db)}
+	userRepo, codes, idempotency := testutil.AdminBalanceRepositories(client, db)
+	users := &balanceTestUsers{UserRepository: userRepo}
 	auth := &balanceAuthInvalidator{}
-	admin := service.NewAdminService(nil, users, nil, nil, nil, nil, repository.NewRedeemCodeRepository(client),
+	admin := service.NewAdminService(nil, users, nil, nil, nil, nil, codes,
 		nil, nil, nil, nil, nil, auth, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	previous := service.DefaultIdempotencyCoordinator()
 	t.Cleanup(func() { service.SetDefaultIdempotencyCoordinator(previous) })
 	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(
-		repository.NewIdempotencyRepository(client, db), service.DefaultIdempotencyConfig()))
+		idempotency, service.DefaultIdempotencyConfig()))
 	return &balanceFixture{client: client, admin: admin, users: users, auth: auth, id: u.ID}
 }
 

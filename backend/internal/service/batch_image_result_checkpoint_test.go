@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 )
 
 type batchImageCheckpointMemory struct {
+	mu      sync.Mutex
 	entries map[[3]string]BatchImageResultCheckpoint
 }
 
@@ -23,6 +25,8 @@ func newBatchImageCheckpointMemory() *batchImageCheckpointMemory {
 }
 
 func (m *batchImageCheckpointMemory) GetBatchImageCheckpoint(_ context.Context, job, id, stage string) (*BatchImageResultCheckpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	checkpoint, ok := m.entries[[3]string{job, id, stage}]
 	if !ok {
 		return nil, nil
@@ -32,6 +36,8 @@ func (m *batchImageCheckpointMemory) GetBatchImageCheckpoint(_ context.Context, 
 }
 
 func (m *batchImageCheckpointMemory) ListBatchImageCheckpointIDs(_ context.Context, job, stage string) (map[string]struct{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	ids := make(map[string]struct{})
 	for key := range m.entries {
 		if key[0] == job && key[2] == stage {
@@ -42,6 +48,8 @@ func (m *batchImageCheckpointMemory) ListBatchImageCheckpointIDs(_ context.Conte
 }
 
 func (m *batchImageCheckpointMemory) SaveBatchImageCheckpoint(ctx context.Context, job, id, stage string, checkpoint BatchImageResultCheckpoint) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

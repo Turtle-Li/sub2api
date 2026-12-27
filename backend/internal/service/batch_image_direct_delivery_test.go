@@ -874,6 +874,64 @@ func TestOpenAIImagesBatchProvider_DirectCheckpoints_BlueGreenOutputAndSwitchAnd
 	})
 }
 
+type slowWaveRepo struct {
+	*checkpointIndexerRepo
+	release chan struct{}
+	saved   chan struct{}
+}
+
+func (r *slowWaveRepo) GetBatchImageCheckpoint(ctx context.Context, batchID, id, stage string) (*BatchImageResultCheckpoint, error) {
+	if id == "a" && stage == BatchImageCheckpointFinal {
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return r.checkpointIndexerRepo.GetBatchImageCheckpoint(ctx, batchID, id, stage)
+}
+
+func (r *slowWaveRepo) SaveBatchImageCheckpoint(ctx context.Context, batchID, id, stage string, cp BatchImageResultCheckpoint) (bool, error) {
+	created, err := r.checkpointIndexerRepo.SaveBatchImageCheckpoint(ctx, batchID, id, stage, cp)
+	if created && id == "b" && stage == BatchImageCheckpointFinal {
+		close(r.saved)
+	}
+	return created, err
+}
+
+func TestBatchImageDirectWavePersistsBeforeSlowSibling(t *testing.T) {
+	mini := newBatchImageUpscaleTestAPI()
+	t.Cleanup(mini.Close)
+	cfg, upscaler := newBatchImageUpscaleTestService(mini.URL(), "batch-image/test")
+	upscaler.slots = make(chan struct{}, 2)
+	repo := &slowWaveRepo{&checkpointIndexerRepo{newFakeBatchImageRepository(), newBatchImageCheckpointMemory()}, make(chan struct{}), make(chan struct{})}
+	job := &BatchImageJob{BatchID: "imgbatch_early", Status: BatchImageJobStatusIndexing, ImageSize: "2K", ItemCount: 2, Provider: BatchImageProviderOpenAI, ProviderOutputRef: batchImageStringPtr(BatchImageDirectCheckpointRef)}
+	repo.jobs[job.BatchID] = job
+	for _, id := range []string{"a", "b"} {
+		repo.items[job.BatchID] = append(repo.items[job.BatchID], CreateBatchImageItemParams{CustomID: id, Status: BatchImageItemStatusPending})
+		_, err := repo.SaveBatchImageCheckpoint(t.Context(), job.BatchID, id, BatchImageCheckpointSource, BatchImageResultCheckpoint{Data: batchImageUpscaleTestResultLine(id, batchImageUpscaleTestPNG(16, 16))})
+		require.NoError(t, err)
+	}
+	i := &BatchImageResultIndexer{Repo: repo, Config: cfg, Upscaler: upscaler, UpscaleStore: newBatchImageUpscaleTestStore()}
+	done := make(chan error, 1)
+	go func() {
+		_, err := i.Index(t.Context(), job, nil, nil)
+		done <- err
+	}()
+	select {
+	case <-repo.saved:
+		cp, err := repo.GetBatchImageCheckpoint(t.Context(), job.BatchID, "b", BatchImageCheckpointFinal)
+		require.NoError(t, err)
+		require.NotNil(t, cp)
+		require.Len(t, mini.SubmittedScales(), 1)
+	case <-time.After(5 * time.Second):
+		t.Error("paid item waited for the slow sibling")
+	}
+	close(repo.release)
+	require.NoError(t, <-done)
+	require.Len(t, mini.SubmittedScales(), 2)
+}
+
 type waveReadFailureRepo struct {
 	*checkpointIndexerRepo
 	fail bool

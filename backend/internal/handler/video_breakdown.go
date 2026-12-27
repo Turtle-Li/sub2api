@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -77,6 +76,12 @@ func (h *VideoBreakdownHandler) Quote(c *gin.Context) {
 }
 func (h *VideoBreakdownHandler) readInput(c *gin.Context) (service.VideoBreakdownInput, error) {
 	var in service.VideoBreakdownInput
+	parsed := false
+	defer func() {
+		if !parsed {
+			in.ReleaseFile()
+		}
+	}()
 	r, e := c.Request.MultipartReader()
 	if e != nil {
 		return in, service.ErrBreakdownInput
@@ -96,23 +101,21 @@ func (h *VideoBreakdownHandler) readInput(c *gin.Context) (service.VideoBreakdow
 			return in, service.ErrBreakdownInput
 		}
 		delete(limits, name)
-		if name == "file" && httputil.ReserveRequestBodyMemory(c.Request.Context(), limit) != nil {
-			return in, service.ErrBreakdownUnavailable
+		if name == "file" {
+			if err := in.StageFile(part, limit); err != nil {
+				return in, err
+			}
+			in.Filename = part.FileName()
+			continue
 		}
 		data, e := io.ReadAll(io.LimitReader(part, limit+1))
 		if e != nil {
 			return in, e
 		}
 		if int64(len(data)) > limit {
-			if name == "file" {
-				return in, service.ErrBreakdownTooLarge
-			}
 			return in, service.ErrBreakdownInput
 		}
 		switch name {
-		case "file":
-			in.File = data
-			in.Filename = part.FileName()
 		case "detector":
 			in.Detector = string(data)
 		case "model":
@@ -133,6 +136,7 @@ func (h *VideoBreakdownHandler) readInput(c *gin.Context) (service.VideoBreakdow
 		}
 		in.IdempotencyKey = k
 	}
+	parsed = true
 	return in, nil
 }
 func (h *VideoBreakdownHandler) Submit(c *gin.Context) {

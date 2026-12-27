@@ -187,7 +187,7 @@ type directCheckpointPreparedItem struct {
 // from DB source checkpoints into per-item binary COS objects, bypassing the
 // legacy results.jsonl combine/upload/download round-trips.
 //
-// Phase 1 (parallel, lock-free, wave-bounded):
+// Phase 1 (parallel, wave-bounded, with serialized final checkpoint writes):
 //   - 1K jobs run up to 4 concurrent workers with waveSize=4 (at most 4 decoded
 //     1K images resident in memory per wave).
 //   - 2K/4K upscale jobs strictly cap both workers and waveSize to
@@ -195,7 +195,7 @@ type directCheckpointPreparedItem struct {
 //     serialized and peak 4K memory never exceeds the legacy upscale pipeline.
 //
 // Phase 2 (serialized on the main goroutine):
-// persist final upscale checkpoints (if any), publish via Shanghai intranet to
+// publish canonical checkpoint bytes via Shanghai intranet to
 // COS under the DB write fence (with immediate slot DELETE and seamless direct
 // COS fallback), capture local thumbnails, and commit all item rows.
 func (i *BatchImageResultIndexer) indexDirectCheckpoints(
@@ -294,30 +294,6 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 			}()
 		}
 		wg.Wait()
-
-		// Commit the entire paid wave before inspecting failures or publishing
-		// anything. A failed write must not discard a later sibling's result.
-		for idx := range prepared {
-			p := &prepared[idx]
-			if !requiresUpscale || p.fromCheckpoint || p.checkpoint == nil {
-				continue
-			}
-			saved, saveErr := d.persistCheckpoint(ctx, job, p.customID, p.checkpoint)
-			if saveErr != nil {
-				p.fatalErr = saveErr
-				continue
-			}
-			if saved != p.checkpoint {
-				p.checkpoint = saved
-				key, keyErr := batchImageUpscaleObjectKey(d.config, job.BatchID, p.customID, 0, batchImageFileExtension(saved.MimeType))
-				if keyErr != nil {
-					p.fatalErr = batchImageDeliveryError("final_archive", "IMAGE_OBJECT_KEY_INVALID", keyErr)
-					continue
-				}
-				p.alreadyInCOS = p.alreadyInCOS && key == p.objectKey
-				p.objectKey = key
-			}
-		}
 
 		clearWave := func() {
 			for idx := range prepared {
@@ -492,7 +468,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 	var cp *BatchImageResultCheckpoint
 	if requiresUpscale {
 		var fromCP bool
-		cp, fromCP, err = d.computeUpscale(ctx, upscaleCtx, job, customID, parsed.Images[0].Base64Data)
+		cp, fromCP, err = d.computeAndPersist(ctx, upscaleCtx, job, customID, parsed.Images[0].Base64Data)
 		if err != nil {
 			var deliveryFailure *batchImageDeliveryFailure
 			if ctx.Err() != nil || errors.As(err, &deliveryFailure) ||
@@ -567,8 +543,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 	// Stage raw binary bytes onto the Shanghai jumpbox concurrently over the
 	// 55ms Tailscale direct link when the bytes are already authoritative (1K
 	// or recovered final upscale checkpoint). Freshly upscaled 2K/4K bytes are
-	// staged in Phase 2 right after persistCheckpoint confirms the winning bytes,
-	// because Shanghai slots cannot be deleted before publish.
+	// staged in Phase 2 to minimize slot lifetime before ordered publication.
 	if (!requiresUpscale || out.fromCheckpoint) && d.canUseShanghaiDirectPublish(job, cp.MimeType, cp.Width, cp.Height) {
 		slot, img, stageErr := d.stageDirectToShanghai(ctx, key, cp)
 		if stageErr == nil && slot != nil && img != nil {
