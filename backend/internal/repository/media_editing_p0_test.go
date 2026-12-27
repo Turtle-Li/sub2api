@@ -228,7 +228,7 @@ func TestFinishBGM_InsertsSparePoolMediaMetadataAndEnforcesAudioStatusCAS(t *tes
 		DurationMS: 30000,
 		ByteSize:   70000,
 		StorageKey: "canvas-audio/10/asset-a.mp3",
-		Metadata:   &service.CanvasAudioMetadata{ContentSHA256: shaA},
+		Metadata:   &service.CanvasAudioMetadata{ContentSHA256: shaA, BGMMode: service.BGMModePresetPool, PresetTag: "cinematic"},
 	}
 	spare := &service.BGMSpare{
 		ID:            "spare-b",

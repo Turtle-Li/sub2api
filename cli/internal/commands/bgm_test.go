@@ -28,15 +28,27 @@ func TestBGMCommandsAndAutoAlignedExport(t *testing.T) {
 			if r.Header.Get("Idempotency-Key") != "" {
 				t.Error("quote must not send a paid key")
 			}
+			var req map[string]any
+			if json.NewDecoder(r.Body).Decode(&req) != nil || (req["instrumental"] == false && (req["lyrics"] != "Verse" || req["vocal_gender"] != "m")) {
+				t.Errorf("wrong quote: %+v", req)
+			}
 			data = `{"dry_run":true,"spare_pool_hit":false}`
 		case "POST " + base + "/audio/bgm":
 			writes++
+			if r.Header.Get("Idempotency-Key") == "song-key" {
+				var req map[string]any
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req["instrumental"] != false || req["lyrics"] != "Verse" || req["vocal_gender"] != "f" {
+					t.Errorf("wrong song: %+v", req)
+				}
+				data = `{"id":"a","status":"completed","metadata":{"bgm_mode":"custom_dual","take_label":"A","sibling_asset_id":"b"}}`
+				break
+			}
 			if r.Header.Get("Idempotency-Key") != "fixture-key" {
 				t.Error("wrong paid key")
 			}
 			data = `{"id":"a","status":"processing"}`
 		case "GET " + base + "/canvases/audio/assets/a":
-			data = fmt.Sprintf(`{"id":"a","kind":"bgm","status":"completed","duration_ms":5000,"metadata":{"sibling_asset_id":"b","climax_ms":2000,"energy_curve":%s}}`, curve)
+			data = fmt.Sprintf(`{"id":"a","kind":"bgm","status":"completed","duration_ms":5000,"metadata":{"bgm_mode":"custom_dual","take_label":"A","sibling_asset_id":"b","climax_ms":2000,"energy_curve":%s}}`, curve)
 		case "GET " + base + "/canvases/audio/assets/a/content":
 			w.Header().Set("Content-Type", "audio/mpeg")
 			fmt.Fprint(w, "fixture audio")
@@ -76,12 +88,22 @@ func TestBGMCommandsAndAutoAlignedExport(t *testing.T) {
 		if code := app.Execute(t.Context(), append(args, "--json")); code != 0 || !strings.Contains(out.String(), want) {
 			t.Fatalf("%v: code=%d, out=%s err=%s", args, code, out.String(), stderr.String())
 		}
+		if want == "sibling_asset_id" {
+			var result struct {
+				Data map[string]any `json:"data"`
+			}
+			if json.Unmarshal(out.Bytes(), &result) != nil || result.Data["sibling_asset_id"] != "b" || result.Data["asset_id"] != "a" {
+				t.Fatalf("missing top-level take IDs: %s", out.String())
+			}
+		}
 	}
 	run("bgm_enabled", "bgm", "catalog")
 	run("spare_pool_hit", "bgm", "generate", "--preset-tag", "tech-launch", "--dry-run")
+	run("spare_pool_hit", "bgm", "quote", "--instrumental=false", "--lyrics", "Verse", "--vocal-gender", "m")
 	if writes != 0 {
 		t.Fatal("dry run submitted a job")
 	}
+	run("sibling_asset_id", "bgm", "generate", "--instrumental=false", "--lyrics", "Verse", "--vocal-gender", "f", "--idempotency-key", "song-key")
 	audio := filepath.Join(dir, "bgm.mp3")
 	run("sibling_asset_id", "bgm", "generate", "--prompt", "Build slowly", "--out", audio, "--poll-interval", "1ms", "--idempotency-key", "fixture-key")
 	body, e := os.ReadFile(audio)
@@ -94,4 +116,22 @@ func TestBGMCommandsAndAutoAlignedExport(t *testing.T) {
 	}
 	run("queued", "canvas", "export", "board", "--file", spec, "--bgm-asset-id", "a", "--climax-shot", "1", "--align-climax")
 	run("completed", "canvas", "export-get", "board", "export")
+}
+
+func TestBGMSongFlagValidation(t *testing.T) {
+	for _, sub := range []string{"quote", "generate"} {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"--prompt", "pop", "--vocal-gender", "other"}, "invalid --vocal-gender"},
+			{[]string{"--lyrics", "Verse"}, "--prompt"},
+			{[]string{"--instrumental=false", "--lyrics", "  "}, "--prompt"},
+		} {
+			_, err := (&App{}).cmdBGMSubmit(t.Context(), nil, sub, tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s %v: got %v, want %s", sub, tc.args, err, tc.want)
+			}
+		}
+	}
 }

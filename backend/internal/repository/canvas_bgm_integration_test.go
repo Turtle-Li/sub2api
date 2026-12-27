@@ -231,6 +231,9 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	b.Metadata.TakeLabel = "B"
 	b.Metadata.SiblingAssetID = dual.ID
 	dual.Metadata.SiblingAssetID = b.ID
+	ok, e = repo.FinishBGM(ctx, dual, nil, spare, op)
+	require.ErrorIs(t, e, service.ErrAudioAssetInvalid)
+	require.False(t, ok)
 	ok, e = repo.FinishBGM(ctx, dual, &b, nil, op)
 	require.NoError(t, e)
 	require.True(t, ok)
@@ -289,7 +292,7 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	g.POST("", cli.CLIBGM(audio, false))
 
 	const path = "/cli/v1/audio/bgm"
-	const body = `{"prompt":"为新品电商宣传写一首轻盈的纯音乐"}`
+	const body = `{"preset_tag":"ecommerce-promo"}`
 	_, err = svc.QuoteBGM(ctx, user.ID, service.BGMGenerationRequest{PresetTag: "ecommerce-promo", Instrumental: true})
 	require.NoError(t, err)
 	quote := m2Call(r, http.MethodPost, path+"/quote", token, "", body)
@@ -301,6 +304,22 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, "ecommerce-promo", gjson.Get(quote.Body.String(), "data.preset_tag").String())
 	require.EqualValues(t, 1, gjson.Get(quote.Body.String(), "data.takes_count").Int())
 	require.Equal(t, "permanent_balance_only", gjson.Get(quote.Body.String(), "data.funding_source").String())
+	// The matching preset is in stock. Custom directions must still bypass it.
+	for _, custom := range []string{
+		`{"prompt":"为新品电商宣传写一首轻盈的纯音乐"}`,
+		`{"preset_tag":"ecommerce-promo","mode":"preset_pool","mood":"retro"}`,
+		`{"preset_tag":"ecommerce-promo","prompt":"heartbeats and bells"}`,
+		`{"prompt":"Ten dozen rubber ducks in odd meters"}`,
+		`{"instrumental":false,"lyrics":"Verse","vocal_gender":"f"}`,
+		`{"prompt":"Product showcase","mode":"custom_dual"}`,
+	} {
+		q := m2Call(r, http.MethodPost, path+"/quote", token, "", custom)
+		require.Equal(t, http.StatusOK, q.Code, q.Body.String())
+		require.Equal(t, service.BGMModeCustomDual, gjson.Get(q.Body.String(), "data.mode").String())
+		require.EqualValues(t, 2, gjson.Get(q.Body.String(), "data.takes_count").Int())
+		require.False(t, gjson.Get(q.Body.String(), "data.spare_pool_hit").Bool())
+		require.InDelta(t, .12, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	}
 	var jobs int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1`, user.ID).Scan(&jobs))
 	require.Zero(t, jobs)
@@ -312,7 +331,8 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	require.Equal(t, "completed", gjson.Get(first.Body.String(), "data.status").String())
 	require.True(t, gjson.Get(first.Body.String(), "data.metadata.from_spare_pool").Bool())
-	require.Equal(t, "为新品电商宣传写一首轻盈的纯音乐", gjson.Get(first.Body.String(), "data.metadata.prompt").String())
+	require.Equal(t, service.BGMModePresetPool, gjson.Get(first.Body.String(), "data.metadata.bgm_mode").String())
+	require.NotEmpty(t, gjson.Get(first.Body.String(), "data.metadata.prompt").String())
 	require.Equal(t, int64(5000), gjson.Get(first.Body.String(), "data.metadata.climax_ms").Int())
 	replay := m2Call(r, http.MethodPost, path, token, "cli-bgm-pool-key", body)
 	require.Equal(t, http.StatusOK, replay.Code, replay.Body.String())
@@ -327,20 +347,7 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, missQuote.Code, missQuote.Body.String())
 	require.False(t, gjson.Get(missQuote.Body.String(), "data.spare_pool_hit").Bool())
 	require.InDelta(t, .12, gjson.Get(missQuote.Body.String(), "data.estimated_cost").Float(), 1e-8)
-	for _, tc := range []struct {
-		body, mode string
-		takes      int64
-	}{
-		{`{"prompt":"Ten dozen rubber ducks in odd meters"}`, service.BGMModeCustomSingle, 1},
-		{`{"prompt":"Warm acoustic with a chorus","instrumental":false,"lyrics":"Verse"}`, service.BGMModeCustomSingle, 1},
-		{`{"prompt":"Product showcase","mode":"custom_dual"}`, service.BGMModeCustomDual, 2},
-	} {
-		q := m2Call(r, http.MethodPost, path+"/quote", token, "", tc.body)
-		require.Equal(t, http.StatusOK, q.Code, q.Body.String())
-		require.Equal(t, tc.mode, gjson.Get(q.Body.String(), "data.mode").String())
-		require.Equal(t, tc.takes, gjson.Get(q.Body.String(), "data.takes_count").Int())
-		require.InDelta(t, .12, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
-	}
+	require.EqualValues(t, 1, gjson.Get(missQuote.Body.String(), "data.takes_count").Int())
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1 AND account_id IS NULL`, user.ID).Scan(&jobs))
 	require.Equal(t, 1, jobs)
 
