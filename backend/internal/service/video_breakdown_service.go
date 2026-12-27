@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -24,6 +26,10 @@ type VideoBreakdownService struct {
 	admitted, running chan struct{}
 	canvas            CreativeCanvasStore
 	directory         func(context.Context, int64, *User) ([]VideoStudioModel, error)
+	users             UserRepository
+	accounts          AccountRepository
+	billing           UsageBillingRepository
+	billingCache      *BillingCacheService
 }
 
 func NewVideoBreakdownService(cfg *config.Config, rdb VideoBreakdownRedis, media *MediaToolsService, canvas CreativeCanvasStore, gateway *OpenAIGatewayService, keys *APIKeyService, settings *SettingService) *VideoBreakdownService {
@@ -72,6 +78,16 @@ func NewVideoBreakdownService(cfg *config.Config, rdb VideoBreakdownRedis, media
 	return s
 }
 
+func (s *VideoBreakdownService) SetBillingDeps(users UserRepository, accounts AccountRepository, billing UsageBillingRepository, cache *BillingCacheService) {
+	if s == nil {
+		return
+	}
+	s.users = users
+	s.accounts = accounts
+	s.billing = billing
+	s.billingCache = cache
+}
+
 func (s *VideoBreakdownService) MaxBytes() int64 { return s.cfg.MaxVideoBytes }
 func (s *VideoBreakdownService) Enabled() bool   { return s.cfg.Enabled }
 
@@ -89,6 +105,10 @@ func containsBreakdownSecret(text, key string) bool {
 }
 
 func (s *VideoBreakdownService) private(text string) bool {
+	return s.privateWith(text)
+}
+
+func (s *VideoBreakdownService) privateWith(text string, extraSecrets ...string) bool {
 	if mediaIPv4.MatchString(text) || breakdownPrivate.MatchString(text) || containsBreakdownSecret(text, s.cfg.PreprocessAPIKey) {
 		return true
 	}
@@ -97,7 +117,85 @@ func (s *VideoBreakdownService) private(text string) bool {
 			return true
 		}
 	}
+	for _, secret := range extraSecrets {
+		if containsBreakdownSecret(text, secret) {
+			return true
+		}
+	}
 	return false
+}
+
+func breakdownChargeCredits(ratePerMin, durationSeconds float64) float64 {
+	if ratePerMin <= 0 || durationSeconds <= 0 || math.IsNaN(durationSeconds) {
+		return 0
+	}
+	v := math.Ceil((ratePerMin*durationSeconds/60)*10000) / 10000
+	if v < 0.01 {
+		return 0.01
+	}
+	return v
+}
+
+func breakdownValidEndpoint(raw string) bool {
+	u, e := url.Parse(raw)
+	return e == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
+}
+
+func (s *VideoBreakdownService) checkBalance(ctx context.Context, uid int64, minRequired float64) (float64, error) {
+	if minRequired <= 0 {
+		return 0, nil
+	}
+	if s.users == nil || s.billing == nil {
+		return 0, ErrBreakdownUnavailable
+	}
+	u, err := s.users.GetByID(ctx, uid)
+	if err != nil || u == nil || !u.IsActive() {
+		return 0, ErrBreakdownUnavailable
+	}
+	if u.Balance < minRequired {
+		return u.Balance, ErrBreakdownInsufficientBalance
+	}
+	return u.Balance, nil
+}
+
+func (s *VideoBreakdownService) resolveProvider(ctx context.Context, p config.VideoBreakdownProviderConfig) (config.VideoBreakdownProviderConfig, string, *breakdownFailure) {
+	var accountType string
+	if p.AccountID > 0 {
+		if s.accounts == nil {
+			return p, "", &breakdownFailure{"account_unavailable", true}
+		}
+		acc, err := s.accounts.GetByID(ctx, p.AccountID)
+		if err != nil || acc == nil || !acc.IsActive() {
+			return p, "", &breakdownFailure{"account_unavailable", true}
+		}
+		accountType = acc.Type
+		if p.APIKey == "" {
+			p.APIKey = strings.TrimSpace(acc.GetCredential("api_key"))
+		}
+		if p.APIKey == "" {
+			return p, "", &breakdownFailure{"account_unavailable", true}
+		}
+		if p.BaseURL == "" {
+			baseURL := strings.TrimRight(strings.TrimSpace(acc.GetCredential("base_url")), "/")
+			if baseURL == "" && p.Driver == "gemini_native" {
+				baseURL = "https://generativelanguage.googleapis.com"
+			}
+			if !breakdownValidEndpoint(baseURL) {
+				return p, "", &breakdownFailure{"account_unavailable", true}
+			}
+			p.BaseURL = baseURL
+		}
+		if mapped := strings.TrimSpace(acc.GetMappedModel(p.Model)); mapped != "" {
+			p.Model = mapped
+		}
+	}
+	if p.AuthMode == "" {
+		p.AuthMode = "bearer"
+		if u, err := url.Parse(p.BaseURL); err == nil && p.Driver == "gemini_native" && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") {
+			p.AuthMode = "x-goog-api-key"
+		}
+	}
+	return p, accountType, nil
 }
 func (s *VideoBreakdownService) publicModel(p config.VideoBreakdownProviderConfig) bool {
 	return !s.private(strings.Join(append([]string{p.ID, p.Label}, p.Tags...), " "))
@@ -269,8 +367,25 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 	if uid <= 0 || breakdownExtension(in.File) == "" || !breakdownIdempotency.MatchString(in.IdempotencyKey) || (in.Detector != "histogram" && in.Detector != "content") {
 		return nil, ErrBreakdownInput
 	}
-	if _, e := s.chain(in.Model, 0); e != nil {
+	chain, e := s.chain(in.Model, 0)
+	if e != nil {
 		return nil, e
+	}
+	anyPaid := false
+	for _, p := range chain {
+		if p.EstimatedCreditsPerMin > 0 {
+			anyPaid = true
+			break
+		}
+	}
+	if anyPaid && (s.users == nil || s.billing == nil) {
+		return nil, ErrBreakdownUnavailable
+	}
+	if chain[0].EstimatedCreditsPerMin > 0 {
+		minNeed := breakdownChargeCredits(chain[0].EstimatedCreditsPerMin, 10)
+		if _, err := s.checkBalance(ctx, uid, minNeed); err != nil {
+			return nil, err
+		}
 	}
 	asr := s.cfg.UseMediaToolsASR && (in.Transcribe == nil || *in.Transcribe)
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%t:%x", in.Model, in.Detector, asr, sha256.Sum256(in.File)))))
@@ -307,7 +422,9 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 			if j.ErrorCode == "" {
 				j.ErrorCode = "analysis_failed"
 			}
-			j.ErrorMessage = "视频拆解失败，请检查视频或稍后再试"
+			if j.ErrorMessage == "" {
+				j.ErrorMessage = "视频拆解失败，请检查视频或稍后再试"
+			}
 		}
 		j.ProgressPct = 100
 		if s.store.save(j) != nil {
@@ -352,15 +469,63 @@ func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput,
 			}
 		}
 	}
+	durationSec := float64(m.SourceMeta.DurationMS) / 1000
 	for _, p := range chain {
+		cost := breakdownChargeCredits(p.EstimatedCreditsPerMin, durationSec)
+		if cost > 0 {
+			bal, err := s.checkBalance(ctx, j.UserID, cost)
+			if errors.Is(err, ErrBreakdownInsufficientBalance) {
+				j.ErrorCode = "insufficient_balance"
+				j.ErrorMessage = fmt.Sprintf("余额不足（本视频预计需要 %.2f 点，当前可用 %.2f 点），请先充值", cost, bal)
+				return
+			}
+			if err != nil {
+				j.ErrorCode = "billing_unavailable"
+				j.ErrorMessage = "计费服务暂不可用，请稍后重试"
+				return
+			}
+		}
+		resolved, accountType, rfail := s.resolveProvider(ctx, p)
+		if rfail != nil {
+			if !rfail.RetryableFailover || ctx.Err() != nil {
+				j.ErrorCode = rfail.Reason
+				return
+			}
+			j.FailoverTrace = append(j.FailoverTrace, VideoBreakdownTrace{p.ID, rfail.Reason})
+			continue
+		}
 		j.Status = "analyzing"
 		j.ProgressPct = 60
 		j.ResolvedProviderID = p.ID
 		if s.store.save(j) != nil {
 			return
 		}
-		result, fail := s.analyze(ctx, p, m)
+		result, fail := s.analyze(ctx, resolved, m)
 		if fail == nil {
+			if cost > 0 {
+				cmd := &UsageBillingCommand{
+					RequestID:            "video_breakdown:" + j.JobID,
+					APIKeyID:             0,
+					UserID:               j.UserID,
+					AccountID:            resolved.AccountID,
+					AccountType:          accountType,
+					Model:                resolved.Model,
+					MediaType:            "video_breakdown",
+					DisallowBonusBalance: true,
+					BalanceCost:          cost,
+				}
+				if _, err := s.billing.Apply(ctx, cmd); err != nil {
+					slog.Error("video breakdown billing apply failed", "job_id", j.JobID, "user_id", j.UserID, "err", err)
+					j.ErrorCode = "billing_failed"
+					j.ErrorMessage = "余额扣费失败，请稍后重试"
+					return
+				}
+				if s.billingCache != nil {
+					_ = s.billingCache.InvalidateUserBalance(ctx, j.UserID)
+				}
+				j.Charged = true
+				j.ChargedCredits = cost
+			}
 			j.Breakdown = result
 			j.ContactSheetB64 = m.ContactSheet
 			j.ShotCount = len(result.Shots)
@@ -405,7 +570,7 @@ func (s *VideoBreakdownService) analyze(ctx context.Context, p config.VideoBreak
 		}
 	}
 	raw, e := json.Marshal(result)
-	if e != nil || s.private(string(raw)) {
+	if e != nil || s.privateWith(string(raw), p.APIKey) {
 		return nil, invalidBreakdownOutput
 	}
 	return result, nil

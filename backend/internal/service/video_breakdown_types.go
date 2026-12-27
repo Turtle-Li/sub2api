@@ -70,6 +70,8 @@ type VideoBreakdownJob struct {
 	ShotMarkdowns      map[string]string        `json:"shot_markdowns,omitempty"`
 	ErrorCode          string                   `json:"error_code,omitempty"`
 	ErrorMessage       string                   `json:"error_message,omitempty"`
+	Charged            bool                     `json:"charged,omitempty"`
+	ChargedCredits     float64                  `json:"charged_credits,omitempty"`
 	CreatedAt          time.Time                `json:"created_at"`
 	UpdatedAt          time.Time                `json:"updated_at"`
 }
@@ -116,12 +118,13 @@ type VideoBreakdownError struct {
 func (e *VideoBreakdownError) Error() string { return e.Message }
 
 var (
-	ErrBreakdownUnavailable = &VideoBreakdownError{503, "breakdown_unavailable", "视频拆解暂不可用"}
-	ErrBreakdownInput       = &VideoBreakdownError{400, "invalid_input", "请检查视频格式、模型和参数"}
-	ErrBreakdownTooLarge    = &VideoBreakdownError{413, "file_too_large", "视频文件超出限制"}
-	ErrBreakdownNotFound    = &VideoBreakdownError{404, "job_not_found", "拆解任务不存在或已过期"}
-	errBreakdownQuota       = &VideoBreakdownError{429, "quota_exceeded", "视频拆解请求频繁或今日额度已用完"}
-	errBreakdownBusy        = &VideoBreakdownError{429, "queue_full", "拆解队列已满，请稍后重试"}
-	errBreakdownConflict    = &VideoBreakdownError{409, "idempotency_conflict", "幂等键已用于其他请求"}
-	errBreakdownPending     = &VideoBreakdownError{409, "job_not_completed", "请等待视频拆解成功后再操作"}
+	ErrBreakdownUnavailable         = &VideoBreakdownError{503, "breakdown_unavailable", "视频拆解暂不可用"}
+	ErrBreakdownInput               = &VideoBreakdownError{400, "invalid_input", "请检查视频格式、模型和参数"}
+	ErrBreakdownTooLarge            = &VideoBreakdownError{413, "file_too_large", "视频文件超出限制"}
+	ErrBreakdownNotFound            = &VideoBreakdownError{404, "job_not_found", "拆解任务不存在或已过期"}
+	ErrBreakdownInsufficientBalance = &VideoBreakdownError{402, "insufficient_balance", "余额不足，请先充值后再进行视频拆解"}
+	errBreakdownQuota               = &VideoBreakdownError{429, "quota_exceeded", "视频拆解请求频繁或今日额度已用完"}
+	errBreakdownBusy                = &VideoBreakdownError{429, "queue_full", "拆解队列已满，请稍后重试"}
+	errBreakdownConflict            = &VideoBreakdownError{409, "idempotency_conflict", "幂等键已用于其他请求"}
+	errBreakdownPending             = &VideoBreakdownError{409, "job_not_completed", "请等待视频拆解成功后再操作"}
 )

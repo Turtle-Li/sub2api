@@ -55,4 +55,28 @@ func TestVideoBreakdownEnvAndSecrets(t *testing.T) {
 	_, e = c.Resolve()
 	require.Error(t, e)
 	require.NotContains(t, e.Error(), dir)
+
+	accCfg := VideoBreakdownConfig{
+		Enabled:            true,
+		PreprocessURL:      "http://worker.invalid",
+		MaxVideoBytes:      1024,
+		MaxDurationSeconds: 180,
+		MaxConcurrent:      1,
+		DailyLimit:         10,
+		PerMinuteLimit:     2,
+		JobTTLMinutes:      60,
+		ProvidersJSON:      `[{"id":"gemini-4-neon","driver":"gemini_native","adapter_tier":"native_av","account_id":259,"model":"gemini-4-neon","media_resolution":"high","estimated_credits_per_min":1.8,"enabled":true}]`,
+	}
+	accProviders, err := accCfg.Resolve()
+	require.NoError(t, err)
+	require.Len(t, accProviders, 1)
+	require.Equal(t, int64(259), accProviders[0].AccountID)
+	require.Empty(t, accProviders[0].BaseURL)
+	require.Empty(t, accProviders[0].AuthMode)
+	require.True(t, accProviders[0].Enabled)
+
+	badAccCfg := accCfg
+	badAccCfg.ProvidersJSON = `[{"id":"bad","driver":"gemini_native","adapter_tier":"native_av","account_id":-1,"enabled":true}]`
+	_, err = badAccCfg.Resolve()
+	require.Error(t, err)
 }

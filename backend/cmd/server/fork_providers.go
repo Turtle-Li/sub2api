@@ -19,7 +19,7 @@ import (
 //nolint:unused // The wireinject build consumes this set when generating wire_gen.go.
 var forkProviderSet = wire.NewSet(
 	NewRedisVideoBreakdownStore,
-	service.NewVideoBreakdownService,
+	ProvideVideoBreakdownService,
 	handler.NewVideoBreakdownHandler,
 	provideForkWorkers,
 	NewRedisInternalNonceStore,
@@ -34,6 +34,24 @@ var forkProviderSet = wire.NewSet(
 	service.NewDispatchRuntime, provideDispatchHandler,
 	provideForkServerDeps,
 )
+
+func ProvideVideoBreakdownService(
+	cfg *config.Config,
+	rdb service.VideoBreakdownRedis,
+	media *service.MediaToolsService,
+	canvas service.CreativeCanvasStore,
+	gateway *service.OpenAIGatewayService,
+	keys *service.APIKeyService,
+	settings *service.SettingService,
+	users service.UserRepository,
+	accounts service.AccountRepository,
+	billing service.UsageBillingRepository,
+	billingCache *service.BillingCacheService,
+) *service.VideoBreakdownService {
+	s := service.NewVideoBreakdownService(cfg, rdb, media, canvas, gateway, keys, settings)
+	s.SetBillingDeps(users, accounts, billing, billingCache)
+	return s
+}
 
 func provideDispatchHandler(s *service.MediaPublishService, r *service.DispatchRuntime) *handler.MediaPublishHandler {
 	h := handler.NewMediaPublishHandler(s)

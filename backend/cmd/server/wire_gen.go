@@ -178,7 +178,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	mediaToolsHandler := handler.NewMediaToolsHandler(mediaToolsService, cfg)
 	videoBreakdownRedis := NewRedisVideoBreakdownStore(redisClient)
 	creativeCanvasStore := repository.NewCreativeCanvasRepository(db)
-	videoBreakdownService := service.NewVideoBreakdownService(cfg, videoBreakdownRedis, mediaToolsService, creativeCanvasStore, openAIGatewayService, apiKeyService, settingService)
+	videoBreakdownService := ProvideVideoBreakdownService(cfg, videoBreakdownRedis, mediaToolsService, creativeCanvasStore, openAIGatewayService, apiKeyService, settingService, userRepository, accountRepository, usageBillingRepository, billingCacheService)
 	videoBreakdownHandler := handler.NewVideoBreakdownHandler(videoBreakdownService)
 	libraryService := service.NewLibraryService(cfg)
 	libraryHandler := handler.NewLibraryHandler(libraryService)

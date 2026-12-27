@@ -62,6 +62,9 @@ func openAIBreakdown(ctx context.Context, p config.VideoBreakdownProviderConfig,
 		return nil, invalidBreakdownOutput
 	}
 	body := map[string]any{"model": p.Model, "messages": []any{map[string]any{"role": "user", "content": parts}}, "response_format": map[string]string{"type": "json_object"}}
+	if p.DisableThinking {
+		body["enable_thinking"] = false
+	}
 	var result struct {
 		Choices []struct{ Message struct{ Content string } }
 	}

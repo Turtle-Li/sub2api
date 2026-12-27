@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,78 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+type breakdownFakeUsers struct {
+	UserRepository
+	mu    sync.Mutex
+	users map[int64]*User
+}
+
+func (f *breakdownFakeUsers) GetByID(_ context.Context, id int64) (*User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+type breakdownFakeAccounts struct {
+	AccountRepository
+	mu       sync.Mutex
+	accounts map[int64]*Account
+}
+
+func (f *breakdownFakeAccounts) GetByID(_ context.Context, id int64) (*Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.accounts[id]
+	if !ok {
+		return nil, ErrAccountNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+type breakdownFakeBilling struct {
+	UsageBillingRepository
+	mu    sync.Mutex
+	users *breakdownFakeUsers
+	cmds  []UsageBillingCommand
+	err   error
+}
+
+func (f *breakdownFakeBilling) Apply(_ context.Context, cmd *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.cmds = append(f.cmds, *cmd)
+	if f.users != nil {
+		f.users.mu.Lock()
+		if u, ok := f.users.users[cmd.UserID]; ok {
+			u.Balance -= cmd.BalanceCost
+			nb := u.Balance
+			f.users.mu.Unlock()
+			return &UsageBillingApplyResult{Applied: true, NewBalance: &nb}, nil
+		}
+		f.users.mu.Unlock()
+	}
+	return &UsageBillingApplyResult{Applied: true}, nil
+}
+
+func attachTestBreakdownBilling(s *VideoBreakdownService, initialBalance float64) (*breakdownFakeUsers, *breakdownFakeBilling) {
+	u := &breakdownFakeUsers{users: map[int64]*User{
+		7: {ID: 7, Status: StatusActive, Balance: initialBalance},
+		8: {ID: 8, Status: StatusActive, Balance: initialBalance},
+	}}
+	b := &breakdownFakeBilling{users: u}
+	s.SetBillingDeps(u, nil, b, nil)
+	return u, b
+}
 
 const breakdownMovie = "0000ftypisomfixture"
 
@@ -75,6 +149,9 @@ func TestVideoBreakdownProviders(t *testing.T) {
 					if r.URL.Path != "/chat/completions" || !strings.Contains(body, `"response_format":{"type":"json_object"}`) || strings.Contains(body, m.Analysis) {
 						t.Error("chat request")
 					}
+					if mode == "native_video_frames" && !strings.Contains(body, `"enable_thinking":false`) {
+						t.Error("missing disable_thinking")
+					}
 					n := strings.Count(body, "data:image/jpeg;base64,")
 					if mode == "contact_sheet" && (n != 1 || !strings.Contains(body, m.ContactSheet)) || mode == "native_video_frames" && (n != 3 || !strings.Contains(body, "Yg==")) {
 						t.Error("image sampling")
@@ -88,6 +165,9 @@ func TestVideoBreakdownProviders(t *testing.T) {
 				p.AuthMode = "x-goog-api-key"
 			} else if mode != "local_mlx" {
 				p.Driver = "openai_compat"
+				if mode == "native_video_frames" {
+					p.DisableThinking = true
+				}
 			}
 			got, fail := (&VideoBreakdownService{}).analyze(t.Context(), p, &m)
 			require.Nil(t, fail)
@@ -139,6 +219,7 @@ func TestVideoBreakdownFailoverAndQuota(t *testing.T) {
 	defer srv.Close()
 	cfg := breakdownTestConfig(srv.URL)
 	s := NewVideoBreakdownService(cfg, nil, NewMediaToolsService(cfg, nil), nil, nil, nil, nil)
+	_, billing := attachTestBreakdownBilling(s, 10)
 	ctx := t.Context()
 	quote := func(sec float64) map[string]any {
 		q, e := s.Quote(ctx, 7, VideoBreakdownQuoteRequest{DurationSeconds: sec})
@@ -168,6 +249,11 @@ func TestVideoBreakdownFailoverAndQuota(t *testing.T) {
 	done := waitBreakdown(t, s, j.JobID)
 	require.Equal(t, "completed", done.Status)
 	require.Equal(t, "cloud", done.ResolvedProviderID)
+	require.True(t, done.Charged)
+	require.InDelta(t, 0.0667, done.ChargedCredits, 1e-6)
+	require.Len(t, billing.cmds, 1)
+	require.True(t, billing.cmds[0].DisallowBonusBalance)
+	require.Equal(t, "video_breakdown:"+j.JobID, billing.cmds[0].RequestID)
 	require.Equal(t, []VideoBreakdownTrace{{"edge", "busy"}}, done.FailoverTrace)
 	require.NotEmpty(t, done.ShotMarkdowns["shot_01.md"])
 	require.Equal(t, 0, quote(30)["daily_remaining"])
@@ -240,6 +326,7 @@ func TestVideoBreakdownQueueAndDuplicate(t *testing.T) {
 	cfg := breakdownTestConfig(srv.URL)
 	cfg.VideoBreakdown.MaxQueue = 0
 	s := NewVideoBreakdownService(cfg, nil, nil, nil, nil, nil, nil)
+	attachTestBreakdownBilling(s, 10)
 	ctx := t.Context()
 	in := VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "repeat"}
 	job, e := s.SubmitJob(ctx, 7, in)
@@ -271,6 +358,7 @@ func TestVideoBreakdownRedirectAndMinuteLimit(t *testing.T) {
 	c := breakdownTestConfig(srv.URL)
 	c.VideoBreakdown.PerMinuteLimit = 1
 	s := NewVideoBreakdownService(c, nil, nil, nil, nil, nil, nil)
+	attachTestBreakdownBilling(s, 10)
 	ctx := t.Context()
 	for _, bad := range [][]byte{[]byte("random"), []byte("0000ftypavif"), make([]byte, 129)} {
 		_, e := s.SubmitJob(ctx, 7, VideoBreakdownInput{File: bad})
@@ -374,4 +462,116 @@ func TestVideoBreakdownPlannerAndCanvas(t *testing.T) {
 	_, e = s.ToCanvas(ctx, 7, id, VideoBreakdownCanvasRequest{ClonePlan: plan})
 	require.ErrorIs(t, e, ErrCanvasInvalid)
 	require.Equal(t, 2, b.writes)
+}
+
+func TestVideoBreakdownBillingAndAccountID(t *testing.T) {
+	m, result := breakdownFixture()
+	m.SourceMeta.DurationMS = 60000
+	m.Shots[0].EndMS = 60000
+	m.Shots[0].DurationMS = 60000
+	result.SourceMeta = m.SourceMeta
+	result.Shots[0].EndMS = 60000
+	result.Shots[0].DurationMS = 60000
+	raw, _ := json.Marshal(result)
+
+	var modelCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/preprocess":
+			_ = json.NewEncoder(w).Encode(m)
+		case "/v1beta/models/gemini-4-neon-mapped:generateContent":
+			modelCalls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer db-secret-key-259" {
+				http.Error(w, "bad auth", http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, string(raw))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{
+		VideoBreakdown: config.VideoBreakdownConfig{
+			Enabled:            true,
+			PreprocessURL:      srv.URL,
+			MaxVideoBytes:      1024,
+			MaxDurationSeconds: 180,
+			MaxConcurrent:      2,
+			MaxQueue:           2,
+			DailyLimit:         10,
+			PerMinuteLimit:     10,
+			JobTTLMinutes:      10,
+			ProvidersJSON:      `[{"id":"gemini-4-neon","driver":"gemini_native","adapter_tier":"native_av","account_id":259,"model":"gemini-4-neon","media_resolution":"high","estimated_credits_per_min":1.8,"enabled":true}]`,
+		},
+	}
+
+	// 1. Fail-closed when billing dependencies are not wired.
+	unwired := NewVideoBreakdownService(cfg, nil, nil, nil, nil, nil, nil)
+	_, err := unwired.SubmitJob(t.Context(), 7, VideoBreakdownInput{File: []byte(breakdownMovie)})
+	require.ErrorIs(t, err, ErrBreakdownUnavailable)
+
+	// 2. Wire users, accounts, and billing.
+	s := NewVideoBreakdownService(cfg, nil, nil, nil, nil, nil, nil)
+	users := &breakdownFakeUsers{users: map[int64]*User{
+		7: {ID: 7, Status: StatusActive, Balance: 0.10},
+	}}
+	accounts := &breakdownFakeAccounts{accounts: map[int64]*Account{
+		259: {
+			ID:       259,
+			Platform: PlatformGemini,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":       "db-secret-key-259",
+				"base_url":      srv.URL,
+				"model_mapping": map[string]any{"gemini-4-neon": "gemini-4-neon-mapped"},
+			},
+		},
+	}}
+	billing := &breakdownFakeBilling{users: users}
+	s.SetBillingDeps(users, accounts, billing, nil)
+
+	// Entry guard: 0.10 < 10s min (0.30) -> HTTP 402 immediately.
+	_, err = s.SubmitJob(t.Context(), 7, VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "low-bal"})
+	require.ErrorIs(t, err, ErrBreakdownInsufficientBalance)
+	require.Zero(t, modelCalls.Load())
+
+	// Post-preprocess guard: balance 0.50 passes 10s entry (0.30), but 60s video requires 1.80 -> blocked before upstream call.
+	users.users[7].Balance = 0.50
+	job, err := s.SubmitJob(t.Context(), 7, VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "mid-bal"})
+	require.NoError(t, err)
+	failed := waitBreakdown(t, s, job.JobID)
+	require.Equal(t, "failed", failed.Status)
+	require.Equal(t, "insufficient_balance", failed.ErrorCode)
+	require.Contains(t, failed.ErrorMessage, "1.80")
+	require.False(t, failed.Charged)
+	require.Zero(t, modelCalls.Load())
+	require.Empty(t, billing.cmds)
+
+	// Sufficient balance: runs DB account 259, maps model, charges exactly 1.80 permanent balance.
+	users.users[7].Balance = 5.00
+	job, err = s.SubmitJob(t.Context(), 7, VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "ok-bal"})
+	require.NoError(t, err)
+	done := waitBreakdown(t, s, job.JobID)
+	require.Equal(t, "completed", done.Status)
+	require.True(t, done.Charged)
+	require.InDelta(t, 1.80, done.ChargedCredits, 1e-6)
+	require.InDelta(t, 3.20, users.users[7].Balance, 1e-6)
+	require.Equal(t, int32(1), modelCalls.Load())
+	require.Len(t, billing.cmds, 1)
+	require.Equal(t, int64(259), billing.cmds[0].AccountID)
+	require.Equal(t, "gemini-4-neon-mapped", billing.cmds[0].Model)
+	require.True(t, billing.cmds[0].DisallowBonusBalance)
+
+	// Billing error must fail-closed and never leak breakdown results for free.
+	billing.err = errors.New("db unavailable")
+	job, err = s.SubmitJob(t.Context(), 7, VideoBreakdownInput{File: []byte(breakdownMovie), IdempotencyKey: "bill-err"})
+	require.NoError(t, err)
+	billFail := waitBreakdown(t, s, job.JobID)
+	require.Equal(t, "failed", billFail.Status)
+	require.Equal(t, "billing_failed", billFail.ErrorCode)
+	require.Nil(t, billFail.Breakdown)
+	require.False(t, billFail.Charged)
 }

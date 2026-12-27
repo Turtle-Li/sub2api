@@ -44,6 +44,7 @@ type VideoBreakdownProviderConfig struct {
 	Label                  string   `json:"label"`
 	Driver                 string   `json:"driver"`
 	AdapterTier            string   `json:"adapter_tier"`
+	AccountID              int64    `json:"account_id,omitempty"`
 	BaseURL                string   `json:"base_url"`
 	Model                  string   `json:"model"`
 	APIKey                 string   `json:"-"`
@@ -54,6 +55,7 @@ type VideoBreakdownProviderConfig struct {
 	FallbackTo             []string `json:"fallback_to"`
 	SupportsAudio          bool     `json:"supports_audio"`
 	MediaResolution        string   `json:"media_resolution"`
+	DisableThinking        bool     `json:"disable_thinking,omitempty"`
 	MaxDurationSeconds     int      `json:"max_duration_seconds"`
 	TimeoutSeconds         int      `json:"timeout_seconds"`
 	EstimatedCreditsPerMin float64  `json:"estimated_credits_per_min"`
@@ -138,11 +140,20 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 		if p.TimeoutSeconds == 0 {
 			p.TimeoutSeconds = 120
 		}
+		if p.AccountID < 0 {
+			return nil, errInvalidBreakdownConfig
+		}
 		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
 		if p.Driver == "local_mlx" && p.BaseURL == "" {
 			p.BaseURL = c.PreprocessURL
 		}
-		if !breakdownEndpoint(p.BaseURL) || p.MaxDurationSeconds < 1 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 3600 || p.EstimatedCreditsPerMin < 0 {
+		if p.BaseURL != "" && !breakdownEndpoint(p.BaseURL) {
+			return nil, errInvalidBreakdownConfig
+		}
+		if p.BaseURL == "" && p.AccountID == 0 {
+			return nil, errInvalidBreakdownConfig
+		}
+		if p.MaxDurationSeconds < 1 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 3600 || p.EstimatedCreditsPerMin < 0 {
 			return nil, errInvalidBreakdownConfig
 		}
 		p.MediaResolution = strings.ToLower(strings.TrimSpace(p.MediaResolution))
@@ -163,14 +174,14 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 		default:
 			return nil, errInvalidBreakdownConfig
 		}
-		if p.AuthMode == "" {
+		if p.AuthMode == "" && p.BaseURL != "" {
 			p.AuthMode = "bearer"
 			u, _ := url.Parse(p.BaseURL)
 			if p.Driver == "gemini_native" && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") {
 				p.AuthMode = "x-goog-api-key"
 			}
 		}
-		if p.AuthMode != "bearer" && p.AuthMode != "x-goog-api-key" {
+		if p.AuthMode != "" && p.AuthMode != "bearer" && p.AuthMode != "x-goog-api-key" {
 			return nil, errInvalidBreakdownConfig
 		}
 		p.APIKey, err = breakdownSecret(p.APIKeyFile, p.APIKeyEnv, r.Inline)
