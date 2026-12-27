@@ -4,7 +4,6 @@ import { useI18n } from 'vue-i18n'
 import { videoBreakdownAPI as api, type BreakdownCapabilities, type BreakdownQuote, type Detector, type VideoBreakdownJob } from '@/api/videoBreakdown'
 import { usePreview } from '@/features/media-tools/media'
 import { createIdempotencyKey } from '@/utils/idempotency'
-import Icon from '@/components/icons/Icon.vue'
 import ModelSelector from './ModelSelector.vue'
 
 const props = defineProps<{ caps: BreakdownCapabilities }>()
@@ -15,6 +14,7 @@ const detector = ref<Detector>('histogram')
 const transcribe = ref(props.caps.use_media_tools_asr)
 const file = shallowRef<File>()
 const preview = usePreview(() => file.value)
+const dragging = ref(false)
 const sizeLimit = computed(() => props.caps.max_video_bytes < 1048576
   ? `${props.caps.max_video_bytes.toLocaleString()} B`
   : `${+(props.caps.max_video_bytes / 1048576).toFixed(2)} MiB`)
@@ -34,6 +34,7 @@ let key = ''
 onBeforeUnmount(() => lifetime.abort())
 
 function pick(next?: File) {
+  dragging.value = false
   if (submitting.value || !next) return
   issue.value = ''
   meta.value = undefined
@@ -81,17 +82,23 @@ watch([meta, model, retry], async ([info, selected], _, cleanup) => {
     if (!request.signal.aborted) quoting.value = false
   }
 })
+
 const exhausted = computed(() => props.caps.daily_limit > 0 && props.caps.remaining_today <= 0)
 const blocked = computed(() => submitting.value || !quote.value || tooLong.value || exhausted.value)
+
 async function submit() {
   if (blocked.value || !file.value) return
   submitting.value = true
   issue.value = ''
-  // Reuse the key if the user retries the same upload after an uncertain response.
   key ||= createIdempotencyKey('breakdown')
   try {
-    const job = await api.createJob({ file: file.value, model: model.value, detector: detector.value,
-      transcribe: transcribe.value, idempotency_key: key }, lifetime.signal)
+    const job = await api.createJob({
+      file: file.value,
+      model: model.value,
+      detector: detector.value,
+      transcribe: transcribe.value,
+      idempotency_key: key,
+    }, lifetime.signal)
     if (lifetime.signal.aborted) return
     file.value = undefined
     meta.value = undefined
@@ -103,37 +110,91 @@ async function submit() {
 </script>
 
 <template>
-  <form class="vb-panel" @submit.prevent="submit">
+  <form class="vb-panel vb-composer" @submit.prevent="submit">
     <fieldset class="vb-stack" :disabled="submitting">
-      <label class="vb-drop" @dragover.prevent @drop.prevent="pick($event.dataTransfer?.files[0])">
+      <label
+        class="vb-drop"
+        :class="{ 'is-dragging': dragging, 'has-preview': !!preview }"
+        @dragenter.prevent="dragging = true"
+        @dragover.prevent="dragging = true"
+        @dragleave.self="dragging = false"
+        @drop.prevent="pick($event.dataTransfer?.files[0])"
+      >
         <input type="file" accept="video/*" :aria-label="t('videoBreakdown.pick')" @change="change" />
-        <video v-if="preview" :key="preview" :src="preview" muted playsinline preload="metadata" @loadedmetadata="read" @error="read" />
-        <Icon v-else name="upload" size="lg" />
-        <strong>{{ file?.name || t('videoBreakdown.pick') }}</strong>
-        <small v-if="meta">{{ meta.width }} × {{ meta.height }} · {{ meta.duration.toFixed(3) }} s</small>
-        <small v-else-if="file">{{ t('videoBreakdown.reading') }}</small>
-        <small>{{ t('videoBreakdown.limit', { size: sizeLimit, s: maxDuration }) }}</small>
+        <template v-if="preview">
+          <div class="vb-video-frame">
+            <video :key="preview" :src="preview" muted playsinline preload="metadata" @loadedmetadata="read" @error="read" />
+            <span v-if="meta" class="vb-video-badge">{{ meta.width }} × {{ meta.height }} · {{ meta.duration.toFixed(3) }} s</span>
+            <span v-else class="vb-video-badge">{{ t('videoBreakdown.reading') }}</span>
+          </div>
+          <div class="vb-drop-caption">
+            <strong>{{ file?.name }}</strong>
+            <small>{{ t('videoBreakdown.limit', { size: sizeLimit, s: maxDuration }) }}</small>
+          </div>
+        </template>
+        <template v-else>
+          <span class="vb-drop-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 15V4m0 0-3.5 3.5M12 4l3.5 3.5" />
+              <path d="M4 15v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" />
+            </svg>
+          </span>
+          <strong>{{ t('videoBreakdown.pick') }}</strong>
+          <small class="vb-drop-limit">{{ t('videoBreakdown.limit', { size: sizeLimit, s: maxDuration }) }}</small>
+        </template>
       </label>
+
       <ModelSelector v-model="model" :models="caps.models" />
-      <div class="vb-row vb-between">
-        <label>{{ t('videoBreakdown.detector') }}
-          <select v-model="detector">
-            <option value="histogram">{{ t('videoBreakdown.histogram') }}</option>
-            <option value="content">{{ t('videoBreakdown.content') }}</option>
-          </select>
+
+      <div class="vb-controls-bar">
+        <div class="vb-control-row">
+          <span class="vb-control-label">{{ t('videoBreakdown.detector') }}</span>
+          <div class="vb-seg vb-seg-sm" role="group" :aria-label="t('videoBreakdown.detector')">
+            <button
+              type="button"
+              :aria-pressed="detector === 'histogram'"
+              @click="detector = 'histogram'"
+            >{{ t('videoBreakdown.histogram') }}</button>
+            <button
+              type="button"
+              :aria-pressed="detector === 'content'"
+              @click="detector = 'content'"
+            >{{ t('videoBreakdown.content') }}</button>
+          </div>
+        </div>
+
+        <label v-if="caps.use_media_tools_asr" class="vb-switch-row">
+          <span class="vb-control-label">{{ t('videoBreakdown.transcribe') }}</span>
+          <span class="vb-switch" :class="{ 'is-on': transcribe }">
+            <input v-model="transcribe" class="vb-sr-input" type="checkbox" />
+            <span class="vb-switch-thumb" aria-hidden="true" />
+          </span>
         </label>
-        <label v-if="caps.use_media_tools_asr"><input v-model="transcribe" type="checkbox" /> {{ t('videoBreakdown.transcribe') }}</label>
       </div>
+
       <div v-if="quote" class="vb-estimate" role="status">
-        <strong>{{ t('videoBreakdown.estimate', { min: quote.estimated_credits_min, max: quote.estimated_credits_max, s: quote.estimated_seconds_hint }) }}</strong>
-        <small>{{ quote.resolved_label }} · {{ t('videoBreakdown.freeQuote') }}</small>
+        <div class="vb-estimate-top">
+          <strong>{{ t('videoBreakdown.estimate', { min: quote.estimated_credits_min, max: quote.estimated_credits_max, s: quote.estimated_seconds_hint }) }}</strong>
+          <span class="vb-estimate-pill">{{ t('videoBreakdown.freeQuote') }}</span>
+        </div>
+        <small>{{ quote.resolved_label }}</small>
       </div>
-      <span v-else-if="quoting" role="status">{{ t('videoBreakdown.quoting') }}</span>
-      <div v-if="issue || tooLong || exhausted" role="alert">
-        {{ t(`videoBreakdown.${issue || (tooLong ? 'tooLong' : 'exhausted')}`) }}
-        <button v-if="issue === 'quoteError'" type="button" @click="retry++">{{ t('videoBreakdown.retry') }}</button>
+      <div v-else-if="quoting" class="vb-quoting" role="status">
+        <span class="vb-spinner vb-spinner-sm" aria-hidden="true" />
+        <span>{{ t('videoBreakdown.quoting') }}</span>
       </div>
-      <button class="vb-primary" type="submit" :disabled="blocked">{{ t(submitting ? 'videoBreakdown.uploading' : 'videoBreakdown.start') }}</button>
+
+      <div v-if="issue || tooLong || exhausted" class="vb-banner vb-banner-danger" role="alert">
+        <span>{{ t(`videoBreakdown.${issue || (tooLong ? 'tooLong' : 'exhausted')}`) }}</span>
+        <button v-if="issue === 'quoteError'" type="button" class="vb-btn-ghost" @click="retry++">{{ t('videoBreakdown.retry') }}</button>
+      </div>
+
+      <button class="vb-primary vb-cta-full" type="submit" :disabled="blocked">
+        <svg v-if="!submitting" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14m-6-6 6 6-6 6" />
+        </svg>
+        {{ t(submitting ? 'videoBreakdown.uploading' : 'videoBreakdown.start') }}
+      </button>
     </fieldset>
   </form>
 </template>

@@ -17,6 +17,10 @@ const history = shallowRef<VideoBreakdownJobSummary[]>([])
 const job = shallowRef<VideoBreakdownJob>()
 const selected = ref('')
 const stages = ['queued', 'preprocessing', 'transcribing', 'analyzing', 'completed'] as const
+const activeStageIndex = computed(() => {
+  if (!job.value) return -1
+  return stages.indexOf(job.value.status as typeof stages[number])
+})
 const loadError = ref(false)
 const historyError = ref(false)
 const pollError = ref(false)
@@ -43,6 +47,7 @@ const owner = useAuthStore().user?.id
 const stopOwner = owner ? observeVideoOwner(owner, close) : undefined
 onBeforeUnmount(() => { stopOwner?.(); close() })
 onMounted(load)
+
 async function load() {
   if (lifetime.signal.aborted) return
   loadError.value = false
@@ -53,6 +58,7 @@ async function load() {
     if (enabled.value) void refreshHistory()
   } catch { loadError.value = true }
 }
+
 async function refreshHistory() {
   historyRequest?.abort()
   const request = historyRequest = new AbortController()
@@ -64,6 +70,7 @@ async function refreshHistory() {
     if (!request.signal.aborted) historyError.value = true
   }
 }
+
 function track(next: VideoBreakdownJob) {
   selected.value = next.job_id
   job.value = next
@@ -72,6 +79,7 @@ function track(next: VideoBreakdownJob) {
     timer = setTimeout(() => open(next.job_id), 1500)
   }
 }
+
 async function open(id: string) {
   stopTracking()
   if (id !== selected.value) job.value = undefined
@@ -84,70 +92,172 @@ async function open(id: string) {
     if (!request.signal.aborted) pollError.value = true
   }
 }
+
 function created(next: VideoBreakdownJob) {
   stopTracking()
   track(next)
   void refreshHistory()
   if (caps.value && caps.value.daily_limit > 0) caps.value.remaining_today = Math.max(0, caps.value.remaining_today - 1)
 }
+
+function formatDate(raw: string) {
+  try {
+    return new Date(raw).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return raw
+  }
+}
 </script>
 
 <template>
   <section class="vb-workbench">
-    <header class="vb-row vb-between">
-      <h1>{{ t('videoBreakdown.title') }}</h1>
-      <small v-if="enabled && caps && caps.daily_limit > 0">{{ t('videoBreakdown.quota', { n: caps.remaining_today, total: caps.daily_limit }) }}</small>
+    <header class="vb-topbar">
+      <div class="vb-brand">
+        <span class="vb-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="4" width="19" height="16" rx="3" />
+            <path d="M7 4v16M17 4v16M2.5 9h4.5M2.5 15h4.5M17 9h4.5M17 15h4.5" />
+            <path d="m10.8 9.6 3.8 2.4-3.8 2.4z" fill="currentColor" stroke="none" />
+          </svg>
+        </span>
+        <h1>{{ t('videoBreakdown.title') }}</h1>
+      </div>
+      <div v-if="enabled && caps" class="vb-topbar-meta">
+        <span v-if="job?.resolved_provider_id" class="vb-chip vb-chip-subtle">
+          {{ job.resolved_provider_id }}
+        </span>
+        <span v-if="caps.daily_limit > 0" class="vb-quota-pill">
+          <span class="vb-status-dot is-live" aria-hidden="true" />
+          <small>{{ t('videoBreakdown.quota', { n: caps.remaining_today, total: caps.daily_limit }) }}</small>
+        </span>
+      </div>
     </header>
-    <div v-if="loadError" role="alert">
-      {{ t('videoBreakdown.loadError') }}
-      <button v-if="!lifetime.signal.aborted" @click="load">{{ t('videoBreakdown.retry') }}</button>
+
+    <div v-if="loadError" class="vb-banner vb-banner-danger" role="alert">
+      <span>{{ t('videoBreakdown.loadError') }}</span>
+      <button v-if="!lifetime.signal.aborted" class="vb-btn-ghost" @click="load">{{ t('videoBreakdown.retry') }}</button>
     </div>
-    <p v-else-if="!caps" role="status">{{ t('videoBreakdown.loading') }}</p>
-    <p v-else-if="!enabled" class="vb-empty vb-panel">{{ t('videoBreakdown.disabled') }}</p>
+
+    <div v-else-if="!caps" class="vb-empty vb-panel" role="status">
+      <span class="vb-spinner" aria-hidden="true" />
+      <p>{{ t('videoBreakdown.loading') }}</p>
+    </div>
+
+    <div v-else-if="!enabled" class="vb-empty vb-panel">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="3" />
+        <path d="M9 9.5 15 12l-6 2.5z" />
+      </svg>
+      <p>{{ t('videoBreakdown.disabled') }}</p>
+    </div>
+
     <div v-else class="vb-columns">
-      <aside class="vb-stack">
+      <aside class="vb-rail">
         <BreakdownUpload :caps="caps" @created="created" @remaining="caps.remaining_today = $event" />
-        <section class="vb-panel">
-          <div class="vb-row vb-between">
+
+        <section class="vb-panel vb-history-panel">
+          <div class="vb-section-head">
             <h2>{{ t('videoBreakdown.history') }}</h2>
             <button class="vb-quiet" @click="refreshHistory">{{ t('videoBreakdown.refresh') }}</button>
           </div>
-          <small v-if="historyError" role="alert">{{ t('videoBreakdown.loadError') }}</small>
-          <small v-else-if="!history.length">{{ t('videoBreakdown.noHistory') }}</small>
+          <small v-if="historyError" class="vb-inline-error" role="alert">{{ t('videoBreakdown.loadError') }}</small>
+          <small v-else-if="!history.length" class="vb-muted-text">{{ t('videoBreakdown.noHistory') }}</small>
           <div v-else class="vb-history">
-            <button v-for="item in history" :key="item.job_id" :aria-pressed="selected === item.job_id" @click="open(item.job_id)">
-              <span>{{ item.resolved_provider_id || item.requested_model }}<small>{{ new Date(item.created_at).toLocaleString(locale) }}</small></span>
-              {{ t(`videoBreakdown.${item.status}`) }}
+            <button
+              v-for="item in history"
+              :key="item.job_id"
+              class="vb-history-item"
+              :aria-pressed="selected === item.job_id"
+              @click="open(item.job_id)"
+            >
+              <span class="vb-history-main">
+                <span class="vb-status-dot" :class="`is-${item.status}`" aria-hidden="true" />
+                <span class="vb-history-text">
+                  <strong>{{ item.resolved_provider_id || item.requested_model }}</strong>
+                  <small>{{ formatDate(item.created_at) }}</small>
+                </span>
+              </span>
+              <span class="vb-status-badge" :class="`is-${item.status}`">{{ t(`videoBreakdown.${item.status}`) }}</span>
             </button>
           </div>
         </section>
       </aside>
-      <div class="vb-stack">
-        <div v-if="pollError" role="alert">
-          {{ t('videoBreakdown.pollError') }} <button @click="open(selected)">{{ t('videoBreakdown.retry') }}</button>
+
+      <div class="vb-stage">
+        <div v-if="pollError" class="vb-banner vb-banner-danger" role="alert">
+          <span>{{ t('videoBreakdown.pollError') }}</span>
+          <button class="vb-btn-ghost" @click="open(selected)">{{ t('videoBreakdown.retry') }}</button>
         </div>
-        <div v-else-if="!job" class="vb-empty vb-panel">
+
+        <div v-else-if="!job" class="vb-empty vb-empty-hero vb-panel">
           <template v-if="!selected">
-            <svg width="80" height="52" viewBox="0 0 80 52" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <rect x="2" y="4" width="76" height="44" rx="6" /><path d="M2 13h76M2 39h76M24 13v26m32-26v26M9 9h62M9 44h62" />
-              <path d="m36 20 10 6-10 6z" fill="currentColor" />
-            </svg>
+            <div class="vb-empty-stage-art" aria-hidden="true">
+              <svg width="76" height="52" viewBox="0 0 76 52" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="70" height="42" rx="8" />
+                <path d="M3 14h70M3 38h70M22 14v24M54 14v24" opacity="0.45" />
+                <path d="m34.5 21 9 5-9 5z" fill="currentColor" stroke="none" />
+              </svg>
+            </div>
             <h2>{{ t('videoBreakdown.empty') }}</h2>
-            <p>{{ t('videoBreakdown.emptyHint') }}</p>
+            <p class="vb-empty-copy">{{ t('videoBreakdown.emptyHint') }}</p>
+            <div class="vb-empty-flow" aria-hidden="true">
+              <span class="vb-flow-step">
+                <span class="vb-flow-idx">01</span>
+                <span>{{ t('videoBreakdown.preprocessing') }}</span>
+              </span>
+              <span class="vb-flow-sep" />
+              <span class="vb-flow-step">
+                <span class="vb-flow-idx">02</span>
+                <span>{{ t('videoBreakdown.analyzing') }}</span>
+              </span>
+              <span class="vb-flow-sep" />
+              <span class="vb-flow-step">
+                <span class="vb-flow-idx">03</span>
+                <span>{{ t('videoBreakdown.clone') }}</span>
+              </span>
+            </div>
           </template>
-          <p v-else role="status">{{ t('videoBreakdown.loading') }}</p>
+          <template v-else>
+            <span class="vb-spinner" aria-hidden="true" />
+            <p role="status">{{ t('videoBreakdown.loading') }}</p>
+          </template>
         </div>
-        <div v-else-if="job.status === 'failed'" role="alert">{{ job.error_message || job.error_code || t('videoBreakdown.failed') }}</div>
+
+        <div v-else-if="job.status === 'failed'" class="vb-banner vb-banner-danger" role="alert">
+          {{ job.error_message || job.error_code || t('videoBreakdown.failed') }}
+        </div>
+
         <template v-else-if="job.status === 'completed'">
-          <p v-if="job.failover_trace?.length" class="vb-estimate" role="status">{{ t('videoBreakdown.failover') }} · {{ job.resolved_provider_id }}</p>
+          <div v-if="job.failover_trace?.length" class="vb-failover-strip" role="status">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
+            </svg>
+            <span>{{ t('videoBreakdown.failover') }} · {{ job.resolved_provider_id }}</span>
+          </div>
           <BreakdownResults v-if="job.breakdown" :key="job.job_id" :job="job" :result="job.breakdown" :board-id="boardId" />
-          <p v-else role="alert">{{ t('videoBreakdown.noResult') }}</p>
+          <div v-else class="vb-banner vb-banner-danger" role="alert">{{ t('videoBreakdown.noResult') }}</div>
         </template>
-        <div v-else class="vb-panel vb-stack" role="status">
-          <h2>{{ t(`videoBreakdown.${job.status}`) }} · {{ job.progress_pct }}%</h2>
-          <progress :aria-label="t(`videoBreakdown.${job.status}`)" max="100" :value="job.progress_pct" />
-          <ol class="vb-row vb-between vb-meta">
-            <li v-for="stage in stages" :key="stage" :aria-current="stage === job.status ? 'step' : undefined">{{ t(`videoBreakdown.${stage}`) }}</li>
+
+        <div v-else class="vb-panel vb-progress-stage" role="status">
+          <div class="vb-progress-head">
+            <div class="vb-progress-title">
+              <span class="vb-status-dot is-analyzing" aria-hidden="true" />
+              <h2>{{ t(`videoBreakdown.${job.status}`) }} · {{ job.progress_pct }}%</h2>
+            </div>
+            <span class="vb-progress-pct">{{ job.progress_pct }}%</span>
+          </div>
+          <progress class="vb-progress-bar" :aria-label="t(`videoBreakdown.${job.status}`)" max="100" :value="job.progress_pct" />
+          <ol class="vb-stepper">
+            <li
+              v-for="(stage, idx) in stages"
+              :key="stage"
+              class="vb-step"
+              :class="{ 'is-done': idx < activeStageIndex, 'is-active': stage === job.status }"
+              :aria-current="stage === job.status ? 'step' : undefined"
+            >
+              <span class="vb-step-node" aria-hidden="true">{{ idx + 1 }}</span>
+              <span>{{ t(`videoBreakdown.${stage}`) }}</span>
+            </li>
           </ol>
         </div>
       </div>

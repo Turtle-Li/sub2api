@@ -4,7 +4,12 @@ import { useI18n } from 'vue-i18n'
 import { videoBreakdownAPI as api, type ClonePlan, type CloneRequest } from '@/api/videoBreakdown'
 import BreakdownShotCard from './BreakdownShotCard.vue'
 
-const props = defineProps<{ jobId: string; disabled: boolean }>()
+const props = defineProps<{
+  jobId: string
+  disabled: boolean
+  sheet?: string
+  totalShots?: number
+}>()
 const plan = defineModel<ClonePlan>()
 const { t } = useI18n()
 const styles = ['faithful', 'organic', 'paid'] as const
@@ -31,26 +36,80 @@ async function generate() {
 </script>
 
 <template>
-  <section class="vb-stack">
-    <form class="vb-panel" @submit.prevent="generate">
+  <section class="vb-clone-stage">
+    <form class="vb-panel vb-clone-composer" @submit.prevent="generate">
       <fieldset class="vb-stack" :disabled="busy || disabled">
-        <legend>{{ t('videoBreakdown.style') }}</legend>
-        <div class="vb-row">
-          <label v-for="style in styles" :key="style"><input v-model="form.style" type="radio" :value="style" /> {{ t(`videoBreakdown.${style}`) }}</label>
+        <legend class="vb-field-label">{{ t('videoBreakdown.style') }}</legend>
+
+        <div class="vb-style-grid">
+          <label
+            v-for="style in styles"
+            :key="style"
+            class="vb-style-card"
+            :class="{ 'is-selected': form.style === style }"
+          >
+            <input v-model="form.style" class="vb-sr-input" type="radio" :value="style" />
+            <span class="vb-style-icon" aria-hidden="true">
+              <svg v-if="style === 'faithful'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="11" height="11" rx="2" />
+                <path d="M9 15v3a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-3" />
+              </svg>
+              <svg v-else-if="style === 'organic'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3c-1.8 4.2-5 6.4-8 7.5 3 1.1 6.2 3.3 8 7.5 1.8-4.2 5-6.4 8-7.5-3-1.1-6.2-3.3-8-7.5z" />
+              </svg>
+              <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 3 4 14h7l-1 7 9-11h-7z" />
+              </svg>
+            </span>
+            <strong>{{ t(`videoBreakdown.${style}`) }}</strong>
+          </label>
         </div>
+
         <div class="vb-fields">
-          <label v-for="name in fields" :key="name">{{ t(`videoBreakdown.${name}`) }}<input v-model.trim="form[name]" type="text" :name="name" /></label>
+          <label v-for="name in fields" :key="name" class="vb-slot-input">
+            <span class="vb-micro-label">{{ t(`videoBreakdown.${name}`) }}</span>
+            <span class="vb-input-wrap">
+              <span class="vb-at-prefix" aria-hidden="true">@</span>
+              <input v-model.trim="form[name]" type="text" :name="name" />
+            </span>
+          </label>
         </div>
-        <div class="vb-row vb-between">
-          <label><input v-model="form.use_source_video_ref" type="checkbox" /> {{ t('videoBreakdown.useSource') }}</label>
-          <button type="submit" class="vb-primary">{{ t(busy ? 'videoBreakdown.generating' : 'videoBreakdown.generate') }}</button>
+
+        <div class="vb-clone-footer">
+          <label class="vb-switch-inline">
+            <span class="vb-switch" :class="{ 'is-on': form.use_source_video_ref }">
+              <input v-model="form.use_source_video_ref" class="vb-sr-input" type="checkbox" />
+              <span class="vb-switch-thumb" aria-hidden="true" />
+            </span>
+            <span>{{ t('videoBreakdown.useSource') }}</span>
+          </label>
+          <button type="submit" class="vb-primary">
+            <svg v-if="!busy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1" />
+            </svg>
+            {{ t(busy ? 'videoBreakdown.generating' : 'videoBreakdown.generate') }}
+          </button>
         </div>
-        <p v-if="failed" role="alert">{{ t('videoBreakdown.planError') }}</p>
+
+        <p v-if="failed" class="vb-banner vb-banner-danger" role="alert">{{ t('videoBreakdown.planError') }}</p>
       </fieldset>
     </form>
+
     <template v-if="plan">
-      <p class="vb-estimate">{{ plan.summary }}</p>
-      <BreakdownShotCard v-for="shot in plan.shots" :key="shot.shot_id" :shot="shot" />
+      <div class="vb-plan-summary">
+        <span class="vb-chip vb-chip-accent">{{ t(`videoBreakdown.${plan.style}`) }}</span>
+        <p>{{ plan.summary }}</p>
+      </div>
+      <div class="vb-shot-grid">
+        <BreakdownShotCard
+          v-for="(shot, index) in plan.shots"
+          :key="shot.shot_id"
+          :shot="shot"
+          :sheet="sheet"
+          :shot-index="index"
+          :total-shots="totalShots || plan.shots.length"
+        />
+      </div>
     </template>
   </section>
 </template>
