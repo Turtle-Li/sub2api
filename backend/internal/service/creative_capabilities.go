@@ -479,6 +479,9 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 		out.Models = append(out.Models, p)
 		out.Delegable = out.Delegable || bind
 	}
+	applyLatestSeedanceRecommendation(out.Models, func(m *CreativeCapabilityModel) (string, *bool, bool) {
+		return m.ID, &m.Recommended, true
+	})
 	out.DefaultModel = selectDefaultCapabilityModel(out.Models, videoPriority())
 	return out, nil
 }

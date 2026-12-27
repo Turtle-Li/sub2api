@@ -434,7 +434,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	modelPlazaMediaHandler := handler.NewModelPlazaMediaHandler(modelPlazaMediaService, apiKeyService, settingService)
 	forkModelCatalogService := service.NewForkModelCatalogService(groupRepository, settingService, modelPlazaService, modelPlazaMediaService, openAIGatewayService, batchImagePublicService, apiKeyService, audioStudioService, billingService, cfg)
 	forkModelCatalogHandler := handler.NewForkModelCatalogHandler(forkModelCatalogService, settingService)
-	mediaPublishHandler := provideDispatchHandler(mediaPublishService, dispatchRuntime)
+	mediaPublishHandler := provideDispatchHandler(mediaPublishService, dispatchRuntime, forkModelCatalogService)
 	forkInternalServerDeps := provideForkServerDeps(cfg, internalNonceStore, internalAuthHandler, userService, membershipStore, userGroupRateRepository, modelPlazaMediaHandler, forkModelCatalogHandler, mediaPublishHandler)
 	engine := server.ProvideRouter(cfg, handlers, jwtAuthMiddleware, optionalJWTAuthMiddleware, adminAuthMiddleware, apiKeyAuthMiddleware, auditLogMiddleware, stepUpAuthMiddleware, apiKeyService, subscriptionService, opsService, settingService, compositeRouteResolver, redisClient, healthService, forkInternalServerDeps)
 	httpServer := server.ProvideHTTPServer(cfg, engine)

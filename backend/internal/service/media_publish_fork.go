@@ -348,17 +348,18 @@ type MediaPublishApplyResponse struct {
 // MediaPublishService orchestrates readiness diagnostics, stateless dry-run plans,
 // guard validation, atomic transaction writes, and post-commit cache invalidation.
 type MediaPublishService struct {
-	repo            MediaPublishRepository
-	groupRepo       GroupRepository
-	accountRepo     AccountRepository
-	settingService  *SettingService
-	apiKeyService   *APIKeyService
-	openAIGateway   *OpenAIGatewayService
-	batchImage      *BatchImagePublicService
-	authCache       APIKeyAuthCacheInvalidator
-	schedulerCache  SchedulerCache
-	plazaMediaCache *ModelPlazaMediaService
-	cfg             *config.Config
+	repo             MediaPublishRepository
+	groupRepo        GroupRepository
+	accountRepo      AccountRepository
+	settingService   *SettingService
+	apiKeyService    *APIKeyService
+	openAIGateway    *OpenAIGatewayService
+	batchImage       *BatchImagePublicService
+	authCache        APIKeyAuthCacheInvalidator
+	schedulerCache   SchedulerCache
+	plazaMediaCache  *ModelPlazaMediaService
+	forkCatalogCache interface{ InvalidateCache() }
+	cfg              *config.Config
 }
 
 func NewMediaPublishService(
@@ -386,6 +387,19 @@ func NewMediaPublishService(
 		schedulerCache:  schedulerCache,
 		plazaMediaCache: plazaMediaCache,
 		cfg:             cfg,
+	}
+}
+
+func (s *MediaPublishService) SetForkCatalogCache(c interface{ InvalidateCache() }) {
+	s.forkCatalogCache = c
+}
+
+func (s *MediaPublishService) invalidatePlazaCaches() {
+	if s.plazaMediaCache != nil {
+		s.plazaMediaCache.InvalidateCache()
+	}
+	if s.forkCatalogCache != nil {
+		s.forkCatalogCache.InvalidateCache()
 	}
 }
 
@@ -1786,9 +1800,7 @@ func (s *MediaPublishService) invalidatePostCommitCaches(ctx context.Context, gr
 	if newPolicyRaw != "" && s.settingService != nil {
 		s.settingService.publishMediaCatalogueDisplayRaw(newPolicyRaw)
 	}
-	if s.plazaMediaCache != nil {
-		s.plazaMediaCache.InvalidateCache()
-	}
+	s.invalidatePlazaCaches()
 	return invalidated
 }
 

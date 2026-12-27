@@ -189,6 +189,8 @@ sub2api-src/
 
 ## 四、全仓已知隐形限制与待治理暗雷台账（2026-12-24 全面审计）
 
+- **✅ 2c / 4b 视频目录排序、推荐与缓存**。公开目录、分组广场、工作室及能力目录沿用 `video_model_ordering.go`，按家族、数字版本降序、同代主版优先排列。每份可用列表只推荐最新 Seedance 旗舰，暂不可用及下架公告不参与。数字人保持原顺序。调度中心 `videocc` 按版本和变体分配 `DisplayPriority`，禁止从旧模板减一。历史优先级只在展示时统一，`seedRegistryLegacyOrder` 和 capability-2 引导载荷哈希必须保持不变。媒体发布提交及注册表刷新同步失效两个广场缓存，`/api/v1/catalog` 另按注册表 ID、指针版本与失效次数隔离并发构建。视频选择器按短边 ≥ 2000 标注 4K。
+
 - **免费工具（已修复）**：旧的模型名正则会吞掉 BiRefNet 的命名空间或拒绝 Whisper/SenseVoice 的展示名。保留 `TestMediaToolsModelNames` 正反例；模型名不得原样透传私有地址和令牌。
 - **数字人计费与观测隔离（2026-12-25）**：`active_provider` 仅用于展示；观测不得将未受理的 Modal 尝试写入 `provider/native_id`。业务提交栅栏可在无回执时写入 `provider` 预留风险敞口，不代表已有受理回执。观测写入也不碰 `updated_at/next_poll_at`，避免续租或延误恢复；预估超时只提示，不能退款、重放或改状态。见[调度说明](../features/DIGITAL_HUMAN_DISPATCH.md)。
 - **数字人运行信息边界**：同一跳后续空回执不能清掉已知 Worker 或冷启动标记，下一跳不继承。相同任务的不同活动记录独立保存调度快照和轨迹，详情探测不得改动其他记录。A1 即使同为 L4 也须区分 Modal 预装容器与 Colab 卡池，避免延误超时提示。

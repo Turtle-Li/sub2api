@@ -53,7 +53,8 @@ func ProvideVideoBreakdownService(
 	return s
 }
 
-func provideDispatchHandler(s *service.MediaPublishService, r *service.DispatchRuntime) *handler.MediaPublishHandler {
+func provideDispatchHandler(s *service.MediaPublishService, r *service.DispatchRuntime, catalog *service.ForkModelCatalogService) *handler.MediaPublishHandler {
+	s.SetForkCatalogCache(catalog)
 	h := handler.NewMediaPublishHandler(s)
 	h.Dispatch = r
 	return h

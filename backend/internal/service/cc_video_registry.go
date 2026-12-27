@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -170,20 +169,20 @@ func IsCCVideoServable(id string) bool {
 }
 func studioCatalogue() []string { return currentRegistry().catalogue }
 func videoPriority() []string {
-	r := currentRegistry()
-	out := []string{GoodPutH3Model, MuseVideoModel}
-	for _, id := range r.catalogue {
-		if _, ok := r.models[id]; ok {
-			out = append(out, id)
-		}
-	}
-	return append(out, GoodPutWan27T2VModel, GoodPutWan27I2VModel)
+	return slices.Clone(studioCatalogue())
+}
+
+// Historical positions are part of the capability-2 payload, not display order.
+var seedRegistryLegacyOrder = [...]string{
+	GoodPutH3Model, MuseVideoModel, CCVideoModel, CCVideoKling45Model,
+	CCVideoKling45RefModel, CCVideoPortraitModel, CCVideoFlashModel,
+	CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel,
 }
 
 func seedRegistry() VideoModelRegistryPayload {
 	// Bootstrap bytes must stay identical to the capability-2 seed.
 	p := VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 2}
-	for i, id := range videoDefaultPriority {
+	for i, id := range seedRegistryLegacyOrder {
 		m, ok := ccModelSpecs[id]
 		if !ok {
 			continue
@@ -205,7 +204,9 @@ func seedRegistry() VideoModelRegistryPayload {
 			m.PricingMode = "base_plus_second"
 		}
 		guide := CreativeCapabilityModel{ID: id}
-		enrichCapabilityModelGuide(MediaStudioVideo, &guide)
+		// During bootstrap compiledSeed is nil. Subsequent calls use only the
+		// original seed guides, never display metadata from a live revision.
+		enrichCapabilityModelGuideAt(MediaStudioVideo, &guide, compiledSeed)
 		m.Tags, m.BestFor = guide.Tags, guide.BestFor
 		p.Models = append(p.Models, m)
 		for _, s := range ccSKUs[id] {
@@ -393,10 +394,8 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 		r.models[m.ID] = m
 		r.payload.Models[i] = m
 	}
-	slices.SortFunc(ids, func(a, b string) int {
-		return cmp.Or(cmp.Compare(r.models[a].DisplayPriority, r.models[b].DisplayPriority), strings.Compare(a, b))
-	})
 	r.catalogue = append(slices.Clone(legacyVideoCatalogue[:]), ids...)
+	sortVideoModels(r.catalogue, r, func(id *string) string { return *id })
 	return r, nil
 }
 

@@ -61,6 +61,38 @@ func readLifecyclePlaza(t *testing.T, s *ModelPlazaMediaService, availability st
 	return m, c.Revision
 }
 
+func TestModelPlazaAndPublicCatalogRecommendVisibleSeedance(t *testing.T) {
+	s, g := lifecyclePlaza(t)
+	r := seedanceTestRegistry(t, "seedance-2.6-jm", "seedance-2.6-flash", "seedance-2.6", "seedance-2.7")
+	installRegistry(r)
+	applyCCVideoCatalogSnapshot(freshCCFixture(r))
+	for _, id := range []string{"seedance-2.6-jm", "seedance-2.6-flash", "seedance-2.6", "seedance-2.7"} {
+		g.ModelAllowlist.Models = append(g.ModelAllowlist.Models, id)
+		card := g.ModelPricing[0]
+		card.Models = []string{id}
+		g.ModelPricing = append(g.ModelPricing, card)
+	}
+	for _, sku := range r.skus["seedance-2.7"] {
+		markCCUpstreamModelCooldown(sku.ID, time.Hour)
+	}
+	items, err := s.projectVideoGroupAt(t.Context(), g, MediaStudioPolicy{}, r, time.Now())
+	require.NoError(t, err)
+	want := []string{"seedance-2.7", "seedance-2.6", "seedance-2.6-flash", "seedance-2.6-jm", CCVideoModel}
+	require.Len(t, items, len(want))
+	require.Equal(t, MediaPlazaAvailabilityTemporarilyUnavailable, items[0].model.Availability)
+	for i, item := range items {
+		require.Equal(t, want[i], item.model.ID)
+		require.Equal(t, i == 1, item.model.Recommended, item.model.ID)
+	}
+	catalog := &ForkModelCatalogService{openAIGateway: s.openAIGateway, mediaService: s}
+	public := catalog.buildPublicVideoModels(t.Context(), []*Group{g}, MediaStudioPolicy{}, PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 7.2})
+	require.Len(t, public, len(want)-1)
+	for i, item := range public {
+		require.Equal(t, want[i+1], item.ID)
+		require.Equal(t, i == 0, item.Recommended, item.ID)
+	}
+}
+
 func TestModelPlazaMediaTemporaryRecoveryAndRegistryFence(t *testing.T) {
 	s, g := lifecyclePlaza(t)
 	_, rev := readLifecyclePlaza(t, s, "available")

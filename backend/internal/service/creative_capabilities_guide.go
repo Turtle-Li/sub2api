@@ -33,25 +33,6 @@ var (
 		"gpt-image-1.5",
 		"wan2.6-image",
 	}
-	videoDefaultPriority = []string{
-		GoodPutH3Model,
-		MuseVideoModel,
-		CCVideoModel,
-		CCVideoKling45Model,
-		CCVideoKling45RefModel,
-		CCVideoPortraitModel,
-		CCVideoFlashModel,
-		CCVideo20Model,
-		CCVideo20FastModel,
-		CCVideo20MiniModel,
-		GoodPutWan27T2VModel,
-		GoodPutWan27I2VModel,
-		DigitalHumanModelLatentSyncLite,
-		DigitalHumanModelInfiniteTalkFast,
-		DigitalHumanModelInfiniteTalkPro,
-		DigitalHumanModelNova,
-		DigitalHumanModelAria,
-	}
 	ttsDefaultPriority = []string{
 		"qwen-audio-3.1-tts-plus",
 		"gemini-3.8-flash-tts",
@@ -72,6 +53,10 @@ var (
 )
 
 func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel) {
+	enrichCapabilityModelGuideAt(kind, m, currentRegistry())
+}
+
+func enrichCapabilityModelGuideAt(kind MediaStudioKind, m *CreativeCapabilityModel, registry *registrySnapshot) {
 	if m == nil {
 		return
 	}
@@ -204,10 +189,9 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		switch id {
 		case CCVideoModel:
 			g = capabilityModelGuide{
-				Label:       "Seedance 2.5",
-				Tags:        []string{"音画同步", "5-30秒", "旗舰画质", "最高1080P"},
-				BestFor:     "旗舰剧情短片、音画同步与复杂多模态参考（上传真人人脸照片易触发审核，真人实拍请选真人人脸免审版）",
-				Recommended: true,
+				Label:   "Seedance 2.5",
+				Tags:    []string{"音画同步", "5-30秒", "旗舰画质", "最高1080P"},
+				BestFor: "旗舰剧情短片、音画同步与复杂多模态参考（上传真人人脸照片易触发审核，真人实拍请选真人人脸免审版）",
 			}
 		case CCVideoPortraitModel:
 			g = capabilityModelGuide{
@@ -317,10 +301,24 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 			}
 		}
 	}
-	if kind == MediaStudioVideo && currentRegistry() != nil {
-		if spec, ok := currentRegistry().models[id]; ok {
+	if kind == MediaStudioVideo && registry != nil {
+		if spec, ok := registry.models[id]; ok {
 			g.Label = spec.Label
 			g.Tags, g.BestFor = spec.visibleGuide()
+		}
+	}
+	if kind == MediaStudioVideo && strings.HasPrefix(id, "seedance-") {
+		m.Recommended = id == latestSeedanceFlagship(registry)
+		if videoKey(id, registry).flagship() {
+			if g.Label == "" {
+				g.Label = "Seedance " + strings.TrimPrefix(id, "seedance-")
+			}
+			if len(g.Tags) == 0 {
+				g.Tags = []string{"旗舰版", "剧情短片"}
+			}
+			if g.BestFor == "" {
+				g.BestFor = "适合剧情短片、广告创意与多镜头叙事"
+			}
 		}
 	}
 	if m.Label == "" && g.Label != "" {
@@ -331,7 +329,7 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 	}
 	if m.BestFor == "" && g.BestFor != "" {
 		m.BestFor = g.BestFor
-		if kind == MediaStudioVideo && currentRegistry() != nil && currentRegistry().models[id].FrameRefExclusive && currentRegistry().models[id].Family == "seedance" {
+		if kind == MediaStudioVideo && registry != nil && registry.models[id].FrameRefExclusive && registry.models[id].Family == "seedance" {
 			m.BestFor += "。首尾帧与参考素材互斥：锁定画面仅传首帧和可选尾帧；多素材仅传参考，提示词可用「图1作为开场画面」弱引导。"
 		}
 	}

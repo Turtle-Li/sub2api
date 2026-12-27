@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -34,6 +35,79 @@ func variant(id string) string {
 	return p[3]
 }
 func adapter(family string) string { return "cc_" + family + "_v1" }
+
+// Reserve independent major/minor/patch ranges (within signed 32-bit int bounds)
+// so two releases discovered against the same old registry are ordered even
+// before either is published. Longer or oversized versions share a prefix and
+// are disambiguated by compareVersion.
+func displayVersionPrefix(id string) int {
+	parts := identity.FindStringSubmatch(id)
+	if parts == nil {
+		return 0
+	}
+	version := strings.Split(parts[2], ".")
+	prefix := 0
+	for i, weight := range []int{10_000, 100, 1} {
+		if i == len(version) {
+			break
+		}
+		n, err := strconv.Atoi(version[i])
+		if err != nil || n >= 99 {
+			// Keep oversized segments in one bucket regardless of later digits.
+			return prefix + 99*weight
+		}
+		prefix += n * weight
+	}
+	return prefix
+}
+
+// The old 9 and 10 priorities leave no space for variants. Use a compact,
+// 32-bit-safe family/version/variant range for new specs; Core projects mixed
+// registries onto a unified display scale without rewriting persisted specs.
+func computeDisplayPriority(id, family string, models []Spec) int {
+	const versionRange = 100 // Up to 9 extra subversions per prefix, 10 variant slots each.
+	const familyRange = 1_000_000 * versionRange
+	base := familyRange * 5
+	switch family {
+	case "seedance":
+		base = familyRange
+	case "kling":
+		base = familyRange * 2
+	case "happywan":
+		base = familyRange * 3
+	case "wan":
+		base = familyRange * 4
+	}
+	prefix := displayVersionPrefix(id)
+	var older []string
+	for _, model := range models {
+		if model.Family == family && displayVersionPrefix(model.ID) == prefix && compareVersion(model.ID, id) < 0 {
+			older = append(older, model.ID)
+		}
+	}
+	slices.SortFunc(older, compareVersion)
+	older = slices.CompactFunc(older, func(a, b string) bool { return compareVersion(a, b) == 0 })
+	rank := 8
+	switch variant(id) {
+	case "":
+		rank = 0
+	case "prime", "pro":
+		rank = 1
+	case "flash":
+		rank = 2
+	case "portrait":
+		rank = 3
+	case "jm":
+		rank = 4
+	case "ref":
+		rank = 5
+	case "fast":
+		rank = 6
+	case "mini", "lite":
+		rank = 7
+	}
+	return base - prefix*versionRange - min(len(older), 9)*10 + rank
+}
 
 func builtinFamilyTemplate(family string) (Spec, bool) {
 	if family == "wan" {

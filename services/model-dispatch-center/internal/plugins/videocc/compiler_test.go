@@ -56,6 +56,41 @@ func candidate(t *testing.T, b baseline, c mainclient.Capabilities, id string, c
 }
 func float64Value(n N) float64 { x, _ := n.Float64(); return x }
 
+func TestComputeDisplayPriority(t *testing.T) {
+	// Independent proposals against a snapshot containing only the old generation.
+	old := []Spec{{ID: "seedance-2.5", Family: "seedance", Priority: 10}}
+	if computeDisplayPriority("seedance-2.7", "seedance", old) >= computeDisplayPriority("seedance-2.6", "seedance", old) {
+		t.Fatal("concurrent new releases must not share a priority")
+	}
+	models := []Spec{
+		{ID: "seedance-2.5", Family: "seedance", Priority: 10},
+		{ID: "seedance-2.5-flash", Family: "seedance", Priority: 50},
+		{ID: "seedance-2.6-jm", Family: "seedance", Priority: 8},
+		{ID: "seedance-2.6", Family: "seedance", Priority: 9},
+		{ID: "seedance-2.6-flash", Family: "seedance", Priority: 49},
+		{ID: "seedance-2.7", Family: "seedance"},
+		{ID: "seedance-2.10", Family: "seedance"},
+		{ID: "kling-4.5", Family: "kling"},
+	}
+	last := 0
+	for _, suffix := range []string{"3.0", "2.10", "2.7", "2.6", "2.6-pro", "2.6-flash", "2.6-portrait", "2.6-jm", "2.6-ref", "2.6-fast", "2.6-mini", "2.6-other", "2.5"} {
+		id := "seedance-" + suffix
+		got := computeDisplayPriority(id, "seedance", models)
+		slices.Reverse(models)
+		if got <= last || got >= 1<<31-1 || got != computeDisplayPriority(id, "seedance", models) {
+			t.Fatalf("%s: priority %d after %d", id, got, last)
+		}
+		last = got
+	}
+	for _, next := range [][2]string{{"kling-4.5", "kling"}, {"happywan-1.0", "happywan"}, {"wan-3.0", "wan"}} {
+		got := computeDisplayPriority(next[0], next[1], models)
+		if got <= last || got >= 1<<31-1 {
+			t.Fatalf("%s: priority %d not strictly after %d within int32", next[0], got, last)
+		}
+		last = got
+	}
+}
+
 func TestT01T02T03FamilyPolicy(t *testing.T) {
 	for _, tt := range []struct {
 		id, label string

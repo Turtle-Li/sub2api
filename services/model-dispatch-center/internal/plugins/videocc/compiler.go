@@ -327,7 +327,7 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 		m.Status = "canary"
 		m.Res = nil
 		m.ArchivedResolutions = nil
-		m.Priority = max(0, t.Priority-1)
+		m.Priority = computeDisplayPriority(id, family, models)
 		if err = enforceFamily(&m); err != nil {
 			return p, err
 		}

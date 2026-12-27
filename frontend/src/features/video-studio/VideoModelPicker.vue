@@ -472,6 +472,7 @@ function sizeTierLabel(rawSize: string): string {
   const m = rawSize.match(/^(\d+)\s*[x×*]\s*(\d+)$/i)
   if (!m) return ''
   const shortSide = Math.min(Number(m[1]), Number(m[2]))
+  if (shortSide >= 2000) return '4K'
   return shortSide >= 1000 ? '1080P' : shortSide >= 670 ? '720P' : '480P'
 }
 

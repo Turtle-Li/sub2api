@@ -209,11 +209,13 @@ type ForkModelCatalogService struct {
 	billingService *BillingService
 	cfg            *config.Config
 
-	cacheMu    sync.RWMutex
-	cached     *PublicModelCatalog
-	cachedAt   time.Time
-	cacheEpoch uint64
-	sf         singleflight.Group
+	cacheMu           sync.RWMutex
+	cached            *PublicModelCatalog
+	cachedAt          time.Time
+	cachedRegistryID  string
+	cachedRegistryVer int64
+	cacheEpoch        uint64
+	sf                singleflight.Group
 }
 
 func NewForkModelCatalogService(
@@ -250,7 +252,14 @@ func (s *ForkModelCatalogService) InvalidateCache() {
 	s.cacheEpoch++
 	s.cached = nil
 	s.cachedAt = time.Time{}
+	s.cachedRegistryID, s.cachedRegistryVer = "", 0
 	s.cacheMu.Unlock()
+}
+
+// Caller holds cacheMu. A rollback can reuse a revision ID with a newer pointer.
+func (s *ForkModelCatalogService) catalogHitLocked(r *registrySnapshot) bool {
+	return s.cached != nil && s.cachedRegistryID == r.id && s.cachedRegistryVer == r.version &&
+		time.Since(s.cachedAt) < forkCatalogCacheTTL
 }
 
 // GetCatalog returns the cached public standard catalog (never user-specific).
@@ -258,22 +267,23 @@ func (s *ForkModelCatalogService) GetCatalog(ctx context.Context) (*PublicModelC
 	if s == nil {
 		return emptyPublicCatalog(), nil
 	}
-	now := time.Now()
 	s.cacheMu.RLock()
-	if s.cached != nil && now.Sub(s.cachedAt) < forkCatalogCacheTTL {
+	registry, epoch := currentRegistry(), s.cacheEpoch
+	if s.catalogHitLocked(registry) {
 		hit := s.cached
 		s.cacheMu.RUnlock()
 		return hit, nil
 	}
 	s.cacheMu.RUnlock()
 
-	v, err, _ := s.sf.Do("public-catalog", func() (any, error) {
+	// A reader arriving after publication must never join the previous build.
+	key := fmt.Sprintf("%s:%d:%d", registry.id, registry.version, epoch)
+	v, err, _ := s.sf.Do(key, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forkCatalogSingleflightLimit)
 		defer cancel()
 
 		s.cacheMu.RLock()
-		epoch := s.cacheEpoch
-		if s.cached != nil && time.Since(s.cachedAt) < forkCatalogCacheTTL {
+		if s.cacheEpoch == epoch && s.catalogHitLocked(registry) {
 			hit := s.cached
 			s.cacheMu.RUnlock()
 			return hit, nil
@@ -285,8 +295,9 @@ func (s *ForkModelCatalogService) GetCatalog(ctx context.Context) (*PublicModelC
 			return nil, buildErr
 		}
 		s.cacheMu.Lock()
-		if s.cacheEpoch == epoch {
+		if s.cacheEpoch == epoch && currentRegistry() == registry {
 			s.cached = built
+			s.cachedRegistryID, s.cachedRegistryVer = registry.id, registry.version
 			s.cachedAt = time.Now()
 		}
 		s.cacheMu.Unlock()
@@ -1092,7 +1103,10 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 	for _, k := range order {
 		out = append(out, byID[k])
 	}
-	sortByPriority(out, videoDefaultPriority, func(m PublicVideoModel) string { return m.ID }, func(m PublicVideoModel) bool { return m.Recommended })
+	sortVideoModels(out, currentRegistry(), func(m *PublicVideoModel) string { return m.ID })
+	applyLatestSeedanceRecommendation(out, func(m *PublicVideoModel) (string, *bool, bool) {
+		return m.ID, &m.Recommended, true
+	})
 	return out
 }
 

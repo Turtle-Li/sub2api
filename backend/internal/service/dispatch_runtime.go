@@ -89,6 +89,9 @@ func (d *DispatchRuntime) refresh(ctx context.Context) error {
 		return err
 	}
 	installRegistry(r)
+	if d.publish != nil {
+		d.publish.invalidatePlazaCaches()
+	}
 	triggerCCVideoCatalogRefresh()
 	return nil
 }

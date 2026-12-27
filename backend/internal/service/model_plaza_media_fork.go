@@ -810,7 +810,10 @@ func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Gro
 			}
 		}
 	}
-	orderDigitalHumanModels(out, func(m cachedMediaPlazaModel) string { return m.model.ID })
+	sortVideoModels(out, registry, func(m *cachedMediaPlazaModel) string { return m.model.ID })
+	applyLatestSeedanceRecommendation(out, func(m *cachedMediaPlazaModel) (string, *bool, bool) {
+		return m.model.ID, &m.model.Recommended, m.model.Availability == MediaPlazaAvailabilityAvailable
+	})
 	return out, nil
 }
 

@@ -6,6 +6,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCapabilityLatestSeedanceRecommendation(t *testing.T) {
+	defer activeRegistry.Store(currentRegistry())
+	for _, latest := range []string{"seedance-2.6", "seedance-2.7"} {
+		r := seedanceTestRegistry(t, "seedance-2.6", "seedance-2.7", "seedance-2.6-flash")
+		if latest == "seedance-2.6" {
+			r.models["seedance-2.7"] = ccModelSpec{Status: "draft"}
+		}
+		r.models[latest] = ccModelSpec{Status: "canary"}
+		activeRegistry.Store(r)
+		for _, id := range []string{CCVideoModel, "seedance-2.6", "seedance-2.6-flash", "seedance-2.7"} {
+			m := CreativeCapabilityModel{ID: id, Recommended: true}
+			enrichCapabilityModelGuide(MediaStudioVideo, &m)
+			require.Equal(t, id == latest, m.Recommended, id)
+			if id == latest {
+				require.NotEmpty(t, m.Label)
+				require.NotEmpty(t, m.Tags)
+				require.NotEmpty(t, m.BestFor)
+			}
+		}
+	}
+	// The canary is not visible in this wallet. A variant never replaces a flagship.
+	models := []CreativeCapabilityModel{{ID: CCVideoModel, Recommended: true}, {ID: "seedance-2.6-flash", Recommended: true}, {ID: "seedance-2.6"}, {ID: GoodPutH3Model, Recommended: true}}
+	apply := func(ms []CreativeCapabilityModel) {
+		applyLatestSeedanceRecommendation(ms, func(m *CreativeCapabilityModel) (string, *bool, bool) { return m.ID, &m.Recommended, true })
+	}
+	apply(models)
+	require.False(t, models[0].Recommended)
+	require.False(t, models[1].Recommended)
+	require.True(t, models[2].Recommended)
+	require.True(t, models[3].Recommended)
+	apply(models[:2])
+	require.True(t, models[0].Recommended)
+}
+
 func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 	t.Run("image guide and default priority", func(t *testing.T) {
 		models := []CreativeCapabilityModel{
@@ -33,7 +67,7 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 			enrichCapabilityModelGuide(MediaStudioVideo, &models[i])
 		}
 		require.True(t, models[0].Recommended)
-		require.Equal(t, GoodPutH3Model, selectDefaultCapabilityModel(models, videoDefaultPriority))
+		require.Equal(t, GoodPutH3Model, selectDefaultCapabilityModel(models, videoPriority()))
 	})
 
 	t.Run("audio guide preserves existing label and picks qwen default", func(t *testing.T) {

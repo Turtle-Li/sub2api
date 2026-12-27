@@ -341,6 +341,11 @@ func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 		m.Label = spec.Label
 		m.Provider = "cc"
 		m.Family, m.DisplayPriority = spec.Family, spec.DisplayPriority
+		// Project old and new priority ranges onto the same display scale.
+		// Never rewrite persisted spec hashes or historical quote bindings.
+		if i := slices.Index(registry.catalogue, id); i >= 0 {
+			m.DisplayPriority = i + 1
+		}
 		m.Tags, m.BestFor = spec.visibleGuide()
 		m.Resolutions, m.Ratios = slices.Clone(spec.Resolutions), slices.Clone(spec.Ratios)
 		m.PriceTiers, m.BillingStrategy = spec.priceTiers(), spec.PricingMode
@@ -606,7 +611,8 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 			break
 		}
 	}
-	orderDigitalHumanModels(out, func(m VideoStudioModel) string { return m.ID })
+	// Wallets can contribute disjoint subsets of the registry catalogue.
+	sortVideoModels(out, currentRegistry(), func(m *VideoStudioModel) string { return m.ID })
 	return out, nil
 }
 

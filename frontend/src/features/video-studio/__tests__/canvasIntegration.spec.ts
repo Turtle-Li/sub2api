@@ -791,6 +791,31 @@ describe('Canvas -> Video Studio round-trip verification & safe bind-before-crea
 })
 
 describe('VideoModelPicker search & current model badge', () => {
+  it.each([
+    ['3840x2160', '4K'],
+    ['2000×3600', '4K'],
+    ['3840x1999', '1080P'],
+  ])('shows the selected tier for %s by its short edge', async (size, tier) => {
+    const model: VideoModel = {
+      ...museModel, id: 'seedance-2.6', label: 'Seedance 2.6', provider: 'cc',
+      duration_mode: 'selectable', sizes: ['1280x720', '1920x1080', size],
+    }
+    const picker = mount(VideoModelPicker, {
+      props: { models: [model], mobile: false, selectedSize: size, selectedModelId: model.id },
+      attachTo: document.body,
+    })
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    try {
+      await picker.vm.open(model, opener)
+      await flushPromises()
+      expect(document.body.querySelector('.vs-model-option')?.getAttribute('aria-label')).toContain(tier)
+    } finally {
+      picker.unmount()
+      opener.remove()
+    }
+  })
+
   it('filters models by keyword, highlights active model, omits channel copy, and renders empty state honestly', async () => {
     const h3MockModel: VideoModel = {
       id: 'minimax/h3',
