@@ -99,22 +99,25 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
       props: { catalog, initialSubMode: 'song' },
     })
 
-    // Vocal song mode always delivers A/B dual takes
-    expect(wrapper.text()).toContain('A/B 双版全交付')
+    // Vocal song mode explicitly delivers 2 takes with no manual switch
+    expect(wrapper.text()).toContain('A/B 双版交付')
     expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
 
-    // Switch to instrumental BGM with official scene tag -> auto mode (preset pool), with manual dual toggle available
+    // Switch to instrumental BGM with official scene tag -> explicitly delivers 1 take, no manual dual button
     const bgmTab = wrapper.findAll('button[role="tab"]').find(b => b.text().includes('纯音乐 BGM'))
     await bgmTab!.trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('标准场景单曲')
-    const dualToggle = wrapper.find('.as-delivery-toggle')
-    expect(dualToggle.exists()).toBe(true)
+    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
 
-    // Clicking manual dual toggle switches BGM to A/B dual takes
-    await dualToggle.trigger('click')
+    // Deselect scene tag + enter unmatched custom description -> explicitly switches to 2 takes
+    const tagTile = wrapper.find('button.as-mood-tile')
+    await tagTile.trigger('click')
+    const promptArea = wrapper.find('textarea.as-canvas-textarea')
+    await promptArea.setValue('奇异节拍实验模块合成器')
     await nextTick()
-    expect(wrapper.text()).toContain('A/B 双版全交付')
+    expect(wrapper.text()).toContain('A/B 双版交付')
+    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
 
     quoteSpy.mockRestore()
   })

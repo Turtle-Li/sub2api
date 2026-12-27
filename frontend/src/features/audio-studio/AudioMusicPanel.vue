@@ -163,7 +163,7 @@
             style="min-height: 76px"
             maxlength="600"
             :disabled="submitting"
-            placeholder="补充乐器、节奏或情绪（选填；纯音乐默认自动匹配场景风格，若要 2 首挑稿可切换双版对比）"
+            placeholder="自由描述乐器、节奏或情绪（选填；留空则直接按所选场景风格生成）"
           />
         </div>
       </template>
@@ -173,27 +173,20 @@
   </div>
 
   <div v-if="catalog?.bgm_enabled && bgmModels.length > 0" class="as-rail-foot">
-    <!-- Smart Delivery Contract Strip -->
+    <!-- Explicit Delivery Contract Strip (Auto-determined by system) -->
     <div class="as-delivery-strip">
       <span class="as-delivery-left">
         <span class="as-delivery-dot" aria-hidden="true" />
         <span v-if="effectiveDual">
-          <strong>A/B 双版全交付</strong>（私密独享 · 2 首对比）
+          <strong>A/B 双版交付</strong>（{{ mode === 'song' ? '人声独享 · 2 首' : '自由定制 · 2 首' }}）
         </span>
         <span v-else>
           <strong>标准场景单曲</strong>
           <template v-if="quote?.spare_pool_hit"> · 命中极速库存</template>
-          <template v-else> · 场景精配</template>
+          <template v-else> · 1 首</template>
         </span>
       </span>
-      <button
-        v-if="canTogglePresetDual"
-        type="button"
-        class="as-delivery-toggle"
-        @click="preferDualOnPreset = !preferDualOnPreset"
-      >
-        {{ preferDualOnPreset ? '切回极速单曲' : '改要双版对比' }}
-      </button>
+      <span class="as-meta-hint">{{ effectiveDual ? '一次 2 首' : '一次 1 首' }}</span>
     </div>
 
     <div v-if="quote?.can_fund === false" class="as-alert is-warn">
@@ -254,7 +247,6 @@ const emit = defineEmits<{
 
 const mode = ref<'bgm' | 'song'>(props.initialSubMode === 'bgm' ? 'bgm' : 'song')
 const selectedModelId = ref('')
-const preferDualOnPreset = ref(false)
 const activeCategory = ref('all')
 const selectedPresetTag = ref('ecommerce-promo')
 const prompt = ref('')
@@ -292,11 +284,8 @@ const selectedTagLabel = computed(() => presetTags.value.find(t => t.id === sele
 const activeModel = computed(() => bgmModels.value.find(m => m.id === selectedModelId.value) ?? bgmModels.value[0] ?? null)
 const lyricsRunes = computed(() => Array.from(lyrics.value).length)
 
-const canTogglePresetDual = computed(() => mode.value === 'bgm')
-
 const effectiveDual = computed(() => {
   if (mode.value === 'song') return true
-  if (preferDualOnPreset.value) return true
   if (quote.value) return quote.value.mode === 'custom_dual' || quote.value.takes_count >= 2
   return !selectedPresetTag.value
 })
@@ -353,11 +342,13 @@ watch(
 function switchMode(next: 'bgm' | 'song') {
   if (mode.value === next) return
   mode.value = next
+  quote.value = null
   errorMessage.value = ''
 }
 
 function togglePresetTag(tagId: string) {
   selectedPresetTag.value = selectedPresetTag.value === tagId ? '' : tagId
+  quote.value = null
 }
 
 function appendSongStyle(styleText: string) {
@@ -423,7 +414,7 @@ const canSubmit = computed(() => {
 
 function buildPayload(withRequestId: boolean): AudioStudioBGMPayload {
   const isSong = mode.value === 'song'
-  const baseMode = isSong || preferDualOnPreset.value ? 'custom_dual' : 'auto'
+  const baseMode = isSong ? 'custom_dual' : 'auto'
   return {
     model: activeModel.value?.id || 'suno-v6',
     mode: baseMode,
@@ -461,7 +452,7 @@ async function refreshQuote() {
 }
 
 watch(
-  [mode, selectedModelId, preferDualOnPreset, selectedPresetTag, prompt, lyrics, vocalGender, () => props.catalog?.bgm_enabled],
+  [mode, selectedModelId, selectedPresetTag, prompt, lyrics, vocalGender, () => props.catalog?.bgm_enabled],
   () => {
     if (quoteTimer) clearTimeout(quoteTimer)
     quoteTimer = setTimeout(() => {
