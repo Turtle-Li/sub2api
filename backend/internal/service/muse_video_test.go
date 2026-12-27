@@ -241,7 +241,7 @@ func TestMuseWalletPricesWithZeroTextTokensAndFiveSecondVideo(t *testing.T) {
 	}
 	key := &APIKey{Group: group}
 	svc := &OpenAIGatewayService{billingService: billing, resolver: NewModelPricingResolver(nil, billing)}
-	text, err := svc.calculateOpenAIRecordUsageTokenCost(t.Context(), key, "muse-spark", 0.5, time.Time{}, UsageTokens{}, "", "", nil, false)
+	text, err := svc.calculateOpenAIRecordUsageTokenCost(t.Context(), key, "muse-spark", 0.5, time.Time{}, UsageTokens{}, 0, false, "", "", nil, false)
 	require.NoError(t, err)
 	finalizeUsageCurrency(text, key, false)
 	require.Equal(t, "CNY", costCurrency(text))

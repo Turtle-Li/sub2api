@@ -451,6 +451,36 @@ func TestCalculateCostUnified_UsesPreResolvedPricing(t *testing.T) {
 	require.Equal(t, string(BillingModePerRequest), cost.BillingMode)
 }
 
+func TestCalculateCostUnified_AliasReferenceModelCostUsesTargetOfficialPrice(t *testing.T) {
+	bs := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, bs)
+
+	cost, err := bs.CalculateCostUnified(CostInput{
+		Ctx:                context.Background(),
+		Model:              "custom-luna-alias",
+		Tokens:             UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000},
+		RateMultiplier:     1.0,
+		Resolver:           resolver,
+		referenceModelCost: true,
+		Resolved: &ResolvedPricing{
+			Mode:   BillingModeToken,
+			Source: PricingSourceLiteLLM,
+			BasePricing: &ModelPricing{
+				aliasTarget:         "gpt-6-luna",
+				InputPricePerToken:  9.9e-6,
+				OutputPricePerToken: 9.9e-6,
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, cost)
+	// gpt-6-luna official reference rates: $0.10/1M input + $0.50/1M output = $0.60
+	require.InDelta(t, 0.10, cost.InputCost, 1e-12)
+	require.InDelta(t, 0.50, cost.OutputCost, 1e-12)
+	require.InDelta(t, 0.60, cost.TotalCost, 1e-12)
+	require.InDelta(t, 0.60, cost.ActualCost, 1e-12)
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------

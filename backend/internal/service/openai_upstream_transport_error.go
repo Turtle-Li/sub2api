@@ -15,9 +15,6 @@ import (
 )
 
 const (
-	openAITransportReachabilityCooldown = 30 * time.Second
-	openAITransportProxyAuthCooldown    = 10 * time.Minute
-
 	openAITransportReachabilityReason = GatewayFailureReason("upstream_transport_unreachable")
 	openAITransportProxyAuthReason    = GatewayFailureReason("upstream_proxy_auth_failed")
 )
@@ -38,6 +35,19 @@ const (
 	upstreamTransportReachability
 	upstreamTransportProxyAuth
 )
+
+// cooldown keeps short network outages separate from proxy credentials that
+// require operator intervention. Transient errors only fail over the request.
+func (class upstreamTransportErrorClass) cooldown() time.Duration {
+	switch class {
+	case upstreamTransportReachability:
+		return 30 * time.Second
+	case upstreamTransportProxyAuth:
+		return 10 * time.Minute
+	default:
+		return 0
+	}
+}
 
 // Match specific reachability errors so a proxy timeout keeps its transient classification.
 var upstreamReachabilityErrorMarkers = []string{
@@ -137,19 +147,18 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	}
 
 	var failureReason GatewayFailureReason
-	switch classifyUpstreamTransportError(err) {
+	class := classifyUpstreamTransportError(err)
+	switch class {
 	case upstreamTransportReachability:
 		failureReason = openAITransportReachabilityReason
-		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
-		// to come back on its own, so reachability failures only fail the attempt
-		// over instead of cooling the whole pool account down. Rejected proxy
-		// credentials are a local configuration fault and still cool down below.
-		if !account.IsPoolMode() {
-			s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
-		}
 	case upstreamTransportProxyAuth:
 		failureReason = openAITransportProxyAuthReason
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportProxyAuthCooldown)
+	}
+	// A restarting pool can recover on its own. Rejected proxy credentials
+	// still cool down the whole account.
+	skipPoolCooldown := class == upstreamTransportReachability && account.IsPoolMode()
+	if cooldown := class.cooldown(); cooldown > 0 && !skipPoolCooldown {
+		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, cooldown)
 	}
 
 	return &UpstreamFailoverError{

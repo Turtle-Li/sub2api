@@ -42,8 +42,9 @@ func calculateGatewayRefundAmount(orderAmount, payAmount, refundAmount float64, 
 	// Payment amounts are stored as floats for historical reasons, but the
 	// gateway operates on the currency's smallest accepted unit.  The broader
 	// provider-notification tolerance (one fen for CNY) must not turn a valid
-	// one-fen partial refund on a two-fen order into a full refund.
-	if math.Abs(refundAmount-orderAmount) < paymentAmountZeroTolerance(currency) {
+	// one-fen partial refund on a two-fen order into a full refund, while any
+	// full or tolerance-bounded over-order refund still caps at payAmount.
+	if refundAmount >= orderAmount || math.Abs(refundAmount-orderAmount) < paymentAmountZeroTolerance(currency) {
 		return decimal.NewFromFloat(payAmount).Round(fractionDigits).InexactFloat64()
 	}
 	return decimal.NewFromFloat(payAmount).

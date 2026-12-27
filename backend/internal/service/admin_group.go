@@ -11,6 +11,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -96,7 +97,28 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 		return s.getGroupStatusModelCandidates(ctx, id)
 	}
 	if id <= 0 {
-		return []string{}, nil // No accounts are bound to an unsaved group.
+		if s.accountRepo == nil || adminaccess.RestrictedFromContext(ctx) != nil {
+			return []string{}, nil
+		}
+		platform = strings.TrimSpace(platform)
+		var (
+			accounts []Account
+			err      error
+		)
+		switch platform {
+		case PlatformComposite:
+			accounts, err = s.accountRepo.ListSchedulable(ctx)
+		default:
+			accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+		}
+		if err != nil {
+			return nil, err
+		}
+		models := groupAccountModelNames(accounts, platform)
+		if len(models) == 0 {
+			return []string{}, nil
+		}
+		return models, nil
 	}
 	group, err := s.groupRepo.GetByIDLite(ctx, id)
 	if err != nil {

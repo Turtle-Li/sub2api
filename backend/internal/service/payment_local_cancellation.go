@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -320,7 +319,7 @@ func (s *PaymentService) recordCancelledLatePaymentTx(ctx context.Context, clien
 		return errors.New("late payment order is not locally cancelled")
 	}
 	firstEvidence := order.PaidAt == nil
-	if !isValidProviderAmount(paid) || math.Abs(paid-order.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(order)) {
+	if !isValidProviderAmount(paid) || paymentAmountDiffExceedsTolerance(paid, order.PayAmount, PaymentOrderCurrency(order)) {
 		if !firstEvidence {
 			if err := s.fenceCancelledLatePaymentConflictTx(ctx, client, order, providerKey, "paid_amount_mismatch"); err != nil {
 				return err

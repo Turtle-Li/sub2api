@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -620,7 +619,7 @@ func (s *PaymentService) reconcileResetCardBeforeCreate(ctx context.Context, ord
 	case payment.ProviderStatusPending:
 		// An amount equal to the order proves that an upstream checkout exists.
 		// Only a provider's explicit not-found contract permits another create.
-		if isValidProviderAmount(queryResp.Amount) && math.Abs(queryResp.Amount-order.PayAmount) <= paymentAmountToleranceForCurrency(payment.DefaultPaymentCurrency) {
+		if isValidProviderAmount(queryResp.Amount) && !paymentAmountDiffExceedsTolerance(queryResp.Amount, order.PayAmount, payment.DefaultPaymentCurrency) {
 			s.writeAuditLog(ctx, order.ID, resetCardCreateUnconfirmedAuditAction, prov.ProviderKey(), map[string]any{"reason": "the upstream checkout exists but local checkout details are unavailable"})
 			return true, nil, resetCardCreateUnconfirmedError(nil)
 		}

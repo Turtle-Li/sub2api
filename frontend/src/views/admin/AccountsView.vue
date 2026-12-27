@@ -1315,7 +1315,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean; silent
   if (force) {
     clearColdSnapshotRetry(cacheKey)
     usageBatchCache.delete(cacheKey)
-  } else {
+  } else if (!pendingForcedUsageIds.has(cacheKey)) {
     const cached = usageBatchCache.get(cacheKey)
     if (cached && cached.refreshKey === buildAccountUsageRefreshKey(account) && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
       setUsageBatchState(cacheKey, cached.data, null)

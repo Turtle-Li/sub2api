@@ -120,3 +120,35 @@ func TestStreamWrittenGuard_NoByteWritten_GuardNotTriggered(t *testing.T) {
 	require.False(t, guardTriggered,
 		"未写入任何字节时，守卫条件必须为 false，应允许正常 failover 继续")
 }
+
+// TestCanRetryPaidFallbackRestart_KeepaliveBytesPreserveRetryEligibility 验证：
+// 排队期间写出 SSE 心跳并计入 keepalive 字节后，ErrPaidFallbackRestartRequired
+// 仍可触发清除 PaidFallbackOnly 重新选号；一旦写入真实语义内容或已重试一次，则禁止重试。
+func TestCanRetryPaidFallbackRestart_KeepaliveBytesPreserveRetryEligibility(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+	// 排队期间先写出 SSE 心跳并登记心跳字节
+	ping := []byte(": ping\n\n")
+	n, err := c.Writer.Write(ping)
+	require.NoError(t, err)
+	service.RecordOpenAIStreamKeepaliveBytes(c, n)
+
+	// Forward 前快照使用扣除心跳后的口径（-1）
+	writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+	require.Equal(t, -1, writerSizeBeforeForward)
+
+	// 转发期间若又补发一条心跳，扣除心跳后仍与基线一致 → 允许 paid-fallback 重启
+	n2, err := c.Writer.Write(ping)
+	require.NoError(t, err)
+	service.RecordOpenAIStreamKeepaliveBytes(c, n2)
+	require.True(t, canRetryPaidFallbackRestart(c, false, writerSizeBeforeForward))
+	require.False(t, canRetryPaidFallbackRestart(c, true, writerSizeBeforeForward))
+
+	// 一旦写出真实语义内容，调整后字节数大于基线 → 禁止重试
+	_, err = c.Writer.Write([]byte(partialMessageStartSSE))
+	require.NoError(t, err)
+	require.False(t, canRetryPaidFallbackRestart(c, false, writerSizeBeforeForward))
+}

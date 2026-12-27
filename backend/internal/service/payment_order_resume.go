@@ -85,7 +85,7 @@ func (s *PaymentService) ResumeOrder(ctx context.Context, orderID, userID int64)
 		return nil, infraerrors.Conflict("CHECKOUT_UNAVAILABLE", "this payment method cannot resume its checkout")
 	}
 	switch s.checkPaidWithOptions(ctx, order, checkPaidOptions{requireConfirmed: true}) {
-	case checkPaidResultAlreadyPaid, checkPaidResultCancelled:
+	case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled, checkPaidResultCancelled:
 		return nil, infraerrors.Conflict("INVALID_STATUS", "order is no longer awaiting payment")
 	case checkPaidResultUnconfirmed:
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_CONFIRMATION_PENDING", "payment state is being confirmed")

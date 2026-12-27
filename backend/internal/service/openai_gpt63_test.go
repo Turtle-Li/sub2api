@@ -981,8 +981,12 @@ func TestExtractOpenAIReasoningEffortPrioritizesActiveConfigurationUpdate(t *tes
 
 	t.Run("active persistent disabled update never falls back to stale top-level effort", func(t *testing.T) {
 		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"unknown"}}]}`)
-		require.Nil(t, extractOpenAIReasoningEffortFromBody(body, "gpt-6.3-astra"))
-		require.Nil(t, extractOpenAIReasoningEffortFromView(newOpenAIRequestView(body), "gpt-6.3-astra"))
+		fromBody := extractOpenAIReasoningEffortFromBody(body, "gpt-6.3-astra")
+		require.NotNil(t, fromBody)
+		require.Equal(t, ReasoningEffortPersistent, *fromBody)
+		fromView := extractOpenAIReasoningEffortFromView(newOpenAIRequestView(body), "gpt-6.3-astra")
+		require.NotNil(t, fromView)
+		require.Equal(t, ReasoningEffortPersistent, *fromView)
 	})
 }
 
@@ -1185,7 +1189,8 @@ func TestForwardOpenAIPassthrough_InitialCompactModelRefreshEffortWithoutPolicyM
 		)
 		require.NoError(t, err)
 		require.NotNil(t, res)
-		require.Nil(t, res.ReasoningEffort)
+		require.NotNil(t, res.ReasoningEffort)
+		require.Equal(t, ReasoningEffortPersistent, *res.ReasoningEffort)
 	})
 }
 

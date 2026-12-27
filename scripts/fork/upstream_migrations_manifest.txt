@@ -305,3 +305,4 @@
 251_group_usage_rollup_nonblocking_build.sql
 252_channel_pricing_ultrafast_multiplier.sql
 253_group_image_price_8k.sql
+254_allow_8k_image_usage.sql

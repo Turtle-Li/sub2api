@@ -157,6 +157,7 @@ import {
 } from '@/components/payment/paymentFlow'
 import { usePaymentStore } from '@/stores/payment'
 import { useAuthStore } from '@/stores/auth'
+import { useSubscriptionStore } from '@/stores/subscriptions'
 import { paymentAPI } from '@/api/payment'
 import { notifyMembershipChanged } from '@/api/membership'
 import type { PublicOrderVerifyResult } from '@/api/payment'
@@ -172,6 +173,7 @@ const route = useRoute()
 const router = useRouter()
 const paymentStore = usePaymentStore()
 const authStore = useAuthStore()
+const subscriptionStore = useSubscriptionStore()
 const embeddedReturn = typeof window !== 'undefined' && window.parent !== window
 const popupReturn = typeof window !== 'undefined' && isPaymentPopup()
 const compactReturn = embeddedReturn || popupReturn
@@ -207,7 +209,7 @@ const STATUS_REFRESH_MAX_ATTEMPTS = 15
 let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let activeRefresh: (() => Promise<ResolvedOrder | null>) | null = null
 let refreshInFlight = false
-let userBalanceRefreshStarted = false
+let fulfillmentRefreshStarted = false
 const refreshAttempts = ref(0)
 let lifecycleGeneration = 0
 let disposed = false
@@ -327,22 +329,30 @@ function setResolvedOrder(nextOrder: ResolvedOrder | null): void {
   if ('currency' in nextOrder && nextOrder.currency) {
     currency.value = normalizePaymentCurrency(nextOrder.currency)
   }
-  refreshUserBalanceForSuccessfulOrder(nextOrder)
+  refreshAfterFulfillment(nextOrder)
   if (!shopRedirectStarted && isBoundShopSuccess.value && hasOrderId(nextOrder)) {
     shopRedirectStarted = true
     void router.push(`/shop/orders/${nextOrder.id}`)
   }
 }
 
-function refreshUserBalanceForSuccessfulOrder(nextOrder: ResolvedOrder): void {
-  if (userBalanceRefreshStarted || normalizeOrderStatus(nextOrder.status) !== 'COMPLETED') {
+function refreshAfterFulfillment(nextOrder: ResolvedOrder): void {
+  if (fulfillmentRefreshStarted || normalizeOrderStatus(nextOrder.status) !== 'COMPLETED') {
+    return
+  }
+  fulfillmentRefreshStarted = true
+  if ('order_type' in nextOrder && nextOrder.order_type === 'subscription') {
+    if (authStore.isAuthenticated) {
+      void subscriptionStore.fetchActiveSubscriptions(true).catch(() => {
+        // A refresh failure must not change the confirmed order status.
+      })
+    }
     return
   }
   if ('order_type' in nextOrder && nextOrder.order_type !== 'balance') {
     return
   }
 
-  userBalanceRefreshStarted = true
   void authStore.refreshUser().catch(() => {
     // The order result remains authoritative even if refreshing profile data fails.
   })
@@ -378,7 +388,6 @@ function isPendingStatus(status: string | null | undefined): boolean {
 function isTerminalStatus(status: string | null | undefined): boolean {
   return ['COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'].includes(normalizeOrderStatus(status))
 }
-
 function readRouteQueryString(key: string): string {
   const value = route.query[key]
   if (Array.isArray(value)) {
@@ -466,6 +475,7 @@ async function resolveOrderFromOutTradeNo(outTradeNo: string): Promise<ResolvedO
     const result = await paymentAPI.verifyOrder(outTradeNo)
     return receivedPersonalOrder(result.data, generation)
   } catch (_err: unknown) {
+    if (disposed) return null
     try {
       const result = await paymentAPI.verifyOrderPublic(outTradeNo)
       return result.data
@@ -659,8 +669,9 @@ async function initialize(): Promise<void> {
   activeRefresh = async (): Promise<ResolvedOrder | null> => {
     if (resumeToken) {
       const resolvedOrder = await resolveOrderFromResumeToken(resumeToken)
+      if (!isCurrentLifecycle(generation)) return null
       if (resolvedOrder) {
-        if (isCurrentLifecycle(generation) && hasOrderId(resolvedOrder)) shopReturnOrderId.value = resolvedOrder.id
+        if (hasOrderId(resolvedOrder)) shopReturnOrderId.value = resolvedOrder.id
         return resolvedOrder
       }
     }

@@ -306,6 +306,10 @@ type OpenAIForwardResult struct {
 	// failover and allows the failed attempt's actual usage to be recorded.
 	PartialOutput bool
 	ImageCount    int
+	// ImageCountUnmeasured 标记转发路径未对响应体做结构化生图张数统计（如原生
+	// Chat Completions 透传/回退路径），避免 BillingModeImage 误将 ImageCount==0
+	// 判定为零图免单。
+	ImageCountUnmeasured bool
 	// ImageOverdeliveryCount is the number of upstream images discarded because
 	// they exceeded the downstream request. Discarded images are never upscaled,
 	// stored, returned, or billed to the client.
@@ -327,7 +331,8 @@ type OpenAIForwardResult struct {
 	// Empty preserves the legacy behavior of pricing from ImageSize.
 	BillableImageSize  string
 	museImageUnitPrice float64
-	// ImageEndpoint scopes image_count_billing to dedicated image endpoints.
+	// ImageEndpoint 标记请求来自专用图片端点；分组 image_count_billing 开关
+	// 只对这类请求生效，混合 Responses/Chat/WS 请求仍按 token 计费。
 	ImageEndpoint      bool
 	ImageSize          string
 	ImageInputSize     string
