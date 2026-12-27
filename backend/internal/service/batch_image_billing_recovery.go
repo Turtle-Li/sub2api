@@ -55,8 +55,8 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 		// 否则上游任务照常产生成本而用户已拿回冻结余额。
 		applied, err := s.Repo.FailStaleUnsubmittedBatchImageJob(ctx, job.BatchID, cutoff, "SUBMIT_STALE_BEFORE_PROVIDER", msg)
 		if err != nil {
-			// applied=true 时 UPDATE 已提交（仅审计事件写入失败）：必须继续释放，
-			// 否则 job 已转 failed、不再出现在 stale 列表，冻结余额会永久泄漏。
+			// 任务、明细和事件同事务提交。事件写入失败会回滚并返回 false，
+			// 此时保留冻结，等待下次扫描。只有已提交状态的实现才可返回 true。
 			if !applied {
 				lastErr = err
 				continue

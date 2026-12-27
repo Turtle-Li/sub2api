@@ -1030,20 +1030,25 @@ func (s *OpenAIGatewayService) reconcileDHSegments(ctx context.Context, repo Dig
 		if j.IsSegmented && len(segments) > 0 && j.MasterDurationMS > 0 && s.recoverDHArchive(ctx, repo, j, summary) {
 			return
 		}
-		// Planned rows may hide a crash between POST and receipt persistence.
-		// Only refund from recovery when every segment is durably confirmed failed.
-		allFailed := j.IsSegmented && len(segments) > 0 && j.StitchedStageKey == "" && j.MasterDurationMS > 0
+		// A failed dispatch can stop later segments before their submission
+		// fence. A planned segment with any exposure still requires review.
+		allFailed := j.IsSegmented && j.StitchedStageKey == "" && j.MasterDurationMS > 0
+		hasFailed := false
 		code := "JOB_ERROR"
 		for _, seg := range segments {
+			if seg.State == "planned" && seg.Provider == "" && seg.NativeID == "" && seg.BilledSec == 0 && seg.EstimatedCostUSD == 0 {
+				continue
+			}
 			if seg.State != "failed" {
 				allFailed = false
 				break
 			}
+			hasFailed = true
 			if c := dhSafeUpstreamCode(seg.FailureCode); c != "" {
 				code = c
 			}
 		}
-		if allFailed {
+		if hasFailed && allFailed {
 			if applied, e := repo.FailDigitalHumanJob(ctx, j.ID, "segmented", "", code, digitalHumanFailureMessage(code)); e == nil && applied {
 				s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
 				summary.Refunded++

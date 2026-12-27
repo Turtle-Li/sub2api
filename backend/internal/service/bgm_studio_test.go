@@ -14,6 +14,7 @@ type bgmDualPollStore struct {
 	CanvasBGMStore
 	job           BGMJob
 	lease         string
+	deferredID    string
 	first, second *CanvasAudioAsset
 	spare         *BGMSpare
 }
@@ -28,9 +29,80 @@ func (s *bgmDualPollStore) AcquireBGMPoll(_ context.Context, id, token string) (
 
 func (s *bgmDualPollStore) DeferBGMPoll(_ context.Context, id, token string) error {
 	if id == s.job.AssetID && token == s.lease {
+		s.deferredID = id
 		s.lease = ""
 	}
 	return nil
+}
+
+type bgmPollAssetStore struct {
+	CanvasAudioAssetStore
+	get func(int64, string) (*CanvasAudioAsset, error)
+}
+
+func (s bgmPollAssetStore) GetByIDForUser(_ context.Context, userID int64, id string) (*CanvasAudioAsset, error) {
+	return s.get(userID, id)
+}
+
+func TestManagedBGMRejectsNilAssetBeforeLease(t *testing.T) {
+	got, err := (&AudioStudioService{}).pollManagedBGM(t.Context(), nil)
+	require.Nil(t, got)
+	require.ErrorIs(t, err, ErrAudioAssetNotFound)
+}
+
+func TestManagedBGMRefreshReleasesOriginalLease(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"database unavailable", errors.New("db down")},
+		{"asset missing", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &CanvasAudioAsset{ID: "original", UserID: 42}
+			store := &bgmDualPollStore{job: BGMJob{AssetID: a.ID, UserID: a.UserID, Deadline: time.Now().Add(time.Hour)}}
+			assets := bgmPollAssetStore{get: func(userID int64, id string) (*CanvasAudioAsset, error) {
+				require.NotEmpty(t, store.lease)
+				require.Equal(t, a.UserID, userID)
+				require.Equal(t, a.ID, id)
+				return nil, tc.err
+			}}
+			s := &AudioStudioService{store: assets, bgmStore: store}
+			got, err := s.pollManagedBGM(t.Context(), a)
+			require.Nil(t, got)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, a.ID, store.deferredID)
+			require.Empty(t, store.lease)
+			require.Nil(t, store.first)
+		})
+	}
+}
+
+func TestBGMWorkerIsolatesPollPanicAndContinues(t *testing.T) {
+	first := BGMJob{UserID: 42, AssetID: "11111111-1111-1111-1111-111111111111", Deadline: time.Now().Add(time.Hour)}
+	next := BGMJob{UserID: 42, AssetID: "22222222-2222-2222-2222-222222222222"}
+	store := &bgmDualPollStore{job: first}
+	var reads []string
+	assets := bgmPollAssetStore{get: func(userID int64, id string) (*CanvasAudioAsset, error) {
+		reads = append(reads, id)
+		if id == next.AssetID {
+			return nil, nil
+		}
+		if store.lease != "" {
+			panic("unexpected refresh panic")
+		}
+		return &CanvasAudioAsset{
+			ID: id, UserID: userID, Source: CanvasAudioSourceAIBGMGenerated, Status: CanvasAudioStatusProcessing,
+			Metadata: &CanvasAudioMetadata{ProviderID: kieBGMProviderID},
+		}, nil
+	}}
+	s := &AudioStudioService{store: assets, bgmStore: store}
+	for _, job := range []BGMJob{first, next} {
+		s.pollBGMWorkerJob(t.Context(), job)
+	}
+	require.Equal(t, []string{first.AssetID, first.AssetID, next.AssetID}, reads)
+	require.Equal(t, first.AssetID, store.deferredID)
+	require.Empty(t, store.lease)
 }
 
 func (s *bgmDualPollStore) FinishBGM(_ context.Context, a, b *CanvasAudioAsset, spare *BGMSpare, token string) (bool, error) {

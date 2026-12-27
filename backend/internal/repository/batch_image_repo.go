@@ -247,7 +247,7 @@ func (r *batchImageRepository) FailStaleUnsubmittedBatchImageJob(ctx context.Con
 		ctx, tx, batchID, cutoff, code, message,
 	)
 	if err != nil || !failed {
-		return failed, err
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -282,10 +282,13 @@ WHERE batch_id = $1
 	if err := failPendingBatchImageItemsWithSQL(ctx, sqlq, batchID, code, message); err != nil {
 		return false, err
 	}
-	return true, appendBatchImageEventWithSQL(ctx, sqlq, batchID, "billing_hold_recovery_failed_unsubmitted", map[string]any{
+	if err := appendBatchImageEventWithSQL(ctx, sqlq, batchID, "billing_hold_recovery_failed_unsubmitted", map[string]any{
 		"batch_id":   batchID,
 		"error_code": code,
-	})
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *batchImageRepository) UpdateBatchImageJobProviderOutputRef(ctx context.Context, batchID, providerOutputRef string) error {

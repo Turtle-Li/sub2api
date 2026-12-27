@@ -21,6 +21,46 @@ func (q *recordingBatchImageQueue) Enqueue(_ context.Context, batchID string) er
 	return nil
 }
 
+type rolledBackBatchImageRepository struct {
+	*fakeBatchImageRepository
+	eventErr error
+}
+
+func (r *rolledBackBatchImageRepository) FailStaleUnsubmittedBatchImageJob(context.Context, string, time.Time, string, string) (bool, error) {
+	return false, r.eventErr
+}
+
+func TestBatchImageBillingRecoveryService_RollbackKeepsHoldUntilCommittedRetry(t *testing.T) {
+	repo := newFakeBatchImageRepository()
+	keyID, hold := int64(22), 0.5
+	job := &BatchImageJob{
+		BatchID: "imgbatch_rollback", UserID: 11, APIKeyID: &keyID,
+		Status: BatchImageJobStatusUploading, HoldAmount: &hold, EstimatedCost: hold,
+		CreatedAt: time.Now().Add(-time.Hour), UpdatedAt: time.Now().Add(-time.Hour),
+	}
+	repo.jobs[job.BatchID] = job
+	eventErr := errors.New("event insert failed")
+	billing := &fakeBatchImageBillingRepo{}
+	queue := &recordingBatchImageQueue{fakeBatchImageQueue: newFakeBatchImageQueue("")}
+	svc := &BatchImageBillingRecoveryService{
+		Repo: &rolledBackBatchImageRepository{repo, eventErr}, Billing: billing, Queue: queue,
+	}
+	released, err := svc.ReleaseStaleUnsubmittedOnce(t.Context())
+	require.ErrorIs(t, err, eventErr)
+	require.Zero(t, released)
+	require.Equal(t, BatchImageJobStatusUploading, job.Status)
+	require.Empty(t, billing.releases)
+	require.Empty(t, queue.enqueued)
+
+	svc.Repo = repo
+	released, err = svc.ReleaseStaleUnsubmittedOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.Equal(t, BatchImageJobStatusFailed, job.Status)
+	require.Len(t, billing.releases, 1)
+	require.Equal(t, BatchImageReleaseRequestID(job.BatchID), billing.releases[0].RequestID)
+}
+
 func TestBatchImageBillingRecoveryService_ReleasesStaleUnsubmittedHold(t *testing.T) {
 	repo := newFakeBatchImageRepository()
 	apiKeyID := int64(22)

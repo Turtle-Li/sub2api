@@ -27,6 +27,7 @@ const (
 type frozenVideoTableSpec struct {
 	source         string
 	table          string
+	readOnly       bool
 	hasReviewCol   bool
 	hasStudioReqID bool
 	alertJobColumn string
@@ -38,11 +39,14 @@ var frozenVideoTables = []frozenVideoTableSpec{
 	{source: service.FrozenHoldSourceWorkBuddyVideo, table: "workbuddy_video_jobs", hasReviewCol: true, hasStudioReqID: true, alertJobColumn: "workbuddy_video_job_id"},
 	{source: service.FrozenHoldSourceHiAPIVideo, table: "hiapi_video_jobs", alertJobColumn: "hiapi_video_job_id", hasReviewCol: false, hasStudioReqID: false},
 	{source: service.FrozenHoldSourceMuseVideo, table: "muse_studio_video_jobs", alertJobColumn: "muse_video_job_id", hasReviewCol: false, hasStudioReqID: true},
+	// Team video: holds are mirrored in cli_team_budget_holds. Count them
+	// once here by billing owner, leaving the sync query limited to TTS/voice.
+	{source: digitalHumanVideoTable, table: digitalHumanVideoTable, readOnly: true, hasReviewCol: true, hasStudioReqID: true},
 }
 
 func frozenVideoSpecBySource(source string) (frozenVideoTableSpec, bool) {
 	for _, spec := range frozenVideoTables {
-		if spec.source == source {
+		if spec.source == source && !spec.readOnly {
 			return spec, true
 		}
 	}
@@ -105,7 +109,7 @@ func (r *userRepository) GetUserFrozenHolds(ctx context.Context, userID int64) (
 	trackedTotal := decimal.Zero
 	now := time.Now()
 
-	// 1. Five video ledgers
+	// 1. Video ledgers
 	for _, spec := range frozenVideoTables {
 		vItems, vSum, qErr := queryVideoFrozenHolds(ctx, r.sql, spec, userID, now)
 		if qErr != nil {
@@ -237,7 +241,9 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 		}
 		item.Source = spec.source
 		item.HoldAmount = quantizeFrozenMoney(amt)
-		if item.State == "review" || now.Sub(item.CreatedAt) >= stuckPendingVideoGrace {
+		if spec.readOnly {
+			item.BlockReason = "数字人任务由专用对账流程处理，禁止手动解冻"
+		} else if item.State == "review" || now.Sub(item.CreatedAt) >= stuckPendingVideoGrace {
 			item.Releasable = true
 		} else {
 			item.Releasable = false
@@ -1244,6 +1250,17 @@ func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, froz
 	now := time.Now()
 
 	for _, spec := range frozenVideoTables {
+		if spec.table == digitalHumanVideoTable {
+			// A missing table aborts a PostgreSQL transaction even if the
+			// caller ignores 42P01. Probe before reading on older schemas.
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, spec.table).Scan(&exists); err != nil {
+				return decimal.Zero, err
+			}
+			if !exists {
+				continue
+			}
+		}
 		_, sum, err := queryVideoFrozenHolds(ctx, tx, spec, userID, now)
 		if err != nil {
 			if isUndefinedTableErr(err) {

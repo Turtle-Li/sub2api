@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,6 +37,8 @@ func TestUserRepository_GetUserFrozenHolds_ComputesTrackedAndOrphan(t *testing.T
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at"}))
 	}
+	mock.ExpectQuery(`FROM digital_human_video_jobs`).WithArgs(int64(42)).
+		WillReturnError(&pq.Error{Code: "42P01"})
 	// batch_image_jobs empty
 	mock.ExpectQuery(`FROM batch_image_jobs`).
 		WithArgs(int64(42)).
@@ -64,6 +68,80 @@ func TestUserRepository_GetUserFrozenHolds_ComputesTrackedAndOrphan(t *testing.T
 	require.Len(t, report.Items, 2)
 	require.True(t, report.Items[0].Releasable || report.Items[1].Releasable)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUserFrozenHoldsProtectDigitalHumanBillingOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		owner       int64
+		team        bool
+	}{
+		{"personal submitting", "submitting", 42, false},
+		{"personal pending", "pending", 42, false},
+		{"team review", "review", 900, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			repo := &userRepository{sql: db}
+			const id = "11111111-1111-1111-1111-111111111111"
+			created := time.Now().Add(-2 * time.Hour)
+			expectLedgers := func(inTx bool) {
+				empty := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"unused"}) }
+				for _, table := range []string{"cc_video_jobs", "goodput_video_jobs", "workbuddy_video_jobs", "hiapi_video_jobs", "muse_studio_video_jobs"} {
+					mock.ExpectQuery("FROM " + table).WithArgs(tc.owner).WillReturnRows(empty())
+				}
+				if inTx {
+					mock.ExpectQuery(`SELECT to_regclass\(\$1\) IS NOT NULL`).WithArgs("digital_human_video_jobs").
+						WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+				}
+				mock.ExpectQuery(`FROM digital_human_video_jobs WHERE COALESCE\(billing_user_id, user_id\) = \$1 AND state IN \('submitting', 'pending', 'review'\)`).
+					WithArgs(tc.owner).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at", "phase", "code", "attempts", "success_at", "retry"}).
+						AddRow(id, "dhv_test", "receipt", "pulse", tc.state, "", "3.50", "CNY", created, "", "", 0, nil, false))
+				mock.ExpectQuery("FROM batch_image_jobs").WithArgs(tc.owner).WillReturnRows(empty())
+				mock.ExpectQuery("FROM canvas_bgm_jobs").WithArgs(tc.owner).WillReturnRows(empty())
+				syncRows := empty()
+				if inTx {
+					syncRows = sqlmock.NewRows([]string{"sum"}).AddRow("0")
+				}
+				mock.ExpectQuery(`FROM cli_team_budget_holds h.*AND \(h.hold_ref LIKE 'tts:%' OR h.hold_ref LIKE 'voice:%'\)`).
+					WithArgs(tc.owner).WillReturnRows(syncRows)
+				mock.ExpectQuery("FROM payment_wallet_fundings").WithArgs(tc.owner).WillReturnRows(empty())
+			}
+
+			mock.ExpectQuery(`SELECT COALESCE\(balance, 0\)::text`).WithArgs(tc.owner).
+				WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid"}).AddRow("10", "3.50", "0"))
+			expectLedgers(false)
+			report, err := repo.GetUserFrozenHolds(t.Context(), tc.owner)
+			require.NoError(t, err)
+			require.Equal(t, 3.5, report.TrackedHoldTotal)
+			require.Zero(t, report.OrphanFrozenBalance)
+			require.Len(t, report.Items, 1)
+			item := report.Items[0]
+			require.Equal(t, "digital_human_video_jobs", item.Source)
+			require.Equal(t, tc.state, item.State)
+			require.Equal(t, 3.5, item.HoldAmount)
+			require.False(t, item.Releasable)
+			require.NotEmpty(t, item.BlockReason)
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(`SELECT COALESCE\(u.balance, 0\)::text.*FOR UPDATE`).WithArgs(tc.owner).
+				WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid", "is_team_principal"}).
+					AddRow("10", "3.50", "0", tc.team))
+			expectLedgers(true)
+			mock.ExpectRollback()
+			_, err = repo.ReleaseUserFrozenHold(t.Context(), tc.owner, service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceOrphanResidual})
+			require.Equal(t, "FROZEN_HOLD_NO_ORPHAN", infraerrors.Reason(err))
+
+			mock.ExpectBegin()
+			mock.ExpectRollback()
+			_, err = repo.ReleaseUserFrozenHold(t.Context(), tc.owner, service.ReleaseFrozenHoldInput{Source: item.Source, RecordID: id})
+			require.ErrorIs(t, err, service.ErrFrozenHoldInvalid)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestUserRepository_ReleaseUserFrozenHold_CCVideoReviewRefundsBalance(t *testing.T) {
@@ -152,6 +230,8 @@ func TestUserRepository_ReleaseUserFrozenHold_OrphanResidualProtectsRefundHold(t
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at"}))
 	}
+	mock.ExpectQuery(`SELECT to_regclass\(\$1\) IS NOT NULL`).WithArgs("digital_human_video_jobs").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(`FROM batch_image_jobs`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"batch_id", "model", "status", "hold_amount", "currency", "created_at"}))
@@ -253,6 +333,8 @@ func TestUserRepository_ReleaseUserFrozenHold_TeamPrincipalOrphanDoesNotInflateB
 			WithArgs(principalID).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at"}))
 	}
+	mock.ExpectQuery(`SELECT to_regclass\(\$1\) IS NOT NULL`).WithArgs("digital_human_video_jobs").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(`FROM batch_image_jobs`).
 		WithArgs(principalID).
 		WillReturnRows(sqlmock.NewRows([]string{"batch_id", "model", "status", "hold_amount", "currency", "created_at"}))

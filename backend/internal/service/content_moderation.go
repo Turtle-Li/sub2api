@@ -1451,6 +1451,17 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 	if s.queueDisabled() {
 		return
 	}
+	// gjson copies the selected JSON, but a single word or image URL may
+	// still be a substring of the entire messages array.
+	input.Body = nil
+	content.Text = strings.Clone(content.Text)
+	if len(content.Images) > 0 {
+		images := make([]string, len(content.Images))
+		for i, image := range content.Images {
+			images[i] = strings.Clone(image)
+		}
+		content.Images = images
+	}
 	task := contentModerationTask{
 		input:      input,
 		content:    content,
@@ -1470,6 +1481,9 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 	if log == nil || s.queueDisabled() {
 		return
 	}
+	input.Body = nil
+	log.InputExcerpt = strings.Clone(log.InputExcerpt)
+	log.FullPrompt = strings.Clone(log.FullPrompt)
 	accepted, queueSize := s.enqueueTask(cfg, contentModerationTask{
 		input:            input,
 		inputHash:        inputHash,
@@ -2229,13 +2243,14 @@ func (s *ContentModerationService) resolveModerationProxyURL(ctx context.Context
 }
 
 func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, cfg *ContentModerationConfig, action string, flagged bool, highestCategory string, highestScore float64, scores map[string]float64, text string, latency *int, queueDelay *int, errText string) *ContentModerationLog {
+	// Pointers into input would keep its Body alive through the queued log.
 	var userID *int64
 	if input.UserID > 0 {
-		userID = &input.UserID
+		userID = cloneInt64Ptr(&input.UserID)
 	}
 	var apiKeyID *int64
 	if input.APIKeyID > 0 {
-		apiKeyID = &input.APIKeyID
+		apiKeyID = cloneInt64Ptr(&input.APIKeyID)
 	}
 	mode := cfg.Mode
 	if input.riskControlLogOnly {

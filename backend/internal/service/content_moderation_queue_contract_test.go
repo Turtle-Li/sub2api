@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"runtime"
@@ -12,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/stretchr/testify/require"
 )
 
 // 本文件只使用构造函数、enqueueAsync/enqueueRecord、计数器与真实 worker 等既有接口，
@@ -19,6 +23,55 @@ import (
 // 丢弃阈值，零值服务入队仍是 no-op，真实 worker 消费不丢不重。
 
 const contentModerationQueueChildProcessEnv = "SUB2API_CONTENT_MODERATION_QUEUE_CHILD"
+
+func TestContentModerationQueueDropsBodyAndPreservesWorkerInputs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req moderationAPIRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Input != "hello" {
+			t.Errorf("unexpected moderation input %v, decode error %v", req.Input, err)
+		}
+		_ = json.NewEncoder(w).Encode(moderationAPIResponse{Results: []moderationAPIResult{{CategoryScores: map[string]float64{"violence": 0.01}}}})
+	}))
+	t.Cleanup(server.Close)
+	cfg := defaultContentModerationConfig()
+	cfg.Enabled, cfg.RecordNonHits, cfg.WorkerCount = true, true, 1
+	cfg.Mode, cfg.BaseURL, cfg.APIKeys = ContentModerationModeObserve, server.URL, []string{"sk-test"}
+	input := ContentModerationCheckInput{
+		RequestID: "observe", UserID: 42, APIKeyID: 17, Protocol: ContentModerationProtocolOpenAIChat,
+		Body: []byte(`{"messages":[{"role":"user","content":"hello"}]}`), FullPrompt: "full prompt",
+	}
+	content, _ := extractContentModerationInputFast(input.Protocol, input.Body, false, true)
+	hash := content.Hash()
+	// Keep the queue idle until both tasks have been inspected.
+	queue := NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil)
+	queue.enqueueAsync(input, cfg, content, hash)
+	input.RequestID = "record"
+	log := queue.buildLog(input, cfg, ContentModerationActionHashBlock, true, "hash", 1, nil, content.Text, nil, nil, "")
+	queue.enqueueRecord(input, cfg, log, hash, false, false)
+	require.Len(t, queue.asyncQueue, 2)
+	require.NotEmpty(t, input.Body)
+	clear(input.Body)
+
+	worker, repo := newContentModerationModelFilterTestService(t, cfg)
+	for _, id := range []string{"observe", "record"} {
+		task := <-queue.asyncQueue
+		require.Nil(t, task.input.Body)
+		require.Equal(t, id, task.input.RequestID)
+		require.Equal(t, hash, task.inputHash)
+		accepted, _ := worker.enqueueTask(cfg, task)
+		require.True(t, accepted)
+	}
+	logs := requireContentModerationLogCount(t, repo, 2)
+	require.Equal(t, ContentModerationActionAllow, logs[0].Action)
+	require.Equal(t, ContentModerationActionHashBlock, logs[1].Action)
+	require.Equal(t, "full prompt", logs[1].FullPrompt)
+	for _, entry := range logs {
+		require.Equal(t, "hello", entry.InputExcerpt)
+		require.Equal(t, input.UserID, *entry.UserID)
+		require.Equal(t, input.APIKeyID, *entry.APIKeyID)
+		require.NotNil(t, entry.QueueDelayMS)
+	}
+}
 
 // TestContentModerationIdleServiceDoesNotReserveQueue 是确定性的结构断言：
 // 构造后、首次入队前不得已分配任务队列。旧实现在构造时就创建

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -455,17 +456,21 @@ func (s *AudioStudioService) bgmInvalidate(ctx context.Context, userID int64) {
 }
 
 func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioAsset) (*CanvasAudioAsset, error) {
+	if a == nil {
+		return nil, ErrAudioAssetNotFound
+	}
+	assetID := a.ID
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
 	token := uuid.NewString()
-	j, err := s.bgmStore.AcquireBGMPoll(ctx, a.ID, token)
+	j, err := s.bgmStore.AcquireBGMPoll(ctx, assetID, token)
 	if err != nil || j == nil {
 		return a, err
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		_ = s.bgmStore.DeferBGMPoll(ctx, a.ID, token)
+		_ = s.bgmStore.DeferBGMPoll(ctx, assetID, token)
 	}()
 	var b *CanvasAudioAsset
 	var spare *BGMSpare
@@ -475,10 +480,11 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 	} else {
 		// The persisted task belongs to the original provider account even after
 		// priority changes; never fall back to a different account while polling.
-		a, err = s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
-		if err != nil || a == nil {
-			return a, err
+		fresh, err := s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
+		if err != nil || fresh == nil {
+			return fresh, err
 		}
+		a = fresh
 		if a.Metadata == nil || a.Metadata.UpstreamTask == "" || j.AccountID <= 0 {
 			return a, nil
 		}
@@ -762,9 +768,18 @@ func (s *AudioStudioService) RunBGMWorker(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			_, _ = s.GetAssetForUser(ctx, j.UserID, j.AssetID)
+			s.pollBGMWorkerJob(ctx, j)
 		}
 	}
+}
+
+func (s *AudioStudioService) pollBGMWorkerJob(ctx context.Context, j BGMJob) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("bgm.worker_poll_panic", "asset_id", j.AssetID, "panic_type", fmt.Sprintf("%T", recovered), "stack", string(debug.Stack()))
+		}
+	}()
+	_, _ = s.GetAssetForUser(ctx, j.UserID, j.AssetID)
 }
 
 func (s *AudioStudioService) StopBGMWorker(ctx context.Context) error {
