@@ -98,7 +98,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", timeout=600, trust_env=False
 | `include_analysis_video_b64` | `true` | false 时跳过转码，`analysis_480p_b64` 为 `""` |
 | `include_keyframes_b64` | `true` | false 时每镜 `keyframes_b64` 为 `{}`，仍生成拼图 |
 
-200 返回 `source_meta`（`duration_ms,width,height,fps,has_audio,size_bytes`）、`detector_used`、`shots`、`contact_sheet_b64`、`analysis_480p_b64`、`elapsed_ms`。每镜含连续编号 `shot_id`（从 1 开始）、`start_ms,end_ms,duration_ms`、`transition_out_detected` 和 `keyframes_b64`（start/mid/end JPEG，最大宽度 640，质量 85）。时间区间左闭右开，叠化归前镜，标 `fade_dissolve (3733ms-4233ms)`，普通切点 `hard_cut`，尾镜 `none`。无切点返回全长一镜。短镜判定是启发式规则，快剪可调低合并阈值。
+200 返回 `source_meta`（`duration_ms,width,height,fps,has_audio,size_bytes`）、`detector_used`、`shots`、`contact_sheet_b64`、`cover_thumb_b64`（320×180 首镜中帧无水印封面）、`analysis_480p_b64`、`elapsed_ms`。每镜含连续编号 `shot_id`（从 1 开始）、`start_ms,end_ms,duration_ms`、`transition_out_detected` 和 `keyframes_b64`（start/mid/end JPEG，最大宽度 640，质量 85）。时间区间左闭右开，叠化归前镜，标 `fade_dissolve (3733ms-4233ms)`，普通切点 `hard_cut`，尾镜 `none`。无切点返回全长一镜。短镜判定是启发式规则，快剪可调低合并阈值。
 
 每行三帧的 JPEG 拼图带镜号和秒数。分析副本为 H.264 CRF 26，宽度取 854 与原宽较小值，高度按比例取偶数；“480p”仅指典型 16:9 片源，竖屏不裁切。有音轨时输出单声道 AAC 64k，否则无音轨。所有 base64 均为标准编码，不含 data URL 前缀。
 
@@ -126,3 +126,59 @@ PYTHONDONTWRITEBYTECODE=1 "$venv_root/venv/bin/pytest" -v -p no:cacheprovider
 - 服务代码：`app/__init__.py`、`app/config.py`、`app/schemas.py`、`app/preprocess.py`、`app/markdown_renderer.py`、`app/mlx_analyzer.py`、`app/main.py`。测试：`tests/test_worker.py`。
 - macOS arm64 / Python 3.12.13 临时环境：上述 pytest 命令 **14 passed**。真实 6 秒 30 fps 无音轨片源得到 3 镜，硬切点 2000 ms、叠化区间 3733–4233 ms；另验有声 AAC、无切点单镜、鉴权、超限、资源清理、互斥排队、取消请求、模型调用及输出结构。`uv pip check`、`ruff check app tests`、`shellcheck scripts/start-office-mini.sh` 与仓库 Go 架构守卫均通过。
 - 本机另以 Uvicorn 回环请求处理 6 秒 1920×1080 / 30 fps `testsrc2` 片源，服务端报告 2016 ms；约每 60 ms 采样服务及直接子进程，合计 RSS 观测峰值 216.3 MiB，临时文件残留 0。此单样本不是内存上限保证。未构建 Linux Docker 镜像、未进行 512 MiB 容器压测、未在 Office Mini 加载实际权重或连接真实超分服务。
+
+## Core 侧 `VIDEO_BREAKDOWN_PROVIDERS_FILE` 推荐配置模板（1 点 ≈ ¥1，+80% 溢价）
+
+将下方 JSON 写入受控路径并通过 `VIDEO_BREAKDOWN_PROVIDERS_FILE` 注入，密钥统一经 `api_key_file` 或 `api_key_env` 注入（勿写入仓库）：
+
+```json
+[
+  {
+    "id": "gemini-4-neon",
+    "label": "Gemini 4 Neon（旗舰精拆）",
+    "enabled": true,
+    "driver": "gemini_native",
+    "adapter_tier": "native_av",
+    "model": "gemini-4-neon",
+    "base_url": "https://generativelanguage.googleapis.com",
+    "api_key_env": "VIDEO_BREAKDOWN_GEMINI_API_KEY",
+    "priority": 1,
+    "fallback_to": ["qwen3-vl-plus"],
+    "supports_audio": true,
+    "media_resolution": "high",
+    "max_duration_seconds": 180,
+    "timeout_seconds": 150,
+    "estimated_credits_per_min": 1.8
+  },
+  {
+    "id": "qwen3-vl-plus",
+    "label": "阿里云 Qwen3-VL-Plus",
+    "enabled": true,
+    "driver": "openai_compat",
+    "adapter_tier": "native_video_frames",
+    "model": "qwen3-vl-plus",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "VIDEO_BREAKDOWN_DASHSCOPE_API_KEY",
+    "priority": 2,
+    "fallback_to": ["qwen3-vl-8b"],
+    "supports_audio": false,
+    "max_duration_seconds": 180,
+    "timeout_seconds": 120,
+    "estimated_credits_per_min": 0.35
+  },
+  {
+    "id": "qwen3-vl-8b",
+    "label": "Qwen3-VL-8B（标准视觉）",
+    "enabled": true,
+    "driver": "local_mlx",
+    "adapter_tier": "native_av",
+    "model": "mlx-community/Qwen3-VL-8B-Instruct-4bit",
+    "priority": 3,
+    "fallback_to": ["qwen3-vl-plus", "gemini-4-neon"],
+    "supports_audio": false,
+    "max_duration_seconds": 60,
+    "timeout_seconds": 150,
+    "estimated_credits_per_min": 0.2
+  }
+]
+```
