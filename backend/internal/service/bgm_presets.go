@@ -98,10 +98,6 @@ func normalizeBGMRequest(r BGMGenerationRequest) (BGMGenerationRequest, error) {
 	return normalizeBGMRequestForReplay(r, false)
 }
 
-func standardBGMPreset(p AudioStudioBGMPresetTag, prompt, mood string) bool {
-	return p.ID != "" && (prompt == "" || prompt == p.DefaultPrompt) && (mood == "" || mood == p.Mood)
-}
-
 func NormalizeBGMVocalGender(value string) (string, error) {
 	gender := strings.ToLower(strings.TrimSpace(value))
 	if gender != "" && gender != "m" && gender != "f" {
@@ -147,25 +143,29 @@ func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGener
 	}
 	switch r.Mode {
 	case "", "auto", BGMModePresetPool:
-		instrumental := r.Instrumental && r.Lyrics == ""
-		if instrumental && !ok && !legacy {
-			// A complete preset alias is shorthand for its canonical prompt, not a
-			// keyword search. Never rewrite a custom direction or mood.
-			for _, preset := range audioBGMPresets {
-				idMatch := len(r.Prompt) == len(preset.ID) && strings.EqualFold(r.Prompt, preset.ID)
-				if (r.Mood == "" || r.Mood == preset.Mood) && (r.Prompt == preset.Label || r.Prompt == preset.DefaultPrompt || idMatch) {
-					p, ok = preset, true
-					r.PresetTag, r.Prompt = p.ID, p.DefaultPrompt
-					break
+		poolEligible := r.Instrumental && r.Lyrics == ""
+		if legacy {
+			standard := ok && poolEligible && (r.Prompt == "" || r.Prompt == p.DefaultPrompt) && (r.Mood == "" || r.Mood == p.Mood)
+			if r.Mode == BGMModePresetPool && !standard {
+				return r, ErrAudioAssetInvalid
+			}
+			if standard {
+				r.Mode = BGMModePresetPool
+			} else {
+				r.Mode = BGMModeCustomDual
+			}
+		} else {
+			if poolEligible && !ok {
+				if tag, matched := ClassifyBGMPresetTag(r.Prompt, r.Mood); matched {
+					r.PresetTag = tag
+					p, ok = bgmPreset(tag)
 				}
 			}
-		}
-		if instrumental && standardBGMPreset(p, r.Prompt, r.Mood) {
-			r.Mode = BGMModePresetPool
-		} else if legacy && r.Mode == BGMModePresetPool {
-			return r, ErrAudioAssetInvalid
-		} else {
-			r.Mode = BGMModeCustomDual
+			if poolEligible && ok {
+				r.Mode = BGMModePresetPool
+			} else {
+				r.Mode = BGMModeCustomDual
+			}
 		}
 	case BGMModeCustomDual:
 	default:

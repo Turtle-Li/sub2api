@@ -239,14 +239,9 @@ func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
 		got, e := normalizeBGMRequest(BGMGenerationRequest{PresetTag: p.ID, Prompt: p.DefaultPrompt, Instrumental: true})
 		require.NoError(t, e)
 		require.Equal(t, BGMModePresetPool, got.Mode)
-		for _, alias := range []string{strings.ToUpper(p.ID), p.Label, p.DefaultPrompt} {
-			matched, err := normalizeBGMRequest(BGMGenerationRequest{Prompt: " " + alias + " ", Mood: p.Mood, Instrumental: true})
-			require.NoError(t, err)
-			require.Equal(t, got, matched, alias)
-		}
 		got, e = normalizeBGMRequest(BGMGenerationRequest{PresetTag: p.ID, Prompt: "a different requested composition", Instrumental: true})
 		require.NoError(t, e)
-		require.Equal(t, BGMModeCustomDual, got.Mode)
+		require.Equal(t, BGMModePresetPool, got.Mode)
 		require.Contains(t, got.Prompt, "a different requested composition")
 		style, negative := bgmPromptStyle(got)
 		if p.AntiJapaneseGuard {
@@ -261,14 +256,14 @@ func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
 		instrumental                    bool
 		wantMode, wantTag               string
 	}{
-		{"keyword", "auto", "", "为苏州文旅拍摄的国风短片", "", true, BGMModeCustomDual, ""},
-		{"forced keyword", BGMModePresetPool, "", "80年代复古迪斯科，适合电商大促带心跳声和钟声", "", true, BGMModeCustomDual, ""},
-		{"forced custom", BGMModePresetPool, "tech-launch", "custom", "", true, BGMModeCustomDual, "tech-launch"},
-		{"unmatched default mode", "", "", "rubber ducks with odd meters", "", true, BGMModeCustomDual, ""},
-		{"vocals", "", "", "warm acoustic guitar", "chorus", false, BGMModeCustomDual, ""},
-		{"vocals without lyrics", "auto", "", "电商宣传", "", false, BGMModeCustomDual, ""},
-		{"lyrics on explicit preset", "", "ecommerce-promo", "custom", "chorus", true, BGMModeCustomDual, "ecommerce-promo"},
-		{"explicit dual", BGMModeCustomDual, "", "warm acoustic guitar", "", true, BGMModeCustomDual, ""},
+		{"keyword classified to pool", "auto", "", "为苏州文旅拍摄的国风短片", "", true, BGMModePresetPool, "guofeng-cultural"},
+		{"forced keyword classified to pool", BGMModePresetPool, "", "80年代复古迪斯科，适合电商大促带心跳声和钟声", "", true, BGMModePresetPool, "ecommerce-promo"},
+		{"explicit tag with extra prompt enters pool", BGMModePresetPool, "tech-launch", "custom", "", true, BGMModePresetPool, "tech-launch"},
+		{"unmatched instrumental falls back to dual", "", "", "rubber ducks with odd meters", "", true, BGMModeCustomDual, ""},
+		{"vocals isolated to dual", "", "", "warm acoustic guitar", "chorus", false, BGMModeCustomDual, ""},
+		{"vocals without lyrics isolated to dual", "auto", "", "电商宣传", "", false, BGMModeCustomDual, ""},
+		{"lyrics on explicit preset isolated to dual", "", "ecommerce-promo", "custom", "chorus", true, BGMModeCustomDual, "ecommerce-promo"},
+		{"explicit dual skips pool", BGMModeCustomDual, "", "warm acoustic guitar", "", true, BGMModeCustomDual, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := normalizeBGMRequest(BGMGenerationRequest{Mode: tc.mode, PresetTag: tc.tag, Prompt: tc.prompt, Instrumental: tc.instrumental, Lyrics: tc.lyrics})
@@ -277,13 +272,6 @@ func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
 			require.Equal(t, tc.wantTag, got.PresetTag)
 			require.Equal(t, tc.prompt, got.Prompt)
 		})
-	}
-	for _, tag := range []string{"", tags[0].ID} {
-		got, err := normalizeBGMRequest(BGMGenerationRequest{Instrumental: true, Mode: BGMModePresetPool, PresetTag: tag, Prompt: tags[0].DefaultPrompt, Mood: "custom"})
-		require.NoError(t, err)
-		require.Equal(t, BGMModeCustomDual, got.Mode)
-		require.Equal(t, tag, got.PresetTag)
-		require.Equal(t, "custom", got.Mood)
 	}
 	_, err := normalizeBGMRequest(BGMGenerationRequest{Mode: BGMModeCustomSingle, Prompt: "private"})
 	require.ErrorIs(t, err, ErrAudioAssetInvalid)

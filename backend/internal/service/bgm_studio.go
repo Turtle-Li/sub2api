@@ -396,10 +396,9 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		if a.Metadata == nil || a.Metadata.UpstreamTask == "" || j.AccountID <= 0 {
 			return a, nil
 		}
-		// A job submitted before the stricter admission rule may still be in
-		// flight. Keep both takes private if its stored direction was custom.
+		// Never let non-instrumental, lyrical, or untagged jobs enter the shared spare pool.
 		preset, _ := bgmPreset(a.Metadata.PresetTag)
-		if m := a.Metadata; m.BGMMode == BGMModePresetPool && (m.Instrumental == nil || !*m.Instrumental || m.Lyrics != "" || !standardBGMPreset(preset, m.Prompt, m.Mood)) {
+		if m := a.Metadata; m.BGMMode == BGMModePresetPool && (m.Instrumental == nil || !*m.Instrumental || m.Lyrics != "" || preset.ID == "") {
 			m.BGMMode, m.BatchID, m.TakeLabel = BGMModeCustomDual, uuid.NewString(), "A"
 		}
 		keepSecond := a.Metadata.BGMMode == BGMModePresetPool || a.Metadata.BGMMode == BGMModeCustomDual

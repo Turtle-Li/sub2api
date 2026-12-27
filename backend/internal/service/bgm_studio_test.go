@@ -312,9 +312,10 @@ func TestBGMManagedRoutingAndDelivery(t *testing.T) {
 		pool, oldPool bool
 	}{
 		{"preset miss", BGMGenerationRequest{Instrumental: true, Prompt: preset.Label}, true, false},
-		{"custom instrumental", BGMGenerationRequest{Instrumental: true, Prompt: "电商大促带钟声"}, false, false},
+		{"classified instrumental enters pool", BGMGenerationRequest{Instrumental: true, Prompt: "电商大促带钟声"}, true, false},
+		{"unmatched instrumental gets dual", BGMGenerationRequest{Instrumental: true, Prompt: "rubber ducks with odd meters"}, false, false},
 		{"lyrics only", BGMGenerationRequest{Lyrics: "Verse", VocalGender: "f"}, false, false},
-		{"old custom pool job", BGMGenerationRequest{Instrumental: true, PresetTag: preset.ID, Mood: "retro"}, false, true},
+		{"old vocal pool job forced dual", BGMGenerationRequest{Lyrics: "Verse", PresetTag: preset.ID}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()

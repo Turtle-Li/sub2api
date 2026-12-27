@@ -214,8 +214,9 @@ Subcommands:
   get <asset_id>                        Get BGM asset status and energy analysis
   download <asset_id> --out FILE        Download completed BGM audio file
 
-Only unmodified instrumental presets use the spare pool. Custom music and vocals
-return A/B takes. Use --wait to get sibling_asset_id for the second download.
+Instrumental BGM matched to a curated scene style uses the spare pool (1 take).
+Vocals, lyrics, unmatched custom BGM, or --mode custom_dual return A/B takes.
+Use --wait to get sibling_asset_id for the second download.
 
 Examples:
   ttapi bgm catalog --json

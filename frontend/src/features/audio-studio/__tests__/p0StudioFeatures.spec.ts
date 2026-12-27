@@ -103,19 +103,18 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
     expect(wrapper.text()).toContain('A/B 双版全交付')
     expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
 
-    // Switch to pure instrumental BGM with official scene tag and empty custom prompt -> standard preset pool
+    // Switch to instrumental BGM with official scene tag -> auto mode (preset pool), with manual dual toggle available
     const bgmTab = wrapper.findAll('button[role="tab"]').find(b => b.text().includes('纯音乐 BGM'))
     await bgmTab!.trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('标准场景单曲')
-    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(true)
+    const dualToggle = wrapper.find('.as-delivery-toggle')
+    expect(dualToggle.exists()).toBe(true)
 
-    // Typing any custom BGM prompt switches automatically to private A/B dual takes
-    const promptArea = wrapper.find('textarea.as-canvas-textarea')
-    await promptArea.setValue('80年代复古迪斯科配心跳声')
+    // Clicking manual dual toggle switches BGM to A/B dual takes
+    await dualToggle.trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('A/B 双版全交付')
-    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
 
     quoteSpy.mockRestore()
   })
