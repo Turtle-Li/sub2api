@@ -24,6 +24,10 @@ import (
 const kieBGMProviderID = "kie_suno"
 const kieMinimumCredits = 12.0
 
+// kieDefaultFallbackPriceUSD is the fallback retail price per Suno generation
+// when a group has no explicit channel model pricing card ($0.06 upstream cost × 1.80, +80% markup).
+const kieDefaultFallbackPriceUSD = 0.108
+
 var errKieBGMBusy = errors.New("kie.ai BGM 暂无可用账号或余额不足")
 var errKieBGMUnknown = errors.New("kie.ai BGM 提交结果待确认，未自动重试")
 
@@ -130,7 +134,7 @@ func (p *KieSunoBGMProvider) CatalogModels(ctx context.Context) []AudioStudioMod
 	for _, a := range as {
 		for id, model := range kieModelMap(&a) {
 			if !seen[id] {
-				out = append(out, AudioStudioModel{ID: id, Name: "Suno " + model, Provider: p.ID(), PricePerRequest: .06, Currency: "USD"})
+				out = append(out, AudioStudioModel{ID: id, Name: "Suno " + model, Provider: p.ID(), PricePerRequest: kieDefaultFallbackPriceUSD, Currency: "USD"})
 				seen[id] = true
 			}
 		}

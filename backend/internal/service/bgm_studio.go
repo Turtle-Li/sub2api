@@ -152,7 +152,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 			rate = *v
 		}
 	}
-	amount, currency := .06, "USD"
+	amount, currency := kieDefaultFallbackPriceUSD, "USD"
 	if p.channels != nil {
 		if card := p.channels.GetChannelModelPricing(ctx, group.ID, model); card != nil && card.PerRequestPrice != nil {
 			amount = *card.PerRequestPrice

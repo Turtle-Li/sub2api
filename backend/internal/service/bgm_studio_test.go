@@ -574,3 +574,40 @@ func TestPollManagedBGMRecordsTerminalBillingAmount(t *testing.T) {
 		require.Equal(t, MediaActivityRefundFull, u.RefundState)
 	})
 }
+
+func TestBGMPricingDefaultMarkupFallback(t *testing.T) {
+	acc := mockKieBGMAccount(11, 1)
+	acc.GroupIDs = []int64{55}
+	kie := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+
+	catalogModels := kie.CatalogModels(t.Context())
+	require.Len(t, catalogModels, 1)
+	require.InDelta(t, kieDefaultFallbackPriceUSD, catalogModels[0].PricePerRequest, 1e-9)
+	require.Equal(t, "USD", catalogModels[0].Currency)
+
+	usdBilling := &BillingService{}
+	usdBilling.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "USD", USDToCNYRate: 6.75})
+	pricingUSD := &bgmPricingService{
+		kie:     kie,
+		billing: usdBilling,
+		users:   bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 5}}},
+		groups:  bgmPublicGroupRepo{groups: map[int64]*Group{55: {ID: 55, Status: StatusActive, RateMultiplier: 1}}},
+	}
+	_, resUSD, _, err := pricingUSD.price(t.Context(), 42, "suno-v6")
+	require.NoError(t, err)
+	require.Equal(t, "USD", resUSD.Currency)
+	require.InDelta(t, 0.108, resUSD.FullCost, 1e-9)
+
+	cnyBilling := &BillingService{}
+	cnyBilling.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "CNY", USDToCNYRate: 6.75})
+	pricingCNY := &bgmPricingService{
+		kie:     kie,
+		billing: cnyBilling,
+		users:   bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 5}}},
+		groups:  bgmPublicGroupRepo{groups: map[int64]*Group{55: {ID: 55, Status: StatusActive, RateMultiplier: 1}}},
+	}
+	_, resCNY, _, err := pricingCNY.price(t.Context(), 42, "suno-v6")
+	require.NoError(t, err)
+	require.Equal(t, "CNY", resCNY.Currency)
+	require.InDelta(t, 0.729, resCNY.FullCost, 1e-9)
+}

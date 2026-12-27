@@ -1412,7 +1412,7 @@ func (s *ForkModelCatalogService) publicKieBGMPrice(ctx context.Context, model s
 		return 0, "", ErrBGMProviderNotConfigured
 	}
 	rate := group.RateMultiplier
-	amount, currency := 0.06, "USD"
+	amount, currency := kieDefaultFallbackPriceUSD, "USD"
 	if p.channels != nil {
 		if card := p.channels.GetChannelModelPricing(ctx, group.ID, model); card != nil && card.PerRequestPrice != nil {
 			amount = *card.PerRequestPrice
