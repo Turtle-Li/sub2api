@@ -7,6 +7,7 @@ import (
 )
 
 type VoiceSlot struct {
+	Description                                string
 	MaxCustomVoices                            int // effective user entitlement at admission, not the wallet fallback
 	UserID, BillingUserID, LedgerID            int64
 	TeamID                                     *int64

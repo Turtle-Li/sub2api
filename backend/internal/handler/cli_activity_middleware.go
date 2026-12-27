@@ -74,7 +74,7 @@ func classifyCLIMediaOperation(method, fullPath string) (op int16, isAsync bool,
 		return service.MediaActivityOpTTS, false, true
 	case "/api/v1/cli/v1/audio/bgm":
 		return service.MediaActivityOpBGM, true, true
-	case "/api/v1/cli/v1/voices":
+	case "/api/v1/cli/v1/voices", "/api/v1/user/custom-voices":
 		return service.MediaActivityOpVoiceEnroll, false, true
 	case "/api/v1/cli/v1/director/run":
 		return service.MediaActivityOpDirector, false, true
@@ -155,7 +155,17 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 		}
 
 		principal := middleware.GetCLIPrincipal(c)
-		if principal == nil || principal.User == nil {
+		var userID int64
+		source := service.MediaActivitySourceCLI
+		if c.FullPath() == "/api/v1/user/custom-voices" {
+			subject, ok := middleware.GetAuthSubjectFromContext(c)
+			if !ok || subject.UserID <= 0 {
+				return
+			}
+			userID, source = subject.UserID, service.MediaActivitySourceWebStudio
+		} else if principal != nil && principal.User != nil {
+			userID = principal.User.ID
+		} else {
 			return
 		}
 
@@ -176,8 +186,8 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 		entry := service.MediaActivityEntry{
 			CreatedAt:   start,
 			UpdatedAt:   time.Now().UTC(),
-			UserID:      principal.User.ID,
-			Source:      service.MediaActivitySourceCLI,
+			UserID:      userID,
+			Source:      source,
 			Operation:   op,
 			Model:       firstNonEmpty(peekedModel, parsed.model),
 			OperationID: firstNonEmpty(parsed.operationID, c.Writer.Header().Get("X-TTAPI-Operation-Id"), c.Writer.Header().Get("X-TTAI-Operation-Id"), c.Writer.Header().Get("X-Sub2-Operation-Id")),
@@ -186,7 +196,7 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 			DurationMs:  int32(max(0, time.Since(start).Milliseconds())),
 			RepeatCount: 1,
 		}
-		if principal.Grant != nil {
+		if source == service.MediaActivitySourceCLI && principal.Grant != nil {
 			entry.GrantID = principal.Grant.ID
 		}
 

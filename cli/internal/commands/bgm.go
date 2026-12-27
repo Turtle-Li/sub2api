@@ -24,8 +24,19 @@ type bgmAssetResult struct {
 	DurationMS   int               `json:"duration_ms"`
 	MediaRef     *cliMediaAssetRef `json:"media_ref,omitempty"`
 	Metadata     struct {
-		EnergyCurve []float64 `json:"energy_curve"`
+		EnergyCurve    []float64 `json:"energy_curve"`
+		SiblingAssetID string    `json:"sibling_asset_id"`
+		BGMMode        string    `json:"bgm_mode"`
+		TakeLabel      string    `json:"take_label"`
 	} `json:"metadata"`
+}
+
+func (a bgmAssetResult) submitResult(raw json.RawMessage, key string) map[string]any {
+	result := map[string]any{"asset": raw, "asset_id": a.ID, "idempotency_key": key}
+	if a.Metadata.BGMMode == "custom_dual" && a.Metadata.SiblingAssetID != "" {
+		result["sibling_asset_id"] = a.Metadata.SiblingAssetID
+	}
+	return result
 }
 
 func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, error) {
@@ -91,11 +102,12 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	model := f.String("model", "suno-v6", "BGM model from the catalog")
 	tag := f.String("preset-tag", "", "Curated scene preset")
 	prompt := f.String("prompt", "", "Custom music direction")
-	mode := f.String("mode", "auto", "auto, preset_pool, or custom_dual")
+	mode := f.String("mode", "auto", "auto, preset_pool (standard instrumental presets only), or custom_dual (A/B)")
 	mood := f.String("mood", "", "Mood hint")
 	duration := f.Int("duration-sec", 0, "Requested music duration in seconds")
 	instrumental := f.Bool("instrumental", true, "Instrumental music (use --instrumental=false for vocals)")
 	lyrics := f.String("lyrics", "", "Optional lyrics when requesting vocals")
+	gender := f.String("vocal-gender", "", "Vocal preference: m or f (omit for automatic selection)")
 	board := f.String("board-id", "", "Associate an owned canvas")
 	title := f.String("title", "", "Asset title")
 	var (
@@ -113,15 +125,20 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 		out = f.String("out", "", "Download the completed first take to this path (implies --wait)")
 		keyFlag = f.String("idempotency-key", "", "Reuse the same key for retries of the same request")
 	}
-	usageLine := fmt.Sprintf("ttapi bgm %s (--preset-tag TAG | --prompt TEXT) [--model ID] [--mode auto|preset_pool|custom_dual]", sub)
+	usageLine := fmt.Sprintf("ttapi bgm %s (--preset-tag TAG | --prompt TEXT | --instrumental=false --lyrics TEXT) [--vocal-gender m|f] [--model ID] [--mode auto|preset_pool|custom_dual]", sub)
 	if h, shown, err := parseFlagSet(f, args, usageLine); shown || err != nil {
 		return h, err
 	}
 	if (isQuote || *dry) && strings.TrimSpace(*out) != "" {
 		return nil, errors.New("--out cannot be combined with --dry-run")
 	}
-	if f.NArg() != 0 || (strings.TrimSpace(*tag) == "" && strings.TrimSpace(*prompt) == "") {
-		return nil, errors.New("provide --preset-tag or --prompt")
+	vocalGender := strings.ToLower(strings.TrimSpace(*gender))
+	if vocalGender != "" && vocalGender != "m" && vocalGender != "f" {
+		return nil, errors.New("invalid --vocal-gender: use m or f, or omit it")
+	}
+	lyricsOnly := !*instrumental && strings.TrimSpace(*lyrics) != ""
+	if f.NArg() != 0 || (strings.TrimSpace(*tag) == "" && strings.TrimSpace(*prompt) == "" && !lyricsOnly) {
+		return nil, errors.New("provide --preset-tag, --prompt, or --instrumental=false with --lyrics")
 	}
 	switch *mode {
 	case "auto", "preset_pool", "custom_dual":
@@ -131,7 +148,7 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	if *interval <= 0 || *duration < 0 || *duration > 360 {
 		return nil, errors.New("invalid poll interval or requested duration")
 	}
-	body, _ := json.Marshal(map[string]any{"model": *model, "preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "board_id": *board, "title": *title})
+	body, _ := json.Marshal(map[string]any{"model": *model, "preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "vocal_gender": vocalGender, "board_id": *board, "title": *title})
 	opts := client.RequestOptions{Method: http.MethodPost, Path: "/audio/bgm", Body: body}
 	if isQuote || *dry {
 		opts.Path += "/quote"
@@ -151,9 +168,8 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	if json.Unmarshal(raw, &asset) != nil || asset.ID == "" {
 		return nil, errors.New("BGM submission returned no asset id")
 	}
-	result := map[string]any{"asset": raw, "asset_id": asset.ID, "idempotency_key": key}
 	if !*wait && *out == "" {
-		return result, nil
+		return asset.submitResult(raw, key), nil
 	}
 	assetPath := bgmAssetsPath + url.PathEscape(asset.ID)
 	waitCtx, cancel := context.WithTimeout(ctx, 22*time.Minute)
@@ -179,7 +195,7 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	if asset.Status == "failed" {
 		return nil, fmt.Errorf("BGM asset %s failed: %s", asset.ID, asset.ErrorMessage)
 	}
-	result["asset"] = raw
+	result := asset.submitResult(raw, key)
 	if *out != "" {
 		dl, err := api.c.DownloadAuthenticatedVerified(ctx, assetPath+"/content", nil, *out)
 		if err != nil {

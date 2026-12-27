@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -15,6 +17,47 @@ const (
 	occupiedUpstreamSlot        = `((deleted_at IS NULL AND status IN ('pending','ready','pending_reconcile')) OR (status = 'disabled_locally' AND upstream_voice_id <> ''))`
 	occupiedUpstreamSlotAliased = `((v.deleted_at IS NULL AND v.status IN ('pending','ready','pending_reconcile')) OR (v.status = 'disabled_locally' AND v.upstream_voice_id <> ''))`
 )
+
+// CLI receipts require a real OAuth grant FK. JWT enrollments instead use the
+// existing idempotency table, with a per-user scope and no expiring lease: even
+// a crashed, unconfirmed submission must never be automatically reclaimed.
+func webVoiceScope(userID int64) string {
+	return service.WebVoiceEnrollOperation + ":" + strconv.FormatInt(userID, 10)
+}
+
+func (r *cliOAuthRepository) claimWebVoice(ctx context.Context, k service.CLIPaidKey, resource string) (v service.CLIPaidReceipt, owned bool, err error) {
+	scope := webVoiceScope(k.UserID)
+	res, err := r.db.ExecContext(ctx, `INSERT INTO idempotency_records(scope,idempotency_key_hash,request_fingerprint,status,response_body,expires_at)
+		VALUES($1,$2,$3,'in_progress',$4,'9999-12-31 00:00:00+00') ON CONFLICT(scope,idempotency_key_hash) DO NOTHING`, scope, k.KeyHash, k.RequestHash, resource)
+	if err != nil {
+		return v, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 1 {
+		return v, n == 1, err
+	}
+	var body string
+	err = r.db.QueryRowContext(ctx, `SELECT request_fingerprint,status,response_body FROM idempotency_records WHERE scope=$1 AND idempotency_key_hash=$2`, scope, k.KeyHash).Scan(&v.RequestHash, &v.State, &body)
+	if err != nil || v.State == "in_progress" {
+		v.Resource = body
+		return v, false, err
+	}
+	var receipt service.CLIPaidReceipt
+	if err = json.Unmarshal([]byte(body), &receipt); err != nil {
+		return v, false, err
+	}
+	receipt.RequestHash = v.RequestHash
+	return receipt, false, nil
+}
+
+func (r *cliOAuthRepository) finishWebVoice(ctx context.Context, k service.CLIPaidKey, v service.CLIPaidReceipt) error {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return requireOneRow(r.db.ExecContext(ctx, `UPDATE idempotency_records SET status=$1,response_status=$2,response_body=$3,updated_at=CURRENT_TIMESTAMP
+		WHERE scope=$4 AND idempotency_key_hash=$5 AND request_fingerprint=$6 AND status='in_progress'`, v.State, v.Code, string(body), webVoiceScope(k.UserID), k.KeyHash, k.RequestHash))
+}
 
 func requireOneRow(res sql.Result, err error) error {
 	if err != nil {
@@ -177,7 +220,10 @@ func (r *cliOAuthRepository) ReserveVoice(ctx context.Context, v service.VoiceSl
 		}
 	}
 	var minute, day, used int
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE created_at>now()-interval '1 minute'), count(*) FROM cli_idempotency_keys WHERE operation='voice:enroll' AND user_id=$1 AND created_at>now()-interval '1 day'`, v.UserID).Scan(&minute, &day)
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE created_at>now()-interval '1 minute'), count(*) FROM (
+		SELECT created_at FROM cli_idempotency_keys WHERE operation='voice:enroll' AND user_id=$1
+		UNION ALL SELECT created_at FROM idempotency_records WHERE scope=$2
+	) AS attempts WHERE created_at>now()-interval '1 day'`, v.UserID, webVoiceScope(v.UserID)).Scan(&minute, &day)
 	if err != nil {
 		return 0, err
 	}
@@ -229,8 +275,8 @@ func (r *cliOAuthRepository) ReserveVoice(ctx context.Context, v service.VoiceSl
 		teamIDArg = *v.TeamID
 		createdByArg = v.UserID
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO user_custom_voices(public_id,user_id,team_id,created_by_user_id,team_voice_grant_id,api_key_id,group_id,account_id,provider,platform,target_model,preferred_name,language,upstream_voice_id,status,enrollment_operation_id,enrollment_cost,enrollment_currency) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'dashscope',$9,$10,$11,$12,'','pending',$13,$14,$15)`,
-		v.PublicID, ownerUID, teamIDArg, createdByArg, consumedGrantID, v.LedgerID, v.Wallet.GroupID, account, platform, v.Model, v.Name, v.Language, v.Operation, v.Wallet.VoiceEnrollmentPrice, v.Wallet.VoiceEnrollmentCurrency)
+	_, err = tx.ExecContext(ctx, `INSERT INTO user_custom_voices(public_id,user_id,team_id,created_by_user_id,team_voice_grant_id,api_key_id,group_id,account_id,provider,platform,target_model,preferred_name,language,upstream_voice_id,status,enrollment_operation_id,enrollment_cost,enrollment_currency,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'dashscope',$9,$10,$11,$12,'','pending',$13,$14,$15,$16)`,
+		v.PublicID, ownerUID, teamIDArg, createdByArg, consumedGrantID, v.LedgerID, v.Wallet.GroupID, account, platform, v.Model, v.Name, v.Language, v.Operation, v.Wallet.VoiceEnrollmentPrice, v.Wallet.VoiceEnrollmentCurrency, v.Description)
 	if err != nil {
 		return 0, err
 	}

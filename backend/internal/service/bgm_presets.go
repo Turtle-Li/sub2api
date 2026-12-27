@@ -10,7 +10,7 @@ import (
 const (
 	BGMModePresetPool     = "preset_pool"
 	BGMModeCustomDual     = "custom_dual"
-	BGMModeCustomSingle   = "custom_single"
+	BGMModeCustomSingle   = "custom_single" // Historical v2 orders only.
 	BGMSparePoolRetention = 30 * 24 * time.Hour
 )
 
@@ -98,6 +98,14 @@ func normalizeBGMRequest(r BGMGenerationRequest) (BGMGenerationRequest, error) {
 	return normalizeBGMRequestForReplay(r, false)
 }
 
+func NormalizeBGMVocalGender(value string) (string, error) {
+	gender := strings.ToLower(strings.TrimSpace(value))
+	if gender != "" && gender != "m" && gender != "f" {
+		return "", ErrAudioAssetInvalid
+	}
+	return gender, nil
+}
+
 func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGenerationRequest, error) {
 	r.Model = strings.ToLower(strings.TrimSpace(r.Model))
 	if r.Model == "" {
@@ -109,6 +117,26 @@ func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGener
 	r.Title = strings.TrimSpace(r.Title)
 	r.Mood = strings.TrimSpace(r.Mood)
 	r.Lyrics = strings.TrimSpace(r.Lyrics)
+	gender, err := NormalizeBGMVocalGender(r.VocalGender)
+	if err != nil {
+		return r, err
+	}
+	r.VocalGender = gender
+	if !r.Instrumental && r.Lyrics != "" {
+		if r.Prompt == "" {
+			r.Prompt = "pop vocal song"
+		}
+		if r.Title == "" {
+			for line := range strings.SplitSeq(r.Lyrics, "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
+					continue
+				}
+				r.Title = firstBGMRuneString(line, 24)
+				break
+			}
+		}
+	}
 	p, ok := bgmPreset(r.PresetTag)
 	if (r.PresetTag != "" && !ok) || (!ok && r.Prompt == "") || utf8.RuneCountInString(r.Prompt) > 1000 || utf8.RuneCountInString(r.Lyrics) > 5000 || utf8.RuneCountInString(r.Mood) > 100 || r.DurationSec < 0 || r.DurationSec > 360 {
 		return r, ErrAudioAssetInvalid
@@ -133,9 +161,10 @@ func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGener
 					p, ok = bgmPreset(tag)
 				}
 			}
-			r.Mode = BGMModeCustomSingle
 			if poolEligible && ok {
 				r.Mode = BGMModePresetPool
+			} else {
+				r.Mode = BGMModeCustomDual
 			}
 		}
 	case BGMModeCustomDual:

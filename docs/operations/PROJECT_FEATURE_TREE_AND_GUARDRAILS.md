@@ -91,17 +91,17 @@ sub2api-src/
 │   │     ├── 观测：service/digital_human_{trace,observability}.go → repository/media_activity_digital_human.go → 管理员 MediaActivityPanel / DigitalHumanDispatch.vue
 │   │     ├── 前端：frontend/src/features/video-studio/{api,digitalHumanPolicy,digitalHumanAudio,catalogueCache}.ts → 工作台 / creative-canvas / model-catalog / modelPlaza；能力 false 可能省略，按模型兜底。Nova、Aria 默认 1080p，倍率 1 不得回退 1.25；其余仅对超出阈值秒数加价。管理预设见 views/admin/groupsVideoModelPricing.ts（540p 使用 480p 价键）。
 │   │     └── CLI 2.2.11：cli/internal/commands/video_{catalog,media}.go、cli/skills/ttapi-creative/topics/{digital_human,media}.md 与后端专题字节一致；文档：docs-site/docs/{studio/digital-human,models/video}.md、docs/features/DIGITAL_HUMAN_DISPATCH.md
-│   ├── 4d. Audio Studio、统一多平台 TTS、自定义音色克隆（DashScope 1000 槽位）与 AI BGM（Kie.ai Suno）
-│   │     ├── Core：backend/internal/server/routes/audio_studio.go, handler/{audio_studio,audio_wallet_admin,openai_audio_speech,custom_voice_handler,cli_audio*,cli_tts,cli_bgm}.go, service/{audio_*,bgm_*,custom_voice,voice_enrollment,gemini_tts_interactions}.go
-│   │     ├── 核心表：user_custom_voices, canvas_audio_assets, canvas_bgm_spare_pool, team_voice_{quota,capacity}_requests
-│   │     └── 前端/CLI：frontend/src/views/admin/imageModels/AudioVoiceSlotPanel.vue, cli/internal/commands/{audio,bgm}.go
-│   ├── 4e. Creative Canvas（无限画布 V4）、AI 导演与硅谷独立 FFmpeg 轻合成渲染（sub2-media-render）
-│   │     ├── Core：backend/internal/server/routes/creative_canvas.go, handler/{creative_canvas*,canvas_director_*,canvas_export,cli_director}.go, service/{creative_canvas*,canvas_director_*,canvas_export,director_ledger}.go
+│   ├── 4d. Audio Studio（独立 Web 工坊 `/audio-studio`）、统一多平台 TTS、自定义音色克隆（Web JWT + CLI 共用单账本/DashScope 1000 槽位）与 AI 写歌 / 纯音乐 BGM（Kie.ai Suno V6）
+│   │     ├── Core：backend/internal/server/routes/{audio_studio,user}.go, handler/{audio_studio,audio_wallet_admin,openai_audio_speech,custom_voice_handler,cli_audio*,cli_tts,cli_bgm}.go, service/{audio_*,bgm_*,custom_voice,voice_enrollment,gemini_tts_interactions}.go
+│   │     ├── 核心表：user_custom_voices, canvas_audio_assets, canvas_bgm_spare_pool, team_voice_{quota,capacity}_requests, idempotency_records（Web 声纹克隆按 `web:voice:enroll:<userID>` 隔离幂等）
+│   │     └── 前端/CLI：frontend/src/{views/user/AudioStudioView.vue,features/audio-studio/,views/admin/imageModels/AudioVoiceSlotPanel.vue}, cli/internal/commands/{audio,bgm}.go
+│   ├── 4e. Creative Canvas（无限画布 V4）、AI 导演、Prompt 润色与识图反推（`/api/v1/studio-prompt/*`）与硅谷独立 FFmpeg 轻合成渲染（sub2-media-render）
+│   │     ├── Core：backend/internal/server/routes/creative_canvas.go, handler/{creative_canvas*,canvas_director_*,studio_prompt,canvas_export,cli_director}.go, service/{creative_canvas*,canvas_director_*,canvas_export,director_ledger}.go
 │   │     ├── 硅谷渲染器：backend/cmd/media-render/, backend/internal/canvasrender/{protocol,ffmpeg,subtitles,analyze,analyze_mp3}.go, deploy/media-render/
 │   │     ├── 核心表：creative_canvases, canvas_audio_assets, canvas_export_jobs, canvas_overlay_assets
-│   │     └── 前端/CLI：frontend/src/features/creative-canvas/, cli/internal/commands/{director,canvas_audio,canvas_export*}.go
-│   ├── 4g. 免费媒体工具箱（Free Media Tools）：handler/media_tools.go、service/media_tools{,_quota}.go，三入口共用用户额度，独立于付费调度和钱包
-│   │     └── Web：frontend/src/views/user/MediaToolsView.vue、api/mediaTools.ts、features/media-tools/；生图详情和画布检查器共用单一分层菜单和原地弹窗
+│   │     └── 前端/CLI：frontend/src/{features/creative-canvas/,api/studioPrompt.ts,features/studio-ui/PromptAssistantBar.{tsx,vue},features/video-studio/CameraPresetPicker.vue}, cli/internal/commands/{director,canvas_audio,canvas_export*}.go
+│   ├── 4g. 免费媒体工具箱（Free Media Tools，含「高清修复」2x/4x 独立超分接口 `POST /api/v1/media-tools/upscale`）：handler/media_tools.go、service/media_tools{,_quota,_upscale}.go，共用每分钟限流与独立日配额（`MEDIA_TOOLS_UPSCALE_DAILY_LIMIT=10`），独立于付费调度和钱包
+│   │     └── Web：frontend/src/views/user/MediaToolsView.vue、api/mediaTools.ts、features/media-tools/；生图详情和画布检查器共用单一分层菜单（`upscale` 按 `quota.upscale.enabled` 动态显隐）和原地弹窗，支持高清修复前后滑块对比
 │   │     └── CLI 2.2.11：cli/internal/commands/tools.go、ttapi guide --topic tools，在线与离线 Skill revision 10 同步
 │   ├── 4h. 灵感与实测库（Inspiration Library，/library）：登录可见的视觉实测画廊（Skills / Ads / ASO / Playbooks / Directions）
 │   │     ├── Core：backend/internal/{config/config.go(LibraryConfig),service/library.go,handler/library.go,server/routes/{user,cli}.go}（Web JWT /api/v1/library/* 与 CLI OAuth /api/v1/cli/v1/library/* 只读，AccountRead 权限，无 DB 迁移）

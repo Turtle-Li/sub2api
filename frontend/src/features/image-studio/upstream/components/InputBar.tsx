@@ -5,6 +5,7 @@ import { CloseIcon } from './icons'
 import { modelIdentity } from '../../workspaceAPI'
 import { ModelPicker, modelPrice } from '../../ModelPicker'
 import { LiquidSelect } from '@/features/studio-ui/LiquidSelect'
+import { PromptAssistantBar } from '@/features/studio-ui/PromptAssistantBar'
 
 export interface BatchDraftItem {
   readonly id: string
@@ -187,6 +188,12 @@ export default function InputBar({
             <textarea id="studio-prompt" data-prompt-input aria-label="画面描述" placeholder={editing ? '描述你想怎样修改这张图…' : '描述画面主体、风格、构图和光线…'} value={prompt} onChange={event => setPrompt(event.target.value)} />
             {prompt.length > 0 && <button type="button" className="studio-clear absolute right-3 top-3" onClick={() => setPrompt('')} aria-label="清空文本"><CloseIcon className="w-3.5 h-3.5" /></button>}
           </div>
+          <PromptAssistantBar
+            prompt={prompt}
+            onApplyPrompt={setPrompt}
+            referenceImageSrc={refs[0]}
+            disabled={busy}
+          />
           <div className="studio-prompt-heading wb-label-row"><span className="wb-label">参考图 <span className="studio-muted wb-label-meta">可选</span></span><span className={referenceError ? 'studio-ref-count is-over' : 'studio-muted wb-label-meta'}>{refs.length}{capabilities ? ` / ${maxRefs}` : ''}</span></div>
           <div className="studio-references">{refs.map((src, index) => <button key={index} onClick={() => removeRef(index)} aria-label={`移除参考图 ${index + 1}`}><img src={src} alt={`参考图 ${index + 1}`} /><span>移除</span></button>)}</div>
           <label className="studio-upload" data-disabled={maxRefs === 0 || undefined}><svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeWidth="1.6" d="M12 5v14M5 12h14" /></svg><span>添加参考图<small>{maxRefs === 0 ? '当前模型不支持参考图' : 'PNG、JPG、WebP · 每张不超过 8 MB'}</small></span><input aria-label="添加参考图" type="file" multiple accept="image/png,image/jpeg,image/webp" disabled={maxRefs === 0} onChange={event => { upload(event.target.files); event.target.value = '' }} /></label>

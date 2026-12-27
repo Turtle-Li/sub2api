@@ -1283,6 +1283,11 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   const studioChildren: TopNavChild[] = []
   if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {
     studioChildren.push({ label: isEn ? 'Infinite Canvas' : '无限创意画布', desc: isEn ? 'Node-based workflow' : '节点式图文视频编排', to: '/creative-canvas' })
+    studioChildren.push({
+      label: isEn ? 'Audio Studio' : '音频工坊',
+      desc: isEn ? 'TTS · Suno vocal songs · Voice cloning' : '语音配音 · AI 写歌与 BGM · 声纹克隆',
+      to: '/audio-studio',
+    })
   }
   studioChildren.push({ label: isEn ? 'Image Studio' : '生图工作台', desc: 'GPT Image 2.6 · Seedream', to: '/image-studio' })
   studioChildren.push({ label: t('nav.mediaTools'), desc: t('mediaTools.menu'), to: '/media-tools' })
@@ -1392,6 +1397,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       active:
         p.startsWith('/video-studio') ||
         p.startsWith('/image-studio') ||
+        p.startsWith('/audio-studio') ||
         p.startsWith('/creative-canvas') ||
         p.startsWith('/media-tools') ||
         p.startsWith('/assets') ||

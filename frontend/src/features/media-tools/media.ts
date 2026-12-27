@@ -13,9 +13,10 @@ export interface QuickTool { tool: MediaTool; source: Source }
 export function originalSource(original: StudioOriginal, userId: number): Source {
   return (quota, signal) => {
     if (!isSafeStudioOriginal(original)) throw new Error('Invalid original')
+    const maxBytes = Math.max(quota.image?.max_bytes || 0, quota.upscale?.max_bytes || 0) || 16 * 1024 * 1024
     return studioAPI(original.route, signal).image(
       { job: { id: original.batchId }, item: { custom_id: original.itemId } }, original.index,
-      { maxBytes: quota.image.max_bytes, userId },
+      { maxBytes, userId },
     )
   }
 }
@@ -52,7 +53,9 @@ export function useQuota() {
       const data = await getMediaToolsQuota(signal)
       if (signal.aborted) return
       quota.value = data
-      status.value = !data.enabled ? 'disabled' : !data.available ? 'unavailable' : ''
+      const anyEnabled = data.enabled || Boolean(data.upscale?.enabled)
+      const anyAvailable = data.available || Boolean(data.upscale?.available)
+      status.value = !anyEnabled ? 'disabled' : !anyAvailable ? 'unavailable' : ''
     } catch {
       if (!signal.aborted) status.value = 'unavailable'
     } finally {
@@ -90,6 +93,7 @@ export function errorKey(error: unknown) {
     case 'media_tools_rate_limited': return 'rate'
     case 'media_tools_busy': return 'busy'
     case 'media_tools_invalid_input': return 'invalid'
+    case 'media_tools_image_too_large_for_upscale': return 'upscaleTooLarge'
     case 'media_tools_file_too_large': return 'tooLarge'
     default: return status === 429 ? 'busy' : status === 413 ? 'tooLarge' : status === 400 ? 'invalid' : 'unavailable'
   }

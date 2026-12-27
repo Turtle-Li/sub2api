@@ -36,21 +36,37 @@ func voiceSampleMIME(b []byte) string {
 }
 
 type cliVoiceInput struct {
-	Model    string `json:"target_model"`
-	Name     string `json:"name"`
-	Language string `json:"language"`
-	Text     string `json:"text"`
-	Scope    string `json:"scope,omitempty"`
-	Sample   string `json:"-"`
+	Model       string `json:"target_model"`
+	Name        string `json:"name"`
+	Language    string `json:"language"`
+	Text        string `json:"text"`
+	Scope       string `json:"scope,omitempty"`
+	Sample      string `json:"-"`
+	Description string `json:"-"`
+	RequestID   string `json:"-"`
+	Consent     bool   `json:"-"`
 }
 
 func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, err error) {
+	return parseVoiceEnrollment(c, quote, false)
+}
+
+func parseVoiceEnrollment(c *gin.Context, quote, web bool) (v cliVoiceInput, hash string, err error) {
 	const maxBody = 16 << 20
 	if c.Request.ContentLength > maxBody {
 		return v, "", &http.MaxBytesError{Limit: maxBody}
 	}
 	var sample []byte
 	if quote && c.ContentType() == "application/json" {
+		if web {
+			capacity := c.Request.ContentLength
+			if capacity < 0 {
+				capacity = maxBody
+			}
+			if err := httputil.ReserveRequestBodyMemory(c.Request.Context(), capacity); err != nil {
+				return v, "", err
+			}
+		}
 		d := json.NewDecoder(c.Request.Body)
 		d.DisallowUnknownFields()
 		if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF {
@@ -74,7 +90,10 @@ func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, er
 				return v, "", e
 			}
 			name := p.FormName()
-			if name == "audio" || name == "sample" {
+			if web && name == "preferred_name" {
+				name = "name"
+			}
+			if !web && (name == "audio" || name == "sample") {
 				name = "file"
 			}
 			if seen[name] {
@@ -119,7 +138,22 @@ func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, er
 			case "language":
 				v.Language = value
 			case "text":
+				if web {
+					return v, "", service.ErrCustomVoiceInvalidRequest
+				}
 				v.Text = value
+			case "description", "request_id", "consent_confirmed":
+				if !web {
+					return v, "", service.ErrCustomVoiceInvalidRequest
+				}
+				switch name {
+				case "description":
+					v.Description = value
+				case "request_id":
+					v.RequestID = string(b)
+				case "consent_confirmed":
+					v.Consent = string(b) == "true"
+				}
 			case "scope":
 				v.Scope = value
 			case "provider":
@@ -149,7 +183,14 @@ func parseCLIVoice(c *gin.Context, quote bool) (v cliVoiceInput, hash string, er
 	if !service.IsDashScopeQwenTTSModel(v.Model) || len(v.Model) > 128 || len(v.Name) > 128 || len(v.Language) > 32 || len(v.Text) > 4096 {
 		return v, "", service.ErrCustomVoiceInvalidRequest
 	}
-	meta, _ := json.Marshal(v)
+	var metadata any = v
+	if web {
+		metadata = struct {
+			cliVoiceInput
+			Description string
+		}{v, v.Description}
+	}
+	meta, _ := json.Marshal(metadata)
 	hash = cliHash(append(meta, cliHash(sample)...))
 	if len(sample) > 0 && !quote {
 		if err = httputil.ReserveRequestBodyMemory(c.Request.Context(), int64(2*base64.StdEncoding.EncodedLen(len(sample))+128)); err != nil {

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { imageTools, type MediaTool } from '@/api/mediaTools'
+import { imageTools, type ImageTool, type MediaTool } from '@/api/mediaTools'
 import { useQuota } from './media'
 import '@/styles/liquid-glass.css'
 
@@ -10,7 +10,10 @@ const props = defineProps<{ image: boolean; speech?: boolean; studio?: boolean }
 const emit = defineEmits<{ select: [tool: MediaTool] }>()
 const { t } = useI18n()
 const { quota, status, loading, refresh, stop } = useQuota()
-const hints = { 'remove-bg': 'removeHint', inpaint: 'eraseHint', 'face-restore': 'faceHint' }
+const hints: Record<ImageTool, string> = { 'remove-bg': 'removeHint', inpaint: 'eraseHint', 'face-restore': 'faceHint', upscale: 'upscaleHint' }
+const visibleImageTools = computed<readonly ImageTool[]>(() =>
+  imageTools.filter(tool => tool !== 'upscale' || Boolean(quota.value?.upscale?.enabled)),
+)
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const target = ref<HTMLElement>()
@@ -74,7 +77,7 @@ watch(open, (visible, _, cleanup) => {
   <Teleport v-if="open && target" :to="target">
     <div ref="panel" class="media-tools-menu" :style="position" role="group" :aria-label="t('mediaTools.menu')">
       <template v-if="image">
-        <button v-for="tool in imageTools" :key="tool" type="button" @click="select(tool)">
+        <button v-for="tool in visibleImageTools" :key="tool" type="button" @click="select(tool)">
           {{ t(`mediaTools.${tool}`) }}<small v-if="!studio">{{ t(`mediaTools.${hints[tool]}`) }}</small>
         </button>
       </template>
@@ -82,8 +85,9 @@ watch(open, (visible, _, cleanup) => {
       <footer>
         <span v-if="loading || status">{{ t(`mediaTools.${loading ? 'loading' : status}`) }}</span>
         <template v-else-if="quota">
-          <span v-if="image">{{ t('mediaTools.imageLeft', { count: `${quota.image.remaining}/${quota.image.limit}` }) }}</span>
-          <span v-if="speech">{{ t('mediaTools.speechLeft', { count: `${quota.stt.remaining}/${quota.stt.limit}` }) }}</span>
+          <span v-if="image && quota.enabled">{{ t('mediaTools.imageLeft', { count: `${quota.image.remaining}/${quota.image.limit}` }) }}</span>
+          <span v-if="image && quota.upscale?.enabled">{{ t('mediaTools.upscaleLeft', { count: `${quota.upscale.remaining}/${quota.upscale.limit}` }) }}</span>
+          <span v-if="speech && quota.enabled">{{ t('mediaTools.speechLeft', { count: `${quota.stt.remaining}/${quota.stt.limit}` }) }}</span>
         </template>
       </footer>
     </div>

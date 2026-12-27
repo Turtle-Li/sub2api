@@ -50,7 +50,7 @@
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
     <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
-      @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" />
+      @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
@@ -459,6 +459,10 @@ function useExample(opener: HTMLElement) {
 function reuseJob(job: VideoJob, opener?: HTMLElement) {
   if (!mobile.value && railCollapsed.value) setRailCollapsed(false)
   composer.value?.reuse(job, opener)
+}
+function extendFromFrame(job: VideoJob, file: File, label: string, opener?: HTMLElement) {
+  if (!mobile.value && railCollapsed.value) setRailCollapsed(false)
+  void composer.value?.continueFromFrame(job, file, label, opener)
 }
 function applyLibraryPrompt(text: string, force = false): boolean {
   if (!mobile.value && railCollapsed.value) setRailCollapsed(false)

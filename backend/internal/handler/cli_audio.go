@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"math"
 	"net/http"
 	"net/url"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	infra "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -255,12 +255,37 @@ func (o audioOperation) fund(c *gin.Context, amount float64, model string) (serv
 }
 
 func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.HandlerFunc {
+	return h.voiceEnrollment(gw, quote, false)
+}
+
+func (h *CLIOAuthHandler) WebEnroll(gw *OpenAIGatewayHandler, quote bool) gin.HandlerFunc {
+	return h.voiceEnrollment(gw, quote, true)
+}
+
+func (h *CLIOAuthHandler) voiceEnrollment(gw *OpenAIGatewayHandler, quote, web bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		o, ok := h.audioOperation(c, "voice:enroll", quote)
-		if !ok {
-			return
+		var o audioOperation
+		if web {
+			c.Header("Cache-Control", "private, no-store")
+			subject, ok := middleware.GetAuthSubjectFromContext(c)
+			if !ok || subject.UserID <= 0 {
+				response.Unauthorized(c, "请先登录")
+				return
+			}
+			if c.Request.URL.RawQuery != "" || c.GetHeader("Content-Encoding") != "" {
+				response.BadRequest(c, "不支持查询参数或压缩请求")
+				return
+			}
+			o.quote = quote
+			o.key = service.CLIPaidKey{UserID: subject.UserID, Operation: service.WebVoiceEnrollOperation}
+		} else {
+			var ok bool
+			o, ok = h.audioOperation(c, "voice:enroll", quote)
+			if !ok {
+				return
+			}
 		}
-		v, hash, err := parseCLIVoice(c, o.quote)
+		v, hash, err := parseVoiceEnrollment(c, o.quote, web)
 		if err != nil {
 			var size *http.MaxBytesError
 			if errors.As(err, &size) {
@@ -273,6 +298,38 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			}
 			middleware.AbortWithError(c, 400, "INVALID_VOICE_SAMPLE", "Supply a supported target_model and a local audio file")
 			return
+		}
+		if web {
+			if !quote {
+				if !v.Consent {
+					middleware.AbortWithError(c, 400, "VOICE_CONSENT_REQUIRED", "请先确认已获得声音样本的合法授权。")
+					return
+				}
+				keys := c.Request.Header.Values("Idempotency-Key")
+				key := v.RequestID
+				if len(keys) == 1 && (key == "" || key == keys[0]) {
+					key = keys[0]
+				} else if len(keys) > 0 {
+					key = ""
+				}
+				if !validCLIKey(key) {
+					middleware.AbortWithError(c, 400, "IDEMPOTENCY_KEY_REQUIRED", "请提供一致的 Idempotency-Key 或 request_id（8–128 个可见 ASCII 字符）")
+					return
+				}
+				o.key.KeyHash = cliHash([]byte(key))
+			}
+			if gw == nil || h.settings == nil || h.caps == nil {
+				response.ErrorFrom(c, service.ErrAudioWalletUnavailable)
+				return
+			}
+			o.store = h.oauth.PaidStore()
+			o.voices, _ = o.store.(service.VoiceEnrollmentStore)
+			o.user, err = gw.apiKeyService.GetActiveUserByID(c.Request.Context(), o.key.UserID)
+			if err != nil || o.voices == nil || gw.gatewayService == nil {
+				response.ErrorFrom(c, service.ErrAudioWalletUnavailable)
+				return
+			}
+			c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
 		}
 		public := ""
 		if !o.quote {
@@ -636,7 +693,11 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			}
 			defer releaseTeamGuard()
 		}
-		aid, err := o.voices.ReserveVoice(ctx, service.VoiceSlot{UserID: o.user.ID, BillingUserID: billingUIDForSlot, TeamID: teamIDForSlot, LedgerID: key.ID, Wallet: w, MaxCustomVoices: limit, Operation: op, PublicID: public, Model: v.Model, Name: v.Name, Language: v.Language, EligibleIDs: ids, SettlementCost: amt})
+		aid, err := o.voices.ReserveVoice(ctx, service.VoiceSlot{
+			UserID: o.user.ID, BillingUserID: billingUIDForSlot, TeamID: teamIDForSlot, LedgerID: key.ID,
+			Wallet: w, MaxCustomVoices: limit, Operation: op, PublicID: public, Model: v.Model,
+			Name: v.Name, Language: v.Language, Description: v.Description, EligibleIDs: ids, SettlementCost: amt,
+		})
 		if err != nil {
 			o.reject(c, err)
 			return
@@ -869,7 +930,11 @@ func (h *CLIOAuthHandler) UserCustomVoiceSummary(c *gin.Context) {
 	if personalRem < 0 {
 		personalRem = 0
 	}
+	models, defaultModel := h.caps.WalletVoiceCloneModels(ctx, subject.UserID, w)
 	out := gin.H{
+		"models":               models,
+		"default_model":        defaultModel,
+		"currency":             w.VoiceEnrollmentCurrency,
 		"enrollment_price":     w.VoiceEnrollmentPrice,
 		"enrollment_currency":  w.VoiceEnrollmentCurrency,
 		"default_enroll_scope": defaultScope,

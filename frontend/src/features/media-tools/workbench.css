@@ -50,6 +50,20 @@
 .mt-swatches { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .mt-swatches button { justify-content: flex-start; font-size: 12px; padding: 8px; }
 .mt-swatches span { width: 19px; height: 19px; border: 1px solid var(--lg-border); border-radius: 5px; }
+.mt-scales { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 12px; background: var(--lg-field); border: 1px solid var(--lg-border); }
+.mt-scales button { font-size: 12.5px; padding: 8px 10px; border-radius: 9px; border-color: transparent; background: transparent; }
+.mt-scales button[aria-pressed=true] { background: var(--lg-surface-elevated); border-color: var(--lg-border-strong); color: var(--lg-ink); box-shadow: var(--lg-shadow-sm); }
+.mt-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mt-compare-bar button { padding: 5px 12px; border-radius: 999px; font-size: 12px; }
+.mt-compare-stage { position: relative; min-height: clamp(280px, 46vh, 520px); max-height: 60vh; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 0%, rgba(15, 23, 42, 0.9), #090d16); border: 1px solid var(--lg-border-strong); border-radius: 16px; overflow: hidden; user-select: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+.mt-compare-base, .mt-compare-clip img { display: block; width: 100%; height: 100%; max-height: 60vh; object-fit: contain; pointer-events: none; }
+.mt-compare-clip { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.mt-compare-divider { position: absolute; top: 0; bottom: 0; width: 1.5px; background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 16px rgba(45, 212, 191, 0.45), 0 0 8px rgba(0, 0, 0, 0.5); transform: translateX(-0.75px); pointer-events: none; }
+.mt-compare-knob { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 36px; height: 36px; border-radius: 999px; background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(10px); color: #ffffff; border: 1.5px solid rgba(255, 255, 255, 0.85); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+.mt-compare-tag { position: absolute; top: 12px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(9, 13, 22, 0.68); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.16); color: #f8fafc; pointer-events: none; }
+.mt-compare-tag.is-left { left: 12px; }
+.mt-compare-tag.is-right { right: 12px; }
+.mt-compare-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
 .mt-run { min-height: 44px; }
 .mt-progress strong { float: right; }
 .mt-progress progress { display: block; width: 100%; height: 6px; margin-top: 8px; appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--lg-border); }

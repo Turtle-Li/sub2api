@@ -1,0 +1,222 @@
+/* ==========================================================================
+ * Studio Prompt Assistant Bar (.sp-*)
+ * Hairline AI Micro-bar shared across React Image Studio & Vue Video Studio.
+ * ========================================================================== */
+
+.sp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sp-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--lg-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lg-surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--lg-ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.sp-btn:hover:not(:disabled) {
+  border-color: var(--lg-accent-border);
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  transform: translateY(-0.5px);
+}
+
+.sp-btn.is-active {
+  border-color: var(--lg-accent-border);
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  box-shadow: 0 4px 14px -6px var(--lg-accent-glow);
+}
+
+.sp-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.sp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--lg-border-strong);
+  border-radius: 14px;
+  background: var(--lg-surface-elevated);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 14px 34px -16px rgba(15, 23, 42, 0.24);
+}
+
+.dark .sp-panel {
+  box-shadow: 0 18px 42px -16px rgba(0, 0, 0, 0.65);
+}
+
+.sp-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--lg-muted);
+}
+
+.sp-panel-head strong {
+  color: var(--lg-ink);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.sp-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sp-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 10px;
+  border: 1px solid var(--lg-border);
+  border-radius: 999px;
+  background: var(--lg-field);
+  color: var(--lg-ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.sp-chip:hover:not(:disabled) {
+  border-color: var(--lg-border-strong);
+  color: var(--lg-ink);
+}
+
+.sp-chip.is-selected {
+  border-color: var(--lg-accent-border);
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+}
+
+.sp-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sp-meta {
+  font-size: 11px;
+  color: var(--lg-muted);
+}
+
+.sp-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease, background 0.16s ease;
+}
+
+.dark .sp-run-btn {
+  background: linear-gradient(135deg, #2dd4bf 0%, #0d9488 100%);
+  color: #04201d;
+}
+
+.sp-run-btn:hover:not(:disabled) {
+  transform: translateY(-0.5px);
+}
+
+.sp-run-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.sp-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: var(--lg-accent-soft);
+  color: var(--lg-ink-2);
+  border: 1px solid var(--lg-accent-border);
+}
+
+.sp-feedback.is-error {
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+  border-color: color-mix(in srgb, #ef4444 35%, transparent);
+  color: #dc2626;
+}
+
+.dark .sp-feedback.is-error {
+  color: #fca5a5;
+}
+
+.sp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+}
+
+.sp-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--lg-surface-strong);
+  border: 1px solid var(--lg-border);
+  color: var(--lg-ink-2);
+}
+
+.sp-undo-btn {
+  border: 0;
+  background: transparent;
+  color: var(--lg-accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.sp-undo-btn:hover {
+  text-decoration: underline;
+}

@@ -277,6 +277,26 @@
               复用参数
             </button>
             <button
+              v-if="canExtendFrame"
+              type="button"
+              class="vs-more-item"
+              role="menuitem"
+              :disabled="extractingFrame"
+              @click="runMoreAction(() => extractFrameAndExtend('last'))"
+            >
+              <span>{{ extractingFrame ? '正在抽帧…' : '抽尾帧续写' }}</span>
+            </button>
+            <button
+              v-if="canExtendCurrentFrame"
+              type="button"
+              class="vs-more-item"
+              role="menuitem"
+              :disabled="extractingFrame"
+              @click="runMoreAction(() => extractFrameAndExtend('current'))"
+            >
+              <span>截当前帧续写</span>
+            </button>
+            <button
               v-if="canAddToCanvas"
               type="button"
               class="vs-more-item vs-delivery-canvas-btn"
@@ -303,6 +323,26 @@
         </div>
         <template v-else>
           <button v-if="allowReuse" type="button" class="vs-button" @click="reuseCurrent">复用参数</button>
+          <button
+            v-if="canExtendFrame"
+            type="button"
+            class="vs-button"
+            :disabled="extractingFrame || loading"
+            title="提取该成片最后一帧作为新视频首帧，实现无缝续拍"
+            @click="extractFrameAndExtend('last')"
+          >
+            {{ extractingFrame ? '正在抽帧…' : '抽尾帧续写' }}
+          </button>
+          <button
+            v-if="canExtendCurrentFrame"
+            type="button"
+            class="vs-button"
+            :disabled="extractingFrame || loading"
+            title="截取当前播放画面作为新视频首帧"
+            @click="extractFrameAndExtend('current')"
+          >
+            截当前帧续写
+          </button>
           <button v-if="canAddToCanvas" type="button" class="vs-button vs-delivery-canvas-btn" @click="addToCanvas">
             <Icon name="grid" size="xs" aria-hidden="true" />加入画布
           </button>
@@ -345,6 +385,7 @@ import Icon from '@/components/icons/Icon.vue'
 import GenerationWave from '@/features/studio-ui/GenerationWave.vue'
 import { formatStorageBytes } from '@/api/mediaCloud'
 import { isDigitalHumanVideoId, videoModelDisplayName, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoJob, type VideoReferenceKind } from '@/features/video-studio/api'
+import { extractVideoFrame } from '@/features/creative-canvas/upstream/video-frame'
 import { isDigitalHumanSquareSize } from './digitalHumanAudio'
 import { createWorkspaceDurationStore, durationSecondsToMs, formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from './mediaDuration'
 import type { VideoPosterCache } from './posterCache'
@@ -386,6 +427,7 @@ const emit = defineEmits<{
   expired: [id: string]
   focusCard: [id: string]
   reuse: [job: VideoJob, opener?: HTMLElement]
+  extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]
   canvas: [job: VideoJob]
   saveAsset: [job: VideoJob]
 }>()
@@ -455,6 +497,9 @@ const posterUrl = computed(() => job.value ? props.cache.url(job.value.id) : '')
 const displayModelName = computed(() => job.value ? videoModelDisplayName(job.value.model, props.modelLabels) : '')
 const canAddToCanvas = computed(() => Boolean(props.canvasEnabled && job.value?.status === 'completed'))
 const canSaveAsset = computed(() => Boolean(props.saveAssetEnabled && job.value?.status === 'completed'))
+const canExtendFrame = computed(() => Boolean(props.allowReuse && job.value?.status === 'completed'))
+const canExtendCurrentFrame = computed(() => Boolean(canExtendFrame.value && url.value && action.value === 'play' && previewable.value && !decodeError.value))
+const extractingFrame = ref(false)
 const canReleaseVideo = computed(() => Boolean(url.value && action.value === 'play'))
 const isDigitalHumanSquareJob = computed(() => Boolean(
   job.value && (
@@ -913,6 +958,44 @@ function reuseCurrent() {
   const trigger = opener
   close()
   emit('reuse', current, trigger)
+}
+
+async function extractFrameAndExtend(which: 'last' | 'current') {
+  const current = job.value
+  if (!current || current.status !== 'completed' || extractingFrame.value) return
+  extractingFrame.value = true
+  error.value = ''
+  let tempUrl = ''
+  const ctrl = new AbortController()
+  try {
+    let sourceUrl = url.value
+    if (!sourceUrl) {
+      const blob = await videoStudio.content(current.id, ctrl.signal)
+      if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('成片超过 300 MB，无法在本机抽帧。')
+      const type = await container(blob)
+      tempUrl = URL.createObjectURL(blob.type === type.mime ? blob : blob.slice(0, blob.size, type.mime))
+      sourceUrl = tempUrl
+    }
+    const position = which === 'current' && player.value && Number.isFinite(player.value.currentTime)
+      ? player.value.currentTime
+      : 'last'
+    const label = which === 'current' && typeof position === 'number'
+      ? `第 ${position.toFixed(1)} 秒画面`
+      : '尾帧'
+    const extracted = await extractVideoFrame({
+      url: sourceUrl,
+      position,
+      filename: `video-${current.id.slice(0, 8)}-${which === 'current' ? 'frame' : 'tail'}.png`,
+    })
+    const trigger = opener
+    close()
+    emit('extendFrame', current, extracted.file, label, trigger)
+  } catch (e) {
+    error.value = e instanceof Error && e.message ? `抽帧失败：${e.message}` : '未能提取视频帧，请先点击加载播放后再试。'
+  } finally {
+    if (tempUrl) URL.revokeObjectURL(tempUrl)
+    extractingFrame.value = false
+  }
 }
 
 function addToCanvas() {

@@ -1,0 +1,525 @@
+<template>
+  <div class="audio-studio">
+    <!-- Frameless Studio Topbar -->
+    <header class="as-header">
+      <div class="as-brand">
+        <span class="as-brand-mark" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        </span>
+        <div class="as-title-block">
+          <h1 class="as-title">音频工坊</h1>
+          <p class="as-sub">AI 完整写歌 · 纯音乐配乐 · 语音合成 · 声纹克隆</p>
+        </div>
+      </div>
+
+      <nav class="as-mode-tabs" role="tablist" aria-label="音频工坊模式">
+        <button
+          type="button"
+          role="tab"
+          class="as-mode-tab"
+          :class="{ 'is-active': activeTab === 'music' }"
+          :aria-selected="activeTab === 'music'"
+          @click="setTab('music')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+          </svg>
+          音乐与写歌
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="as-mode-tab"
+          :class="{ 'is-active': activeTab === 'tts' }"
+          :aria-selected="activeTab === 'tts'"
+          @click="setTab('tts')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+          语音配音
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="as-mode-tab"
+          :class="{ 'is-active': activeTab === 'voice' }"
+          :aria-selected="activeTab === 'voice'"
+          @click="setTab('voice')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12h3m3-6v12m4-9v6m4-11v16m4-10v4" />
+          </svg>
+          声纹克隆
+        </button>
+      </nav>
+
+      <div class="as-header-actions">
+        <span v-if="catalog" class="as-balance-pill">
+          <span>余额</span>
+          <strong>¥{{ Number(catalog.user_balance || 0).toFixed(2) }}</strong>
+        </span>
+        <RouterLink to="/video-studio?mode=digital_human" class="as-ghost-link">数字人</RouterLink>
+        <RouterLink to="/assets" class="as-ghost-link">资产库</RouterLink>
+      </div>
+    </header>
+
+    <div v-if="catalogError" class="as-alert is-error" role="alert">
+      {{ catalogError }}
+      <button type="button" class="as-icon-btn" style="margin-left: 8px" @click="loadCatalog">重试</button>
+    </div>
+
+    <!-- Main 2-column studio -->
+    <div class="as-workspace" :class="{ 'is-rail-collapsed': railCollapsed }">
+      <aside class="as-rail" aria-label="音频创作面板">
+        <div class="as-rail-top">
+          <span class="as-rail-eyebrow">
+            <span class="as-live-dot" aria-hidden="true" />
+            <span>{{ railTitle }}</span>
+          </span>
+          <button type="button" class="as-icon-btn is-ghost" title="收起创作栏" aria-label="收起创作栏" @click="railCollapsed = true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+        </div>
+
+        <AudioMusicPanel
+          v-if="activeTab === 'music'"
+          :catalog="catalog"
+          :initial-sub-mode="initialMusicSubMode"
+          @created="onAudioCreated"
+        />
+
+        <AudioTtsPanel
+          v-else-if="activeTab === 'tts'"
+          :catalog="catalog"
+          :preferred-voice-id="preferredVoiceId"
+          @created="onAudioCreated"
+          @go-voice-clone="setTab('voice')"
+        />
+
+        <AudioVoiceClonePanel
+          v-else
+          :summary="voiceSummary"
+          :summary-loading="voiceSummaryLoading"
+          :summary-error="voiceSummaryError"
+          @enrolled="onVoiceEnrolled"
+          @refresh-summary="loadVoiceData"
+        />
+      </aside>
+
+      <AudioLibraryPanel
+        :active-tab="activeTab"
+        :assets="assets"
+        :assets-loading="assetsLoading"
+        :voices="voices"
+        :voices-loading="voicesLoading"
+        :playing-asset-id="playingAsset?.id ?? null"
+        :is-playing="isPlaying"
+        :play-progress="playProgress"
+        :rail-collapsed="railCollapsed"
+        @toggle-play="togglePlay"
+        @download-asset="downloadAsset"
+        @save-persistent="openSavePersistent"
+        @delete-asset="deleteAsset"
+        @uploaded-asset="onAudioCreated"
+        @refresh-assets="loadAssets"
+        @refresh-voices="loadVoiceData"
+        @use-voice="useVoiceInTts"
+        @expand-rail="railCollapsed = false"
+      />
+    </div>
+
+    <!-- Floating Glass Studio Player Dock -->
+    <div v-if="playingAsset" class="as-player-dock" role="region" aria-label="音频播放器">
+      <button
+        type="button"
+        class="as-dock-cover"
+        :style="{ background: coverGradient(playingAsset) }"
+        :aria-label="isPlaying ? '暂停' : '播放'"
+        @click="toggleDockPlay"
+      >
+        <svg v-if="isPlaying" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
+        </svg>
+        <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M8 5.5v13l11-6.5-11-6.5z" />
+        </svg>
+      </button>
+
+      <div class="as-dock-meta">
+        <span class="as-dock-title">{{ playingAsset.title || '未命名音频' }}</span>
+        <span class="as-dock-sub">{{ playingLoading ? '正在缓冲音频…' : playingError || (playingAsset.model || '音频作品') }}</span>
+      </div>
+
+      <div class="as-dock-scrubber">
+        <span class="as-dock-time">{{ formatClock(currentTime) }}</span>
+        <input
+          type="range"
+          class="as-range"
+          min="0"
+          :max="Math.max(1, duration || 1)"
+          step="0.1"
+          :value="currentTime"
+          aria-label="播放进度"
+          @input="seekTo(($event.target as HTMLInputElement).valueAsNumber)"
+        />
+        <span class="as-dock-time">{{ formatClock(duration) }}</span>
+      </div>
+
+      <button type="button" class="as-icon-btn is-ghost" title="下载音频" aria-label="下载音频" @click="downloadAsset(playingAsset)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" />
+        </svg>
+      </button>
+      <button type="button" class="as-icon-btn is-ghost" title="关闭播放器" aria-label="关闭播放器" @click="stopPlayer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" x2="6" y1="6" y2="18" /><line x1="6" x2="18" y1="6" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <SaveAsPersistentAssetModal
+      :source="saveAssetSource"
+      @close="saveAssetSource = null"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
+import {
+  audioStudioApi,
+  type AudioStudioCatalog,
+  type CanvasAudioAsset,
+} from '@/features/creative-canvas/audioApi'
+import { getApiErrorMessage } from '@/features/creative-canvas/api'
+import {
+  customVoiceStudioApi,
+  resolveCustomVoiceId,
+  type CustomVoiceRecord,
+  type CustomVoiceSummary,
+} from './voiceApi'
+import AudioTtsPanel from './AudioTtsPanel.vue'
+import AudioMusicPanel from './AudioMusicPanel.vue'
+import AudioVoiceClonePanel from './AudioVoiceClonePanel.vue'
+import AudioLibraryPanel from './AudioLibraryPanel.vue'
+import '@/styles/liquid-glass.css'
+import './audioStudio.css'
+
+const route = useRoute()
+const router = useRouter()
+
+type StudioTab = 'music' | 'tts' | 'voice'
+const activeTab = ref<StudioTab>('music')
+const initialMusicSubMode = ref<'bgm' | 'song'>('song')
+const railCollapsed = ref(false)
+const preferredVoiceId = ref('')
+
+const catalog = ref<AudioStudioCatalog | null>(null)
+const catalogError = ref('')
+const assets = ref<CanvasAudioAsset[]>([])
+const assetsLoading = ref(false)
+
+const voiceSummary = ref<CustomVoiceSummary | null>(null)
+const voiceSummaryLoading = ref(false)
+const voiceSummaryError = ref('')
+const voices = ref<CustomVoiceRecord[]>([])
+const voicesLoading = ref(false)
+
+const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
+
+// Single shared audio playback controller
+const playingAsset = ref<CanvasAudioAsset | null>(null)
+const playingLoading = ref(false)
+const playingError = ref('')
+const isPlaying = ref(false)
+const currentTime = ref(0)
+const duration = ref(0)
+const playProgress = computed(() => (duration.value > 0 ? Math.min(1, currentTime.value / duration.value) : 0))
+
+const audioEl = typeof Audio !== 'undefined' ? new Audio() : null
+const blobUrlCache = new Map<string, string>()
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const railTitle = computed(() => {
+  if (activeTab.value === 'music') return 'AI 音乐创作舱'
+  if (activeTab.value === 'voice') return '声学声纹采集舱'
+  return '语音配音台本舱'
+})
+
+const COVER_PALETTES = [
+  'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
+  'linear-gradient(135deg, #6366f1 0%, #ec4899 100%)',
+  'linear-gradient(135deg, #0f766e 0%, #34d399 100%)',
+  'linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)',
+  'linear-gradient(135deg, #d97706 0%, #f43f5e 100%)',
+  'linear-gradient(135deg, #334155 0%, #0ea5e9 100%)',
+] as const
+
+function coverGradient(asset: CanvasAudioAsset): string {
+  const seed = asset.id || asset.title || 'audio'
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  }
+  return COVER_PALETTES[hash % COVER_PALETTES.length]!
+}
+
+function syncTabFromRoute() {
+  const raw = String(Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab || '').toLowerCase()
+  if (raw === 'song') {
+    activeTab.value = 'music'
+    initialMusicSubMode.value = 'song'
+  } else if (raw === 'bgm') {
+    activeTab.value = 'music'
+    initialMusicSubMode.value = 'bgm'
+  } else if (raw === 'music') {
+    activeTab.value = 'music'
+  } else if (raw === 'voice' || raw === 'clone') {
+    activeTab.value = 'voice'
+  } else if (raw === 'tts') {
+    activeTab.value = 'tts'
+  }
+}
+
+function setTab(tab: StudioTab) {
+  activeTab.value = tab
+  void router.replace({ query: { ...route.query, tab } })
+  if (tab === 'voice' && !voiceSummary.value && !voiceSummaryLoading.value) {
+    void loadVoiceData()
+  }
+}
+
+async function loadCatalog() {
+  catalogError.value = ''
+  try {
+    catalog.value = await audioStudioApi.catalog()
+  } catch (err) {
+    catalogError.value = getApiErrorMessage(err, '未能加载音频工坊模型目录，请稍后重试')
+  }
+}
+
+async function loadAssets() {
+  assetsLoading.value = true
+  try {
+    const items = await audioStudioApi.listAssets({ limit: 80 })
+    assets.value = [...items]
+    scheduleInFlightPoll()
+  } finally {
+    assetsLoading.value = false
+  }
+}
+
+async function loadVoiceData() {
+  voiceSummaryLoading.value = true
+  voicesLoading.value = true
+  voiceSummaryError.value = ''
+  try {
+    const [sum, list] = await Promise.all([
+      customVoiceStudioApi.summary(),
+      customVoiceStudioApi.list(),
+    ])
+    voiceSummary.value = sum
+    voices.value = [...list]
+  } catch (err) {
+    voiceSummaryError.value = getApiErrorMessage(err, '读取声纹配额与列表失败')
+  } finally {
+    voiceSummaryLoading.value = false
+    voicesLoading.value = false
+  }
+}
+
+function scheduleInFlightPoll() {
+  const hasPending = assets.value.some(a => a.status === 'pending' || a.status === 'processing')
+  if (!hasPending) {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    return
+  }
+  if (pollTimer) return
+  pollTimer = setInterval(async () => {
+    const pending = assets.value.filter(a => a.status === 'pending' || a.status === 'processing')
+    if (pending.length === 0) {
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      return
+    }
+    try {
+      const latest = await audioStudioApi.listAssets({ limit: 80 })
+      assets.value = [...latest]
+      if (!assets.value.some(a => a.status === 'pending' || a.status === 'processing')) {
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        void loadCatalog()
+      }
+    } catch {
+      /* keep polling on transient network blip */
+    }
+  }, 6000)
+}
+
+function onAudioCreated(asset: CanvasAudioAsset) {
+  const idx = assets.value.findIndex(a => a.id === asset.id)
+  if (idx >= 0) assets.value.splice(idx, 1, asset)
+  else assets.value.unshift(asset)
+  scheduleInFlightPoll()
+  void loadCatalog()
+  if (asset.status === 'completed') {
+    void togglePlay(asset)
+  }
+}
+
+function onVoiceEnrolled(voice: CustomVoiceRecord) {
+  void loadVoiceData()
+  void loadCatalog()
+  const id = resolveCustomVoiceId(voice)
+  if (id) preferredVoiceId.value = id
+}
+
+function useVoiceInTts(voiceId: string) {
+  preferredVoiceId.value = voiceId
+  setTab('tts')
+}
+
+async function getAssetObjectUrl(id: string): Promise<string> {
+  const cached = blobUrlCache.get(id)
+  if (cached) return cached
+  const url = await audioStudioApi.fetchAssetBlobUrl(id)
+  blobUrlCache.set(id, url)
+  return url
+}
+
+async function togglePlay(asset: CanvasAudioAsset) {
+  if (!audioEl || asset.status !== 'completed') return
+  if (playingAsset.value?.id === asset.id) {
+    if (audioEl.paused) {
+      await audioEl.play().catch(() => {})
+    } else {
+      audioEl.pause()
+    }
+    return
+  }
+  playingAsset.value = asset
+  playingLoading.value = true
+  playingError.value = ''
+  currentTime.value = 0
+  duration.value = asset.duration_ms ? asset.duration_ms / 1000 : 0
+  try {
+    const url = await getAssetObjectUrl(asset.id)
+    if (playingAsset.value?.id !== asset.id) return
+    audioEl.src = url
+    await audioEl.play()
+  } catch (err) {
+    playingError.value = getApiErrorMessage(err, '无法加载或播放音频')
+  } finally {
+    playingLoading.value = false
+  }
+}
+
+function toggleDockPlay() {
+  if (!audioEl || !playingAsset.value) return
+  if (audioEl.paused) void audioEl.play().catch(() => {})
+  else audioEl.pause()
+}
+
+function seekTo(sec: number) {
+  if (!audioEl || !Number.isFinite(sec)) return
+  audioEl.currentTime = Math.max(0, Math.min(duration.value || sec, sec))
+}
+
+function stopPlayer() {
+  if (audioEl) {
+    audioEl.pause()
+    audioEl.removeAttribute('src')
+    audioEl.load()
+  }
+  playingAsset.value = null
+  isPlaying.value = false
+  currentTime.value = 0
+  duration.value = 0
+}
+
+async function downloadAsset(asset: CanvasAudioAsset) {
+  try {
+    const blob = await audioStudioApi.fetchAssetBlob(asset.id)
+    const ext = asset.mime_type.includes('wav') ? 'wav' : asset.mime_type.includes('flac') ? 'flac' : asset.mime_type.includes('ogg') ? 'ogg' : 'mp3'
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(asset.title || 'ttapi-audio').replace(/[\\/:*?"<>|]+/g, '_')}.${ext}`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch {
+    /* ignore transient abort */
+  }
+}
+
+function openSavePersistent(asset: CanvasAudioAsset) {
+  if (asset.status !== 'completed') return
+  saveAssetSource.value = {
+    source_kind: 'canvas_audio',
+    source_id: asset.id,
+    title: asset.title || '音频作品',
+  }
+}
+
+async function deleteAsset(asset: CanvasAudioAsset) {
+  if (!window.confirm(`确认删除音频「${asset.title || '未命名音频'}」？`)) return
+  await audioStudioApi.deleteAsset(asset.id)
+  if (playingAsset.value?.id === asset.id) stopPlayer()
+  assets.value = assets.value.filter(a => a.id !== asset.id)
+}
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+if (audioEl) {
+  audioEl.addEventListener('play', () => { isPlaying.value = true })
+  audioEl.addEventListener('pause', () => { isPlaying.value = false })
+  audioEl.addEventListener('ended', () => { isPlaying.value = false })
+  audioEl.addEventListener('timeupdate', () => { currentTime.value = audioEl.currentTime || 0 })
+  audioEl.addEventListener('loadedmetadata', () => {
+    if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+      duration.value = audioEl.duration
+    }
+  })
+}
+
+watch(() => route.query.tab, syncTabFromRoute, { immediate: true })
+
+onMounted(() => {
+  void loadCatalog()
+  void loadAssets()
+  if (activeTab.value === 'voice') {
+    void loadVoiceData()
+  }
+})
+
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  stopPlayer()
+  for (const url of blobUrlCache.values()) {
+    URL.revokeObjectURL(url)
+  }
+  blobUrlCache.clear()
+})
+</script>

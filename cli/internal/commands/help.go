@@ -210,13 +210,20 @@ Examples:
 Subcommands:
   catalog                               List BGM models, preset tags, TTS models, and system voices
   quote [flags]                         Get a zero-charge BGM quote without creating a job
-  generate [flags]                      Generate a BGM track (optionally --wait and --out)
+  generate [flags]                      Generate BGM or a vocal song (--out saves the first take)
   get <asset_id>                        Get BGM asset status and energy analysis
   download <asset_id> --out FILE        Download completed BGM audio file
+
+Instrumental BGM matched to a curated scene style uses the spare pool (1 take).
+Vocals, lyrics, unmatched custom BGM, or --mode custom_dual return A/B takes.
+Use --wait to get sibling_asset_id for the second download.
 
 Examples:
   ttapi bgm catalog --json
   ttapi bgm quote --preset-tag tech-launch --json
+  ttapi bgm quote --instrumental=false --lyrics "Your lyrics" --vocal-gender f --json
+  ttapi bgm generate --instrumental=false --lyrics "Your lyrics" --vocal-gender m --wait --json
+  ttapi bgm download <sibling_asset_id> --out ./take-b.mp3
   ttapi bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
 `
 	ttsHelpText = `Usage:

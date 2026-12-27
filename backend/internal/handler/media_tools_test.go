@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -18,6 +19,44 @@ import (
 )
 
 const toolsPNG = "\x89PNG\r\n\x1a\nfixture"
+
+type upscaleRunner struct {
+	mediaToolsRunner
+	scale int
+}
+
+func (*upscaleRunner) ToolAvailability(string) error { return nil }
+func (u *upscaleRunner) Run(_ context.Context, _ int64, in service.MediaToolsInput) (*service.MediaToolsResult, error) {
+	u.scale = in.Scale
+	return &service.MediaToolsResult{Model: "Real-ESRGAN", InferMS: "123", OutputSize: "16x8", PNG: []byte(toolsPNG), Quota: service.MediaToolsAllowance{Remaining: 9, Limit: 10}}, nil
+}
+
+func TestMediaToolsUpscaleMultipartAndHeaders(t *testing.T) {
+	u := &upscaleRunner{}
+	h := &MediaToolsHandler{svc: u, imageLimit: 1024}
+	r := studioTestRouter()
+	r.POST("/upscale", h.Upscale)
+	for _, bad := range []string{"", "1", "3", "02", "4x"} {
+		require.Equal(t, 400, toolsRequest(t, r, "/upscale", map[string]string{"image": toolsPNG, "scale": bad}).Code)
+	}
+	require.Zero(t, u.scale)
+	for _, scale := range []string{"2", "4"} {
+		fields := map[string]string{"image": toolsPNG}
+		if scale == "4" {
+			fields["scale"] = scale
+		}
+		got := toolsRequest(t, r, "/upscale", fields)
+		require.Equal(t, 200, got.Code)
+		require.Equal(t, scale, fmt.Sprint(u.scale))
+		require.Equal(t, "image/png", got.Header().Get("Content-Type"))
+		require.Equal(t, toolsPNG, got.Body.String())
+		for key, value := range map[string]string{"Scale": scale, "Model": "Real-ESRGAN", "Infer-Ms": "123", "Output-Size": "16x8", "Quota-Remaining": "9", "Quota-Limit": "10"} {
+			name := "X-Media-Tools-" + key
+			require.Equal(t, value, got.Header().Get(name))
+			require.Contains(t, got.Header().Get("Access-Control-Expose-Headers"), name)
+		}
+	}
+}
 
 func toolsRouter(t *testing.T, upstream http.HandlerFunc) *gin.Engine {
 	srv := httptest.NewServer(upstream)

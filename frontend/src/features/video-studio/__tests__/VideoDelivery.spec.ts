@@ -511,7 +511,7 @@ describe('VideoDelivery 与画廊真实视频时长', () => {
     expect(wrapper.get('.vs-inspector-scroll').element.contains(footer.element)).toBe(false)
     expect(wrapper.get('.vs-delivery-body').element.contains(footer.element)).toBe(false)
     const footerButtons = footer.findAll('button')
-    expect(footerButtons.map(b => b.text().trim())).toEqual(['复用参数', '加入画布', '下载成片'])
+    expect(footerButtons.map(b => b.text().trim())).toEqual(['复用参数', '抽尾帧续写', '加入画布', '下载成片'])
     expect(footerButtons[footerButtons.length - 1].classes()).toContain('vs-delivery-download-btn')
 
     // 3. Copy ID lives beside 任务 ID and provides feedback, then resets on job switch
@@ -638,10 +638,10 @@ describe('VideoDelivery 与画廊真实视频时长', () => {
     await nextTick()
     expect(moreTrigger.attributes('aria-expanded')).toBe('true')
     const items = wrapper.findAll('#vs-delivery-more-menu [role="menuitem"]')
-    expect(items.map(i => i.text().trim())).toEqual(['复用参数', '加入画布'])
+    expect(items.map(i => i.text().trim())).toEqual(['复用参数', '抽尾帧续写', '加入画布'])
     expect(document.activeElement).toBe(items[0].element)
 
-    // ArrowDown moves focus to 加入画布
+    // ArrowDown moves focus to 抽尾帧续写
     await wrapper.get('#vs-delivery-more-menu').trigger('keydown', { key: 'ArrowDown' })
     expect(document.activeElement).toBe(items[1].element)
 

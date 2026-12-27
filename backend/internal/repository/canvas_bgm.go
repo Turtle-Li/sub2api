@@ -318,6 +318,9 @@ func (r *canvasAudioAssetRepository) PendingBGMJobs(ctx context.Context, limit i
 }
 
 func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *service.CanvasAudioAsset, spare *service.BGMSpare, token string) (bool, error) {
+	if spare != nil && (a.Metadata == nil || a.Metadata.BGMMode != service.BGMModePresetPool || a.Metadata.PresetTag != spare.PresetTag || b != nil || a.Status != service.CanvasAudioStatusCompleted) {
+		return false, service.ErrAudioAssetInvalid
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

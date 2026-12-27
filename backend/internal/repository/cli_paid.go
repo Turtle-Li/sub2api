@@ -16,6 +16,9 @@ var _ service.CLIResourceStatusReader = (*cliOAuthRepository)(nil)
 // non-acceptance. A separate SELECT gets a fresh READ COMMITTED snapshot even
 // when the INSERT waited on a concurrent uncommitted claimant.
 func (r *cliOAuthRepository) ClaimCLI(ctx context.Context, k service.CLIPaidKey, resource string) (v service.CLIPaidReceipt, owned bool, err error) {
+	if k.Operation == service.WebVoiceEnrollOperation {
+		return r.claimWebVoice(ctx, k, resource)
+	}
 	args := []any{k.UserID, k.GrantID, k.Operation, k.KeyHash}
 	res, err := r.db.ExecContext(ctx, `INSERT INTO cli_idempotency_keys(user_id,grant_id,operation,key_hash,request_hash,status,resource_id) VALUES($1,$2,$3,$4,$5,'in_progress',$6) ON CONFLICT DO NOTHING`, append(args, k.RequestHash, resource)...)
 	if err != nil {
@@ -37,6 +40,9 @@ func (r *cliOAuthRepository) ClaimCLI(ctx context.Context, k service.CLIPaidKey,
 	return v, false, err
 }
 func (r *cliOAuthRepository) FinishCLI(ctx context.Context, k service.CLIPaidKey, v service.CLIPaidReceipt) error {
+	if k.Operation == service.WebVoiceEnrollOperation {
+		return r.finishWebVoice(ctx, k, v)
+	}
 	result, err := r.db.ExecContext(ctx, `UPDATE cli_idempotency_keys SET status=$6,resource_id=$7,response_status=$8,response_body=$9::jsonb,updated_at=NOW() WHERE user_id=$1 AND grant_id=$2 AND operation=$3 AND key_hash=$4 AND request_hash=$5 AND status='in_progress'`, k.UserID, k.GrantID, k.Operation, k.KeyHash, k.RequestHash, v.State, v.Resource, v.Code, string(v.Body))
 	if err != nil {
 		return err

@@ -283,6 +283,41 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 	return audio, voice, nil
 }
 
+// WalletVoiceCloneModels uses the same group, display policy and live provider
+// checks as enrollment. An unavailable pool must not advertise stale models.
+func (s *CreativeCapabilityService) WalletVoiceCloneModels(ctx context.Context, userID int64, w AudioStudioWalletConfig) ([]string, string) {
+	ids := []string{}
+	if s == nil || s.settings == nil || s.keys == nil || s.video == nil || w.GroupID <= 0 {
+		return ids, ""
+	}
+	user, err := s.keys.GetActiveUserByID(ctx, userID)
+	if err != nil {
+		return ids, ""
+	}
+	g, pool, err := s.video.AudioWalletPool(ctx, s.keys, w)
+	if err != nil || !user.CanBindGroup(g.ID, g.IsExclusive) {
+		return ids, ""
+	}
+	snap, err := s.settings.CurrentMediaCatalogueDisplay(ctx)
+	if err != nil {
+		return ids, ""
+	}
+	var candidates []string
+	for _, a := range pool {
+		candidates = append(candidates, audioWalletModelIDs(g, a)...)
+	}
+	slices.Sort(candidates)
+	var entries []CreativeCapabilityModel
+	for _, id := range slices.Compact(candidates) {
+		if !IsDashScopeQwenTTSModel(id) || snap.Models.Model(MediaStudioVoiceClone, id).Disabled || len(s.video.AudioModelPool(ctx, g, pool, id, MediaStudioVoiceClone)) == 0 {
+			continue
+		}
+		ids = append(ids, id)
+		entries = append(entries, CreativeCapabilityModel{ID: id, Delegable: true})
+	}
+	return ids, selectDefaultCapabilityModel(entries, voiceCloneDefaultPriority)
+}
+
 // WalletAudioStudioTTSModels returns the user's audio-wallet TTS models priced with
 // the exact same AudioCharQuote pipeline used by /cli/v1/capabilities and /audio/tts/quote.
 func (s *CreativeCapabilityService) WalletAudioStudioTTSModels(ctx context.Context, u *User) ([]AudioStudioModel, error) {

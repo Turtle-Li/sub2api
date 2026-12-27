@@ -152,7 +152,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 			rate = *v
 		}
 	}
-	amount, currency := .06, "USD"
+	amount, currency := kieDefaultFallbackPriceUSD, "USD"
 	if p.channels != nil {
 		if card := p.channels.GetChannelModelPricing(ctx, group.ID, model); card != nil && card.PerRequestPrice != nil {
 			amount = *card.PerRequestPrice
@@ -235,18 +235,17 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	if len(reqID) > 160 {
 		return nil, ErrAudioAssetInvalid
 	}
-	// Version new hashes so an auto request cannot accidentally replay a new
-	// explicit dual order by falling back to the old equivalent normalization.
-	hash := "v2:" + bgmRequestDigest(r, boardID)
+	// An auto request that now resolves to dual must not match an explicit
+	// v2 dual order unless the original request also resolved to dual in v2.
+	hash := "v3:" + bgmRequestDigest(r, boardID)
 	// Replay before looking at mutable provider configuration or wallet balance.
 	existing, lookupErr := s.bgmStore.FindBGMRequest(ctx, userID, reqID, hash)
 	if errors.Is(lookupErr, ErrBGMIdempotencyConflict) {
-		if prior, err := normalizeBGMRequestForReplay(original, true); err == nil {
-			if replay, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, bgmRequestDigest(prior, boardID)); err != nil || replay != nil {
-				if replay != nil {
-					replay.HydrateMediaContract(time.Now().UTC())
-				}
-				return replay, err
+		for _, prior := range bgmReplayHashes(original, boardID) {
+			replay, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, prior)
+			if replay != nil || (err != nil && !errors.Is(err, ErrBGMIdempotencyConflict)) {
+				existing, lookupErr = replay, err
+				break
 			}
 		}
 	}
@@ -265,7 +264,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	expiry := now.Add(AudioStudioDefaultRetention)
 	inst := r.Instrumental
 	a := &CanvasAudioAsset{ID: uuid.NewString(), UserID: userID, BoardID: boardID, Kind: CanvasAudioKindBGM, Source: CanvasAudioSourceAIBGMGenerated, Title: r.Title, MimeType: "audio/mpeg", Model: r.Model, Status: CanvasAudioStatusProcessing, BillingRequestID: &reqID, CreatedAt: now, UpdatedAt: now, ExpiresAt: &expiry,
-		Metadata: &CanvasAudioMetadata{Model: r.Model, Prompt: r.Prompt, Mood: r.Mood, Instrumental: &inst, ProviderID: kieBGMProviderID, PresetTag: r.PresetTag, BGMMode: r.Mode}}
+		Metadata: &CanvasAudioMetadata{Model: r.Model, Prompt: r.Prompt, Mood: r.Mood, Instrumental: &inst, Lyrics: r.Lyrics, VocalGender: r.VocalGender, ProviderID: kieBGMProviderID, PresetTag: r.PresetTag, BGMMode: r.Mode}}
 	if r.Mode == BGMModeCustomDual {
 		a.Metadata.BatchID = uuid.NewString()
 		a.Metadata.TakeLabel = "A"
@@ -323,6 +322,35 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	return a, nil
 }
 
+// bgmReplayHashes is only used after a request-ID conflict. The historical
+// keyword classifier must never influence pricing, stock or a new reservation.
+func bgmReplayHashes(original BGMGenerationRequest, boardID *string) []string {
+	var hashes []string
+	v2 := original
+	// Reuse field validation/defaults without running today's routing rules.
+	v2.Mode = BGMModeCustomDual
+	mode := BGMModeCustomDual
+	if strings.TrimSpace(original.Mode) != BGMModeCustomDual {
+		mode = BGMModeCustomSingle
+		if original.Instrumental && strings.TrimSpace(original.Lyrics) == "" {
+			if strings.TrimSpace(v2.PresetTag) == "" {
+				v2.PresetTag, _ = ClassifyBGMPresetTag(original.Prompt, original.Mood)
+			}
+			if v2.PresetTag != "" {
+				mode = BGMModePresetPool
+			}
+		}
+	}
+	if prior, err := normalizeBGMRequestForReplay(v2, true); err == nil {
+		prior.Mode = mode
+		hashes = append(hashes, "v2:"+bgmRequestDigest(prior, boardID))
+	}
+	if prior, err := normalizeBGMRequestForReplay(original, true); err == nil {
+		hashes = append(hashes, bgmRequestDigest(prior, boardID))
+	}
+	return hashes
+}
+
 func bgmRequestDigest(r BGMGenerationRequest, boardID *string) string {
 	encoded, _ := json.Marshal(struct {
 		Request BGMGenerationRequest
@@ -367,6 +395,11 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		}
 		if a.Metadata == nil || a.Metadata.UpstreamTask == "" || j.AccountID <= 0 {
 			return a, nil
+		}
+		// Never let non-instrumental, lyrical, or untagged jobs enter the shared spare pool.
+		preset, _ := bgmPreset(a.Metadata.PresetTag)
+		if m := a.Metadata; m.BGMMode == BGMModePresetPool && (m.Instrumental == nil || !*m.Instrumental || m.Lyrics != "" || preset.ID == "") {
+			m.BGMMode, m.BatchID, m.TakeLabel = BGMModeCustomDual, uuid.NewString(), "A"
 		}
 		keepSecond := a.Metadata.BGMMode == BGMModePresetPool || a.Metadata.BGMMode == BGMModeCustomDual
 		takeLimit := 1
@@ -449,7 +482,10 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 							MediaProbe:    other.Metadata.MediaProbe,
 						}).Clone()
 					}
-					spare = &BGMSpare{ID: other.ID, PresetTag: m.PresetTag, Model: other.Model, ProviderID: m.ProviderID, Title: other.Title, Prompt: m.Prompt, StorageKey: other.StorageKey, MimeType: other.MimeType, UpstreamTask: m.UpstreamTask, ByteSize: other.ByteSize, DurationMS: other.DurationMS, IntroMS: m.IntroMS, BuildMS: m.BuildMS, ClimaxMS: m.ClimaxMS, EnergyCurve: m.EnergyCurve, MediaMetadata: spareMeta}
+					spare = &BGMSpare{ID: other.ID, PresetTag: preset.ID, Model: other.Model, ProviderID: m.ProviderID,
+						Title: preset.Label, Prompt: preset.DefaultPrompt, StorageKey: other.StorageKey, MimeType: other.MimeType,
+						ByteSize: other.ByteSize, DurationMS: other.DurationMS, IntroMS: m.IntroMS, BuildMS: m.BuildMS,
+						ClimaxMS: m.ClimaxMS, EnergyCurve: m.EnergyCurve, MediaMetadata: spareMeta}
 				}
 			}
 			// A connection error around COMMIT cannot distinguish success from rollback.

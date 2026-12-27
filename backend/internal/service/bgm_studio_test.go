@@ -15,6 +15,7 @@ type bgmDualPollStore struct {
 	job           BGMJob
 	lease         string
 	first, second *CanvasAudioAsset
+	spare         *BGMSpare
 }
 
 func (s *bgmDualPollStore) AcquireBGMPoll(_ context.Context, id, token string) (*BGMJob, error) {
@@ -33,10 +34,10 @@ func (s *bgmDualPollStore) DeferBGMPoll(_ context.Context, id, token string) err
 }
 
 func (s *bgmDualPollStore) FinishBGM(_ context.Context, a, b *CanvasAudioAsset, spare *BGMSpare, token string) (bool, error) {
-	if token == "" || token != s.lease || a.ID != s.job.AssetID || spare != nil || s.first != nil {
+	if token == "" || token != s.lease || a.ID != s.job.AssetID || (spare != nil && a.Metadata.BGMMode != BGMModePresetPool) || s.first != nil {
 		return false, errors.New("unexpected settlement")
 	}
-	s.first, s.second = a, b
+	s.first, s.second, s.spare = a, b, spare
 	return true, nil
 }
 
@@ -271,6 +272,122 @@ func TestBGMModeUpgradeReplaysLegacyButNotAnExplicitNewDualOrder(t *testing.T) {
 	store.storedHash = "v2:" + store.storedHash
 	_, err = s.submitManagedBGM(t.Context(), 1, nil, "", r)
 	require.ErrorIs(t, err, ErrBGMIdempotencyConflict)
+
+	// Old auto jobs could be pooled by a keyword, or private single takes.
+	p, ok := bgmPreset("gov-grand")
+	require.True(t, ok)
+	v2 := r
+	v2.Model, v2.PresetTag, v2.Mood, v2.Title, v2.Mode = "suno-v6", p.ID, p.Mood, p.Label, BGMModePresetPool
+	store.storedHash = "v2:" + bgmRequestDigest(v2, nil)
+	a, err = s.submitManagedBGM(t.Context(), 1, nil, "", r)
+	require.NoError(t, err)
+	require.Same(t, store.asset, a)
+	r.Prompt = "odd meters"
+	v2 = r
+	v2.Model, v2.Title, v2.Mode = "suno-v6", "背景音乐", BGMModeCustomSingle
+	store.storedHash = "v2:" + bgmRequestDigest(v2, nil)
+	a, err = s.submitManagedBGM(t.Context(), 1, nil, "", r)
+	require.NoError(t, err)
+	require.Same(t, store.asset, a)
+	r.Mode = BGMModeCustomDual
+	_, err = s.submitManagedBGM(t.Context(), 1, nil, "", r)
+	require.ErrorIs(t, err, ErrBGMIdempotencyConflict)
+}
+
+type bgmRoutingStore struct {
+	bgmEarlyExitStore
+	stockReads int
+}
+
+func (s *bgmRoutingStore) BGMSpareTags(context.Context, string) (map[string]bool, error) {
+	s.stockReads++
+	return map[string]bool{}, nil
+}
+
+func TestBGMManagedRoutingAndDelivery(t *testing.T) {
+	preset := audioBGMPresets[0]
+	for _, tc := range []struct {
+		name          string
+		req           BGMGenerationRequest
+		pool, oldPool bool
+	}{
+		{"preset miss", BGMGenerationRequest{Instrumental: true, Prompt: preset.Label}, true, false},
+		{"classified instrumental enters pool", BGMGenerationRequest{Instrumental: true, Prompt: "电商大促带钟声"}, true, false},
+		{"unmatched instrumental gets dual", BGMGenerationRequest{Instrumental: true, Prompt: "rubber ducks with odd meters"}, false, false},
+		{"lyrics only", BGMGenerationRequest{Lyrics: "Verse", VocalGender: "f"}, false, false},
+		{"old vocal pool job forced dual", BGMGenerationRequest{Lyrics: "Verse", PresetTag: preset.ID}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			acc := mockKieBGMAccount(11, 1)
+			acc.GroupIDs = []int64{55}
+			kie := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+			kie.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/api/v1/chat/credit":
+					return bgmMockResponse(r, 200, `{"code":200,"data":80}`), nil
+				case "/api/v1/generate":
+					return bgmMockResponse(r, 200, `{"code":200,"data":{"taskId":"private-task"}}`), nil
+				default:
+					require.Equal(t, "/api/v1/generate/record-info", r.URL.Path)
+					return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[{"audioUrl":"https://media.example.com/a"},{"audioUrl":"https://media.example.com/b"}]}}}`), nil
+				}
+			})}
+			kie.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+				media := make([]byte, 417*2)
+				for _, offset := range []int{0, 417} {
+					copy(media[offset:], []byte{255, 251, 144, 0})
+				}
+				return bgmMockResponse(r, 200, string(media)), nil
+			})}
+			store := &bgmRoutingStore{}
+			s := &AudioStudioService{store: newMemAudioAssetStore(), blobs: newMemAudioBlobStore(), bgmStore: store, bgmPricing: &bgmPricingService{
+				kie: kie, billing: &BillingService{}, users: bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 1}}},
+				groups: bgmPublicGroupRepo{groups: map[int64]*Group{55: {ID: 55, Status: StatusActive, RateMultiplier: 1}}},
+			}}
+			q, err := s.QuoteBGM(ctx, 42, tc.req)
+			require.NoError(t, err)
+			require.False(t, q.SparePoolHit)
+			a, err := s.SubmitBGM(ctx, 42, nil, "private title", tc.req)
+			require.NoError(t, err)
+			require.Equal(t, q.Mode, a.Metadata.BGMMode)
+			if tc.pool {
+				require.Equal(t, BGMModePresetPool, q.Mode)
+				require.Equal(t, 1, q.TakesCount)
+				require.Equal(t, 1, store.stockReads)
+			} else {
+				require.Equal(t, BGMModeCustomDual, q.Mode)
+				require.Equal(t, 2, q.TakesCount)
+				require.Zero(t, store.stockReads)
+			}
+			if tc.oldPool {
+				a.Metadata.BGMMode, a.Metadata.BatchID, a.Metadata.TakeLabel = BGMModePresetPool, "", ""
+			}
+			require.NoError(t, s.store.Create(ctx, a))
+			poll := &bgmDualPollStore{job: BGMJob{AssetID: a.ID, UserID: 42, AccountID: 11, Deadline: time.Now().Add(time.Minute)}}
+			s.bgmStore = poll
+			got, err := s.pollManagedBGM(ctx, a)
+			require.NoError(t, err)
+			require.Equal(t, CanvasAudioStatusCompleted, got.Status)
+			if tc.pool {
+				require.Nil(t, poll.second)
+				require.NotNil(t, poll.spare)
+				require.Equal(t, preset.Label, poll.spare.Title)
+				require.Equal(t, preset.DefaultPrompt, poll.spare.Prompt)
+				require.Empty(t, poll.spare.UpstreamTask)
+				require.Contains(t, poll.spare.StorageKey, "canvas-bgm-spare/"+preset.ID+"/")
+			} else {
+				require.Nil(t, poll.spare)
+				require.NotNil(t, poll.second)
+				require.Equal(t, "A", got.Metadata.TakeLabel)
+				require.Equal(t, "B", poll.second.Metadata.TakeLabel)
+				require.Equal(t, poll.second.ID, got.Metadata.SiblingAssetID)
+				require.Equal(t, got.ID, poll.second.Metadata.SiblingAssetID)
+				require.NotEmpty(t, got.Metadata.BatchID)
+				require.Equal(t, got.Metadata.BatchID, poll.second.Metadata.BatchID)
+			}
+		})
+	}
 }
 
 type bgmPublicUserRepo struct {
@@ -365,7 +482,7 @@ func TestPollManagedBGMRecordsTerminalBillingAmount(t *testing.T) {
 			UserID:    89,
 			Status:    CanvasAudioStatusProcessing,
 			CreatedAt: time.Now().UTC().Add(-30 * time.Second),
-			Metadata:  &CanvasAudioMetadata{BGMMode: BGMModePresetPool, PresetTag: "ambient-zen", UpstreamTask: "task-ok"},
+			Metadata:  &CanvasAudioMetadata{BGMMode: BGMModePresetPool, PresetTag: "ambient-zen", Instrumental: new(true), UpstreamTask: "task-ok"},
 		}
 		require.NoError(t, assets.Create(ctx, a))
 		store := &bgmDualPollStore{
@@ -457,4 +574,41 @@ func TestPollManagedBGMRecordsTerminalBillingAmount(t *testing.T) {
 		require.Equal(t, "CNY", u.Currency)
 		require.Equal(t, MediaActivityRefundFull, u.RefundState)
 	})
+}
+
+func TestBGMPricingDefaultMarkupFallback(t *testing.T) {
+	acc := mockKieBGMAccount(11, 1)
+	acc.GroupIDs = []int64{55}
+	kie := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+
+	catalogModels := kie.CatalogModels(t.Context())
+	require.Len(t, catalogModels, 1)
+	require.InDelta(t, kieDefaultFallbackPriceUSD, catalogModels[0].PricePerRequest, 1e-9)
+	require.Equal(t, "USD", catalogModels[0].Currency)
+
+	usdBilling := &BillingService{}
+	usdBilling.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "USD", USDToCNYRate: 6.75})
+	pricingUSD := &bgmPricingService{
+		kie:     kie,
+		billing: usdBilling,
+		users:   bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 5}}},
+		groups:  bgmPublicGroupRepo{groups: map[int64]*Group{55: {ID: 55, Status: StatusActive, RateMultiplier: 1}}},
+	}
+	_, resUSD, _, err := pricingUSD.price(t.Context(), 42, "suno-v6")
+	require.NoError(t, err)
+	require.Equal(t, "USD", resUSD.Currency)
+	require.InDelta(t, 0.108, resUSD.FullCost, 1e-9)
+
+	cnyBilling := &BillingService{}
+	cnyBilling.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "CNY", USDToCNYRate: 6.75})
+	pricingCNY := &bgmPricingService{
+		kie:     kie,
+		billing: cnyBilling,
+		users:   bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 5}}},
+		groups:  bgmPublicGroupRepo{groups: map[int64]*Group{55: {ID: 55, Status: StatusActive, RateMultiplier: 1}}},
+	}
+	_, resCNY, _, err := pricingCNY.price(t.Context(), 42, "suno-v6")
+	require.NoError(t, err)
+	require.Equal(t, "CNY", resCNY.Currency)
+	require.InDelta(t, 0.729, resCNY.FullCost, 1e-9)
 }

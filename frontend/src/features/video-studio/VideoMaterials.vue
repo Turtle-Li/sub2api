@@ -805,5 +805,30 @@ watch(() => props.source, (nextSource, prevSource) => {
   slots.value = mode.value === 'frames' ? filtered : filtered.filter(a => a !== null)
   spentSource.value = false
 })
-defineExpose({ chooseModel, prepare, reset, ready, materialMode, hasUsableMaterial, hasReferenceVideo, canvasSourceIntact, restoreCanvasSource })
+async function setFirstFrameFile(file: File): Promise<boolean> {
+  if (props.disabled) return false
+  if (canFrame(props.model)) {
+    mode.value = 'frames'
+  } else if (refLimit(props.model, 'image') > 0) {
+    mode.value = 'refs'
+  } else {
+    fileError.value = '当前所选模型不支持携带首帧或参考图，请先切换支持图生视频的模型。'
+    return false
+  }
+  await inspectAndAssign(0, file)
+  return !fileError.value && Boolean(slots.value[0])
+}
+
+async function primaryImageFile(): Promise<File | null> {
+  const first = slots.value.find(item => item && item.kind === 'image') ?? null
+  if (!first) return null
+  if ('file' in first) return first.file
+  const ctrl = new AbortController()
+  const dataUrl = await readImage(first.source, ctrl.signal)
+  const res = await fetch(dataUrl)
+  const blob = await res.blob()
+  return new File([blob], 'first-frame.png', { type: blob.type || 'image/png' })
+}
+
+defineExpose({ chooseModel, prepare, reset, setFirstFrameFile, primaryImageFile, ready, materialMode, hasUsableMaterial, hasReferenceVideo, canvasSourceIntact, restoreCanvasSource })
 </script>
