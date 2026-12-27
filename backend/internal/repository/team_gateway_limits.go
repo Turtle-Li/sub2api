@@ -62,14 +62,56 @@ func teamRuntimeKey(teamID int64, purpose, scope string, scopeID int64) string {
 // PG snapshot). Cache replacement is fenced by the exact period's PG generation;
 // an older reader can never overwrite a more recent settlement. All scopes are
 // checked before writing any reservation, including when they use different caps.
-var teamBudgetScript = redis.NewScript(`
-local op, token = ARGV[1], ARGV[2]
--- Each component fits within Lua's exact integer range, including the full
--- NUMERIC(20,8) range; don't add currency as a binary floating point number.
+// The summary shares its lease key's cluster hash tag. Never convert a
+// NUMERIC(20,8) into a single Lua number. Normalize after each addition.
+const teamBudgetSummaryLua = `
+local scale = 100000000
 local function money(value)
   local whole, frac = string.match(value, '^(%d+)%.(%d%d%d%d%d%d%d%d)$')
+  assert(whole and tonumber(whole) <= 9007199254740991, 'invalid team budget amount')
   return tonumber(whole), tonumber(frac)
 end
+local function add(w, f, dw, df)
+  local frac = f + df
+  local whole = w + dw + math.floor(frac / scale)
+  assert(whole >= 0 and whole <= 9007199254740991, 'team budget sum outside exact range')
+  return whole, frac % scale
+end
+local function save(key, w, f, count, ttl)
+  local summary = key .. ':sum'
+  if count == 0 or ttl == 0 then
+    redis.call('DEL', summary)
+    return
+  end
+  redis.call('HSET', summary, 'sum_whole', string.format('%.0f', w), 'sum_frac', f, 'count', count)
+  if ttl > 0 then redis.call('PEXPIRE', summary, ttl) end
+end
+local function inflight(key, now)
+  local removed = redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+  local count = redis.call('ZCARD', key)
+  if count == 0 then
+    redis.call('DEL', key .. ':sum')
+    return 0, 0, 0
+  end
+  local row = redis.call('HMGET', key .. ':sum', 'sum_whole', 'sum_frac', 'count')
+  local w, f = tonumber(row[1]), tonumber(row[2])
+  if removed == 0 and tonumber(row[3]) == count and w and f and
+     w >= 0 and w <= 9007199254740991 and f >= 0 and f < scale and
+     w == math.floor(w) and f == math.floor(f) then
+    return w, f, count
+  end
+  w, f = 0, 0
+  for _, lease in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    local dw, df = money(string.match(lease, ':([^:]+)$'))
+    w, f = add(w, f, dw, df)
+  end
+  save(key, w, f, count, redis.call('PTTL', key))
+  return w, f, count
+end
+`
+
+var teamBudgetScript = redis.NewScript(teamBudgetSummaryLua + `
+local op, token = ARGV[1], ARGV[2]
 local estimateWhole, estimateFraction = money(ARGV[3])
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
@@ -83,6 +125,7 @@ if op == 'renew' then
   for i=1,n do
     redis.call('ZADD', KEYS[i], 'XX', now+ttl, token)
     redis.call('PEXPIRE', KEYS[i], ttl)
+    redis.call('PEXPIRE', KEYS[i] .. ':sum', ttl)
   end
   return 1
 end
@@ -102,33 +145,38 @@ for i=1,n do
     return -1
   end
 end
-if op == 'release' then
-  for i=1,n do redis.call('ZREM', KEYS[i], token) end
-  return 0
-end
+local totals = {}
 for i=1,n do
-  local capWhole, capFraction = money(ARGV[4+(i-1)*3])
-  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now)
-  local usedWhole, usedFraction = money(committed[i])
-  for _, lease in ipairs(redis.call('ZRANGE', KEYS[i], 0, -1)) do
-    if lease ~= token then
-      local whole, fraction = money(string.match(lease, ':([^:]+)$'))
-      usedWhole = usedWhole + whole
-      usedFraction = usedFraction + fraction
-      if usedWhole > capWhole then return i end
-    end
+  local key = KEYS[i]
+  local w, f, count = inflight(key, now)
+  local present = token ~= '' and redis.call('ZSCORE', key, token)
+  if op == 'release' then
+    if present then w, f = add(w, f, -estimateWhole, -estimateFraction) end
+  else
+    -- The member encodes the exact amount. Re-admitting it only renews
+    -- the expiry and must not count the same reservation twice.
+    if not present then w, f = add(w, f, estimateWhole, estimateFraction) end
+    local capWhole, capFraction = money(ARGV[4+(i-1)*3])
+    local spentWhole, spentFraction = money(committed[i])
+    local usedWhole, usedFraction = add(w, f, spentWhole, spentFraction)
+    if usedWhole > capWhole or (usedWhole == capWhole and
+       (usedFraction > capFraction or (usedFraction == capFraction and token == ''))) then return i end
   end
-  usedWhole = usedWhole + estimateWhole
-  usedFraction = usedFraction + estimateFraction
-  usedWhole = usedWhole + math.floor(usedFraction/100000000)
-  usedFraction = usedFraction%100000000
-  if usedWhole > capWhole or (usedWhole == capWhole and
-     (usedFraction > capFraction or (usedFraction == capFraction and token == ''))) then return i end
+  totals[i] = {w, f, count}
 end
+-- Validate every dimension before changing any reservation.
 if token ~= '' then
   for i=1,n do
-    redis.call('ZADD', KEYS[i], now+ttl, token)
-    redis.call('PEXPIRE', KEYS[i], ttl)
+    local key, row = KEYS[i], totals[i]
+    if op == 'release' then
+      if redis.call('ZREM', key, token) == 1 then
+        save(key, row[1], row[2], row[3]-1, redis.call('PTTL', key))
+      end
+    else
+      local added = redis.call('ZADD', key, now+ttl, token)
+      redis.call('PEXPIRE', key, ttl)
+      save(key, row[1], row[2], row[3]+added, ttl)
+    end
   end
 end
 return 0`)
@@ -171,26 +219,13 @@ func (c *billingCache) ReleaseTeamBudget(ctx context.Context, teamID int64, dims
 	return teamBudgetScript.Run(ctx, c.rdb, keys, args...).Err()
 }
 
-var teamBudgetInflightReadScript = redis.NewScript(`
+var teamBudgetInflightReadScript = redis.NewScript(teamBudgetSummaryLua + `
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 local out = {}
 for i, key in ipairs(KEYS) do
-  redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
-  local whole, frac = 0, 0
-  for _, lease in ipairs(redis.call('ZRANGE', key, 0, -1)) do
-    local amt = string.match(lease, ':([^:]+)$')
-    if amt then
-      local w, f = string.match(amt, '^(%d+)%.(%d%d%d%d%d%d%d%d)$')
-      if w and f then
-        whole = whole + tonumber(w)
-        frac = frac + tonumber(f)
-      end
-    end
-  end
-  whole = whole + math.floor(frac / 100000000)
-  frac = frac % 100000000
-  out[i] = string.format('%d.%08d', whole, frac)
+  local whole, frac = inflight(key, now)
+  out[i] = string.format('%.0f.%08d', whole, frac)
 end
 return out`)
 

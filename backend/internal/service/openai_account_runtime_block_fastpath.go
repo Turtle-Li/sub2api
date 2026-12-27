@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -333,8 +334,26 @@ func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccountWithRespons
 	if s.isOpenAIAccountRuntimeBlocked(account) {
 		return false
 	}
-	return s.openAIOAuth429RetryWindowActive(account)
+	if !s.openAIOAuth429RetryWindowActive(account) {
+		return false
+	}
+	// Reserve at most one recovery probe per account in each minimum
+	// backoff interval. Other requests may fail over normally. Do not gate
+	// ShouldRetryOpenAIOAuth429: it decides persistence, not replay.
+	key := openAIOAuth429ProbeKey{s, account.ID}
+	if _, busy := openAIOAuth429Probes.LoadOrStore(key, struct{}{}); busy {
+		return false
+	}
+	time.AfterFunc(openAIOAuth429RetryDelay*4/5, func() { openAIOAuth429Probes.Delete(key) })
+	return true
 }
+
+type openAIOAuth429ProbeKey struct {
+	gateway   *OpenAIGatewayService
+	accountID int64
+}
+
+var openAIOAuth429Probes sync.Map
 
 // ShouldRetryOpenAIOAuth429 lets RateLimitService defer persistent account
 // cooldown until the gateway's same-account retry window is exhausted.
@@ -378,22 +397,36 @@ func (s *OpenAIGatewayService) openAIOAuth429RetryDeadline(account *Account) tim
 	return startedAt.Add(openAIOAuth429RetryWindow)
 }
 
+// Keep the nominal Retry-After in the error for classification and logging.
+// The shared HTTP/WS wait path applies jitter only once a probe is admitted.
 func openAIOAuth429SameAccountRetryDelay(headers http.Header, deadline time.Time) time.Duration {
 	delay := openAIOAuth429RetryDelay
 	now := time.Now()
 	if resetAt := parseRetryAfterResetTime(headers, now); resetAt != nil && resetAt.After(now) {
 		delay = resetAt.Sub(now)
 	}
-	if delay > openAIOAuth429MaxRetryDelay {
-		delay = openAIOAuth429MaxRetryDelay
+	return boundedOpenAIOAuth429Delay(delay, deadline)
+}
+
+// OpenAIOAuth429ProbeDelay disperses actual retry times without changing the
+// provider's advertised delay on UpstreamFailoverError.
+func OpenAIOAuth429ProbeDelay(delay time.Duration, deadline time.Time) time.Duration {
+	if delay <= 0 {
+		delay = openAIOAuth429RetryDelay
 	}
-	if remaining := time.Until(deadline); !deadline.IsZero() && delay > remaining {
-		delay = remaining
+	delay = min(delay, openAIOAuth429MaxRetryDelay)
+	spread := delay / 5
+	return boundedOpenAIOAuth429Delay(delay-spread+rand.N(2*spread+1), deadline)
+}
+
+func boundedOpenAIOAuth429Delay(delay time.Duration, deadline time.Time) time.Duration {
+	if !deadline.IsZero() {
+		delay = min(delay, time.Until(deadline))
 	}
-	if delay < 0 {
+	if delay <= 0 {
 		return 0
 	}
-	return delay
+	return min(delay, openAIOAuth429MaxRetryDelay)
 }
 
 func (s *OpenAIGatewayService) BlockAccountScheduling(account *Account, until time.Time, reason string) {

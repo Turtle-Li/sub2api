@@ -19,6 +19,21 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Only use this guard when the streaming first-output deadline is disabled.
+// Stop it as soon as Do returns so response bodies have no extra deadline.
+func (s *OpenAIGatewayService) openAIHeaderWaitTimeout() time.Duration {
+	if s != nil && s.cfg != nil {
+		cfg := &s.cfg.Gateway
+		if cfg.OpenAIResponseHeaderTimeout > 0 {
+			return time.Duration(cfg.OpenAIResponseHeaderTimeout) * time.Second
+		}
+		if cfg.ResponseHeaderTimeout > 0 {
+			return time.Duration(cfg.ResponseHeaderTimeout) * time.Second
+		}
+	}
+	return 300 * time.Second
+}
+
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
 	if !s.openAIStandbyAllows(account) {
@@ -1213,6 +1228,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			upstreamCtx, headerGuard = newOpenAIFirstOutputHeaderGuard(
 				upstreamCtx, releaseUpstreamCtx, startTime.Add(firstOutputTimeout),
 			)
+		} else if account.Platform == PlatformOpenAI {
+			upstreamCtx, headerGuard = newOpenAIFirstOutputHeaderGuard(
+				upstreamCtx, releaseUpstreamCtx, time.Now().Add(s.openAIHeaderWaitTimeout()),
+			)
 		}
 		syncOpenAIResponsesInstructionsEchoRaw(c, requestView.HasInstructions, requestView.InstructionsRaw)
 		upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, body, token, reqStream, promptCacheKey, isCodexCLI)
@@ -1268,6 +1287,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				_ = resp.Body.Close()
 			}
 			headerGuard.close()
+			if firstOutputTimeout == 0 {
+				if openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) {
+					return nil, err
+				}
+				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, context.DeadlineExceeded, false)
+			}
 			return nil, s.newOpenAIFirstOutputTimeoutError(
 				ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
 				startTime, originalModel, reasoningEffortValue,

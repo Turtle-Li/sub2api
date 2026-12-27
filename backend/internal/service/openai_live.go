@@ -12,10 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	coderws "github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
@@ -246,7 +250,12 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			return nil, fmt.Errorf("save live call mapping: %w", saveErr)
 		}
 		created.Account = account
-		go s.observeLiveCall(record)
+		if !s.startLiveObserver(ctx, record) {
+			if err := s.finalizeLiveCallOnShutdown(store, record, "", LiveControllerPending, "", nil); err != nil {
+				return nil, errors.Join(ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, err)
+			}
+			return nil, ErrLiveServerShuttingDown
+		}
 		return created, nil
 	}
 	if lastErr != nil {
@@ -799,7 +808,7 @@ func (s *OpenAIGatewayService) handoffOrFinalizeLiveSideband(
 	}
 
 	// Record is confirmed pending: atomically gate observer spawn under wsDrain.mu.
-	if !trySpawnLiveObserver(ctx, func() { go s.observeLiveCall(record) }) {
+	if !s.startLiveObserver(ctx, record) {
 		closeUpstream()
 		if finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerPending, "", nil); finErr != nil {
 			return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
@@ -1066,6 +1075,128 @@ func (s *OpenAIGatewayService) runLiveController(
 	}
 }
 
+// Observers outlive their creating HTTP request. Keep a separate lifetime for
+// each gateway, without retaining retired gateways in the process registry.
+type liveObserverGroup struct {
+	mu       sync.Mutex
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	done     chan struct{}
+	watching bool
+	active   int
+	err      error
+}
+
+var liveObserverGroups sync.Map // weak.Pointer[OpenAIGatewayService] -> *liveObserverGroup
+
+func (s *OpenAIGatewayService) liveObservers() *liveObserverGroup {
+	key := weak.Make(s)
+	if g, ok := liveObserverGroups.Load(key); ok {
+		return g.(*liveObserverGroup)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	group := &liveObserverGroup{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	if g, loaded := liveObserverGroups.LoadOrStore(key, group); loaded {
+		cancel()
+		return g.(*liveObserverGroup)
+	}
+	runtime.AddCleanup(s, func(key weak.Pointer[OpenAIGatewayService]) {
+		liveObserverGroups.Delete(key)
+	}, key)
+	return group
+}
+
+// stop closes admission under the same lock as Add. Concurrent callers wait
+// on the same completion instead of starting a new waiter for each timeout.
+func (g *liveObserverGroup) stop() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ctx.Err() != nil {
+		return
+	}
+	g.cancel()
+	go func() { g.wg.Wait(); close(g.done) }()
+}
+
+// StopLiveObservers cancels Redis, dial, read and retry waits, then joins the
+// observers after their bounded, owner-fenced settlement.
+func (s *OpenAIGatewayService) StopLiveObservers(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	g := s.liveObservers()
+	g.stop()
+	select {
+	case <-g.done:
+		return g.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Both service-stop and blue/green shutdown call drain.Begin. Watch that
+// process flag once per active gateway, even for HTTP-created observers that
+// have no WebSocket shutdown channel.
+func (g *liveObserverGroup) watchDrain() {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-ticker.C:
+			if drain.Draining() {
+				g.stop()
+				return
+			}
+			g.mu.Lock()
+			if g.active == 0 {
+				g.watching = false
+				g.mu.Unlock()
+				return
+			}
+			g.mu.Unlock()
+		}
+	}
+}
+
+func (s *OpenAIGatewayService) startLiveObserver(parent context.Context, record *LiveCallRecord) bool {
+	g := s.liveObservers()
+	started := false
+	return trySpawnLiveObserver(parent, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.ctx.Err() != nil || drain.Draining() {
+			return
+		}
+		if !g.watching {
+			g.watching = true
+			go g.watchDrain()
+		}
+		g.active++
+		g.wg.Add(1)
+		started = true
+		shutdown := liveShutdownChannel(parent)
+		go func() {
+			defer g.wg.Done()
+			defer func() { g.mu.Lock(); g.active--; g.mu.Unlock() }()
+			if shutdown != nil {
+				done := make(chan struct{})
+				defer close(done)
+				go func() {
+					select {
+					case <-shutdown:
+						g.stop()
+					case <-done:
+					}
+				}()
+			}
+			s.observeLiveCall(record)
+		}()
+	}) && started
+}
+
 func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 	if record == nil {
 		return
@@ -1075,20 +1206,39 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 		return
 	}
 	owner := uuid.NewString()
-	claimed, claimErr := store.ClaimLiveController(context.Background(), record.CallHash, LiveControllerObserver, owner)
+	group := s.liveObservers()
+	ctx := group.ctx
+	claimCtx, cancel := context.WithTimeout(ctx, liveRedisOperationTimeout)
+	claimed, claimErr := store.ClaimLiveController(claimCtx, record.CallHash, LiveControllerObserver, owner)
+	cancel()
+	if !claimed && claimErr == nil {
+		return
+	}
+	// A cancelled claim may have committed. Fence cleanup by the observer's
+	// exact owner and never close a proxy that has taken over the session.
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		if err := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerObserver, owner, nil); err != nil {
+			group.mu.Lock()
+			group.err = errors.Join(group.err, ErrLiveFinalizeFailed, err)
+			group.mu.Unlock()
+			logger.LegacyPrintf("service.openai_live", "Live observer shutdown settlement failed: %v", err)
+		}
+	}()
 	if claimErr != nil {
 		// store 报错时无法确认控制权归属，不能静默退出：若 claim 实际已生效而
 		// observer 消失，租约与 usage log 都会丢。兜底 finalize 是幂等的，即使
 		// 控制权在他人手上也只会在到期后落一次库。
-		s.finalizeLiveCallAfterExpiry(record)
-		return
-	}
-	if !claimed {
+		s.finalizeLiveCallAfterExpiry(ctx, record)
 		return
 	}
 	storeErrStreak := 0
-	for {
-		latest, getErr := store.GetLiveCall(context.Background(), record.CallHash)
+	for ctx.Err() == nil {
+		readCtx, cancel := context.WithTimeout(ctx, liveRedisOperationTimeout)
+		latest, getErr := store.GetLiveCall(readCtx, record.CallHash)
+		cancel()
 		if getErr != nil {
 			// 记录已被清理（closed TTL 到期）不是故障，直接退出。
 			if errors.Is(getErr, ErrLiveCallNotFound) {
@@ -1098,22 +1248,23 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			// record.ExpiresAt 兜底 finalize，保证 usage log 与租约释放不丢。
 			storeErrStreak++
 			if storeErrStreak >= liveObserverStoreRetryLimit {
-				s.finalizeLiveCallAfterExpiry(record)
+				s.finalizeLiveCallAfterExpiry(ctx, record)
 				return
 			}
-			time.Sleep(liveObserverStoreRetryInterval)
+			if !waitLiveObserver(ctx, liveObserverStoreRetryInterval) {
+				return
+			}
 			continue
 		}
 		storeErrStreak = 0
 		record = latest
-		if record.Controller != LiveControllerObserver {
+		if record.Controller != LiveControllerObserver || (record.ControllerOwner != "" && record.ControllerOwner != owner) {
 			return
 		}
 		if !time.Now().Before(record.ExpiresAt) {
 			s.finalizeLiveCall(record)
 			return
 		}
-		ctx := context.Background()
 		upstream, dialErr := s.PrepareLiveSidebandDial(ctx, record)(ctx)
 		if dialErr != nil {
 			if !s.waitForLiveObserverRetry(record) {
@@ -1122,7 +1273,9 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			continue
 		}
 		runErr := s.runLiveObserverConnection(record, upstream)
-		_ = upstream.Close()
+		if ctx.Err() != nil {
+			return
+		}
 		if errors.Is(runErr, ErrLiveControllerChanged) {
 			return
 		}
@@ -1137,11 +1290,17 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 }
 
 func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord, upstream liveFrameConn) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(s.liveObservers().ctx)
+	readerDone := make(chan struct{})
+	defer func() {
+		cancel()
+		closeLiveUpstreamNow(upstream)
+		<-readerDone
+	}()
 	frameCh := make(chan []byte, 1)
 	errCh := make(chan error, 1)
 	go func() {
+		defer close(readerDone)
 		for {
 			messageType, payload, err := upstream.ReadFrame(ctx)
 			if err != nil {
@@ -1162,7 +1321,8 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 	}()
 	refreshTicker := time.NewTicker(liveLeaseRefreshInterval)
 	defer refreshTicker.Stop()
-	controllerTicker := time.NewTicker(liveObserverPollInterval)
+	pollInterval := liveObserverPollInterval
+	controllerTicker := time.NewTicker(pollInterval)
 	defer controllerTicker.Stop()
 	maxTimer := time.NewTimer(time.Until(record.ExpiresAt))
 	defer maxTimer.Stop()
@@ -1176,20 +1336,26 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 			}
 		case err := <-errCh:
 			return err
+		case <-ctx.Done():
+			return ErrLiveServerShuttingDown
 		case <-controllerTicker.C:
-			controller, err := store.GetLiveController(context.Background(), record.CallHash)
+			readCtx, release := context.WithTimeout(ctx, liveRedisOperationTimeout)
+			controller, err := store.GetLiveController(readCtx, record.CallHash)
+			release()
 			if err != nil {
 				return err
 			}
 			if controller != LiveControllerObserver {
 				return ErrLiveControllerChanged
 			}
+			pollInterval = min(2*pollInterval, time.Second)
+			controllerTicker.Reset(pollInterval)
 		case <-refreshTicker.C:
-			if !s.refreshLiveLease(record) {
+			if !s.refreshLiveLeaseContext(ctx, record) {
 				return ErrLiveUnavailable
 			}
 		case <-maxTimer.C:
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			closeCtx, closeCancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = upstream.WriteFrame(closeCtx, coderws.MessageText, []byte(`{"type":"session.close"}`))
 			closeCancel()
 			return context.DeadlineExceeded
@@ -1197,15 +1363,29 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 	}
 }
 
-func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) bool {
-	timer := time.NewTimer(time.Second)
+func waitLiveObserver(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
-	<-timer.C
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) bool {
+	ctx := s.liveObservers().ctx
+	if !waitLiveObserver(ctx, time.Second) {
+		return false
+	}
 	store, err := s.liveStore()
 	if err != nil {
 		return false
 	}
-	controller, getErr := store.GetLiveController(context.Background(), record.CallHash)
+	readCtx, cancel := context.WithTimeout(ctx, liveRedisOperationTimeout)
+	defer cancel()
+	controller, getErr := store.GetLiveController(readCtx, record.CallHash)
 	if getErr != nil && !errors.Is(getErr, ErrLiveCallNotFound) {
 		// store 报错不等于控制权被接管：返回 true 交回 observeLiveCall 循环顶部，
 		// 由它对 store 故障做有限次重试与 ExpiresAt 兜底 finalize。在这里返回
@@ -1220,18 +1400,13 @@ func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) 
 // finalizeLiveCallAfterExpiry 是 store 持续报错、observer 无法继续观察时的兜底：
 // 等到会话最长时限 ExpiresAt 再 finalize，保证 usage log 与租约释放最迟在会话到期
 // 时完成。MarkLiveCallClosed 的 first 语义保证与其他恢复路径不会重复落库。
-func (s *OpenAIGatewayService) finalizeLiveCallAfterExpiry(record *LiveCallRecord) {
+func (s *OpenAIGatewayService) finalizeLiveCallAfterExpiry(ctx context.Context, record *LiveCallRecord) {
 	if record == nil {
 		return
 	}
-	if wait := time.Until(record.ExpiresAt); wait > 0 {
-		time.Sleep(wait)
+	if waitLiveObserver(ctx, time.Until(record.ExpiresAt)) {
+		s.finalizeLiveCall(record)
 	}
-	s.finalizeLiveCall(record)
-}
-
-func (s *OpenAIGatewayService) refreshLiveLease(record *LiveCallRecord) bool {
-	return s.refreshLiveLeaseContext(context.Background(), record)
 }
 
 // refreshLiveLeaseContext bounds each in-flight lease refresh by

@@ -20,11 +20,14 @@ type dashboardAggregationRepository struct {
 	clock func() time.Time
 }
 
-const usageLogsCleanupBatchSize = 10000
+const usageLogsCleanupBatchSize = 1500
+const dashboardCleanupMaxBatches = 8
+
+var errDashboardCleanupIncomplete = errors.New("dashboard retention batch limit reached")
 
 // usageLogsPartitionDropLockTimeout 限定删除分区时等待父表锁的时长。
 const usageLogsPartitionDropLockTimeout = 3 * time.Second
-const usageBillingDedupCleanupBatchSize = 10000
+const usageBillingDedupCleanupBatchSize = 1500
 
 // NewDashboardAggregationRepository 创建仪表盘预聚合仓储。
 func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregationRepository {
@@ -252,7 +255,10 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 }
 
 func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Context, cutoff time.Time) error {
-	for {
+	for range dashboardCleanupMaxBatches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		res, err := r.sql.ExecContext(ctx, `
 			WITH victims AS (
 				SELECT tableoid, ctid
@@ -272,13 +278,17 @@ func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Con
 			return err
 		}
 		if affected < usageLogsCleanupBatchSize {
-			return nil
+			return ctx.Err()
 		}
 	}
+	return errDashboardCleanupIncomplete
 }
 
 func (r *dashboardAggregationRepository) CleanupUsageBillingDedup(ctx context.Context, cutoff time.Time) error {
-	for {
+	for range dashboardCleanupMaxBatches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		res, err := r.sql.ExecContext(ctx, `
 			WITH victims AS (
 				SELECT ctid, request_id, api_key_id, request_fingerprint, created_at
@@ -302,9 +312,10 @@ func (r *dashboardAggregationRepository) CleanupUsageBillingDedup(ctx context.Co
 			return err
 		}
 		if affected < usageBillingDedupCleanupBatchSize {
-			return nil
+			return ctx.Err()
 		}
 	}
+	return errDashboardCleanupIncomplete
 }
 
 func (r *dashboardAggregationRepository) EnsureUsageLogsPartitions(ctx context.Context, now time.Time) error {

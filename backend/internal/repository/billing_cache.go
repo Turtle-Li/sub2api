@@ -119,12 +119,15 @@ const (
 
 var (
 	deductBalanceScript = redis.NewScript(`
-		local current = redis.call('GET', KEYS[1])
-		if current == false then
-			return 0
+		-- Invalidate both generations even on a miss: a DB read may be in flight.
+		redis.call('SET', KEYS[3], ARGV[2], 'EX', ARGV[3])
+		redis.call('SET', KEYS[4], ARGV[2], 'EX', ARGV[3])
+		for i=1,2 do
+			local current = redis.call('GET', KEYS[i])
+			if current then
+				redis.call('SET', KEYS[i], tonumber(current) - tonumber(ARGV[1]), 'KEEPTTL')
+			end
 		end
-		local newVal = tonumber(current) - tonumber(ARGV[1])
-		redis.call('SET', KEYS[1], newVal, 'KEEPTTL')
 		return 1
 	`)
 
@@ -353,8 +356,10 @@ func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amou
 	if c.bypassCurrencyCache() {
 		return nil
 	}
-	key := billingBalanceKey(userID)
-	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount).Result()
+	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{
+		billingBalanceKey(userID), billingBalanceV2Key(userID),
+		billingBalanceFenceKey(userID), billingBalanceV2FenceKey(userID),
+	}, amount, uuid.NewString(), int(billingBalanceFenceTTL.Seconds())).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		log.Printf("Warning: deduct balance cache failed for user %d: %v", userID, err)
 		return err

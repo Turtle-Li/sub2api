@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+type ordinaryPaidFallbackCandidateReader interface {
+	ListOrdinaryPaidFallbackCandidatesByGroup(context.Context, int64) ([]Account, error)
+}
+
+func ordinaryPaidFallbackCandidates(ctx context.Context, repo AccountRepository, groupID int64) ([]Account, error) {
+	if reader, ok := repo.(ordinaryPaidFallbackCandidateReader); ok {
+		return reader.ListOrdinaryPaidFallbackCandidatesByGroup(ctx, groupID)
+	}
+	return repo.ListAllWithFilters(ctx, "", "", "", "", groupID, "")
+}
+
 func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	ctx context.Context, groupID *int64, previousResponseID, sessionHash, requestedModel string,
 	excludedIDs map[int64]struct{}, requiredTransport OpenAIUpstreamTransport,
@@ -80,7 +91,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, groupID)
 	ctx = s.withOpenAIProfitControlGate(ctx, groupID)
 	req := OpenAIAccountScheduleRequest{GroupID: groupID, Platform: platform, RequestedModel: requestedModel, ExcludedIDs: excludedIDs, RequiredTransport: requiredTransport, RequiredCapability: requiredCapability, RequiredImageCapability: requiredImageCapability}
-	if !s.ordinaryPoolUnavailableForPaidFallback(ctx, req) {
+	if !s.ordinaryPoolUnavailableWithSettings(ctx, req) {
 		return selection, decision, err
 	}
 	keyID, _ := ctx.Value(paidFallbackAPIKeyKey{}).(int64)
@@ -100,16 +111,22 @@ func (s *OpenAIGatewayService) ordinaryPoolUnavailableForPaidFallback(ctx contex
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, req.GroupID)
 	ctx = s.withOpenAIProfitControlGate(ctx, req.GroupID)
+	return s.ordinaryPoolUnavailableWithSettings(ctx, req)
+}
+
+func (s *OpenAIGatewayService) ordinaryPoolUnavailableWithSettings(ctx context.Context, req OpenAIAccountScheduleRequest) bool {
 	if s.accountRepo == nil || req.GroupID == nil || s.checkChannelPricingRestriction(ctx, req.GroupID, req.RequestedModel) {
 		return false
 	}
 	// Authentication failures persist StatusError before the retry; ListByGroup
 	// returns active accounts only and would hide the failure that admits reserves.
-	accounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", *req.GroupID, "")
+	accounts, err := ordinaryPaidFallbackCandidates(ctx, s.accountRepo, *req.GroupID)
 	if err != nil {
 		return false
 	}
 	scheduler := &defaultOpenAIAccountScheduler{service: s}
+	requirePrivacy := s.openAIGroupRequiresPrivacySet(ctx, req.GroupID)
+	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, req.GroupID)
 	hasFailure := false
 	for i := range accounts {
 		account := &accounts[i]
@@ -126,10 +143,10 @@ func (s *OpenAIGatewayService) ordinaryPoolUnavailableForPaidFallback(ctx contex
 			!scheduler.isAccountTransportCompatible(account, req.RequiredTransport) {
 			continue
 		}
-		if s.openAIGroupRequiresPrivacySet(ctx, req.GroupID) && !account.IsPrivacySet() {
+		if requirePrivacy && !account.IsPrivacySet() {
 			continue
 		}
-		if s.needsUpstreamChannelRestrictionCheck(ctx, req.GroupID) && s.isUpstreamModelRestrictedByChannel(ctx, *req.GroupID, account, req.RequestedModel, false) {
+		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *req.GroupID, account, req.RequestedModel, false) {
 			continue
 		}
 		if vetoed, _ := openAIProfitControlVetoReason(ctx, account); vetoed {

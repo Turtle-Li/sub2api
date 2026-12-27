@@ -87,16 +87,64 @@ const (
 //     - 仅当全局契约键存在且匹配本机 ttl 且槽位键无过期时间（TTL < 0）时，才按 score <= now - ttl 裁剪；
 //  4. expireMonotonic 确保任何写路径只能延长而不能缩短现有槽位键的 EXPIRE。
 const luaPruneSlotsHelper = `
+	local function expireMonotonic(key, ttl)
+		local cur = tonumber(redis.call('TTL', key))
+		if cur == nil or cur < ttl then
+			redis.call('EXPIRE', key, ttl)
+		end
+	end
+	-- An older node can retime a slot without updating expz or changing its
+	-- cardinality. Check the oldest score (including a backwards retime) and
+	-- the latest insert (including a legacy ZREM + ZADD with an orphan hash).
+	local function indexedSlotMatches(slotKey, expKey, index, rank)
+		local row = redis.call('ZRANGE', slotKey, rank, rank, 'WITHSCORES')
+		local ttl = tonumber(redis.call('HGET', expKey, row[1]))
+		return ttl and tonumber(row[2]) + ttl == tonumber(redis.call('ZSCORE', index, row[1]))
+	end
 	local function verifyAndPruneSlots(slotKey, expKey, contractKey, epochKey, now, ttl)
 		local rawContract = redis.call('GET', contractKey)
 		if rawContract ~= false and tonumber(rawContract) ~= ttl then
 			return nil, false, 'ERR_CLUSTER_SLOT_TTL_MISMATCH: redis namespace expects ' .. rawContract .. 's, local process configured ' .. tostring(ttl) .. 's'
 		end
 		local contractMatched = (rawContract ~= false and tonumber(rawContract) == ttl)
-		local hasExpHash = (redis.call('EXISTS', expKey) == 1)
-		local slotRemPTTL = tonumber(redis.call('PTTL', slotKey))
-		local members = redis.call('ZRANGE', slotKey, 0, -1, 'WITHSCORES')
+		local index = slotKey .. ':expz'
+		local count = redis.call('ZCARD', slotKey)
+		if count == 0 then
+			redis.call('DEL', expKey, index)
+			return 0, false, nil
+		end
+		local versioned = redis.call('HLEN', expKey)
 		local removed = 0
+		if count == versioned and count == redis.call('ZCARD', index)
+			and indexedSlotMatches(slotKey, expKey, index, 0)
+			and (count == 1 or indexedSlotMatches(slotKey, expKey, index, -1)) then
+			-- Old writers can refresh without updating the index. Never prune
+			-- solely on its score, even when all cardinalities still match.
+			local consistent = true
+			for _, member in ipairs(redis.call('ZRANGEBYSCORE', index, '-inf', now)) do
+				local score = tonumber(redis.call('ZSCORE', slotKey, member))
+				local writerTTL = tonumber(redis.call('HGET', expKey, member))
+				if not score or not writerTTL then
+					consistent = false
+					break
+				elseif score + writerTTL <= now then
+					redis.call('ZREM', slotKey, member)
+					redis.call('HDEL', expKey, member)
+					redis.call('ZREM', index, member)
+					removed = removed + 1
+				else
+					redis.call('ZADD', index, score + writerTTL, member)
+				end
+			end
+			if consistent then return removed, false, nil end
+		end
+		-- A missing index, old node or orphan hash field forces the legacy
+		-- scan. Index only survivors with an authoritative writer TTL.
+		local hasExpHash = versioned > 0
+		local slotRemPTTL = tonumber(redis.call('PTTL', slotKey))
+		local indexRemPTTL = tonumber(redis.call('PTTL', index))
+		local members = redis.call('ZRANGE', slotKey, 0, -1, 'WITHSCORES')
+		redis.call('DEL', index)
 		local hasUnversioned = false
 		for i = 1, #members, 2 do
 			local member = members[i]
@@ -124,19 +172,26 @@ const luaPruneSlotsHelper = `
 				removed = removed + 1
 			elseif rawWriterTTL == false then
 				hasUnversioned = true
+			elseif tonumber(rawWriterTTL) and score then
+				redis.call('ZADD', index, score + tonumber(rawWriterTTL), member)
 			end
 		end
 		if redis.call('ZCARD', slotKey) == 0 then
-			redis.call('DEL', expKey)
+			redis.call('DEL', expKey, index)
 			hasUnversioned = false
+		else
+			expireMonotonic(index, math.max(ttl, math.ceil(math.max(slotRemPTTL, indexRemPTTL) / 1000)))
+			-- A legacy ZREM may leave orphan :exp fields. Remove only those
+			-- with no matching slot so the next call can use the fast path.
+			if redis.call('HLEN', expKey) > redis.call('ZCARD', index) then
+				for _, member in ipairs(redis.call('HKEYS', expKey)) do
+					if not redis.call('ZSCORE', slotKey, member) then
+						redis.call('HDEL', expKey, member)
+					end
+				end
+			end
 		end
 		return removed, hasUnversioned, nil
-	end
-	local function expireMonotonic(key, ttl)
-		local cur = tonumber(redis.call('TTL', key))
-		if cur == nil or cur < ttl then
-			redis.call('EXPIRE', key, ttl)
-		end
 	end
 	-- R7-M1 / R8-M1 / R9-M1 / R10-M1: before extending slotKey's Redis EXPIRE, anchor any
 	-- surviving unversioned (no-:exp) legacy members using millisecond PTTL PLUS the fractional
@@ -166,6 +221,7 @@ const luaPruneSlotsHelper = `
 							anchoredTTL = 1
 						end
 						redis.call('HSET', expKey, member, anchoredTTL)
+						redis.call('ZADD', slotKey .. ':expz', score + anchoredTTL, member)
 					end
 				end
 			end
@@ -177,6 +233,7 @@ const luaPruneSlotsHelper = `
 				expTTL = remSecs
 			end
 			expireMonotonic(expKey, expTTL)
+			expireMonotonic(slotKey .. ':expz', expTTL)
 		end
 	end
 `
@@ -237,6 +294,7 @@ var (
 		if exists ~= false then
 			redis.call('ZADD', key, now, requestID)
 			redis.call('HSET', expKey, requestID, ttl)
+			redis.call('ZADD', key .. ':expz', now + ttl, requestID)
 			redis.call('SET', epochKey, '1')
 			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 			if indexKey ~= nil and indexKey ~= '' and indexMember ~= '' then
@@ -283,6 +341,7 @@ var (
 		if count < effectiveMax then
 			redis.call('ZADD', key, now, requestID)
 			redis.call('HSET', expKey, requestID, ttl)
+			redis.call('ZADD', key .. ':expz', now + ttl, requestID)
 			redis.call('SET', epochKey, '1')
 			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 			if indexKey ~= nil and indexKey ~= '' and indexMember ~= '' then
@@ -301,8 +360,9 @@ var (
 		local requestID = ARGV[1]
 		redis.call('ZREM', key, requestID)
 		redis.call('HDEL', expKey, requestID)
+		redis.call('ZREM', key .. ':expz', requestID)
 		if redis.call('ZCARD', key) == 0 then
-			redis.call('DEL', expKey)
+			redis.call('DEL', expKey, key .. ':expz')
 		end
 		return 1
 	`)
@@ -521,6 +581,7 @@ var (
 		end
 		redis.call('ZADD', key, now, requestID)
 		redis.call('HSET', expKey, requestID, ttl)
+		redis.call('ZADD', key .. ':expz', now + ttl, requestID)
 		redis.call('SET', epochKey, '1')
 		extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 		return 1
@@ -653,7 +714,7 @@ var (
 			return redis.error_reply(pruneErr)
 		end
 		if redis.call('ZCARD', key) == 0 then
-			redis.call('DEL', key, expKey)
+			redis.call('DEL', key, expKey, key .. ':expz')
 		else
 			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 		end
@@ -803,7 +864,11 @@ var (
 						if endsWithExp(k) then
 							return {-1, 0}
 						end
-						return {-2, 0}
+						-- expz is derived, never a lease or TTL authority. Old releases
+						-- can leave it behind after both authoritative keys disappear.
+						if string.sub(k, -5) ~= ':expz' then return {-2, 0} end
+						local base = string.sub(k, 1, -6)
+						if redis.call('EXISTS', base, base .. ':exp') ~= 0 then return {-2, 0} end
 					end
 				end
 			until cursor == '0'

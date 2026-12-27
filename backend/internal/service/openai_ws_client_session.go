@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	coderws "github.com/coder/websocket"
@@ -26,6 +27,25 @@ var (
 	errOpenAIWSClientQueueFull        = errors.New("openai websocket client receive queue is full")
 )
 
+type openAIWSQueueBudget struct {
+	used  atomic.Int64
+	limit int64
+}
+
+var processOpenAIWSQueueBudget = &openAIWSQueueBudget{limit: 256 << 20}
+
+func (b *openAIWSQueueBudget) reserve(n int64) bool {
+	for {
+		used := b.used.Load()
+		if n > b.limit-used {
+			return false
+		}
+		if b.used.CompareAndSwap(used, used+n) {
+			return true
+		}
+	}
+}
+
 // OpenAIWSClientSession owns the only Read on an accepted connection. A request
 // attempt owns neither this reader nor the queue: both survive account changes.
 type OpenAIWSClientSession struct {
@@ -42,6 +62,7 @@ type OpenAIWSClientSession struct {
 	queue           [openAIWSClientQueueFrames]openAIWSClientReadResult
 	head, count     int
 	bytes, maxBytes int64
+	budget          *openAIWSQueueBudget
 	peerAt          time.Time
 	peerCloseFrame  bool
 }
@@ -69,7 +90,7 @@ func NewOpenAIWSClientSession(conn *coderws.Conn, transport *OpenAIWSClientTrans
 	s := &OpenAIWSClientSession{
 		conn: conn, transport: transport, peer: peer, peerGone: peerGone,
 		ready: make(chan struct{}, 1), readDone: make(chan struct{}), stopRead: stopRead,
-		maxBytes: maxBytes,
+		maxBytes: maxBytes, budget: processOpenAIWSQueueBudget,
 	}
 	if transport != nil {
 		transport.onPeerClose = func(err error, closeFrame bool) { s.signalPeer(err, closeFrame) }
@@ -112,7 +133,7 @@ func (s *OpenAIWSClientSession) read(ctx context.Context) {
 			s.mu.Unlock()
 			return
 		}
-		if s.count == len(s.queue) || int64(len(data)) > s.maxBytes-s.bytes {
+		if s.count == len(s.queue) || int64(len(data)) > s.maxBytes-s.bytes || !s.budget.reserve(int64(len(data))) {
 			s.mu.Unlock()
 			s.signalPeer(NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "too many queued websocket messages", errOpenAIWSClientQueueFull), false)
 			s.Abort()
@@ -138,6 +159,9 @@ func (s *OpenAIWSClientSession) signalPeer(err error, closeFrame bool) {
 	s.peerAt = time.Now()
 	s.peerCloseFrame = closeFrame
 	clear(s.queue[:])
+	if s.bytes != 0 {
+		s.budget.used.Add(-s.bytes)
+	}
 	s.count, s.bytes = 0, 0
 	s.peerGone(err)
 }
@@ -194,6 +218,7 @@ func (s *OpenAIWSClientSession) next(ctx context.Context, deadline <-chan time.T
 			s.head = (s.head + 1) % len(s.queue)
 			s.count--
 			s.bytes -= int64(len(frame.payload))
+			s.budget.used.Add(-int64(len(frame.payload)))
 			s.mu.Unlock()
 			return frame.messageType, frame.payload, nil
 		}

@@ -19,10 +19,12 @@ const (
 	defaultDashboardAggregationTimeout         = 2 * time.Minute
 	defaultDashboardAggregationBackfillTimeout = 30 * time.Minute
 	dashboardAggregationRetentionInterval      = 6 * time.Hour
+	dashboardRetentionStageTimeout             = 15 * time.Second
+	dashboardRetentionSettingsTimeout          = 5 * time.Second
 
 	// dashboardAggregationLeaderLockKey 保证多副本部署中每个周期只有一个实例执行聚合。
 	dashboardAggregationLeaderLockKey = "dashboard:aggregation:leader"
-	// TTL 必须覆盖 dashboard 聚合与分组日汇总两个有界阶段，避免任务中途失锁。
+	// 覆盖聚合、日汇总各 2 分钟，三项清理各 15 秒及设置读取 5 秒。
 	dashboardAggregationLeaderLockTTL = 5 * time.Minute
 
 	// 启动回填耗时可能远长于周期聚合，因此使用独立锁并让 TTL 严格大于回填超时。
@@ -227,18 +229,19 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 	defer atomic.StoreInt32(&s.running, 0)
 
 	jobStart := time.Now().UTC()
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationTimeout)
-	defer cancel()
+	parent, stop := context.WithTimeout(context.Background(), dashboardAggregationLeaderLockTTL)
+	defer stop()
 
 	// Multi-instance guard: only the leader runs the periodic aggregation; peers
 	// skip this cycle to avoid N× redundant GROUP BY queries and watermark races.
-	leaseCtx, release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, dashboardAggregationLeaderLockKey, s.instanceID, dashboardAggregationLeaderLockTTL)
+	leaseCtx, release, ok := tryAcquireSingletonLeaderLock(parent, s.lockCache, s.db, dashboardAggregationLeaderLockKey, s.instanceID, dashboardAggregationLeaderLockTTL)
 	if !ok {
 		return
 	}
 	defer release()
-	ctx = leaseCtx
-	defer s.runScheduledGroupUsageSync(ctx)
+	defer s.runScheduledGroupUsageSync(leaseCtx)
+	ctx, cancel := context.WithTimeout(leaseCtx, defaultDashboardAggregationTimeout)
+	defer cancel()
 
 	now := time.Now().UTC()
 	last, err := s.repo.GetAggregationWatermark(ctx)
@@ -276,7 +279,8 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 		"watermark_updated", updateErr == nil,
 	)
 
-	s.maybeCleanupRetention(ctx, now)
+	cancel()
+	s.maybeCleanupRetention(leaseCtx, now)
 }
 
 func (s *DashboardAggregationService) runScheduledGroupUsageSync(parent context.Context) {
@@ -367,7 +371,12 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 		}
 	}
 
-	usageDays, err := s.requestRetentionDays(ctx)
+	settingsCtx, cancel := context.WithTimeout(ctx, dashboardRetentionSettingsTimeout)
+	usageDays, err := s.requestRetentionDays(settingsCtx)
+	if err == nil {
+		err = settingsCtx.Err()
+	}
+	cancel()
 	if err != nil {
 		// Never fall back to a shorter window after a settings read failure.
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 读取日志保留设置失败，跳过清理: %v", err)
@@ -388,26 +397,39 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 		dedupCutoff = usageCutoff
 	}
 
+	// Sibling budgets keep a slow table from starving later stages. Even a
+	// repository returning nil after cancellation must not mark the round done.
+	run := func(cleanup func(context.Context) error) error {
+		stage, cancel := context.WithTimeout(ctx, dashboardRetentionStageTimeout)
+		defer cancel()
+		if err := stage.Err(); err != nil {
+			return err
+		}
+		if err := cleanup(stage); err != nil {
+			return err
+		}
+		return stage.Err()
+	}
 	var aggErr, usageErr, dedupErr error
 	if s.cfg.Enabled {
-		aggErr = s.repo.CleanupAggregates(ctx, hourlyCutoff, dailyCutoff)
+		aggErr = run(func(stage context.Context) error { return s.repo.CleanupAggregates(stage, hourlyCutoff, dailyCutoff) })
 	}
 	if aggErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合保留清理失败: %v", aggErr)
 	}
 	if usageDays > 0 {
-		usageErr = s.repo.CleanupUsageLogs(ctx, usageCutoff)
+		usageErr = run(func(stage context.Context) error { return s.repo.CleanupUsageLogs(stage, usageCutoff) })
 	}
 	if usageErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_logs 保留清理失败: %v", usageErr)
 	}
 	if usageDays > 0 {
-		dedupErr = s.repo.CleanupUsageBillingDedup(ctx, dedupCutoff)
+		dedupErr = run(func(stage context.Context) error { return s.repo.CleanupUsageBillingDedup(stage, dedupCutoff) })
 	}
 	if dedupErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
 	}
-	if aggErr == nil && usageErr == nil && dedupErr == nil {
+	if aggErr == nil && usageErr == nil && dedupErr == nil && ctx.Err() == nil {
 		s.lastRetentionCleanup.Store(now)
 	}
 }

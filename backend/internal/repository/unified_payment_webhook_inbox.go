@@ -54,9 +54,38 @@ func (r *unifiedPaymentWebhookInbox) Claim(ctx context.Context, record service.U
 		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimConflict)
 	}
 
+	// Hold the per-order cursor lock before the inbox row (same order as
+	// terminal transitions). Reclaim before checking the incoming identity:
+	// a sequence collision still cannot overwrite the original event.
+	if cursor.activeEventID != "" && !cursor.activeFresh && !strings.EqualFold(cursor.activeEventID, record.EventID) {
+		old, lockErr := loadUnifiedInboxRowByEventIDForUpdate(ctx, tx, cursor.activeEventID)
+		if lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
+			return "", lockErr
+		}
+		if old != nil && strings.EqualFold(old.paymentOrderID, record.PaymentOrderID) && old.status == "PROCESSING" {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE unified_payment_webhook_inbox
+				SET status = 'RETRYABLE_FAILED', last_error_code = 'stale_lease_reclaimed',
+					updated_at = clock_timestamp()
+				WHERE event_id = $1::uuid AND payment_order_id = $2::uuid AND status = 'PROCESSING'
+			`, cursor.activeEventID, record.PaymentOrderID); err != nil {
+				return "", err
+			}
+		}
+		if err := clearUnifiedInboxCursor(ctx, tx, record.PaymentOrderID, cursor.activeEventID); err != nil {
+			return "", err
+		}
+		cursor.activeEventID, cursor.activeSequence = "", 0
+	}
+
 	row, err := loadUnifiedInboxRowForUpdate(ctx, tx, record.EventID, record.PaymentOrderID, record.Sequence)
 	if err != nil {
 		return "", err
+	}
+	// A live lease serializes different events, including a simultaneous
+	// delivery for its sequence. Only a released cursor admits identity checks.
+	if cursor.activeEventID != "" && !strings.EqualFold(cursor.activeEventID, record.EventID) {
+		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimBusy)
 	}
 	if row != nil && !sameUnifiedInboxIdentity(*row, record) {
 		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimConflict)
@@ -94,9 +123,6 @@ func (r *unifiedPaymentWebhookInbox) Claim(ctx context.Context, record service.U
 		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimDuplicate)
 	}
 
-	if cursor.activeEventID != "" && !strings.EqualFold(cursor.activeEventID, record.EventID) {
-		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimBusy)
-	}
 	if cursor.activeEventID != "" && cursor.activeSequence != record.Sequence {
 		return commitUnifiedInboxClaim(tx, service.UnifiedWebhookClaimConflict)
 	}

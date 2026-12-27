@@ -66,9 +66,6 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(
 	}
 
 	checkCtx := s.withGroupContext(ctx, group)
-	checkCtx = s.withChannelMappedModelRateLimit(checkCtx, resolvedGroupID, requestedModel)
-	checkCtx = s.withGatewayProfitControlGate(checkCtx, resolvedGroupID)
-	checkCtx = withAccountGroupModelConstraint(checkCtx, platform, requestedModel)
 
 	req := claudePaidFallbackRequest{
 		GroupID:        resolvedGroupID,
@@ -126,7 +123,7 @@ func (s *GatewayService) ordinaryClaudePoolUnavailableForPaidFallback(ctx contex
 
 	// Include StatusError so accounts marked error by 401/403 on this or a
 	// previous request still serve as failure evidence.
-	accounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", *req.GroupID, "")
+	accounts, err := ordinaryPaidFallbackCandidates(ctx, s.accountRepo, *req.GroupID)
 	if err != nil {
 		return false
 	}

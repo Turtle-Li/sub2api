@@ -1619,6 +1619,43 @@ func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, ac
 	return r.accountsToService(ctx, accounts)
 }
 
+// ListOrdinaryPaidFallbackCandidatesByGroup checks current primary rows in a
+// single query. Model mappings, endpoint capabilities and quota rules depend
+// on the provider-specific credentials and extra maps. No proxy, notes or
+// unrelated group/association data is needed by the eligibility predicates.
+func (r *accountRepository) ListOrdinaryPaidFallbackCandidatesByGroup(ctx context.Context, groupID int64) ([]service.Account, error) {
+	rows, err := r.client.Account.Query().Where(
+		dbaccount.DeletedAtIsNil(),
+		dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(groupID)),
+		dbaccount.StatusIn(service.StatusActive, service.StatusError),
+		dbaccount.Or(dbaccount.SchedulableEQ(true), dbaccount.StatusEQ(service.StatusError)),
+		func(s *entsql.Selector) {
+			// -> preserves JSON null and the string "false". Only a missing
+			// marker (SQL NULL) and a JSON boolean false are ordinary.
+			marker := "(" + s.C(dbaccount.FieldExtra) + " -> '" + service.PaidFallbackExtraKey + "')"
+			s.Where(entsql.ExprP("(" + marker + " IS NULL OR " + marker + " = 'false')"))
+		},
+	).Select(
+		dbaccount.FieldID, dbaccount.FieldPlatform, dbaccount.FieldType,
+		dbaccount.FieldStatus, dbaccount.FieldSchedulable, dbaccount.FieldParentAccountID,
+		dbaccount.FieldCredentials, dbaccount.FieldExtra, dbaccount.FieldRateMultiplier,
+		dbaccount.FieldExpiresAt, dbaccount.FieldAutoPauseOnExpired, dbaccount.FieldRateLimitResetAt,
+		dbaccount.FieldOverloadUntil, dbaccount.FieldTempUnschedulableUntil,
+		dbaccount.FieldSessionWindowStart, dbaccount.FieldSessionWindowEnd, dbaccount.FieldConcurrency,
+		dbaccount.FieldQuotaDimension,
+	).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]service.Account, 0, len(rows))
+	for _, row := range rows {
+		a := accountEntityToService(row)
+		a.GroupIDs = []int64{groupID}
+		out = append(out, *a)
+	}
+	return out, nil
+}
+
 var schedulerScoreAccountColumns = []string{
 	dbaccount.FieldID,
 	dbaccount.FieldPlatform,

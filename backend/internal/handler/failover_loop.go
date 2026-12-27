@@ -36,6 +36,10 @@ const (
 	maxSameAccountRetries = 3
 	// sameAccountRetryDelay 同账号重试间隔
 	sameAccountRetryDelay = 500 * time.Millisecond
+
+	// The normal OAuth window is two minutes at a 500ms nominal interval.
+	// Allow the entire window even at -20% jitter. Count the initial send too.
+	openAIOAuth429MaxSameAccountAttempts = 320
 	// maxRequestScopedRetryDelay 限制请求级瞬时错误的指数退避上限，避免高重试配置
 	// 将单次请求拖入分钟级等待。
 	maxRequestScopedRetryDelay = 8 * time.Second
@@ -65,6 +69,9 @@ func appendUpstreamRetryAfterField(fields []zap.Field, failoverErr *service.Upst
 func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryCount int) time.Duration {
 	if failoverErr == nil {
 		return sameAccountRetryDelay
+	}
+	if failoverErr.StatusCode == http.StatusTooManyRequests && sameAccountRetryDeadlineBound(failoverErr) {
+		return service.OpenAIOAuth429ProbeDelay(failoverErr.SameAccountRetryDelay, failoverErr.SameAccountRetryDeadline)
 	}
 	if failoverErr.SameAccountRetryDelay > 0 {
 		return failoverErr.SameAccountRetryDelay
@@ -117,7 +124,7 @@ func sameAccountRetryAllowed(failoverErr *service.UpstreamFailoverError, retryCo
 	// OAuth 429 explicitly opts into a deadline window. It is intentionally not
 	// bounded by the ordinary/default pool retry count.
 	if !failoverErr.SameAccountRetryDeadline.IsZero() {
-		return true
+		return failoverErr.StatusCode != http.StatusTooManyRequests || retryCount < openAIOAuth429MaxSameAccountAttempts-1
 	}
 	return retryLimit > 0 && retryCount < retryLimit
 }
@@ -130,8 +137,8 @@ func sameAccountRetryDeadlineAllows(failoverErr *service.UpstreamFailoverError) 
 
 // sameAccountRetryDeadlineBound reports whether the same-account retry budget is
 // bounded by the OAuth 429 deadline window rather than the pool-mode retry
-// count. sameAccountRetryAllowed ignores the count in that case on purpose: the
-// window, not a counter, decides how many attempts fit.
+// count. The emergency ceiling for a stalled clock is independent of the
+// configured pool limit and cannot normally be reached within the window.
 //
 // Like sameAccountRetryLogLimit it describes the budget shape only: it is meant
 // to be called once sameAccountRetryAllowed has accepted the attempt, so it does
@@ -341,7 +348,9 @@ func (s *FailoverState) HandleFailoverError(
 		if !sleepWithContext(ctx, retryDelay) {
 			return FailoverCanceled
 		}
-		return FailoverContinue
+		if sameAccountRetryDeadlineAllows(failoverErr) {
+			return FailoverContinue
+		}
 	}
 
 	// 同账号重试用尽，执行临时封禁

@@ -126,6 +126,8 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 		finishUnsentPaidFallbackAttempt(store, id)
 		return nil, fmt.Errorf("%w: paid fallback admission revoked", ErrPaidFallbackSendBlocked)
 	}
+	// StartAttempt may have blocked behind a DB write. Never reuse the
+	// pre-audit candidate set or authorize a send after ordinary recovery.
 	if !paidFallbackStillRequired(ctx, permit, turn, publicModel) {
 		finishUnsentPaidFallbackAttempt(store, id)
 		return nil, paidFallbackRestartError(transport)
