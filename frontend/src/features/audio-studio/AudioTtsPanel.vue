@@ -1,10 +1,20 @@
 <template>
   <div class="as-rail-body">
-    <div v-if="!catalog?.tts_enabled || models.length === 0" class="as-alert is-warn">
+    <div v-if="isInitialLoading" class="as-panel-skeleton" role="status" aria-label="正在加载语音配音配置">
+      <div class="as-skel-bar is-input" />
+      <div class="as-skel-bar is-canvas" />
+      <div class="as-skel-bar is-model" />
+    </div>
+
+    <div v-else-if="!catalog && catalogError" class="as-alert">
+      模型目录暂未就绪，请点击上方「重试」重新读取。
+    </div>
+
+    <div v-else-if="catalog && (!catalog.tts_enabled || models.length === 0)" class="as-alert is-warn">
       当前账号暂无可用的按量 TTS 语音合成模型，请联系管理员配置后再试。
     </div>
 
-    <template v-else>
+    <template v-else-if="catalog">
       <!-- Voice Selector Strip -->
       <div style="display: flex; flex-direction: column; gap: 7px">
         <div class="as-section-head">
@@ -128,24 +138,29 @@
     </template>
   </div>
 
-  <div v-if="catalog?.tts_enabled && models.length > 0" class="as-rail-foot">
-    <div class="as-action-row">
-      <select v-model="selectedModelKey" class="as-select-chip" style="max-width: 152px" aria-label="语音合成模型" :disabled="submitting">
-        <option v-for="m in models" :key="modelKey(m)" :value="modelKey(m)">
-          {{ m.name }}
-        </option>
-      </select>
-
-      <button
-        type="button"
-        class="as-cta-btn"
-        :disabled="!canSubmit || submitting"
-        @click="submit"
-      >
-        <span>{{ submitting ? '正在合成…' : '生成语音配音' }}</span>
-        <span v-if="estimate.chars > 0" class="as-cta-price">{{ formattedEstimate }}</span>
-      </button>
+  <div v-if="!isInitialLoading && catalog?.tts_enabled && models.length > 0" class="as-rail-foot">
+    <div class="as-model-field">
+      <div class="as-section-head">
+        <span>语音合成模型</span>
+        <span v-if="models.length > 1" class="as-meta-hint">点击切换模型</span>
+      </div>
+      <AudioModelPicker
+        v-model="selectedModelKey"
+        :options="modelPickerOptions"
+        aria-label="选择语音合成模型"
+        :disabled="submitting"
+      />
     </div>
+
+    <button
+      type="button"
+      class="as-cta-btn"
+      :disabled="!canSubmit || submitting"
+      @click="submit"
+    >
+      <span>{{ submitting ? '正在合成…' : '生成语音配音' }}</span>
+      <span v-if="estimate.chars > 0" class="as-cta-price">{{ formattedEstimate }}</span>
+    </button>
 
     <div class="as-foot-meta">
       <span>预计 {{ estimate.chars }} 计费字符</span>
@@ -167,11 +182,16 @@ import {
 } from '@/features/creative-canvas/audioApi'
 import { createCanvasUuid } from '@/features/creative-canvas/document'
 import { getApiErrorMessage } from '@/features/creative-canvas/api'
+import AudioModelPicker, { type AudioModelOption } from './AudioModelPicker.vue'
 
 const props = defineProps<{
   catalog: AudioStudioCatalog | null
+  catalogLoading?: boolean
+  catalogError?: string
   preferredVoiceId?: string
 }>()
+
+const isInitialLoading = computed(() => Boolean(props.catalogLoading && !props.catalog))
 
 const emit = defineEmits<{
   created: [asset: CanvasAudioAsset]
@@ -223,6 +243,32 @@ function modelKey(m: AudioStudioModel): string {
 const activeModel = computed<AudioStudioModel | null>(() => {
   return models.value.find(m => modelKey(m) === selectedModelKey.value) ?? models.value[0] ?? null
 })
+
+const modelPickerOptions = computed<AudioModelOption[]>(() =>
+  models.value.map(m => {
+    let priceMain: string | undefined
+    let priceUnit: string | undefined
+    if (typeof m.price_per_request === 'number' && m.price_per_request > 0) {
+      priceMain = formatAudioCost(m.price_per_request, m.currency)
+      priceUnit = '/次'
+    } else if (typeof m.price_per_1m_chars === 'number' && m.price_per_1m_chars > 0) {
+      priceMain = formatAudioCost(m.price_per_1m_chars / 100, m.currency)
+      priceUnit = '/万字'
+    }
+    return {
+      key: modelKey(m),
+      id: m.id,
+      name: m.label || m.name,
+      provider: m.provider,
+      badge: m.recommended ? '推荐' : m.tags?.[0],
+      subtitle: m.best_for || (m.supports_custom_voice ? '支持专属克隆声纹与系统音色' : '高自然度语音配音合成'),
+      tags: m.tags,
+      priceMain,
+      priceUnit,
+      recommended: m.recommended,
+    }
+  }),
+)
 
 const allVoices = computed<readonly AudioStudioVoiceOption[]>(() => [
   ...customVoices.value,

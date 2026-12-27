@@ -110,7 +110,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 	ids := make([]int64, 0, len(accounts))
 	for i := range accounts {
 		a := &accounts[i]
-		if kieModelMap(a)[model] == "" {
+		if kieUpstreamModel(a, model) == "" {
 			continue
 		}
 		gids := append([]int64(nil), a.GroupIDs...)
@@ -128,7 +128,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 				if e != nil {
 					return nil, out, nil, e
 				}
-				if g == nil || !g.IsActive() || !user.CanBindGroup(g.ID, g.IsExclusive) {
+				if g == nil || !g.IsActive() || !user.CanBindGroup(g.ID, g.IsExclusive) || !g.ModelAllowlist.Allows(model) {
 					continue
 				}
 				group = g
@@ -189,16 +189,96 @@ func (s *AudioStudioService) BGMPresetTags(ctx context.Context) []AudioStudioBGM
 	return out
 }
 
+func (s *AudioStudioService) siteBGMAllowlist(ctx context.Context) []string {
+	settings := s.effectiveSettings()
+	if settings == nil {
+		return nil
+	}
+	w, err := settings.AudioStudioWalletConfig(ctx)
+	if err != nil || len(w.BGMAllowedModels) == 0 {
+		return nil
+	}
+	return w.BGMAllowedModels
+}
+
+func (s *AudioStudioService) bgmModelAllowedBySite(ctx context.Context, model string) bool {
+	target := strings.ToLower(strings.TrimSpace(model))
+	allowlist := s.siteBGMAllowlist(ctx)
+	if len(allowlist) == 0 {
+		// Kie.ai has no separate reduced pricing tier for V6_MINI, so keep
+		// suno-v6-mini delisted by default unless explicitly allowlisted by admin.
+		return target != "suno-v6-mini"
+	}
+	for _, allowed := range allowlist {
+		if strings.EqualFold(strings.TrimSpace(allowed), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AudioStudioService) bgmCatalogModels(ctx context.Context) []AudioStudioModel {
+	if s == nil || s.bgmRegistry == nil {
+		return nil
+	}
+	allowlist := s.siteBGMAllowlist(ctx)
+	s.bgmRegistry.mu.RLock()
+	ordered := make([]BGMProvider, 0, len(s.bgmRegistry.order))
+	for _, id := range s.bgmRegistry.order {
+		if p := s.bgmRegistry.providers[id]; p != nil {
+			ordered = append(ordered, p)
+		}
+	}
+	s.bgmRegistry.mu.RUnlock()
+
+	var out []AudioStudioModel
+	for _, p := range ordered {
+		var models []AudioStudioModel
+		if kie, ok := p.(*KieSunoBGMProvider); ok {
+			models = kie.CatalogModelsWithAllowlist(ctx, allowlist)
+		} else {
+			models = p.CatalogModels(ctx)
+		}
+		for _, m := range models {
+			if strings.TrimSpace(m.Provider) == "" {
+				m.Provider = p.ID()
+			}
+			if len(allowlist) > 0 && !s.bgmModelAllowedBySite(ctx, m.ID) {
+				continue
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (s *AudioStudioService) resolveBGMModelForUser(ctx context.Context, userID int64, rawModel string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(rawModel))
+	if trimmed != "" {
+		return trimmed
+	}
+	if def := selectDefaultBGMModel(s.BGMModelsForUser(ctx, userID)); def != "" {
+		return def
+	}
+	return ""
+}
+
 func (s *AudioStudioService) QuoteBGM(ctx context.Context, userID int64, r BGMGenerationRequest) (BGMStudioQuote, error) {
 	var q BGMStudioQuote
 	if s == nil || s.bgmStore == nil || s.bgmPricing == nil {
 		return q, ErrBGMProviderNotConfigured
+	}
+	if strings.TrimSpace(r.Model) == "" {
+		r.Model = s.resolveBGMModelForUser(ctx, userID, r.Model)
 	}
 	normalized, err := normalizeBGMRequest(r)
 	if err != nil {
 		return q, err
 	}
 	r = normalized
+	if !s.bgmModelAllowedBySite(ctx, r.Model) {
+		return q, ErrBGMProviderNotConfigured
+	}
 	user, res, _, err := s.bgmPricing.price(ctx, userID, r.Model)
 	if err != nil {
 		return q, err
@@ -224,6 +304,9 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	}
 	r.Title = title
 	original := r
+	if strings.TrimSpace(r.Model) == "" {
+		r.Model = s.resolveBGMModelForUser(ctx, userID, r.Model)
+	}
 	r, err := normalizeBGMRequest(r)
 	if err != nil {
 		return nil, err
@@ -254,6 +337,9 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 			existing.HydrateMediaContract(time.Now().UTC())
 		}
 		return existing, lookupErr
+	}
+	if !s.bgmModelAllowedBySite(ctx, r.Model) {
+		return nil, ErrBGMProviderNotConfigured
 	}
 	_, res, ids, err := s.bgmPricing.price(ctx, userID, r.Model)
 	if err != nil {
@@ -699,7 +785,7 @@ func (s *AudioStudioService) BGMModelsForUser(ctx context.Context, userID int64)
 	if s == nil || s.bgmRegistry == nil {
 		return out
 	}
-	for _, m := range s.bgmRegistry.CatalogModels(ctx) {
+	for _, m := range s.bgmCatalogModels(ctx) {
 		if s.bgmPricing != nil && m.Provider == kieBGMProviderID {
 			_, price, _, err := s.bgmPricing.price(ctx, userID, m.ID)
 			if err != nil {
@@ -711,6 +797,7 @@ func (s *AudioStudioService) BGMModelsForUser(ctx context.Context, userID int64)
 		enrichBGMModelGuide(&m)
 		out = append(out, m)
 	}
+	sortByPriority(out, bgmDefaultPriority, func(m AudioStudioModel) string { return m.ID }, func(m AudioStudioModel) bool { return m.Recommended })
 	return out
 }
 

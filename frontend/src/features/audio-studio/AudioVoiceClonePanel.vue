@@ -97,19 +97,30 @@
         placeholder="音色名称（必填，例如：品牌主讲人-沉稳男声）"
       />
 
-      <div class="as-row-2">
-        <select v-model="targetModel" class="as-select-chip" aria-label="目标克隆模型" :disabled="submitting || models.length === 0">
-          <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.id }}</option>
-        </select>
+      <div class="as-model-field">
+        <div class="as-section-head">
+          <span>目标克隆模型</span>
+          <span v-if="models.length > 1" class="as-meta-hint">点击切换模型</span>
+        </div>
+        <AudioModelPicker
+          v-model="targetModel"
+          :options="modelPickerOptions"
+          aria-label="选择目标克隆模型"
+          placeholder="暂无可用克隆模型"
+          :disabled="submitting || models.length === 0"
+        />
+      </div>
 
-        <select v-model="language" class="as-select-chip" aria-label="样本语种" :disabled="submitting">
+      <label class="as-inline-field">
+        <span class="as-section-head"><span>样本语种</span></span>
+        <select v-model="language" class="as-select-chip" style="width: 100%; height: 36px" aria-label="样本语种" :disabled="submitting">
           <option value="zh">中文（普通话）</option>
           <option value="en">英文</option>
           <option value="yue">粤语</option>
           <option value="ja">日语</option>
           <option value="ko">韩语</option>
         </select>
-      </div>
+      </label>
 
       <input
         v-model.trim="description"
@@ -168,6 +179,7 @@ import {
   type CustomVoiceSummary,
   type VoiceEnrollScope,
 } from './voiceApi'
+import AudioModelPicker, { type AudioModelOption } from './AudioModelPicker.vue'
 
 const props = defineProps<{
   summary: CustomVoiceSummary | null
@@ -181,6 +193,23 @@ const emit = defineEmits<{
 }>()
 
 const models = computed(() => normalizeSummaryModels(props.summary))
+const modelPickerOptions = computed<AudioModelOption[]>(() =>
+  models.value.map(m => ({
+    key: m.id,
+    id: m.id,
+    name: m.name || m.id,
+    provider: m.provider || 'qwen',
+    badge: m.id === props.summary?.default_model ? '推荐' : undefined,
+    subtitle: '高保真声纹提取与跨文本音色复刻',
+    priceMain:
+      typeof m.enrollment_price === 'number'
+        ? m.enrollment_price <= 0
+          ? '免费'
+          : formatAudioCost(m.enrollment_price, m.currency)
+        : undefined,
+    priceUnit: typeof m.enrollment_price === 'number' && m.enrollment_price > 0 ? '/次' : undefined,
+  })),
+)
 const personalQuota = computed(() => {
   const q = props.summary?.personal_quota ?? props.summary?.personal
   if (q) return q

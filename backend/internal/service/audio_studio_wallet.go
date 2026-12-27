@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -24,12 +25,13 @@ var (
 )
 
 type AudioStudioWalletConfig struct {
-	GroupID                 int64   `json:"group_id"`
-	AccountIDs              []int64 `json:"account_ids"`
-	VoiceEnrollmentPrice    float64 `json:"voice_enrollment_price"`
-	VoiceEnrollmentCurrency string  `json:"voice_enrollment_currency"`
-	MaxVoicesPerUser        int     `json:"max_voices_per_user"`
-	AccountVoiceSoftLimit   int     `json:"account_voice_soft_limit"`
+	GroupID                 int64    `json:"group_id"`
+	AccountIDs              []int64  `json:"account_ids"`
+	VoiceEnrollmentPrice    float64  `json:"voice_enrollment_price"`
+	VoiceEnrollmentCurrency string   `json:"voice_enrollment_currency"`
+	MaxVoicesPerUser        int      `json:"max_voices_per_user"`
+	AccountVoiceSoftLimit   int      `json:"account_voice_soft_limit"`
+	BGMAllowedModels        []string `json:"bgm_allowed_models,omitempty"`
 }
 
 func DefaultAudioWallet() AudioStudioWalletConfig {
@@ -54,6 +56,34 @@ func (w AudioStudioWalletConfig) normalized() (AudioStudioWalletConfig, error) {
 		if id <= 0 || i > 0 && id == w.AccountIDs[i-1] {
 			return w, ErrAudioWalletConfig
 		}
+	}
+	if len(w.BGMAllowedModels) > 32 {
+		return w, ErrAudioWalletConfig
+	}
+	if len(w.BGMAllowedModels) > 0 {
+		seen := make(map[string]struct{}, len(w.BGMAllowedModels))
+		clean := make([]string, 0, len(w.BGMAllowedModels))
+		for _, raw := range w.BGMAllowedModels {
+			id := strings.ToLower(strings.TrimSpace(raw))
+			if id == "" {
+				continue
+			}
+			if !mediaStudioModelID.MatchString(id) {
+				return w, ErrAudioWalletConfig
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			clean = append(clean, id)
+		}
+		if len(clean) == 0 {
+			w.BGMAllowedModels = nil
+		} else {
+			w.BGMAllowedModels = clean
+		}
+	} else {
+		w.BGMAllowedModels = nil
 	}
 	return w, nil
 }

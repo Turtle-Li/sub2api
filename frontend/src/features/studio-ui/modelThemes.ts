@@ -17,6 +17,8 @@ export type ModelThemeKey =
   | 'h3-fast'
   | 'kling'
   | 'hunyuan'
+  | 'suno'
+  | 'qwen'
   | 'neutral'
 
 export interface ModelThemeMeta {
@@ -103,6 +105,22 @@ export const MODEL_THEME_META: Readonly<Record<ModelThemeKey, ModelThemeMeta>> =
       'M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9zm0 2.6a6.4 6.4 0 0 1 5.95 4.08c-1.8-.8-3.85-.82-5.95.08-2.1-.9-4.15-.88-5.95-.08A6.4 6.4 0 0 1 12 5.6zm0 12.8a6.4 6.4 0 0 1-5.95-4.08c1.8.8 3.85.82 5.95-.08 2.1.9 4.15.88 5.95.08A6.4 6.4 0 0 1 12 18.4z',
     ],
   },
+  suno: {
+    key: 'suno',
+    mark: 'S',
+    viewBox: '0 0 24 24',
+    paths: [
+      'M19.8 3.2a1.1 1.1 0 0 0-.96-.18l-9.6 2.35A1.2 1.2 0 0 0 8.3 6.53v9.25a3.7 3.7 0 1 0 2.1 3.34V10.1l7.7-1.88v5.56a3.7 3.7 0 1 0 2.1 3.34V4.2a1.1 1.1 0 0 0-.4-1z',
+    ],
+  },
+  qwen: {
+    key: 'qwen',
+    mark: 'Q',
+    viewBox: '0 0 24 24',
+    paths: [
+      'M4 10.5a1.25 1.25 0 0 1 2.5 0v3a1.25 1.25 0 1 1-2.5 0v-3zm4.25-4a1.25 1.25 0 0 1 2.5 0v11a1.25 1.25 0 1 1-2.5 0v-11zm4.5-2.5a1.25 1.25 0 0 1 2.5 0v16a1.25 1.25 0 1 1-2.5 0V4zm4.75 4.25a1.25 1.25 0 0 1 2.5 0v7.5a1.25 1.25 0 1 1-2.5 0v-7.5z',
+    ],
+  },
   neutral: {
     key: 'neutral',
     mark: 'AI',
@@ -136,6 +154,17 @@ export function resolveVideoModelTheme(provider: string, modelId = ''): ModelThe
   if (p === 'h3' || p === 'goodput' || m.includes('minimax') || m.includes('h3')) return 'minimax'
   if (m.includes('gemini') || m.includes('veo')) return 'gemini'
   if (m.includes('seedance') || m.includes('seedream')) return 'seedream'
+  return 'neutral'
+}
+
+export function resolveAudioModelTheme(provider: string, modelId = ''): ModelThemeKey {
+  const p = provider.trim().toLowerCase()
+  const m = modelId.trim().toLowerCase()
+  if (p.includes('suno') || p === 'kie_suno' || m.includes('suno')) return 'suno'
+  if (p.includes('qwen') || p.includes('cosyvoice') || p.includes('dashscope') || m.includes('qwen') || m.includes('cosyvoice')) return 'qwen'
+  if (p.includes('gemini') || p.includes('lyria') || m.includes('gemini') || m.includes('lyria')) return 'gemini'
+  if (p.includes('openai') || m.startsWith('gpt-') || m.startsWith('tts-')) return 'openai'
+  if (p.includes('minimax') || m.includes('minimax')) return 'minimax'
   return 'neutral'
 }
 

@@ -127,12 +127,18 @@ export interface CanvasAudioAsset {
 export interface AudioStudioModel {
   readonly id: string
   readonly name: string
+  readonly label?: string
+  readonly recommended?: boolean
+  readonly tags?: readonly string[]
+  readonly best_for?: string
   readonly provider: string
   readonly group_id?: number
   readonly group_name?: string
   readonly platform?: string
   readonly price_per_1m_chars?: number
   readonly price_per_request?: number
+  readonly unit_price?: number
+  readonly price_unit?: string
   readonly currency?: string
   readonly supports_speed: boolean
   readonly supports_custom_voice: boolean

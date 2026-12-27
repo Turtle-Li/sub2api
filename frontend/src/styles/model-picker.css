@@ -85,6 +85,14 @@
   --mp-theme-accent: #0d9488; --mp-theme-accent-strong: #0f766e;
   --mp-theme-tint: rgba(13, 148, 136, 0.1); --mp-theme-border: rgba(13, 148, 136, 0.32); --mp-theme-glow: rgba(13, 148, 136, 0.2);
 }
+[data-model-theme="suno"] {
+  --mp-theme-accent: #d97706; --mp-theme-accent-strong: #b45309;
+  --mp-theme-tint: rgba(217, 119, 6, 0.1); --mp-theme-border: rgba(217, 119, 6, 0.34); --mp-theme-glow: rgba(217, 119, 6, 0.22);
+}
+[data-model-theme="qwen"] {
+  --mp-theme-accent: #4f46e5; --mp-theme-accent-strong: #4338ca;
+  --mp-theme-tint: rgba(79, 70, 229, 0.1); --mp-theme-border: rgba(79, 70, 229, 0.32); --mp-theme-glow: rgba(79, 70, 229, 0.22);
+}
 [data-model-theme="neutral"] {
   --mp-theme-accent: #475569; --mp-theme-accent-strong: #334155;
   --mp-theme-tint: rgba(71, 85, 105, 0.09); --mp-theme-border: rgba(71, 85, 105, 0.24); --mp-theme-glow: rgba(71, 85, 105, 0.14);
@@ -99,6 +107,8 @@
 .dark [data-model-theme="h3-fast"] { --mp-theme-accent: #22d3ee; --mp-theme-accent-strong: #67e8f9; --mp-theme-tint: rgba(34, 211, 238, 0.16); --mp-theme-border: rgba(34, 211, 238, 0.42); --mp-theme-glow: rgba(34, 211, 238, 0.28); }
 .dark [data-model-theme="kling"] { --mp-theme-accent: #10b981; --mp-theme-accent-strong: #34d399; --mp-theme-tint: rgba(16, 185, 129, 0.16); --mp-theme-border: rgba(16, 185, 129, 0.42); --mp-theme-glow: rgba(16, 185, 129, 0.28); }
 .dark [data-model-theme="hunyuan"] { --mp-theme-accent: #2dd4bf; --mp-theme-accent-strong: #5eead4; --mp-theme-tint: rgba(45, 212, 191, 0.15); --mp-theme-border: rgba(45, 212, 191, 0.4); --mp-theme-glow: rgba(45, 212, 191, 0.26); }
+.dark [data-model-theme="suno"] { --mp-theme-accent: #fbbf24; --mp-theme-accent-strong: #fcd34d; --mp-theme-tint: rgba(251, 191, 36, 0.15); --mp-theme-border: rgba(251, 191, 36, 0.42); --mp-theme-glow: rgba(251, 191, 36, 0.26); }
+.dark [data-model-theme="qwen"] { --mp-theme-accent: #818cf8; --mp-theme-accent-strong: #a5b4fc; --mp-theme-tint: rgba(129, 140, 248, 0.16); --mp-theme-border: rgba(129, 140, 248, 0.42); --mp-theme-glow: rgba(129, 140, 248, 0.28); }
 .dark [data-model-theme="neutral"] { --mp-theme-accent: #94a3b8; --mp-theme-accent-strong: #cbd5e1; --mp-theme-tint: rgba(148, 163, 184, 0.14); --mp-theme-border: rgba(148, 163, 184, 0.3); --mp-theme-glow: rgba(148, 163, 184, 0.18); }
 
 .mp-sr-only {

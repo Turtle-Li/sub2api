@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,20 +59,56 @@ var kieAPIClient = &http.Client{Transport: museReferenceHTTP.Transport, Timeout:
 
 func (p *KieSunoBGMProvider) ID() string { return kieBGMProviderID }
 
+var kieSunoVersionModelRE = regexp.MustCompile(`^suno-v([0-9]+(?:[.-][0-9]+)?)(?:-(mini|wild))?$`)
+
 func isKieSunoAccount(a *Account) bool {
 	return a != nil && a.Extra["bgm_provider"] == kieBGMProviderID
 }
 
-func kieModelMap(a *Account) map[string]string {
-	// An explicit map is an allowlist; default aliases apply only when absent.
-	models := map[string]string{}
+func resolveDefaultKieSunoUpstream(modelID string) string {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	switch id {
+	case "suno-v6.1", "suno-v6-1":
+		return "V6_1"
+	case "suno-v6.1-wild", "suno-v6-1-wild":
+		return "V6_1_WILD"
+	case "suno-v6":
+		return "V6"
+	case "suno-v6-wild":
+		return "V6_WILD"
+	case "suno-v6-mini":
+		return "V6_MINI"
+	case "suno-v5.5", "suno-v5-5":
+		return "V5_5"
+	case "suno-v5":
+		return "V5"
+	}
+	if m := kieSunoVersionModelRE.FindStringSubmatch(id); len(m) == 3 {
+		ver := strings.NewReplacer(".", "_", "-", "_").Replace(m[1])
+		if m[2] != "" {
+			return "V" + ver + "_" + strings.ToUpper(m[2])
+		}
+		return "V" + ver
+	}
+	return ""
+}
+
+func extractRawKieModelMapping(a *Account) (entries map[string]string, hasWildcard bool) {
+	if a == nil {
+		return nil, false
+	}
+	entries = map[string]string{}
 	add := func(k, v string) {
 		k = strings.ToLower(strings.TrimSpace(k))
 		v = strings.TrimSpace(v)
+		if k == "*" {
+			hasWildcard = true
+			return
+		}
 		if k == "" || v == "" || isKieImageModel(k) || IsBatchImageModel(k) {
 			return
 		}
-		models[k] = v
+		entries[k] = v
 	}
 	switch m := a.Credentials["model_mapping"].(type) {
 	case map[string]any:
@@ -84,14 +121,84 @@ func kieModelMap(a *Account) map[string]string {
 		for k, v := range m {
 			add(k, v)
 		}
-	default:
-		v, _ := a.Extra["bgm_default_model"].(string)
-		if strings.TrimSpace(v) == "" {
-			v = "V6"
-		}
-		add("suno-v6", v)
 	}
+	return entries, hasWildcard
+}
+
+// isKieSunoUnrestricted reports whether the Kie.ai account allows all Suno models
+// (i.e. no explicit Suno model_mapping allowlist, empty map, wildcard "*", or
+// image-only mapping entries).
+func isKieSunoUnrestricted(a *Account) bool {
+	if !isKieSunoAccount(a) {
+		return false
+	}
+	entries, hasWildcard := extractRawKieModelMapping(a)
+	return hasWildcard || len(entries) == 0
+}
+
+func kieModelMap(a *Account) map[string]string {
+	// An explicit non-wildcard Suno map is an allowlist; unrestricted ("allow all")
+	// accounts expose our curated flagship model (Suno V6.1) only, avoiding redundant
+	// legacy versions or same-price variants unless explicitly allowlisted by admin.
+	entries, hasWildcard := extractRawKieModelMapping(a)
+	if len(entries) > 0 && !hasWildcard {
+		return entries
+	}
+	models := map[string]string{}
+	if v, _ := a.Extra["bgm_default_model"].(string); strings.TrimSpace(v) != "" {
+		up := strings.TrimSpace(v)
+		switch strings.ToUpper(up) {
+		case "V6_1":
+			models["suno-v6.1"] = up
+		case "V6_MINI":
+			models["suno-v6-mini"] = up
+		default:
+			models["suno-v6"] = up
+		}
+		return models
+	}
+	models["suno-v6.1"] = "V6_1"
 	return models
+}
+
+// kieUpstreamModel resolves the upstream Suno model string for a requested model ID.
+// Unrestricted ("allow all") accounts can route any recognized Suno model (such as
+// site-allowlisted models or legacy suno-v6 callers) without exposing them by default.
+func kieUpstreamModel(a *Account, modelID string) string {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return ""
+	}
+	if mapped := kieModelMap(a)[id]; mapped != "" {
+		return mapped
+	}
+	if isKieSunoUnrestricted(a) {
+		return resolveDefaultKieSunoUpstream(id)
+	}
+	return ""
+}
+
+func formatKieSunoModelName(upstream string) string {
+	clean := strings.TrimSpace(upstream)
+	if clean == "" {
+		return "Suno"
+	}
+	switch strings.ToUpper(clean) {
+	case "V6_1":
+		return "Suno V6.1"
+	case "V6_1_WILD":
+		return "Suno V6.1 Wild"
+	case "V6":
+		return "Suno V6"
+	case "V6_WILD":
+		return "Suno V6 Wild"
+	case "V6_MINI":
+		return "Suno V6 Mini"
+	case "V5_5":
+		return "Suno V5.5"
+	default:
+		return "Suno " + strings.ReplaceAll(clean, "_", " ")
+	}
 }
 
 func (p *KieSunoBGMProvider) eligible(ctx context.Context) ([]Account, error) {
@@ -128,18 +235,60 @@ func (p *KieSunoBGMProvider) eligible(ctx context.Context) ([]Account, error) {
 }
 
 func (p *KieSunoBGMProvider) CatalogModels(ctx context.Context) []AudioStudioModel {
+	return p.CatalogModelsWithAllowlist(ctx, nil)
+}
+
+// CatalogModelsWithAllowlist builds the visible Kie.ai Suno model catalog.
+// When siteAllowlist is non-empty, only explicitly allowlisted models supported by
+// eligible accounts are exposed (including allowlisted models on "allow all" keys).
+// When siteAllowlist is empty, legacy suno-v6 and unpriced suno-v6-mini are hidden
+// once suno-v6.1 is available so users only see the flagship model by default.
+func (p *KieSunoBGMProvider) CatalogModelsWithAllowlist(ctx context.Context, siteAllowlist []string) []AudioStudioModel {
 	as, _ := p.eligible(ctx)
+	allowSet := make(map[string]struct{}, len(siteAllowlist))
+	for _, raw := range siteAllowlist {
+		if id := strings.ToLower(strings.TrimSpace(raw)); id != "" {
+			allowSet[id] = struct{}{}
+		}
+	}
 	seen := map[string]bool{}
 	out := []AudioStudioModel{}
-	for _, a := range as {
-		for id, model := range kieModelMap(&a) {
-			if !seen[id] {
-				out = append(out, AudioStudioModel{ID: id, Name: "Suno " + model, Provider: p.ID(), PricePerRequest: kieDefaultFallbackPriceUSD, Currency: "USD"})
-				seen[id] = true
+	addModel := func(id, upstream string) {
+		if id == "" || upstream == "" || seen[id] {
+			return
+		}
+		if len(allowSet) > 0 {
+			if _, ok := allowSet[id]; !ok {
+				return
+			}
+		}
+		out = append(out, AudioStudioModel{ID: id, Name: formatKieSunoModelName(upstream), Provider: p.ID(), PricePerRequest: kieDefaultFallbackPriceUSD, Currency: "USD"})
+		seen[id] = true
+	}
+	for i := range as {
+		a := &as[i]
+		for id, upstream := range kieModelMap(a) {
+			addModel(id, upstream)
+		}
+		if len(allowSet) > 0 {
+			for id := range allowSet {
+				if upstream := kieUpstreamModel(a, id); upstream != "" {
+					addModel(id, upstream)
+				}
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(allowSet) == 0 && seen["suno-v6.1"] && (seen["suno-v6"] || seen["suno-v6-mini"]) {
+		filtered := make([]AudioStudioModel, 0, len(out))
+		for _, m := range out {
+			if m.ID == "suno-v6" || m.ID == "suno-v6-mini" {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+		out = filtered
+	}
+	sortByPriority(out, bgmDefaultPriority, func(m AudioStudioModel) string { return m.ID }, func(m AudioStudioModel) bool { return m.Recommended })
 	return out
 }
 
@@ -298,7 +447,7 @@ func (p *KieSunoBGMProvider) Submit(ctx context.Context, r BGMGenerationRequest)
 	}
 	for i := range as {
 		a := &as[i]
-		model := kieModelMap(a)[r.Model]
+		model := kieUpstreamModel(a, r.Model)
 		if model == "" || !containsAccountID(r.accounts, a.ID) {
 			continue
 		}

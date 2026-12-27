@@ -99,7 +99,7 @@ func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, e
 func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args []string) (any, error) {
 	isQuote := sub == "quote"
 	f := flag.NewFlagSet("bgm "+sub, flag.ContinueOnError)
-	model := f.String("model", "suno-v6", "BGM model from the catalog")
+	model := f.String("model", "", "BGM model from the catalog (defaults to latest live catalog model)")
 	tag := f.String("preset-tag", "", "Curated scene preset")
 	prompt := f.String("prompt", "", "Custom music direction")
 	mode := f.String("mode", "auto", "auto, preset_pool (standard instrumental presets only), or custom_dual (A/B)")
@@ -148,7 +148,11 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	if *interval <= 0 || *duration < 0 || *duration > 360 {
 		return nil, errors.New("invalid poll interval or requested duration")
 	}
-	body, _ := json.Marshal(map[string]any{"model": *model, "preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "vocal_gender": vocalGender, "board_id": *board, "title": *title})
+	payload := map[string]any{"preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "vocal_gender": vocalGender, "board_id": *board, "title": *title}
+	if m := strings.TrimSpace(*model); m != "" {
+		payload["model"] = m
+	}
+	body, _ := json.Marshal(payload)
 	opts := client.RequestOptions{Method: http.MethodPost, Path: "/audio/bgm", Body: body}
 	if isQuote || *dry {
 		opts.Path += "/quote"

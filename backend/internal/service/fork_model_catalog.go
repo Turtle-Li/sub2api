@@ -1308,7 +1308,7 @@ func (s *ForkModelCatalogService) buildPublicBGMModels(ctx context.Context, site
 	if s.audioStudio == nil || s.audioStudio.bgmRegistry == nil {
 		return []PublicBGMModel{}
 	}
-	catalogModels := s.audioStudio.bgmRegistry.CatalogModels(ctx)
+	catalogModels := s.audioStudio.bgmCatalogModels(ctx)
 	if len(catalogModels) == 0 {
 		return []PublicBGMModel{}
 	}
@@ -1375,7 +1375,7 @@ func (s *ForkModelCatalogService) publicKieBGMPrice(ctx context.Context, model s
 	var publicGroup, fallbackGroup *Group
 	for i := range accounts {
 		a := &accounts[i]
-		if kieModelMap(a)[model] == "" {
+		if kieUpstreamModel(a, model) == "" {
 			continue
 		}
 		gids := append([]int64(nil), a.GroupIDs...)
@@ -1386,7 +1386,7 @@ func (s *ForkModelCatalogService) publicKieBGMPrice(ctx context.Context, model s
 		}
 		for _, gid := range gids {
 			g, e := p.groups.GetByID(ctx, gid)
-			if errors.Is(e, ErrGroupNotFound) || g == nil || !g.IsActive() {
+			if errors.Is(e, ErrGroupNotFound) || g == nil || !g.IsActive() || !g.ModelAllowlist.Allows(model) {
 				continue
 			}
 			if e != nil {

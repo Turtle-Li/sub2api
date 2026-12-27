@@ -7,6 +7,7 @@ export interface AudioStudioWalletConfig {
   voice_enrollment_currency: 'USD' | 'CNY'
   max_voices_per_user: number
   account_voice_soft_limit: number
+  bgm_allowed_models?: string[]
 }
 
 export type AudioSlotStatusLevel = 'normal' | 'warning' | 'critical' | 'full'

@@ -65,6 +65,9 @@ func NewAudioStudioHandler(
 	settingService *service.SettingService,
 	cfg *config.Config,
 ) *AudioStudioHandler {
+	if audioService != nil && settingService != nil {
+		audioService.SetSettingService(settingService)
+	}
 	return &AudioStudioHandler{
 		audioService:   audioService,
 		canvasStore:    canvasStore,

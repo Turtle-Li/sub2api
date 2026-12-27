@@ -16,49 +16,6 @@
         </div>
       </div>
 
-      <nav class="as-mode-tabs" role="tablist" aria-label="音频工坊模式">
-        <button
-          type="button"
-          role="tab"
-          class="as-mode-tab"
-          :class="{ 'is-active': activeTab === 'music' }"
-          :aria-selected="activeTab === 'music'"
-          @click="setTab('music')"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
-          </svg>
-          音乐与写歌
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="as-mode-tab"
-          :class="{ 'is-active': activeTab === 'tts' }"
-          :aria-selected="activeTab === 'tts'"
-          @click="setTab('tts')"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" />
-          </svg>
-          语音配音
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="as-mode-tab"
-          :class="{ 'is-active': activeTab === 'voice' }"
-          :aria-selected="activeTab === 'voice'"
-          @click="setTab('voice')"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M2 12h3m3-6v12m4-9v6m4-11v16m4-10v4" />
-          </svg>
-          声纹克隆
-        </button>
-      </nav>
-
       <div class="as-header-actions">
         <span v-if="catalog" class="as-balance-pill">
           <span>余额</span>
@@ -68,6 +25,67 @@
         <RouterLink to="/assets" class="as-ghost-link">资产库</RouterLink>
       </div>
     </header>
+
+    <!-- Prominent Primary Studio Mode Switcher -->
+    <nav class="as-mode-tabs" role="tablist" aria-label="音频工坊模式">
+      <button
+        type="button"
+        role="tab"
+        class="as-mode-tab"
+        :class="{ 'is-active': activeTab === 'music' }"
+        :aria-selected="activeTab === 'music'"
+        @click="setTab('music')"
+      >
+        <span class="as-mode-tab-icon is-music" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+          </svg>
+        </span>
+        <span class="as-mode-tab-text">
+          <strong>音乐与写歌</strong>
+          <span>AI 完整写歌 · 纯音乐配乐</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="as-mode-tab"
+        :class="{ 'is-active': activeTab === 'tts' }"
+        :aria-selected="activeTab === 'tts'"
+        @click="setTab('tts')"
+      >
+        <span class="as-mode-tab-icon is-tts" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+        </span>
+        <span class="as-mode-tab-text">
+          <strong>语音配音</strong>
+          <span>多音色旁白 · 角色台本合成</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="as-mode-tab"
+        :class="{ 'is-active': activeTab === 'voice' }"
+        :aria-selected="activeTab === 'voice'"
+        @click="setTab('voice')"
+      >
+        <span class="as-mode-tab-icon is-voice" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h3m3-6v12m4-9v6m4-11v16m4-10v4" />
+          </svg>
+        </span>
+        <span class="as-mode-tab-text">
+          <strong>声纹克隆</strong>
+          <span>10 秒复刻你的专属音色</span>
+        </span>
+      </button>
+    </nav>
 
     <div v-if="catalogError" class="as-alert is-error" role="alert">
       {{ catalogError }}
@@ -92,6 +110,8 @@
         <AudioMusicPanel
           v-if="activeTab === 'music'"
           :catalog="catalog"
+          :catalog-loading="catalogLoading"
+          :catalog-error="catalogError"
           :initial-sub-mode="initialMusicSubMode"
           @created="onAudioCreated"
         />
@@ -99,6 +119,8 @@
         <AudioTtsPanel
           v-else-if="activeTab === 'tts'"
           :catalog="catalog"
+          :catalog-loading="catalogLoading"
+          :catalog-error="catalogError"
           :preferred-voice-id="preferredVoiceId"
           @created="onAudioCreated"
           @go-voice-clone="setTab('voice')"
@@ -123,8 +145,10 @@
         :playing-asset-id="playingAsset?.id ?? null"
         :is-playing="isPlaying"
         :play-progress="playProgress"
+        :current-time="currentTime"
         :rail-collapsed="railCollapsed"
         @toggle-play="togglePlay"
+        @seek-asset="seekAssetToRatio"
         @download-asset="downloadAsset"
         @save-persistent="openSavePersistent"
         @delete-asset="deleteAsset"
@@ -225,6 +249,7 @@ const railCollapsed = ref(false)
 const preferredVoiceId = ref('')
 
 const catalog = ref<AudioStudioCatalog | null>(null)
+const catalogLoading = ref(true)
 const catalogError = ref('')
 const assets = ref<CanvasAudioAsset[]>([])
 const assetsLoading = ref(false)
@@ -249,6 +274,7 @@ const playProgress = computed(() => (duration.value > 0 ? Math.min(1, currentTim
 const audioEl = typeof Audio !== 'undefined' ? new Audio() : null
 const blobUrlCache = new Map<string, string>()
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let pendingSeekRatio: number | null = null
 
 const railTitle = computed(() => {
   if (activeTab.value === 'music') return 'AI 音乐创作舱'
@@ -300,11 +326,14 @@ function setTab(tab: StudioTab) {
 }
 
 async function loadCatalog() {
+  catalogLoading.value = true
   catalogError.value = ''
   try {
     catalog.value = await audioStudioApi.catalog()
   } catch (err) {
     catalogError.value = getApiErrorMessage(err, '未能加载音频工坊模型目录，请稍后重试')
+  } finally {
+    catalogLoading.value = false
   }
 }
 
@@ -440,6 +469,28 @@ function toggleDockPlay() {
 function seekTo(sec: number) {
   if (!audioEl || !Number.isFinite(sec)) return
   audioEl.currentTime = Math.max(0, Math.min(duration.value || sec, sec))
+  currentTime.value = audioEl.currentTime
+}
+
+async function seekAssetToRatio(asset: CanvasAudioAsset, ratio: number) {
+  if (!audioEl || asset.status !== 'completed') return
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0))
+  if (playingAsset.value?.id === asset.id) {
+    const total = duration.value > 0 ? duration.value : (asset.duration_ms ? asset.duration_ms / 1000 : 0)
+    if (total > 0) {
+      seekTo(total * clamped)
+    }
+    if (audioEl.paused) {
+      await audioEl.play().catch(() => {})
+    }
+    return
+  }
+  pendingSeekRatio = clamped
+  await togglePlay(asset)
+  if (pendingSeekRatio !== null && playingAsset.value?.id === asset.id && duration.value > 0) {
+    seekTo(duration.value * pendingSeekRatio)
+    pendingSeekRatio = null
+  }
 }
 
 function stopPlayer() {
@@ -500,6 +551,12 @@ if (audioEl) {
   audioEl.addEventListener('loadedmetadata', () => {
     if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
       duration.value = audioEl.duration
+      if (pendingSeekRatio !== null) {
+        const target = audioEl.duration * pendingSeekRatio
+        pendingSeekRatio = null
+        audioEl.currentTime = Math.max(0, Math.min(audioEl.duration, target))
+        currentTime.value = audioEl.currentTime
+      }
     }
   })
 }

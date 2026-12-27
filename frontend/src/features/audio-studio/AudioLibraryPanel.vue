@@ -298,18 +298,85 @@
             </div>
           </div>
 
-          <!-- Real energy waveform strip when available -->
-          <div v-if="waveformBars(activeAsset(entry)).length > 0" class="as-waveform" aria-hidden="true">
-            <span
-              v-for="(bar, idx) in waveformBars(activeAsset(entry))"
-              :key="idx"
-              class="as-wave-bar"
+          <!-- Interactive Symmetric Audio Waveform Scrubber -->
+          <div v-if="waveformBars(activeAsset(entry)).length > 0" class="as-waveform-wrap">
+            <span class="as-wave-time">
+              {{
+                playingAssetId === activeAsset(entry).id
+                  ? formatClockSec(currentTime)
+                  : '0:00'
+              }}
+            </span>
+            <div
+              class="as-waveform"
               :class="{
-                'is-hot': bar.hot,
-                'is-elapsed': playingAssetId === activeAsset(entry).id && idx / waveformBars(activeAsset(entry)).length <= playProgress,
+                'is-playable': activeAsset(entry).status === 'completed',
+                'is-playing': playingAssetId === activeAsset(entry).id,
               }"
-              :style="{ height: `${bar.pct}%` }"
-            />
+              role="slider"
+              :tabindex="activeAsset(entry).status === 'completed' ? 0 : -1"
+              :aria-label="`调整「${activeAsset(entry).title || '音频'}」播放进度`"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-valuenow="playingAssetId === activeAsset(entry).id ? Math.round(playProgress * 100) : 0"
+              :title="activeAsset(entry).status === 'completed' ? '点击波形任意位置直接播放并跳转进度' : undefined"
+              @mousemove="onWaveHover(activeAsset(entry), $event)"
+              @mouseleave="clearWaveHover(activeAsset(entry).id)"
+              @click="onWaveClick(activeAsset(entry), $event)"
+              @keydown.left.prevent="onWaveKeyStep(activeAsset(entry), -0.05)"
+              @keydown.right.prevent="onWaveKeyStep(activeAsset(entry), 0.05)"
+            >
+              <svg
+                class="as-waveform-svg"
+                viewBox="0 0 384 34"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <line x1="0" y1="17" x2="384" y2="17" class="as-wave-axis" />
+                <rect
+                  v-for="(bar, idx) in waveformBars(activeAsset(entry))"
+                  :key="idx"
+                  :x="bar.x"
+                  :y="bar.y"
+                  width="2.1"
+                  :height="bar.h"
+                  rx="1.05"
+                  class="as-wave-bar"
+                  :class="{
+                    'is-elapsed': playingAssetId === activeAsset(entry).id && (idx + 0.5) / 96 <= playProgress,
+                    'is-hover-preview':
+                      hoverWaveId === activeAsset(entry).id &&
+                      (idx + 0.5) / 96 <= hoverWaveRatio &&
+                      !(playingAssetId === activeAsset(entry).id && (idx + 0.5) / 96 <= playProgress),
+                  }"
+                />
+              </svg>
+
+              <span
+                v-if="playingAssetId === activeAsset(entry).id && playProgress > 0"
+                class="as-wave-playhead"
+                :style="{ left: `${Math.min(100, Math.max(0, playProgress * 100))}%` }"
+                aria-hidden="true"
+              />
+
+              <template v-if="hoverWaveId === activeAsset(entry).id && activeAsset(entry).status === 'completed'">
+                <span
+                  class="as-wave-cursor"
+                  :style="{ left: `${hoverWaveRatio * 100}%` }"
+                  aria-hidden="true"
+                />
+                <span
+                  v-if="activeAsset(entry).duration_ms > 0"
+                  class="as-wave-tip"
+                  :style="{ left: `${Math.min(92, Math.max(8, hoverWaveRatio * 100))}%` }"
+                >
+                  {{ formatClockSec((activeAsset(entry).duration_ms / 1000) * hoverWaveRatio) }}
+                </span>
+              </template>
+            </div>
+            <span class="as-wave-time is-end">
+              {{ formatClockSec((activeAsset(entry).duration_ms || 0) / 1000) }}
+            </span>
           </div>
 
           <div v-if="activeAsset(entry).status === 'failed' && activeAsset(entry).error_message" class="as-alert is-error">
@@ -317,7 +384,7 @@
           </div>
 
           <div v-if="expandedTextIds.has(activeAsset(entry).id) && hasLyricsOrText(activeAsset(entry))" class="as-lyrics-box">
-            {{ activeAsset(entry).metadata?.lyrics || activeAsset(entry).metadata?.text }}
+            {{ displayLyricsOrText(activeAsset(entry)) }}
           </div>
         </article>
       </div>
@@ -342,6 +409,7 @@ import {
   resolveCustomVoiceName,
   type CustomVoiceRecord,
 } from './voiceApi'
+import { formatLyricsForDisplay } from './lyricsStructure'
 
 const props = defineProps<{
   activeTab: 'tts' | 'music' | 'voice'
@@ -352,11 +420,13 @@ const props = defineProps<{
   playingAssetId: string | null
   isPlaying: boolean
   playProgress: number
+  currentTime?: number
   railCollapsed: boolean
 }>()
 
 const emit = defineEmits<{
   togglePlay: [asset: CanvasAudioAsset]
+  seekAsset: [asset: CanvasAudioAsset, ratio: number]
   downloadAsset: [asset: CanvasAudioAsset]
   savePersistent: [asset: CanvasAudioAsset]
   deleteAsset: [asset: CanvasAudioAsset]
@@ -366,6 +436,9 @@ const emit = defineEmits<{
   useVoice: [voiceId: string]
   expandRail: []
 }>()
+
+const hoverWaveId = ref<string | null>(null)
+const hoverWaveRatio = ref(0)
 
 type FilterKind = 'all' | 'song' | 'bgm' | 'tts' | 'upload'
 const filter = ref<FilterKind>('all')
@@ -482,23 +555,95 @@ function hasLyricsOrText(a: CanvasAudioAsset): boolean {
   return Boolean(a.metadata?.lyrics?.trim() || a.metadata?.text?.trim())
 }
 
+function displayLyricsOrText(a: CanvasAudioAsset): string {
+  if (a.metadata?.lyrics?.trim()) {
+    return formatLyricsForDisplay(a.metadata.lyrics)
+  }
+  return a.metadata?.text || ''
+}
+
 function toggleExpandText(id: string) {
   if (expandedTextIds.has(id)) expandedTextIds.delete(id)
   else expandedTextIds.add(id)
 }
 
-function waveformBars(a: CanvasAudioAsset): Array<{ pct: number; hot: boolean }> {
+interface WaveformBarRect {
+  readonly x: number
+  readonly y: number
+  readonly h: number
+}
+
+const waveformCache = new Map<string, readonly WaveformBarRect[]>()
+
+function waveformBars(a: CanvasAudioAsset): readonly WaveformBarRect[] {
   const curve = a.metadata?.energy_curve
   if (!Array.isArray(curve) || curve.length === 0) return []
-  const target = 44
-  const step = Math.max(1, curve.length / target)
-  const bars: Array<{ pct: number; hot: boolean }> = []
+  const cacheKey = `${a.id}:${curve.length}:${curve[0]}:${curve[curve.length - 1]}`
+  const cached = waveformCache.get(cacheKey)
+  if (cached) return cached
+
+  const target = 96
+  const bars: WaveformBarRect[] = []
+  const len = curve.length
   for (let i = 0; i < target; i++) {
-    const raw = curve[Math.min(curve.length - 1, Math.floor(i * step))] ?? 0.2
-    const norm = Math.max(0.14, Math.min(1, Number.isFinite(raw) ? raw : 0.2))
-    bars.push({ pct: Math.round(norm * 100), hot: norm >= 0.78 })
+    const pos = len > 1 ? (i / (target - 1)) * (len - 1) : 0
+    const lo = Math.floor(pos)
+    const hi = Math.min(len - 1, lo + 1)
+    const frac = pos - lo
+    const vLo = Number.isFinite(curve[lo]) ? curve[lo]! : 0.25
+    const vHi = Number.isFinite(curve[hi]) ? curve[hi]! : vLo
+    const base = vLo + (vHi - vLo) * frac
+    // Mild harmonic micro-contour keeps adjacent bars organically textured like a real audio wave
+    const micro = 0.86 + 0.14 * Math.abs(Math.sin(i * 1.73 + lo * 0.9))
+    const norm = Math.max(0.08, Math.min(1, base * micro))
+    const h = Math.round((3.5 + norm * 28.5) * 10) / 10
+    const y = Math.round(((34 - h) / 2) * 10) / 10
+    bars.push({
+      x: Math.round((i * 4 + 0.95) * 10) / 10,
+      y,
+      h,
+    })
   }
+  waveformCache.set(cacheKey, bars)
   return bars
+}
+
+function ratioFromPointer(event: MouseEvent): number {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return 0
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return 0
+  return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+}
+
+function onWaveHover(asset: CanvasAudioAsset, event: MouseEvent) {
+  if (asset.status !== 'completed') return
+  hoverWaveId.value = asset.id
+  hoverWaveRatio.value = ratioFromPointer(event)
+}
+
+function clearWaveHover(assetId: string) {
+  if (hoverWaveId.value === assetId) {
+    hoverWaveId.value = null
+  }
+}
+
+function onWaveClick(asset: CanvasAudioAsset, event: MouseEvent) {
+  if (asset.status !== 'completed') return
+  emit('seekAsset', asset, ratioFromPointer(event))
+}
+
+function onWaveKeyStep(asset: CanvasAudioAsset, delta: number) {
+  if (asset.status !== 'completed') return
+  const base = props.playingAssetId === asset.id ? props.playProgress : 0
+  emit('seekAsset', asset, Math.max(0, Math.min(1, base + delta)))
+}
+
+function formatClockSec(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '0:00'
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
 }
 
 function formatBytes(bytes: number): string {

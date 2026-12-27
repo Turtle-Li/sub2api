@@ -3,6 +3,12 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import CameraPresetPicker from '@/features/video-studio/CameraPresetPicker.vue'
 import AudioMusicPanel from '@/features/audio-studio/AudioMusicPanel.vue'
+import {
+  formatLyricsForDisplay,
+  normalizeLyricsForSuno,
+  parseTextToLyricBlocks,
+  serializeBlocksToChineseText,
+} from '@/features/audio-studio/lyricsStructure'
 import { audioStudioApi, type AudioStudioCatalog } from '@/features/creative-canvas/audioApi'
 import {
   normalizeSummaryModels,
@@ -51,9 +57,9 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
     expect(resolveCustomVoiceName({ preferred_name: '主讲人', public_id: 'cv_123' })).toBe('主讲人')
   })
 
-  it('automatically delivers dual takes for vocal songs and custom BGM while keeping pure preset BGM on standard single-take pool', async () => {
+  it('avoids flashing channel-disabled warning during initial catalog load, omits redundant dual-take banner, supports Liquid Glass model picker with Suno V6.1, and uses Chinese lyric blocks', async () => {
     const quoteSpy = vi.spyOn(audioStudioApi, 'quoteBGM').mockResolvedValue({
-      model: 'suno-v6',
+      model: 'suno-v6.1',
       provider: 'kie_suno',
       mode: 'custom_dual',
       spare_pool_hit: false,
@@ -67,6 +73,19 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
       bonus_balance_allowed: false,
       dry_run: true,
     })
+    const submitSpy = vi.spyOn(audioStudioApi, 'submitBGM').mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000001',
+      kind: 'bgm',
+      source: 'ai_bgm_generated',
+      title: '测试歌曲',
+      mime_type: 'audio/mpeg',
+      duration_ms: 0,
+      byte_size: 0,
+      status: 'processing',
+      model: 'suno-v6.1',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
 
     const catalog: AudioStudioCatalog = {
       tts_enabled: true,
@@ -76,7 +95,34 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
       system_voices: [],
       custom_voices: [],
       preset_bgm_tracks: [],
-      bgm_models: [{ id: 'suno-v6', name: 'Suno V6', provider: 'kie_suno', price_per_request: 0.73, currency: 'CNY', supports_speed: false, supports_custom_voice: false }],
+      bgm_models: [
+        {
+          id: 'suno-v6.1',
+          name: 'Suno V6.1',
+          label: 'Suno V6.1',
+          recommended: true,
+          tags: ['最新旗舰', '人声清晰'],
+          best_for: '最新旗舰版，人声质感全面提升',
+          provider: 'kie_suno',
+          price_per_request: 0.73,
+          currency: 'CNY',
+          supports_speed: false,
+          supports_custom_voice: false,
+        },
+        {
+          id: 'suno-v6',
+          name: 'Suno V6',
+          label: 'Suno V6',
+          recommended: true,
+          tags: ['高质量'],
+          best_for: '高质量主题配乐',
+          provider: 'kie_suno',
+          price_per_request: 0.73,
+          currency: 'CNY',
+          supports_speed: false,
+          supports_custom_voice: false,
+        },
+      ],
       bgm_preset_tags: [
         {
           id: 'ecommerce-promo',
@@ -95,30 +141,71 @@ describe('P0 Creative Studio frontend helpers & CameraPresetPicker', () => {
       max_upload_bytes: 20 * 1024 * 1024,
     }
 
+    // 1) While catalog is loading, show skeleton instead of Suno disabled alert
     const wrapper = mount(AudioMusicPanel, {
-      props: { catalog, initialSubMode: 'song' },
+      props: { catalog: null, catalogLoading: true, initialSubMode: 'song' },
+      attachTo: document.body,
     })
+    expect(wrapper.find('.as-panel-skeleton').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('当前账号暂未开启 AI 音乐与写歌渠道')
 
-    // Vocal song mode explicitly delivers 2 takes with no manual switch
-    expect(wrapper.text()).toContain('A/B 双版交付')
-    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
-
-    // Switch to instrumental BGM with official scene tag -> explicitly delivers 1 take, no manual dual button
-    const bgmTab = wrapper.findAll('button[role="tab"]').find(b => b.text().includes('纯音乐 BGM'))
-    await bgmTab!.trigger('click')
+    // 2) After catalog resolves, redundant A/B delivery strip & English [Verse]/[Chorus] buttons are absent
+    await wrapper.setProps({ catalog, catalogLoading: false })
     await nextTick()
-    expect(wrapper.text()).toContain('标准场景单曲')
+    expect(wrapper.find('.as-panel-skeleton').exists()).toBe(false)
+    expect(wrapper.find('.as-delivery-strip').exists()).toBe(false)
     expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('A/B 双版交付')
+    expect(wrapper.text()).not.toContain('一次 2 首')
+    expect(wrapper.text()).not.toContain('[Verse]')
+    expect(wrapper.text()).not.toContain('[Chorus]')
+    expect(wrapper.text()).toContain('分段写词')
+    expect(wrapper.text()).toContain('主歌')
+    expect(wrapper.text()).toContain('副歌')
 
-    // Deselect scene tag + enter unmatched custom description -> explicitly switches to 2 takes
-    const tagTile = wrapper.find('button.as-mood-tile')
-    await tagTile.trigger('click')
-    const promptArea = wrapper.find('textarea.as-canvas-textarea')
-    await promptArea.setValue('奇异节拍实验模块合成器')
+    // 3) Custom Liquid Glass model picker shows Suno V6.1 and switches cleanly
+    const trigger = wrapper.find('button.mp-trigger')
+    expect(trigger.exists()).toBe(true)
+    expect(trigger.text()).toContain('Suno V6.1')
+    expect(trigger.text()).toContain('最新旗舰')
+    await trigger.trigger('click')
     await nextTick()
-    expect(wrapper.text()).toContain('A/B 双版交付')
-    expect(wrapper.find('.as-delivery-toggle').exists()).toBe(false)
+    const options = Array.from(document.body.querySelectorAll<HTMLElement>('.as-model-dropdown [role="option"]'))
+    expect(options).toHaveLength(2)
+    expect(options[0]!.textContent).toContain('Suno V6.1')
+    expect(options[1]!.textContent).toContain('Suno V6')
+    options[0]!.click()
+    await nextTick()
 
+    // 4) Fill Chinese section blocks and submit -> backend receives standard Suno tags & suno-v6.1
+    const blockInputs = wrapper.findAll('textarea.as-lyric-block-input')
+    expect(blockInputs.length).toBeGreaterThanOrEqual(2)
+    await blockInputs[0]!.setValue('晚风吹过城市街道')
+    await blockInputs[1]!.setValue('星光照亮你我梦想')
+    await nextTick()
+
+    await wrapper.find('button.as-cta-btn').trigger('click')
+    await nextTick()
+    expect(submitSpy).toHaveBeenCalledTimes(1)
+    const sent = submitSpy.mock.calls[0]![0]
+    expect(sent.model).toBe('suno-v6.1')
+    expect(sent.mode).toBe('custom_dual')
+    expect(sent.instrumental).toBe(false)
+    expect(sent.lyrics).toBe('[Verse]\n晚风吹过城市街道\n\n[Chorus]\n星光照亮你我梦想')
+
+    wrapper.unmount()
     quoteSpy.mockRestore()
+    submitSpy.mockRestore()
+  })
+
+  it('converts Chinese and English lyric section markers losslessly in both directions', () => {
+    const chineseText = '[主歌]\n微风拂面\n\n[导歌]\n心跳加速\n\n[副歌]\n奔向远方\n\n[尾声]\n余音袅袅'
+    const forSuno = normalizeLyricsForSuno(chineseText)
+    expect(forSuno).toBe('[Verse]\n微风拂面\n\n[Pre-Chorus]\n心跳加速\n\n[Chorus]\n奔向远方\n\n[Outro]\n余音袅袅')
+
+    const blocks = parseTextToLyricBlocks(forSuno)
+    expect(blocks.map(b => b.type)).toEqual(['verse', 'pre_chorus', 'chorus', 'outro'])
+    expect(serializeBlocksToChineseText(blocks)).toBe(chineseText)
+    expect(formatLyricsForDisplay('[Verse 1]\n微风\n\n[Chorus]\n远方')).toBe('【主歌 1】\n微风\n\n【副歌】\n远方')
   })
 })

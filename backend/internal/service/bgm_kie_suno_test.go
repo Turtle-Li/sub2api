@@ -307,3 +307,91 @@ func TestClassifyBGMPresetTagCoversCatalog(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "suspense-twist", tag)
 }
+
+func TestKieSunoV61ModelCatalogAndFormatting(t *testing.T) {
+	t.Run("unrestricted allow-all account advertises flagship suno-v6.1 only while still routing allowlisted or legacy suno-v6", func(t *testing.T) {
+		for _, creds := range []map[string]any{
+			{"api_key": "fixture-nil"},
+			{"api_key": "fixture-empty", "model_mapping": map[string]any{}},
+			{"api_key": "fixture-wildcard", "model_mapping": map[string]any{"*": "*"}},
+			{"api_key": "fixture-image-only", "model_mapping": map[string]any{KieSeedream55Model: kieSeedream55T2IModel}},
+		} {
+			acc := Account{
+				ID:          91,
+				Priority:    1,
+				Status:      StatusActive,
+				Schedulable: true,
+				Concurrency: 2,
+				Credentials: creds,
+				Extra:       map[string]any{"bgm_provider": kieBGMProviderID},
+			}
+			p := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+			models := p.CatalogModels(t.Context())
+			require.Len(t, models, 1)
+			require.Equal(t, "suno-v6.1", models[0].ID)
+			require.Equal(t, "Suno V6.1", models[0].Name)
+			require.Equal(t, "V6", kieUpstreamModel(&acc, "suno-v6"))
+			require.Equal(t, "V7", kieUpstreamModel(&acc, "suno-v7"))
+		}
+	})
+
+	t.Run("explicit model_mapping collapses legacy suno-v6 and suno-v6-mini when suno-v6.1 is present unless explicitly allowlisted", func(t *testing.T) {
+		acc := mockKieBGMAccount(92, 1)
+		acc.Credentials["model_mapping"] = map[string]any{
+			"suno-v6-mini":   "V6_MINI",
+			"suno-v6":        "V6",
+			"suno-v6.1-wild": "V6_1_WILD",
+			"suno-v6.1":      "V6_1",
+		}
+		p := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+		curated := p.CatalogModels(t.Context())
+		require.Equal(t, []string{"suno-v6.1", "suno-v6.1-wild"}, []string{curated[0].ID, curated[1].ID})
+		require.Equal(t, []string{"Suno V6.1", "Suno V6.1 Wild"}, []string{curated[0].Name, curated[1].Name})
+
+		onlyFlagship := p.CatalogModelsWithAllowlist(t.Context(), []string{"suno-v6.1"})
+		require.Len(t, onlyFlagship, 1)
+		require.Equal(t, "suno-v6.1", onlyFlagship[0].ID)
+
+		explicitLegacy := p.CatalogModelsWithAllowlist(t.Context(), []string{"suno-v6", "suno-v6.1"})
+		require.Equal(t, []string{"suno-v6.1", "suno-v6"}, []string{explicitLegacy[0].ID, explicitLegacy[1].ID})
+		require.Equal(t, "bgm", dispatchMediaKind("suno-v6.1"))
+		require.Equal(t, "bgm", dispatchMediaKind("suno-v7"))
+	})
+
+	t.Run("group ModelAllowlist and dynamic empty-model resolution pick latest permitted BGM model", func(t *testing.T) {
+		acc := Account{
+			ID:          93,
+			Priority:    1,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 2,
+			GroupIDs:    []int64{77},
+			Credentials: map[string]any{"api_key": "fixture-93"},
+			Extra:       map[string]any{"bgm_provider": kieBGMProviderID},
+		}
+		kie := &KieSunoBGMProvider{accounts: bgmMockAccounts{acc}}
+		billing := &BillingService{}
+		billing.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "CNY", USDToCNYRate: 6.75})
+		group := &Group{
+			ID:             77,
+			Status:         StatusActive,
+			RateMultiplier: 1,
+			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"suno-v6.1"}},
+		}
+		svc := NewAudioStudioService(newMemAudioAssetStore(), newMemAudioBlobStore(), NewBGMProviderRegistry(kie))
+		svc.bgmPricing = &bgmPricingService{
+			kie:     kie,
+			billing: billing,
+			users:   bgmPublicUserRepo{users: map[int64]*User{42: {ID: 42, Status: StatusActive, Balance: 50}}},
+			groups:  bgmPublicGroupRepo{groups: map[int64]*Group{77: group}},
+		}
+		models := svc.BGMModelsForUser(t.Context(), 42)
+		require.Len(t, models, 1)
+		require.Equal(t, "suno-v6.1", models[0].ID)
+		require.Equal(t, "suno-v6.1", svc.resolveBGMModelForUser(t.Context(), 42, ""))
+		require.False(t, svc.bgmModelAllowedBySite(t.Context(), "suno-v6-mini"))
+		require.True(t, svc.bgmModelAllowedBySite(t.Context(), "suno-v6.1"))
+		_, _, _, err := svc.bgmPricing.price(t.Context(), 42, "suno-v6-mini")
+		require.ErrorIs(t, err, ErrBGMProviderNotConfigured)
+	})
+}

@@ -63,7 +63,10 @@ var (
 		"qwen3-tts-vc",
 	}
 	bgmDefaultPriority = []string{
+		"suno-v6.1",
+		"suno-v6.1-wild",
 		"suno-v6",
+		"suno-v6-wild",
 		"suno-v6-mini",
 	}
 )
@@ -411,12 +414,31 @@ func enrichBGMModelGuide(m *AudioStudioModel) {
 	id := strings.ToLower(strings.TrimSpace(m.ID))
 	var g capabilityModelGuide
 	switch {
+	case id == "suno-v6.1" || id == "suno-v6-1":
+		g = capabilityModelGuide{
+			Label:       "Suno V6.1",
+			Tags:        []string{"最新旗舰", "人声清晰", "结构稳定"},
+			BestFor:     "最新旗舰版，人声质感、乐器层次与歌词结构遵循全面提升",
+			Recommended: true,
+		}
+	case id == "suno-v6.1-wild" || id == "suno-v6-1-wild":
+		g = capabilityModelGuide{
+			Label:   "Suno V6.1 Wild",
+			Tags:    []string{"创意发散", "风格实验", "人声/纯音乐"},
+			BestFor: "更具惊喜感的旋律编排与先锋风格探索",
+		}
 	case id == "suno-v6":
 		g = capabilityModelGuide{
 			Label:       "Suno V6",
 			Tags:        []string{"高质量", "纯音乐/人声", "默认推荐"},
 			BestFor:     "品牌宣传片、剧情短片与高质量主题配乐",
 			Recommended: true,
+		}
+	case id == "suno-v6-wild":
+		g = capabilityModelGuide{
+			Label:   "Suno V6 Wild",
+			Tags:    []string{"创意发散", "纯音乐/人声"},
+			BestFor: "多样化旋律灵感与多风格探索",
 		}
 	case id == "suno-v6-mini" || (strings.Contains(id, "suno") && strings.Contains(id, "mini")):
 		g = capabilityModelGuide{

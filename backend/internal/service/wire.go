@@ -155,6 +155,9 @@ func ProvideAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlo
 func ProvideCreativeCapabilityService(settings *SettingService, images *BatchImagePublicService, video *OpenAIGatewayService, keys *APIKeyService, cfg *config.Config, membership MembershipStore, audio *AudioStudioService) *CreativeCapabilityService {
 	s := NewCreativeCapabilityService(settings, images, video, keys, cfg, membership)
 	s.bgm = audio
+	if audio != nil {
+		audio.SetSettingService(settings)
+	}
 	return s
 }
 

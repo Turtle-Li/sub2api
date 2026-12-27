@@ -1,10 +1,22 @@
 <template>
   <div class="as-rail-body">
-    <div v-if="!catalog?.bgm_enabled || bgmModels.length === 0" class="as-alert is-warn">
+    <!-- Loading skeleton prevents flashing "channel disabled" before catalog arrives -->
+    <div v-if="isInitialLoading" class="as-panel-skeleton" role="status" aria-label="正在加载音频工坊配置">
+      <div class="as-skel-bar is-seg" />
+      <div class="as-skel-bar is-canvas" />
+      <div class="as-skel-bar is-input" />
+      <div class="as-skel-bar is-model" />
+    </div>
+
+    <div v-else-if="!catalog && catalogError" class="as-alert">
+      模型目录暂未就绪，请点击上方「重试」重新读取。
+    </div>
+
+    <div v-else-if="catalog && (!catalog.bgm_enabled || bgmModels.length === 0)" class="as-alert is-warn">
       当前账号暂未开启 AI 音乐与写歌渠道（Suno），请联系管理员启用。
     </div>
 
-    <template v-else>
+    <template v-else-if="catalog">
       <!-- Mode Switch: Song vs Instrumental BGM -->
       <div class="as-seg" role="tablist" aria-label="音乐创作模式">
         <button
@@ -29,7 +41,7 @@
         </button>
       </div>
 
-      <!-- Full Vocal Song: Unified Songwriter Canvas -->
+      <!-- Full Vocal Song: Chinese Structured Section Composer + Full Text Mode -->
       <template v-if="mode === 'song'">
         <div class="as-canvas-box">
           <div class="as-canvas-head">
@@ -48,32 +60,132 @@
             </div>
           </div>
 
+          <div class="as-lyrics-modebar">
+            <div class="as-pill-group" role="tablist" aria-label="歌词编辑方式">
+              <button
+                type="button"
+                role="tab"
+                class="as-pill-opt"
+                :class="{ 'is-active': lyricsEditorMode === 'blocks' }"
+                :aria-selected="lyricsEditorMode === 'blocks'"
+                @click="switchLyricsEditorMode('blocks')"
+              >
+                分段写词
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="as-pill-opt"
+                :class="{ 'is-active': lyricsEditorMode === 'text' }"
+                :aria-selected="lyricsEditorMode === 'text'"
+                @click="switchLyricsEditorMode('text')"
+              >
+                全文粘贴
+              </button>
+            </div>
+
+            <div class="as-lyrics-modebar-right">
+              <button type="button" class="as-chip" :disabled="submitting" @click="fillSampleSong">
+                填入示例
+              </button>
+              <span class="as-counter">{{ lyricsRunes }} / 5000</span>
+            </div>
+          </div>
+
+          <!-- Visual Chinese Section Blocks -->
+          <div v-if="lyricsEditorMode === 'blocks'" class="as-section-list">
+            <div v-for="(block, idx) in lyricBlocks" :key="block.id" class="as-lyric-block">
+              <div class="as-lyric-block-head">
+                <span class="as-section-dot" :class="`is-${block.type}`" aria-hidden="true" />
+                <select
+                  v-model="block.type"
+                  class="as-section-select"
+                  :disabled="submitting"
+                  :aria-label="`第 ${idx + 1} 段类型`"
+                >
+                  <option v-for="sec in LYRIC_SECTION_LIST" :key="sec.type" :value="sec.type">
+                    {{ sec.label }}
+                  </option>
+                </select>
+                <span class="as-section-hint">{{ LYRIC_SECTION_META[block.type].hint }}</span>
+
+                <div class="as-block-actions">
+                  <button
+                    type="button"
+                    class="as-block-btn"
+                    title="上移一段"
+                    aria-label="上移一段"
+                    :disabled="submitting || idx === 0"
+                    @click="moveLyricBlock(idx, -1)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m18 15-6-6-6 6" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="as-block-btn"
+                    title="下移一段"
+                    aria-label="下移一段"
+                    :disabled="submitting || idx === lyricBlocks.length - 1"
+                    @click="moveLyricBlock(idx, 1)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+                  <button
+                    v-if="lyricBlocks.length > 1"
+                    type="button"
+                    class="as-block-btn is-danger"
+                    title="删除段落"
+                    aria-label="删除段落"
+                    :disabled="submitting"
+                    @click="removeLyricBlock(idx)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="18" x2="6" y1="6" y2="18" /><line x1="6" x2="18" y1="6" y2="18" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                :ref="el => setBlockTextareaRef(block.id, el)"
+                v-model="block.content"
+                class="as-lyric-block-input"
+                rows="2"
+                :disabled="submitting"
+                :placeholder="LYRIC_SECTION_META[block.type].placeholder"
+              />
+            </div>
+          </div>
+
+          <!-- Full-Text Paste Editor with Chinese Markers -->
           <textarea
+            v-else
             ref="lyricsInput"
-            v-model="lyrics"
+            v-model="fullTextLyrics"
             class="as-canvas-textarea is-lyrics"
             maxlength="5000"
             :disabled="submitting"
-            placeholder="[Verse]&#10;写下你的主歌与故事画面…&#10;&#10;[Chorus]&#10;写下最想被唱出的副歌旋律…"
+            placeholder="[主歌]&#10;写下你的主歌与故事画面…&#10;&#10;[副歌]&#10;写下最想被唱出的高潮旋律…"
           />
 
-          <div class="as-canvas-toolbar">
+          <div class="as-canvas-toolbar as-lyrics-addbar">
             <div class="as-chip-row">
               <button
-                v-for="marker in lyricMarkers"
-                :key="marker"
+                v-for="sec in LYRIC_SECTION_LIST"
+                :key="sec.type"
                 type="button"
                 class="as-chip"
+                :title="`添加${sec.label}（${sec.hint}）`"
                 :disabled="submitting"
-                @click="insertLyricMarker(marker)"
+                @click="onQuickAddSection(sec.type)"
               >
-                {{ marker }}
-              </button>
-              <button type="button" class="as-chip" :disabled="submitting" @click="fillSampleSong">
-                示例歌词
+                + {{ sec.label }}
               </button>
             </div>
-            <span class="as-counter">{{ lyricsRunes }} / 5000</span>
           </div>
         </div>
 
@@ -172,57 +284,43 @@
     </template>
   </div>
 
-  <div v-if="catalog?.bgm_enabled && bgmModels.length > 0" class="as-rail-foot">
-    <!-- Explicit Delivery Contract Strip (Auto-determined by system) -->
-    <div class="as-delivery-strip">
-      <span class="as-delivery-left">
-        <span class="as-delivery-dot" aria-hidden="true" />
-        <span v-if="effectiveDual">
-          <strong>A/B 双版交付</strong>（{{ mode === 'song' ? '人声独享 · 2 首' : '自由定制 · 2 首' }}）
-        </span>
-        <span v-else>
-          <strong>标准场景单曲</strong>
-          <template v-if="quote?.spare_pool_hit"> · 命中极速库存</template>
-          <template v-else> · 1 首</template>
-        </span>
-      </span>
-      <span class="as-meta-hint">{{ effectiveDual ? '一次 2 首' : '一次 1 首' }}</span>
+  <div v-if="!isInitialLoading && catalog?.bgm_enabled && bgmModels.length > 0" class="as-rail-foot">
+    <div class="as-model-field">
+      <div class="as-section-head">
+        <span>作曲模型</span>
+        <span v-if="bgmModels.length > 1" class="as-meta-hint">点击切换版本</span>
+      </div>
+      <AudioModelPicker
+        v-model="selectedModelId"
+        :options="modelPickerOptions"
+        aria-label="选择作曲模型"
+        :disabled="submitting"
+      />
     </div>
 
     <div v-if="quote?.can_fund === false" class="as-alert is-warn">
       当前永久余额不足（不支持赠金），请先充值后再创作。
     </div>
 
-    <div class="as-action-row">
-      <select
-        v-model="selectedModelId"
-        class="as-select-chip"
-        aria-label="作曲模型"
-        :disabled="submitting"
-      >
-        <option v-for="m in bgmModels" :key="m.id" :value="m.id">{{ m.name }}</option>
-      </select>
-
-      <button
-        type="button"
-        class="as-cta-btn"
-        :disabled="!canSubmit || submitting || quote?.can_fund === false"
-        @click="submit"
-      >
-        <span>{{ submitting ? '正在提交创作…' : mode === 'song' ? '创作 AI 歌曲' : '生成纯音乐' }}</span>
-        <span v-if="displayPrice" class="as-cta-price">{{ displayPrice }}</span>
-      </button>
-    </div>
+    <button
+      type="button"
+      class="as-cta-btn"
+      :disabled="!canSubmit || submitting || quote?.can_fund === false"
+      @click="submit"
+    >
+      <span>{{ submitting ? '正在提交创作…' : mode === 'song' ? '创作 AI 歌曲' : '生成纯音乐' }}</span>
+      <span v-if="displayPrice" class="as-cta-price">{{ displayPrice }}</span>
+    </button>
 
     <div class="as-foot-meta">
       <span>{{ quoting ? '实时核算费用…' : '仅永久余额计费 · 失败自动退额' }}</span>
-      <span>{{ effectiveDual ? '一次生成 2 首' : '一次交付 1 首' }}</span>
+      <span v-if="mode === 'bgm' && quote?.spare_pool_hit" class="as-meta-accent">极速秒出</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue'
 import {
   audioStudioApi,
   BGM_CATEGORY_LABELS,
@@ -235,9 +333,24 @@ import {
 } from '@/features/creative-canvas/audioApi'
 import { createCanvasUuid } from '@/features/creative-canvas/document'
 import { getApiErrorMessage } from '@/features/creative-canvas/api'
+import AudioModelPicker, { type AudioModelOption } from './AudioModelPicker.vue'
+import {
+  createDefaultLyricBlocks,
+  createLyricBlock,
+  LYRIC_SECTION_LIST,
+  LYRIC_SECTION_META,
+  normalizeLyricsForSuno,
+  parseTextToLyricBlocks,
+  SAMPLE_SONG_BLOCKS,
+  serializeBlocksToChineseText,
+  type LyricSectionBlock,
+  type LyricSectionType,
+} from './lyricsStructure'
 
 const props = defineProps<{
   catalog: AudioStudioCatalog | null
+  catalogLoading?: boolean
+  catalogError?: string
   initialSubMode?: 'bgm' | 'song'
 }>()
 
@@ -245,15 +358,21 @@ const emit = defineEmits<{
   created: [asset: CanvasAudioAsset]
 }>()
 
+const isInitialLoading = computed(() => Boolean(props.catalogLoading && !props.catalog))
+
 const mode = ref<'bgm' | 'song'>(props.initialSubMode === 'bgm' ? 'bgm' : 'song')
 const selectedModelId = ref('')
 const activeCategory = ref('all')
 const selectedPresetTag = ref('ecommerce-promo')
 const prompt = ref('')
 const title = ref('')
-const lyrics = ref('')
 const vocalGender = ref<'' | 'f' | 'm'>('')
+
+const lyricsEditorMode = ref<'blocks' | 'text'>('blocks')
+const lyricBlocks = ref<LyricSectionBlock[]>(createDefaultLyricBlocks())
+const fullTextLyrics = ref('')
 const lyricsInput = ref<HTMLTextAreaElement | null>(null)
+const blockTextareaRefs = new Map<string, HTMLTextAreaElement>()
 
 const quoting = ref(false)
 const quote = ref<AudioStudioBGMQuote | null>(null)
@@ -282,13 +401,40 @@ const filteredTags = computed(() => {
 
 const selectedTagLabel = computed(() => presetTags.value.find(t => t.id === selectedPresetTag.value)?.label || '')
 const activeModel = computed(() => bgmModels.value.find(m => m.id === selectedModelId.value) ?? bgmModels.value[0] ?? null)
-const lyricsRunes = computed(() => Array.from(lyrics.value).length)
 
-const effectiveDual = computed(() => {
-  if (mode.value === 'song') return true
-  if (quote.value) return quote.value.mode === 'custom_dual' || quote.value.takes_count >= 2
-  return !selectedPresetTag.value
+const modelPickerOptions = computed<AudioModelOption[]>(() =>
+  bgmModels.value.map(m => {
+    const idLower = m.id.toLowerCase()
+    const isLatest = idLower === 'suno-v6.1' || idLower === 'suno-v6-1'
+    const badge = isLatest
+      ? '最新旗舰'
+      : m.recommended
+        ? '推荐'
+        : m.tags?.[0] || ''
+    return {
+      key: m.id,
+      id: m.id,
+      name: m.label || m.name,
+      provider: m.provider,
+      badge: badge || undefined,
+      subtitle: m.best_for || 'AI 完整写歌与纯音乐配乐',
+      tags: m.tags,
+      priceMain: m.price_per_request != null ? formatAudioCost(m.price_per_request, m.currency) : undefined,
+      priceUnit: m.price_per_request != null ? '/次' : undefined,
+      recommended: m.recommended,
+    }
+  }),
+)
+
+const rawChineseLyrics = computed(() => {
+  if (lyricsEditorMode.value === 'blocks') {
+    return serializeBlocksToChineseText(lyricBlocks.value)
+  }
+  return fullTextLyrics.value
 })
+
+const sunoLyrics = computed(() => normalizeLyricsForSuno(rawChineseLyrics.value))
+const lyricsRunes = computed(() => Array.from(sunoLyrics.value).length)
 
 const displayPrice = computed(() => {
   if (quote.value) return formatAudioCost(quote.value.estimated_cost, quote.value.currency)
@@ -305,7 +451,79 @@ const songStylePresets = [
   { label: 'R&B 律动', value: 'Chill Chinese R&B, smooth electric piano, laid-back groove, silky vocal' },
 ] as const
 
-const lyricMarkers = ['[Verse]', '[Chorus]', '[Bridge]', '[Outro]'] as const
+function setBlockTextareaRef(id: string, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLTextAreaElement) {
+    blockTextareaRefs.set(id, el)
+  } else {
+    blockTextareaRefs.delete(id)
+  }
+}
+
+function switchLyricsEditorMode(next: 'blocks' | 'text') {
+  if (lyricsEditorMode.value === next) return
+  if (next === 'text') {
+    fullTextLyrics.value = serializeBlocksToChineseText(lyricBlocks.value)
+  } else {
+    lyricBlocks.value = parseTextToLyricBlocks(fullTextLyrics.value)
+  }
+  lyricsEditorMode.value = next
+}
+
+function addLyricBlock(type: LyricSectionType) {
+  const created = createLyricBlock(type, '')
+  lyricBlocks.value = [...lyricBlocks.value, created]
+  void nextTick(() => {
+    const el = blockTextareaRefs.get(created.id)
+    el?.focus()
+    el?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function moveLyricBlock(index: number, delta: -1 | 1) {
+  const target = index + delta
+  if (target < 0 || target >= lyricBlocks.value.length) return
+  const next = [...lyricBlocks.value]
+  const [item] = next.splice(index, 1)
+  next.splice(target, 0, item!)
+  lyricBlocks.value = next
+}
+
+function removeLyricBlock(index: number) {
+  if (lyricBlocks.value.length <= 1) return
+  const next = [...lyricBlocks.value]
+  next.splice(index, 1)
+  lyricBlocks.value = next
+}
+
+function insertChineseMarkerInText(type: LyricSectionType) {
+  const marker = `[${LYRIC_SECTION_META[type].label}]`
+  const el = lyricsInput.value
+  const snippet = (fullTextLyrics.value && !fullTextLyrics.value.endsWith('\n') ? '\n\n' : '') + `${marker}\n`
+  if (!el) {
+    fullTextLyrics.value += snippet
+    return
+  }
+  const start = el.selectionStart ?? fullTextLyrics.value.length
+  const end = el.selectionEnd ?? fullTextLyrics.value.length
+  const prefix = fullTextLyrics.value.slice(0, start)
+  const suffix = fullTextLyrics.value.slice(end)
+  const leading = prefix && !prefix.endsWith('\n') ? '\n' : ''
+  const inserted = `${leading}${marker}\n`
+  fullTextLyrics.value = `${prefix}${inserted}${suffix}`
+  void nextTick(() => {
+    el.focus()
+    const cursor = start + inserted.length
+    el.setSelectionRange(cursor, cursor)
+  })
+}
+
+function onQuickAddSection(type: LyricSectionType) {
+  if (lyricsEditorMode.value === 'blocks') {
+    addLyricBlock(type)
+  } else {
+    insertChineseMarkerInText(type)
+  }
+}
 
 function moodOrbColor(category: string): string {
   switch (category) {
@@ -362,52 +580,20 @@ function appendSongStyle(styleText: string) {
   }
 }
 
-function insertLyricMarker(marker: string) {
-  const el = lyricsInput.value
-  const snippet = (lyrics.value && !lyrics.value.endsWith('\n') ? '\n\n' : '') + `${marker}\n`
-  if (!el) {
-    lyrics.value += snippet
-    return
-  }
-  const start = el.selectionStart ?? lyrics.value.length
-  const end = el.selectionEnd ?? lyrics.value.length
-  const prefix = lyrics.value.slice(0, start)
-  const suffix = lyrics.value.slice(end)
-  const leading = prefix && !prefix.endsWith('\n') ? '\n' : ''
-  const inserted = `${leading}${marker}\n`
-  lyrics.value = `${prefix}${inserted}${suffix}`
-  void nextTick(() => {
-    el.focus()
-    const cursor = start + inserted.length
-    el.setSelectionRange(cursor, cursor)
-  })
-}
-
 function fillSampleSong() {
   if (!title.value.trim()) title.value = '晚风里的光'
   if (!prompt.value.trim()) {
     prompt.value = '华语治愈流行，清澈温暖人声，原声木吉他与轻钢琴，副歌温柔推进，94 BPM'
   }
-  lyrics.value = `[Verse]
-晚风轻轻拂过城市的霓虹
-地铁驶过灯火闪烁的夜空
-把白天的喧嚣折进衣袋里
-抬头看见一颗微亮的星
-
-[Chorus]
-就让晚风带着我们往前走
-在所有未完的梦里停留
-就算世界偶尔会下雨会沉默
-你眼里的光总能照亮我
-
-[Outro]
-慢慢走，夜色很温柔`
+  const sampleBlocks = SAMPLE_SONG_BLOCKS.map(item => createLyricBlock(item.type, item.content))
+  lyricBlocks.value = sampleBlocks
+  fullTextLyrics.value = serializeBlocksToChineseText(sampleBlocks)
 }
 
 const canSubmit = computed(() => {
   if (!activeModel.value) return false
   if (mode.value === 'song') {
-    return lyrics.value.trim().length > 0 && lyricsRunes.value <= 5000
+    return sunoLyrics.value.length > 0 && lyricsRunes.value <= 5000
   }
   return Boolean(selectedPresetTag.value || prompt.value.trim().length > 0)
 })
@@ -422,7 +608,7 @@ function buildPayload(withRequestId: boolean): AudioStudioBGMPayload {
     ...(isSong
       ? {
           prompt: prompt.value.trim() || undefined,
-          lyrics: lyrics.value.trim(),
+          lyrics: sunoLyrics.value,
           vocal_gender: vocalGender.value || undefined,
         }
       : {
@@ -452,7 +638,7 @@ async function refreshQuote() {
 }
 
 watch(
-  [mode, selectedModelId, selectedPresetTag, prompt, lyrics, vocalGender, () => props.catalog?.bgm_enabled],
+  [mode, selectedModelId, selectedPresetTag, prompt, sunoLyrics, vocalGender, () => props.catalog?.bgm_enabled],
   () => {
     if (quoteTimer) clearTimeout(quoteTimer)
     quoteTimer = setTimeout(() => {

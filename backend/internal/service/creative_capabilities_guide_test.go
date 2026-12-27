@@ -70,6 +70,18 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 		require.Equal(t, "per_track", models[1].PriceUnit)
 		require.Equal(t, "Suno V6 Mini", models[2].Label)
 		require.False(t, models[2].Recommended)
+
+		withV61 := []AudioStudioModel{
+			{ID: "suno-v6", PricePerRequest: 0.73},
+			{ID: "suno-v6.1", PricePerRequest: 0.73},
+			{ID: "suno-v6-mini", PricePerRequest: 0.36},
+		}
+		require.Equal(t, "suno-v6.1", selectDefaultBGMModel(withV61))
+		enrichBGMModelGuide(&withV61[1])
+		require.Equal(t, "Suno V6.1", withV61[1].Label)
+		require.True(t, withV61[1].Recommended)
+		require.Contains(t, withV61[1].Tags, "最新旗舰")
+		require.NotEmpty(t, withV61[1].BestFor)
 	})
 
 	t.Run("seedance naming and differentiated model family guides", func(t *testing.T) {

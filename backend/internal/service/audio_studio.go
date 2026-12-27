@@ -392,9 +392,30 @@ type AudioStudioService struct {
 	analyzer          AudioEnergyAnalyzer
 	bgmStore          CanvasBGMStore
 	bgmPricing        *bgmPricingService
+	settings          *SettingService
 	invalidateBalance func(context.Context, int64) error
 	stopBGM           func()
 	bgmDone           chan struct{}
+}
+
+func (s *AudioStudioService) SetSettingService(settings *SettingService) {
+	if s == nil || settings == nil {
+		return
+	}
+	s.settings = settings
+}
+
+func (s *AudioStudioService) effectiveSettings() *SettingService {
+	if s == nil {
+		return nil
+	}
+	if s.settings != nil {
+		return s.settings
+	}
+	if s.bgmPricing != nil && s.bgmPricing.billing != nil {
+		return s.bgmPricing.billing.settingService
+	}
+	return nil
 }
 
 func NewAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore, bgmRegistry *BGMProviderRegistry) *AudioStudioService {

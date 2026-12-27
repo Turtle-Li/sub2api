@@ -135,3 +135,54 @@ func TestBGMSongFlagValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBGMSubmitOmitsHardcodedModelByDefaultForLiveServerResolution(t *testing.T) {
+	var seenBodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		seenBodies = append(seenBodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"model":"suno-v6.1","provider":"kie_suno","mode":"preset_pool","estimated_cost":0.73,"currency":"CNY","can_fund":true,"dry_run":true}}`))
+	}))
+	defer srv.Close()
+
+	store := auth.NewStore(filepath.Join(t.TempDir(), "creds.json"))
+	if err := store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL:         srv.URL,
+		ClientID:        auth.DefaultClient,
+		Resource:        auth.CLIResourceURN,
+		AccessToken:     "ttapi_at_test",
+		RefreshToken:    "ttapi_rt_test",
+		AccessExpiresAt: time.Now().Add(10 * time.Minute),
+		Scopes:          []string{"audio:bgm"},
+	}); err != nil {
+		t.Fatalf("save credentials: %v", err)
+	}
+
+	runCLI := func(args ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		app := App{Auth: auth.NewAuthenticator(store), Stdout: &stdout, Stderr: &stderr}
+		if code := app.Execute(t.Context(), append(args, "--json")); code != 0 {
+			t.Fatalf("CLI %v failed (code=%d): stderr=%s stdout=%s", args, code, stderr.String(), stdout.String())
+		}
+	}
+
+	// Without --model, CLI omits hardcoded suno-v6 so server resolves live latest model dynamically.
+	runCLI("bgm", "quote", "--preset-tag", "tech-launch")
+	if len(seenBodies) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(seenBodies))
+	}
+	if _, hasModel := seenBodies[0]["model"]; hasModel {
+		t.Fatalf("expected default bgm quote to omit hardcoded model, got %+v", seenBodies[0]["model"])
+	}
+
+	// Explicit --model is forwarded verbatim.
+	runCLI("bgm", "quote", "--preset-tag", "tech-launch", "--model", "suno-v6.1")
+	if len(seenBodies) != 2 || seenBodies[1]["model"] != "suno-v6.1" {
+		t.Fatalf("expected explicit model suno-v6.1, got %+v", seenBodies)
+	}
+}

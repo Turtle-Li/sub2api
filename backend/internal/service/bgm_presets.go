@@ -129,7 +129,9 @@ func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGener
 		if r.Title == "" {
 			for line := range strings.SplitSeq(r.Lyrics, "\n") {
 				line = strings.TrimSpace(line)
-				if line == "" || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
+				if line == "" ||
+					(strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) ||
+					(strings.HasPrefix(line, "【") && strings.HasSuffix(line, "】")) {
 					continue
 				}
 				r.Title = firstBGMRuneString(line, 24)

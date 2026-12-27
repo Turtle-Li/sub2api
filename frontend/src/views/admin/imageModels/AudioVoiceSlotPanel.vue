@@ -91,6 +91,34 @@
           </p>
         </div>
       </div>
+
+      <div
+        v-if="snapshot"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200/80 bg-gray-50/60 px-4 py-3 dark:border-dark-700 dark:bg-dark-900/40"
+      >
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="font-medium text-gray-700 dark:text-gray-200">AI 音乐（Suno）模型白名单：</span>
+          <template v-if="activeBgmAllowlist.length > 0">
+            <span
+              v-for="modelId in activeBgmAllowlist"
+              :key="modelId"
+              class="rounded-md bg-amber-50 px-2 py-0.5 font-mono font-medium text-amber-800 dark:bg-amber-900/25 dark:text-amber-300"
+            >
+              {{ modelId }}
+            </span>
+          </template>
+          <span v-else class="text-gray-500 dark:text-gray-400">
+            系统精选默认（仅 suno-v6.1，自动屏蔽旧版与无差价变体）
+          </span>
+        </div>
+        <button
+          type="button"
+          class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+          @click="openConfigModal"
+        >
+          管理音乐白名单
+        </button>
+      </div>
     </div>
 
     <div
@@ -167,6 +195,38 @@
             />
             <p class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">
               达到软水位线后不再往该账号调度新声纹，上限为阿里云百炼单账号 1000 槽位。
+            </p>
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+              AI 音乐（Suno）模型白名单（选填，留空默认仅开放 suno-v6.1）
+            </label>
+            <div class="mb-2 flex flex-wrap gap-1.5">
+              <button
+                v-for="preset in bgmWhitelistPresets"
+                :key="preset.id"
+                type="button"
+                class="rounded-md border px-2 py-1 text-[11px] font-medium transition"
+                :class="
+                  parsedBgmAllowlist.includes(preset.id)
+                    ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-900/30 dark:text-amber-300'
+                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300'
+                "
+                @click="toggleBgmPreset(preset.id)"
+              >
+                {{ preset.label }}
+              </button>
+            </div>
+            <input
+              v-model="configForm.bgm_allowed_models_text"
+              data-testid="input-bgm-allowed-models"
+              type="text"
+              class="input w-full font-mono text-xs"
+              placeholder="逗号分隔，例如：suno-v6.1（留空默认仅开放 Suno V6.1）"
+            />
+            <p class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">
+              上游 Kie 账号开启「所有模型允许」时，此处白名单会实时控制音频工坊、模型广场与 CLI 的可选模型列表。
             </p>
           </div>
 
@@ -301,11 +361,41 @@ const configForm = reactive<{
   voice_enrollment_price: number
   voice_enrollment_currency: 'USD' | 'CNY'
   account_voice_soft_limit: number
+  bgm_allowed_models_text: string
 }>({
   voice_enrollment_price: 0.5,
   voice_enrollment_currency: 'CNY',
-  account_voice_soft_limit: 800
+  account_voice_soft_limit: 800,
+  bgm_allowed_models_text: ''
 })
+
+const bgmWhitelistPresets = [
+  { id: 'suno-v6.1', label: 'Suno V6.1（旗舰）' },
+  { id: 'suno-v6.1-wild', label: 'Suno V6.1 Wild（创意）' },
+  { id: 'suno-v6', label: 'Suno V6（旧版）' }
+] as const
+
+const activeBgmAllowlist = computed<string[]>(() => snapshot.value?.config.bgm_allowed_models ?? [])
+
+const parsedBgmAllowlist = computed<string[]>(() => parseBgmAllowlistText(configForm.bgm_allowed_models_text))
+
+function parseBgmAllowlistText(raw: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const token of raw.split(/[\s,，;；]+/)) {
+    const id = token.trim().toLowerCase()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+function toggleBgmPreset(id: string): void {
+  const cur = parsedBgmAllowlist.value
+  const next = cur.includes(id) ? cur.filter(item => item !== id) : [...cur, id]
+  configForm.bgm_allowed_models_text = next.join(', ')
+}
 
 const slots = computed<AudioAccountVoiceSlot[]>(() => {
   if (!snapshot.value) return []
@@ -403,6 +493,7 @@ function openConfigModal(): void {
   configForm.voice_enrollment_price = Number(snapshot.value.config.voice_enrollment_price ?? 0)
   configForm.voice_enrollment_currency = snapshot.value.config.voice_enrollment_currency === 'USD' ? 'USD' : 'CNY'
   configForm.account_voice_soft_limit = Number(snapshot.value.config.account_voice_soft_limit || 800)
+  configForm.bgm_allowed_models_text = (snapshot.value.config.bgm_allowed_models ?? []).join(', ')
   showConfigModal.value = true
 }
 
@@ -419,17 +510,26 @@ async function saveConfig(): Promise<void> {
     saveError.value = '单账号软水位线须为 1 至 1000 的整数'
     return
   }
+  const bgmAllowlist = parseBgmAllowlistText(configForm.bgm_allowed_models_text)
   savingConfig.value = true
   try {
     const expected: AudioStudioWalletConfig = {
       ...snapshot.value.config,
       account_ids: [...(snapshot.value.config.account_ids ?? [])]
     }
+    if (snapshot.value.config.bgm_allowed_models?.length) {
+      expected.bgm_allowed_models = [...snapshot.value.config.bgm_allowed_models]
+    }
     const next: AudioStudioWalletConfig = {
       ...expected,
       voice_enrollment_price: Math.round(price * 1e6) / 1e6,
       voice_enrollment_currency: configForm.voice_enrollment_currency,
       account_voice_soft_limit: softLimit
+    }
+    if (bgmAllowlist.length > 0) {
+      next.bgm_allowed_models = bgmAllowlist
+    } else {
+      delete next.bgm_allowed_models
     }
     snapshot.value = await audioStudioAdminAPI.updateWallet(expected, next)
     showConfigModal.value = false

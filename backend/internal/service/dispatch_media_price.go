@@ -43,12 +43,15 @@ const (
 // This is a write boundary, not the set of models accepted by the generation APIs.
 func dispatchMediaKind(id string) string {
 	switch id {
-	case "suno-v6":
+	case "suno-v6", "suno-v6.1", "suno-v6.1-wild", "suno-v6-wild", "suno-v6-mini":
 		return "bgm"
 	case KieSeedream55Model, KieWan27ImageProModel, GoodPutWanImageModel:
 		return "image"
 	case GoodPutH3Model, GoodPutH3FastModel, GoodPutWan27T2VModel, GoodPutWan27I2VModel, GoodPutWan27R2VModel, GoodPutWanVideoModel, GoodPutWanVideoPrimeModel:
 		return "video"
+	}
+	if resolveDefaultKieSunoUpstream(id) != "" {
+		return "bgm"
 	}
 	return ""
 }
