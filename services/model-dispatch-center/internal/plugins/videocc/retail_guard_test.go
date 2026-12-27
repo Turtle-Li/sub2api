@@ -43,6 +43,30 @@ func TestRetailCurveAndSupplyModes(t *testing.T) {
 	}
 }
 
+func TestLegacyHybridDoesNotBlockSibling(t *testing.T) {
+	b := legacy("seedance-2.5-flash", "per_second", 0, map[string]N{
+		"480p": "0.26", "480p:base": "6", "480p:step": "0.10",
+		"720p": "0.29", "720p:base": "6.4", "720p:step": "0.11",
+	}, "480p", "720p")
+	b.Model.Min = 5
+	low := channel(&b, "cc-sd2.5-flash-480", "480p", "all", "second", "0.14")
+	high := channel(&b, "cc-sd2.5-flash-720", "720p", "all", "second", "0.16")
+	high.Price = 0.20
+	ps := replay(t, b, low, high)
+	var z Payload
+	if len(ps) != 1 || json.Unmarshal(ps[0].Video, &z) != nil || len(z.Updates) != 1 || !validTierPatch(ps[0], z, b) {
+		t.Fatalf("legacy card blocked sibling repricing: %+v", ps)
+	}
+	old, next := b.Groups[0].Cards[0].Tiers, z.Updates[0].Tiers
+	if !pricesEqual(priceAt(old, b.Model, "480p"), priceAt(next, z.Model, "480p")) || !validateRetailCurve(priceAt(next, z.Model, "720p"), 5, 30) {
+		t.Fatalf("wrong tiers %v", next)
+	}
+	next["480p:base"] = "6.01"
+	if validTierPatch(ps[0], z, b) {
+		t.Fatal("edited dead ramp grandfathered")
+	}
+}
+
 func TestRampOriginAndNoOpCooldown(t *testing.T) {
 	v := &Plugin{}
 	b := legacy("seedance-2.6", "base_plus_second", 0, map[string]N{"720p:base": "8.1", "720p:step": "0.13"}, "720p")
@@ -54,7 +78,7 @@ func TestRampOriginAndNoOpCooldown(t *testing.T) {
 	if _, err := v.tariffs(t.Context(), &p, &z, b); err != nil {
 		t.Fatal(err)
 	}
-	if len(z.Updates[0].Tiers) != 0 || !p.Observations[0].Lower || p.RepriceReasons[key] != "min_seconds_shift" || !slices.Equal(p.RetailTiers, []string{key}) {
+	if len(z.Updates[0].Tiers) != 0 || !p.Observations[0].Lower || p.RepriceReasons[key+"#50"] != "min_seconds_shift" || !slices.Equal(p.RetailTiers, []string{key}) {
 		t.Fatalf("missed implicit change %+v %v", p, z.Updates)
 	}
 	p.Video = plugin.JSON(z)
@@ -65,7 +89,7 @@ func TestRampOriginAndNoOpCooldown(t *testing.T) {
 	z.Model = b.Model
 	z.Updates[0].Tiers = map[string]N{"720p:base": "8.0", "720p:step": "0.13"}
 	p.Video = plugin.JSON(z)
-	p.RepriceReasons[key] = "overprice_or_drop"
+	p.RepriceReasons[key+"#50"] = "overprice_or_drop"
 	if _, ok := v.StripOptionalDecreases(p, c); ok {
 		t.Fatal("empty repricing survived fallback")
 	}
@@ -127,7 +151,7 @@ func TestSeedanceAdvisorRecovery(t *testing.T) {
 			t.Fatalf("expected fallback, %s %v", note, err)
 		}
 		price := priceAt(z.Updates[0].Tiers, z.Model, "720p")
-		if price.Shape() != "per_second" || price.PerSec != "0.29" || price.atRat(30).Cmp(rat("8.70")) != 0 || !p.Observations[0].Lower || p.RepriceReasons["seedance-2.6:720p"] != "per_sec_recovered" {
+		if price.Shape() != "per_second" || price.PerSec != "0.29" || price.atRat(30).Cmp(rat("8.70")) != 0 || !p.Observations[0].Lower || p.RepriceReasons["seedance-2.6:720p#50"] != "per_sec_recovered" {
 			t.Fatalf("bad recovery %+v %+v", price, p)
 		}
 	}

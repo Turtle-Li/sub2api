@@ -135,7 +135,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			err = policyReason("%s", msg)
 		}
-		canRemediate := !hasRawL3 && !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && id != wanID
+		canRemediate := !hasRawL3 && !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && id != wanID && base.Model.ID != "" && base.Model.HybridTargetModel == ""
 		if errors.Is(err, errPolicy) && canRemediate {
 			if v.AI.Base != "" && v.AI.Model != "" && v.AI.HTTP != nil {
 				if caps == nil {
@@ -152,14 +152,19 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 					if ok {
 						p = remProp
 						err = nil
-					} else if aiNote != "" {
-						err = policyReason("%s（%s）", err.Error(), aiNote)
+					} else {
+						p.AIBlocked = remProp.AIBlocked
+						if aiNote != "" {
+							err = policyReason("%s（%s）", err.Error(), aiNote)
+						}
 					}
 				}
+			} else {
+				p.AIBlocked = true
 			}
 		}
 		if errors.Is(err, errPolicy) {
-			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err), AIBlocked: canRemediate || p.AIBlocked}
+			p = plugin.Proposal{Domain: v.Domain(), Observations: list, Risk: plugin.L3, Reason: err.Error(), Summary: fmt.Sprintf("模型 %s：%s", id, err), AIBlocked: p.AIBlocked}
 		} else if err != nil {
 			return nil, err
 		}

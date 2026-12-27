@@ -86,9 +86,18 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.holder = req["holder_id"].(string)
 		data = mainclient.Lease{Holder: s.holder, Fence: 17, Key: "dispatch_leader", Acquired: true, Expires: time.Now().Add(time.Minute)}
 	case "capabilities":
+		if s.mode == "caps-unavailable" {
+			w.WriteHeader(503)
+			return
+		}
 		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"480p", "720p", "1080p", "4k"}, "ratios": []string{"16:9"}}}
 	case "/v1/chat/completions":
 		s.ai++
+		if s.mode == "preserve-ramp" {
+			result := `{"decision":"remediate_spec","allow_spike_skus":[],"keep_quarantined_skus":[],"archive_resolutions":[],"drop_incompatible_additions":[],"disable_skus":[],"set_min_seconds":5,"set_max_seconds":null,"set_max_reference_videos":null,"reasoning":"恢复可覆盖的 5–30 秒档位"}`
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": result}}}})
+			return
+		}
 		if s.mode == "ai429" {
 			w.WriteHeader(429)
 			return
@@ -120,6 +129,10 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.plans = append(s.plans, name+":"+rev)
 		plan := plugin.Plan{ID: fmt.Sprintf("plan%d", len(s.plans)), Hash: "digest", SpecHash: "approved", Site: "site", Domain: req["domain"].(string), Risk: "L2", Dry: true, Expires: time.Now().Add(14 * time.Minute), Factor: "1", Revisions: plugin.JSON(map[string]any{"pointer_version": s.pointer, "registry_revision_id": rev, "group_pricing_revisions": groups}), Margin: []byte(`{"primary_checks":[{"ok":true}]}`)}
 		plan.Gate.OK = true
+		if s.mode == "floor-and-cooldown" {
+			plan.Dry = false
+			plan.Blockers = []json.RawMessage{plugin.JSON("price_decrease_cooldown"), plugin.JSON("primary_margin_floor")}
+		}
 		if s.mode == "first-price-cooldown" && len(s.plans) == 1 {
 			plan.Dry = false
 			plan.Blockers = []json.RawMessage{plugin.JSON("price_decrease_cooldown")}

@@ -86,24 +86,22 @@ func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time
 	return nil
 }
 
-// BackoffAI runs after publication_transition has set the default one-hour due.
+// backoffAI runs after publication_transition has set the default one-hour due.
 // Keep one counter per source/model; SyncIntents discards it on semantic change.
-func (s *Store) BackoffAI(id int64) error {
-	return s.Transaction(func(tx *sql.Tx) error {
-		var source, model, fp string
-		if err := tx.QueryRow(`SELECT source,model,fingerprint FROM change_intents WHERE id=? AND state='blocked_policy'`, id).Scan(&source, &model, &fp); err != nil {
-			return err
-		}
-		var failures int
-		err := tx.QueryRow(`INSERT INTO meta(key,value) VALUES(?,json_object('fp',?,'failures',1))
+func backoffAI(tx *sql.Tx, id int64) error {
+	var source, model, fp string
+	if err := tx.QueryRow(`SELECT source,model,fingerprint FROM change_intents WHERE id=? AND state='blocked_policy'`, id).Scan(&source, &model, &fp); err != nil {
+		return err
+	}
+	var failures int
+	err := tx.QueryRow(`INSERT INTO meta(key,value) VALUES(?,json_object('fp',?,'failures',1))
  ON CONFLICT(key) DO UPDATE SET value=json_object('fp',?, 'failures',CASE WHEN json_extract(value,'$.fp')=? THEN json_extract(value,'$.failures')+1 ELSE 1 END)
  RETURNING json_extract(value,'$.failures')`, backoffKey(source, model), fp, fp, fp).Scan(&failures)
-		if err != nil {
-			return err
-		}
-		hours := [...]int{1, 4, 12, 24}
-		return one(tx.Exec(`UPDATE change_intents SET due=unixepoch()+? WHERE id=? AND state='blocked_policy'`, 3600*hours[min(failures, len(hours))-1], id))
-	})
+	if err != nil {
+		return err
+	}
+	hours := [...]int{1, 4, 12, 24}
+	return one(tx.Exec(`UPDATE change_intents SET due=unixepoch()+? WHERE id=? AND state='blocked_policy'`, 3600*hours[min(failures, len(hours))-1], id))
 }
 
 func (s *Store) Next(ctx context.Context, domain string) (i Intent, e error) {
@@ -127,10 +125,14 @@ func (s *Store) HoldDeferred(id int64, reason string) error {
 }
 
 func (s *Store) Defer(id int64, reason string, ttl time.Duration) error {
+	return s.Transaction(func(tx *sql.Tx) error { return deferIntent(tx, id, reason, ttl) })
+}
+
+func deferIntent(tx *sql.Tx, id int64, reason string, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	return one(s.Exec(`UPDATE change_intents SET state='deferred',reason=?,due=unixepoch()+? WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, int64(ttl.Seconds()), id))
+	return one(tx.Exec(`UPDATE change_intents SET state='deferred',reason=?,due=unixepoch()+? WHERE id=? AND state IN ('queued','retry_wait','expired','stale')`, reason, int64(ttl.Seconds()), id))
 }
 
 func (s *Store) PriorDelist(ctx context.Context, model string, c *plugin.MainCatalog) error {

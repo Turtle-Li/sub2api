@@ -144,10 +144,7 @@ func optionalDecrease(reason string) bool {
 	return reason == "per_sec_recovered" || reason == "overprice_or_drop"
 }
 
-func reasonKey(b baseline, group int64, tier string) string {
-	if len(b.Groups) == 1 {
-		return tier
-	}
+func reasonKey(group int64, tier string) string {
 	return fmt.Sprintf("%s#%d", tier, group)
 }
 
@@ -162,7 +159,7 @@ func recordRetailChanges(p *plugin.Proposal, b baseline, m Spec, u Update, reaso
 	for _, res := range m.Res {
 		prev, price := priceAt(old, b.Model, res), priceAt(next, m, res)
 		changed := !pricesEqual(price, prev) || rampShift(price, prev)
-		if (changed || card.Owner == "dispatch" && len(u.Tiers) > 0) && !validateRetailCurve(price, m.Min, m.Max) {
+		if changed && !validateRetailCurve(price, m.Min, m.Max) {
 			return false, policyReason("分组 #%d 的 %s 档位零售曲线不合规。", u.ID, res)
 		}
 		if !changed {
@@ -176,7 +173,7 @@ func recordRetailChanges(p *plugin.Proposal, b baseline, m Spec, u Update, reaso
 		if p.RepriceReasons == nil {
 			p.RepriceReasons = map[string]string{}
 		}
-		p.RepriceReasons[reasonKey(b, u.ID, key)] = reason
+		p.RepriceReasons[reasonKey(u.ID, key)] = reason
 		if !slices.Contains(p.RetailTiers, key) {
 			p.RetailTiers = append(p.RetailTiers, key)
 		}
@@ -328,7 +325,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			unchanged := cur
 			unchanged.Min = m.Min // unchanged keys still shift the ramp under the new spec
 			floorOK := coverageAt(tier, res, unchanged, factors[u.ID], floor)
-			overpriced := isTierOverpriced(tier, res, cur, v.Rules)
+			overpriced := isTierOverpriced(tier, res, unchanged, v.Rules)
 			needHybridShift := sup.SecFull && sup.ReqFull && target.IsHybrid() && cur.Shape() == "per_second" && overpriced
 			needDegradeReprice := degradedToReq && cur.Shape() != "base_plus_second"
 			if !floorOK || needDegradeReprice {
@@ -349,13 +346,13 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			}
 			canOptimize := card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock))
 			if secRecovered && cur.Shape() == "base_plus_second" {
-				if canOptimize && sup.SecFull && (overpriced || rat(cur.At(m.Min)).Cmp(rat(target.At(m.Min))) > 0) {
+				if canOptimize && sup.SecFull && (overpriced || unchanged.atRat(m.Min).Cmp(target.atRat(m.Min)) > 0) {
 					reasons[res], resNeedsAdvisor[res] = "per_sec_recovered", true
 					continue
 				}
 			}
 			if rising {
-				atTarget := rat(cur.At(m.Min)).Cmp(rat(target.At(m.Min))) >= 0 && rat(cur.At(m.Max)).Cmp(rat(target.At(m.Max))) >= 0
+				atTarget := unchanged.atRat(m.Min).Cmp(target.atRat(m.Min)) >= 0 && unchanged.atRat(m.Max).Cmp(target.atRat(m.Max)) >= 0
 				if !atTarget {
 					if structural && !restoring && !approvedSpike {
 						for j, s := range z.SKUs {

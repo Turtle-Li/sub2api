@@ -557,7 +557,7 @@ func validTierPatch(p plugin.Proposal, v Payload, b baseline) bool {
 				next = priceAt(old, v.Model, r)
 			}
 			changed := !pricesEqual(prev, next) || rampShift(next, prev)
-			if (changed || card.Owner == "dispatch" && len(u.Tiers) > 0) && !validateRetailCurve(next, v.Model.Min, v.Model.Max) {
+			if changed && !validateRetailCurve(next, v.Model.Min, v.Model.Max) {
 				return false
 			}
 			if !changed {

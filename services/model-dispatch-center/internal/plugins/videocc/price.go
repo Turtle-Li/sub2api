@@ -235,7 +235,9 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 				step = "0.05"
 			}
 		}
-		return base, step
+		// Both request-only and hybrid fallback branches use this bound. The
+		// hybrid slope adjustment below can only reduce the step further.
+		return boundRamp(base, step, minSec)
 	}
 
 	if hasSec && !hasReq {
@@ -268,6 +270,21 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 		return Price{PerSec: perSec, Base: base, Step: step, Min: minSec}, nil
 	}
 	return Price{PerSec: perSec, Min: minSec}, nil
+}
+
+// boundRamp caps the slope at the starting average, including one-second
+// windows. If even a cent is too steep, raise the base rather than the floor risk.
+func boundRamp(base, step N, minSec int) (N, N) {
+	seconds := big.NewRat(int64(minSec), 1)
+	if mul(rat(step), seconds).Cmp(rat(base)) <= 0 {
+		return base, step
+	}
+	cents := divRat(mul(rat(base), rat("100")), seconds)
+	whole := new(big.Int).Quo(cents.Num(), cents.Denom())
+	if whole.Sign() == 0 {
+		return ceil(mul(rat("0.01"), seconds), 10), "0.01"
+	}
+	return base, N(new(big.Rat).SetFrac(whole, big.NewInt(100)).FloatString(2))
 }
 
 // Price preserves backwards compatibility for single-mode callers.
@@ -359,6 +376,9 @@ func validateRetailCurve(p Price, lo, hi int) bool {
 		return false
 	}
 	seconds := func(s int) *big.Rat { return big.NewRat(int64(s), 1) }
+	if p.HasRamp() && mul(seconds(lo), rat(p.Step)).Cmp(rat(p.Base)) > 0 {
+		return false
+	}
 	if p.IsHybrid() {
 		end := addRat(rat(p.Base), mul(seconds(hi-lo), rat(p.Step)))
 		if rat(p.Base).Cmp(mul(seconds(lo), rat(p.PerSec))) <= 0 || end.Cmp(mul(seconds(hi), rat(p.PerSec))) >= 0 {

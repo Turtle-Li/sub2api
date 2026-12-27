@@ -804,26 +804,27 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 		return plugin.Proposal{}, false, false, ""
 	}
 	req := buildRemediationRequest(list, b, failure, reg)
+	blocked := plugin.Proposal{AIBlocked: true}
 	resp, err := v.AI.adviseRemediation(ctx, req)
 	aiTag := formatAITag(v.AI.Model, v.AI.ReasoningEffort)
 	if err != nil {
-		return plugin.Proposal{}, false, false, fmt.Sprintf("AI 自愈未返回合法方案（%s）：%s", aiTag, compactOneLine(err.Error(), 120))
+		return blocked, false, false, fmt.Sprintf("AI 自愈未返回合法方案（%s）：%s", aiTag, compactOneLine(err.Error(), 120))
 	}
 	reasonText := compactOneLine(resp.Reasoning, 180)
 
 	if resp.Decision == "keep_quarantined" || resp.Decision == "remediate_spec" {
 		if err := validateArbitration(list, resp.KeepQuarantinedSKUs, resp.AllowSpikeSKUs); err != nil {
-			return plugin.Proposal{}, false, false, err.Error()
+			return blocked, false, false, err.Error()
 		}
 		allHeld := !slices.ContainsFunc(list, func(o plugin.Observation) bool {
 			return !slices.Contains(resp.KeepQuarantinedSKUs, o.SKU)
 		})
 		if resp.Decision == "keep_quarantined" && !allHeld {
-			return plugin.Proposal{}, false, false, "AI 不得以整批隔离忽略其他变更。"
+			return blocked, false, false, "AI 不得以整批隔离忽略其他变更。"
 		}
 		if allHeld {
 			if resp.Decision == "remediate_spec" && resp.hasSpecOrSKUEdits() {
-				return plugin.Proposal{}, false, false, "AI 全量隔离时不得同时修改规格或 SKU。"
+				return blocked, false, false, "AI 全量隔离时不得同时修改规格或 SKU。"
 			}
 			return plugin.Proposal{Domain: v.Domain(), Observations: list, Reason: reasonText, Remediated: true, Deferred: true, HoldUntilChange: true, QuarantinedSKUs: slices.Clone(resp.KeepQuarantinedSKUs)}, false, true, reasonText
 		}
@@ -839,7 +840,7 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 		needMinShift := observationsRequireMinSecondsShift(list, b)
 		prop, built := v.adoptManualCardProposal(list, b, failure, reasonText, v.AI.Model, v.AI.ReasoningEffort, needMinShift)
 		if !built {
-			return plugin.Proposal{}, false, false, fmt.Sprintf("AI 建议先托管人工价卡（%s），但未找到存在明确阻断证据的未锁定人工价卡。", reasonText)
+			return blocked, false, false, fmt.Sprintf("AI 建议先托管人工价卡（%s），但未找到存在明确阻断证据的未锁定人工价卡。", reasonText)
 		}
 		return prop, true, false, ""
 
@@ -851,22 +852,22 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 		allNew := map[string]bool{}
 		for _, o := range list {
 			if o.Risk >= plugin.L3 || o.NewModel || o.ShrinkRes != "" || o.RestoreRes != "" || o.Missing || len(o.Previous) > 0 {
-				return plugin.Proposal{}, false, false, fmt.Sprintf("AI 建议暂缓新增通道，但本轮包含存量或 L3 变更无法忽略（%s）。", reasonText)
+				return blocked, false, false, fmt.Sprintf("AI 建议暂缓新增通道，但本轮包含存量或 L3 变更无法忽略（%s）。", reasonText)
 			}
 			allNew[o.SKU] = true
 		}
 		if len(resp.DropIncompatibleAdditions) == 0 {
-			return plugin.Proposal{}, false, false, fmt.Sprintf("AI 建议暂缓新增通道但未指定目标 SKU（%s）。", reasonText)
+			return blocked, false, false, fmt.Sprintf("AI 建议暂缓新增通道但未指定目标 SKU（%s）。", reasonText)
 		}
 		matched := map[string]bool{}
 		for _, id := range resp.DropIncompatibleAdditions {
 			if !allNew[id] {
-				return plugin.Proposal{}, false, false, fmt.Sprintf("AI 暂缓列表包含非本轮新增 SKU %s（%s）。", id, reasonText)
+				return blocked, false, false, fmt.Sprintf("AI 暂缓列表包含非本轮新增 SKU %s（%s）。", id, reasonText)
 			}
 			matched[id] = true
 		}
 		if len(matched) != len(allNew) {
-			return plugin.Proposal{}, false, false, fmt.Sprintf("AI 仅指定暂缓部分新增通道（%d/%d），请改用 remediate_spec 局部剔除而非整批暂缓（%s）。", len(matched), len(allNew), reasonText)
+			return blocked, false, false, fmt.Sprintf("AI 仅指定暂缓部分新增通道（%d/%d），请改用 remediate_spec 局部剔除而非整批暂缓（%s）。", len(matched), len(allNew), reasonText)
 		}
 		return plugin.Proposal{Domain: v.Domain(), Observations: list, Reason: reasonText, Remediated: true, Deferred: true}, false, true, reasonText
 
@@ -895,12 +896,12 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 					return adopt, true, false, ""
 				}
 			}
-			return plugin.Proposal{}, false, false, fmt.Sprintf("AI 方案（%s：%s）未通过安全护栏校验：%s", aiTag, reasonText, cerr.Error())
+			return blocked, false, false, fmt.Sprintf("AI 方案（%s：%s）未通过安全护栏校验：%s", aiTag, reasonText, cerr.Error())
 		}
 		var z Payload
 		if json.Unmarshal(prop.Video, &z) == nil {
 			if uerr := upstreamCoverage(z, b, filtered); uerr != nil {
-				return plugin.Proposal{}, false, false, fmt.Sprintf("AI 方案（%s：%s）未通过通道覆盖校验：%s", aiTag, reasonText, uerr.Error())
+				return blocked, false, false, fmt.Sprintf("AI 方案（%s：%s）未通过通道覆盖校验：%s", aiTag, reasonText, uerr.Error())
 			}
 		}
 		// Retain held observations as verification evidence, never as compiler inputs.
@@ -911,7 +912,7 @@ func (v *Plugin) remediateInternal(ctx context.Context, list []plugin.Observatio
 		}
 		return prop, true, false, ""
 	default:
-		return plugin.Proposal{}, false, false, ""
+		return blocked, false, false, ""
 	}
 }
 
@@ -1180,7 +1181,7 @@ func (v *Plugin) Remediate(ctx context.Context, obs []plugin.Observation, c plug
 		return prop, true, nil
 	}
 	if !ok {
-		return plugin.Proposal{Reason: aiNote}, false, nil
+		return plugin.Proposal{Reason: aiNote, AIBlocked: prop.AIBlocked}, false, nil
 	}
 	prop.Before = plugin.JSON(base)
 	prop.Remediated = true

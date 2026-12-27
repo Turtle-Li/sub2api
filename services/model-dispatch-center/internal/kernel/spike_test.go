@@ -29,6 +29,9 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 			m.Res = []string{"1080p"}
 			m.Min = 5
 			primary := videocc.SKU{ID: id, Model: m.ID, Res: "1080p", Status: "active", Unit: "second", Granularity: "per_second", Material: "all", Min: 5, Max: 30, Cost: "0.28", Low: "0.14", High: "0.75"}
+			if mode == "hold" {
+				m.Min, primary.Min = 4, 4
+			}
 			site.reg.SKUs = []videocc.SKU{primary}
 			prices := map[string]json.Number{"1080p": "0.54"}
 			offers := `{"model_name":"cc-sd2.5-1080","model_price":0.56,"enable_groups":["default"],"upstream_unit":"second"}`
@@ -180,6 +183,14 @@ func TestVideoSpikeDecisionLifecycle(t *testing.T) {
 				if raw, e := k.DB.Meta(decisionKey); e != nil || !strings.Contains(raw, old.Capability) {
 					t.Fatalf("legacy hold not upgraded: %v %s", e, raw)
 				}
+				// A sibling approval narrows the registry, not the upstream offer.
+				site.reg.Models[0].Min, site.reg.SKUs[0].Min = 5, 5
+				snap.Catalog.Registry = plugin.JSON(site.reg)
+				obs, err = src.Normalize(snap)
+				if err != nil || len(obs) != 1 || old.Capability != obs[0].Capability || old.Policy == obs[0].Policy || len(poll(now.Add(105*time.Minute))) != 0 {
+					t.Fatalf("registry-only change woke held SKU: %v %+v", err, obs)
+				}
+				assertState(true, true)
 				if newly, e := k.DB.RecordSpikeQuarantines("video.cc", m.ID, ready, []string{id}, "不同表述", now); e != nil || len(newly) > 0 {
 					t.Fatalf("duplicate: %v %v", newly, e)
 				}

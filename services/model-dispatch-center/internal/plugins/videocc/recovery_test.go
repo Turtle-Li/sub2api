@@ -98,7 +98,7 @@ func TestSeedanceRecoveryAndManualHandoff(t *testing.T) {
 				t.Fatalf("ramp not restored: %v", z.Updates)
 			}
 			if _, ok := v.StripOptionalDecreases(p, cat); ok || *calls != 1 {
-				t.Fatal("restoring the old ramp at 5s still discounts every common duration")
+				t.Fatal("preserved 720p ramp must not exceed the restored 1080p tariff at 5s")
 			}
 		})
 	}

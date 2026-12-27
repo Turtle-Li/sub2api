@@ -37,7 +37,7 @@ func (v *Plugin) StripOptionalDecreases(p plugin.Proposal, cur plugin.MainCatalo
 		old := tiers(card)
 		reasons := map[string]string{}
 		for _, res := range z.Model.Res {
-			reason := p.RepriceReasons[reasonKey(b, u.ID, z.Model.ID+":"+res)]
+			reason := p.RepriceReasons[reasonKey(u.ID, z.Model.ID+":"+res)]
 			reasons[res] = reason
 			if !optionalDecrease(reason) || len(u.Tiers) == 0 {
 				continue
@@ -46,7 +46,16 @@ func (v *Plugin) StripOptionalDecreases(p plugin.Proposal, cur plugin.MainCatalo
 			if card.Owner != "dispatch" || !retailLower(next, prev, z.Model, b.Model) {
 				continue
 			}
-			writeTierPrice(u.Tiers, res, prev)
+			preserved := prev
+			if prev.HasRamp() && z.Model.Min > prev.Min {
+				// Shift the ramp line, not the lower envelope: the per-second
+				// arm may still be cheaper at the new origin of a hybrid.
+				ramp := prev
+				ramp.PerSec = ""
+				preserved.Min = z.Model.Min
+				preserved.Base = ceil(ramp.atRat(preserved.Min), 100)
+			}
+			writeTierPrice(u.Tiers, res, preserved)
 			delete(reasons, res)
 			stripped = true
 		}
