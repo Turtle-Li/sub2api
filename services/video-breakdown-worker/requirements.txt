@@ -1,0 +1,8 @@
+fastapi==0.168.5
+uvicorn==0.58.0
+python-multipart==0.0.37
+pydantic==2.14.4
+httpx==0.29.0
+scenedetect==0.7.4
+opencv-python==5.1.0.95
+Pillow==13.0.0

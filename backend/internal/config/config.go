@@ -116,6 +116,7 @@ type Config struct {
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageUpscale            ImageUpscaleConfig            `mapstructure:"image_upscale"`
 	MediaTools              MediaToolsConfig              `mapstructure:"media_tools"`
+	VideoBreakdown          VideoBreakdownConfig          `mapstructure:"video_breakdown" json:"-"`
 	Library                 LibraryConfig                 `mapstructure:"library"`
 	DigitalHuman            DigitalHumanConfig            `mapstructure:"digital_human"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
@@ -2579,6 +2580,7 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 
 func setDefaults() {
 	setDigitalHumanDefaults()
+	setBreakdownDefaults(viper.GetViper())
 	viper.SetDefault("run_mode", RunModeStandard)
 	viper.SetDefault("process_mode", string(ProcessModeAll))
 	viper.SetDefault("server.worker_health_addr", DefaultWorkerHealthAddr)

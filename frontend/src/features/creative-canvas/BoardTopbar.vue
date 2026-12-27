@@ -420,6 +420,7 @@
             <button type="button" role="menuitem" class="cc-more-item" @click="moreOpen = false; emit('openLibrary')">
               打开灵感与实测库 ↗
             </button>
+            <slot name="video-breakdown" :board-id="board.id" />
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('toggleDirector')">
               {{ directorOpen ? '收起 AI 分镜导演' : '打开 AI 分镜导演' }}
             </button>
