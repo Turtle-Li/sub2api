@@ -235,7 +235,7 @@ func (visible CharacterCardBindings) lookup(id string, kind DigitalAssetType) *D
 	if id == "" || a == nil || a.AssetType != kind {
 		return nil
 	}
-	if a.PublicID != id && !(kind == DigitalAssetTypeVoice && a.SourceRefID == id) {
+	if a.PublicID != id && (kind != DigitalAssetTypeVoice || a.SourceRefID != id) {
 		return nil
 	}
 	if kind == DigitalAssetTypeVoice && !strings.HasPrefix(a.SourceRefID, "cv_") {

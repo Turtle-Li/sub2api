@@ -54,7 +54,9 @@ func selectCharacterMedia(ctx context.Context, store service.DigitalAssetStore, 
 			if err != nil {
 				return nil, err
 			}
-			if src == nil || src.PublicID != ref.SourceAssetID || !(ref.SourceKind == "plate" && src.AssetType == service.DigitalAssetTypeDigitalHumanPlate || ref.SourceKind == "turnaround" && src.AssetType == service.DigitalAssetTypeCharacterTurnaround) {
+			validKind := (ref.SourceKind == "plate" && src != nil && src.AssetType == service.DigitalAssetTypeDigitalHumanPlate) ||
+				(ref.SourceKind == "turnaround" && src != nil && src.AssetType == service.DigitalAssetTypeCharacterTurnaround)
+			if src == nil || src.PublicID != ref.SourceAssetID || !validKind {
 				return nil, service.ErrDigitalAssetNotFound
 			}
 			sources[src.PublicID] = src

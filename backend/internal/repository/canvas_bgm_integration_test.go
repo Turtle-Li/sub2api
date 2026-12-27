@@ -272,7 +272,7 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	spareID := uuid.NewString()
 	cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_spare_pool WHERE id=$1`, spareID)
 	_, err = db.ExecContext(ctx, `INSERT INTO canvas_bgm_spare_pool(id,preset_tag,model,provider_id,title,storage_key,byte_size,duration_ms,climax_ms,energy_curve_json)
-	 VALUES ($1,'ecommerce-promo','suno-v6','kie_suno','fixture',$2,100,6000,5000,(SELECT jsonb_agg(0) FROM generate_series(1,96)))`, spareID, "test/"+spareID)
+	 VALUES ($1,'ecommerce-promo','suno-v6.1','kie_suno','fixture',$2,100,6000,5000,(SELECT jsonb_agg(0) FROM generate_series(1,96)))`, spareID, "test/"+spareID)
 	require.NoError(t, err)
 
 	cfg := &config.Config{RunMode: config.RunModeStandard}

@@ -107,7 +107,7 @@ func TestMediaPublishAndDispatchRefreshInvalidateBothPlazaCaches(t *testing.T) {
 	warm()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	raw, err := json.Marshal(compiledSeed.payload)
 	require.NoError(t, err)
 	mock.ExpectQuery("SELECT active_revision_id,pointer_version").WillReturnRows(sqlmock.NewRows([]string{"id", "version"}).AddRow(seedRevision, start.version+1))

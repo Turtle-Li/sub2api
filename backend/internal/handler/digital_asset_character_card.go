@@ -183,7 +183,9 @@ func (h *TeamWorkspaceHandler) AssembleCharacterCard(c *gin.Context) {
 	if req.Space == "" {
 		req.Space = service.DigitalAssetSpacePersonal
 	}
-	if !(req.Space == service.DigitalAssetSpacePersonal && req.TeamID == 0 || req.Space == service.DigitalAssetSpaceTeam && req.TeamID > 0) {
+	validScope := (req.Space == service.DigitalAssetSpacePersonal && req.TeamID == 0) ||
+		(req.Space == service.DigitalAssetSpaceTeam && req.TeamID > 0)
+	if !validScope {
 		response.ErrorFrom(c, service.ErrDigitalAssetInvalid)
 		return
 	}

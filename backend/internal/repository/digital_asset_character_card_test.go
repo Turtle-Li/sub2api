@@ -26,7 +26,7 @@ func TestCharacterCardUpdateDigitalAsset(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			repo := NewTeamWorkspaceRepository(db, nil, nil)
 			mock.ExpectBegin()
 			mock.ExpectQuery("SELECT id, owner_space, owner_user_id, owner_team_id, source_kind, source_ref_id, asset_type, name .*FOR UPDATE").
@@ -75,7 +75,7 @@ func TestCharacterCardUpdateDigitalAsset(t *testing.T) {
 func TestCharacterCardListScopedBatch(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	repo := NewTeamWorkspaceRepository(db, nil, nil)
 	for _, query := range []string{"INSERT INTO digital_assets", "UPDATE digital_assets da", "UPDATE digital_asset_shares das"} {
 		mock.ExpectExec(query).WithArgs(11).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -109,7 +109,7 @@ func TestCharacterCardListScopedBatch(t *testing.T) {
 func TestCharacterCardListEditorGrants(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	repo := NewTeamWorkspaceRepository(db, nil, nil)
 	for _, query := range []string{"INSERT INTO digital_assets", "UPDATE digital_assets da", "UPDATE digital_asset_shares das"} {
 		mock.ExpectExec(query).WithArgs(11).WillReturnResult(sqlmock.NewResult(0, 0))
