@@ -1157,13 +1157,43 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 	return deducted, rows.Err()
 }
 
+// BeginAdminBalanceTx pins all reads (including membership) and the adjustment
+// insert to the same connection as the balance mutation and success fence.
+func (r *userRepository) BeginAdminBalanceTx(ctx context.Context, id int64) (*service.AdminBalanceTx, error) {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client := tx.Client()
+	users := newUserRepositoryWithSQL(client, client)
+	// Serialize set with concurrent wallet debits before reading the old balance.
+	q := client.User.Query().Where(dbuser.IDEQ(id), dbuser.DeletedAtIsNil()).Select(dbuser.FieldEmail)
+	if client.Driver().Dialect() == dialect.Postgres {
+		q.ForUpdate()
+	}
+	u, err := q.Only(ctx)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
+	}
+	if service.IsTeamPrincipalEmail(u.Email) {
+		_ = tx.Rollback()
+		return nil, service.ErrTeamPrincipalProtected
+	}
+	if err := users.rejectTeamPrincipalIDs(ctx, []int64{id}); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return &service.AdminBalanceTx{Tx: tx, Users: users, Codes: NewRedeemCodeRepository(client)}, nil
+}
+
 // AdjustBalance 原子地把 delta 累加到余额上，结果为负时整条语句不生效。
 // 相比"读余额 → 算新值 → 整行写回"，这里把读与写压进同一条 UPDATE，
 // 并发的计费扣款不会被旧快照覆盖。
 func (r *userRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (service.BalanceChange, error) {
 	const updateSQL = `
 		UPDATE users
-		SET balance = balance + $1, updated_at = NOW()
+		SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $2 AND deleted_at IS NULL AND balance + $1 >= 0
 		RETURNING balance - $1, balance
 	`

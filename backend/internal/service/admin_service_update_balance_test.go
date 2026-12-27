@@ -129,6 +129,38 @@ func TestAdminService_UpdateUserBalance_UsesAtomicPrimitives(t *testing.T) {
 	}
 }
 
+type balanceRefreshFailureRepo struct {
+	*balanceUserRepoStub
+	reads int
+}
+
+func (r *balanceRefreshFailureRepo) GetByID(ctx context.Context, id int64) (*User, error) {
+	r.reads++
+	if r.reads > 1 {
+		return nil, errors.New("membership view unavailable")
+	}
+	u, err := r.balanceUserRepoStub.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := *u
+	return &snapshot, nil
+}
+
+func TestAdminService_UpdateUserBalance_RefreshFailureAfterDirectWrite(t *testing.T) {
+	users := &balanceRefreshFailureRepo{balanceUserRepoStub: &balanceUserRepoStub{
+		userRepoStub: &userRepoStub{user: &User{ID: 7, Balance: 10}},
+	}}
+	codes := &balanceRedeemRepoStub{}
+	svc := &adminServiceImpl{userRepo: users, redeemCodeRepo: codes}
+	u, err := svc.UpdateUserBalance(t.Context(), 7, 4, "add", "test")
+	require.NoError(t, err)
+	require.Equal(t, 14.0, u.Balance)
+	require.Len(t, users.changes, 1)
+	require.Len(t, codes.created, 1)
+	require.Equal(t, 4.0, codes.created[0].Value)
+}
+
 func TestAdminService_UpdateUserBalance_RejectsNegativeResult(t *testing.T) {
 	repo := &balanceUserRepoStub{userRepoStub: &userRepoStub{user: &User{ID: 7, Balance: 3}}}
 	svc := &adminServiceImpl{

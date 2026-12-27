@@ -21,6 +21,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 // ReviewedRefundRolloutLockID serializes rollout CAS with reviewed reservations.
@@ -1097,7 +1098,9 @@ func (s *PaymentService) applyUnifiedRefundObservation(ctx context.Context, orde
 			a.NeedsManualReview = true
 			response = pendingUnifiedRefundResult(true)
 		} else if result.Status == unifiedpay.RefundStatusSucceeded {
-			amount := payment.MinorUnitToAmount(a.BalanceAmountMinor, payment.DefaultPaymentCurrency)
+			entitlement := decimal.New(a.BalanceAmountMinor, -int32(payment.CurrencyMinorUnit(payment.DefaultPaymentCurrency)))
+			amount := entitlement.InexactFloat64()
+			deducted := decimal.Zero
 			settled, _ := refundOrderAmounts(o)
 			plan := &RefundPlan{OrderID: o.ID, Order: o, RefundAmount: amount,
 				SettledRefundAmount: settled, RemainingRefundable: refundRemainingAmount(o, settled),
@@ -1108,7 +1111,8 @@ func (s *PaymentService) applyUnifiedRefundObservation(ctx context.Context, orde
 				plan.WalletPaidToReserve = a.WalletPaidAmount
 				plan.WalletGiftToReserve = a.WalletGiftAmount
 				plan.SubscriptionSecondsToReserve = a.SubscriptionSeconds
-				plan.BalanceToDeduct = a.WalletPaidAmount + a.WalletGiftAmount
+				deducted = reviewedWalletEntitlement(a.WalletPaidAmount, a.WalletGiftAmount)
+				plan.BalanceToDeduct = deducted.InexactFloat64()
 				if err := finalizeReviewedRefundEntitlement(txCtx, client, o, a); err != nil {
 					return nil, err
 				}
@@ -1120,12 +1124,13 @@ func (s *PaymentService) applyUnifiedRefundObservation(ctx context.Context, orde
 				if err := s.applyRefundFinalDeduction(txCtx, plan); err != nil {
 					return nil, err
 				}
+				deducted = decimal.NewFromFloat(plan.BalanceToDeduct).Round(8)
 			}
 			response, err = s.markRefundOkTx(txCtx, client, plan)
 			if err != nil {
 				return nil, err
 			}
-			if a.DeductBalance && plan.BalanceToDeduct < amount {
+			if a.DeductBalance && deducted.Cmp(entitlement) < 0 {
 				a.NeedsManualReview = true
 				response.Warning = "refund succeeded; remaining balance recovery requires manual review"
 			}

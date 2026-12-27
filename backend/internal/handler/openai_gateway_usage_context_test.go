@@ -5,8 +5,26 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUsageRecordContextPreservesCLIBillingDecision(t *testing.T) {
+	teamID := int64(23)
+	decision := service.CLITeamBillingDecision{
+		ActorUserID: 7, BillingUserID: 42, TeamID: &teamID, HoldRef: "hold-1", HoldAmount: 1.5,
+	}
+	parent, cancel := context.WithCancel(service.WithCLIBillingDecision(t.Context(), decision))
+	cancel()
+	detached := usageRecordContext(parent, nil)
+	billCtx := usageRecordContext(detached, t.Context())
+	require.NoError(t, billCtx.Err())
+	got, ok := service.CLIBillingDecisionFromContext(billCtx)
+	require.True(t, ok)
+	require.Equal(t, decision, got)
+	_, ok = service.CLIBillingDecisionFromContext(usageRecordContext(t.Context(), nil))
+	require.False(t, ok)
+}
 
 func TestSubmitUsageRecordTaskCopiesRequestContext(t *testing.T) {
 	parent := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-request-123")

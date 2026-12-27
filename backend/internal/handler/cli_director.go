@@ -13,6 +13,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -421,6 +422,11 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 		if execErr != nil {
 			op.reject(c, execErr)
 			return
+		}
+		if execRes.BillingErr != nil {
+			// The upstream call already completed. Keep the result replayable.
+			logger.LegacyPrintf("handler.cli_director", "usage settlement failed: user_id=%d account_id=%d reason=%s error_type=%T",
+				op.user.ID, execRes.Account.ID, infraerrors.Reason(execRes.BillingErr), execRes.BillingErr)
 		}
 
 		text, responseID, parseTextErr := service.ExtractOpenAIResponsesText(execRes.Body)

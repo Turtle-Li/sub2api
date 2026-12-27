@@ -1,16 +1,87 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type directorLedgerKeys struct{ service.APIKeyRepository }
+
+func (directorLedgerKeys) EnsureDirectorLedgerID(context.Context, int64, int64) (int64, error) {
+	return 81, nil
+}
+
+type directorBillingRecorder struct {
+	service.UsageBillingRepository
+	commands []*service.UsageBillingCommand
+}
+
+func (r *directorBillingRecorder) Apply(_ context.Context, cmd *service.UsageBillingCommand) (*service.UsageBillingApplyResult, error) {
+	r.commands = append(r.commands, cmd)
+	return &service.UsageBillingApplyResult{Applied: true}, nil
+}
+
+type directorTestUpstream struct{ service.HTTPUpstream }
+
+func (directorTestUpstream) Do(*http.Request, string, int64, int) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"director-test"}},
+		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_director","object":"response","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":1000,"output_tokens":100}}`)),
+	}, nil
+}
+
+func TestCLIDirectorRecordsTeamChargeWithPersonalLedgerKey(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Default.RateMultiplier = 1
+	recorder := &directorBillingRecorder{}
+	gateway := service.NewOpenAIGatewayService(nil, &openAIWSUsageHandlerUsageLogRepoStub{}, recorder,
+		nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil,
+		directorTestUpstream{}, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	h := &OpenAIGatewayHandler{
+		gatewayService: gateway,
+		apiKeyService:  service.NewAPIKeyService(directorLedgerKeys{}, nil, nil, nil, nil, nil, cfg),
+	}
+	wallet := &service.CanvasDirectorResolvedWallet{
+		PricingGroup: &service.Group{ID: 3, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1},
+		Models:       []service.CanvasDirectorWalletModel{{ID: "gpt-5.4"}},
+		Accounts: []*service.Account{{
+			ID: 5, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "test", "base_url": "https://api.example.test"},
+			Extra:       map[string]any{"openai_passthrough": true},
+		}},
+	}
+	actor := &service.User{ID: 7}
+	teamID := int64(23)
+	decision := service.CLITeamBillingDecision{TeamID: &teamID, ActorUserID: actor.ID, BillingUserID: 42}
+	ctx := service.WithCLIBillingDecision(t.Context(), decision)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	const path = "/api/v1/cli/v1/director/run"
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+	res, err := h.executeDirectorWalletResponses(c, wallet, actor, "gpt-5.4", []byte(`{"model":"gpt-5.4","input":"test","stream":false}`), path, false)
+	require.NoError(t, err)
+	require.NoError(t, res.BillingErr)
+	require.Len(t, recorder.commands, 1)
+	cmd := recorder.commands[0]
+	require.Equal(t, actor.ID, cmd.UserID)
+	require.Equal(t, int64(81), cmd.APIKeyID)
+	require.Nil(t, cmd.TeamBilling)
+	require.Equal(t, decision.TeamID, cmd.CLITeamID)
+	require.Equal(t, decision.BillingUserID, cmd.CLITeamBillingUserID)
+	require.True(t, cmd.DisallowBonusBalance)
+	require.Positive(t, cmd.BalanceCost)
+}
 
 func TestStripDirectorCodexHeaders(t *testing.T) {
 	h := http.Header{}

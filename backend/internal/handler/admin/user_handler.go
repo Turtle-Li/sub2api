@@ -473,19 +473,64 @@ func (h *UserHandler) UpdateBalance(c *gin.Context) {
 		UserID: userID,
 		Body:   req,
 	}
-	executeAdminIdempotentJSONWithResponse(c, "admin.users.balance.update", idempotencyPayload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
-		user, execErr := h.adminService.UpdateUserBalance(ctx, userID, req.Balance, req.Operation, req.Notes)
-		if execErr != nil {
-			return nil, execErr
-		}
-		return dto.UserFromServiceAdmin(user), nil
-	}, func(data any) any {
+	const scope = "admin.users.balance.update"
+	present := func(data any) any {
 		// 成功确认不隐式授予用户资料或余额读取权限；缓存重放也必须经过此边界。
 		if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
 			return gin.H{"id": userID}
 		}
 		return data
+	}
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if key == "" {
+		// Preserve the coordinator's observe-only policy for older clients.
+		executeAdminIdempotentJSONWithResponse(c, scope, idempotencyPayload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+			user, err := h.adminService.UpdateUserBalance(ctx, userID, req.Balance, req.Operation, req.Notes)
+			if err != nil {
+				return nil, err
+			}
+			return dto.UserFromServiceAdmin(user), nil
+		}, present)
+		return
+	}
+
+	coordinator := service.DefaultIdempotencyCoordinator()
+	preparer, ok := h.adminService.(service.AdminBalancePreparer)
+	if coordinator == nil || !ok {
+		response.ErrorFrom(c, service.ErrIdempotencyStoreUnavail)
+		return
+	}
+	var pending service.AdminBalanceMutation
+	defer func() {
+		// Also covers coordinator failures before FinalizeIdempotencySuccess.
+		if pending != nil {
+			_ = pending.Rollback()
+		}
+	}()
+	result, err := coordinator.Execute(c.Request.Context(), service.IdempotencyExecuteOptions{
+		Scope: scope, ActorScope: adminActorScope(c), Method: c.Request.Method, Route: c.FullPath(),
+		IdempotencyKey: key, Payload: idempotencyPayload, TTL: service.DefaultWriteIdempotencyTTL(),
+		RequireKey: true, RequireFencedFinalizer: true,
+	}, func(ctx context.Context) (any, error) {
+		mutation, err := preparer.PrepareUserBalanceUpdate(ctx, userID, req.Balance, req.Operation, req.Notes,
+			func(user *service.User) any { return present(dto.UserFromServiceAdmin(user)) })
+		if err != nil {
+			return nil, err
+		}
+		pending = mutation
+		return mutation, nil
 	})
+	if err != nil {
+		if retryAfter := service.RetryAfterSecondsFromError(err); retryAfter > 0 {
+			c.Header("Retry-After", strconv.Itoa(retryAfter))
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	if result.Replayed {
+		c.Header("X-Idempotency-Replayed", "true")
+	}
+	response.Success(c, present(result.Data))
 }
 
 // GetUserAPIKeys handles getting user's API keys

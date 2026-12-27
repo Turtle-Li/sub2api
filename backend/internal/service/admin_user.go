@@ -569,7 +569,122 @@ func (s *adminServiceImpl) BatchUpdateLimits(ctx context.Context, userIDs []int6
 	return affected, nil
 }
 
+// AdminBalanceTx binds even repositories that normally use their own Ent
+// client to the transaction which owns the user's row lock.
+type AdminBalanceTx struct {
+	Tx    *dbent.Tx
+	Users UserRepository
+	Codes RedeemCodeRepository
+}
+
+type adminBalanceTxStarter interface {
+	BeginAdminBalanceTx(context.Context, int64) (*AdminBalanceTx, error)
+}
+
+type AdminBalanceMutation interface {
+	IdempotencySuccessFinalizer
+	Rollback() error
+}
+
+type AdminBalancePreparer interface {
+	PrepareUserBalanceUpdate(ctx context.Context, userID int64, balance float64, operation, notes string, present func(*User) any) (AdminBalanceMutation, error)
+}
+
+type adminBalanceMutation struct {
+	tx          *dbent.Tx
+	user        *User
+	response    any
+	afterCommit func(context.Context)
+}
+
+func (m *adminBalanceMutation) Rollback() error              { return m.tx.Rollback() }
+func (m *adminBalanceMutation) IdempotencyResponseData() any { return m.response }
+
+func (m *adminBalanceMutation) FinalizeIdempotencySuccess(ctx context.Context, claim IdempotencyExecutionClaim, status int, body string, expires time.Time) error {
+	// A truncated response would leave an unreplayable success after commit.
+	if !json.Valid([]byte(body)) {
+		return ErrIdempotencyStoreUnavail
+	}
+	res, err := m.tx.Client().ExecContext(ctx, `UPDATE idempotency_records
+		SET status=$1, response_status=$2, response_body=$3, expires_at=$4,
+		    error_reason=NULL, locked_until=NULL, updated_at=CURRENT_TIMESTAMP
+		WHERE id=$5 AND status=$6 AND request_fingerprint=$7 AND locked_until=$8 AND expires_at=$9`,
+		IdempotencyStatusSucceeded, status, body, expires, claim.ID, IdempotencyStatusProcessing,
+		claim.RequestFingerprint, claim.LockedUntil, claim.ExpiresAt)
+	if err != nil {
+		return ErrIdempotencyStoreUnavail.WithCause(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return ErrIdempotencyStoreUnavail.WithCause(err)
+	} else if n != 1 {
+		return ErrIdempotencyInProgress
+	}
+	if err := m.tx.Commit(); err != nil {
+		return ErrIdempotencyStoreUnavail.WithCause(err)
+	}
+	m.afterCommit(ctx)
+	return nil
+}
+
+func (s *adminServiceImpl) PrepareUserBalanceUpdate(ctx context.Context, userID int64, balance float64, operation, notes string, present func(*User) any) (AdminBalanceMutation, error) {
+	starter, ok := s.userRepo.(adminBalanceTxStarter)
+	if !ok {
+		return nil, ErrIdempotencyStoreUnavail
+	}
+	return s.prepareBalanceMutation(ctx, starter, userID, balance, operation, notes, present)
+}
+
+func (s *adminServiceImpl) prepareBalanceMutation(ctx context.Context, starter adminBalanceTxStarter, userID int64, balance float64, operation, notes string, present func(*User) any) (*adminBalanceMutation, error) {
+	store, err := starter.BeginAdminBalanceTx(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	pending := false
+	defer func() {
+		if !pending {
+			_ = store.Tx.Rollback()
+		}
+	}()
+	txCtx := dbent.NewTxContext(ctx, store.Tx)
+	change, err := applyAdminBalanceChange(txCtx, store.Users, userID, balance, operation)
+	if err != nil {
+		return nil, err
+	}
+	diff := change.New - change.Old
+	if err := recordAdminBalanceChange(txCtx, store.Codes, userID, diff, notes); err != nil {
+		return nil, err
+	}
+	// The membership view includes the new admin_balance credit in this snapshot.
+	user, err := store.Users.GetByID(txCtx, userID)
+	if err != nil {
+		return nil, err
+	}
+	m := &adminBalanceMutation{
+		tx: store.Tx, user: user, response: present(user),
+		afterCommit: func(ctx context.Context) {
+			s.afterAdminBalanceChange(ctx, userID, operation, balance, diff)
+		},
+	}
+	pending = true
+	return m, nil
+}
+
 func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, balance float64, operation string, notes string) (*User, error) {
+	if starter, ok := s.userRepo.(adminBalanceTxStarter); ok {
+		m, err := s.prepareBalanceMutation(ctx, starter, userID, balance, operation, notes, func(u *User) any { return u })
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = m.Rollback() }()
+		if err := m.tx.Commit(); err != nil {
+			return nil, err
+		}
+		m.afterCommit(ctx)
+		return m.user, nil
+	}
+
+	// Legacy direct callers can supply a repository without transaction support.
+	// Once its atomic update succeeds, a failed refresh must not invite a retry.
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -577,33 +692,61 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	if IsTeamPrincipalEmail(user.Email) {
 		return nil, ErrTeamPrincipalProtected
 	}
-	// 余额调整必须走原子接口：先读后整行写回会把并发的计费扣款覆盖掉。
+	change, err := applyAdminBalanceChange(ctx, s.userRepo, userID, balance, operation)
+	if err != nil {
+		return nil, err
+	}
+	user.Balance = change.New
+	diff := change.New - change.Old
+	if err := recordAdminBalanceChange(ctx, s.redeemCodeRepo, userID, diff, notes); err != nil {
+		logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
+	} else if diff > 0 {
+		if refreshed, err := s.userRepo.GetByID(ctx, userID); err == nil && refreshed != nil {
+			user = refreshed
+		}
+	}
+	s.afterAdminBalanceChange(ctx, userID, operation, balance, diff)
+	return user, nil
+}
+
+func applyAdminBalanceChange(ctx context.Context, users UserRepository, userID int64, balance float64, operation string) (BalanceChange, error) {
 	var change BalanceChange
+	var err error
 	switch operation {
 	case "set":
-		change, err = s.userRepo.SetBalance(ctx, userID, balance)
+		change, err = users.SetBalance(ctx, userID, balance)
 	case "add":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, balance)
+		change, err = users.AdjustBalance(ctx, userID, balance)
 	case "subtract":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, -balance)
+		change, err = users.AdjustBalance(ctx, userID, -balance)
 	default:
-		return nil, fmt.Errorf("unsupported balance operation: %q", operation)
+		return change, fmt.Errorf("unsupported balance operation: %q", operation)
 	}
 	if errors.Is(err, ErrBalanceNegative) {
-		return nil, fmt.Errorf("balance cannot be negative, current balance: %.2f, requested operation would result in: %.2f", change.Old, change.New)
+		return change, fmt.Errorf("balance cannot be negative, current balance: %.2f, requested operation would result in: %.2f", change.Old, change.New)
 	}
+	return change, err
+}
+
+func recordAdminBalanceChange(ctx context.Context, codes RedeemCodeRepository, userID int64, diff float64, notes string) error {
+	if diff == 0 {
+		return nil
+	}
+	code, err := GenerateRedeemCode()
 	if err != nil {
-		return nil, err
+		return err
 	}
+	now := time.Now()
+	return codes.Create(ctx, &RedeemCode{
+		Code: code, Type: AdjustmentTypeAdminBalance, Value: diff, Status: StatusUsed,
+		UsedBy: &userID, UsedAt: &now, Notes: notes,
+	})
+}
 
-	user, err = s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	balanceDiff := change.New - change.Old
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
-
+func (s *adminServiceImpl) afterAdminBalanceChange(ctx context.Context, userID int64, operation string, amount, diff float64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, amount)
 	if s.billingCacheService != nil {
 		go func() {
 			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -613,45 +756,9 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 			}
 		}()
 	}
-
-	if balanceDiff != 0 {
-		code, err := GenerateRedeemCode()
-		if err != nil {
-			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", err)
-			if s.authCacheInvalidator != nil {
-				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-			}
-			return user, nil
-		}
-
-		adjustmentRecord := &RedeemCode{
-			Code:   code,
-			Type:   AdjustmentTypeAdminBalance,
-			Value:  balanceDiff,
-			Status: StatusUsed,
-			UsedBy: &user.ID,
-			Notes:  notes,
-		}
-		now := time.Now()
-		adjustmentRecord.UsedAt = &now
-
-		if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
-			logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
-		} else if balanceDiff > 0 {
-			// Positive admin_balance credits affect total_recharged and may advance
-			// the user's membership tier (and thus floor concurrency).
-			if refreshed, refreshErr := s.userRepo.GetByID(ctx, userID); refreshErr == nil && refreshed != nil {
-				user = refreshed
-			}
-		}
-		// Invalidate auth cache after the admin_balance record is written so fresh
-		// auth snapshots observe both the updated balance and any upgraded tier concurrency.
-		if s.authCacheInvalidator != nil {
-			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-		}
+	if diff != 0 && s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 	}
-
-	return user, nil
 }
 
 func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64) {

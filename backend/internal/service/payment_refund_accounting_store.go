@@ -377,6 +377,12 @@ func requireSingleAffected(res stdsql.Result, action string) error {
 
 var errRefundQuoteStale = errors.New("refund quote is stale")
 
+// Wallet funding components are DECIMAL(20,8). Add at that precision before
+// crossing the float64 boundary used by Ent, independently of the cash refund.
+func reviewedWalletEntitlement(paid, gift float64) decimal.Decimal {
+	return decimal.NewFromFloat(paid).Add(decimal.NewFromFloat(gift)).Round(8)
+}
+
 func (s *PaymentService) reserveReviewedRefundEntitlement(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder, plan *RefundPlan, now time.Time) (*RefundReview, error) {
 	if order == nil || plan == nil || strings.TrimSpace(plan.QuoteRevision) == "" {
 		return nil, errors.New("reviewed refund reservation is missing its quote")
@@ -415,7 +421,10 @@ func (s *PaymentService) reserveReviewedRefundEntitlement(ctx context.Context, c
 		if err != nil {
 			return nil, err
 		}
-		entitlement := decimal.NewFromFloat(review.EntitlementAmount)
+		entitlement := reviewedWalletEntitlement(review.Balance.PaidCreditToReclaim, review.Balance.GiftCreditToReclaim)
+		if !entitlement.Equal(decimal.NewFromFloat(review.EntitlementAmount).Round(8)) {
+			return nil, fmt.Errorf("%w: wallet entitlement changed", errRefundQuoteStale)
+		}
 		paid := decimal.NewFromFloat(review.Balance.PaidCreditToReclaim)
 		gift := decimal.NewFromFloat(review.Balance.GiftCreditToReclaim)
 		cashMinor := int64(math.Round(review.DefaultRefundAmount * 100))
@@ -512,7 +521,7 @@ func finalizeReviewedRefundEntitlement(ctx context.Context, client *dbent.Client
 	}
 	switch attempt.RefundKind {
 	case refundReviewKindBalance:
-		entitlement := decimal.NewFromFloat(attempt.WalletPaidAmount + attempt.WalletGiftAmount)
+		entitlement := reviewedWalletEntitlement(attempt.WalletPaidAmount, attempt.WalletGiftAmount)
 		paid := decimal.NewFromFloat(attempt.WalletPaidAmount)
 		setWalletEventKind(ctx, client, "refund_capture")
 		updated, err := client.User.Update().Where(
@@ -601,7 +610,7 @@ func releaseReviewedRefundEntitlement(ctx context.Context, client *dbent.Client,
 	}
 	switch attempt.RefundKind {
 	case refundReviewKindBalance:
-		entitlement := decimal.NewFromFloat(attempt.WalletPaidAmount + attempt.WalletGiftAmount)
+		entitlement := reviewedWalletEntitlement(attempt.WalletPaidAmount, attempt.WalletGiftAmount)
 		paid := decimal.NewFromFloat(attempt.WalletPaidAmount)
 		setWalletEventKind(ctx, client, "refund_release")
 		updated, err := client.User.Update().Where(

@@ -1,9 +1,8 @@
-//go:build unit
-
 package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -11,7 +10,45 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
+
+func TestWalletScopeCorrelatesOuterUsageLog(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`
+		CREATE TABLE usage_logs (id INTEGER, request_id TEXT, api_key_id INTEGER);
+		CREATE TABLE team_usage_attributions (request_id TEXT, api_key_id INTEGER);
+		CREATE TABLE team_wallet_ledger (ref_type TEXT, ref_id TEXT);
+		INSERT INTO usage_logs VALUES (1,'shared',11),(2,'shared',12),(3,'other',11),(4,'cli',13);
+		INSERT INTO team_usage_attributions VALUES ('shared',11);
+		INSERT INTO team_wallet_ledger VALUES ('cli_gateway','cli'),('other','other');`)
+	require.NoError(t, err)
+
+	for _, alias := range []string{"", "   ", "ul", " ul "} {
+		outer := strings.TrimSpace(alias)
+		from := "usage_logs"
+		if outer == "" {
+			outer = from
+		} else {
+			from += " " + outer
+		}
+		expr := walletScopeTeamExistsExpr(alias)
+		require.Contains(t, expr, "tua.request_id = "+outer+".request_id")
+		require.Contains(t, expr, "tua.api_key_id = "+outer+".api_key_id")
+		require.Contains(t, expr, "twl.ref_id = "+outer+".request_id")
+		for scope, want := range map[string]string{"team": "1,4", "personal": "2,3"} {
+			query, args := appendWalletScopeQueryFilter("SELECT id FROM "+from+" WHERE 1=1", nil, scope, alias)
+			var ids string
+			err := db.QueryRow("SELECT group_concat(id) FROM ("+query+" ORDER BY id)", args...).Scan(&ids)
+			require.NoError(t, err)
+			require.Equal(t, want, ids, "scope=%s alias=%q", scope, alias)
+		}
+	}
+}
 
 func TestAppendWalletScopeWhereCondition(t *testing.T) {
 	t.Parallel()

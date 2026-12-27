@@ -28,9 +28,10 @@ func normalizeUsageWalletScope(scope string) string {
 }
 
 func walletScopeTeamExistsExpr(alias string) string {
-	prefix := ""
-	if alias != "" {
-		prefix = alias + "."
+	// Unqualified names inside EXISTS would bind to the attribution row itself.
+	prefix := "usage_logs."
+	if trimmed := strings.TrimSpace(alias); trimmed != "" {
+		prefix = trimmed + "."
 	}
 	return "(EXISTS (SELECT 1 FROM team_usage_attributions tua WHERE tua.request_id = " + prefix + "request_id AND tua.api_key_id = " + prefix + "api_key_id) " +
 		"OR EXISTS (SELECT 1 FROM team_wallet_ledger twl WHERE twl.ref_type = 'cli_gateway' AND twl.ref_id = " + prefix + "request_id))"

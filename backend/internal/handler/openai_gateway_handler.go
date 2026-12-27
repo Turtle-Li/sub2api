@@ -315,6 +315,9 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	}
 	base = service.CopyPricingTable(base, parent)
 	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
+	if decision, ok := service.CLIBillingDecisionFromContext(parent); ok {
+		base = service.WithCLIBillingDecision(base, decision)
+	}
 	if service.RequiresPermanentMeteredBalance(parent) {
 		base = service.WithPermanentMediaFunding(base)
 	}

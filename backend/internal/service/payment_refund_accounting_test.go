@@ -1287,6 +1287,75 @@ func TestReviewedBalanceRefundReservationIsAtomicAndTerminalPathsSettleOrRelease
 	}
 }
 
+func TestReviewedBalanceRefundDecimalEntitlement(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		paid, gift, total float64
+		status            string
+		short             bool
+	}{
+		{"capture 7.99 plus 0.79", 7.99, 0.79, 8.78, unifiedpay.RefundStatusSucceeded, false},
+		{"release 7.99 plus 0.79", 7.99, 0.79, 8.78, unifiedpay.RefundStatusFailed, false},
+		{"capture 19.90 plus 1.99", 19.90, 1.99, 21.89, unifiedpay.RefundStatusSucceeded, false},
+		{"release 19.90 plus 1.99", 19.90, 1.99, 21.89, unifiedpay.RefundStatusFailed, false},
+		{"19.90 plus 1.98 falls short of 21.89", 19.90, 1.99, 21.89, unifiedpay.RefundStatusSucceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, order := newReviewedBalanceRefundFixture(t, tc.total, tc.paid)
+			order, err := svc.entClient.PaymentOrder.UpdateOneID(order.ID).
+				SetAmount(tc.total).SetPayAmount(tc.paid).
+				SetProductSnapshot(map[string]any{
+					"kind": paymentSnapshotKindBalance, "credited_amount": tc.total,
+					"paid_credit_amount": tc.paid, "gift_credit_amount": tc.gift,
+				}).Save(ctx)
+			require.NoError(t, err)
+			cashMinor := decimal.NewFromFloat(tc.paid).Shift(2).IntPart()
+			_, err = svc.entClient.ExecContext(ctx, `UPDATE payment_wallet_fundings SET
+				paid_credit_amount=$1, gift_credit_amount=$2, cash_paid_minor=$3 WHERE payment_order_id=$4`,
+				tc.paid, tc.gift, cashMinor, order.ID)
+			require.NoError(t, err)
+			review, err := svc.ReviewRefund(ctx, order.ID)
+			require.NoError(t, err)
+			plan, err := svc.PrepareReviewedRefund(ctx, order.ID, review.QuoteRevision, "precision test")
+			require.NoError(t, err)
+			attempt, err := svc.reserveUnifiedRefundAttempt(ctx, plan)
+			require.NoError(t, err)
+			require.Equal(t, cashMinor, attempt.AmountFen)
+			require.Equal(t, decimal.NewFromFloat(tc.total).Shift(2).IntPart(), attempt.BalanceAmountMinor)
+			_, user := loadReviewedBalanceRefundState(t, svc, order)
+			require.Equal(t, tc.total, user.FrozenBalance)
+			require.Zero(t, user.Balance)
+			if tc.short {
+				// Model an existing attempt whose recoverable gift is one cent short.
+				_, err = svc.entClient.ExecContext(ctx, `UPDATE unified_payment_refund_attempts
+					SET wallet_gift_amount=1.98 WHERE product_refund_no=$1`, attempt.ProductRefundNo)
+				require.NoError(t, err)
+			}
+			_, err = svc.applyUnifiedRefundResource(ctx, order.ID, unifiedRefundFixtureResource(attempt, tc.status), "test")
+			require.NoError(t, err)
+			stored, err := loadUnifiedRefundAttempt(ctx, svc.entClient, order.ID, attempt.ProductRefundNo)
+			require.NoError(t, err)
+			require.Equal(t, tc.short, stored.NeedsManualReview)
+			funding, user := loadReviewedBalanceRefundState(t, svc, order)
+			if tc.short {
+				require.InDelta(t, 0.01, user.FrozenBalance, 1e-9)
+				return
+			}
+			require.Zero(t, user.FrozenBalance)
+			require.Zero(t, user.WalletFrozenPaid)
+			require.True(t, funding.ReservedPaid.IsZero() && funding.ReservedGift.IsZero())
+			if tc.status == unifiedpay.RefundStatusSucceeded {
+				require.Zero(t, user.Balance)
+				require.Equal(t, cashMinor, funding.RefundedCashMinor)
+			} else {
+				require.Equal(t, tc.total, user.Balance)
+				require.Zero(t, funding.RefundedCashMinor)
+			}
+		})
+	}
+}
+
 func TestReviewedBalanceRefundReservationRollsBackAsOneTransaction(t *testing.T) {
 	ctx := context.Background()
 	svc, order := newReviewedBalanceRefundFixture(t, 100, 0.1)
