@@ -299,16 +299,27 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, quote.Code, quote.Body.String())
 	require.True(t, gjson.Get(quote.Body.String(), "data.dry_run").Bool())
 	require.True(t, gjson.Get(quote.Body.String(), "data.spare_pool_hit").Bool())
-	require.InDelta(t, .12, gjson.Get(quote.Body.String(), "data.estimated_cost").Float(), 1e-8)
-	require.InDelta(t, .12, gjson.Get(quote.Body.String(), "data.pool_miss_cost").Float(), 1e-8)
+	require.InDelta(t, .216, gjson.Get(quote.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	require.InDelta(t, .216, gjson.Get(quote.Body.String(), "data.pool_miss_cost").Float(), 1e-8)
 	require.Equal(t, "ecommerce-promo", gjson.Get(quote.Body.String(), "data.preset_tag").String())
 	require.EqualValues(t, 1, gjson.Get(quote.Body.String(), "data.takes_count").Int())
 	require.Equal(t, "permanent_balance_only", gjson.Get(quote.Body.String(), "data.funding_source").String())
-	// The matching preset is in stock. Custom directions must still bypass it.
-	for _, custom := range []string{
+	// Instrumental requests that classify to or tag an official preset reuse the spare pool.
+	for _, pooled := range []string{
 		`{"prompt":"为新品电商宣传写一首轻盈的纯音乐"}`,
 		`{"preset_tag":"ecommerce-promo","mode":"preset_pool","mood":"retro"}`,
 		`{"preset_tag":"ecommerce-promo","prompt":"heartbeats and bells"}`,
+	} {
+		q := m2Call(r, http.MethodPost, path+"/quote", token, "", pooled)
+		require.Equal(t, http.StatusOK, q.Code, q.Body.String())
+		require.Equal(t, service.BGMModePresetPool, gjson.Get(q.Body.String(), "data.mode").String())
+		require.Equal(t, "ecommerce-promo", gjson.Get(q.Body.String(), "data.preset_tag").String())
+		require.EqualValues(t, 1, gjson.Get(q.Body.String(), "data.takes_count").Int())
+		require.True(t, gjson.Get(q.Body.String(), "data.spare_pool_hit").Bool())
+		require.InDelta(t, .216, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	}
+	// Unmatched instrumentals, vocals, and explicit custom_dual stay private A/B dual takes.
+	for _, custom := range []string{
 		`{"prompt":"Ten dozen rubber ducks in odd meters"}`,
 		`{"instrumental":false,"lyrics":"Verse","vocal_gender":"f"}`,
 		`{"prompt":"Product showcase","mode":"custom_dual"}`,
@@ -318,7 +329,7 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 		require.Equal(t, service.BGMModeCustomDual, gjson.Get(q.Body.String(), "data.mode").String())
 		require.EqualValues(t, 2, gjson.Get(q.Body.String(), "data.takes_count").Int())
 		require.False(t, gjson.Get(q.Body.String(), "data.spare_pool_hit").Bool())
-		require.InDelta(t, .12, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
+		require.InDelta(t, .216, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
 	}
 	var jobs int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1`, user.ID).Scan(&jobs))
@@ -341,12 +352,12 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 	var balance, frozen float64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, user.ID).Scan(&balance, &frozen))
-	require.InDelta(t, .88, balance, 1e-8)
+	require.InDelta(t, .784, balance, 1e-8)
 	require.Zero(t, frozen)
 	missQuote := m2Call(r, http.MethodPost, path+"/quote", token, "", body)
 	require.Equal(t, http.StatusOK, missQuote.Code, missQuote.Body.String())
 	require.False(t, gjson.Get(missQuote.Body.String(), "data.spare_pool_hit").Bool())
-	require.InDelta(t, .12, gjson.Get(missQuote.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	require.InDelta(t, .216, gjson.Get(missQuote.Body.String(), "data.estimated_cost").Float(), 1e-8)
 	require.EqualValues(t, 1, gjson.Get(missQuote.Body.String(), "data.takes_count").Int())
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1 AND account_id IS NULL`, user.ID).Scan(&jobs))
 	require.Equal(t, 1, jobs)

@@ -190,15 +190,6 @@ func paymentAmountDiffExceedsTolerance(actual, expected float64, currency string
 		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
 }
 
-func paymentAmountExceedsByMoreThanTolerance(amount, limit float64, currency string) bool {
-	if math.IsNaN(amount) || math.IsInf(amount, 0) || math.IsNaN(limit) || math.IsInf(limit, 0) {
-		return true
-	}
-	return decimal.NewFromFloat(amount).
-		Sub(decimal.NewFromFloat(limit)).
-		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
-}
-
 // paymentAmountZeroTolerance is used only when deciding whether a monetary
 // value is effectively zero or whether two already-rounded amounts are equal.
 // It is intentionally narrower than paymentAmountToleranceForCurrency: the
