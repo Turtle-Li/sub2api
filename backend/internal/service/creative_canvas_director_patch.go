@@ -5,11 +5,15 @@ import "strings"
 const canvasDirectorPatchMaxUpdates = 32
 
 type CanvasDirectorNodeUpdate struct {
-	NodeID    string  `json:"node_id"`
-	Title     *string `json:"title,omitempty"`
-	Prompt    *string `json:"prompt,omitempty"`
-	Narration *string `json:"narration,omitempty"`
-	Color     *string `json:"color,omitempty"`
+	NodeID         string  `json:"node_id"`
+	Title          *string `json:"title,omitempty"`
+	Prompt         *string `json:"prompt,omitempty"`
+	Narration      *string `json:"narration,omitempty"`
+	ShotSize       *string `json:"shot_size,omitempty"`
+	CameraMove     *string `json:"camera_move,omitempty"`
+	KeyframePrompt *string `json:"keyframe_prompt,omitempty"`
+	Speaker        *string `json:"speaker,omitempty"`
+	Color          *string `json:"color,omitempty"`
 }
 
 type CanvasDirectorAddAnchor struct {
@@ -21,14 +25,18 @@ type CanvasDirectorAddAnchor struct {
 }
 
 type CanvasDirectorAppendShot struct {
-	Characters  *[]CanvasCharacterRef `json:"characters,omitempty"`
-	AfterNodeID string                `json:"after_node_id,omitempty"`
-	EdgeRole    string                `json:"edge_role,omitempty"`
-	Title       string                `json:"title"`
-	Prompt      string                `json:"prompt"`
-	Narration   string                `json:"narration,omitempty"`
-	Continuity  string                `json:"continuity,omitempty"`
-	AnchorKeys  []string              `json:"anchor_keys,omitempty"`
+	Characters     *[]CanvasCharacterRef `json:"characters,omitempty"`
+	AfterNodeID    string                `json:"after_node_id,omitempty"`
+	EdgeRole       string                `json:"edge_role,omitempty"`
+	Title          string                `json:"title"`
+	Prompt         string                `json:"prompt"`
+	Narration      string                `json:"narration,omitempty"`
+	ShotSize       string                `json:"shot_size,omitempty"`
+	CameraMove     string                `json:"camera_move,omitempty"`
+	KeyframePrompt string                `json:"keyframe_prompt,omitempty"`
+	Speaker        string                `json:"speaker,omitempty"`
+	Continuity     string                `json:"continuity,omitempty"`
+	AnchorKeys     []string              `json:"anchor_keys,omitempty"`
 }
 
 type CanvasDirectorPatchRequest struct {
@@ -53,7 +61,17 @@ type CanvasDirectorPatchCompilation struct {
 }
 
 func (u CanvasDirectorNodeUpdate) apply(n *CanvasNode) error {
-	if u.Title == nil && u.Prompt == nil && u.Narration == nil && u.Color == nil {
+	hasShotFields := u.ShotSize != nil || u.CameraMove != nil || u.KeyframePrompt != nil || u.Speaker != nil
+	if hasShotFields && n.Kind != "video-draft" && n.Kind != "video" {
+		return ErrCanvasInvalid
+	}
+	if (u.ShotSize != nil && !canvasText(*u.ShotSize, canvasMaxShotSize)) ||
+		(u.CameraMove != nil && !canvasText(*u.CameraMove, canvasMaxCameraMove)) ||
+		(u.KeyframePrompt != nil && !canvasText(*u.KeyframePrompt, canvasMaxKeyframePrompt)) ||
+		(u.Speaker != nil && !canvasText(*u.Speaker, canvasMaxSpeaker)) {
+		return ErrCanvasInvalid
+	}
+	if !hasShotFields && u.Title == nil && u.Prompt == nil && u.Narration == nil && u.Color == nil {
 		return ErrCanvasInvalid
 	}
 	if u.Title != nil {
@@ -73,6 +91,18 @@ func (u CanvasDirectorNodeUpdate) apply(n *CanvasNode) error {
 			return ErrCanvasInvalid
 		}
 		n.Narration = strings.TrimSpace(*u.Narration)
+	}
+	if u.ShotSize != nil {
+		n.ShotSize = strings.TrimSpace(*u.ShotSize)
+	}
+	if u.CameraMove != nil {
+		n.CameraMove = strings.TrimSpace(*u.CameraMove)
+	}
+	if u.KeyframePrompt != nil {
+		n.KeyframePrompt = *u.KeyframePrompt
+	}
+	if u.Speaker != nil {
+		n.Speaker = strings.TrimSpace(*u.Speaker)
 	}
 	if u.Color != nil {
 		if n.Kind != "note" && n.Kind != CanvasNodeKindGroup {
@@ -165,7 +195,9 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 		}
 	}
 	for i, shot := range q.AppendShots {
-		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) || !validCanvasDirectorSource(shot.AfterNodeID, shot.EdgeRole) {
+		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) ||
+			!validCanvasDirectorShotFields(shot.ShotSize, shot.CameraMove, shot.KeyframePrompt, shot.Speaker) ||
+			!validCanvasDirectorSource(shot.AfterNodeID, shot.EdgeRole) {
 			return result, ErrCanvasInvalid
 		}
 		if shot.AfterNodeID != "" {
@@ -175,6 +207,8 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 			}
 		}
 		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
+		n.ShotSize, n.CameraMove = strings.TrimSpace(shot.ShotSize), strings.TrimSpace(shot.CameraMove)
+		n.KeyframePrompt, n.Speaker = shot.KeyframePrompt, strings.TrimSpace(shot.Speaker)
 		if shot.Characters != nil {
 			n.Characters = cloneCanvasCharacters(*shot.Characters)
 		}

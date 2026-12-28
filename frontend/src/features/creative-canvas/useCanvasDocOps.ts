@@ -27,6 +27,7 @@ import {
   resolveDraftLineage,
   resolveNextMediaRole,
   sanitizeDocument,
+  SHOT_FIELD_KEYS,
   sanitizeImageLocator,
   sanitizeViewport,
   sliceUnicodeCodePoints,
@@ -39,6 +40,7 @@ import type {
   CanvasNodeColor,
   CanvasNodeDoc,
   CanvasViewport,
+  CanvasShotFields,
   CreativeCanvas,
 } from './types'
 import type { CharacterCardBundle } from '@/types/digitalAsset'
@@ -137,7 +139,7 @@ export function useCanvasDocOps(
       : { source: sourceNodeId, target: id }
 
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, draftNode],
       edges: [...current.edges, edge],
     })
@@ -163,7 +165,7 @@ export function useCanvasDocOps(
       title: '纯文字分镜草稿',
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, draftNode],
       edges: current.edges,
     })
@@ -171,7 +173,7 @@ export function useCanvasDocOps(
     return id
   }
 
-  function addNote(at?: { x: number; y: number }): string | null {
+  function addNote(at?: { x: number; y: number }, content?: Pick<CanvasNodeDoc, 'title' | 'prompt' | 'color'>): string | null {
     if (!board.value) return null
     const current = doc.value
     if (current.nodes.length >= MAX_CANVAS_NODES) return null
@@ -181,9 +183,9 @@ export function useCanvasDocOps(
       kind: 'note',
     })
     const id = createCanvasUuid()
-    const noteNode: CanvasNodeDoc = { id, kind: 'note', x: pos.x, y: pos.y, title: '便签' }
+    const noteNode: CanvasNodeDoc = { id, kind: 'note', x: pos.x, y: pos.y, title: '便签', ...content }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, noteNode],
       edges: current.edges,
     })
@@ -223,7 +225,7 @@ export function useCanvasDocOps(
       ],
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, noteNode],
       edges: current.edges,
     })
@@ -240,7 +242,7 @@ export function useCanvasDocOps(
     const nodes = current.nodes.map(n =>
       n.id === id ? { ...n, characters: nextChars.length ? nextChars : undefined } : n,
     )
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     commit()
     return true
   }
@@ -270,7 +272,7 @@ export function useCanvasDocOps(
       image: cleanImage,
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, imageNode],
       edges: current.edges,
     })
@@ -297,7 +299,7 @@ export function useCanvasDocOps(
       video_id: videoId,
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, videoNode],
       edges: current.edges,
     })
@@ -328,7 +330,7 @@ export function useCanvasDocOps(
       color,
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, groupNode],
       edges: current.edges,
     })
@@ -382,7 +384,7 @@ export function useCanvasDocOps(
       return next
     })
     if (!changed) return
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     if (shouldCommit) commit()
   }
 
@@ -417,7 +419,7 @@ export function useCanvasDocOps(
       }
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: current.nodes,
       edges: [...current.edges, edge],
     })
@@ -448,7 +450,7 @@ export function useCanvasDocOps(
     }
     const nextEdges = current.edges.map((e, i) => (i === idx ? updatedEdge : e))
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: current.nodes,
       edges: nextEdges,
     })
@@ -476,7 +478,7 @@ export function useCanvasDocOps(
     }
     const nextEdges = current.edges.map((e, i) => (i === idx ? updatedEdge : e))
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: current.nodes,
       edges: nextEdges,
     })
@@ -490,7 +492,7 @@ export function useCanvasDocOps(
     const check = canRemoveEdge(current, sourceId, targetId, board.value.attempts)
     if (!check.ok) return check
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: current.nodes,
       edges: current.edges.filter(e => !(e.source === sourceId && e.target === targetId)),
     })
@@ -505,7 +507,7 @@ export function useCanvasDocOps(
     const check = canRemoveNodes(current, [id], board.value.attempts)
     if (!check.ok) return check
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: current.nodes.filter(n => n.id !== id),
       edges: current.edges.filter(e => e.source !== id && e.target !== id),
     })
@@ -522,7 +524,7 @@ export function useCanvasDocOps(
     const check = canRemoveNodes(current, ids, board.value.attempts)
     if (!check.ok) return check
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: remainingNodes,
       edges: current.edges.filter(e => !idSet.has(e.source) && !idSet.has(e.target)),
     })
@@ -572,7 +574,7 @@ export function useCanvasDocOps(
       )
     }
     doc.value = sanitizeDocument({
-      viewport: current.viewport,
+      ...current,
       nodes: [...current.nodes, ...copiedNodes],
       edges: [...current.edges, ...copiedEdges],
     })
@@ -619,7 +621,7 @@ export function useCanvasDocOps(
       return { ...node, x: pt.x, y: pt.y }
     })
     if (!changed) return
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     commit()
   }
 
@@ -635,7 +637,7 @@ export function useCanvasDocOps(
 
   function changeNode(
     id: string,
-    patch: { title?: string; prompt?: string; narration?: string; voiceover_audio_id?: string | null },
+    patch: CanvasShotFields & { title?: string; prompt?: string; narration?: string; voiceover_audio_id?: string | null },
   ): void {
     if (!board.value) return
     const current = doc.value
@@ -655,6 +657,7 @@ export function useCanvasDocOps(
             : undefined
           : node.voiceover_audio_id
       if (
+        !SHOT_FIELD_KEYS.some(key => patch[key] !== undefined && patch[key] !== node[key]) &&
         nextTitle === node.title &&
         nextPrompt === node.prompt &&
         nextNarration === node.narration &&
@@ -665,6 +668,7 @@ export function useCanvasDocOps(
       changed = true
       return {
         ...node,
+        ...patch,
         title: nextTitle,
         prompt: nextPrompt,
         narration: nextNarration,
@@ -672,7 +676,7 @@ export function useCanvasDocOps(
       }
     })
     if (!changed) return
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
   }
 
   function setVoiceoverAudio(id: string, audioId: string | null): boolean {
@@ -685,7 +689,7 @@ export function useCanvasDocOps(
     const nodes = current.nodes.map(n =>
       n.id === id ? { ...n, voiceover_audio_id: nextAudioId } : n,
     )
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     commit()
     return true
   }
@@ -705,7 +709,7 @@ export function useCanvasDocOps(
       return { ...node, x, y }
     })
     if (!changed) return
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     commit()
   }
 
@@ -714,7 +718,7 @@ export function useCanvasDocOps(
     const next = sanitizeViewport(v)
     const cur = doc.value.viewport
     if (next.x === cur.x && next.y === cur.y && next.zoom === cur.zoom) return
-    doc.value = { viewport: next, nodes: doc.value.nodes, edges: doc.value.edges }
+    doc.value = { ...doc.value, viewport: next }
   }
 
   function pin(draftId: string, requestId: string): void {
@@ -726,7 +730,7 @@ export function useCanvasDocOps(
     // Only a completed, still-authorized take may become the displayed/continued version.
     if (!takes.some(t => t.requestId === requestId && isUsableTake(t))) return
     const nodes = current.nodes.map(n => (n.id === draftId ? { ...n, pinned_id: requestId } : n))
-    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    doc.value = sanitizeDocument({ ...current, nodes })
     commit()
   }
 

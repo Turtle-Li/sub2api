@@ -98,6 +98,7 @@ describe('M2 & M3 Creative Canvas interactive components', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('parses AI director packaging recipe safely and converts it to v4 assembly payload', () => {
@@ -329,6 +330,30 @@ describe('M2 & M3 Creative Canvas interactive components', () => {
     await subTab!.trigger('click')
     expect(wrapper.findAll('.cc-export-cue-row').length).toBeGreaterThanOrEqual(2)
 
+    const downloads: string[] = []
+    const createUrl = vi.fn((_blob: Blob) => 'blob:local')
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createUrl
+      static revokeObjectURL = vi.fn()
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download)
+    })
+    for (const label of ['导出 TT Cut 工程', '下载 SRT 字幕']) {
+      await wrapper.findAll('button').find(b => b.text().includes(label))!.trigger('click')
+    }
+    expect(downloads).toEqual(['project.json', 'subtitles.srt'])
+    expect(createUrl).toHaveBeenCalledTimes(2)
+    const read = (blob: Blob) => new Promise<string>(resolve => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.readAsText(blob)
+    })
+    const project = JSON.parse(await read(createUrl.mock.calls[0]![0]))
+    expect(project.sequences.seq_main.spine).toEqual(['c01', 'c02'])
+    expect(await read(createUrl.mock.calls[1]![0])).toContain('这座城在午夜才露出真相。')
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('已导出')
     // Submit export and verify assembled spec payload
     const submitBtn = wrapper.findAll('button').find(b => b.text().includes('开始异步合成导出 MP4'))
     expect(submitBtn).toBeDefined()

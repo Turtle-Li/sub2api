@@ -21,6 +21,7 @@ import type {
   CanvasNodeDoc,
   CanvasNodeKind,
   CanvasViewport,
+  CanvasShotFields,
 } from './types'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -195,6 +196,20 @@ export function sliceUnicodeCodePoints(value: string, maxLength: number): string
   return chars.length <= maxLength ? value : chars.slice(0, maxLength).join('')
 }
 
+export const SHOT_FIELD_LIMITS = { shot_size: 32, camera_move: 64, keyframe_prompt: 4000, speaker: 64 } as const
+export const SHOT_FIELD_KEYS = Object.keys(SHOT_FIELD_LIMITS) as (keyof CanvasShotFields)[]
+
+export function sanitizeShotFields(input: Partial<Record<keyof CanvasShotFields, unknown>>): CanvasShotFields {
+  const result: Partial<Record<keyof CanvasShotFields, string>> = {}
+  for (const key of SHOT_FIELD_KEYS) {
+    const raw = input[key]
+    if (typeof raw !== 'string') continue
+    const text = sliceUnicodeCodePoints(stripCanvasControlChars(raw).replace(/\r/g, '').trim(), SHOT_FIELD_LIMITS[key]).trimEnd()
+    if (text) result[key] = text
+  }
+  return result
+}
+
 function sanitizeOptionalText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = sliceUnicodeCodePoints(stripCanvasControlChars(value), maxLength)
@@ -272,6 +287,7 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
   }
 
   if (kind === 'video-draft' || kind === 'video') {
+    Object.assign(node, sanitizeShotFields(input))
     const narration = sanitizeOptionalText(input.narration, MAX_NARRATION_LENGTH)
     if (narration !== undefined) node.narration = narration
     if (isCanvasUuid(input.voiceover_audio_id)) {
@@ -410,7 +426,7 @@ export function sanitizeDocument(raw: Partial<CanvasDocument> | null | undefined
     }
   }
 
-  const assembly = sanitizeAssemblySpec(raw?.assembly)
+  const assembly = sanitizeAssemblySpec(raw?.assembly ?? raw?.extensions?.assembly)
   return assembly ? { viewport, nodes, edges, assembly } : { viewport, nodes, edges }
 }
 
@@ -434,6 +450,27 @@ function sanitizeAssemblySpec(raw: unknown): CanvasAssemblySpec | undefined {
   if (typeof src.fit_mode === 'string' && VALID_FIT_MODES.has(src.fit_mode as CanvasFitMode)) {
     out.fit_mode = src.fit_mode as CanvasFitMode
   }
+  if (typeof src.align_climax === 'boolean') out.align_climax = src.align_climax
+  if (Number.isInteger(src.climax_shot_index) && src.climax_shot_index! >= 0 && src.climax_shot_index! < 16) {
+    out.climax_shot_index = src.climax_shot_index
+  }
+  if (Array.isArray(src.clips) && src.clips.length) {
+    const volume = (value: number) => Number.isFinite(value) ? Math.max(0, Math.min(2, value)) : 1
+    const time = (value?: number) => value && Number.isSafeInteger(value) && value > 0 ? value : 0
+    out.clips = src.clips.slice(0, 16).filter(c => c && (isCanvasUuid(c.node_id) || isCanvasUuid(c.video_id) || isCanvasUuid(c.take_id))).map(c => ({
+      node_id: isCanvasUuid(c.node_id) ? c.node_id : '',
+      ...(isCanvasUuid(c.video_id) ? { video_id: c.video_id } : {}),
+      ...(isCanvasUuid(c.take_id) ? { take_id: c.take_id } : {}),
+      enabled: c.enabled !== false,
+      trim_start_ms: time(c.trim_start_ms),
+      trim_end_ms: time(c.trim_end_ms),
+      video_volume: volume(c.video_volume),
+      transition: c.transition === 'fade' ? 'fade' : 'none',
+      transition_ms: Math.min(2000, time(c.transition_ms)),
+      ...(isCanvasUuid(c.voiceover_audio_id) ? { voiceover_audio_id: c.voiceover_audio_id } : {}),
+      ...(c.voiceover_volume != null ? { voiceover_volume: volume(c.voiceover_volume) } : {}),
+    }))
+  }
   if (src.bgm && typeof src.bgm === 'object') {
     const b = src.bgm as Partial<CanvasAssemblyBGM>
     const bgm: CanvasAssemblyBGM = {
@@ -441,6 +478,8 @@ function sanitizeAssemblySpec(raw: unknown): CanvasAssemblySpec | undefined {
       loop: b.loop !== false,
       ducking: b.ducking !== false,
     }
+    if (Number.isInteger(b.start_offset_ms) && b.start_offset_ms! >= 0 && b.start_offset_ms! <= 600000) bgm.start_offset_ms = b.start_offset_ms
+    if (typeof b.preset_tag === 'string' && PRESET_SEGMENT_RE.test(b.preset_tag)) bgm.preset_tag = b.preset_tag
     if (isCanvasUuid(b.audio_id)) bgm.audio_id = b.audio_id
     if (typeof b.preset_id === 'string' && PRESET_SEGMENT_RE.test(b.preset_id)) bgm.preset_id = b.preset_id
     const prompt = sanitizeOptionalText(b.prompt, 500)
@@ -451,7 +490,7 @@ function sanitizeAssemblySpec(raw: unknown): CanvasAssemblySpec | undefined {
     if (typeof b.fade_out_ms === 'number' && Number.isFinite(b.fade_out_ms) && b.fade_out_ms >= 0 && b.fade_out_ms <= 10000) {
       bgm.fade_out_ms = Math.round(b.fade_out_ms)
     }
-    if (bgm.audio_id || bgm.preset_id || bgm.prompt) {
+    if (bgm.audio_id || bgm.preset_id || bgm.prompt || bgm.preset_tag) {
       out.bgm = bgm
     }
   }
@@ -990,9 +1029,8 @@ export function computeAutoLayout(doc: CanvasDocument): CanvasDocument {
   })
 
   return sanitizeDocument({
-    viewport: doc.viewport,
+    ...doc,
     nodes: nextNodes,
-    edges: doc.edges,
   })
 }
 

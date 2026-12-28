@@ -140,7 +140,7 @@ Examples:
 Subcommands:
   list                                 List creative canvases
   get <canvas_id>                      Get canvas details and revision
-  director [subcommand]                Get director capabilities or run 'ttapi director <storyboard|optimize|assist>'
+  director [subcommand]                Get director capabilities or run 'ttapi director <breakdown|storyboard|optimize|assist>'
   create --title TEXT [--file JSON]    Create a canvas
   update <canvas_id> --file JSON       Replace canvas document
   duplicate <canvas_id> [--title TEXT] Duplicate a canvas
@@ -152,6 +152,7 @@ Subcommands:
   audio-list [--board-id ID]           List uploaded/generated canvas audio assets
   audio-delete <asset_id>              Delete a canvas audio asset
   export <canvas_id> [flags]           Create (and optionally wait/download) a rendered MP4 export
+  export-ttcut <canvas_id> --out DIR   Write an editable TT Cut project (optional --download-media)
   exports <canvas_id>                  List exports for a canvas
   export-get <canvas_id> <export_id>   Get export job status
   export-download <canvas_id> <export_id> --out FILE

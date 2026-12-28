@@ -184,7 +184,7 @@ func (h *CLIOAuthHandler) CLIDirectorCapabilities(gw *OpenAIGatewayHandler) gin.
 				"delegable":             false,
 				"funding_source":        "permanent_balance_only",
 				"bonus_balance_allowed": false,
-				"modes":                 []string{service.CanvasDirectorModeStoryboard, service.CanvasDirectorModeOptimize, service.CanvasDirectorModeAssistant},
+				"modes":                 []string{service.CanvasDirectorModeStoryboard, service.CanvasDirectorModeScriptBreakdown, service.CanvasDirectorModeOptimize, service.CanvasDirectorModeAssistant},
 				"presets":               service.DirectorPresets(),
 				"polish_actions":        service.DirectorPolishActions(),
 				"models":                []any{},
@@ -199,7 +199,7 @@ func (h *CLIOAuthHandler) CLIDirectorCapabilities(gw *OpenAIGatewayHandler) gin.
 			"currency":              wallet.Currency,
 			"funding_source":        "permanent_balance_only",
 			"bonus_balance_allowed": false,
-			"modes":                 []string{service.CanvasDirectorModeStoryboard, service.CanvasDirectorModeOptimize, service.CanvasDirectorModeAssistant},
+			"modes":                 []string{service.CanvasDirectorModeStoryboard, service.CanvasDirectorModeScriptBreakdown, service.CanvasDirectorModeOptimize, service.CanvasDirectorModeAssistant},
 			"presets":               service.DirectorPresets(),
 			"polish_actions":        service.DirectorPolishActions(),
 			"max_shots":             service.CanvasStoryboardMaxShots,
@@ -234,7 +234,7 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 		}
 		mode, modeOK := service.NormalizeCanvasDirectorMode(req.Mode)
 		if !modeOK {
-			response.BadRequest(c, "mode must be one of storyboard, optimize, assistant")
+			response.BadRequest(c, "mode must be one of storyboard, script_breakdown, optimize, assistant")
 			return
 		}
 		req.Mode = mode
@@ -506,6 +506,13 @@ func (h *CLIOAuthHandler) CLIDirector(gw *OpenAIGatewayHandler, canvas *Creative
 				resultPayload["created"] = compiled.Created
 				resourceID = req.BoardID
 			}
+		case service.CanvasDirectorModeScriptBreakdown:
+			breakdown, parseErr := service.ParseDirectorScriptBreakdown(text)
+			if parseErr != nil {
+				op.reject(c, infraerrors.New(http.StatusBadGateway, "DIRECTOR_INVALID_BREAKDOWN", parseErr.Error()))
+				return
+			}
+			resultPayload["breakdown"] = breakdown
 		case service.CanvasDirectorModeOptimize:
 			opt := service.ParseDirectorOptimizeOutput(text)
 			resultPayload["output"] = opt

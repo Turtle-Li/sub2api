@@ -101,6 +101,8 @@ sub2api-src/
 │   │     └── 前端/CLI：frontend/src/{views/user/AudioStudioView.vue,features/audio-studio/,views/admin/imageModels/AudioVoiceSlotPanel.vue}, cli/internal/commands/{audio,bgm}.go
 │   ├── 4e. Creative Canvas（无限画布 V4）、AI 导演、Prompt 润色与识图反推（`/api/v1/studio-prompt/*`）与硅谷独立 FFmpeg 轻合成渲染（sub2-media-render）
 │   │     ├── Core：backend/internal/server/routes/creative_canvas.go, handler/{creative_canvas*,canvas_director_*,studio_prompt,canvas_export,cli_director}.go, service/{creative_canvas*,canvas_director_*,canvas_export,director_ledger}.go
+│   │     ├── 漫剧 / 竖屏短剧（阶段 1）：导演 `script_breakdown` 接受 12,000 字剧本，默认 6 镜，最多 12 角色、12 场景、8 场。仅 storyboard 支持 apply，沿用永久余额和原幂等账本。视频节点可选 shot_size / camera_move / keyframe_prompt / speaker（32 / 64 / 4000 / 64 字），不升级图版本。
+│   │     ├── 漫剧 / 竖屏短剧（阶段 2 Web 制片）：AI 导演小说拆解（角色一键入库、场景锚点落画布、场次预填分镜）、多角色自动匹配专属声纹配音（speaker > characters[0] > 默认音色）、两阶段先首帧定帧图后图生视频（复用 Image Studio 报价确认门禁 + `skipAuthReplay` 防重放、128 MiB 角色参考图预算、先保存确认可用再替换唯一 `first_frame` 连线）、画布/分镜表双视图双向同步，以及零算力本地导出 TT Cut v1.0 `project.json`（严格对齐 `ttcut-core` Rust Schema、零凭据/零签名外链）与 `.srt` 字幕。
 │   │     ├── 硅谷渲染器：backend/cmd/media-render/, backend/internal/canvasrender/{protocol,ffmpeg,subtitles,analyze,analyze_mp3}.go, deploy/media-render/
 │   │     ├── 核心表：creative_canvases, canvas_audio_assets, canvas_export_jobs, canvas_overlay_assets
 │   │     └── 前端/CLI：frontend/src/{features/creative-canvas/,api/studioPrompt.ts,features/studio-ui/PromptAssistantBar.{tsx,vue},features/video-studio/CameraPresetPicker.vue}, cli/internal/commands/{director,canvas_audio,canvas_export*}.go
@@ -122,6 +124,7 @@ sub2api-src/
 ├── [5] TTAPI CLI、内置 Skill 与文档知识库（部署：东京 Core 托管分发 + docs-site/weknora）
 │   ├── 5a. TTAPI CLI 客户端（独立 Go Module）与服务端 OAuth/分发
 │   │     ├── CLI 源码：cli/{VERSION,check-version-bump.sh,cmd/ttapi/,internal/{auth,client,commands,skill}/,skills/ttapi-creative/}
+│   │     ├── CLI 2.3.2 / Skill 15：`director breakdown` 的 UTF-8 文件最大 64 KiB；`canvas export-ttcut` 根据 [TT Cut v1.0](../features/AI_VIDEO_EDITING_SPEC_V1.md) 只读编译 240,000 ticks/s 工程，推断顺序须复核。只从资源 ID 构建受控下载路径，禁止透传媒体 URL、凭据和未筛选的元数据；原片完整落盘后才可标 portable。云端合成 16 镜上限不限制本地快照。
 │   │     ├── Core 后端：backend/internal/server/routes/cli.go, middleware/cli_oauth.go, handler/{cli_oauth*,cli_release,cli_skill*,cli_paid,cli_billing_context,cli_audio*,cli_bgm,cli_tts,cli_director}.go
 │   │     ├── 授权与刷新：backend/internal/{service,repository}/cli_oauth{,_device}.go；cli/internal/auth/{oauth,device,store}.go
 │   │     ├── 核心表：cli_oauth_{grants,codes,credentials,device_authorizations}, cli_team_budget_holds

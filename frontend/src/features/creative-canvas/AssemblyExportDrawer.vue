@@ -11,7 +11,7 @@
       <aside class="cc-export-drawer">
         <header class="cc-export-head">
           <div>
-            <h3>轻合成与导出 MP4</h3>
+            <h3>轻合成与导出</h3>
             <p class="cc-vo-modal-sub">
               串片、配乐、自动字幕、Logo 角标一站合成；成片渲染由独立 FFmpeg 节点异步完成，不消耗 AI 生成额度。
             </p>
@@ -607,6 +607,17 @@
           </section>
         </div>
 
+        <div class="cc-export-foot" aria-label="本地导出">
+          <button type="button" class="cc-btn is-sm" :disabled="!enabledClipCount" @click="downloadLocal('project')">
+            导出 TT Cut 工程（project.json）
+          </button>
+          <button type="button" class="cc-btn is-sm" :disabled="!hasLocalSubtitles" @click="downloadLocal('srt')">
+            下载 SRT 字幕（.srt）
+          </button>
+          <span class="cc-vo-meta" role="status">
+            {{ localMessage || (hasLocalSubtitles ? '本地生成 · 工程不含素材文件' : '暂无字幕，请添加字幕或填写分镜旁白') }}
+          </span>
+        </div>
         <footer class="cc-export-foot">
           <div class="cc-vo-meta">
             已选 <b>{{ enabledClipCount }}</b> 镜 · 预计成片约 <b>{{ estimatedTotalSec }}s</b>
@@ -636,6 +647,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { compileCanvasToTTCutProject, compileSubtitlesToSrt } from './ttcutExport'
+import type { CanvasDocument } from './types'
 import AIBgmComposerPanel from './AIBgmComposerPanel.vue'
 import BgmWaveformAligner, { type AlignerShotOption } from './BgmWaveformAligner.vue'
 import {
@@ -678,6 +691,7 @@ export interface AssemblySourceShot {
 
 interface EditableClip {
   key: string
+  saved?: CanvasAssemblyClip
   nodeId: string
   videoId: string
   title: string
@@ -695,6 +709,7 @@ const props = defineProps<{
   open: boolean
   boardId: string
   boardTitle: string
+  boardRevision?: number
   shots: readonly AssemblySourceShot[]
   initialAssembly?: CanvasAssemblySpec
   initialTab?: 'clips' | 'bgm' | 'subtitles' | 'overlays'
@@ -770,6 +785,11 @@ const submitError = ref('')
 const previewVideoUrl = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+const localMessage = ref('')
+const hasLocalSubtitles = computed(() => clips.value.some(c => c.enabled) && (
+  (subtitlesEnabled.value && subtitleCues.value.some(c => c.text.trim() && c.end_ms > c.start_ms)) ||
+  clips.value.some(c => c.enabled && c.narration.trim())
+))
 const enabledClipCount = computed(() => clips.value.filter(c => c.enabled).length)
 const hasActiveJob = computed(() => exportJobs.value.some(j => j.status === 'queued' || j.status === 'running'))
 const latestCompletedExport = computed<CanvasExportJob | null>(
@@ -882,9 +902,9 @@ const TABS = computed(() => [
 ])
 
 function syncClipsFromShots(): void {
-  const existingMap = new Map(clips.value.map(c => [c.videoId, c]))
+  const existingMap = new Map(clips.value.map(c => [c.nodeId + ':' + c.videoId, c]))
   clips.value = props.shots.map((shot, idx) => {
-    const prev = existingMap.get(shot.videoId)
+    const prev = existingMap.get(shot.nodeId + ':' + shot.videoId)
     if (prev) {
       return {
         ...prev,
@@ -909,6 +929,30 @@ function syncClipsFromShots(): void {
       transition: idx > 0 ? 'fade' : 'none',
     }
   })
+  const authored = props.initialAssembly?.clips
+  if (authored?.length && existingMap.size === 0) {
+    const available = clips.value
+    const matchedKeys = new Set<string>()
+    const ordered = authored.flatMap((saved, i): EditableClip[] => {
+      const videoId = saved.video_id || saved.take_id
+      const clip = available.find(c => (!videoId || c.videoId === videoId) && (!saved.node_id || saved.node_id === c.nodeId))
+      if (!clip) {
+        localMessage.value = '有已编排素材不可用，已跳过，请核对分镜列表。'
+        return []
+      }
+      matchedKeys.add(clip.nodeId + ':' + clip.videoId)
+      return [{
+        ...clip, saved, key: clip.key + ':' + i, enabled: saved.enabled !== false,
+        videoVolume: saved.video_volume, transition: saved.transition ?? 'none',
+        trimStartSec: (saved.trim_start_ms || 0) / 1000, trimEndSec: (saved.trim_end_ms || 0) / 1000,
+        voiceoverAudioId: saved.voiceover_audio_id || clip.voiceoverAudioId,
+      }]
+    })
+    const additions = available
+      .filter(c => !matchedKeys.has(c.nodeId + ':' + c.videoId))
+      .map(c => ({ ...c, enabled: false }))
+    clips.value = [...ordered, ...additions]
+  }
   if (subtitleCues.value.length === 0 && clips.value.some(c => c.narration.trim())) {
     regenerateSubtitles()
   }
@@ -1277,13 +1321,14 @@ function buildAssemblySpec(): CanvasAssemblySpec {
     .map((c, idx) => ({
       node_id: c.nodeId,
       video_id: c.videoId,
+      ...(c.saved?.take_id ? { take_id: c.saved.take_id } : {}),
       enabled: true,
       trim_start_ms: Math.max(0, Math.round((c.trimStartSec || 0) * 1000)),
       trim_end_ms: Math.max(0, Math.round((c.trimEndSec || 0) * 1000)),
       video_volume: c.videoVolume,
       transition: idx === 0 ? 'none' : c.transition,
-      transition_ms: idx === 0 || c.transition === 'none' ? 0 : 400,
-      ...(c.voiceoverAudioId ? { voiceover_audio_id: c.voiceoverAudioId, voiceover_volume: 1.0 } : {}),
+      transition_ms: idx === 0 || c.transition === 'none' ? 0 : c.saved?.transition_ms || 400,
+      ...(c.voiceoverAudioId ? { voiceover_audio_id: c.voiceoverAudioId, voiceover_volume: c.saved?.voiceover_volume ?? 1.0 } : {}),
     }))
 
   const validCues = subtitleCues.value
@@ -1297,6 +1342,7 @@ function buildAssemblySpec(): CanvasAssemblySpec {
     ...(typeof climaxShotIndex.value === 'number' && climaxShotIndex.value >= 0
       ? { climax_shot_index: climaxShotIndex.value }
       : {}),
+    ...(props.initialAssembly?.align_climax ? { align_climax: true } : {}),
     clips: assemblyClips,
     ...(bgmAudioId.value || bgmPresetId.value
       ? {
@@ -1330,6 +1376,49 @@ function buildAssemblySpec(): CanvasAssemblySpec {
           },
         }
       : {}),
+  }
+}
+
+function downloadLocal(format: 'project' | 'srt') {
+  if (!enabledClipCount.value) return
+  localMessage.value = ''
+  try {
+    const doc: CanvasDocument = {
+      viewport: { x: 0, y: 0, zoom: 1 }, edges: [], assembly: buildAssemblySpec(),
+      nodes: clips.value.map((c, i) => ({
+        id: c.nodeId, kind: 'video', video_id: c.videoId, x: i, y: 0, narration: c.narration,
+      })),
+    }
+    const options = {
+      title: props.boardTitle, boardId: props.boardId, revision: props.boardRevision,
+      durationsMs: Object.fromEntries([
+        ...clips.value.map(c => [c.videoId, c.durationMs]),
+        ...presetTracks.value.map(t => [t.id, t.duration_ms]),
+        ...allBgmAssets.value.map(a => [a.id, a.duration_ms]),
+      ]),
+    }
+    const isProject = format === 'project'
+    const result = compileCanvasToTTCutProject(doc, options)
+    const data = isProject ? JSON.stringify(result.project, null, 2) : compileSubtitlesToSrt(doc, options)
+    if (!data) {
+      localMessage.value = '没有可下载的字幕。'
+      return
+    }
+    const type = isProject ? 'application/json' : 'application/x-subrip'
+    const url = URL.createObjectURL(new Blob([data], { type: type + ';charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = isProject ? 'project.json' : 'subtitles.srt'
+    document.body.appendChild(link)
+    try {
+      link.click()
+    } finally {
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+    }
+    localMessage.value = [isProject ? '已导出 ' + result.shotCount + ' 镜' : '已导出 ' + result.subtitleCount + ' 条字幕', ...result.warnings].join(' · ')
+  } catch (error) {
+    localMessage.value = error instanceof Error ? error.message : '本地导出失败，请检查分镜和字幕时间。'
   }
 }
 
@@ -1434,7 +1523,7 @@ function hydrateFromInitialAssembly(): void {
     if (typeof spec.bgm.start_offset_ms === 'number' && spec.bgm.start_offset_ms >= 0) {
       bgmStartOffsetMs.value = Math.round(spec.bgm.start_offset_ms)
     }
-    if (typeof spec.bgm.volume === 'number' && spec.bgm.volume > 0) bgmVolume.value = spec.bgm.volume
+    if (typeof spec.bgm.volume === 'number' && spec.bgm.volume >= 0) bgmVolume.value = spec.bgm.volume
     if (typeof spec.bgm.fade_in_ms === 'number') bgmFadeInMs.value = spec.bgm.fade_in_ms
     if (typeof spec.bgm.fade_out_ms === 'number') bgmFadeOutMs.value = spec.bgm.fade_out_ms
     bgmLoop.value = spec.bgm.loop !== false
@@ -1470,6 +1559,7 @@ watch(
       if (props.initialTab) {
         activeTab.value = props.initialTab
       }
+      localMessage.value = ''
       hydrateFromInitialAssembly()
       syncClipsFromShots()
       void loadDrawerData()

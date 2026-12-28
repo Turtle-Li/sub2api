@@ -84,6 +84,12 @@
       "template_sha256": "dd2faca4d644988a7558e4f89010c46575ef513f0c500a28b4d712f7aed45031",
       "summary": "CLI 2.3.0 角色卡、跨媒体生成和画布 v5",
       "breaking": false
+    },
+    {
+      "revision": 15,
+      "template_sha256": "bc67c353b57c79ecd5495424e67149219954fd598a4fded025da500f575fd2e9",
+      "summary": "CLI 2.3.2 漫剧和竖屏短剧拆解、分镜字段与 TT Cut v1.0 工程导出",
+      "breaking": false
     }
   ]
 }

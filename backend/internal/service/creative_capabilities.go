@@ -528,8 +528,8 @@ func (s *CreativeCapabilityService) directorCapabilities(wallet *CanvasDirectorR
 		"read_only_in_cli":      false,
 		"funding_source":        "permanent_balance_only",
 		"bonus_balance_allowed": false,
-		"operations":            []string{"capabilities", "quote", "storyboard", "optimize", "assist"},
-		"modes":                 []string{CanvasDirectorModeStoryboard, CanvasDirectorModeOptimize, CanvasDirectorModeAssistant},
+		"operations":            []string{"capabilities", "quote", "storyboard", "breakdown", "optimize", "assist"},
+		"modes":                 []string{CanvasDirectorModeStoryboard, CanvasDirectorModeScriptBreakdown, CanvasDirectorModeOptimize, CanvasDirectorModeAssistant},
 		"presets":               DirectorPresets(),
 		"polish_actions":        DirectorPolishActions(),
 		"max_shots":             CanvasStoryboardMaxShots,
@@ -539,6 +539,7 @@ func (s *CreativeCapabilityService) directorCapabilities(wallet *CanvasDirectorR
 		"workflow_hint":         "推荐工作流：ttapi director quote（零费用预估）-> ttapi director storyboard --prompt \"...\" --board-id <id> --apply（一键落盘分镜）-> ttapi image/video/tts/bgm 逐镜生产 -> ttapi canvas export 合成成片。默认自动选用最新旗舰模型，也支持通过 --model 指定其他模型。",
 		"cli_examples": []string{
 			`ttapi director capabilities --json`,
+			`ttapi director breakdown --file script.txt --preset comic_drama --dry-run --json`,
 			`ttapi director quote --mode storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --shots 4 --json`,
 			`ttapi director storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --preset cinematic --shots 4 --board-id <board_id> --apply --json`,
 			`ttapi director optimize --prompt "咖啡杯特写" --action camera --board-id <board_id> --json`,

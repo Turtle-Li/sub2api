@@ -44,6 +44,15 @@ function mountTopbar(overrides: Record<string, unknown> = {}) {
 }
 
 describe('BoardTopbar save status visibility and touch affordances (U5 P2)', () => {
+  it('reserves the toolbar while opening a board and restores creation only once idle', async () => {
+    const wrapper = mountTopbar({ board: null, busy: true, loading: true })
+    expect(wrapper.findAll('.cc-topbar-skeleton .cc-shimmer')).toHaveLength(3)
+    expect(wrapper.find('button').exists()).toBe(false)
+    await wrapper.setProps({ loading: false, busy: false })
+    expect(wrapper.text()).toContain('新建画布')
+    wrapper.unmount()
+  })
+
   it('exposes the server HH:mm clock directly in the compact core badge, in the tap popover, and inside the More menu when saved', async () => {
     const wrapper = mountTopbar()
     const badge = wrapper.get('button.cc-status-badge')

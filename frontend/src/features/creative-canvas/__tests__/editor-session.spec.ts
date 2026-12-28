@@ -41,6 +41,30 @@ beforeEach(() => {
 afterEach(() => { scope.stop(); vi.useRealTimers(); localStorage.clear(); sessionStorage.clear() })
 
 describe('canvas edit lifetime', () => {
+  it('keeps shot fields across history, duplication, save and scene placement', async () => {
+    const editor = init()
+    await editor.open(uuid(1))
+    const fields = { shot_size: '特写', camera_move: '缓推', speaker: '@Lin', keyframe_prompt: '雨巷' }
+    editor.changeNode(draftId, fields)
+    editor.commit()
+    editor.undo()
+    expect(editor.doc.value.nodes[1]?.speaker).toBeUndefined()
+    editor.redo()
+    expect(editor.doc.value.nodes[1]).toMatchObject(fields)
+    const [copy] = editor.duplicateNodes([draftId])
+    expect(editor.doc.value.nodes.find(n => n.id === copy)).toMatchObject(fields)
+    const at = { x: 80, y: 80 }
+    const scene = { title: '雨巷', prompt: '夜晚，冷光' }
+    const a = editor.addNote(at, scene)
+    const b = editor.addNote(at, scene)
+    const notes = editor.doc.value.nodes.filter(n => n.id === a || n.id === b)
+    expect(notes[0]).toMatchObject(scene)
+    expect([notes[0]?.x, notes[0]?.y]).not.toEqual([notes[1]?.x, notes[1]?.y])
+    mocks.save.mockImplementationOnce(async (_id, request) => ({ ...board(), document: request.document, revision: 3 }))
+    await editor.save()
+    expect(mocks.save.mock.calls[0]?.[1].document.nodes[1]).toMatchObject(fields)
+  })
+
   it('undoes the first edit to the loaded document, not an empty board; histories never cross board boundaries', async () => {
     const editor = init()
     for (const id of [uuid(1), uuid(2)]) {

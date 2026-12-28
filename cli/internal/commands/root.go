@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.3.1"
+var Version = "2.3.2"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -467,7 +467,7 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 		return helpOutput{text: canvasHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttapi canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|audio-upload|audio-list|audio-delete|export|exports|export-get|export-download>")
+		return nil, errors.New("usage: ttapi canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|audio-upload|audio-list|audio-delete|export|exports|export-get|export-download|export-ttcut>")
 	}
 	api := a.api(profile)
 	switch args[0] {
@@ -489,11 +489,13 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 			return a.cmdDirector(ctx, profile, args[1:])
 		}
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttapi canvas director [--json]\n  ttapi director <capabilities|quote|storyboard|optimize|assist> [flags]\n\nFetch canvas director capabilities, or invoke the AI Director directly via `ttapi director ...`.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas director [--json]\n  ttapi director <capabilities|quote|breakdown|storyboard|optimize|assist> [flags]\n\nFetch canvas director capabilities, or invoke the AI Director directly via `ttapi director ...`.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
 	case "audio-upload", "audio-list", "audio-delete":
 		return a.cmdCanvasAudio(ctx, api, args[0], args[1:])
+	case "export-ttcut":
+		return a.cmdCanvasExportTTCut(ctx, api, args[1:])
 	case "export", "exports", "export-get", "export-download":
 		return a.cmdCanvasExport(ctx, api, args[0], args[1:])
 	default:
@@ -847,11 +849,11 @@ Auth & diagnostic commands:
 Read & write commands:
   ttapi me
   ttapi capabilities [--module NAME] [--compact]
-  ttapi director <capabilities|quote|storyboard|optimize|assist> [flags]
+  ttapi director <capabilities|quote|breakdown|storyboard|optimize|assist> [flags]
       Plan storyboards (graph_version=5 with characters) (--board-id <id> --apply), polish prompts, or get director advice (permanent balance only).
   ttapi canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   ttapi canvas <audio-upload|audio-list|audio-delete <asset_id>>
-  ttapi canvas <export|exports|export-get|export-download> <canvas_id>
+  ttapi canvas <export|exports|export-get|export-download|export-ttcut> <canvas_id>
   ttapi image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
   ttapi video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
   ttapi video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)

@@ -3,11 +3,14 @@
     <section class="cc-workspace" :class="{ 'is-focus-mode': focusMode }" aria-label="无限画布工作区">
       <BoardTopbar
         ref="topbarRef"
+        v-model:view-mode="viewMode"
+        @open-batch-keyframes="openBatchKeyframes()"
         :boards="editor.boards.value"
         :board="editor.board.value"
         :title="editor.title.value"
         :dirty="editor.dirty.value"
         :busy="editor.busy.value"
+        :loading="initialLoading"
         :saving="editor.saving.value"
         :conflict="editor.conflict.value"
         :save-error-kind="editor.saveErrorKind.value"
@@ -218,8 +221,11 @@
         </div>
       </div>
 
+      <div v-if="initialLoading" class="cc-stage-wrap cc-stage-loading" aria-busy="true">
+        <span role="status">正在加载画布…</span>
+      </div>
       <BoardEmptyState
-        v-if="!editor.board.value"
+        v-else-if="!editor.board.value"
         :boards="editor.boards.value"
         :busy="editor.busy.value"
         :error="editor.error.value"
@@ -229,52 +235,78 @@
         @retry="handleRetry"
       />
 
-      <BoardStage
-        v-else
-        ref="stageRef"
-        :board-id="editor.board.value.id"
-        :doc="editor.doc.value"
-        :assets="editor.board.value.assets"
-        :inputs="editor.board.value.inputs"
-        :attempts="editor.board.value.attempts"
-        :selected-node-id="selectedNodeId"
-        :requested-selection="multiSelectedIds"
-        :selected-edge-id="selectedEdgeId"
-        :inspector-open="inspectorOpen && Boolean(selectedNode)"
-        :has-overlay-open="hasAnyModalOpen"
-        :poster-cache="posterCache"
-        :poster-revision="posterRevision"
-        :durations="durations"
-        :thumb-cache="thumbCache"
-        @select-node="handleSelectNode"
-        @select-edge="handleSelectEdge"
-        @selection-change="handleSelectionChange"
-        @move-nodes="editor.moveNodes"
-        @connect="editor.connect"
-        @remove-edge="handleRemoveEdge"
-        @new-draft-at="handleNewDraftAt"
-        @add-root-draft-at="handleAddRootDraftAt"
-        @add-note-at="handleAddNoteAt"
-        @add-group-at="handleAddGroupAt"
-        @open-import-at="openAssetImport"
-        @create-draft="handleCreateDraft"
-        @compare="openCompareModal"
-        @open-in-video-studio="handleOpenInVideoStudio"
-        @pin-take="editor.pin"
-        @preview-job="handlePreviewJob"
-        @preview-image="handlePreviewImage"
-        @inspect-draft="handleInspectDraft"
-        @update-title="handleUpdateTitle"
-        @update-prompt="handleUpdatePrompt"
-        @update-style="handleUpdateStyle"
-        @duplicate-nodes="handleDuplicateNodes"
-        @align-nodes="handleAlignNodes"
-        @remove-nodes="handleRemoveNodes"
-        @open-batch-queue="openBatchQueue"
-        @commit-edit="editor.commit()"
-        @change-viewport="editor.changeViewport"
-      >
-        <template #overlay>
+      <div v-else class="cc-stage-wrap cc-stage-host"
+        :class="{ 'is-inspector-open': inspectorOpen && selectedNode, 'has-inspector-trigger': selectedNode && !inspectorOpen }">
+        <StoryboardTableView
+          v-if="tableViewMounted"
+          :key="editor.board.value.id"
+          :class="{ 'is-stage-hidden': viewMode !== 'table' }"
+          :aria-hidden="viewMode !== 'table' || undefined"
+          :inert="viewMode !== 'table' || undefined"
+          :doc="editor.doc.value"
+          :board="editor.board.value"
+          :thumb-cache="thumbCache"
+          :character-bundles="characterBundles"
+          :selected-id="selectedNodeId"
+          @change-node="editor.changeNode"
+          @commit-edit="editor.commit()"
+          @open-batch-keyframes="openBatchKeyframes"
+          @open-batch-queue="openBatchQueue"
+          @open-batch-voiceover="openBatchVoiceover"
+          @preview-image="handlePreviewImage"
+          @inspect-draft="handleInspectDraft"
+          @locate-node="handleLocateNode"
+          @open-director="openDirectorForStoryboard"
+        />
+        <BoardStage
+          ref="stageRef"
+          class="cc-stage-canvas-layer"
+          :class="{ 'is-stage-hidden': viewMode !== 'canvas' }"
+          :aria-hidden="viewMode !== 'canvas' || undefined"
+          :inert="viewMode !== 'canvas' || undefined"
+          :board-id="editor.board.value.id"
+          :doc="editor.doc.value"
+          :assets="editor.board.value.assets"
+          :inputs="editor.board.value.inputs"
+          :attempts="editor.board.value.attempts"
+          :selected-node-id="selectedNodeId"
+          :requested-selection="multiSelectedIds"
+          :selected-edge-id="selectedEdgeId"
+          :inspector-open="inspectorOpen && Boolean(selectedNode)"
+          :has-overlay-open="hasAnyModalOpen || viewMode !== 'canvas'"
+          :poster-cache="posterCache"
+          :poster-revision="posterRevision"
+          :durations="durations"
+          :thumb-cache="thumbCache"
+          @select-node="handleSelectNode"
+          @select-edge="handleSelectEdge"
+          @selection-change="handleSelectionChange"
+          @move-nodes="editor.moveNodes"
+          @connect="editor.connect"
+          @remove-edge="handleRemoveEdge"
+          @new-draft-at="handleNewDraftAt"
+          @add-root-draft-at="handleAddRootDraftAt"
+          @add-note-at="handleAddNoteAt"
+          @add-group-at="handleAddGroupAt"
+          @open-import-at="openAssetImport"
+          @create-draft="handleCreateDraft"
+          @compare="openCompareModal"
+          @open-in-video-studio="handleOpenInVideoStudio"
+          @pin-take="editor.pin"
+          @preview-job="handlePreviewJob"
+          @preview-image="handlePreviewImage"
+          @inspect-draft="handleInspectDraft"
+          @update-title="handleUpdateTitle"
+          @update-prompt="handleUpdatePrompt"
+          @update-style="handleUpdateStyle"
+          @duplicate-nodes="handleDuplicateNodes"
+          @align-nodes="handleAlignNodes"
+          @remove-nodes="handleRemoveNodes"
+          @open-batch-queue="openBatchQueue"
+          @commit-edit="editor.commit()"
+          @change-viewport="editor.changeViewport"
+        />
+        <template v-if="viewMode === 'canvas'">
           <div
             v-if="editor.doc.value.nodes.length === 0"
             class="cc-empty-stage-guide"
@@ -348,6 +380,8 @@
             </button>
           </nav>
 
+        </template>
+        <Transition name="cc-panel">
           <CanvasInspector
             v-if="inspectorOpen && selectedNode"
             :board-id="editor.board.value.id"
@@ -370,6 +404,7 @@
             @update-title="handleUpdateTitle"
             @update-prompt="handleUpdatePrompt"
             @update-characters="handleUpdateCharacters"
+            @update-shot-fields="editor.changeNode"
             @update-narration="handleUpdateNarration"
             @set-voiceover-audio="handleSetVoiceoverAudio"
             @open-batch-voiceover="openBatchVoiceover"
@@ -387,8 +422,9 @@
             @remove-node="handleRemoveNode"
             @ai-polish="handleInspectorAiPolish"
           />
+        </Transition>
           <button
-            v-else-if="selectedNode"
+            v-if="selectedNode && !inspectorOpen"
             type="button"
             class="cc-btn is-primary cc-inspector-trigger"
             aria-label="打开节点属性面板"
@@ -399,6 +435,10 @@
 
           <CanvasDirectorDock
             ref="directorDockRef"
+            :key="editor.board.value?.id"
+            :character-bundles="characterBundles"
+            :add-scene-anchor="addSceneAnchor"
+            @character-created="refreshCharacters"
             :open="directorOpen"
             :director="director"
             :selected-node="selectedNode"
@@ -407,6 +447,7 @@
             :board-edges="editor.doc.value.edges"
             @close="directorOpen = false"
             @focus-group="handleLocateNode"
+            @open-batch-keyframes="openBatchKeyframes"
             @open-batch-queue="openBatchQueue"
             @open-batch-voiceover="openBatchVoiceover"
             @open-export-drawer="openExportDrawer('clips')"
@@ -415,8 +456,7 @@
             @create-draft-from-text="handleCreateDraftFromText"
             @reload-board="handleReloadBoard"
           />
-        </template>
-      </BoardStage>
+      </div>
     </section>
 
     <BranchCompareModal
@@ -471,6 +511,20 @@
       @locate-node="id => { reelOpen = false; handleLocateNode(id) }"
     />
 
+    <Teleport to="body">
+      <Transition name="cc-dialog">
+        <BatchKeyframeModal
+          v-if="keyframesOpen && editor.board.value"
+          :editor="editor"
+          :get-owner-id="getOwnerId"
+          :focus-ids="keyframeIds"
+          :thumb-cache="thumbCache"
+          @close="keyframesOpen = false"
+          @open-batch-queue="openBatchQueue"
+        />
+      </Transition>
+    </Teleport>
+
     <BatchRenderQueueModal
       :open="batchQueueOpen"
       :doc="editor.doc.value"
@@ -492,6 +546,8 @@
       :board-id="editor.board.value.id"
       :nodes="editor.doc.value.nodes"
       :focus-ids="batchVoiceoverShotIds"
+      :character-bundles="characterBundles"
+      :characters-loading="charactersLoading"
       @close="closeBatchVoiceover"
       @update-narration="handleUpdateNarration"
       @generated="handleBatchVoiceoverGenerated"
@@ -500,6 +556,8 @@
 
     <AssemblyExportDrawer
       v-if="editor.board.value"
+      :key="editor.board.value.id"
+      :board-revision="editor.board.value.revision"
       :open="exportDrawerOpen"
       :board-id="editor.board.value.id"
       :board-title="editor.title.value"
@@ -562,6 +620,8 @@ import { createVideoPosterCache } from '@/features/video-studio/posterCache'
 import '@/features/creative-canvas/canvas.css'
 import BoardCreateModal, { type CanvasTemplateId } from '@/features/creative-canvas/BoardCreateModal.vue'
 import BoardEmptyState from '@/features/creative-canvas/BoardEmptyState.vue'
+import StoryboardTableView from '@/features/creative-canvas/StoryboardTableView.vue'
+import BatchKeyframeModal from '@/features/creative-canvas/BatchKeyframeModal.vue'
 import BoardStage from '@/features/creative-canvas/BoardStage.vue'
 import BoardSwitcherModal from '@/features/creative-canvas/BoardSwitcherModal.vue'
 import BoardTopbar, { type SearchableNodeEntry } from '@/features/creative-canvas/BoardTopbar.vue'
@@ -574,7 +634,9 @@ import CanvasAssetImportModal from '@/features/creative-canvas/CanvasAssetImport
 import CanvasConfirmModal from '@/features/creative-canvas/CanvasConfirmModal.vue'
 import CanvasDirectorDock from '@/features/creative-canvas/CanvasDirectorDock.vue'
 import CanvasInspector from '@/features/creative-canvas/CanvasInspector.vue'
-import type { PolishActionId } from '@/features/creative-canvas/directorProtocol'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
+import type { PolishActionId, ScriptScene } from '@/features/creative-canvas/directorProtocol'
 import ImageLightboxModal from '@/features/creative-canvas/ImageLightboxModal.vue'
 import StoryboardReelModal from '@/features/creative-canvas/StoryboardReelModal.vue'
 import { useCanvasDirector } from '@/features/creative-canvas/useCanvasDirector'
@@ -627,6 +689,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const editor = useCanvasEditor()
+const initialLoading = computed(() => !editor.board.value && editor.busy.value && !editor.error.value)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
 
 const posterCache = shallowRef(createVideoPosterCache())
@@ -643,9 +706,24 @@ const selectedEdgeId = ref<string | null>(null)
 const multiSelectedIds = ref<string[]>([])
 const inspectorOpen = ref(false)
 const directorOpen = ref(false)
+const viewMode = ref<'canvas' | 'table'>('canvas')
+const tableViewMounted = ref(false)
+watch(viewMode, mode => {
+  if (mode === 'table') tableViewMounted.value = true
+})
+const getOwnerId = () => authStore.user?.id
+const keyframesOpen = ref(false)
+const keyframeIds = ref<string[]>()
+function openBatchKeyframes(ids?: string[]) {
+  keyframeIds.value = ids ? [...ids] : undefined
+  keyframesOpen.value = true
+}
 const batchQueueOpen = ref(false)
 const batchQueueShotIds = ref<string[]>([])
 const batchVoiceoverOpen = ref(false)
+const characterBundles = shallowRef<CharacterCardBundle[]>([])
+const charactersLoading = ref(false)
+let characterRequest = 0
 const batchVoiceoverShotIds = ref<string[]>([])
 const exportDrawerOpen = ref(false)
 const exportDrawerInitialTab = ref<'clips' | 'bgm' | 'subtitles' | 'overlays'>('clips')
@@ -944,6 +1022,7 @@ const hasAnyModalOpen = computed(() =>
       confirmState.value.open ||
       lightboxNodeId.value ||
       reelOpen.value ||
+      keyframesOpen.value ||
       batchQueueOpen.value ||
       batchVoiceoverOpen.value ||
       exportDrawerOpen.value,
@@ -967,6 +1046,7 @@ const director = useCanvasDirector({
     const shotIds = [...created.shot_node_ids]
     const actions: BannerNoticeAction[] = []
     if (shotIds.length) {
+      actions.push({ label: '先批量定帧首图', run: () => openBatchKeyframes(shotIds) })
       actions.push({
         label: '批量送往生成',
         primary: true,
@@ -1141,7 +1221,7 @@ function toggleDirectorDock(): void {
     const hasPendingDraft = Boolean(
       (director.blueprint.value && !director.lastCreated.value) ||
         (director.patchPlan.value && !director.lastPatchApplied.value) ||
-        director.assistantText.value,
+        director.assistantText.value || director.breakdown.value,
     )
     if (!hasPendingDraft) {
       director.mode.value = hasNodes ? 'optimize' : 'storyboard'
@@ -1221,7 +1301,33 @@ function closeBatchQueue(): void {
   batchRenderStartError.value = ''
 }
 
+async function refreshCharacters(created?: CharacterCardBundle) {
+  const request = ++characterRequest
+  charactersLoading.value = true
+  try {
+    const cards = await digitalAssetAPI.listCharacters({ limit: 100 })
+    if (request !== characterRequest) return
+    characterBundles.value = created && !cards.some(c => c.asset.id === created.asset.id) ? [created, ...cards] : cards
+  } catch {
+    if (request === characterRequest) characterBundles.value = created ? [created] : []
+  } finally {
+    if (request === characterRequest) charactersLoading.value = false
+  }
+}
+
+function addSceneAnchor(scene: ScriptScene): boolean {
+  const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
+  const id = editor.addNote(at, {
+    title: scene.name, color: scene.color,
+    prompt: [scene.time_of_day, scene.lighting, scene.environment_prompt].filter(Boolean).join('\n'),
+  })
+  if (!id) return false
+  void editor.save()
+  return true
+}
+
 function openBatchVoiceover(shotIds?: string[]): void {
+  void refreshCharacters()
   batchVoiceoverShotIds.value = Array.isArray(shotIds) && shotIds.length ? [...shotIds] : []
   batchVoiceoverOpen.value = true
 }
@@ -1381,6 +1487,10 @@ watch(
       posterCache.value = createVideoPosterCache()
       thumbCache.value = createCanvasImageThumbCache(userId)
       durations.clear()
+      characterRequest++
+      characterBundles.value = []
+      charactersLoading.value = false
+      batchVoiceoverOpen.value = false
       director.resetForOwnerChange()
       batchRender.resetForBoardOrOwnerChange()
       directorOpen.value = false
@@ -1402,6 +1512,7 @@ watch(
     lightboxNodeId.value = null
     reelOpen.value = false
     batchQueueOpen.value = false
+    keyframesOpen.value = false
     clearNotice()
     void openAndRestoreSelection(boardId, targetNode)
   },
@@ -1411,6 +1522,7 @@ watch(
 watch(
   () => editor.board.value?.id,
   nextBoardId => {
+    tableViewMounted.value = viewMode.value === 'table'
     restorePendingBatchQueue()
     director.onBoardChanged(nextBoardId ?? null)
     batchRender.resetForBoardOrOwnerChange()
@@ -1545,7 +1657,7 @@ function closeInspector() {
 
 function openInspectorForSelected() {
   inspectorOpen.value = true
-  if (selectedNodeId.value) {
+  if (viewMode.value === 'canvas' && selectedNodeId.value) {
     void stageRef.value?.ensureNodeVisible(selectedNodeId.value, { avoidInspector: !isMobile.value })
   }
 }
@@ -1582,21 +1694,29 @@ function handleSelectionChange(nodeIds: string[]) {
 }
 
 function handleInspectDraft(draftId: string, trigger?: HTMLElement) {
+  if (viewMode.value === 'table') multiSelectedIds.value = []
   inspectorOpener = trigger ?? null
   selectedNodeId.value = draftId
   selectedEdgeId.value = null
   inspectorOpen.value = true
-  void stageRef.value?.ensureNodeVisible(draftId, { avoidInspector: !isMobile.value })
+  if (viewMode.value === 'canvas') void stageRef.value?.ensureNodeVisible(draftId, { avoidInspector: !isMobile.value })
 }
 
 function handleLocateNode(nodeId: string) {
   if (!editor.doc.value.nodes.some(n => n.id === nodeId)) return
+  const fromTable = viewMode.value === 'table'
+  if (fromTable) {
+    viewMode.value = 'canvas'
+    multiSelectedIds.value = []
+  }
   selectedNodeId.value = nodeId
   selectedEdgeId.value = null
   if (!isMobile.value) {
     inspectorOpen.value = true
   }
-  void stageRef.value?.focusNode(nodeId, !isMobile.value)
+  const focus = () => void stageRef.value?.focusNode(nodeId, !isMobile.value)
+  if (fromTable) scheduleStageViewport(focus)
+  else focus()
 }
 
 async function handleSelectBoard(nextId: string) {
@@ -2111,7 +2231,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (quick.value) return
+  if (quick.value || keyframesOpen.value) return
   if (typeof document !== 'undefined' && document.querySelector('dialog.vs-delivery-dialog[open]')) {
     return
   }

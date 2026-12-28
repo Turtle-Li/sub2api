@@ -24,6 +24,10 @@ const (
 	CanvasBodyLimit         = 512 << 10
 	CanvasMaxTitleRunes     = 100
 	CanvasMaxNarrationRunes = 600
+	canvasMaxShotSize       = 32
+	canvasMaxCameraMove     = 64
+	canvasMaxKeyframePrompt = 4000
+	canvasMaxSpeaker        = 64
 	CanvasMaxPreviewNodes   = 24
 	CanvasMaxPreviewEdges   = 48
 	CanvasNodeKindGroup     = "group"
@@ -74,6 +78,10 @@ type CanvasNode struct {
 	Height           float64              `json:"height,omitempty"`
 	Color            string               `json:"color,omitempty"`
 	Narration        string               `json:"narration,omitempty"`
+	ShotSize         string               `json:"shot_size,omitempty"`
+	CameraMove       string               `json:"camera_move,omitempty"`
+	KeyframePrompt   string               `json:"keyframe_prompt,omitempty"`
+	Speaker          string               `json:"speaker,omitempty"`
 	VoiceoverAudioID string               `json:"voiceover_audio_id,omitempty"`
 }
 type CanvasEdge struct {
@@ -303,6 +311,13 @@ func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
 		}
 		if !canvasText(n.Prompt, 4000) {
 			return CanvasLineage{}, canvasInvalidf("nodes[%d].prompt 超过 4000 字符或含非法控制字符", idx)
+		}
+		if !canvasText(n.ShotSize, canvasMaxShotSize) || !canvasText(n.CameraMove, canvasMaxCameraMove) ||
+			!canvasText(n.KeyframePrompt, canvasMaxKeyframePrompt) || !canvasText(n.Speaker, canvasMaxSpeaker) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] 分镜字段超过长度限制或含非法控制字符", idx)
+		}
+		if (n.ShotSize != "" || n.CameraMove != "" || n.KeyframePrompt != "" || n.Speaker != "") && n.Kind != "video-draft" && n.Kind != "video" {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] 仅视频节点允许分镜字段", idx)
 		}
 		if !canvasText(n.Narration, CanvasMaxNarrationRunes) {
 			return CanvasLineage{}, canvasInvalidf("nodes[%d].narration 超过 %d 字符或含非法控制字符", idx, CanvasMaxNarrationRunes)

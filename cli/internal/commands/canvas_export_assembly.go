@@ -7,41 +7,48 @@ import (
 	"time"
 )
 
+type canvasExportNode struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	VideoID   string `json:"video_id"`
+	PinnedID  string `json:"pinned_id"`
+	Voiceover string `json:"voiceover_audio_id"`
+	Narration string `json:"narration"`
+	X, Y      float64
+}
+
+type canvasExportSnapshot struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Document *struct {
+		Assembly json.RawMessage                   `json:"assembly"`
+		Nodes    []canvasExportNode                `json:"nodes"`
+		Edges    []struct{ Source, Target string } `json:"edges"`
+	} `json:"document"`
+	Assets map[string]struct {
+		Available bool       `json:"available"`
+		Job       ttCutMedia `json:"job"`
+	} `json:"assets"`
+	Attempts []struct {
+		NodeID      string     `json:"node_id"`
+		Unavailable bool       `json:"unavailable"`
+		CreatedAt   time.Time  `json:"created_at"`
+		Job         ttCutMedia `json:"job"`
+	} `json:"attempts"`
+}
+
 // canvasExportAssembly projects the board read API into an export request; it
 // never saves to the board or calls the generation endpoints.
 func canvasExportAssembly(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	type job struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-	}
-	type node struct {
-		ID        string `json:"id"`
-		Kind      string `json:"kind"`
-		VideoID   string `json:"video_id"`
-		PinnedID  string `json:"pinned_id"`
-		Voiceover string `json:"voiceover_audio_id"`
-		X, Y      float64
-	}
-	var board struct {
-		Document *struct {
-			Assembly json.RawMessage                   `json:"assembly"`
-			Nodes    []node                            `json:"nodes"`
-			Edges    []struct{ Source, Target string } `json:"edges"`
-		} `json:"document"`
-		Assets map[string]struct {
-			Available bool `json:"available"`
-			Job       job  `json:"job"`
-		} `json:"assets"`
-		Attempts []struct {
-			NodeID      string    `json:"node_id"`
-			Unavailable bool      `json:"unavailable"`
-			CreatedAt   time.Time `json:"created_at"`
-			Job         job       `json:"job"`
-		} `json:"attempts"`
-	}
+	var board canvasExportSnapshot
 	if json.Unmarshal(raw, &board) != nil || board.Document == nil {
 		return nil, errors.New("canvas returned no readable document")
 	}
+	return board.assembly(true)
+}
+
+// Only the cloud V1 renderer limits an inferred assembly to 16 shots.
+func (board canvasExportSnapshot) assembly(cloud bool) (map[string]json.RawMessage, error) {
 	assembly := map[string]json.RawMessage{}
 	if raw := board.Document.Assembly; len(raw) != 0 && string(raw) != "null" {
 		var err error
@@ -80,7 +87,7 @@ func canvasExportAssembly(raw json.RawMessage) (map[string]json.RawMessage, erro
 			latest[a.NodeID] = i
 		}
 	}
-	var nodes []node
+	var nodes []canvasExportNode
 	ids := make(map[string]string)
 	for _, n := range board.Document.Nodes {
 		switch n.Kind {
@@ -101,7 +108,7 @@ func canvasExportAssembly(raw json.RawMessage) (map[string]json.RawMessage, erro
 	if len(nodes) == 0 {
 		return nil, errors.New("canvas has no completed video shots to export")
 	}
-	if len(nodes) > 16 {
+	if cloud && len(nodes) > 16 {
 		return nil, errors.New("canvas has more than 16 completed shots; choose clips in the canvas or pass --file")
 	}
 	sort.Slice(nodes, func(i, j int) bool {

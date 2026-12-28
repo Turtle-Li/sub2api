@@ -53,6 +53,24 @@ function makeSampleBoard(): { board: CreativeCanvas; doc: CanvasDocument } {
 }
 
 describe('canvasGraphContext serialization & structured patch protocol', () => {
+  it('forwards video fields in context, updates and continuations and detects stale edits', () => {
+    const { board, doc } = makeSampleBoard()
+    const fields = { shot_size: '特写', camera_move: '缓推', keyframe_prompt: '雨巷', speaker: '@Lin' }
+    const live = { ...doc, nodes: doc.nodes.map(n => n.id === SHOT2_ID ? { ...n, ...fields } : n) }
+    const ctx = serializeCanvasGraphContext(board, live)
+    const ref = ctx.nodeIdToRef.get(SHOT2_ID)!
+    expect(buildCanvasPatchSystemPrompt(ctx)).toContain('@Lin')
+    const plan = parseCanvasPatchPlan(JSON.stringify({
+      updates: [{ ref, speaker: '@Wu' }, { ref: ctx.nodeIdToRef.get(NOTE_ID), ...fields }],
+      append_shots: [{ after_ref: ref, title: '尾声', prompt: '雨停', ...fields }],
+    }), ctx)!
+    expect(plan.updates).toHaveLength(1)
+    const selected = new Set([plan.updates[0]!.itemId, plan.appendShots[0]!.itemId])
+    const result = validateAndBuildDirectorPatchRequest(plan, selected, board, live, ctx)
+    expect(result).toMatchObject({ ok: true, request: { updates: [{ speaker: '@Wu' }], append_shots: [fields] } })
+    expect(validateAndBuildDirectorPatchRequest(plan, selected, board, doc, ctx).ok).toBe(false)
+  })
+
   it('serializes canvas graph into privacy-safe short refs and detects tail shots', () => {
     const { board, doc } = makeSampleBoard()
     const ctx = serializeCanvasGraphContext(board, doc)

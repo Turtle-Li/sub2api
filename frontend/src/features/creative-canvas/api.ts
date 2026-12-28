@@ -15,6 +15,7 @@ import type {
   CanvasEdgeRole,
   CanvasNodeColor,
   CanvasSummary,
+  CanvasShotFields,
   CreativeCanvas,
 } from './types'
 
@@ -78,7 +79,7 @@ export interface CanvasStoryboardAnchorInput {
 
 export type CanvasStoryboardContinuity = 'root' | 'continue_prev'
 
-export interface CanvasStoryboardShotInput {
+export interface CanvasStoryboardShotInput extends CanvasShotFields {
   readonly title: string
   readonly prompt: string
   readonly narration?: string
@@ -112,7 +113,7 @@ export interface CanvasStoryboardApplyResponse {
   readonly created: CanvasStoryboardCreatedSummary
 }
 
-export interface CanvasDirectorNodeUpdateInput {
+export interface CanvasDirectorNodeUpdateInput extends CanvasShotFields {
   readonly node_id: string
   readonly title?: string
   readonly prompt?: string
@@ -128,7 +129,7 @@ export interface CanvasDirectorAddAnchorInput {
   readonly attach_to_node_ids?: readonly string[]
 }
 
-export interface CanvasDirectorAppendShotInput {
+export interface CanvasDirectorAppendShotInput extends CanvasShotFields {
   readonly after_node_id?: string
   readonly edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly title: string

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
+import { parseScriptBreakdownOutput } from '../directorProtocol'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import * as playgroundApi from '@/api/playground'
@@ -123,6 +126,60 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     vi.restoreAllMocks()
   })
 
+  it('parses complete scripts, creates safe cards, writes scenes and prepares an episode without auto-submitting', async () => {
+    mockCatalogReady()
+    const raw = {
+      title: '夜雨', style_bible: '青色冷光', complete: true,
+      characters: [{ name: '林默', handle: '@Lin', role_title: '侦探', voice_style_instruction: '低沉', bound_voice_id: 'forbidden' }],
+      scenes: [{ name: '巷口', lighting: '霓虹', environment_prompt: '雨夜' }],
+      episodes: [{ title: '追逐', summary: '发现线索', target_shots: 7, character_handles: ['@Lin', '陌生人'], scene_keys: ['scene_1'], storyboard_brief: '追到巷口' }],
+    }
+    expect(parseScriptBreakdownOutput(JSON.stringify({ ...raw, complete: false }))).toBeNull()
+    expect(parseScriptBreakdownOutput(JSON.stringify({ episodes: Array(9).fill(raw.episodes[0]) }))).toBeNull()
+    expect(parseScriptBreakdownOutput(JSON.stringify({ episodes: [{}] }))).toBeNull()
+    const stream = vi.spyOn(playgroundApi, 'streamPlaygroundInvocation').mockImplementation(async opts => {
+      const output = JSON.stringify(raw)
+      opts.onEvent({ type: 'text_delta', text: output.slice(0, 50) })
+      opts.onEvent({ type: 'text_delta', text: output.slice(50) })
+      opts.onEvent({ type: 'done', finishReason: 'stop' })
+      return { clientRequestId: 'req-drama' }
+    })
+    vi.spyOn(playgroundApi, 'getPlaygroundUsage').mockResolvedValue(null)
+    const card = { asset: { id: 'da_cc_1234', name: '林默' }, handle: 'Lin', mention_token: '@Lin' } as CharacterCardBundle
+    const create = vi.spyOn(digitalAssetAPI, 'assembleCharacterCard').mockResolvedValue(card)
+    const addSceneAnchor = vi.fn(() => true)
+    const director = useCanvasDirector({ getBoard: () => makeBoard(), getNotes: () => [], applyStoryboard: vi.fn() })
+    const dock = mount(CanvasDirectorDock, { props: { open: true, director, selectedNode: null, addSceneAnchor } })
+    await director.ensureReady()
+    const click = async (label: string) => {
+      await dock.findAll('button').find(b => b.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    await click('小说拆解')
+    expect(dock.get('.cc-dir-input').attributes('maxlength')).toBe('12000')
+    expect(await director.generateScriptBreakdown('字'.repeat(12001))).toBe(false)
+    await dock.get('.cc-dir-input').setValue('字'.repeat(12000))
+    await dock.get('form.cc-dir-composer').trigger('submit')
+    await flushPromises()
+    expect(director.breakdown.value?.episodes[0]?.character_handles).toEqual(['Lin'])
+    await click('一键创建角色卡')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: '林默', spec: expect.objectContaining({ handle: 'Lin', voice_style_instruction: '低沉' }) }))
+    expect(JSON.stringify(create.mock.calls)).not.toContain('forbidden')
+    expect(dock.emitted('characterCreated')?.[0]).toEqual([card])
+    expect(dock.text()).toContain('已创建')
+    await click('写入场景锚点')
+    expect(addSceneAnchor).toHaveBeenCalledWith(expect.objectContaining({ name: '巷口', lighting: '霓虹' }))
+    expect(dock.text()).toContain('已写入')
+    await click('生成本场分镜')
+    expect(director.mode.value).toBe('storyboard')
+    expect(director.presetId.value).toBe('comic_drama')
+    expect(director.shotCount.value).toBe(7)
+    const value = (dock.get('.cc-dir-input').element as HTMLTextAreaElement).value
+    for (const part of ['青色冷光', '追到巷口', '@Lin']) expect(value).toContain(part)
+    expect(stream).toHaveBeenCalledTimes(1)
+    dock.unmount()
+  })
+
   it('streams a storyboard blueprint, applies it via editor lock without paid media calls, and reveals batch queue trigger', async () => {
     mockCatalogReady()
 
@@ -199,6 +256,9 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     expect(wrapper.text()).toContain('批量生成视频')
     expect(wrapper.text()).toContain('批量配音')
 
+    const frameBtn = wrapper.findAll('button').find(b => b.text() === '先批量定帧首图')
+    await frameBtn!.trigger('click')
+    expect(wrapper.emitted('openBatchKeyframes')?.[0]).toEqual([[SHOT1_ID, SHOT2_ID]])
     const batchBtn = wrapper.findAll('button').find(b => b.text() === '批量生成视频')
     await batchBtn!.trigger('click')
     expect(wrapper.emitted('openBatchQueue')?.[0]).toEqual([[SHOT1_ID, SHOT2_ID]])
@@ -309,7 +369,7 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     wrapper.unmount()
   })
 
-  it('keeps explicit label-to-textarea association in CanvasInspector without nesting AI button inside label', () => {
+  it('keeps explicit label-to-textarea association in CanvasInspector without nesting AI button inside label', async () => {
     const draft: CanvasNodeDoc = {
       id: SHOT1_ID,
       kind: 'video-draft',
@@ -328,6 +388,10 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
         directorBusy: true,
       },
     })
+    for (const [label, key] of Object.entries({ 景别: 'shot_size', 运镜: 'camera_move', 说话人: 'speaker', 首帧定帧提示词: 'keyframe_prompt' })) {
+      await wrapper.get(`[aria-label="${label}"]`).setValue('测试')
+      expect(wrapper.emitted('updateShotFields')?.at(-1)).toEqual([draft.id, { [key]: '测试' }])
+    }
     const textarea = wrapper.find('textarea.cc-textarea')
     const id = textarea.attributes('id')
     expect(id).toBeTruthy()
@@ -546,7 +610,7 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     expect(director.status.value).toBe('error')
   })
 
-  it('shows adaptive 3-tab Dock on non-empty board, streams structured canvas patch, respects unchecked items, and applies cleanly', async () => {
+  it('shows adaptive 4-tab Dock on non-empty board, streams structured canvas patch, respects unchecked items, and applies cleanly', async () => {
     mockCatalogReady()
 
     const shot1: CanvasNodeDoc = { id: SHOT1_ID, kind: 'video-draft', x: 80, y: 120, title: '镜 1 · 进场', prompt: '人物进场' }
@@ -608,8 +672,8 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     await director.ensureReady()
     await nextTick()
 
-    // Non-empty board displays 3 tabs including 续写与调优
-    expect(wrapper.findAll('[role="tab"]')).toHaveLength(3)
+    // Non-empty board displays 4 tabs including 续写与调优
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(4)
     const optTab = wrapper.findAll('[role="tab"]').find(t => t.text() === '续写与调优')
     expect(optTab).toBeDefined()
     await optTab!.trigger('click')

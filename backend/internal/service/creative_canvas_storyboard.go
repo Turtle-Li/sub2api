@@ -23,12 +23,16 @@ type CanvasStoryboardAnchor struct {
 }
 
 type CanvasStoryboardShot struct {
-	Characters *[]CanvasCharacterRef `json:"characters,omitempty"`
-	Title      string                `json:"title"`
-	Prompt     string                `json:"prompt"`
-	Narration  string                `json:"narration,omitempty"`
-	Continuity string                `json:"continuity,omitempty"`
-	AnchorKeys []string              `json:"anchor_keys,omitempty"`
+	Characters     *[]CanvasCharacterRef `json:"characters,omitempty"`
+	Title          string                `json:"title"`
+	Prompt         string                `json:"prompt"`
+	Narration      string                `json:"narration,omitempty"`
+	ShotSize       string                `json:"shot_size,omitempty"`
+	CameraMove     string                `json:"camera_move,omitempty"`
+	KeyframePrompt string                `json:"keyframe_prompt,omitempty"`
+	Speaker        string                `json:"speaker,omitempty"`
+	Continuity     string                `json:"continuity,omitempty"`
+	AnchorKeys     []string              `json:"anchor_keys,omitempty"`
 }
 
 type CanvasStoryboardApplyRequest struct {
@@ -86,7 +90,8 @@ func (q CanvasStoryboardApplyRequest) validate() error {
 		}
 	}
 	for _, shot := range q.Shots {
-		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) {
+		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) ||
+			!validCanvasDirectorShotFields(shot.ShotSize, shot.CameraMove, shot.KeyframePrompt, shot.Speaker) {
 			return ErrCanvasInvalid
 		}
 	}
@@ -137,6 +142,11 @@ func (a CanvasStoryboardAnchor) note() CanvasNode {
 func validCanvasDirectorShot(title, prompt, continuity string) bool {
 	return canvasStoryboardTitle(title) && canvasText(prompt, 4000) &&
 		(continuity == "" || continuity == "root" || continuity == "continue_prev")
+}
+
+func validCanvasDirectorShotFields(shotSize, cameraMove, keyframePrompt, speaker string) bool {
+	return canvasText(shotSize, canvasMaxShotSize) && canvasText(cameraMove, canvasMaxCameraMove) &&
+		canvasText(keyframePrompt, canvasMaxKeyframePrompt) && canvasText(speaker, canvasMaxSpeaker)
 }
 
 func validCanvasDirectorSource(id, role string) bool {
@@ -236,6 +246,8 @@ func (q CanvasStoryboardApplyRequest) Compile(old CanvasDocument) (CanvasStorybo
 	}
 	for i, shot := range q.Shots {
 		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
+		n.ShotSize, n.CameraMove = strings.TrimSpace(shot.ShotSize), strings.TrimSpace(shot.CameraMove)
+		n.KeyframePrompt, n.Speaker = shot.KeyframePrompt, strings.TrimSpace(shot.Speaker)
 		if shot.Characters != nil {
 			n.Characters = cloneCanvasCharacters(*shot.Characters)
 		} else {
