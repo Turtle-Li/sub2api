@@ -62,44 +62,59 @@ func quantizeFrozenMoney(d decimal.Decimal) float64 {
 	return d.Round(8).InexactFloat64()
 }
 
+type frozenWalletSnapshot struct {
+	balance, frozen, frozenPaid decimal.Decimal
+	team                        bool
+	protection                  walletFrozenProtection
+}
+
+func lockFrozenWalletTx(ctx context.Context, tx *sql.Tx, userID int64) (frozenWalletSnapshot, error) {
+	var w frozenWalletSnapshot
+	var hasComponents bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(u.balance, 0)::text, COALESCE(u.frozen_balance, 0)::text,
+		COALESCE(u.wallet_frozen_paid, 0)::text, EXISTS(SELECT 1 FROM team_principals tp WHERE tp.user_id = u.id),
+		to_regclass('wallet_hold_components') IS NOT NULL
+		FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL FOR NO KEY UPDATE OF u`, userID).
+		Scan(&w.balance, &w.frozen, &w.frozenPaid, &w.team, &hasComponents)
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, service.ErrUserNotFound
+	}
+	if err != nil {
+		return w, err
+	}
+	w.protection, err = walletFrozenProtectionTx(ctx, tx, userID, hasComponents)
+	return w, err
+}
+
+func (w frozenWalletSnapshot) orphan(trackedNonRefund decimal.Decimal) decimal.Decimal {
+	// Paid principal in a tracked job is already included in that job's cash.
+	protected := decimal.Max(w.protection.refundTotal, w.frozenPaid.Sub(w.protection.trackedPaid))
+	return decimal.Max(decimal.Zero, w.frozen.Sub(protected).Sub(trackedNonRefund))
+}
+
+func (r *userRepository) frozenWalletSnapshot(ctx context.Context, userID int64) (frozenWalletSnapshot, error) {
+	if tx, ok := r.sql.(*sql.Tx); ok {
+		return lockFrozenWalletTx(ctx, tx, userID)
+	}
+	db, ok := r.sql.(*sql.DB)
+	if !ok || db == nil {
+		return frozenWalletSnapshot{}, service.ErrFrozenHoldUnsupported
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return frozenWalletSnapshot{}, err
+	}
+	// Drop the diagnostic lock before enumerating business rows. Release
+	// always recomputes under its own lock and never trusts the report.
+	defer func() { _ = tx.Rollback() }()
+	return lockFrozenWalletTx(ctx, tx, userID)
+}
+
 func (r *userRepository) GetUserFrozenHolds(ctx context.Context, userID int64) (*service.UserFrozenHoldsReport, error) {
 	if r == nil || r.sql == nil {
 		return nil, service.ErrFrozenHoldUnsupported
 	}
-	userRows, err := r.sql.QueryContext(ctx, `
-		SELECT COALESCE(balance, 0)::text,
-		       COALESCE(frozen_balance, 0)::text,
-		       COALESCE(wallet_frozen_paid, 0)::text
-		FROM users
-		WHERE id = $1 AND deleted_at IS NULL
-	`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = userRows.Close() }()
-	if !userRows.Next() {
-		if rowErr := userRows.Err(); rowErr != nil {
-			return nil, rowErr
-		}
-		return nil, service.ErrUserNotFound
-	}
-	var balanceStr, frozenStr, walletFrozenPaidStr string
-	if err := userRows.Scan(&balanceStr, &frozenStr, &walletFrozenPaidStr); err != nil {
-		return nil, err
-	}
-	if err := userRows.Err(); err != nil {
-		return nil, err
-	}
-
-	balanceDec, err := decimal.NewFromString(balanceStr)
-	if err != nil {
-		return nil, err
-	}
-	frozenDec, err := decimal.NewFromString(frozenStr)
-	if err != nil {
-		return nil, err
-	}
-	walletFrozenPaidDec, err := decimal.NewFromString(walletFrozenPaidStr)
+	w, err := r.frozenWalletSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +167,8 @@ func (r *userRepository) GetUserFrozenHolds(ctx context.Context, userID int64) (
 	}
 
 	// 4. Payment refund reservations (read-only protected)
-	refundReserved := decimal.Zero
 	if refItems, refSum, qErr := queryPaymentRefundFrozenHolds(ctx, r.sql, userID); qErr == nil {
 		items = append(items, refItems...)
-		refundReserved = refSum
 		trackedTotal = trackedTotal.Add(refSum)
 	} else if !isUndefinedTableErr(qErr) {
 		return nil, qErr
@@ -165,22 +178,13 @@ func (r *userRepository) GetUserFrozenHolds(ctx context.Context, userID int64) (
 		return items[i].CreatedAt.After(items[j].CreatedAt)
 	})
 
-	protectedRefund := walletFrozenPaidDec
-	if refundReserved.GreaterThan(protectedRefund) {
-		protectedRefund = refundReserved
-	}
-	orphanDec := frozenDec.Sub(protectedRefund).Sub(trackedNonRefund)
-	if orphanDec.LessThanOrEqual(decimal.NewFromFloat(1e-8)) {
-		orphanDec = decimal.Zero
-	}
-
 	return &service.UserFrozenHoldsReport{
 		UserID:              userID,
-		Balance:             quantizeFrozenMoney(balanceDec),
-		FrozenBalance:       quantizeFrozenMoney(frozenDec),
-		WalletFrozenPaid:    quantizeFrozenMoney(walletFrozenPaidDec),
+		Balance:             quantizeFrozenMoney(w.balance),
+		FrozenBalance:       quantizeFrozenMoney(w.frozen),
+		WalletFrozenPaid:    quantizeFrozenMoney(w.frozenPaid),
 		TrackedHoldTotal:    quantizeFrozenMoney(trackedTotal),
-		OrphanFrozenBalance: quantizeFrozenMoney(orphanDec),
+		OrphanFrozenBalance: quantizeFrozenMoney(w.orphan(trackedNonRefund)),
 		Items:               items,
 	}, nil
 }
@@ -414,42 +418,22 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 	}
 	var tr frozenHoldTransitionMeta
 	var recordID, refType string
-	var isTeamPrincipal bool
+	var wallet frozenWalletSnapshot
 
 	// Lock order MUST match automatic media settlement to prevent circular deadlocks:
 	//   - Specific video/BGM hold: media job row -> cli_team_budget_holds -> users -> team_budget_counters
 	//   - Orphan residual only: users -> read-only aggregate scans (no FOR UPDATE on jobs) -> users
 	switch input.Source {
 	case service.FrozenHoldSourceOrphanResidual:
-		var balanceStr, frozenStr, walletFrozenPaidStr string
-		err = tx.QueryRowContext(ctx, `
-			SELECT COALESCE(u.balance, 0)::text,
-			       COALESCE(u.frozen_balance, 0)::text,
-			       COALESCE(u.wallet_frozen_paid, 0)::text,
-			       EXISTS(SELECT 1 FROM team_principals tp WHERE tp.user_id = u.id)
-			FROM users u
-			WHERE u.id = $1 AND u.deleted_at IS NULL
-			FOR UPDATE OF u
-		`, userID).Scan(&balanceStr, &frozenStr, &walletFrozenPaidStr, &isTeamPrincipal)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, service.ErrUserNotFound
-		}
+		wallet, err = lockFrozenWalletTx(ctx, tx, userID)
 		if err != nil {
 			return nil, err
 		}
-		frozenDec, parseErr := decimal.NewFromString(frozenStr)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		walletFrozenPaidDec, parseErr := decimal.NewFromString(walletFrozenPaidStr)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		orphan, calcErr := computeOrphanFrozenInTx(ctx, tx, userID, frozenDec, walletFrozenPaidDec)
+		orphan, calcErr := computeOrphanFrozenInTx(ctx, tx, userID, wallet)
 		if calcErr != nil {
 			return nil, calcErr
 		}
-		if orphan.LessThanOrEqual(decimal.NewFromFloat(1e-8)) {
+		if !orphan.IsPositive() {
 			return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_ORPHAN", "当前不存在可释放的历史残留差额（全部冻结金额均有对应任务或退款保护）")
 		}
 		tr.amount = orphan
@@ -500,65 +484,36 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		// ConfirmCaptured decrements both balance and frozen_balance and records counters/ledger.
 		if input.Action == service.FrozenHoldActionConfirmCaptured {
 			newBalFloat, newFrozenFloat, err = cliTeamCaptureHoldWithMetaTx(
-				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.holdRef,
+				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.hold.key,
 				releaseAmount.InexactFloat64(), releaseAmount.InexactFloat64(),
 				refType, recordID, &tr.attribution,
 			)
 		} else {
 			newBalFloat, newFrozenFloat, err = cliTeamReleaseHoldTx(
-				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.holdRef, releaseAmount.InexactFloat64(),
+				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.hold.key, releaseAmount.InexactFloat64(),
 			)
 		}
 		if err != nil {
 			return nil, err
 		}
+	} else if input.Source == service.FrozenHoldSourceOrphanResidual {
+		newBalFloat, newFrozenFloat, err = releaseOrphanWalletTx(ctx, tx, userID, wallet, releaseAmount)
 	} else {
-		if input.Source != service.FrozenHoldSourceOrphanResidual {
-			err = tx.QueryRowContext(ctx, `
-				SELECT EXISTS(SELECT 1 FROM team_principals tp WHERE tp.user_id = u.id)
-				FROM users u
-				WHERE u.id = $1 AND u.deleted_at IS NULL
-				FOR UPDATE OF u
-			`, userID).Scan(&isTeamPrincipal)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, service.ErrUserNotFound
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-		refundToBalance := decimal.Zero
-		if input.Action == service.FrozenHoldActionReleaseToBalance && !isTeamPrincipal {
-			refundToBalance = releaseAmount
-		}
-		// Team principal orphan release only lowers frozen_balance (never inflates gross balance).
-		var newBalanceStr, newFrozenStr string
-		err = tx.QueryRowContext(ctx, `
-		UPDATE users
-		SET balance = balance + $2::numeric,
-		    frozen_balance = COALESCE(frozen_balance, 0) - $3::numeric,
-		    updated_at = NOW()
-		WHERE id = $1
-		  AND deleted_at IS NULL
-		  AND COALESCE(frozen_balance, 0) >= $3::numeric
-		RETURNING COALESCE(balance, 0)::text, COALESCE(frozen_balance, 0)::text
-	`, userID, refundToBalance.String(), releaseAmount.String()).Scan(&newBalanceStr, &newFrozenStr)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, infraerrors.New(http.StatusConflict, "FROZEN_BALANCE_INSUFFICIENT", "用户冻结余额不足，无法完成释放")
-		}
-		if err != nil {
+		// An unowned team hold cannot safely be treated as personal cash.
+		if err := rejectTeamPrincipalTx(ctx, tx, userID); err != nil {
 			return nil, err
 		}
-		newBalDec, parseErr := decimal.NewFromString(newBalanceStr)
-		if parseErr != nil {
-			return nil, parseErr
+		actual := decimal.Zero
+		if input.Action == service.FrozenHoldActionConfirmCaptured {
+			actual = releaseAmount
 		}
-		newFrozenDec, parseErr := decimal.NewFromString(newFrozenStr)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		newBalFloat = quantizeFrozenMoney(newBalDec)
-		newFrozenFloat = quantizeFrozenMoney(newFrozenDec)
+		newBalFloat, newFrozenFloat, err = settlePersonalWalletWithComponentsTx(ctx, tx, userID, tr.hold, releaseAmount, actual, decimal.Zero)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_BALANCE_INSUFFICIENT", "用户冻结余额不足，无法完成释放")
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -583,7 +538,7 @@ type frozenHoldTransitionMeta struct {
 	actorUserID int64
 	teamID      int64
 	isTeam      bool
-	holdRef     string
+	hold        walletHoldRef
 }
 
 func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTableSpec, billingUserID int64, input service.ReleaseFrozenHoldInput) (frozenHoldTransitionMeta, error) {
@@ -713,7 +668,7 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 		actorUserID: actorUID,
 		teamID:      teamID,
 		isTeam:      teamID > 0 && billingUserID != actorUID,
-		holdRef:     fmt.Sprintf("video:%s:%s", spec.table, canonicalID),
+		hold:        videoWalletHold(videoJobTable(spec.table), canonicalID),
 		attribution: cliTeamAttributionMeta{GroupID: &groupID, Model: model, BillingMode: "video"},
 	}, nil
 }
@@ -787,7 +742,7 @@ func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, billingUserID int6
 		actorUserID: actorUID,
 		teamID:      teamID,
 		isTeam:      teamID > 0 && billingUserID != actorUID,
-		holdRef:     "bgm:" + canonicalID,
+		hold:        bgmWalletHold(canonicalID),
 		attribution: cliTeamAttributionMeta{GroupID: &groupID, Model: model, BillingMode: "bgm"},
 	}, nil
 }
@@ -1245,7 +1200,7 @@ func queryCLITeamSyncFrozenHolds(ctx context.Context, tx *sql.Tx, principalUserI
 	return decimal.NewFromString(sumStr)
 }
 
-func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, frozenDec, walletFrozenPaidDec decimal.Decimal) (decimal.Decimal, error) {
+func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, wallet frozenWalletSnapshot) (decimal.Decimal, error) {
 	trackedNonRefund := decimal.Zero
 	now := time.Now()
 
@@ -1286,22 +1241,27 @@ func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, froz
 		return decimal.Zero, err
 	}
 
-	refundReserved := decimal.Zero
-	if _, sum, err := queryPaymentRefundFrozenHolds(ctx, tx, userID); err == nil {
-		refundReserved = sum
-	} else if !isUndefinedTableErr(err) {
-		return decimal.Zero, err
-	}
+	return wallet.orphan(trackedNonRefund), nil
+}
 
-	protectedRefund := walletFrozenPaidDec
-	if refundReserved.GreaterThan(protectedRefund) {
-		protectedRefund = refundReserved
+func releaseOrphanWalletTx(ctx context.Context, tx *sql.Tx, userID int64, wallet frozenWalletSnapshot, amount decimal.Decimal) (balance, frozen float64, err error) {
+	// Unattributed cash must never increase refundable available principal.
+	// A team reserve is already part of gross balance and carries no paid funds.
+	refund, remainingPaid := decimal.Zero, wallet.frozenPaid
+	if !wallet.team {
+		refund = amount
+		protected := wallet.protection.protectedPaid()
+		if wallet.frozenPaid.LessThan(protected) {
+			return 0, 0, service.ErrFrozenHoldConflict
+		}
+		remainingPaid = decimal.Max(protected, wallet.frozenPaid.Sub(decimal.Min(wallet.protection.legacyPaid(wallet.frozenPaid), amount)))
 	}
-	orphan := frozenDec.Sub(protectedRefund).Sub(trackedNonRefund)
-	if orphan.LessThanOrEqual(decimal.NewFromFloat(1e-8)) {
-		return decimal.Zero, nil
-	}
-	return orphan, nil
+	err = tx.QueryRowContext(ctx, `UPDATE users SET balance = balance + $2::numeric,
+		frozen_balance = COALESCE(frozen_balance, 0) - $3::numeric,
+		wallet_frozen_paid = $4::numeric, wallet_component_version = wallet_component_version + 1,
+		updated_at = NOW() WHERE id=$1 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $3::numeric
+		RETURNING balance, frozen_balance`, userID, refund, amount, remainingPaid).Scan(&balance, &frozen)
+	return
 }
 
 const ccRequeueEligible = `upstream_succeeded_at IS NOT NULL AND native_id IS NOT NULL

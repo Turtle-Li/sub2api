@@ -28,6 +28,25 @@ func installRefundAccountingSQLiteTables(t *testing.T, client *dbent.Client) {
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);
+		CREATE TABLE IF NOT EXISTS wallet_hold_components (
+			id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			hold_scope TEXT NOT NULL, hold_key TEXT NOT NULL,
+			total_amount NUMERIC NOT NULL, paid_amount NUMERIC NOT NULL, unpaid_amount NUMERIC NOT NULL,
+			bonus_amount NUMERIC NOT NULL DEFAULT 0,
+			state TEXT NOT NULL CHECK (state IN ('held','captured','released')),
+			captured_total NUMERIC NOT NULL DEFAULT 0, captured_paid NUMERIC NOT NULL DEFAULT 0,
+			captured_unpaid NUMERIC NOT NULL DEFAULT 0, captured_bonus NUMERIC NOT NULL DEFAULT 0,
+			released_total NUMERIC NOT NULL DEFAULT 0, released_paid NUMERIC NOT NULL DEFAULT 0,
+			released_unpaid NUMERIC NOT NULL DEFAULT 0, released_bonus NUMERIC NOT NULL DEFAULT 0,
+			settled_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(hold_scope,hold_key)
+		);
+		CREATE TABLE IF NOT EXISTS wallet_hold_component_rollout (
+			singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton),
+			enabled BOOLEAN NOT NULL DEFAULT FALSE, enabled_at TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		INSERT OR IGNORE INTO wallet_hold_component_rollout(singleton,enabled) VALUES(TRUE,FALSE);
 		CREATE TABLE IF NOT EXISTS payment_subscription_grants (
 			payment_order_id INTEGER PRIMARY KEY,
 			subscription_id INTEGER NOT NULL,

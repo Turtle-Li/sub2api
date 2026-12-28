@@ -20,10 +20,10 @@ func TestUserRepository_GetUserFrozenHolds_ComputesTrackedAndOrphan(t *testing.T
 	repo := &userRepository{sql: db}
 	created := time.Now().Add(-2 * time.Hour)
 
-	mock.ExpectQuery(`SELECT COALESCE\(balance, 0\)::text`).
-		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid"}).
-			AddRow("10.00", "7.50", "1.00"))
+	mock.ExpectBegin()
+	expectFrozenWalletSnapshot(mock, 42, "10", "7.5", "4", false)
+	expectFrozenProtection(mock, 42, "1", "1", "3")
+	mock.ExpectRollback()
 
 	// cc_video_jobs: 1 stuck review hold of 3.50
 	mock.ExpectQuery(`FROM cc_video_jobs`).
@@ -61,7 +61,7 @@ func TestUserRepository_GetUserFrozenHolds_ComputesTrackedAndOrphan(t *testing.T
 	require.NoError(t, err)
 	require.InDelta(t, 10.0, report.Balance, 1e-8)
 	require.InDelta(t, 7.5, report.FrozenBalance, 1e-8)
-	require.InDelta(t, 1.0, report.WalletFrozenPaid, 1e-8)
+	require.InDelta(t, 4.0, report.WalletFrozenPaid, 1e-8)
 	require.InDelta(t, 4.5, report.TrackedHoldTotal, 1e-8)
 	// 7.50 frozen - 1.00 protected refund - 3.50 cc_video = 3.00 orphan
 	require.InDelta(t, 3.0, report.OrphanFrozenBalance, 1e-8)
@@ -108,11 +108,15 @@ func TestUserFrozenHoldsProtectDigitalHumanBillingOwner(t *testing.T) {
 				}
 				mock.ExpectQuery(`FROM cli_team_budget_holds h.*AND \(h.hold_ref LIKE 'tts:%' OR h.hold_ref LIKE 'voice:%'\)`).
 					WithArgs(tc.owner).WillReturnRows(syncRows)
-				mock.ExpectQuery("FROM payment_wallet_fundings").WithArgs(tc.owner).WillReturnRows(empty())
+				if !inTx {
+					mock.ExpectQuery("FROM payment_wallet_fundings").WithArgs(tc.owner).WillReturnRows(empty())
+				}
 			}
 
-			mock.ExpectQuery(`SELECT COALESCE\(balance, 0\)::text`).WithArgs(tc.owner).
-				WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid"}).AddRow("10", "3.50", "0"))
+			mock.ExpectBegin()
+			expectFrozenWalletSnapshot(mock, tc.owner, "10", "3.5", "0", tc.team)
+			expectFrozenProtection(mock, tc.owner, "0", "0", "0")
+			mock.ExpectRollback()
 			expectLedgers(false)
 			report, err := repo.GetUserFrozenHolds(t.Context(), tc.owner)
 			require.NoError(t, err)
@@ -127,9 +131,8 @@ func TestUserFrozenHoldsProtectDigitalHumanBillingOwner(t *testing.T) {
 			require.NotEmpty(t, item.BlockReason)
 
 			mock.ExpectBegin()
-			mock.ExpectQuery(`SELECT COALESCE\(u.balance, 0\)::text.*FOR UPDATE`).WithArgs(tc.owner).
-				WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid", "is_team_principal"}).
-					AddRow("10", "3.50", "0", tc.team))
+			expectFrozenWalletSnapshot(mock, tc.owner, "10", "3.5", "0", tc.team)
+			expectFrozenProtection(mock, tc.owner, "0", "0", "0")
 			expectLedgers(true)
 			mock.ExpectRollback()
 			_, err = repo.ReleaseUserFrozenHold(t.Context(), tc.owner, service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceOrphanResidual})
@@ -166,12 +169,9 @@ func TestUserRepository_ReleaseUserFrozenHold_CCVideoReviewRefundsBalance(t *tes
 		WithArgs(int64(42), studioID, int64(7), "seedance-2.5").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE ops_alert_events.*cc_video_job_id`).WithArgs(jobID).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM team_principals.*FOR UPDATE OF u`).
-		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"is_team_principal"}).AddRow(false))
-	mock.ExpectQuery(`UPDATE users\s+SET balance = balance \+ \$2::numeric`).
-		WithArgs(int64(42), "3.5", "3.5").
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("13.50", "0.00"))
+	mock.ExpectQuery(`SELECT EXISTS .*FROM team_principals`).
+		WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"team"}).AddRow(false))
+	expectPaidWalletSettlement(mock, 42, "cc_video_jobs", "video:cc_video_jobs:"+jobID, "3.5", "0", "3.5", 13.5)
 	mock.ExpectCommit()
 
 	res, err := repo.ReleaseUserFrozenHold(context.Background(), 42, service.ReleaseFrozenHoldInput{
@@ -221,10 +221,8 @@ func TestUserRepository_ReleaseUserFrozenHold_OrphanResidualProtectsRefundHold(t
 	repo := &userRepository{sql: db}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT COALESCE\(u\.balance, 0\)::text.*FOR UPDATE`).
-		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid", "is_team_principal"}).
-			AddRow("10.00", "5.00", "2.00", false))
+	expectFrozenWalletSnapshot(mock, 42, "10", "5", "2", false)
+	expectFrozenProtection(mock, 42, "2", "2", "0")
 	for _, tbl := range []string{"cc_video_jobs", "goodput_video_jobs", "workbuddy_video_jobs", "hiapi_video_jobs", "muse_studio_video_jobs"} {
 		mock.ExpectQuery(`FROM ` + tbl).
 			WithArgs(int64(42)).
@@ -241,12 +239,9 @@ func TestUserRepository_ReleaseUserFrozenHold_OrphanResidualProtectsRefundHold(t
 	mock.ExpectQuery(`FROM cli_team_budget_holds h`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0"))
-	mock.ExpectQuery(`FROM payment_wallet_fundings`).
-		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"payment_order_id", "out_trade_no", "reserved", "updated_at"}))
 	// Only 3.00 (= 5.00 - 2.00 wallet_frozen_paid) is released
-	mock.ExpectQuery(`UPDATE users\s+SET balance = balance \+ \$2::numeric`).
-		WithArgs(int64(42), "3", "3").
+	mock.ExpectQuery(`UPDATE users\s+SET balance = balance \+ \$2::numeric, frozen_balance = .*wallet_frozen_paid = \$4::numeric, wallet_component_version = wallet_component_version \+ 1`).
+		WithArgs(int64(42), "3", "3", "2").
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("13.00", "2.00"))
 	mock.ExpectCommit()
 
@@ -324,10 +319,8 @@ func TestUserRepository_ReleaseUserFrozenHold_TeamPrincipalOrphanDoesNotInflateB
 	principalID := int64(900)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT COALESCE\(u\.balance, 0\)::text.*FOR UPDATE`).
-		WithArgs(principalID).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "wallet_frozen_paid", "is_team_principal"}).
-			AddRow("100.00", "4.00", "0", true))
+	expectFrozenWalletSnapshot(mock, principalID, "100", "6", "2", true)
+	expectFrozenProtection(mock, principalID, "2", "2", "0")
 	for _, tbl := range []string{"cc_video_jobs", "goodput_video_jobs", "workbuddy_video_jobs", "hiapi_video_jobs", "muse_studio_video_jobs"} {
 		mock.ExpectQuery(`FROM ` + tbl).
 			WithArgs(principalID).
@@ -344,13 +337,10 @@ func TestUserRepository_ReleaseUserFrozenHold_TeamPrincipalOrphanDoesNotInflateB
 	mock.ExpectQuery(`FROM cli_team_budget_holds h`).
 		WithArgs(principalID).
 		WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0"))
-	mock.ExpectQuery(`FROM payment_wallet_fundings`).
-		WithArgs(principalID).
-		WillReturnRows(sqlmock.NewRows([]string{"payment_order_id", "out_trade_no", "reserved", "updated_at"}))
 	// For team principal, refundToBalance MUST be "0" while frozen_balance decreases by "4".
-	mock.ExpectQuery(`UPDATE users\s+SET balance = balance \+ \$2::numeric`).
-		WithArgs(principalID, "0", "4").
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00", "0.00"))
+	mock.ExpectQuery(`UPDATE users\s+SET balance = balance \+ \$2::numeric, frozen_balance = .*wallet_frozen_paid = \$4::numeric, wallet_component_version = wallet_component_version \+ 1`).
+		WithArgs(principalID, "0", "4", "2").
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00", "2.00"))
 	mock.ExpectCommit()
 
 	res, err := repo.ReleaseUserFrozenHold(context.Background(), principalID, service.ReleaseFrozenHoldInput{
@@ -361,7 +351,7 @@ func TestUserRepository_ReleaseUserFrozenHold_TeamPrincipalOrphanDoesNotInflateB
 	require.NoError(t, err)
 	require.InDelta(t, 4.0, res.Amount, 1e-8)
 	require.InDelta(t, 100.0, res.Balance, 1e-8)
-	require.InDelta(t, 0.0, res.FrozenBalance, 1e-8)
+	require.InDelta(t, 2.0, res.FrozenBalance, 1e-8)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

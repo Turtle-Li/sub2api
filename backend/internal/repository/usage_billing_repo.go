@@ -516,38 +516,29 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 		}
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
-	const updateCash = `
-		UPDATE users
-		SET balance = balance - $1,
-			frozen_balance = COALESCE(frozen_balance, 0) + $1,
-			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
-	`
-	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, updateCash+` AND bonus_balance=0 RETURNING balance, frozen_balance`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
-	if err == nil {
-		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	main, err := bonusbalance.LockUser(ctx, tx, cmd.UserID)
+	w, err := lockHoldWalletTx(ctx, tx, cmd.UserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrUserNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	cash, err := reserveBatchImageBonus(ctx, tx, cmd, main)
+	hold := usageBillingAmount(cmd.HoldAmount).Round(8)
+	cash := hold
+	if w.bonus.IsPositive() || w.balance.LessThan(hold) {
+		cash, err = reserveBatchImageBonus(ctx, tx, cmd, w.balance)
+		if err != nil {
+			return nil, err
+		}
+	}
+	balance, frozen, err := w.holdTx(ctx, tx, cmd.UserID, batchImageWalletHold(cmd.BatchID), cash, hold.Sub(cash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrBatchImageInsufficientBalance
+	}
 	if err != nil {
 		return nil, err
 	}
-	if cash.IsZero() {
-		err = tx.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, cmd.UserID).Scan(&balance, &frozen)
-	} else {
-		err = tx.QueryRowContext(ctx, updateCash+` RETURNING balance, frozen_balance`, cash, cmd.UserID).Scan(&balance, &frozen)
-	}
-	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, err
+	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 }
 
 func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
@@ -581,7 +572,7 @@ func captureBatchImageWallet(ctx context.Context, tx *sql.Tx, cmd *service.Batch
 	if cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
-	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
+	if usageBillingAmount(cmd.ActualAmount).Sub(usageBillingAmount(cmd.HoldAmount)).GreaterThan(decimal.New(1, -8)) {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
 	}
 	if err := claimBatchImageHoldFinal(ctx, tx, cmd.BatchID, cmd.APIKeyID, "captured"); err != nil {
@@ -600,41 +591,7 @@ func captureBatchImageWallet(ctx context.Context, tx *sql.Tx, cmd *service.Batch
 		}
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
-	var reserved, used decimal.Decimal
-	var err error
-	reserved, used, err = finishBatchImageBonus(ctx, tx, cmd, true)
-	if err != nil {
-		return nil, err
-	}
-	var balance, frozen float64
-	cashHold := usageBillingAmount(cmd.HoldAmount).Sub(reserved).InexactFloat64()
-	cashActual := usageBillingAmount(cmd.ActualAmount).Sub(used).InexactFloat64()
-	if cashHold == 0 && cashActual == 0 {
-		err = tx.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, billingUID).Scan(&balance, &frozen)
-	} else {
-		err = tx.QueryRowContext(ctx, `
-		UPDATE users
-		SET balance = balance
-				+ CASE WHEN $1::numeric > $2::numeric THEN $1 - $2 ELSE 0 END
-				- CASE WHEN $2 > $1 THEN $2 - $1 ELSE 0 END,
-			frozen_balance = COALESCE(frozen_balance, 0) - $1,
-			updated_at = NOW()
-		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
-		RETURNING balance, frozen_balance
-	`, cashHold, cashActual, billingUID).Scan(&balance, &frozen)
-	}
-	if err == nil {
-		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen, BonusDeducted: used.InexactFloat64()}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if exists, existsErr := userExistsForBilling(ctx, tx, billingUID); existsErr != nil {
-		return nil, existsErr
-	} else if !exists {
-		return nil, service.ErrUserNotFound
-	}
-	return nil, errors.New("batch image frozen balance is insufficient")
+	return settleBatchImageWallet(ctx, tx, cmd, true)
 }
 
 func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
@@ -662,28 +619,23 @@ func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 		}
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
-	var reserved decimal.Decimal
-	var err error
-	reserved, _, err = finishBatchImageBonus(ctx, tx, cmd, false)
+	return settleBatchImageWallet(ctx, tx, cmd, false)
+}
+
+func settleBatchImageWallet(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand, capture bool) (*service.BatchImageBalanceHoldResult, error) {
+	reserved, used, err := finishBatchImageBonus(ctx, tx, cmd, capture)
 	if err != nil {
 		return nil, err
 	}
-	cashHold := usageBillingAmount(cmd.HoldAmount).Sub(reserved).InexactFloat64()
-	var balance, frozen float64
-	if cashHold == 0 {
-		err = tx.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, billingUID).Scan(&balance, &frozen)
-	} else {
-		err = tx.QueryRowContext(ctx, `
-		UPDATE users
-		SET balance = balance + $1,
-			frozen_balance = COALESCE(frozen_balance, 0) - $1,
-			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
-		RETURNING balance, frozen_balance
-	`, cashHold, billingUID).Scan(&balance, &frozen)
+	cashHold := usageBillingAmount(cmd.HoldAmount).Sub(reserved)
+	cashActual := decimal.Zero
+	if capture {
+		cashActual = usageBillingAmount(cmd.ActualAmount).Sub(used)
 	}
+	billingUID := cmd.EffectiveBillingUserID()
+	balance, frozen, err := settlePersonalWalletWithComponentsTx(ctx, tx, billingUID, batchImageWalletHold(cmd.BatchID), cashHold, cashActual, used)
 	if err == nil {
-		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen, BonusDeducted: used.InexactFloat64()}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err

@@ -582,6 +582,23 @@ func (s *PaymentService) reviewBalanceRefund(ctx context.Context, client *dbent.
 	if err != nil {
 		return nil, err
 	}
+	holds, err := loadRefundWalletHolds(ctx, client, user.ID, teamID != 0)
+	if err != nil {
+		return nil, err
+	}
+	epsilon := decimal.New(1, -8)
+	if holds.frozenPaid.Add(epsilon).LessThan(holds.reservedPaid) {
+		return manualRefundReview(order, now, "WALLET_FROZEN_PAID_DEFICIT", "frozen paid credit cannot cover existing refund reservations"), nil
+	}
+	if teamID == 0 {
+		knownCash := holds.reserved.Add(holds.tracked)
+		untrackedCash := nonNegativeDecimal(holds.frozen.Sub(knownCash))
+		legacyPaid := nonNegativeDecimal(holds.frozenPaid.Sub(holds.reservedPaid).Sub(holds.trackedPaid))
+		if holds.frozen.Add(epsilon).LessThan(knownCash) || legacyPaid.GreaterThan(untrackedCash.Add(epsilon)) ||
+			(!holds.enabled && untrackedCash.GreaterThan(epsilon)) {
+			return manualRefundReview(order, now, "UNATTRIBUTED_FROZEN_HOLD_REVIEW", "frozen wallet holds require manual reconciliation"), nil
+		}
+	}
 	available, paid := decimal.NewFromFloat(user.Balance), decimal.NewFromFloat(user.WalletAvailablePaid)
 	if teamID != 0 {
 		available, err = teamRefundAvailable(ctx, client, teamID, user)

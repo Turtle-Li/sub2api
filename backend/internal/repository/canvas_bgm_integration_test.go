@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +100,11 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 		cleanupCommittedFixture(t, `DELETE FROM canvas_audio_assets WHERE user_id=$1`, u.ID)
 		cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_jobs WHERE user_id=$1`, u.ID)
 	}
+	enableCommittedWalletHolds(t, u1.ID, u2.ID)
+	assertComponent := func(asset *service.CanvasAudioAsset, want string) {
+		t.Helper()
+		assertCommittedWalletHold(t, asset.UserID, "canvas_bgm", "bgm:"+asset.ID, want)
+	}
 	tag := "test-" + uuid.NewString()
 	cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_spare_pool WHERE preset_tag=$1`, tag)
 	a := func(user int64, mode string) *service.CanvasAudioAsset {
@@ -119,6 +125,7 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	require.True(t, send)
 	require.Equal(t, first.ID, confirmed.ID)
 	balance(u1.ID, .94, .06)
+	assertComponent(first, "held")
 	reused, send, e := repo.ReserveBGM(ctx, first, spec)
 	require.NoError(t, e)
 	require.False(t, send)
@@ -147,6 +154,7 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	require.NoError(t, e)
 	require.False(t, ok)
 	balance(u1.ID, .94, 0)
+	assertComponent(first, "captured")
 	type outcome struct {
 		asset *service.CanvasAudioAsset
 		send  bool
@@ -187,11 +195,14 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	}
 	balance(hit.UserID, before(hit.UserID)-.06, 0)
 	balance(miss.UserID, before(miss.UserID)-.06, .06)
+	assertComponent(hit, "")
+	assertComponent(miss, "held")
 	miss.Status = service.CanvasAudioStatusFailed
 	ok, e = repo.FinishBGM(ctx, miss, nil, nil, "")
 	require.NoError(t, e)
 	require.True(t, ok)
 	balance(miss.UserID, before(miss.UserID), 0)
+	assertComponent(miss, "released")
 	_, e = db.ExecContext(ctx, `SELECT 1 FROM canvas_bgm_spare_pool WHERE id=$1 AND status='claimed' AND claimed_by_user_id=$2`, spare.ID, hit.UserID)
 	require.NoError(t, e)
 
@@ -249,6 +260,28 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	var total float64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT SUM(actual_amount) FROM canvas_bgm_jobs WHERE user_id IN ($1,$2)`, u1.ID, u2.ID).Scan(&total))
 	require.InDelta(t, .18, total, 1e-8, fmt.Sprintf("actual charges = %f", total))
+
+	// An administrator may submit a differently cased UUID. Settlement must
+	// use the stored business key so it cannot fall back to the legacy pool.
+	admin := &userRepository{sql: db}
+	for _, tc := range []struct{ action, state string }{
+		{service.FrozenHoldActionReleaseToBalance, "released"},
+		{service.FrozenHoldActionConfirmCaptured, "captured"},
+	} {
+		stuck := a(u1.ID, service.BGMModePresetPool)
+		_, send, e = repo.ReserveBGM(ctx, stuck, spec)
+		require.NoError(t, e)
+		require.True(t, send)
+		assertComponent(stuck, "held")
+		_, e = db.ExecContext(ctx, `UPDATE canvas_bgm_jobs SET deadline_at=NOW()-INTERVAL '1 hour' WHERE asset_id=$1`, stuck.ID)
+		require.NoError(t, e)
+		res, e := admin.ReleaseUserFrozenHold(ctx, u1.ID, service.ReleaseFrozenHoldInput{
+			Source: service.FrozenHoldSourceCanvasBGM, RecordID: strings.ToUpper(stuck.ID), Action: tc.action,
+		})
+		require.NoError(t, e)
+		require.Equal(t, stuck.ID, res.RecordID)
+		assertComponent(stuck, tc.state)
+	}
 }
 
 func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {

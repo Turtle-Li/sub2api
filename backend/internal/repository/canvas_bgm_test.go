@@ -25,8 +25,7 @@ func TestFinishBGMIncompleteDualRefundsHoldOnce(t *testing.T) {
 		mock.ExpectQuery(`UPDATE canvas_bgm_jobs SET state=\$3,actual_amount=CASE WHEN \$3='completed' THEN hold_amount ELSE 0 END,.*poll_token::text=\$4.*RETURNING hold_amount, COALESCE\(billing_user_id, user_id\), team_id`).
 			WithArgs(a.ID, a.UserID, a.Status, "lease").WillReturnRows(rows)
 		if first {
-			mock.ExpectExec(`UPDATE users SET balance=balance\+\$3,frozen_balance=COALESCE\(frozen_balance,0\)-\$2`).
-				WithArgs(a.UserID, held, held).WillReturnResult(sqlmock.NewResult(0, 1))
+			expectPaidWalletSettlement(mock, a.UserID, "canvas_bgm", "bgm:a", "0.06", "0", "0.06", 10.06)
 			mock.ExpectExec(`UPDATE canvas_audio_assets SET status = \$3`).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectCommit()
 		} else {

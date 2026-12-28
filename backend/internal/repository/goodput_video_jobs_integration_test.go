@@ -18,6 +18,11 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	group := mustCreateGroup(t, client, &service.Group{Name: "H3 " + uuid.NewString(), Platform: service.PlatformOpenAI})
 	account := mustCreateAccount(t, client, &service.Account{Name: "GoodPut " + uuid.NewString(), Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI})
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Balance: 2})
+	enableCommittedWalletHolds(t, user.ID)
+	assertComponent := func(id, state string) {
+		t.Helper()
+		assertCommittedWalletHold(t, user.ID, "goodput_video_jobs", "video:goodput_video_jobs:"+id, state)
+	}
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: "sk-" + uuid.NewString(), Name: "GoodPut", Quota: 1.5})
 	job := service.DurableVideoJob{ID: uuid.NewString(), UserID: user.ID, APIKeyID: key.ID, GroupID: group.ID,
 		AccountID: account.ID, Model: service.GoodPutH3Model, HoldAmount: .75, ReferenceAmount: .75,
@@ -34,11 +39,14 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	tooExpensive.HoldAmount = 1.51
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, tooExpensive, true), service.ErrGoodPutVideoFunds)
 	wallet(2, 0)
+	assertComponent(job.ID, "")
 	require.NoError(t, repo.ReserveVideoJob(ctx, job, true))
 	wallet(1.25, .75)
+	assertComponent(job.ID, "held")
 	other := job
 	other.ID = uuid.NewString()
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, other, true), service.ErrGoodPutVideoLimit)
+	assertComponent(other.ID, "")
 	wallet(1.25, .75)
 	publicID := "gpv_" + uuid.NewString()
 	require.NoError(t, repo.AttachVideoReceipt(ctx, job.ID, publicID, "video_test"))
@@ -54,6 +62,7 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	}
 	require.NoError(t, contenders.Wait())
 	wallet(1.25, 0)
+	assertComponent(job.ID, "captured")
 	var rows int
 	var usage float64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(actual_cost),0) FROM usage_logs WHERE api_key_id=$1`, key.ID).Scan(&rows, &usage))
@@ -69,6 +78,7 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 	wallet(1.25, 0)
+	assertComponent(other.ID, "released")
 	// No provider receipt survives an unknown-submit crash. Recovery fences the
 	// reservation instead of releasing it or sending another provider POST.
 	unknown := job
@@ -81,6 +91,7 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	require.Equal(t, unknown.ID, claimed.ID)
 	require.Empty(t, claimed.NativeID)
 	wallet(.5, .75)
+	assertComponent(unknown.ID, "held")
 	claimed, err = repo.ClaimVideoJob(ctx)
 	require.NoError(t, err)
 	require.Nil(t, claimed)
@@ -91,7 +102,7 @@ func TestGoodPutVideoJobsReserveSettleAndRefund(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 	wallet(.5, 0)
-
+	assertComponent(unknown.ID, "captured")
 }
 
 func TestGoodPutVideoReconcilesLegacyReviewAtActualUsage(t *testing.T) {

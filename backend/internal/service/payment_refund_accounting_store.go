@@ -42,6 +42,61 @@ func refundTableExists(ctx context.Context, client *dbent.Client, table string) 
 	return exists, err
 }
 
+type refundWalletHolds struct {
+	frozen, frozenPaid     decimal.Decimal
+	reserved, reservedPaid decimal.Decimal
+	tracked, trackedPaid   decimal.Decimal
+	enabled                bool
+}
+
+// Take the user lock before reading its components even for an advisory
+// preview. The authoritative reservation already holds it in the order tx.
+// A correlated query keeps the preview lock and the aggregates in one statement.
+func loadRefundWalletHolds(ctx context.Context, client *dbent.Client, userID int64, team bool) (refundWalletHolds, error) {
+	var h refundWalletHolds
+	heldTotals := "0, 0, FALSE"
+	if !team {
+		components, err := refundTableExists(ctx, client, "wallet_hold_components")
+		if err != nil {
+			return h, err
+		}
+		rollout, err := refundTableExists(ctx, client, "wallet_hold_component_rollout")
+		if err != nil {
+			return h, err
+		}
+		if components {
+			heldTotals = `(SELECT COALESCE(SUM(total_amount),0) FROM wallet_hold_components WHERE user_id=u.id AND state='held'),
+				(SELECT COALESCE(SUM(paid_amount),0) FROM wallet_hold_components WHERE user_id=u.id AND state='held'), `
+			if rollout {
+				heldTotals += `COALESCE((SELECT enabled FROM wallet_hold_component_rollout WHERE singleton), FALSE)`
+			} else {
+				heldTotals += "FALSE"
+			}
+		}
+	}
+	lock := ""
+	if paymentAuditDialect(client) == dialect.Postgres {
+		lock = " FOR NO KEY UPDATE"
+	}
+	rows, err := client.QueryContext(ctx, `SELECT u.frozen_balance, u.wallet_frozen_paid,
+		(SELECT COALESCE(SUM(reserved_paid_amount + reserved_gift_amount),0) FROM payment_wallet_fundings WHERE user_id=u.id),
+		(SELECT COALESCE(SUM(reserved_paid_amount),0) FROM payment_wallet_fundings WHERE user_id=u.id),
+		`+heldTotals+`
+		FROM (SELECT id, frozen_balance, wallet_frozen_paid FROM users WHERE id=$1 AND deleted_at IS NULL`+lock+`) u`, userID)
+	if err != nil {
+		return h, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return h, err
+		}
+		return h, stdsql.ErrNoRows
+	}
+	err = rows.Scan(&h.frozen, &h.frozenPaid, &h.reserved, &h.reservedPaid, &h.tracked, &h.trackedPaid, &h.enabled)
+	return h, err
+}
+
 // The order row is locked first. Serialize with CLI wallet mutations on teams
 // before loadPaymentWalletRefundState takes the user and funding locks.
 func refundTeamID(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder, lock bool) (int64, error) {

@@ -22,8 +22,8 @@ import (
 //   - team_subscription_funding_holds.reserved_wallet is active team API-key wallet leases.
 //   - Available team wallet balance = balance - frozen_balance - SUM(reserved_wallet).
 //
-// Lock order ALWAYS follows teams (FOR NO KEY UPDATE) -> users (FOR NO KEY UPDATE) ->
-// team_budget_counters / cli_team_budget_holds, matching settleTeamUsageBatch to avoid deadlocks.
+// Reservations lock the business row, teams, the hold, then users and counters.
+// Settlement locks the existing hold before users. Team holds carry no paid principal.
 
 type cliTeamLockedPolicy struct {
 	TeamID            int64
@@ -180,7 +180,7 @@ func teamSubHoldDimensionJSON(scope string, id int64, period, key string) string
 // FOR NO KEY UPDATE on teams, serializing concurrent CLI reservations against
 // authoritative team_budget_counters + active cli_team_budget_holds +
 // period-scoped team_subscription_funding_holds + live Redis balance API inflight.
-func checkCLITeamBudgetCapsTx(ctx context.Context, tx *sql.Tx, p *cliTeamLockedPolicy, dailyKey, monthlyKey string, newAmount decimal.Decimal) error {
+func checkCLITeamBudgetCapsTx(ctx context.Context, tx *sql.Tx, p *cliTeamLockedPolicy, dailyKey, monthlyKey string, newAmount decimal.Decimal, excludeHoldRef string) error {
 	if !newAmount.IsPositive() {
 		return nil
 	}
@@ -210,8 +210,8 @@ func checkCLITeamBudgetCapsTx(ctx context.Context, tx *sql.Tx, p *cliTeamLockedP
 		COALESCE(SUM(held_amount) FILTER (WHERE member_user_id = $2 AND daily_key = $3), 0),
 		COALESCE(SUM(held_amount) FILTER (WHERE member_user_id = $2 AND monthly_key = $4), 0)
 	FROM cli_team_budget_holds
-	WHERE team_id = $1 AND status = 'held' AND monthly_key = $4`,
-		p.TeamID, p.ActorUserID, dailyKey, monthlyKey).Scan(&heldTeamDay, &heldTeamMonth, &heldMemDay, &heldMemMonth); err != nil {
+	WHERE team_id = $1 AND status = 'held' AND monthly_key = $4 AND hold_ref <> $5`,
+		p.TeamID, p.ActorUserID, dailyKey, monthlyKey, excludeHoldRef).Scan(&heldTeamDay, &heldTeamMonth, &heldMemDay, &heldMemMonth); err != nil {
 		return err
 	}
 
@@ -331,19 +331,7 @@ func cliTeamReserveHoldTx(
 	}
 
 	holdDec := quantizeTeamAmount(holdAmount)
-	balance, frozen, _, available, err := cliTeamAvailableBalanceTx(ctx, tx, teamID, principalUID)
-	if err != nil {
-		return 0, 0, err
-	}
-	if holdDec.IsPositive() && available.LessThan(holdDec) {
-		return 0, 0, service.ErrCLITeamBalanceInsufficient
-	}
-
 	dailyKey, monthlyKey := cliTeamBudgetPeriodKeys(p.Timezone, time.Now())
-	if err := checkCLITeamBudgetCapsTx(ctx, tx, p, dailyKey, monthlyKey, holdDec); err != nil {
-		return 0, 0, err
-	}
-
 	if holdDec.IsPositive() {
 		// Insert hold row first and verify uniqueness so duplicate hold_ref can never double-freeze.
 		res, err := tx.ExecContext(ctx, `INSERT INTO cli_team_budget_holds
@@ -361,8 +349,23 @@ func cliTeamReserveHoldTx(
 		if inserted != 1 {
 			return 0, 0, fmt.Errorf("duplicate CLI team budget hold ref %q", holdRef)
 		}
+	}
+	balance, frozen, _, available, err := cliTeamAvailableBalanceTx(ctx, tx, teamID, principalUID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if holdDec.IsPositive() && available.LessThan(holdDec) {
+		return 0, 0, service.ErrCLITeamBalanceInsufficient
+	}
+
+	if err := checkCLITeamBudgetCapsTx(ctx, tx, p, dailyKey, monthlyKey, holdDec, holdRef); err != nil {
+		return 0, 0, err
+	}
+
+	if holdDec.IsPositive() {
 		if err := tx.QueryRowContext(ctx, `UPDATE users
-			SET frozen_balance = COALESCE(frozen_balance, 0) + $2, updated_at = NOW()
+			SET frozen_balance = COALESCE(frozen_balance, 0) + $2,
+				wallet_component_version = wallet_component_version + 1, updated_at = NOW()
 			WHERE id = $1 AND deleted_at IS NULL
 			RETURNING balance, frozen_balance`,
 			principalUID, holdDec).Scan(&newBalance, &newFrozen); err != nil {
@@ -540,7 +543,8 @@ func cliTeamCaptureHoldWithMetaTx(
 		err = tx.QueryRowContext(ctx, `UPDATE users
 			SET balance = balance - $2,
 				frozen_balance = COALESCE(frozen_balance, 0) - $1,
-				updated_at = NOW()
+				wallet_available_paid = GREATEST(wallet_available_paid - $2::numeric, 0),
+				wallet_component_version = wallet_component_version + 1, updated_at = NOW()
 			WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
 			RETURNING balance, frozen_balance`,
 			holdDec, actualDec, principalUID).Scan(&balDec, &frozenDec)
@@ -693,7 +697,7 @@ func cliTeamReleaseHoldInternalTx(
 	if holdDec.IsPositive() {
 		err = tx.QueryRowContext(ctx, `UPDATE users
 			SET frozen_balance = COALESCE(frozen_balance, 0) - $1,
-				updated_at = NOW()
+				wallet_component_version = wallet_component_version + 1, updated_at = NOW()
 			WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
 			RETURNING balance, frozen_balance`,
 			holdDec, principalUID).Scan(&newBalance, &newFrozen)
@@ -766,7 +770,7 @@ func cliTeamDirectDebitWithMetaTx(
 		if amtDec.IsPositive() && available.LessThan(amtDec) {
 			return 0, false, service.ErrCLITeamBalanceInsufficient
 		}
-		if err := checkCLITeamBudgetCapsTx(ctx, tx, p, dailyKey, monthlyKey, amtDec); err != nil {
+		if err := checkCLITeamBudgetCapsTx(ctx, tx, p, dailyKey, monthlyKey, amtDec, ""); err != nil {
 			return 0, false, err
 		}
 	}

@@ -55,6 +55,8 @@ func TestPaymentTeamRefundNetWallet(t *testing.T) {
 		_, err := svc.entClient.ExecContext(ctx, query, args...)
 		require.NoError(t, err)
 	}
+	// A legacy personal hold is eligible for review only after rollout.
+	exec("UPDATE wallet_hold_component_rollout SET enabled=TRUE")
 	exec("UPDATE users SET frozen_balance=15 WHERE id=$1", order.UserID)
 	r := &paymentTeamInflight{err: errors.New("redis down")}
 	t.Cleanup(SetCLITeamInflightReadersForTest(nil, r))
@@ -72,6 +74,7 @@ func TestPaymentTeamRefundNetWallet(t *testing.T) {
 	exec("INSERT INTO team_payment_orders VALUES($1,8)", order.ID)
 	exec("INSERT INTO team_subscription_funding_holds VALUES(8,'held',20,'2999-01-01'),(8,'held',50,'2001-01-01'),(8,'released',50,'2999-01-01'),(9,'held',50,'2999-01-01')")
 	// Another refund moved 5 out of balance into frozen_balance already.
+	exec("UPDATE users SET wallet_frozen_paid=2 WHERE id=$1", order.UserID)
 	exec("INSERT INTO payment_wallet_fundings(payment_order_id,user_id,paid_credit_amount,cash_paid_minor,currency,reserved_paid_amount,reserved_gift_amount) VALUES(-1,$1,2,200,'CNY',2,3)", order.UserID)
 	_, err := svc.ReviewRefund(ctx, order.ID)
 	require.Error(t, err)

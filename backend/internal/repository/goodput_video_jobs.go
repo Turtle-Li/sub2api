@@ -150,31 +150,8 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		return err
 	}
 	billingUID := job.EffectiveBillingUserID()
-	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
-		holdRef := fmt.Sprintf("video:%s:%s", r.table, job.ID)
-		if _, _, err := cliTeamReserveHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, job.Model); err != nil {
-			return err
-		}
-	} else {
-		// Wallet first, then API key, matching normal usage billing lock order.
-		result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2, frozen_balance=frozen_balance+$2, updated_at=NOW()
-			WHERE id=$1 AND status='active' AND deleted_at IS NULL AND balance >= $2`, billingUID, job.HoldAmount)
-		if err != nil {
-			return err
-		}
-		if rows, err := result.RowsAffected(); err != nil {
-			return err
-		} else if rows != 1 {
-			return service.ErrGoodPutVideoFunds
-		}
-	}
-	if job.APIKeyID == service.VideoStudioWalletSlot {
-		if err := r.checkStudioReservation(ctx, tx, job); err != nil {
-			return err
-		}
-	} else if err := r.checkBearerReservation(ctx, tx, job); err != nil {
-		return err
-	}
+	// Claim the business row before the wallet. The quota and concurrency
+	// queries below include this transaction's new job exactly once.
 	pollGrace := `NOW()+INTERVAL '2 minutes'`
 	if r.table == ccVideoTable {
 		// CC submissions allow up to 120s HTTP dispatch plus pre-upload; give a 3-minute
@@ -216,6 +193,24 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if _, err := tx.ExecContext(ctx, insert+values+")", args...); err != nil {
 		return err
 	}
+	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
+		holdRef := fmt.Sprintf("video:%s:%s", r.table, job.ID)
+		if _, _, err := cliTeamReserveHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, job.Model); err != nil {
+			return err
+		}
+	} else if _, _, err := holdPersonalWalletWithComponentsTx(ctx, tx, billingUID, videoWalletHold(r.table, job.ID), usageBillingAmount(job.HoldAmount), decimal.Zero); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrGoodPutVideoFunds
+		}
+		return err
+	}
+	if job.APIKeyID == service.VideoStudioWalletSlot {
+		if err := r.checkStudioReservation(ctx, tx, job); err != nil {
+			return err
+		}
+	} else if err := r.checkBearerReservation(ctx, tx, job); err != nil {
+		return err
+	}
 	if job.APIKeyID == service.VideoStudioWalletSlot {
 		// Bind the hold to an already claimed session job under the same owner; a client UUID alone grants nothing.
 		var linked string
@@ -243,14 +238,14 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 		AND (rate_limit_5h = 0 OR (CASE WHEN window_5h_start + INTERVAL '5 hours' > NOW() THEN usage_5h ELSE 0 END) + budget.amount <= rate_limit_5h)
 		AND (rate_limit_1d = 0 OR (CASE WHEN window_1d_start + INTERVAL '24 hours' > NOW() THEN usage_1d ELSE 0 END) + budget.amount <= rate_limit_1d)
 		AND (rate_limit_7d = 0 OR (CASE WHEN window_7d_start + INTERVAL '7 days' > NOW() THEN usage_7d ELSE 0 END) + budget.amount <= rate_limit_7d)
-		FROM api_keys CROSS JOIN (SELECT $4::numeric + COALESCE(SUM(hold_amount),0) AS amount FROM (
+		FROM api_keys CROSS JOIN (SELECT COALESCE(SUM(hold_amount),0) AS amount FROM (
 			SELECT hold_amount FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			UNION ALL SELECT hold_amount FROM digital_human_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
 		WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
-		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job), job.HoldAmount).Scan(&allowance)
+		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job)).Scan(&allowance)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
 		return service.ErrGoodPutVideoFunds
 	}
@@ -264,7 +259,7 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`, job.APIKeyID).Scan(&inFlight); err != nil {
 			return err
 		}
-		if inFlight >= service.CCVideoUserMaxConcurrency {
+		if inFlight > service.CCVideoUserMaxConcurrency {
 			return service.ErrGoodPutVideoLimit
 		}
 		return nil
@@ -278,7 +273,7 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
 		UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1
-			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes')))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes')) OFFSET 1)`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -643,12 +638,9 @@ func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx,
 				return err
 			}
 		}
-	} else {
-		var ownerID int64
-		if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
-			WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, billingUID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
-			return err
-		}
+	} else if _, _, err := settlePersonalWalletWithComponentsTx(ctx, tx, billingUID, videoWalletHold(r.table, job.ID),
+		usageBillingAmount(job.HoldAmount), usageBillingAmount(debit), decimal.Zero); err != nil {
+		return err
 	}
 	if job.APIKeyID == service.VideoStudioWalletSlot && updateStudio {
 		// The studio index is a private display snapshot, not a separate ledger.
@@ -710,7 +702,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM cc_video_jobs`+where+` AND delivery_phase=''`, job.UserID, job.GroupID).Scan(&inFlight); err != nil {
 			return err
 		}
-		if inFlight >= service.CCVideoUserMaxConcurrency {
+		if inFlight > service.CCVideoUserMaxConcurrency {
 			return service.ErrGoodPutVideoLimit
 		}
 		return nil
@@ -727,7 +719,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	} else if r.table == workBuddyVideoTable && job.Model == service.GoodPutH3Model {
 		query += ` UNION ALL SELECT 1 FROM goodput_video_jobs` + where
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(`+query+`)`, job.UserID, job.GroupID).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(`+query+` OFFSET 1)`, job.UserID, job.GroupID).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {

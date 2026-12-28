@@ -129,86 +129,8 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 	}
 
 	billingUID := job.EffectiveBillingUserID()
-	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
-		holdRef := fmt.Sprintf("video:%s:%s", digitalHumanVideoTable, job.ID)
-		if _, _, err := cliTeamReserveHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, job.Model); err != nil {
-			return err
-		}
-	} else {
-		result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2, frozen_balance=frozen_balance+$2, updated_at=NOW()
-			WHERE id=$1 AND status='active' AND deleted_at IS NULL AND balance >= $2`, billingUID, job.HoldAmount)
-		if err != nil {
-			return err
-		}
-		if rows, err := result.RowsAffected(); err != nil {
-			return err
-		} else if rows != 1 {
-			return service.ErrGoodPutVideoFunds
-		}
-	}
-
-	if job.APIKeyID == service.VideoStudioWalletSlot {
-		var allowed bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1
-			WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
-			AND g.platform='openai' AND g.allow_image_generation
-			AND COALESCE((g.models_list_config->>'enabled')::boolean,false)
-			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(id)
-			            WHERE lower(btrim(m.id)) = ANY($3::text[]))
-			AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups
-				OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`,
-			job.UserID, job.GroupID, pq.Array(aliases), job.StudioGroupShared).Scan(&allowed)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return service.ErrGoodPutVideoGroup
-		}
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("dh-video:%d:%d", job.UserID, job.GroupID)); err != nil {
-			return err
-		}
-		var inFlight int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM digital_human_video_jobs
-			WHERE user_id=$1 AND group_id=$2 AND api_key_id=0
-			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`,
-			job.UserID, job.GroupID).Scan(&inFlight); err != nil {
-			return err
-		}
-		if inFlight >= service.DigitalHumanUserMaxConcurrency {
-			return service.ErrGoodPutVideoLimit
-		}
-	} else {
-		var allowance bool
-		err := tx.QueryRowContext(ctx, `SELECT (quota = 0 OR quota_used + budget.amount <= quota)
-			AND (rate_limit_5h = 0 OR (CASE WHEN window_5h_start + INTERVAL '5 hours' > NOW() THEN usage_5h ELSE 0 END) + budget.amount <= rate_limit_5h)
-			AND (rate_limit_1d = 0 OR (CASE WHEN window_1d_start + INTERVAL '24 hours' > NOW() THEN usage_1d ELSE 0 END) + budget.amount <= rate_limit_1d)
-			AND (rate_limit_7d = 0 OR (CASE WHEN window_7d_start + INTERVAL '7 days' > NOW() THEN usage_7d ELSE 0 END) + budget.amount <= rate_limit_7d)
-			FROM api_keys CROSS JOIN (SELECT $4::numeric + COALESCE(SUM(hold_amount),0) AS amount FROM (
-				SELECT hold_amount FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
-				UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
-				UNION ALL SELECT hold_amount FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
-				UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
-				UNION ALL SELECT hold_amount FROM digital_human_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
-			WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
-			AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`,
-			job.APIKeyID, job.UserID, videoReservationBindingGroup(job.DurableVideoJob), job.HoldAmount).Scan(&allowance)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
-			return service.ErrGoodPutVideoFunds
-		}
-		if err != nil {
-			return err
-		}
-		var inFlight int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM digital_human_video_jobs
-			WHERE api_key_id=$1 AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`,
-			job.APIKeyID).Scan(&inFlight); err != nil {
-			return err
-		}
-		if inFlight >= service.DigitalHumanUserMaxConcurrency {
-			return service.ErrGoodPutVideoLimit
-		}
-	}
-
+	// Claim the business row before the wallet. The quota and concurrency
+	// queries below include this transaction's new job exactly once.
 	var billingUIDArg any
 	var teamIDArg any
 	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
@@ -238,6 +160,79 @@ func (r digitalHumanVideoLedger) ReserveDigitalHumanJob(ctx context.Context, job
 	)
 	if err != nil {
 		return err
+	}
+
+	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
+		holdRef := fmt.Sprintf("video:%s:%s", digitalHumanVideoTable, job.ID)
+		if _, _, err := cliTeamReserveHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, job.Model); err != nil {
+			return err
+		}
+	} else if _, _, err := holdPersonalWalletWithComponentsTx(ctx, tx, billingUID, digitalHumanWalletHold(job.ID), usageBillingAmount(job.HoldAmount), decimal.Zero); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrGoodPutVideoFunds
+		}
+		return err
+	}
+	if job.APIKeyID == service.VideoStudioWalletSlot {
+		var allowed bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1
+			WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
+			AND g.platform='openai' AND g.allow_image_generation
+			AND COALESCE((g.models_list_config->>'enabled')::boolean,false)
+			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(id)
+			            WHERE lower(btrim(m.id)) = ANY($3::text[]))
+			AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups
+				OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`,
+			job.UserID, job.GroupID, pq.Array(aliases), job.StudioGroupShared).Scan(&allowed)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return service.ErrGoodPutVideoGroup
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("dh-video:%d:%d", job.UserID, job.GroupID)); err != nil {
+			return err
+		}
+		var inFlight int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM digital_human_video_jobs
+			WHERE user_id=$1 AND group_id=$2 AND api_key_id=0
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`,
+			job.UserID, job.GroupID).Scan(&inFlight); err != nil {
+			return err
+		}
+		if inFlight > service.DigitalHumanUserMaxConcurrency {
+			return service.ErrGoodPutVideoLimit
+		}
+	} else {
+		var allowance bool
+		err := tx.QueryRowContext(ctx, `SELECT (quota = 0 OR quota_used + budget.amount <= quota)
+			AND (rate_limit_5h = 0 OR (CASE WHEN window_5h_start + INTERVAL '5 hours' > NOW() THEN usage_5h ELSE 0 END) + budget.amount <= rate_limit_5h)
+			AND (rate_limit_1d = 0 OR (CASE WHEN window_1d_start + INTERVAL '24 hours' > NOW() THEN usage_1d ELSE 0 END) + budget.amount <= rate_limit_1d)
+			AND (rate_limit_7d = 0 OR (CASE WHEN window_7d_start + INTERVAL '7 days' > NOW() THEN usage_7d ELSE 0 END) + budget.amount <= rate_limit_7d)
+			FROM api_keys CROSS JOIN (SELECT COALESCE(SUM(hold_amount),0) AS amount FROM (
+				SELECT hold_amount FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+				UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+				UNION ALL SELECT hold_amount FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+				UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+				UNION ALL SELECT hold_amount FROM digital_human_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
+			WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
+			AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`,
+			job.APIKeyID, job.UserID, videoReservationBindingGroup(job.DurableVideoJob)).Scan(&allowance)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
+			return service.ErrGoodPutVideoFunds
+		}
+		if err != nil {
+			return err
+		}
+		var inFlight int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM digital_human_video_jobs
+			WHERE api_key_id=$1 AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`,
+			job.APIKeyID).Scan(&inFlight); err != nil {
+			return err
+		}
+		if inFlight > service.DigitalHumanUserMaxConcurrency {
+			return service.ErrGoodPutVideoLimit
+		}
 	}
 
 	// A direct /v1/videos request has no Studio claim. Create its private
@@ -434,12 +429,9 @@ func (r digitalHumanVideoLedger) transitionDigitalHumanJob(
 					return false, err
 				}
 			}
-		} else {
-			var ownerID int64
-			if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
-				WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, billingUID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
-				return false, err
-			}
+		} else if _, _, err := settlePersonalWalletWithComponentsTx(ctx, tx, billingUID, digitalHumanWalletHold(job.ID),
+			usageBillingAmount(job.HoldAmount), usageBillingAmount(debit), decimal.Zero); err != nil {
+			return false, err
 		}
 
 		if err := requireDHWrite(tx.ExecContext(ctx, `UPDATE video_studio_jobs

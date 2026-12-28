@@ -10,6 +10,8 @@
 
 Core 本地前向迁移（2026-12-28，未发布）为 `backend/migrations/fork_202612281330_trim_usage_logs_indexes_notx.sql`，逐条并发删除 6 个用量日志索引。[恢复 SQL 和上游分叉清单](USAGE_LOGS_INDEX_TRIM_20261228.md)单独保存在运维文档中。
 
+Core 本地前向迁移（2026-12-28，未发布）`backend/migrations/fork_202612281400_wallet_hold_components.sql` 新增个人冻结构成、默认关闭的单行开关和单语句钱包版本标记，不回填历史冻结，不修改迁移 245。
+
 Core 本地前向迁移（2026-12-28，未发布）：`backend/migrations/fork_202612280430_cli_idempotency_grant_notx.sql` 在事务外并发创建 `cli_idempotency_keys(grant_id)` 索引，供授权过期清理使用。
 
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
@@ -94,6 +96,8 @@ sub2api-src/
 ---
 
 ## 三、Git 远程、活跃工作树与分支拓扑
+
+2026-12-28 的 Batch 6B 在 `t3/wallet-hold-components-ledger` 基于 `de6de12262` 独立开发，范围为 Core P1-07 逐笔冻结、团队主钱包隔离及退款复核。未推送，未执行生产迁移或开关变更。
 
 ### 3.1 Remotes
 - 本地集成候选：[v0.2.31 合并契约](UPSTREAM_V0231_20261222.md)（`eb78a33700`，含主线程 P1/P2 停机边界加固）+ `v0.2.32`（`998890b2d8`，基线 `fork/main` `eae98320db`）。
@@ -238,6 +242,19 @@ sub2api-src/
 
 Core 负责 [Gateway 与 Worker 的连接池预算](../../deploy/README.md#gateway-and-worker-connection-budgets)。蓝绿复用与历史回退由 `deploy/tests/blue-green-external-runtime-mock-test.sh` 覆盖，Worker 由 `deploy/tests/phase4-blue-green-worker-test.sh` 覆盖。后端验证见 `TestLoadPoolConfigFromReleaseEnv` 和 `TestDBStatsSamplerDeltasAndShutdown`。未切流，不涉及 Ext 或数据库结构变更。
 
+**Core 钱包 P1-07（Batch 6B）**。个人冻结在 `wallet_hold_components` 按业务键保存 8 位小数的实付、非实付与独立赠金快照。团队沿用 `cli_team_budget_holds`，业务冻结不动冻结实付。锁序、退款与孤儿规则见[功能守卫](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md)。验证入口为 `TestWalletHoldPostgres*`、`TestPaymentRefundWalletHoldReview` 和 `TestWalletHoldComponentsMigration`。
+
+滚动升级先应用前向迁移，保持 `wallet_hold_component_rollout.enabled = FALSE`。旧版进程不会结清新账本，过早开启会遗留永久 held 行并高估受保护实付。须在全部蓝绿槽、Worker 和其他钱包写入进程均完成镜像切换、旧槽请求与后台任务全部排空后，经运维单独授权执行下列单条 SQL。
+
+```sql
+UPDATE wallet_hold_component_rollout
+SET enabled = TRUE, enabled_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE singleton AND NOT enabled
+RETURNING enabled, enabled_at;
+```
+
+暂停新增快照时仍须由兼容版本结清已跟踪冻结。不可仅关开关就切回旧写入进程。先排空并核实无 held 记录，保留历史账本与退款审计，禁止删表或恢复旧库。
+
 审查整合仅本地验证，归属和生产流量不变。Core 负责团队退款净额、视频拆解暂存、超分逐项检查点、跨媒体数据库容量和 Live 停机。Ext 负责商城事务外预检、奖励隔离及 MonitorV3 快照预警。验证入口为 `TestPaymentTeamRefundNetWallet`、`TestBatchImageMediaByteaPostgresSerializesWriters`、`TestDaypassPrepareReleasesConnectionAndRechecksRevisionPG` 和 `services/sub2-ext/integration_test/run-local.sh`。另用独立 PostgreSQL 18 验证管理员范围、固定出口及回滚，未变更生产账号策略。
 
 签到挑战沿用 Ext 单次消费与 IP、UA 校验，前端共享预取，边缘模板限定 Cloudflare 来源。无迁移或接口变化。验证见 `test_internal_caddy_isolation.py`、`rewardChallengeCache.spec.ts`、`RewardCaptchaModal.spec.ts` 和 Ext `challenge_test.go`。
@@ -279,6 +296,7 @@ Core 负责 [Gateway 与 Worker 的连接池预算](../../deploy/README.md#gatew
 
 - P1-11a 发布前排查活跃 `pg_dump` 和长事务，Gateway 上线后立即以同一镜像发布 Worker，按[恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)复核迁移集、索引和查询计划。
 - P1-12 待独立验收与发布授权。安装两份发布脚本和共享池校验脚本后，显式设置 Gateway 六项值。分批核对每个存活槽及 Worker 的实际连接数、DBStats 等待增量和同库余量，旧槽排空前不能假设已达到 `24+24+8=56`。
+- Batch 6B 待独立验收及发布授权。先核对上节写入进程和旧槽排空条件，再决定是否开启逐笔快照。
 
 - 审查整合待独立验收及发布授权。切换前排空进程内视频拆解队列，核查临时盘、数据库实际余量及滞留归档。1 GiB 逻辑字节门禁不覆盖 WAL、索引和历史死元组。
 

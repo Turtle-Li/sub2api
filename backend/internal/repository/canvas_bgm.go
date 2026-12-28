@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 var _ service.CanvasBGMStore = (*canvasAudioAssetRepository)(nil)
@@ -149,23 +150,23 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 				return nil, false, err
 			}
 		}
-	} else {
-		freeze := cost
-		if a.Metadata.FromSparePool {
-			freeze = 0
-		}
-		updated, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,frozen_balance=COALESCE(frozen_balance,0)+$3,updated_at=NOW()
- WHERE id=$1 AND deleted_at IS NULL AND balance >= $2::numeric`, billingUID, cost, freeze)
+	} else if a.Metadata.FromSparePool {
+		// A spare is delivered immediately. This is an ordinary paid-first debit.
+		updated, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,updated_at=NOW()
+ WHERE id=$1 AND deleted_at IS NULL AND balance >= $2::numeric`, billingUID, cost)
 		if err != nil {
 			return nil, false, err
 		}
-		n, err := updated.RowsAffected()
-		if err != nil {
+		if n, err := updated.RowsAffected(); err != nil {
 			return nil, false, err
-		}
-		if n != 1 {
+		} else if n != 1 {
 			return nil, false, service.ErrInsufficientBalance
 		}
+	} else if _, _, err = holdPersonalWalletWithComponentsTx(ctx, tx, billingUID, bgmWalletHold(a.ID), usageBillingAmount(cost), decimal.Zero); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, service.ErrInsufficientBalance
+		}
+		return nil, false, err
 	}
 	if err = createCanvasAudioAsset(ctx, tx, a); err != nil {
 		return nil, false, err
@@ -360,21 +361,15 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 			}
 		}
 	} else {
-		refund := held
+		actual := decimal.Zero
 		if a.Status == service.CanvasAudioStatusCompleted {
-			refund = 0
+			actual = usageBillingAmount(held)
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance+$3,frozen_balance=COALESCE(frozen_balance,0)-$2,updated_at=NOW()
- WHERE id=$1 AND COALESCE(frozen_balance,0)>=$2::numeric`, billingUID, held, refund)
-		if err != nil {
+		if _, _, err := settlePersonalWalletWithComponentsTx(ctx, tx, billingUID, bgmWalletHold(a.ID), usageBillingAmount(held), actual, decimal.Zero); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, fmt.Errorf("BGM wallet hold is unavailable")
+			}
 			return false, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if n != 1 {
-			return false, fmt.Errorf("BGM wallet hold is unavailable")
 		}
 	}
 	if b != nil {

@@ -62,6 +62,7 @@ sub2api-src/
 │   │     ├── 后端：backend/internal/server/routes/{auth,user,admin,custom_admin_keys}.go, middleware/{jwt_auth,admin_auth,step_up,admin_compliance,audit_log}.go, pkg/{adminaccess,useraccess}/
 │   │     └── 前端：frontend/src/views/{auth/,user/ProfileView.vue,admin/{UsersView,AuditLogView,SettingsView}.vue}
 │   ├── 3b. CNY 钱包、冻结余额、统一支付（支付宝/微信/Stripe/Airwallex/易支付）、退款、订阅/重置卡/优惠券/会员/返佣
+│   │     ├── 逐笔冻结构成（P1-07）由 backend/internal/repository/wallet_hold_components.go 管理，退款复核见 service/payment_refund_accounting{,_store}.go。核心表为 wallet_hold_components、wallet_hold_component_rollout、payment_wallet_fundings。
 │   │     ├── 后端：backend/internal/{payment/,bonusbalance/,server/routes/payment.go,handler/{payment_*,subscription_*,redeem_*,membership_*,admin/{payment_*,finance_ledger,claude_reset,promo,affiliate}_*}.go,service/{billing_*,usage_billing*,pricing_*,finance_ledger,payment_*,setting_unified_payment,admin_user_frozen_holds,membership,affiliate_service}.go}
 │   │     ├── Vault 工具：backend/cmd/sub2api-{vault-agent,payment-vault-request,payment-vault-activate}/
 │   │     ├── 外部权威依赖：统一支付服务（https://pay.totools.cn，payment.allowed_return_urls 为多域名返回地址权威源，经 settings.payment_unified_public_binding_v1 同步至 Core）
@@ -178,6 +179,7 @@ sub2api-src/
 | 管理端用量列表与索引 | `GET /api/v1/admin/usage` 的游标必须匹配降序键。ID 排序只传正数 `before_id`，时间排序还须传 RFC3339 或 RFC3339Nano 的 `before_created_at`。游标与 `page > 1`、升序或其他排序互斥。Gateway 迁移后须立即以同镜像发布 Worker，见[索引恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)。 | 同一时间戳跨页漏行，或 Worker 在迁移集校验时拒绝启动。 |
 | Gateway / Worker 池预算 | 蓝绿、Worker 和 `sub2api-pool-contract.sh` 通过安装器一起更新。六个受管键直接配置，禁止进入 passthrough 或外部依赖文件。生产严禁手改 `/etc/sub2api-candidate-app.env`。核对所有存活槽的实际值和每分钟 DBStats。 | Worker 误继承大池、复用过期候选或叠加排空槽耗尽共享 PG 连接。 |
 | 团队充值退款 | 按 `team_payment_orders` 确认主体。预占按订单、团队、用户、资金来源顺序加锁，按余额扣除业务冻结、有效订阅钱包预留和 Redis 在途，净额最低为零并限制可退本金。已经移出余额的退款冻结不再扣减。Redis 读取失败拒绝自动退款。 | 毛余额超退或重复扣除退款预占。 |
+| 个人、团队冻结及管理端处置（P1-07） | 业务行 → 团队 hold（如有）→ users → wallet_hold_components。个人按每笔冻结先消耗实付、按原构成退差，超额从可用实付优先扣。批图赠金只作快照，过期和撤销仍归赠金桶。团队业务冻结属于毛余额，始终不携带实付。 | 显式写入须在同一条 UPDATE 递增 wallet_component_version，即使实付变化为零也不能回落到旧触发器推算。禁止事务级显式标志。 |
 | 跨媒体数据库暂存 | 图片检查点、CC 交付字节和可选重试输入共用 1 GiB 逻辑字节上限。事务锁后重新统计，再写入并提交。图片保留私有暂存，CC 归档按 `db_capacity_exceeded` 重试，重试输入装不下仍保存回执。 | 并发写穿容量或丢失付费回执。 |
 | 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
 | **灵感与实测库（`/library`）频道、字段或存储配置** | ① 核对后端 `service/library.go`、`frontend/src/api/library.ts`、`features/library/formatters.ts` 与 CLI `commands/library.go` 四端契约一致；② 严禁在业务代码中硬编码 R2 生产桶名或域名；③ 改 CLI 同步过 `check-version-bump.sh` 与 `cli_skill_sync_test.go`；④ 线上启用时需确认 `LIBRARY_*` 非敏感变量已随发布配置正确注入容器（不混用已备案国内域名） | 卡片指标空显示、架构守卫阻断、CLI 路由失配或线上配置未透传导致页面显示“尚未开启” |
@@ -196,6 +198,12 @@ sub2api-src/
 ---
 
 ## 四、全仓已知隐形限制与待治理暗雷台账（2026-12-24 全面审计）
+
+**P1-07 逐笔冻结（Batch 6B，本地，未发布）**。前向迁移 `fork_202612281400_wallet_hold_components.sql` 默认关闭新增快照。所有蓝绿槽、Worker 和其他钱包写入进程均切换到新镜像且旧槽排空后，才可按[分支台账第四节](PROJECT_ARCHITECTURE_AND_BRANCHES.md#四业务模块归属与解耦进度台账)另行授权开启。关闭期间仍结清已有快照，团队和孤儿保护始终生效。
+
+- 批图按 `batch_image:<batch>`、五张视频表按 `video:<table>:<id>`、数字人按 `digital_human:<id>`、画布 BGM 按 `bgm:<asset>` 定位个人账本。备用池命中为直扣。管理端视频和 BGM 采用业务行的规范 ID，批图与数字人继续由各自状态机处置。
+- 历史冻结只分配超出退款预占实付与已跟踪冻结实付之和的部分，流水标记为 `legacy_hold_settle`。孤儿计算从冻结总额中扣除业务冻结与 `max(退款预占总额, 冻结实付 − 已跟踪冻结实付)`，释放不增加可用实付。
+- 退款预占实付缺口转 `WALLET_FROZEN_PAID_DEFICIT`。个人冻结不足以覆盖已知现金、未知实付超出未跟踪现金或开关关闭时仍有未跟踪现金，转 `UNATTRIBUTED_FROZEN_HOLD_REVIEW`。比较容差为 0.00000001，团队继续按净可用余额复核。
 
 - **✅ 2c / 4b 视频目录排序、推荐与缓存**。公开目录、分组广场、工作室及能力目录沿用 `video_model_ordering.go`，按家族、数字版本降序、同代主版优先排列。每份可用列表只推荐最新 Seedance 旗舰，暂不可用及下架公告不参与。数字人保持原顺序。调度中心 `videocc` 按版本和变体分配 `DisplayPriority`，禁止从旧模板减一。历史优先级只在展示时统一，`seedRegistryLegacyOrder` 和 capability-2 引导载荷哈希必须保持不变。媒体发布提交及注册表刷新同步失效两个广场缓存，`/api/v1/catalog` 另按注册表 ID、指针版本与失效次数隔离并发构建。视频选择器按短边 ≥ 2000 标注 4K。
 

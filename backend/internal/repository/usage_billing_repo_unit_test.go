@@ -19,10 +19,9 @@ import (
 const (
 	conditionalBalanceDeductSQL = `UPDATE users SET balance=balance-\$2,updated_at=NOW\(\) WHERE id=\$1 AND deleted_at IS NULL AND bonus_balance=0 RETURNING balance`
 	lockUsageBalanceSQL         = `SELECT balance,bonus_balance FROM users WHERE id=\$1 AND deleted_at IS NULL FOR NO KEY UPDATE`
-	reserveBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) \+ \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1\s+AND bonus_balance=0 RETURNING balance, frozen_balance`
-	captureBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance\s+\+ CASE WHEN \$1::numeric > \$2::numeric THEN \$1 - \$2 ELSE 0 END\s+- CASE WHEN \$2 > \$1 THEN \$2 - \$1 ELSE 0 END,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$3 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
-	readBatchImageBonusSQL      = `SELECT reserved_bonus,state FROM batch_image_bonus_funding WHERE batch_id=\$1 AND user_id=\$2 AND api_key_id=\$3`
-	releaseBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance \+ \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
+
+	readBatchImageBonusSQL = `SELECT reserved_bonus,state FROM batch_image_bonus_funding WHERE batch_id=\$1 AND user_id=\$2 AND api_key_id=\$3`
+
 	userExistsForBillingSQL     = `(?s)SELECT 1\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL`
 	apiKeyQuotaIncrementSQL     = `(?s)UPDATE api_keys\s+SET quota_used = quota_used \+ \$1,.*WHERE id = \$2 AND deleted_at IS NULL\s+RETURNING`
 	apiKeyRateLimitIncrementSQL = `(?s)UPDATE api_keys SET\s+usage_5h = .*WHERE id = \$2 AND deleted_at IS NULL`
@@ -340,16 +339,14 @@ func TestReserveUsageBillingBatchImageBalance_MovesAvailableToFrozen(t *testing.
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM team_principals WHERE user_id=\$1\)`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectQuery(reserveBatchImageHoldSQL).
-		WithArgs(2.5, int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(7.5, 2.5))
+	expectRolloutOffHold(mock, 42, "2.5", 17.5)
 	mock.ExpectCommit()
 
 	result, err := reserveUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, HoldAmount: 2.5})
 	require.NoError(t, err)
 	require.NotNil(t, result.NewBalance)
 	require.NotNil(t, result.FrozenBalance)
-	require.InDelta(t, 7.5, *result.NewBalance, 0.000001)
+	require.InDelta(t, 17.5, *result.NewBalance, 0.000001)
 	require.InDelta(t, 2.5, *result.FrozenBalance, 0.000001)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -367,12 +364,7 @@ func TestReserveUsageBillingBatchImageBalance_InsufficientBalance(t *testing.T) 
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM team_principals WHERE user_id=\$1\)`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectQuery(reserveBatchImageHoldSQL).
-		WithArgs(10.0, int64(42)).
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(`SELECT balance FROM users WHERE id=\$1 AND deleted_at IS NULL FOR NO KEY UPDATE`).
-		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(1))
+	expectWalletLock(mock, 42, "1", "0", "0", "0", true)
 	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now()))
 	mock.ExpectQuery(`SELECT .* FROM bonus_balance_buckets`).WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectRollback()
@@ -393,9 +385,7 @@ func TestCaptureUsageBillingBatchImageBalance_ReleasesRemainder(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	mock.ExpectQuery(readBatchImageBonusSQL).WithArgs("", int64(42), int64(0)).WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(captureBatchImageHoldSQL).
-		WithArgs(1.0, 0.25, int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0.0))
+	expectPaidWalletSettlement(mock, 42, "batch_image", "batch_image:", "1", "0.25", "0.75", 9.75)
 	mock.ExpectCommit()
 
 	result, err := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, HoldAmount: 1, ActualAmount: 0.25})
@@ -416,9 +406,7 @@ func TestCaptureUsageBillingBatchImageBalance_IncrementsAccountQuota(t *testing.
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	mock.ExpectQuery(readBatchImageBonusSQL).WithArgs("", int64(42), int64(0)).WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(captureBatchImageHoldSQL).
-		WithArgs(1.0, 0.25, int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0.0))
+	expectPaidWalletSettlement(mock, 42, "batch_image", "batch_image:", "1", "0.25", "0.75", 9.75)
 	mock.ExpectExec(`UPDATE accounts SET last_used_at = GREATEST\(last_used_at, NOW\(\)\)`).
 		WithArgs(int64(259)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -490,9 +478,7 @@ func TestReleaseUsageBillingBatchImageBalance_ReturnsFrozenToAvailable(t *testin
 		WithArgs(service.BatchImageCaptureRequestID("imgbatch_release"), int64(7)).
 		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(readBatchImageBonusSQL).WithArgs("imgbatch_release", int64(42), int64(7)).WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(releaseBatchImageHoldSQL).
-		WithArgs(1.0, int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(10.0, 0.0))
+	expectPaidWalletSettlement(mock, 42, "batch_image", "batch_image:imgbatch_release", "1", "0", "1", 10)
 	mock.ExpectCommit()
 
 	result, err := releaseUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, APIKeyID: 7, BatchID: "imgbatch_release", HoldAmount: 1})

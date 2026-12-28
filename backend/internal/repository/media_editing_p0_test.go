@@ -210,9 +210,7 @@ func TestFinishBGM_InsertsSparePoolMediaMetadataAndEnforcesAudioStatusCAS(t *tes
 	mock.ExpectQuery(`UPDATE canvas_bgm_jobs SET state=\$3`).
 		WithArgs("asset-a", int64(10), service.CanvasAudioStatusCompleted, "poll-tok-1").
 		WillReturnRows(sqlmock.NewRows([]string{"hold_amount", "billing_uid", "team_id", "group_id"}).AddRow(0.5, int64(10), nil, int64(7)))
-	mock.ExpectExec(`UPDATE users SET balance=balance\+\$3,frozen_balance=COALESCE\(frozen_balance,0\)-\$2`).
-		WithArgs(int64(10), 0.5, 0.0).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectPaidWalletSettlement(mock, 10, "canvas_bgm", "bgm:asset-a", "0.5", "0.5", "0", 10)
 	mock.ExpectExec(`INSERT INTO canvas_bgm_spare_pool\(id,preset_tag,model,provider_id,title,prompt,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json,upstream_task_id,media_metadata\)\s+VALUES\(\$1,\$2,\$3,\$4,\$5,\$6,\$7,\$8,\$9,\$10,\$11,\$12,\$13,\$14::jsonb,\$15,\$16::jsonb\)`).
 		WithArgs("spare-b", "cinematic", "suno-v6", "kie_suno", "Theme", "prompt-x", "canvas-audio/10/spare.mp3", "audio/mpeg", int64(64000), 28000, 500, 4000, 12000, `[0.2,0.8]`, "up-task-1", string(expectedSpareMetaJSON)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
