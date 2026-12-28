@@ -152,6 +152,14 @@
         </div>
       </div>
 
+      <div v-else-if="loading" class="cc-quota-strip" aria-hidden="true">
+        <div v-for="n in 2" :key="n" class="cc-quota-card">
+          <span class="wb-skel cc-quota-top-skel" />
+          <span class="wb-skel cc-quota-bar-skel" />
+          <span class="wb-skel cc-quota-meta-skel" />
+        </div>
+      </div>
+
       <!-- IP Character Cards Studio Tier -->
       <CharacterCastStudio
         v-if="spaceTier === 'characters'"
@@ -824,7 +832,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import '@/styles/studio-workbench.css'
+import { useAuthStore } from '@/stores/auth'
+import { assetQuota, studioSessionGeneration } from '@/features/studio-ui/sessionCache'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -855,13 +866,21 @@ const route = useRoute()
 const router = useRouter()
 
 const spaceTier = ref<'characters' | 'persistent' | 'ephemeral'>('persistent')
-const loading = ref(false)
+const loading = ref(true)
 const activeType = ref<DigitalAssetType | ''>('')
 const searchQuery = ref('')
 const items = ref<DigitalAsset[]>([])
 const shareableTeams = ref<ShareableTeamOption[]>([])
 const typeRegistry = ref<DigitalAssetTypeDescriptor[]>([])
-const storageQuota = ref<DigitalAssetStorageQuota | null>(null)
+const auth = useAuthStore()
+const storageQuota = ref<DigitalAssetStorageQuota | null>(assetQuota.read(auth.user?.id))
+let listRequest = 0
+onBeforeUnmount(() => { listRequest++ })
+watch(() => auth.user?.id, owner => {
+  storageQuota.value = assetQuota.read(owner)
+  items.value = []
+  if (owner) void loadAssets()
+}, { flush: 'sync' })
 const filesTarget = ref<DigitalAsset | null>(null)
 const typeCounts = ref<Record<DigitalAssetType, number>>({
   character_card: 0,
@@ -1065,15 +1084,21 @@ const deleteTarget = ref<DigitalAsset | null>(null)
 const deleting = ref(false)
 
 async function loadAssets() {
+  const request = ++listRequest
+  const owner = auth.user?.id
+  const session = studioSessionGeneration()
+  const current = () => request === listRequest && owner === auth.user?.id && session === studioSessionGeneration()
   loading.value = true
   try {
     const view = await digitalAssetAPI.listPersonal({
       type: activeType.value || undefined,
       q: searchQuery.value || undefined,
     })
+    if (!current()) return
     items.value = view.items
     shareableTeams.value = view.shareable_teams
     storageQuota.value = view.storage_quota ?? null
+    assetQuota.write(owner, storageQuota.value)
     if (view.types.length > 0) {
       typeRegistry.value = view.types
     }
@@ -1094,9 +1119,9 @@ async function loadAssets() {
       filesTarget.value = items.value.find((i) => i.id === filesTarget.value?.id) ?? null
     }
   } catch (err) {
-    appStore.showError(extractTeamErrorMessage(err))
+    if (current()) appStore.showError(extractTeamErrorMessage(err))
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 

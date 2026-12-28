@@ -24,7 +24,18 @@
         <button v-if="mobile" type="button" class="vs-icon" aria-label="关闭创作栏" @click="close"><Icon name="x" size="sm" aria-hidden="true" /></button>
       </div>
       <div class="vs-fields wb-composer-body">
-        <div v-if="loading && !model" class="vs-hint" role="status">正在读取可用模型…</div>
+        <div v-if="loading && !model" class="vs-form-skel wb-field-stack" role="status">
+          <span class="sr-only">正在读取可用模型…</span>
+          <div aria-hidden="true" class="vs-skel-fields">
+            <span class="wb-skel wb-skel-line" />
+            <span class="wb-skel vs-skel-model" />
+            <span class="wb-skel wb-skel-line" />
+            <span class="wb-skel vs-skel-duration" />
+            <div class="wb-skel-pair"><span class="wb-skel" /><span class="wb-skel" /></div>
+            <span class="wb-skel wb-skel-line" />
+            <span class="wb-skel wb-skel-canvas" />
+          </div>
+        </div>
         <div v-else-if="loading && usingCachedCatalog && !catalogError" class="vs-hint" role="status" data-test="catalog-refreshing">正在同步最新可用模型与报价…</div>
         <div v-if="availability" class="vs-notice" role="status">
           <strong>{{ availability }}</strong><p>{{ availabilityDetail }}</p>
@@ -63,7 +74,7 @@
           <div><strong>来自生图草稿 · 尚未提交</strong><button type="button" class="vs-text" :disabled="busy || !!heldId" @click="clearDraft">清除草稿</button></div>
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
-        <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
+        <fieldset v-show="!loading || model" class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
           <div v-if="hasDigitalHumanModels && !externalModeTabs" class="vs-mode-block">
             <div
               class="vs-mode-tabs"
@@ -510,7 +521,8 @@ const emit = defineEmits<{
   retryCanvasDraft: []
   returnCanvas: []
   canvasConflict: [message: string]
-  modelsLoaded: [models: readonly VideoModel[]]
+  modelsLoaded: [models: readonly VideoModel[], verified?: boolean]
+  catalogFailed: []
   modeChange: [mode: 'standard' | 'digital_human']
   collapse: []
 }>()
@@ -1089,7 +1101,7 @@ function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   lastCatalogCheckAt = Date.now()
   if (result.enabled && models.value.length > 0) writeCachedVideoModels(props.userId, models.value)
   else clearCachedVideoModels(props.userId)
-  emit('modelsLoaded', models.value)
+  emit('modelsLoaded', models.value, true)
   if (props.requestedMode === 'digital_human' && digitalHumanModels.value.length > 0 && !canvasActive.value) {
     composerMode.value = 'digital_human'
   } else if (props.requestedMode === 'standard' && standardModels.value.length > 0 && !canvasActive.value) {
@@ -1147,6 +1159,7 @@ async function loadModels() {
       catalogError.value = true
       catalogVerified.value = false
       catalogAuthError.value = 0
+      emit('catalogFailed')
     }
   } finally {
     signal.removeEventListener('abort', onLifetimeAbort)

@@ -8,6 +8,7 @@ import Icon from '@/components/icons/Icon.vue'
 import BreakdownUpload from './BreakdownUpload.vue'
 import BreakdownResults from './BreakdownResults.vue'
 import '@/styles/liquid-glass.css'
+import '@/styles/studio-workbench.css'
 import './workbench.css'
 
 defineProps<{ boardId?: string }>()
@@ -207,6 +208,9 @@ function formatDate(raw: string) {
           <small>{{ t('videoBreakdown.quota', { n: caps.remaining_today, total: caps.daily_limit }) }}</small>
         </span>
       </div>
+      <div v-else-if="!caps && !loadError" class="vb-topbar-actions" aria-hidden="true">
+        <span class="wb-skel" /><span class="wb-skel" />
+      </div>
     </header>
 
     <div v-if="loadError" class="vb-banner vb-banner-danger" role="alert">
@@ -214,9 +218,16 @@ function formatDate(raw: string) {
       <button v-if="!lifetime.signal.aborted" class="vb-btn-ghost" @click="load">{{ t('videoBreakdown.retry') }}</button>
     </div>
 
-    <div v-else-if="!caps" class="vb-empty vb-panel" role="status">
-      <span class="vb-spinner" aria-hidden="true" />
-      <p>{{ t('videoBreakdown.loading') }}</p>
+    <div v-else-if="!caps" class="vb-workspace" role="status">
+      <span class="sr-only">{{ t('videoBreakdown.loading') }}</span>
+      <div class="vb-rail vb-panel" aria-hidden="true">
+        <span class="wb-skel wb-skel-line" /><span class="wb-skel vb-drop-skel" />
+        <span class="wb-skel wb-skel-line" /><span class="wb-skel" /><span class="wb-skel" />
+      </div>
+      <div class="vb-stage" aria-hidden="true">
+        <div class="vb-empty vb-empty-hero vb-panel"><span class="wb-skel vb-art-skel" /><span class="wb-skel wb-skel-line" /></div>
+        <div class="vb-recent-grid"><span v-for="n in 3" :key="n" class="wb-skel" /></div>
+      </div>
     </div>
 
     <div v-else-if="!enabled" class="vb-empty vb-panel">

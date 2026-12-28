@@ -45,11 +45,15 @@
       </div>
     </div>
   </div>
+  <span v-else-if="loading" class="wb-skel wb-skel-pill" aria-hidden="true" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { studioSessionGeneration } from './sessionCache'
 import {
+  readCachedCloudUsage,
+  writeCachedCloudUsage,
   formatStorageBytes,
   formatStorageQuotaMB,
   mediaCloudAPI,
@@ -63,8 +67,8 @@ const props = defineProps<{
 }>()
 
 const rootRef = ref<HTMLElement | null>(null)
-const usage = ref<UserMediaCloudUsage | null>(null)
-const loading = ref(false)
+const usage = ref<UserMediaCloudUsage | null>(readCachedCloudUsage(props.userId))
+const loading = ref(true)
 const open = ref(false)
 let seq = 0
 
@@ -79,14 +83,20 @@ const statusClass = computed(() => {
 
 async function load() {
   const token = ++seq
+  const session = studioSessionGeneration()
   loading.value = true
   try {
     const data = await mediaCloudAPI.usage(props.userId)
-    if (token === seq) {
+    if (token === seq && session === studioSessionGeneration()) {
+      writeCachedCloudUsage(props.userId, data)
       usage.value = data
     }
   } catch {
-    // Keep silent if endpoint is unavailable in lightweight or unauthenticated environments.
+    if (token === seq && session === studioSessionGeneration()) {
+      writeCachedCloudUsage(props.userId, null)
+      usage.value = null
+      open.value = false
+    }
   } finally {
     if (token === seq) loading.value = false
   }
@@ -125,7 +135,7 @@ onBeforeUnmount(() => {
 })
 
 watch(() => props.userId, () => {
-  usage.value = null
+  usage.value = readCachedCloudUsage(props.userId)
   open.value = false
   void load()
 })
@@ -150,6 +160,7 @@ watch(() => props.refreshKey, (next, prev) => {
   align-items: center;
   gap: 6px;
   height: 36px;
+  min-width: 146px;
   padding: 0 10px;
   border-radius: 10px;
   border: 1px solid var(--vs-line, var(--studio-border, #e2e8f0));

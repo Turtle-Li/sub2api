@@ -5,7 +5,7 @@ import { modelIdentity, workspaceAPI, type StudioOriginal } from './workspaceAPI
 import { cachedStudioKeys, cachedStudioWalletMode, cacheStudioKeys } from './cache'
 import TaskCard from './upstream/components/TaskCard'
 import TaskGrid from './upstream/components/TaskGrid'
-import InputBar, { type BatchDraftItem } from './upstream/components/InputBar'
+import InputBar, { ModelFieldsSkeleton, type BatchDraftItem } from './upstream/components/InputBar'
 import { useGlobalClickSuppression } from './upstream/lib/clickSuppression'
 import { dismissAllTooltips } from './upstream/lib/tooltipDismiss'
 import { useEditContinuation } from './useEditContinuation'
@@ -56,6 +56,57 @@ export function Studio(props: StudioProps) {
   return <StudioSession key={props.userId} {...props} />
 }
 
+function GallerySkeleton() {
+  return <div className="studio-source-grid wb-skel-grid" aria-hidden="true">
+    {Array.from({ length: 6 }, (_, index) => <div key={index} className="wb-skel-card">
+      <span className="wb-skel wb-skel-cover" />
+      <span className="wb-skel wb-skel-line" /><span className="wb-skel wb-skel-line" />
+    </div>)}
+  </div>
+}
+
+function WorkspaceSkeleton({ actions }: { actions: number }) {
+  return <div className="studio-workspace studio-workspace-skel" role="status">
+    <span className="sr-only">正在读取可用模型…</span>
+    <header className="wb-studio-header" aria-hidden="true">
+      <div className="wb-studio-brand">
+        <span className="wb-skel studio-mark-skel" />
+        <div className="wb-studio-title-block"><span className="wb-skel wb-skel-line" /><span className="wb-skel" /></div>
+      </div>
+      <div className="wb-studio-actions">
+        <span className="wb-skel wb-skel-pill" />
+        {Array.from({ length: actions }, (_, index) => <span key={index} className="wb-skel studio-action-skel" />)}
+      </div>
+    </header>
+    <div className="wb-mode-tabs wb-mode-tabs-skel" aria-hidden="true">
+      {[0, 1].map(idx => (
+        <div key={idx} className="wb-mode-tab-skel">
+          <span className="wb-skel wb-mode-tab-skel-icon" />
+          <div className="wb-mode-tab-skel-copy">
+            <span className="wb-skel wb-mode-tab-skel-title" />
+            <span className="wb-skel wb-mode-tab-skel-sub" />
+          </div>
+        </div>
+      ))}
+    </div>
+    <div className="studio-composer" aria-hidden="true">
+      <div className="studio-composer-heading wb-rail-head"><span className="wb-skel wb-skel-line" /></div>
+      <div className="studio-input">
+        <div className="studio-input-fields wb-composer-body wb-field-stack">
+          <ModelFieldsSkeleton />
+          <span className="wb-skel wb-skel-line" /><span className="wb-skel wb-skel-canvas" />
+          <span className="wb-skel" />
+        </div>
+        <div className="studio-submit-area wb-composer-foot"><span className="wb-skel" /></div>
+      </div>
+    </div>
+    <div className="studio-gallery wb-gallery" aria-hidden="true">
+      <div className="studio-toolbar wb-gallery-head"><span className="wb-skel wb-skel-pill" /><span className="wb-skel studio-action-skel" /></div>
+      <GallerySkeleton />
+    </div>
+  </div>
+}
+
 function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
@@ -75,7 +126,9 @@ function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary,
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
       ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} characterHandoff={characterHandoff} onOpenLibrary={onOpenLibrary} onManageCharacters={onManageCharacters} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
-      : <div className="studio-empty" role="status">{keys === null && !error ? '正在读取可用模型…' : <p>暂无可用的生图权限，请联系管理员。</p>}</div>}
+      : keys === null && !error
+        ? <WorkspaceSkeleton actions={[onOpenLibrary, onManageCharacters, onAiGuide].filter(Boolean).length} />
+        : <div className="studio-empty" role="status"><p>暂无可用的生图权限，请联系管理员。</p></div>}
   </div>
 }
 
@@ -695,7 +748,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
     </div>
     {notice && <p className="studio-notice" role="status">{notice}</p>}
     {error && <div className="studio-error" role="alert">{error}</div>}
-    {showInitialLoading ? <div className="studio-gallery-start-loading" role="status">正在读取作品…</div> : galleryCards || (searching
+    {showInitialLoading ? <div className="studio-gallery-start-loading" role="status"><span className="sr-only">正在读取作品…</span><GallerySkeleton /></div> : galleryCards || (searching
       ? <div className="studio-empty" role="status">正在搜索作品…</div>
       : galleryReadError || nextPageKey ? null
       : expiredHistory ? <div className="studio-expired-empty" role="status"><h3>{search ? '没有匹配的过期作品' : '暂无过期作品'}</h3><p className="studio-muted">{search ? '试试其他关键词。' : '图片到期或清理后，任务记录会出现在这里。'}</p></div>

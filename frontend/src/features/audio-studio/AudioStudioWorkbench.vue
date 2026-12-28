@@ -21,6 +21,7 @@
           <span>余额</span>
           <strong>¥{{ Number(catalog.user_balance || 0).toFixed(2) }}</strong>
         </span>
+        <span v-else-if="catalogLoading" class="as-balance-pill wb-skel" aria-hidden="true" />
         <RouterLink to="/video-studio?mode=digital_human" class="as-ghost-link">数字人</RouterLink>
         <RouterLink to="/assets?tab=characters" class="as-ghost-link">角色卡</RouterLink>
         <RouterLink to="/assets" class="as-ghost-link">资产库</RouterLink>
@@ -240,6 +241,9 @@ import AudioVoiceClonePanel from './AudioVoiceClonePanel.vue'
 import AudioLibraryPanel from './AudioLibraryPanel.vue'
 import '@/styles/liquid-glass.css'
 import { consumeCharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
+import '@/styles/studio-workbench.css'
+import { useAuthStore } from '@/stores/auth'
+import { audioCatalog, studioSessionGeneration } from '@/features/studio-ui/sessionCache'
 import './audioStudio.css'
 
 const route = useRoute()
@@ -252,7 +256,9 @@ const railCollapsed = ref(false)
 const preferredVoiceId = ref('')
 const preferredInstructions = ref('')
 
-const catalog = ref<AudioStudioCatalog | null>(null)
+const auth = useAuthStore()
+const catalog = ref<AudioStudioCatalog | null>(audioCatalog.read(auth.user?.id))
+let catalogRequest = 0
 const catalogLoading = ref(true)
 const catalogError = ref('')
 const assets = ref<CanvasAudioAsset[]>([])
@@ -339,16 +345,31 @@ function setTab(tab: StudioTab) {
 }
 
 async function loadCatalog() {
+  const request = ++catalogRequest
+  const owner = auth.user?.id
+  const session = studioSessionGeneration()
+  const current = () => !isUnmounted && request === catalogRequest && owner === auth.user?.id && session === studioSessionGeneration()
   catalogLoading.value = true
   catalogError.value = ''
   try {
-    catalog.value = await audioStudioApi.catalog(lifetime.signal)
+    const data = await audioStudioApi.catalog(lifetime.signal)
+    if (!current()) return
+    audioCatalog.write(owner, data)
+    catalog.value = data
   } catch (err) {
+    if (!current()) return
+    audioCatalog.write(owner, null)
+    catalog.value = null
     catalogError.value = getApiErrorMessage(err, '未能加载音频工坊模型目录，请稍后重试')
   } finally {
-    catalogLoading.value = false
+    if (current()) catalogLoading.value = false
   }
 }
+
+watch(() => auth.user?.id, owner => {
+  catalog.value = audioCatalog.read(owner)
+  if (owner) void loadCatalog()
+}, { flush: 'sync' })
 
 function hasPendingAssets() {
   return assets.value.some(a => a.status === 'pending' || a.status === 'processing')

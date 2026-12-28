@@ -111,6 +111,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2026-12-28，`fix/frontend-ux-polish-v2` 基于 `cdc287af32` 在独立工作树实现前端导航/持久壳层（Batch 1）、灵感库零黑屏与生视频封面缓存修复（Batch 2）及全站工作台首屏零 CLS 骨架化与视觉精修（Batch 3），未提交、未推送、未上线。
+
 2026-12-28 的 `t3/usage-logs-trim-keyset-pagination` 从 `main` 的 `de6de12262` 隔离实现 Batch 6A-1，未推送、未上线。
 
 2026-12-28，`t3/pool-budget-dbstats` 从 `main` 的 `de6de12262` 隔离实施 Batch 6A-2（P1-12），未推送、未上线。
@@ -246,6 +248,10 @@ Batch 6C 独立基线 `de6de12262`，本批提交涵盖上海控制协议、Gate
 
 ## 四、业务模块归属与解耦进度台账
 
+Batch 2 仅改 Core 的灵感库、会话清理、视频画廊及对应媒体读取策略。缓存分区、时限和撤销条件见[功能守卫 §4h 与本地整合](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md#4h-灵感与实测库library契约)。不改变生成、计费、授权或数据表。
+
+前端持久布局仅涉及 Core 的 Vue 客户端。路由选择和回退见[功能守卫 §4j](PROJECT_FEATURE_TREE_AND_GUARDRAILS.md#4j-前端持久布局与导航)，回归入口为 `PersistentAppShell.spec.ts`、`useAppShellHost.spec.ts`、`AppHeader.spec.ts`、`NavigationProgress.spec.ts`、`useRoutePrefetch.spec.ts` 和 `scrollBehavior.spec.ts`。
+
 用量日志留在 Core。管理端列表支持按 ID 或时间与 ID 降序续查，保留页码契约。验证见 `TestUsageLogsIndexTrimMigration`、`TestMigrationEmbeddedNonTransactionalIndexes`、`TestUsageLogRepositoryCursor*` 和 `TestUsageAdminList*`。用户端与统计路径不变。
 
 Core 负责 [Gateway 与 Worker 的连接池预算](../../deploy/README.md#gateway-and-worker-connection-budgets)。蓝绿复用与历史回退由 `deploy/tests/blue-green-external-runtime-mock-test.sh` 覆盖，Worker 由 `deploy/tests/phase4-blue-green-worker-test.sh` 覆盖。后端验证见 `TestLoadPoolConfigFromReleaseEnv` 和 `TestDBStatsSamplerDeltasAndShutdown`。未切流，不涉及 Ext 或数据库结构变更。
@@ -306,6 +312,9 @@ Core 在退款预占、捕获和释放的同一条钱包更新中显式标记版
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- Batch 2 待独立验收，关注重复切换频道、切号后缓存隔离、视频筛选切换与刷新撤权。
+- 前端导航 Batch 1 待独立验收，重点复核灵感库跨频道保留状态、独立页面布局及移动侧栏遮挡关系。
 
 - P1-11a 发布前排查活跃 `pg_dump` 和长事务，Gateway 上线后立即以同一镜像发布 Worker，按[恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)复核迁移集、索引和查询计划。
 - P1-12 待独立验收与发布授权。安装两份发布脚本和共享池校验脚本后，显式设置 Gateway 六项值。分批核对每个存活槽及 Worker 的实际连接数、DBStats 等待增量和同库余量，旧槽排空前不能假设已达到 `24+24+8=56`。

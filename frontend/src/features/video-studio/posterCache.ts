@@ -3,7 +3,7 @@ import { shallowRef } from 'vue'
 interface PosterEntry {
   readonly id: string
   readonly url: string
-  readonly expiresAt?: number
+  expiresAt?: number
   users: number
   revoked: boolean
   timer?: ReturnType<typeof setTimeout>
@@ -55,6 +55,28 @@ export function createVideoPosterCache() {
       revoke(entry)
     }
   }
+  function scheduleExpiry(entry: PosterEntry, expiresAt?: number) {
+    clearTimeout(entry.timer)
+    entry.expiresAt = expiresAt
+    if (expiresAt === undefined) return
+    const remaining = expiresAt - Date.now()
+    // Browsers clamp overflowing delays to a few milliseconds.
+    entry.timer = setTimeout(() => {
+      if (expiresAt > Date.now()) scheduleExpiry(entry, expiresAt)
+      else detach(entry)
+    }, Math.min(remaining, 2_147_483_647))
+  }
+  function updateExpiry(id: string, expiresAtISO?: string) {
+    const entry = current.get(id)
+    if (!entry) return false
+    const expiresAt = expiresAtISO === undefined ? entry.expiresAt : Date.parse(expiresAtISO)
+    if (expiresAt !== undefined && !(expiresAt > Date.now())) {
+      detach(entry)
+      return false
+    }
+    scheduleExpiry(entry, expiresAt)
+    return true
+  }
   function put(id: string, objectUrl: string, expiresAtISO?: string) {
     const expiresAt = expiresAtISO === undefined ? undefined : Date.parse(expiresAtISO)
     if (expiresAt !== undefined && (Number.isNaN(expiresAt) || expiresAt <= Date.now())) {
@@ -67,7 +89,7 @@ export function createVideoPosterCache() {
     current.set(id, entry)
     entries.add(entry)
     if (previous) detach(previous)
-    if (expiresAt !== undefined) entry.timer = setTimeout(() => detach(entry), expiresAt - Date.now())
+    scheduleExpiry(entry, expiresAt)
     version.value += 1
     return true
   }
@@ -81,7 +103,7 @@ export function createVideoPosterCache() {
     for (const entry of [...entries]) revoke(entry)
   }
 
-  return { url, retain, put, invalidate, dispose }
+  return { url, retain, put, updateExpiry, invalidate, dispose }
 }
 
 export type VideoPosterCache = ReturnType<typeof createVideoPosterCache>

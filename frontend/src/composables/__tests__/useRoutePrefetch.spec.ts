@@ -4,7 +4,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { RouteLocationNormalized, Router, RouteRecordNormalized } from 'vue-router'
 
-import { useRoutePrefetch, _adminPrefetchMap, _userPrefetchMap } from '../useRoutePrefetch'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { ensureRouteLocaleChunks } from '@/i18n'
+import { prefetchRouteTarget, useRoutePrefetch, _adminPrefetchMap, _userPrefetchMap } from '../useRoutePrefetch'
 
 // Mock 路由对象
 const createMockRoute = (path: string): RouteLocationNormalized => ({
@@ -240,5 +242,35 @@ describe('useRoutePrefetch', () => {
       // 没有 router，无法获取组件，所以不会预加载
       expect(prefetchedRoutes.value.size).toBe(0)
     })
+  })
+})
+
+vi.mock('@/i18n', () => ({ ensureRouteLocaleChunks: vi.fn().mockResolvedValue(undefined) }))
+
+describe('route intent prefetch', () => {
+  it('resolves query targets and dynamic Library records without navigating', async () => {
+    const load = vi.fn().mockResolvedValue({ default: {} })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/video-studio', component: load, meta: { requiresAuth: true } },
+        { path: '/library/:tab?', name: 'Library', component: load },
+        { path: '/image-studio', component: load },
+      ],
+    })
+    await prefetchRouteTarget(router, { path: '/video-studio', query: { mode: 'digital_human' } })
+    expect(ensureRouteLocaleChunks).toHaveBeenCalledWith('/video-studio', { requiresAuth: true })
+    await prefetchRouteTarget(router, '/library')
+    expect(ensureRouteLocaleChunks).toHaveBeenCalledWith('/library', {})
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(useRoutePrefetch(router)._getPrefetchConfig(router.resolve('/library/ads')).length).toBeGreaterThan(0)
+  })
+
+  it('keeps failed imports isolated from actual navigation', async () => {
+    const load = vi.fn().mockRejectedValue(new Error('offline'))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/assets', component: load }] })
+    await expect(prefetchRouteTarget(router, '/assets')).resolves.toBeUndefined()
+    expect(load).toHaveBeenCalledOnce()
   })
 })

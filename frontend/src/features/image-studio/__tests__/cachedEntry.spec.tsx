@@ -10,6 +10,25 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let cleanup = () => {}
 beforeEach(() => { sessionStorage.clear(); vi.clearAllMocks() })
 afterEach(() => cleanup())
+it('keeps model and gallery slots during the second loading stage', async () => {
+  vi.mocked(listKeys).mockImplementation(async (_signal, walletMode) => {
+    walletMode?.('on')
+    return []
+  })
+  vi.mocked(studioAPI).mockReturnValue({
+    models: vi.fn(() => new Promise(() => {})), tasks: vi.fn(() => new Promise(() => {})),
+    image: vi.fn(), thumbnail: vi.fn(), submit: vi.fn(), refreshPending: vi.fn(), items: vi.fn(), cancel: vi.fn(),
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  cleanup = () => { act(() => root.unmount()); host.remove() }
+  await act(async () => root.render(<Studio userId={3} />))
+  expect(host.querySelectorAll('.studio-model-skel .studio-parameters .studio-field')).toHaveLength(2)
+  expect(host.querySelectorAll('.studio-gallery .wb-skel-card')).toHaveLength(6)
+  expect(host.textContent).toContain('正在读取作品…')
+})
+
 it('opens a priced wallet catalogue for a logged-in user with no keys', async () => {
   vi.mocked(listKeys).mockImplementation(async (_signal, walletMode) => {
     walletMode?.('on')
@@ -60,4 +79,7 @@ it('renders cached choices before key/model requests resolve and removes them on
   expect(previous?.aborted).toBe(true)
   expect(host.textContent).not.toContain('cached-image')
   expect(host.textContent).toContain('正在读取可用模型')
+  expect(host.querySelectorAll('.wb-mode-tabs-skel .wb-mode-tab-skel')).toHaveLength(2)
+  expect(host.querySelector('.studio-composer .studio-model-skel')).not.toBeNull()
+  expect(host.querySelectorAll('.studio-gallery .wb-skel-card')).toHaveLength(6)
 })

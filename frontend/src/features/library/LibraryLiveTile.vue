@@ -20,9 +20,9 @@
       :fetchpriority="effectivePosterEager ? 'high' : 'auto'"
       decoding="async"
       class="live-tile-poster"
-      :class="{ 'is-ready': posterReady }"
+      :class="{ 'is-ready': posterReady, 'is-instant': posterInstant }"
       :style="mediaStyle"
-      @load="posterReady = true"
+      @load="onPosterLoad"
       @error="onPosterError"
     >
 
@@ -416,7 +416,7 @@ export function __resetLiveTileSchedulerForTest() {
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { apiClient } from '@/api/client'
+import { authedImage, fetchAuthedBlob, isDirectUrl, markImageLoaded, wasImageLoaded } from './mediaCache'
 
 const props = withDefaults(defineProps<{
   poster?: string
@@ -448,6 +448,7 @@ const videoRef = ref<HTMLVideoElement | null>(null)
 
 const posterToRender = ref('')
 const posterReady = ref(false)
+const posterInstant = ref(false)
 const posterFailed = ref(false)
 const usedPosterFallback = ref(false)
 
@@ -468,7 +469,6 @@ const hovered = ref(false)
 const wantPlay = ref(false)
 const warming = ref(false)
 
-let posterBlobUrl: string | null = null
 let videoBlobUrl: string | null = null
 let posterReqSeq = 0
 let videoReqSeq = 0
@@ -492,14 +492,17 @@ const videoVisible = computed(() => {
   return videoPlaying.value || wantPlay.value || !posterToRender.value || posterFailed.value
 })
 
-function isDirectUrl(value: string): boolean {
-  return /^(https?:\/\/|data:|blob:|\/api\/v1\/library\/showcase-thumb\/)/i.test(value)
+function onPosterLoad() {
+  posterReady.value = true
+  const source = (usedPosterFallback.value ? props.fallbackPoster : props.poster).trim()
+  if (isDirectUrl(source)) markImageLoaded(source)
 }
 
 function syncLoadedPosterState() {
   const img = posterImgRef.value
   if (img && img.complete && img.naturalWidth > 0) {
-    posterReady.value = true
+    posterInstant.value = true
+    onPosterLoad()
   }
 }
 
@@ -514,13 +517,6 @@ function clearTimers() {
   }
 }
 
-function revokePosterBlob() {
-  if (posterBlobUrl) {
-    URL.revokeObjectURL(posterBlobUrl)
-    posterBlobUrl = null
-  }
-}
-
 function revokeVideoBlob() {
   if (videoBlobUrl) {
     URL.revokeObjectURL(videoBlobUrl)
@@ -528,40 +524,27 @@ function revokeVideoBlob() {
   }
 }
 
-async function fetchAuthedBlob(url: string): Promise<string> {
-  const response = await apiClient.get<Blob>(url, {
-    baseURL: '',
-    responseType: 'blob',
-    timeout: 30_000,
-  })
-  return URL.createObjectURL(response.data)
-}
-
 async function syncPoster(value: string, isFallback = false) {
   const seq = ++posterReqSeq
-  revokePosterBlob()
   posterReady.value = false
+  posterInstant.value = false
   posterFailed.value = false
   posterToRender.value = ''
-  if (!isFallback) {
-    usedPosterFallback.value = false
-  }
+  if (!isFallback) usedPosterFallback.value = false
 
   const normalized = (value || '').trim()
   if (!normalized) return
-  if (isDirectUrl(normalized)) {
-    posterToRender.value = normalized
-    void nextTick(syncLoadedPosterState)
-    return
-  }
   try {
-    const blobUrl = await fetchAuthedBlob(normalized)
-    if (seq !== posterReqSeq) {
-      URL.revokeObjectURL(blobUrl)
-      return
+    const direct = isDirectUrl(normalized)
+    const source = direct ? normalized : authedImage(normalized)
+    if (typeof source === 'string') {
+      posterToRender.value = source
+      posterInstant.value = posterReady.value = !direct || wasImageLoaded(source)
+    } else {
+      const url = await source
+      if (seq !== posterReqSeq) return
+      posterToRender.value = url
     }
-    posterBlobUrl = blobUrl
-    posterToRender.value = blobUrl
     void nextTick(syncLoadedPosterState)
   } catch {
     if (seq === posterReqSeq) {
@@ -992,7 +975,6 @@ onBeforeUnmount(() => {
   retainObserver = null
   posterReqSeq += 1
   detachVideo()
-  revokePosterBlob()
   requestSchedule()
 })
 </script>
@@ -1030,6 +1012,11 @@ onBeforeUnmount(() => {
 }
 
 .live-tile-poster.is-ready {
+  opacity: 1;
+}
+
+.live-tile-poster.is-instant {
+  transition: none;
   opacity: 1;
 }
 

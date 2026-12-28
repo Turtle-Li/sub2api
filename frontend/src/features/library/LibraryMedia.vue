@@ -4,12 +4,13 @@
     <img
       v-if="kind === 'image' && srcToRender && !failed"
       :key="srcToRender"
+      ref="imgRef"
       :src="srcToRender"
       :alt="alt"
       :loading="eager ? 'eager' : 'lazy'"
       decoding="async"
       :style="mediaStyle"
-      :class="{ 'is-ready': imageReady }"
+      :class="{ 'is-ready': imageReady, 'is-instant': imageInstant }"
       @load="handleImageLoad"
       @error="handleMediaError"
     >
@@ -42,7 +43,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { apiClient } from '@/api/client'
+import { authedImage, fetchAuthedBlob, isDirectUrl, markImageLoaded, wasImageLoaded } from './mediaCache'
 
 type MediaKind = 'image' | 'video'
 type MediaFit = 'cover' | 'contain'
@@ -77,6 +78,8 @@ const props = withDefaults(defineProps<{
   preload: 'metadata',
 })
 
+const imgRef = ref<HTMLImageElement | null>(null)
+const imageInstant = ref(false)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const srcToRender = ref('')
 const posterToRender = ref('')
@@ -85,7 +88,6 @@ const imageReady = ref(false)
 const failed = ref(false)
 
 let objectUrl: string | null = null
-let posterObjectUrl: string | null = null
 let requestId = 0
 let posterRequestId = 0
 
@@ -100,26 +102,8 @@ function revokeMainUrl() {
   objectUrl = null
 }
 
-function revokePosterUrl() {
-  if (!posterObjectUrl) return
-  URL.revokeObjectURL(posterObjectUrl)
-  posterObjectUrl = null
-}
-
-function isDirectUrl(value: string): boolean {
-  return /^(https?:\/\/|data:|blob:)/i.test(value)
-}
-
-async function fetchAuthedBlob(url: string): Promise<string> {
-  const response = await apiClient.get<Blob>(url, {
-    baseURL: '',
-    responseType: 'blob',
-    timeout: 30_000,
-  })
-  return URL.createObjectURL(response.data)
-}
-
 function handleImageLoad() {
+  if (isDirectUrl(props.src.trim())) markImageLoaded(props.src.trim())
   imageReady.value = true
   failed.value = false
 }
@@ -134,25 +118,28 @@ async function loadSource(value: string) {
   revokeMainUrl()
   failed.value = false
   imageReady.value = false
+  imageInstant.value = false
   loading.value = false
   srcToRender.value = ''
 
   const normalized = (value || '').trim()
   if (!normalized) return
-  if (isDirectUrl(normalized)) {
-    srcToRender.value = normalized
-    return
-  }
-
-  loading.value = true
   try {
-    // Keep local-mode media behind the same JWT interceptor as the JSON API.
-    const nextUrl = await fetchAuthedBlob(normalized)
-    if (currentRequest !== requestId) {
-      URL.revokeObjectURL(nextUrl)
+    const image = props.kind === 'image'
+    const direct = isDirectUrl(normalized)
+    const source = direct ? normalized : image ? authedImage(normalized) : fetchAuthedBlob(normalized)
+    if (typeof source === 'string') {
+      srcToRender.value = source
+      imageInstant.value = imageReady.value = image && (!direct || wasImageLoaded(source))
       return
     }
-    objectUrl = nextUrl
+    loading.value = true
+    const nextUrl = await source
+    if (currentRequest !== requestId) {
+      if (!image) URL.revokeObjectURL(nextUrl)
+      return
+    }
+    if (!image) objectUrl = nextUrl
     srcToRender.value = nextUrl
   } catch {
     if (currentRequest === requestId) failed.value = true
@@ -163,24 +150,15 @@ async function loadSource(value: string) {
 
 async function loadPoster(value: string) {
   const currentRequest = ++posterRequestId
-  revokePosterUrl()
   posterToRender.value = ''
   const normalized = (value || '').trim()
   if (!normalized) return
-  if (isDirectUrl(normalized)) {
-    posterToRender.value = normalized
-    return
-  }
   try {
-    const nextUrl = await fetchAuthedBlob(normalized)
-    if (currentRequest !== posterRequestId) {
-      URL.revokeObjectURL(nextUrl)
-      return
-    }
-    posterObjectUrl = nextUrl
-    posterToRender.value = nextUrl
+    const source = isDirectUrl(normalized) ? normalized : authedImage(normalized)
+    const nextUrl = typeof source === 'string' ? source : await source
+    if (currentRequest === posterRequestId) posterToRender.value = nextUrl
   } catch {
-    // Poster failure is non-fatal; video itself still loads.
+    // Poster failure is non-fatal. The video itself still loads.
   }
 }
 
@@ -202,6 +180,13 @@ function seek(time: number): void {
 
 defineExpose({ videoRef, play, pause, seek })
 
+watch(imgRef, img => {
+  if (img && img.complete && img.naturalWidth > 0) {
+    imageInstant.value = true
+    handleImageLoad()
+  }
+}, { flush: 'post' })
+
 watch(() => [props.src, props.kind] as const, ([value]) => {
   void loadSource(value)
 }, { immediate: true })
@@ -214,7 +199,6 @@ onBeforeUnmount(() => {
   requestId += 1
   posterRequestId += 1
   revokeMainUrl()
-  revokePosterUrl()
 })
 </script>
 
@@ -240,6 +224,11 @@ onBeforeUnmount(() => {
 }
 
 .lib-media img.is-ready {
+  opacity: 1;
+}
+
+.lib-media img.is-instant {
+  transition: none;
   opacity: 1;
 }
 

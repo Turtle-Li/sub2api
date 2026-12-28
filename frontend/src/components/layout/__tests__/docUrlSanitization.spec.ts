@@ -16,7 +16,7 @@ describe('doc_url sanitization', () => {
   })
 
   it('AppHeader applies sanitizeUrl to docUrl', () => {
-    expect(headerSource).toContain('sanitizeUrl(appStore.docUrl)')
+    expect(headerSource).toContain("sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')")
   })
 
   it('HomeView imports sanitizeUrl', () => {

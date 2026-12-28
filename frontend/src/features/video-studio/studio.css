@@ -410,3 +410,22 @@ html:has(.video-studio dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .video-studio * { transition: none !important; animation: none !important; }
 }
+
+.vs-skel-fields { display: flex; flex-direction: column; gap: 14px; }
+.vs-skel-fields .vs-skel-model { height: 56px; }
+.vs-skel-fields .vs-skel-duration { height: 52px; }
+.vs-cards .wb-skel-cover { aspect-ratio: 7 / 4; }
+@media (prefers-reduced-motion: no-preference) {
+  .video-studio .vs-modes-leave-active {
+    overflow: hidden;
+    max-height: 148px;
+    transition: max-height .22s ease, padding-block .22s ease, margin-bottom .22s ease, opacity .15s ease;
+  }
+  .video-studio .vs-modes-leave-to {
+    max-height: 0;
+    padding-block: 0;
+    margin-bottom: -15px;
+    opacity: 0;
+    border-width: 0;
+  }
+}

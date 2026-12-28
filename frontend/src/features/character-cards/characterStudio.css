@@ -284,6 +284,10 @@
   gap: 8px;
 }
 
+.cc-quota-card .cc-quota-top-skel { width: 75%; height: 22px; }
+.cc-quota-card .cc-quota-bar-skel { height: 5px; }
+.cc-quota-card .cc-quota-meta-skel { width: 90%; height: 20px; }
+
 .cc-quota-top {
   display: flex;
   align-items: center;

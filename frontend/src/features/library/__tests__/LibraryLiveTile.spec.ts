@@ -267,6 +267,23 @@ describe('LibraryLiveTile scroll-instant scheduler v2', () => {
     expect(newTile.find('video').exists()).toBe(true)
   })
 
+  it('直链封面再次挂载首帧直接显示，浏览器已解码图片同样跳过渐入', async () => {
+    const props = { poster: 'https://cdn.example.test/instant.jpg' }
+    const first = mount(LibraryLiveTile, { props })
+    await first.get('img').trigger('load')
+    first.unmount()
+    const restored = mount(LibraryLiveTile, { props })
+    activeWrappers.push(restored)
+    expect(restored.get('img').classes()).toContain('is-instant')
+    expect(restored.find('.live-tile-skel').exists()).toBe(false)
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(100)
+    const cached = mount(LibraryLiveTile, { props: { poster: 'https://cdn.example.test/browser.jpg' } })
+    activeWrappers.push(cached)
+    await nextTick()
+    expect(cached.get('img').classes()).toContain('is-instant')
+  })
+
   it('renders same-origin showcase-thumb directly, marks cached images ready, and falls back on error', async () => {
     const wrapper = mount(LibraryLiveTile, {
       props: {

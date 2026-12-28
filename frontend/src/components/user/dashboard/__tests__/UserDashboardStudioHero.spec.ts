@@ -68,7 +68,7 @@ describe('UserDashboardStudioHero', () => {
     mockListLibraryItems.mockResolvedValue({ enabled: false, tab: 'skills', total: 0, page: 1, page_size: 4, has_more: false, items: [] })
   })
 
-  it('renders clean studio showcase and direct CLI/Team entries without placeholder command snippets', () => {
+  it('renders clean studio showcase and direct CLI/Team entries without placeholder command snippets', async () => {
     const wrapper = mount(UserDashboardStudioHero, {
       props: {
         stats: {
@@ -114,7 +114,9 @@ describe('UserDashboardStudioHero', () => {
     expect(playgroundImg.exists()).toBe(true)
     expect(playgroundImg.attributes('src')).toBe(BRAND_MEDIA.scenePlayground)
     expect(playgroundImg.attributes('src')).not.toBe(BRAND_MEDIA.sceneAudio)
-    // Library showcase stays hidden when disabled
+    expect(wrapper.findAll('[data-test="dashboard-library-showcase"] .grid[aria-hidden] > div')).toHaveLength(4)
+    await flushPromises()
+    // An explicit disablement removes the reserved section.
     expect(wrapper.find('[data-test="dashboard-library-showcase"]').exists()).toBe(false)
   })
 
