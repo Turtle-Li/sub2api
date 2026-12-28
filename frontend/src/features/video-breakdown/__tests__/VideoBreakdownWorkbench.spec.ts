@@ -83,6 +83,13 @@ function button(text: string) {
 }
 
 describe('Video breakdown workbench', () => {
+  it('reserves the topbar, upload panel and history while capabilities load', async () => {
+    get.mockReturnValueOnce(new Promise(() => {}))
+    await mountWorkbench()
+    expect(wrapper.findAll('.vb-topbar-actions .wb-skel')).toHaveLength(2)
+    expect(wrapper.find('.vb-workspace[role="status"] .vb-drop-skel').exists()).toBe(true)
+    expect(wrapper.findAll('.vb-recent-grid .wb-skel')).toHaveLength(3)
+  })
   it('loads capabilities, reads metadata locally and refreshes free quotes on model changes', async () => {
     await mountWorkbench()
     expect(get.mock.calls.map(([path]) => path)).toEqual([`${base}/capabilities`, `${base}/jobs`])

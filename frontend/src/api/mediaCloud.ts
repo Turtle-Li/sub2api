@@ -1,4 +1,9 @@
 import { apiClient } from './client'
+import { cloudUsage } from '@/features/studio-ui/sessionCache'
+
+export const readCachedCloudUsage = cloudUsage.read
+export const writeCachedCloudUsage = cloudUsage.write
+export const clearCachedCloudUsage = cloudUsage.clear
 
 export interface UserMediaCloudUsage {
   membership_level: number

@@ -109,3 +109,8 @@
   .mt-head h1 { font-size: 18px; }
   .media-tools .mt-guide-trigger { padding-inline: 8px; font-size: 12px; }
 }
+
+.mt-head .mt-summary-skel { width: min(100%, 246px); height: 26px; border-radius: 100px; }
+.mt-rail .mt-drop-skel { height: 130px; }
+.mt-frame-skel { display: grid; gap: 10px; }
+.mt-frame-skel > :last-child { height: clamp(260px, 42vh, 500px); }

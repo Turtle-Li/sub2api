@@ -36,17 +36,16 @@ let controller: AbortController | undefined
 let entered = false
 let release: () => void = () => {}
 
-const expiryValid = computed(() => {
-  if (props.job.poster_expires_at === undefined) return true
-  const expiresAt = Date.parse(props.job.poster_expires_at)
-  return !Number.isNaN(expiresAt) && expiresAt > Date.now()
-})
-const available = computed(() => props.job.status === 'completed' && props.job.has_poster === true && expiryValid.value)
-const url = computed(() => props.cache.url(props.job.id))
+function expiryValid() {
+  const expiry = props.job.poster_expires_at
+  return expiry === undefined || Date.parse(expiry) > Date.now()
+}
+const available = computed(() => props.job.status === 'completed' && props.job.has_poster === true && expiryValid())
+const url = computed(() => available.value ? props.cache.url(props.job.id) : '')
 const isDeliveryDelayed = computed(() => props.job.status !== 'completed' && props.job.status !== 'failed' && props.job.phase === 'delivery_delayed')
 const isArchiving = computed(() => props.job.status === 'running' && (props.job.phase === 'archiving' || props.job.phase === 'archived'))
 const isGeneratingStatus = computed(() => ['submitting', 'queued', 'running'].includes(props.job.status) && !isDeliveryDelayed.value)
-const showWave = computed(() => !url.value && !failure.value && (isGeneratingStatus.value || loading.value))
+const showWave = computed(() => !url.value && !failure.value && (isGeneratingStatus.value || loading.value || available.value))
 const waveMode = computed<GenerationWaveMode>(() => {
   if (props.job.status === 'queued') return 'queued'
   if (isGeneratingStatus.value) return 'running'
@@ -60,7 +59,7 @@ const placeholderTitle = computed(() => {
   if (failure.value === 'error') return '封面帧读取失败'
   if (failure.value === 'empty') return '暂无可用封面帧'
   if (url.value) return ''
-  if (loading.value) return '正在读取封面帧…'
+  if (loading.value || available.value) return '正在读取封面帧…'
   if (props.job.status === 'completed') return '历史成片暂无封面'
   if (isDeliveryDelayed.value) return '成片归档延迟（未扣款）'
   if (isArchiving.value) return '视频已生成，正在归档'
@@ -70,6 +69,7 @@ const placeholderDetail = computed(() => {
   if (failure.value === 'unauthorized') return '当前登录或原任务授权已失效'
   if (failure.value === 'expired') return '封面有效期已结束，可手动尝试播放'
   if (failure.value === 'decode' || failure.value === 'error') return '可手动刷新重试，不会自动重复请求'
+  if (!failure.value && (loading.value || available.value)) return ''
   if (props.job.status === 'completed') return '仍可手动加载播放'
   if (isDeliveryDelayed.value) return '已生成待恢复，请稍后查询原任务，切勿重发'
   if (isArchiving.value) return '正在保存成片至云端，请稍候，切勿重发'
@@ -86,6 +86,11 @@ function resetRead() {
 }
 async function load(force = false) {
   if (!available.value || controller || (!force && url.value)) return
+  if (!expiryValid()) {
+    failure.value = 'expired'
+    props.cache.invalidate(props.job.id)
+    return
+  }
   const job = props.job
   const read = new AbortController()
   controller = read; loading.value = true; failure.value = ''
@@ -93,7 +98,7 @@ async function load(force = false) {
     const blob = await videoStudio.poster(job.id, read.signal)
     if (read.signal.aborted) return
     const objectUrl = URL.createObjectURL(blob)
-    if (!props.cache.put(job.id, objectUrl, job.poster_expires_at)) failure.value = 'expired'
+    if (!props.cache.put(job.id, objectUrl, props.job.poster_expires_at)) failure.value = 'expired'
   } catch (cause) {
     if (read.signal.aborted) return
     const error = cause as { status?: number; response?: { status?: number } } | null
@@ -111,17 +116,18 @@ async function load(force = false) {
 }
 function observe() {
   if (!root.value) return
-  if (props.job.status === 'completed' && props.job.has_poster === true && !expiryValid.value) {
+  if (props.job.status === 'completed' && props.job.has_poster === true && !expiryValid()) {
     failure.value = 'expired'; props.cache.invalidate(props.job.id); return
   }
   if (!available.value) return
   if (typeof IntersectionObserver === 'undefined') { entered = true; void load(); return }
-  observer = new IntersectionObserver(entries => {
-    if (!entries.some(entry => entry.isIntersecting)) return
+  const pendingObserver = new IntersectionObserver(entries => {
+    if (observer !== pendingObserver || !entries.some(entry => entry.isIntersecting)) return
     observer?.disconnect(); observer = undefined
     entered = true
     void load()
   }, { rootMargin: '240px 0px', threshold: 0.01 })
+  observer = pendingObserver
   observer.observe(root.value)
 }
 function decodeFailed() {
@@ -139,21 +145,27 @@ watch(url, (current, previous) => {
 }, { flush: 'post', immediate: true })
 watch(() => [props.job.id, props.job.status, props.job.has_poster, props.job.poster_expires_at] as const, (current, previous) => {
   if (previous && current.every((value, index) => value === previous[index])) return
+  if (previous?.[0] === current[0] && previous[1] === 'completed' && previous[2] && available.value) {
+    // Polling can return the same deadline with different sub-millisecond precision.
+    if (url.value) props.cache.updateExpiry(current[0], current[3])
+    if (failure.value !== 'expired' || controller || url.value) return
+  }
   if (previous?.[0] && previous[0] !== current[0]) {
     props.cache.invalidate(previous[0])
     sawGenerating.value = ['submitting', 'queued', 'running'].includes(current[1])
   } else if (['submitting', 'queued', 'running'].includes(current[1])) {
     sawGenerating.value = true
   }
-  if (previous && previous[0] === current[0] && previous.slice(1).some((value, index) => value !== current[index + 1])) props.cache.invalidate(current[0])
+  if (previous?.[0] === current[0] && (previous[1] !== current[1] || !available.value)) {
+    props.cache.invalidate(current[0])
+  }
   resetRead()
   observe()
 })
 watch(() => props.revision, () => {
-  if (!entered || !available.value) return
-  controller?.abort(); controller = undefined
+  if ((!entered && !url.value) || !available.value || controller) return
   void load(true)
 })
 onMounted(observe)
-onBeforeUnmount(() => { resetRead(); props.cache.invalidate(props.job.id); release() })
+onBeforeUnmount(() => { resetRead(); release() })
 </script>

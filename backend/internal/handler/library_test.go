@@ -21,6 +21,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLibraryLocalMediaCacheHeaders(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "content"), 0700))
+	h := NewLibraryHandler(service.NewLibraryService(&config.Config{Library: config.LibraryConfig{Enabled: true, LocalDir: root}}))
+	r := gin.New()
+	r.GET("/media/*filepath", h.Media)
+	for _, tc := range []struct {
+		extensions string
+		cache      string
+	}{
+		{"jpg JPEG png webp avif gif mp4 webm m4a mp3", "private, max-age=300"},
+		{"html svg js md json pdf jpg.html unknown", "private, no-store"},
+	} {
+		for _, ext := range strings.Fields(tc.extensions) {
+			t.Run(ext, func(t *testing.T) {
+				name := "sample." + ext
+				require.NoError(t, os.WriteFile(filepath.Join(root, "content", name), []byte("fixture"), 0600))
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/media/"+name, nil))
+				require.Equal(t, http.StatusOK, w.Code)
+				require.Equal(t, tc.cache, w.Header().Get("Cache-Control"))
+				require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+				require.Contains(t, w.Header().Get("Content-Security-Policy"), "sandbox; default-src 'none'")
+				if tc.cache == "private, max-age=300" {
+					require.Contains(t, w.Header().Values("Vary"), "Authorization")
+				}
+			})
+		}
+	}
+}
+
 func TestLibrarySelectLibraryAISearchModel(t *testing.T) {
 	for _, tc := range []struct{ ids, defaultID, want string }{
 		{"gpt-6.3-astra gpt-5.4-nano gpt-5.4-mini gpt-6.1-terra gpt-6-luna", "gpt-6.3-astra", "gpt-6-luna"},

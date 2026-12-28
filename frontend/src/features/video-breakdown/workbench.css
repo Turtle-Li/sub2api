@@ -2486,3 +2486,9 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.vb-topbar-actions .wb-skel { width: 86px; height: 34px; border-radius: 9px; }
+.vb-topbar-actions .wb-skel:last-child { width: 128px; border-radius: 999px; }
+.vb-rail .vb-drop-skel { height: 150px; }
+.vb-empty .vb-art-skel { width: 96px; height: 68px; }
+.vb-recent-grid > .wb-skel { height: 96px; }

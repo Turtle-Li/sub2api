@@ -739,6 +739,10 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
 }
 
 /* ============ Studio Top Navigation & Redesigned Right Utility Cluster ============ */
+.us-top-sections {
+  container: top-sections / inline-size;
+}
+
 .us-top-nav {
   display: inline-flex;
   align-items: center;
@@ -779,6 +783,51 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
   height: 2px;
   border-radius: 999px;
   background: linear-gradient(90deg, #a78bfa 0%, #38bdf8 100%);
+}
+
+/* Reserve room for the balance, badges and optional subscription controls. */
+@container top-sections (max-width: 960px) {
+  .us-top-nav-item {
+    padding-inline: 0.5rem;
+  }
+
+  .us-top-brand {
+    display: none;
+  }
+}
+
+@container top-sections (max-width: 760px) {
+  .us-top-nav {
+    gap: 0;
+    margin-inline-start: -0.75rem;
+  }
+
+  .us-top-nav-item {
+    font-size: 0.75rem;
+    padding-inline: 0.3rem;
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .us-top-utilities {
+    gap: 0.375rem;
+  }
+
+  .us-top-utilities .us-cli-cta {
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .us-top-utilities .us-cli-cta span {
+    display: none;
+  }
+
+  .us-top-utilities .us-studio-sub button > div,
+  .us-top-utilities .us-credit-dock > div:first-child > svg {
+    display: none;
+  }
 }
 
 /* Compact Studio Header CLI Direct Entry */
@@ -917,24 +966,320 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
   align-items: center;
 }
 
+.us-top-nav-item:active {
+  transform: scale(0.975);
+}
+
+@keyframes us-submenu-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .us-top-submenu {
-  background-color: #161b28;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  max-height: calc(100dvh - var(--us-header-height, 64px) - 1rem);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--us-bg-rail) 25%, var(--us-bg-elevated));
+  backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--us-border-strong);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.48), var(--us-specular);
+  transform-origin: top left;
+  animation: us-submenu-pop-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .us-top-submenu {
+    animation: none;
+  }
+}
+
+.us-top-submenu-mega {
+  display: grid;
+  width: 576px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.92fr);
+  gap: 0.625rem;
+  padding: 0.625rem;
+}
+
+.us-top-submenu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.us-top-submenu-group + .us-top-submenu-group {
+  border-inline-start: 1px solid var(--us-border-subtle);
+  padding-inline-start: 0.625rem;
+}
+
+.us-top-submenu-group h3 {
+  padding: 0.35rem 0.65rem 0.3rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--us-text-muted);
+}
+
+.us-top-submenu-row {
+  position: relative;
 }
 
 .us-top-submenu-item {
   display: block;
-  padding: 0.55rem 0.75rem;
+  padding: 0.55rem 0.7rem;
   border-radius: 0.75rem;
-  color: #d4d9e6;
-  transition: background-color 140ms ease, color 140ms ease;
+  color: var(--us-text-primary);
+  line-height: 1.25;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.us-top-submenu-item.has-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.us-top-submenu-row.has-shortcut .us-top-submenu-head {
+  padding-inline-end: 6.2rem;
+}
+
+.us-top-submenu-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-top: 1px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--us-text-secondary);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, background-color 150ms ease;
+}
+
+.us-top-submenu-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.us-top-submenu-icon.is-teal {
+  color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.12);
+  border-color: rgba(45, 212, 191, 0.24);
+}
+
+.us-top-submenu-icon.is-sky {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.24);
+}
+
+.us-top-submenu-icon.is-amber {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.24);
+}
+
+.us-top-submenu-icon.is-violet {
+  color: #a78bfa;
+  background: rgba(167, 139, 250, 0.13);
+  border-color: rgba(167, 139, 250, 0.26);
+}
+
+.us-top-submenu-icon.is-emerald {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.24);
+}
+
+.us-top-submenu-icon.is-rose {
+  color: #f472b6;
+  background: rgba(244, 114, 182, 0.12);
+  border-color: rgba(244, 114, 182, 0.24);
+}
+
+.us-top-submenu-item:hover .us-top-submenu-icon,
+.us-top-submenu-item.is-active .us-top-submenu-icon {
+  transform: scale(1.04);
+}
+
+.us-top-submenu-body {
+  flex: 1;
+  min-width: 0;
+  display: block;
+}
+
+.us-top-submenu-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.us-top-submenu-desc {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--us-text-secondary);
+}
+
+.us-top-submenu-shortcut {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.65rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--us-border-accent);
+  color: var(--us-accent);
+  background: var(--us-accent-soft);
+  font-size: 10.5px;
+  line-height: 1.35;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.us-top-submenu-foot {
+  margin-top: auto;
+  padding: 0.7rem 0.75rem;
+  border-radius: 0.85rem;
+  border: 1px solid var(--us-border-subtle);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.09) 0%, rgba(45, 212, 191, 0.06) 100%);
+}
+
+.us-top-submenu-foot-copy strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--us-text-primary);
+}
+
+.us-top-submenu-foot-copy span {
+  display: block;
+  margin-top: 0.18rem;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--us-text-secondary);
+}
+
+.us-top-submenu-foot-links {
+  margin-top: 0.55rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.us-top-submenu-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--us-border-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--us-text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.us-top-submenu-chip:hover {
+  border-color: var(--us-border-accent);
+  background: var(--us-accent-soft);
+  color: var(--us-text-primary);
 }
 
 .us-top-submenu-item:hover,
-.us-top-submenu-item.is-active {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+.us-top-submenu-item.is-active,
+.us-top-submenu-item:focus-visible {
+  background: var(--us-bg-surface-hover);
+}
+
+.us-top-submenu-shortcut:hover {
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--us-accent-soft) 140%, transparent);
+}
+
+.us-top-nav a:focus-visible {
+  outline: 2px solid var(--us-accent);
+  outline-offset: -2px;
+}
+
+[data-user-theme='light'] .us-top-submenu {
+  --us-accent: #5144bb;
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.14), var(--us-specular);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-teal {
+  color: #0d9488;
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-sky {
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-amber {
+  color: #b45309;
+  background: rgba(180, 83, 9, 0.1);
+  border-color: rgba(180, 83, 9, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-violet {
+  color: #6d28d9;
+  background: rgba(109, 40, 217, 0.1);
+  border-color: rgba(109, 40, 217, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-emerald {
+  color: #059669;
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-icon.is-rose {
+  color: #be185d;
+  background: rgba(190, 24, 93, 0.1);
+  border-color: rgba(190, 24, 93, 0.22);
+}
+
+[data-user-theme='light'] .us-top-submenu-foot {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.06) 0%, rgba(13, 148, 136, 0.05) 100%);
+}
+
+[data-user-theme='light'] .us-top-submenu-chip {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+[data-user-theme='light'] .us-top-badge {
+  color: #047857;
+}
+
+[data-user-theme='light'] .us-top-utilities :is(.us-top-amount, .us-studio-bell > button) {
+  color: var(--us-text-primary);
+}
+
+[data-user-theme='light'] .us-credit-dock {
+  border-color: var(--us-border-strong);
+  background: var(--us-bg-surface);
+}
+
+[data-user-theme='light'] .us-top-nav-item {
+  color: var(--us-text-secondary);
+}
+
+[data-user-theme='light'] .us-top-nav-item:is(:hover, .is-active) {
+  color: var(--us-text-primary);
+  background: var(--us-accent-soft);
 }
 
 /* Keep user desktop header ultra-clean: secondary links live in top nav submenus (CLI stays prominent in top-right) */

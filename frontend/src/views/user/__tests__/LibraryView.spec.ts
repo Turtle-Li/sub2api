@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { nextTick, reactive } from 'vue'
 import LibraryView from '../LibraryView.vue'
+import { clearLibraryListCache } from '@/features/library/listCache'
 import type {
   LibraryDetail,
   LibraryItem,
@@ -191,6 +192,7 @@ describe('LibraryView', () => {
   })
 
   beforeEach(() => {
+    clearLibraryListCache()
     vi.clearAllMocks()
     mockRoute.params.tab = 'skills'
     mockRoute.query = {}
@@ -232,6 +234,70 @@ describe('LibraryView', () => {
 
     // No manual "加载更多" button exists (uses automatic infinite scroll)
     expect(wrapper.text()).not.toContain('加载更多')
+  })
+
+  it('命中频道同步恢复，软过期静默刷新，回到页面保留计数和卡片', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const wrapper = mountLibrary()
+      await flushPromises()
+      const tabs = wrapper.findAll('.lib-channel-btn')
+      const count = tabs[0].get('.lib-channel-count').text()
+      await tabs[1].trigger('click')
+      await flushPromises()
+      await tabs[0].trigger('click')
+      expect(wrapper.find('.lib-skel-wrap').exists()).toBe(false)
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+      expect(mockListLibraryItems).toHaveBeenCalledTimes(2)
+      await tabs[1].trigger('click')
+      clock.mockReturnValue(now + 46_000)
+      let finish!: (page: LibraryPage) => void
+      mockListLibraryItems.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await tabs[0].trigger('click')
+      expect(mockListLibraryItems).toHaveBeenCalledTimes(3)
+      expect(wrapper.find('.lib-skel-wrap').exists()).toBe(false)
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+      finish({ enabled: true, tab: 'skills', total: 1, page: 1, page_size: 24, has_more: false, items: sampleSkills.slice(0, 1) })
+      await flushPromises()
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(1)
+      wrapper.unmount()
+      mockGetLibraryMeta.mockRejectedValueOnce(new Error('offline'))
+      const restored = mountLibrary()
+      await nextTick()
+      expect(restored.get('.lib-channel-count').text()).toBe(count)
+      expect(restored.findAll('.lib-skills-grid .lib-cd')).toHaveLength(1)
+      expect(mockListLibraryItems).toHaveBeenCalledTimes(3)
+      expect(mockGetLibraryMeta).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('后台重验失败时保留可见内容，过期后再切回展示骨架', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const wrapper = mountLibrary()
+      await flushPromises()
+      const tabs = wrapper.findAll('.lib-channel-btn')
+      await tabs[1].trigger('click')
+      await flushPromises()
+      clock.mockReturnValue(now + 46_000)
+      mockListLibraryItems.mockRejectedValueOnce(new Error('offline'))
+      await tabs[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain('offline')
+      await tabs[1].trigger('click')
+      await flushPromises()
+      clock.mockReturnValue(now + 180_000)
+      mockListLibraryItems.mockImplementationOnce(() => new Promise(() => {}))
+      await tabs[0].trigger('click')
+      expect(wrapper.find('.lib-skel-wrap').exists()).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('clears stale items immediately when switching tabs to prevent mismatched fallback flashes', async () => {
@@ -370,6 +436,23 @@ describe('LibraryView', () => {
       )
       expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(3)
       expect(wrapper.text()).toContain('Page2 Skill')
+      const tabs = wrapper.findAll('.lib-channel-btn')
+      await tabs[1].trigger('click')
+      await flushPromises()
+      await tabs[0].trigger('click')
+      expect(wrapper.text()).toContain('Page2 Skill')
+      expect(mockListLibraryItems).toHaveBeenCalledTimes(3)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 46_000)
+      try {
+        await tabs[1].trigger('click')
+        await flushPromises()
+        await tabs[0].trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain('Page2 Skill')
+        expect(mockListLibraryItems.mock.calls.filter(([params]) => (params as { page: number }).page === 2)).toHaveLength(1)
+      } finally {
+        clock.mockRestore()
+      }
     } finally {
       globalThis.IntersectionObserver = originalIO
     }

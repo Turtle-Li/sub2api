@@ -156,6 +156,9 @@ sub2api-src/
 
 ### 4h. 灵感与实测库（`/library`）契约
 
+- 频道切换使用 `features/library/listCache.ts` 会话内存缓存，按用户、频道、筛选、排序和每页条数分区，最多 40 条，45 秒后静默重验，180 秒失效。追加页合并去重，首屏重验未变时保留已加载页。用户独立的 `meta` 同样保存 180 秒，返回页面时后台刷新。不缓存 AI 推荐结果。
+- `mediaCache.ts` 只记住最近 800 个成功加载的直链地址，共享最多 120 个按用户和路径分区的鉴权静态图 ObjectURL。账号变化、登出和跨标签页会话失效都清空列表和图片缓存，驱逐和清空时回收图片，视频随组件分离回收。仅本地 `LibraryHandler.Media` 的 jpg、jpeg、png、webp、avif、gif、mp4、webm、m4a、mp3 可用 `private, max-age=300` 且按 Authorization 区分，其他文件仍为 `private, no-store`，全部保留 sandbox 与 nosniff。
+
 - 强制登录门禁与公开预览白名单：Web 路由 `/library/:tab(skills|ads|aso|playbooks|directions)?`（`meta.requiresAuth: true`）与后端 `GET /api/v1/library/{meta,items,items/:id}`、`POST /api/v1/library/recommend`（每用户 12 次/分钟滑动窗口、8 KiB 请求体上限）均要求用户 JWT；CLI 路由 `GET /api/v1/cli/v1/library/{meta,items,items/:id}` 仅要求 `useraccess.AccountRead` 只读权限，绝不触发计费/钱包写操作。公开首页展示通过 `GET /api/v1/library/preview`（IP 限流 + `public, max-age=120, stale-while-revalidate=600` + 启动异步预热与 SWR 快照无阻塞刷新）每频道最多返回 4 张严格白名单预览卡（仅公开 CDN 缩略图与精简摘要，严禁暴露 `handoff`、安装命令、完整报告或本地受保护媒体路径）；并配套同源无广告词白名单缩略图缓存端点 `GET /api/v1/library/showcase-thumb/:token`（确定性 16 位 hex token、上限 64 条、单图 512 KiB、仅放行 `image/*`、禁止跟随重定向、`immutable` 缓存），为每张公开预览卡下发 `safe_thumb_url` / `safe_thumb_urls` 以规避 `/ads/` 路径被浏览器广告拦截器误杀并加速首屏展示。
 - 零硬编码存储域名：`LIBRARY_ENABLED=false` 默认关闭；通过 `LIBRARY_CATALOG_BASE_URL`、`LIBRARY_MEDIA_BASE_URL`、`LIBRARY_LOCAL_DIR`、`LIBRARY_CACHE_TTL_SECONDS`（默认 300）、`LIBRARY_HTTP_TIMEOUT_SEC`（默认 15）及可选 AI 重排项 `LIBRARY_RECOMMEND_API_URL` / `LIBRARY_RECOMMEND_API_KEY`（`json:"-"`，不入日志/透传）/ `LIBRARY_RECOMMEND_MODEL` 注入。严禁在源码、默认值或测试中硬编码生产 R2 域名或桶名（受 `TestArchitectureGuardNoHardcodedProdStorageHosts` 守卫）。生产蓝绿发布通过 `SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS` 放行 `LIBRARY_*` 非敏感命名空间，但明确禁止透传 `LIBRARY_LOCAL_DIR` 或任何密钥变量。仅本地目录模式暴露鉴权只读媒体预览 `/api/v1/library/media/*filepath`（严格防路径穿越与符号链接逃逸，响应附加 `Content-Security-Policy: sandbox`）。
 - 请求、搜索、推荐与缓存边界：规范 ID 严格匹配 `^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$`；`/meta` 返回各频道 `facets`、`facet_counts`（12 类分面计数，按计数降序 + 字典序）及用户只读 `ai_search` 状态（`MetaWithDirector` 浅拷贝不污染缓存、不触发扣费）；`/items` 支持跨字段中英文多词 AND 搜索（标点/空格分词）与筛选/排序参数（`category`、`badge`、`verdict`、`tier`、`kind`、`style_tier`、`platform`、`track`、`tone`、`fit_tag`、`grade`、`domain_tag`、`has_video`、`q`、`sort=stars|plays|days|rev|dl|rat|video_first`），排序仅操作私有拷贝切片、严禁污染缓存原序；`POST /api/v1/library/recommend` 支持全部 10 个结构化筛选参数并在评分/召回前先过滤候选集（筛选子集 0 命中时直接返回空结果与提示，绝不查钱包、不调 AI、零扣费），默认 `use_ai=false` 走免费本地匹配，仅在用户显式传 `use_ai=true` 时经 `RecommendWithDirector` 复用 AI 导演 `canvas_director_wallet` 专用内部 API-Key 账号池（优先 `gpt-6-luna → gpt-6.1-terra → luna/terra → mini → sol → 默认模型`，永久余额单账本扣费、不允许多渠道重复扣费重试、余额不足或上游失败自动返回 HTTP 200 免费匹配与脱敏中文提示）；目录单响应上限 16 MiB、Markdown 正文上限 1 MiB；缓存击穿由 singleflight 防护；错误响应不泄露上游诊断信息。
@@ -172,12 +175,17 @@ sub2api-src/
 - 同前缀默认 `MAX_VIDEO_BYTES=104857600`、`MAX_DURATION_SECONDS=180`、`MAX_CONCURRENT=2`、`MAX_QUEUE=8`（进程内）、`USE_MEDIA_TOOLS_ASR=true`、`DAILY_LIMIT=20`（北京时间零点重置）、`PER_MINUTE_LIMIT=4`、`JOB_TTL_MINUTES=120`。`video_breakdown:` Redis 键按用户隔离，原子预占、失败只退日额度；无 Redis 客户端时才走进程内存，Redis 故障不绕过配额。队列不持久化；滚动更新前排空任务。CLI 本地上传上限 128 MiB；`analyze --dry-run` 不上传，`--out` 隐含等待。
 - `POST /jobs/:id/clone-plan`（CanvasDirector）按 `faithful|organic|paid` 与当前用户可见视频目录给出参考建议，不生成、不提交扣费。`POST /jobs/:id/to-canvas`（CanvasWrite）要求画布开关开启；可选 `board_id,title,clone_plan` 或 `shots`。复用 graph_version=4 分镜编译器，按每组最多 8 镜分组，一次 Create 或带 revision 的 Save。时长、画幅与首帧、视频指令写入草稿 prompt，旁白独立；不绑定未经校验的媒体。仍受画布 160 节点、512 KiB、提示词 4000 字、旁白 600 字等限制。
 
+### 4j. 前端持久布局与导航
+
+`frontend/src/App.vue` 按 `composables/useAppShellHost.ts` 选择布局。已登录的显式认证路由与内嵌模型广场复用 `components/layout/PersistentAppShell.vue`。公开页、独立授权及支付页、团队加入页和桌面控制台自行管理布局。视图保留原有 `AppLayout`，有宿主时仅同步 `compact` 并渲染插槽。
+
 ## 三、「改什么必须同步检查什么」防踩坑联动矩阵
 
 每次准备改代码、加新功能或做发布前，按改动类型对照下表逐项核对，避免撞上隐藏限制：
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| 前端路由与顶栏 | 新增独立认证页面时核对 `shouldUsePersistentAppShell`。工坊分组与 `tab.children` 须同步，预加载只加载组件与语言包。 | 双层导航、提醒计数遗漏或预加载触发业务逻辑 |
 | 管理端用量列表与索引 | `GET /api/v1/admin/usage` 的游标必须匹配降序键。ID 排序只传正数 `before_id`，时间排序还须传 RFC3339 或 RFC3339Nano 的 `before_created_at`。游标与 `page > 1`、升序或其他排序互斥。Gateway 迁移后须立即以同镜像发布 Worker，见[索引恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)。 | 同一时间戳跨页漏行，或 Worker 在迁移集校验时拒绝启动。 |
 | Gateway / Worker 池预算 | 蓝绿、Worker 和 `sub2api-pool-contract.sh` 通过安装器一起更新。六个受管键直接配置，禁止进入 passthrough 或外部依赖文件。生产严禁手改 `/etc/sub2api-candidate-app.env`。核对所有存活槽的实际值和每分钟 DBStats。 | Worker 误继承大池、复用过期候选或叠加排空槽耗尽共享 PG 连接。 |
 | 上海批图与视频归档 | **先编译部署并验证上海 `image-delivery`，再蓝绿发布东京 Core 并同步发布 Worker**。仅 Gateway 的 `BatchImageWorkerRuntime` 在共享工作门控下认领清理。视频租约持有者先落尝试键，再查 HEAD 和魔数。 | 旧版 404/405 被误认成删除成功、抢删在途图或重复拉取成片。 |
@@ -222,6 +230,10 @@ sub2api-src/
 > 说明：凡**已彻底清理**的项标记为 `✅ 已清理`；凡**待后续排期重构/修复**的真暗雷按 `High / Medium / Low` 登记精确 `file:line`，供后续立项逐个拔除；凡属于**有意保留的安全护栏**则标注“保留为文档检查项”。
 
 ### 本地整合（2026-12-28，未发布）
+
+- 生视频真实帧归 `VideoGallery` 管理，切换筛选仅释放组件引用。列表批量查询 Redis 长度上限为 600ms。未检出封面时仅沿用同一任务尚有效的已验证帧，禁止延长读取期限。仅更新时间不打断在途读取，刷新时保留旧帧，状态失效、到期、解码失败和封面接口返回 401/403/404/410 立即撤图，画廊卸载统一回收。视频私有封面接口仍为 `private, no-store`。
+
+- 前端导航 Batch 1 维持灵感库频道共用 `Library` 实例，查询参数变化保留滚动位置，历史位置优先。筛选栏位于页头下方 8px，层级依次为筛选栏 20、页头 40、移动遮罩 44、侧栏 45、全屏弹窗 50 以上。
 
 - **P1-11a 用量日志**。无游标时保留页码、精确计数和原有快速分页策略。管理端省略 `sort_by` 时沿用 `created_at DESC, id DESC`，单传 `before_id` 时选用 `id DESC`。显式 `sort_by=` 或 `sort_by=id` 只接受 ID，显式 `sort_by=created_at` 续查必须成对传参。非法组合返回 400。只在可续查且有下一页时返回末条记录的 `next_cursor`，沿用筛选和排序，续查省略页码或传 1。游标模式即使传 `exact_total=true` 也仅取 `LIMIT + 1`，跳过计数和偏移，`total` 表示游标之后的匹配数，有下一页时用 `total_is_lower_bound=true` 标记下界。用户端、统计和趋势接口不接收该游标。
 - `fork_202612281330` 仅并发删除 [6 个指定索引](USAGE_LOGS_INDEX_TRIM_20261228.md)，保留 `idx_usage_logs_effective_upstream_model_created` 和 `idx_usage_logs_subscription_id`。校验器按命令前缀区分建索引与删索引，合并上游时须保留对名称含 `created` 的删除语句的回归覆盖。

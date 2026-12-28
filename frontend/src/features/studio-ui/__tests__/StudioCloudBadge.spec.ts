@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import StudioCloudBadge from '../StudioCloudBadge.vue'
-import { formatStorageBytes, formatStorageQuotaMB, mediaCloudAPI, mediaCloudUsagePercent } from '@/api/mediaCloud'
+import { clearCachedCloudUsage, formatStorageBytes, formatStorageQuotaMB, mediaCloudAPI, mediaCloudUsagePercent } from '@/api/mediaCloud'
 
 describe('mediaCloud formatting helpers', () => {
   it('formats byte sizes and quota MB cleanly', () => {
@@ -18,6 +18,7 @@ describe('mediaCloud formatting helpers', () => {
 describe('StudioCloudBadge', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    clearCachedCloudUsage()
   })
 
   it('renders compact quota pill and expands breakdown popover on click', async () => {
@@ -38,6 +39,8 @@ describe('StudioCloudBadge', () => {
       props: { userId: 7 },
       global: { stubs: { RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
     })
+    expect(wrapper.get('.wb-skel-pill').attributes('aria-hidden')).toBe('true')
+    expect(wrapper.find('button').exists()).toBe(false)
     await flushPromises()
 
     const pill = wrapper.get('button.studio-cloud-pill')
@@ -52,6 +55,15 @@ describe('StudioCloudBadge', () => {
     expect(dialog.text()).toContain('14 组')
     expect(dialog.text()).toContain('6 条')
     expect(dialog.text()).toContain('升级会员扩容')
+    wrapper.unmount()
+    vi.mocked(mediaCloudAPI.usage).mockReturnValue(new Promise(() => {}))
+    const next = mount(StudioCloudBadge, { props: { userId: 7 } })
+    expect(next.text()).toContain('1.7 GB / 2 GB')
+    expect(mediaCloudAPI.usage).toHaveBeenCalledTimes(3)
+    await next.setProps({ userId: 8 })
+    expect(next.find('.wb-skel-pill').exists()).toBe(true)
+    expect(next.text()).not.toContain('1.7 GB')
+    next.unmount()
   })
 
   it('stays hidden cleanly when endpoint is unavailable', async () => {

@@ -187,6 +187,7 @@ function exportSrt() {
           ? t('mediaTools.quotaWithUpscale', { image: count(quota.image), upscale: count(quota.upscale), stt: count(quota.stt) })
           : t('mediaTools.quota', { image: count(quota.image), stt: count(quota.stt) }) }}
       </span>
+      <span v-else-if="!quota && loading" class="mt-summary-skel wb-skel" aria-hidden="true" />
       <MediaToolsGuide />
     </header>
     <div v-if="!source" class="mt-nav">
@@ -199,7 +200,22 @@ function exportSrt() {
       {{ t(`mediaTools.${issue}`) }}
       <button v-if="!busy" :disabled="loading" @click="initialize">{{ t('mediaTools.retry') }}</button>
     </div>
-    <div v-if="!quota && loading" class="mt-loading" role="status">{{ t('mediaTools.loading') }}</div>
+    <div v-if="!quota && loading" class="mt-workspace" role="status">
+      <span class="sr-only">{{ t('mediaTools.loading') }}</span>
+      <div class="mt-panel mt-rail" aria-hidden="true">
+        <span v-if="!source" class="wb-skel mt-drop-skel" />
+        <span class="wb-skel wb-skel-line" /><span class="wb-skel" />
+        <span class="wb-skel wb-skel-line" /><span class="wb-skel" />
+      </div>
+      <div class="mt-panel mt-stage" aria-hidden="true">
+        <span class="wb-skel wb-skel-line" />
+        <div class="mt-pair">
+          <div v-for="n in 2" :key="n" class="mt-frame-skel">
+            <span class="wb-skel wb-skel-line" /><span class="wb-skel" />
+          </div>
+        </div>
+      </div>
+    </div>
     <div v-if="quota && (!status || image || transcript)" class="mt-workspace">
       <aside class="mt-rail mt-panel">
         <label v-if="!source" class="mt-drop" @dragover.prevent @drop.prevent="setFile($event.dataTransfer?.files[0])">

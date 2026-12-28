@@ -582,7 +582,7 @@ func (s *OpenAIGatewayService) MarkVideoStudioPosters(ctx context.Context, jobs 
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
 	defer cancel()
 	sizes, err := cache.StudioPosterSizes(ctx, keys)
 	if err != nil || len(sizes) != len(ix) {

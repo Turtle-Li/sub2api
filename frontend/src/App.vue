@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -12,7 +12,9 @@ import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useLocaleChange } from '@/composables/useLocaleChange'
+import { shouldUsePersistentAppShell } from '@/composables/useAppShellHost'
 
+const PersistentAppShell = defineAsyncComponent(() => import('@/components/layout/PersistentAppShell.vue'))
 const router = useRouter()
 const route = useRoute()
 const appStore = useAppStore()
@@ -174,7 +176,8 @@ onMounted(async () => {
 
 <template>
   <NavigationProgress />
-  <RouterView />
+  <PersistentAppShell v-if="shouldUsePersistentAppShell(route, authStore.isAuthenticated)" />
+  <RouterView v-else />
   <Toast />
   <AnnouncementPopup v-if="!isDesktopConsole" />
   <AdminComplianceDialog />

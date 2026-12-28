@@ -55,7 +55,17 @@
       </div>
     </header>
 
-    <!-- Top Wide Studio Mode Switcher (Standard Video vs Digital Human Studio) -->
+    <Transition v-if="digitalHumanModelCount === 0" name="vs-modes">
+      <div v-if="reserveModeTabs" class="wb-mode-tabs wb-mode-tabs-skel" aria-hidden="true">
+        <div v-for="n in 2" :key="n" class="wb-mode-tab-skel">
+          <span class="wb-skel wb-mode-tab-skel-icon" />
+          <div class="wb-mode-tab-skel-copy">
+            <span class="wb-skel wb-mode-tab-skel-title" />
+            <span class="wb-skel wb-mode-tab-skel-sub" />
+          </div>
+        </div>
+      </div>
+    </Transition>
     <nav
       v-if="digitalHumanModelCount > 0"
       class="wb-mode-tabs"
@@ -157,7 +167,7 @@
       :held-status="heldStatus" :submitting="Boolean(heldId && inFlightIds.includes(heldId))" :failed="heldStatus === 'failed'" :unconfirmed="Boolean(heldId && unconfirmedOutstanding.includes(heldId))" :example="example" :reserve="reserve"
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas" :requested-mode="requestedMode" :external-mode-tabs="true"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
-      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @mode-change="onComposerModeChange" @collapse="setRailCollapsed(true)" />
+      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @catalog-failed="reserveModeTabs = false" @mode-change="onComposerModeChange" @collapse="setRailCollapsed(true)" />
     <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide" :digital-human-mode="activeComposerMode === 'digital_human'" :external-top-actions="true"
       @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" @cloud-refresh="cloudRefreshKey += 1" />
     <div v-if="mobile" class="vs-mobile-create">
@@ -179,6 +189,7 @@
 </template>
 
 <script setup lang="ts">
+import { videoModeTabs } from '@/features/studio-ui/sessionCache'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
@@ -353,9 +364,10 @@ if (!canvasRoute.value.present && source.value && heldByScope.value.standalone) 
 const cloudRefreshKey = ref(0)
 const activeComposerMode = ref<'standard' | 'digital_human'>(requestedMode.value === 'digital_human' ? 'digital_human' : 'standard')
 const digitalHumanModelCount = ref(0)
+const reserveModeTabs = ref(videoModeTabs.read(props.userId) !== false)
 const standardModelCount = ref(0)
 const modelLabels = shallowRef<Record<string, string>>({})
-function syncModelLabels(items: readonly VideoModel[]) {
+function syncModelLabels(items: readonly VideoModel[], verified = false) {
   const next: Record<string, string> = {}
   let dh = 0
   let std = 0
@@ -366,6 +378,8 @@ function syncModelLabels(items: readonly VideoModel[]) {
     else std += 1
   }
   modelLabels.value = next
+  reserveModeTabs.value = false
+  if (verified) videoModeTabs.write(props.userId, dh > 0)
   digitalHumanModelCount.value = dh
   standardModelCount.value = std
 }

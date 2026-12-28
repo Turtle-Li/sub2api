@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -270,6 +271,12 @@ func (h *LibraryHandler) Media(c *gin.Context) {
 	// the privileges of an authenticated application document.
 	c.Header("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Cache-Control", "private, no-store")
+	switch strings.ToLower(filepath.Ext(info.Name())) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".mp4", ".webm", ".m4a", ".mp3":
+		c.Header("Cache-Control", "private, max-age=300")
+		c.Writer.Header().Add("Vary", "Authorization")
+	default:
+		c.Header("Cache-Control", "private, no-store")
+	}
 	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), f)
 }

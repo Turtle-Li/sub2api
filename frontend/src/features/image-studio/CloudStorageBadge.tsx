@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { studioSessionGeneration } from '@/features/studio-ui/sessionCache'
 import {
+  readCachedCloudUsage,
+  writeCachedCloudUsage,
   formatStorageBytes,
   formatStorageQuotaMB,
   mediaCloudAPI,
@@ -13,24 +16,34 @@ export interface CloudStorageBadgeProps {
   onOpenMembership?: () => void
 }
 
-export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: CloudStorageBadgeProps) {
+export function CloudStorageBadge(props: CloudStorageBadgeProps) {
+  return <SessionBadge key={props.userId} {...props} />
+}
+
+function SessionBadge({ userId, refreshKey, onOpenMembership }: CloudStorageBadgeProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const seqRef = useRef(0)
   const prevRefreshRef = useRef(refreshKey)
-  const [usage, setUsage] = useState<UserMediaCloudUsage | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [usage, setUsage] = useState<UserMediaCloudUsage | null>(() => readCachedCloudUsage(userId))
+  const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState(false)
 
   const load = useCallback(async () => {
     const token = ++seqRef.current
+    const session = studioSessionGeneration()
     setLoading(true)
     try {
       const data = await mediaCloudAPI.usage(userId)
-      if (token === seqRef.current) {
+      if (token === seqRef.current && session === studioSessionGeneration()) {
+        writeCachedCloudUsage(userId, data)
         setUsage(data)
       }
     } catch {
-      // Silently omit when endpoint is unavailable in isolated test harnesses.
+      if (token === seqRef.current && session === studioSessionGeneration()) {
+        writeCachedCloudUsage(userId, null)
+        setUsage(null)
+        setOpen(false)
+      }
     } finally {
       if (token === seqRef.current) {
         setLoading(false)
@@ -39,8 +52,6 @@ export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: Clou
   }, [userId])
 
   useEffect(() => {
-    setUsage(null)
-    setOpen(false)
     prevRefreshRef.current = refreshKey
     void load()
     return () => {
@@ -73,7 +84,7 @@ export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: Clou
     }
   }, [open])
 
-  if (!usage) return null
+  if (!usage) return loading ? <span className="wb-skel wb-skel-pill" aria-hidden="true" /> : null
 
   const usedLabel = formatStorageBytes(usage.used_bytes)
   const quotaLabel = formatStorageQuotaMB(usage.quota_mb)

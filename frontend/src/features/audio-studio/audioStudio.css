@@ -292,17 +292,22 @@
 }
 
 .as-balance-pill {
+  min-width: 112px;
+  justify-content: center;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
-  background: var(--as-surface);
   border: 1px solid var(--as-border);
   font-size: 12px;
   color: var(--as-muted);
   white-space: nowrap;
+}
+
+.as-balance-pill:not(.wb-skel) {
+  background: var(--as-surface);
 }
 
 .as-balance-pill strong {

@@ -1,5 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { useRoute } from 'vue-router'
+import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { __resetUserUiVersionForTest, setUserUiVersion } from '@/composables/useUserUiVersion'
@@ -14,6 +16,9 @@ import { membershipLevels, type MembershipLevel } from '@/types/membership'
 import { useAppStore as useRealAppStore } from '@/stores/app'
 import { invalidateRewardChallenge } from '@/utils/rewardChallengeCache'
 import AppHeader from '../AppHeader.vue'
+import { prefetchRouteTarget } from '@/composables/useRoutePrefetch'
+
+vi.mock('@/composables/useRoutePrefetch', () => ({ prefetchRouteTarget: vi.fn() }))
 
 const { authState, shellState, appState, routeState, rewardsMock } = vi.hoisted(() => ({
   authState: {
@@ -37,7 +42,7 @@ const { authState, shellState, appState, routeState, rewardsMock } = vi.hoisted(
   appState: {
     contactInfo: '',
     docUrl: '',
-    cachedPublicSettings: null,
+    cachedPublicSettings: null as null | { doc_url: string },
     backendModeEnabled: false,
     toggleMobileSidebar: vi.fn(),
     showSuccess: vi.fn(),
@@ -46,6 +51,7 @@ const { authState, shellState, appState, routeState, rewardsMock } = vi.hoisted(
   routeState: {
     name: 'Dashboard',
     path: '/dashboard',
+    fullPath: '/dashboard',
     params: {} as Record<string, string>,
     meta: { title: '仪表盘', description: '' } as Record<string, string>,
   },
@@ -96,9 +102,11 @@ vi.mock('@/stores/adminSettings', () => ({
 
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
+  const { reactive } = await import('vue')
+  const route = reactive(routeState)
   return {
     ...actual,
-    useRoute: () => routeState,
+    useRoute: () => route,
     useRouter: () => ({ push: vi.fn() }),
   }
 })
@@ -469,7 +477,7 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
           LocaleSwitcher: true,
           SubscriptionProgressMini: true,
           AnnouncementBell: true,
-          transition: { template: '<slot />' },
+          transition: { props: ['name'], template: '<slot />' },
         },
       },
     })
@@ -710,12 +718,24 @@ describe('AppHeader dropdown quick check-in', () => {
     }
   })
 
-  it('groups Model Plaza and Model Status under a dedicated top-level Models nav tab', async () => {
+  it('groups workspace, studios and models while keeping Library a direct link', async () => {
     window.localStorage.clear()
     __resetUserUiVersionForTest()
     try {
       routeState.path = '/model-plaza'
-      const wrapper = mountHeader('zh', { enablePlaza: true })
+      const wrapper = mountHeader('zh', {
+        enablePlaza: true,
+        publicSettings: {
+          team_workspace_enabled: true, video_studio_enabled: true,
+          creative_canvas_enabled: true, playground_enabled: true,
+        },
+      })
+      expect(wrapper.get('header').classes()).toContain('z-40')
+      const overview = wrapper.get('[data-test="top-nav-overview"]')
+      await overview.trigger('mouseenter')
+      expect(overview.findAllComponents(RouterLinkStub).map(link => link.props('to')))
+        .toEqual(['/dashboard', '/dashboard', '/teams', '/assets'])
+      expect(overview.text()).toContain('角色卡 · 声纹 · 三视图 · 数字人底片')
 
       const topNav = wrapper.get('.us-top-nav')
       const tabKeys = topNav.findAll('[data-test^="top-nav-"]').map((el) => el.attributes('data-test'))
@@ -732,11 +752,13 @@ describe('AppHeader dropdown quick check-in', () => {
       const libraryTab = wrapper.get('[data-test="top-nav-library"]')
       expect(libraryTab.get('.us-top-nav-item').text()).toContain('灵感库')
       expect(libraryTab.get('.us-top-nav-item').text()).toContain('NEW')
-      const librarySubText = libraryTab.get('.us-top-submenu').text()
-      expect(librarySubText).toContain('设计 Skill 实测库')
-      expect(librarySubText).toContain('爆款广告原片库')
+      await libraryTab.trigger('mouseenter')
+      expect(libraryTab.getComponent(RouterLinkStub).props('to')).toBe('/library')
+      expect(libraryTab.find('svg').exists()).toBe(false)
+      expect(topNav.find('.us-top-submenu').exists()).toBe(false)
 
       const modelsTab = wrapper.get('[data-test="top-nav-models"]')
+      await modelsTab.trigger('focusin')
       const modelsMainLink = modelsTab.get('.us-top-nav-item')
       expect(modelsMainLink.text()).toContain('模型广场')
       expect(modelsMainLink.classes()).toContain('is-active')
@@ -744,12 +766,28 @@ describe('AppHeader dropdown quick check-in', () => {
       expect(modelsSubItems.some((txt) => txt.includes('模型广场'))).toBe(true)
       expect(modelsSubItems.some((txt) => txt.includes('模型状态'))).toBe(true)
 
-      // Studio and Developer submenus no longer contain Model Plaza or Model Status
+      expect(modelsSubItems[2]).toContain('模型调试台')
+      expect(modelsTab.findAllComponents(RouterLinkStub)[1].props('to')).toEqual({
+        path: '/model-plaza', query: { embedded: '1' },
+      })
+
+      const studio = wrapper.get('[data-test="top-nav-studio"]')
+      await studio.trigger('mouseenter')
+      expect(studio.findAll('.us-top-submenu-group').map(group => group.get('h3').text()))
+        .toEqual(['核心创作', '效率工具'])
+      expect(studio.findAll('.us-top-submenu-item').map(link => link.get('.truncate').text()))
+        .toEqual(['生图工作台', '视频工作台', '音频工坊', '无限创意画布', '媒体工具箱', '视频拆解复刻'])
       const studioSubText = wrapper.get('[data-test="top-nav-studio"] .us-top-submenu').text()
       expect(studioSubText).toContain('媒体工具箱')
       expect(studioSubText).not.toContain('模型广场')
       expect(wrapper.get('[data-test="top-nav-studio"] .us-top-nav-item').classes()).not.toContain('is-active')
 
+      const shortcut = studio.findAllComponents(RouterLinkStub).find(link => link.text() === '数字人')!
+      expect(shortcut.props('to')).toEqual({ path: '/video-studio', query: { mode: 'digital_human' } })
+      await shortcut.trigger('click')
+      expect(studio.find('.us-top-submenu').exists()).toBe(false)
+
+      await wrapper.get('[data-test="top-nav-developer"]').trigger('mouseenter')
       const devSubText = wrapper.get('[data-test="top-nav-developer"] .us-top-submenu').text()
       expect(devSubText).not.toContain('模型健康状态')
       expect(devSubText).not.toContain('模型状态')
@@ -766,6 +804,7 @@ describe('AppHeader dropdown quick check-in', () => {
       })
       const statusOnlyTab = statusOnlyWrapper.get('[data-test="top-nav-models"]')
       expect(statusOnlyTab.get('.us-top-nav-item').text()).toContain('模型状态')
+      await statusOnlyTab.trigger('mouseenter')
       expect(statusOnlyTab.find('.us-top-submenu').exists()).toBe(false)
 
       // When both are disabled, hides top-nav-models cleanly
@@ -778,5 +817,93 @@ describe('AppHeader dropdown quick check-in', () => {
       __resetUserUiVersionForTest()
       routeState.path = '/dashboard'
     }
+  })
+})
+
+describe('top navigation interactions', () => {
+  beforeEach(() => {
+    setUserUiVersion('next')
+    vi.useFakeTimers()
+    vi.mocked(prefetchRouteTarget).mockClear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    appState.cachedPublicSettings = null
+    routeState.fullPath = '/dashboard'
+    appState.docUrl = ''
+    routeState.path = '/dashboard'
+    localStorage.clear()
+    __resetUserUiVersionForTest()
+  })
+
+  it('sanitizes both configured and fallback documentation links', () => {
+    appState.docUrl = 'javascript:alert(1)'
+    expect(mountHeader().find('[data-test="header-docs-link"]').exists()).toBe(false)
+    appState.cachedPublicSettings = { doc_url: 'https://docs.example.test/start' }
+    expect(mountHeader().get('[data-test="header-docs-link"]').attributes('href')).toBe('https://docs.example.test/start')
+    appState.cachedPublicSettings = { doc_url: 'javascript:alert(1)' }
+    expect(mountHeader().find('[data-test="header-docs-link"]').exists()).toBe(false)
+  })
+
+  it('closes on query-only navigation and cancels pending prefetch on unmount', async () => {
+    const wrapper = mountHeader()
+    const studio = wrapper.get('[data-test="top-nav-studio"]')
+    await studio.trigger('mouseenter')
+    expect(studio.find('.us-top-submenu').exists()).toBe(true)
+    Object.assign(useRoute(), { fullPath: '/dashboard?tab=2' })
+    await nextTick()
+    expect(studio.find('.us-top-submenu').exists()).toBe(false)
+    await studio.get('.us-top-nav-item').trigger('focus')
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(prefetchRouteTarget).not.toHaveBeenCalled()
+  })
+
+  it('debounces intent, cancels stale hover and closes via Escape, click or delayed leave', async () => {
+    routeState.path = '/video-breakdown'
+    const wrapper = mountHeader('en')
+    const studio = wrapper.get('[data-test="top-nav-studio"]')
+    const trigger = studio.get('.us-top-nav-item')
+    expect(trigger.classes()).toContain('is-active')
+    await studio.trigger('mouseenter')
+    await trigger.trigger('mouseenter')
+    expect(studio.text()).toContain('Creator Tools')
+    expect(studio.text()).not.toContain('Digital Human')
+    await vi.advanceTimersByTimeAsync(59)
+    expect(prefetchRouteTarget).not.toHaveBeenCalled()
+    const tools = studio.findAll('.us-top-submenu-item')[1]
+    await tools.trigger('focus')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(prefetchRouteTarget).toHaveBeenCalledOnce()
+    expect(prefetchRouteTarget).toHaveBeenCalledWith(expect.anything(), '/media-tools')
+    await studio.trigger('mouseleave')
+    await vi.advanceTimersByTimeAsync(119)
+    expect(studio.find('.us-top-submenu').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(studio.find('.us-top-submenu').exists()).toBe(false)
+    await studio.trigger('focusin')
+    await studio.trigger('keydown', { key: 'Escape' })
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    await studio.trigger('mouseenter')
+    await studio.get('.us-top-submenu-item').trigger('click')
+    expect(studio.find('.us-top-submenu').exists()).toBe(false)
+    await studio.trigger('mouseenter')
+    await trigger.trigger('click')
+    expect(studio.find('.us-top-submenu').exists()).toBe(false)
+  })
+
+  it('keeps the playground accessible by itself and selects assets under Workspace', async () => {
+    routeState.path = '/playground'
+    const wrapper = mountHeader('zh', { publicSettings: { playground_enabled: true, channel_monitor_enabled: false } })
+    const models = wrapper.get('[data-test="top-nav-models"]')
+    expect(models.getComponent(RouterLinkStub).props('to')).toBe('/playground')
+    expect(models.get('.us-top-nav-item').classes()).toContain('is-active')
+    await models.trigger('mouseenter')
+    expect(models.find('.us-top-submenu').exists()).toBe(false)
+    routeState.path = '/assets'
+    const assets = mountHeader('zh')
+    expect(assets.get('[data-test="top-nav-overview"] .us-top-nav-item').classes()).toContain('is-active')
+    setUserUiVersion('classic')
+    expect(mountHeader().get('header').classes()).toContain('z-40')
   })
 })

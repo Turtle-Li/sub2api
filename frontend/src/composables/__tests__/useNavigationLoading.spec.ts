@@ -65,7 +65,7 @@ describe('useNavigationLoading', () => {
     })
   })
 
-  describe('快速导航（< 100ms）防闪烁', () => {
+  describe('快速导航（< 120ms）防闪烁', () => {
     it('快速导航不应触发显示加载指示器', () => {
       const { isLoading, startNavigation, endNavigation, ANTI_FLICKER_DELAY } = useNavigationLoading()
 
@@ -168,9 +168,9 @@ describe('useNavigationLoading', () => {
   })
 
   describe('ANTI_FLICKER_DELAY 常量', () => {
-    it('应该为 100ms', () => {
+    it('应该为 120ms', () => {
       const { ANTI_FLICKER_DELAY } = useNavigationLoading()
-      expect(ANTI_FLICKER_DELAY).toBe(100)
+      expect(ANTI_FLICKER_DELAY).toBe(120)
     })
   })
 })

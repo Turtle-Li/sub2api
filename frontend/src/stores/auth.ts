@@ -4,8 +4,11 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, onScopeDispose, readonly } from 'vue'
+import { ref, computed, onScopeDispose, readonly, watch } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { clearStudioSession } from '@/features/studio-ui/sessionCache'
+import { clearLibraryListCache } from '@/features/library/listCache'
+import { clearLibraryMediaCache } from '@/features/library/mediaCache'
 import { clearCachedVideoModels } from '@/features/video-studio/catalogueCache'
 import { clearUserSessions, getClearOnLogoutPreference } from '@/features/playground/storage'
 import { getStoredUserID } from '@/api/tokenRefresh'
@@ -199,7 +202,23 @@ export const useAuthStore = defineStore('auth', () => {
     refreshIntervalId = null
   }
 
+  function clearSessionCaches() {
+    clearStudioSession()
+    clearLibraryListCache()
+    clearLibraryMediaCache()
+  }
+
+  function onSessionStorageChange(event: StorageEvent) {
+    if (event.key === null || (event.key === AUTH_TOKEN_KEY && !event.newValue) ||
+      (event.key === AUTH_USER_KEY && (!event.newValue || getStoredUserID(event.oldValue) !== getStoredUserID(event.newValue)))) {
+      clearSessionCaches()
+    }
+  }
+
+  watch(() => user.value?.id, clearSessionCaches, { flush: 'sync' })
+  if (typeof window !== 'undefined') window.addEventListener('storage', onSessionStorageChange)
   onScopeDispose(() => {
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onSessionStorageChange)
     stopAutoRefresh()
     stopTokenRefresh()
   })

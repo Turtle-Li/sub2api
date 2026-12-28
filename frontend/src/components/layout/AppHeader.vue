@@ -2,13 +2,13 @@
   <header
     :class="
       isUserShellHeader
-        ? 'us-top-header sticky top-0 z-30 border-b border-white/[0.08]'
-        : 'glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50'
+        ? 'us-top-header sticky top-0 z-40 border-b border-white/[0.08]'
+        : 'glass sticky top-0 z-40 border-b border-gray-200/50 dark:border-dark-700/50'
     "
   >
     <div
       class="flex h-16 min-w-0 items-center justify-between px-2 sm:px-4 md:px-6"
-      :class="isUserShellHeader ? 'mx-auto w-full max-w-[1440px] gap-4 lg:px-8' : 'gap-1.5 sm:gap-2'"
+      :class="isUserShellHeader ? 'mx-auto w-full max-w-[1440px] gap-4 lg:px-4 xl:px-8' : 'gap-1.5 sm:gap-2'"
     >
       <!-- Left: Mobile Menu Toggle + User Top Nav or Page Title -->
       <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
@@ -21,15 +21,16 @@
         </button>
 
         <!-- Studio Dark Full-Width Top Navigation (No Desktop Left Sidebar) -->
-        <div v-if="isUserShellHeader" class="hidden min-w-0 flex-1 items-center gap-6 lg:flex">
+        <div v-if="isUserShellHeader" class="us-top-sections hidden min-w-0 flex-1 items-center gap-6 lg:flex">
           <router-link
             to="/dashboard"
-            class="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight text-white transition-opacity hover:opacity-90"
+            :aria-label="siteName"
+            class="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight transition-opacity hover:opacity-90"
           >
             <span class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl border border-white/14 bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
               <img :src="userShellLogo" alt="Logo" class="h-full w-full object-contain" />
             </span>
-            <span class="tracking-[-0.02em]">{{ siteName }}</span>
+            <span class="us-top-brand max-w-24 truncate tracking-[-0.02em]">{{ siteName }}</span>
           </router-link>
 
           <nav class="us-top-nav" aria-label="Workspace sections">
@@ -37,17 +38,28 @@
               v-for="tab in userTopNavTabs"
               :key="tab.key"
               :data-test="`top-nav-${tab.key}`"
-              class="group/nav relative"
+              class="relative"
+              @mouseenter="openTopNav(tab)"
+              @mouseleave="scheduleTopNavClose"
+              @focusin="openTopNav(tab)"
+              @focusout="onTopNavFocusOut"
+              @keydown.esc="escapeTopNav"
+              @click="closeTopNav"
             >
               <router-link
                 :to="tab.to"
                 class="us-top-nav-item"
+                :aria-expanded="tab.children?.length ? openTopNavKey === tab.key : undefined"
+                @mouseenter="scheduleTopNavPrefetch(tab.to)"
+                @focus="scheduleTopNavPrefetch(tab.to)"
+                @mouseleave="cancelTopNavPrefetch"
+                @blur="cancelTopNavPrefetch"
                 :class="{ 'is-active': tab.active }"
               >
                 <span>{{ tab.label }}</span>
                 <span
                   v-if="tab.badge"
-                  class="ml-1 rounded-full border border-emerald-400/35 bg-emerald-400/15 px-1.5 py-[1px] font-mono text-[9px] font-semibold leading-none tracking-[0.04em] text-emerald-300"
+                  class="us-top-badge ml-1 rounded-full border border-emerald-400/35 bg-emerald-400/15 px-1.5 py-[1px] font-mono text-[9px] font-semibold leading-none tracking-[0.04em] text-emerald-300"
                 >
                   {{ tab.badge }}
                 </span>
@@ -59,7 +71,8 @@
                 />
                 <svg
                   v-if="tab.children?.length"
-                  class="ml-1 h-3 w-3 opacity-55 transition-transform duration-150 group-hover/nav:rotate-180"
+                  class="ml-1 h-3 w-3 opacity-55 transition-transform duration-150"
+                  :class="{ 'rotate-180': openTopNavKey === tab.key }"
                   fill="none"
                   viewBox="0 0 24 24"
                   stroke="currentColor"
@@ -69,34 +82,134 @@
                 </svg>
               </router-link>
 
-              <!-- Floating Submenu Panel on Hover -->
               <div
-                v-if="tab.children?.length"
-                class="pointer-events-none invisible absolute left-0 top-full z-50 pt-2.5 opacity-0 transition-all duration-150 group-hover/nav:pointer-events-auto group-hover/nav:visible group-hover/nav:opacity-100"
+                v-if="tab.children?.length && openTopNavKey === tab.key"
+                class="absolute left-0 top-full z-50 pt-2.5"
               >
-                <div class="us-top-submenu min-w-[232px] rounded-2xl p-1.5 shadow-2xl">
-                  <router-link
-                    v-for="child in tab.children"
-                    :key="topNavPathOf(child.to)"
-                    :to="child.to"
-                    class="us-top-submenu-item"
-                    :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
-                  >
-                    <span class="flex items-center text-[12.5px] font-medium">
-                      <span class="relative inline-flex max-w-full items-center">
-                        <span class="truncate">{{ child.label }}</span>
-                        <ReminderBadge
-                          v-if="topNavChildReminderCount(child) > 0"
-                          :count="topNavChildReminderCount(child)"
-                          corner
-                          class="absolute -right-4 -top-1 !ring-[#151a26]"
-                        />
-                      </span>
-                    </span>
-                    <span v-if="child.desc" class="mt-0.5 block text-[11px] text-[#8d96ab]">{{ child.desc }}</span>
-                  </router-link>
+                <div
+                  class="us-top-submenu min-w-[232px] rounded-2xl p-1.5"
+                  :class="{ 'us-top-submenu-mega max-w-[calc(100vw-2rem)]': tab.groups }"
+                >
+                    <div
+                      v-for="(group, groupIdx) in tab.groups ?? [{ label: '', items: tab.children }]"
+                      :key="group.label"
+                      class="us-top-submenu-group"
+                    >
+                      <h3 v-if="group.label">{{ group.label }}</h3>
+                      <div
+                        v-for="child in group.items"
+                        :key="topNavPathOf(child.to)"
+                        class="us-top-submenu-row"
+                        :class="{ 'has-shortcut': Boolean(child.shortcut) }"
+                      >
+                        <router-link
+                          :to="child.to"
+                          class="us-top-submenu-item"
+                          :class="{
+                            'is-active': route.path === topNavPathOf(child.to),
+                            'has-icon': Boolean(child.icon),
+                          }"
+                          @mouseenter="scheduleTopNavPrefetch(child.to)"
+                          @focus="scheduleTopNavPrefetch(child.to)"
+                          @mouseleave="cancelTopNavPrefetch"
+                          @blur="cancelTopNavPrefetch"
+                        >
+                          <span
+                            v-if="child.icon"
+                            class="us-top-submenu-icon"
+                            :class="child.tone ? `is-${child.tone}` : ''"
+                            aria-hidden="true"
+                          >
+                            <svg v-if="child.icon === 'image'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+                              <circle cx="8.75" cy="8.75" r="1.5" />
+                              <path d="m20.5 15.5-4.8-4.8L5.5 20.5" />
+                            </svg>
+                            <svg v-else-if="child.icon === 'video'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="2.5" y="5.5" width="13.5" height="13" rx="2.5" />
+                              <path d="m16 10 5.5-2.8v9.6L16 14z" />
+                            </svg>
+                            <svg v-else-if="child.icon === 'audio'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M9 18V5.5l11-2V16" />
+                              <circle cx="6.25" cy="18" r="2.75" />
+                              <circle cx="17.25" cy="16" r="2.75" />
+                            </svg>
+                            <svg v-else-if="child.icon === 'canvas'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="3" y="3.5" width="7" height="6" rx="1.5" />
+                              <rect x="14" y="3.5" width="7" height="6" rx="1.5" />
+                              <rect x="8.5" y="14.5" width="7" height="6" rx="1.5" />
+                              <path d="M6.5 9.5v2.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3V9.5M12 13v1.5" />
+                            </svg>
+                            <svg v-else-if="child.icon === 'tools'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M12 3l1.7 4.8L18.5 9.5l-4.8 1.7L12 16l-1.7-4.8L5.5 9.5l4.8-1.7L12 3z" />
+                              <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
+                            </svg>
+                            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+                              <path d="M7.5 4.5v15M16.5 4.5v15M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21" />
+                              <path d="m10.8 9.6 3.6 2.4-3.6 2.4z" fill="currentColor" stroke="none" />
+                            </svg>
+                          </span>
+                          <span class="us-top-submenu-body">
+                            <span class="us-top-submenu-head">
+                              <span class="relative inline-flex max-w-full items-center text-[12.5px] font-medium">
+                                <span class="truncate">{{ child.label }}</span>
+                                <ReminderBadge
+                                  v-if="topNavChildReminderCount(child) > 0"
+                                  :count="topNavChildReminderCount(child)"
+                                  corner
+                                  class="absolute -right-4 -top-1 !ring-[#151a26]"
+                                />
+                              </span>
+                            </span>
+                            <span v-if="child.desc" class="us-top-submenu-desc">{{ child.desc }}</span>
+                          </span>
+                        </router-link>
+                        <router-link
+                          v-if="child.shortcut"
+                          :to="child.shortcut.to"
+                          class="us-top-submenu-shortcut"
+                          @mouseenter="scheduleTopNavPrefetch(child.shortcut.to)"
+                          @focus="scheduleTopNavPrefetch(child.shortcut.to)"
+                          @mouseleave="cancelTopNavPrefetch"
+                          @blur="cancelTopNavPrefetch"
+                        >{{ child.shortcut.label }}</router-link>
+                      </div>
+
+                      <div
+                        v-if="tab.key === 'studio' && tab.groups && groupIdx === tab.groups.length - 1"
+                        class="us-top-submenu-foot"
+                      >
+                        <div class="us-top-submenu-foot-copy">
+                          <strong>{{ isEnLocale ? 'Assets & Inspiration' : '创作灵感与资产联动' }}</strong>
+                          <span>{{ isEnLocale ? 'Pick a reference or IP card and launch straight in' : '挑好视觉配方或角色卡，一键带入工坊' }}</span>
+                        </div>
+                        <div class="us-top-submenu-foot-links">
+                          <router-link
+                            to="/library"
+                            class="us-top-submenu-chip"
+                            @mouseenter="scheduleTopNavPrefetch('/library')"
+                            @focus="scheduleTopNavPrefetch('/library')"
+                            @mouseleave="cancelTopNavPrefetch"
+                            @blur="cancelTopNavPrefetch"
+                          >
+                            {{ isEnLocale ? 'Library' : '找灵感' }}
+                          </router-link>
+                          <router-link
+                            to="/assets"
+                            class="us-top-submenu-chip"
+                            @mouseenter="scheduleTopNavPrefetch('/assets')"
+                            @focus="scheduleTopNavPrefetch('/assets')"
+                            @mouseleave="cancelTopNavPrefetch"
+                            @blur="cancelTopNavPrefetch"
+                          >
+                            {{ isEnLocale ? 'Personal Assets' : '角色与资产' }}
+                          </router-link>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
             </div>
           </nav>
         </div>
@@ -121,7 +234,7 @@
       <!-- Right: Studio Minimal Utility Cluster (Next User Shell) -->
       <div
         v-if="isUserShellHeader && user"
-        class="flex shrink-0 items-center gap-2.5"
+        class="us-top-utilities flex shrink-0 items-center gap-2.5"
         data-test="studio-header-right"
       >
         <!-- Compact Direct Docs Entry -->
@@ -174,7 +287,7 @@
               <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
             </svg>
             <span
-              class="font-mono text-[13px] font-semibold tracking-[-0.01em] text-[#f4f6fb] tabular-nums"
+              class="us-top-amount font-mono text-[13px] font-semibold tracking-[-0.01em] tabular-nums"
               data-test="header-balance-amount"
             >
               {{ formatHeaderMoney(availableBalance) }}
@@ -1149,6 +1262,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { prefetchRouteTarget } from '@/composables/useRoutePrefetch'
 import { useI18n } from 'vue-i18n'
 import { setLocale, preloadLocale, ensureLocaleChunks } from '@/i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
@@ -1264,9 +1378,15 @@ function handleToggleUiVersion() {
   )
 }
 
+type TopNavStudioIcon = 'image' | 'video' | 'audio' | 'canvas' | 'tools' | 'breakdown'
+type TopNavStudioTone = 'teal' | 'sky' | 'amber' | 'violet' | 'emerald' | 'rose'
+
 interface TopNavChild {
   label: string
   desc?: string
+  icon?: TopNavStudioIcon
+  tone?: TopNavStudioTone
+  shortcut?: { label: string; to: TopNavChild['to'] }
   to: string | { path: string; query?: Record<string, string> }
 }
 interface TopNavTab {
@@ -1276,59 +1396,113 @@ interface TopNavTab {
   to: string | { path: string; query?: Record<string, string> }
   active: boolean
   children?: TopNavChild[]
+  groups?: { label: string; items: TopNavChild[] }[]
 }
+
+const openTopNavKey = ref<string | null>(null)
+let topNavCloseTimer: ReturnType<typeof setTimeout> | undefined
+let topNavPrefetchTimer: ReturnType<typeof setTimeout> | undefined
+
+function cancelTopNavPrefetch() {
+  clearTimeout(topNavPrefetchTimer)
+}
+
+function scheduleTopNavPrefetch(to: TopNavChild['to']) {
+  cancelTopNavPrefetch()
+  topNavPrefetchTimer = setTimeout(() => void prefetchRouteTarget(router, to), 60)
+}
+
+function openTopNav(tab: TopNavTab) {
+  clearTimeout(topNavCloseTimer)
+  openTopNavKey.value = tab.children?.length ? tab.key : null
+}
+
+function closeTopNav() {
+  clearTimeout(topNavCloseTimer)
+  cancelTopNavPrefetch()
+  openTopNavKey.value = null
+}
+
+function scheduleTopNavClose() {
+  cancelTopNavPrefetch()
+  clearTimeout(topNavCloseTimer)
+  topNavCloseTimer = setTimeout(closeTopNav, 120)
+}
+
+function onTopNavFocusOut(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) closeTopNav()
+}
+
+function escapeTopNav(event: KeyboardEvent) {
+  if (!openTopNavKey.value) return
+  event.preventDefault()
+  const tab = event.currentTarget as HTMLElement
+  tab.querySelector<HTMLElement>('.us-top-nav-item')?.focus()
+  closeTopNav()
+}
+
+watch(() => route.fullPath, () => {
+  closeTopNav()
+  closeDropdown()
+})
 
 const userTopNavTabs = computed<TopNavTab[]>(() => {
   const isEn = isEnLocale.value
   const p = route.path
-  const studioChildren: TopNavChild[] = []
-  if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {
-    studioChildren.push({ label: isEn ? 'Infinite Canvas' : '无限创意画布', desc: isEn ? 'Node-based workflow' : '节点式图文视频编排', to: '/creative-canvas' })
-    studioChildren.push({
-      label: isEn ? 'Audio Studio' : '音频工坊',
-      desc: isEn ? 'TTS · Suno vocal songs · Voice cloning' : '语音配音 · AI 写歌与 BGM · 声纹克隆',
-      to: '/audio-studio',
-    })
-  }
-  studioChildren.push({ label: isEn ? 'Image Studio' : '生图工作台', desc: 'GPT Image 2.6 · Seedream', to: '/image-studio' })
-  studioChildren.push({ label: t('nav.mediaTools'), desc: t('mediaTools.menu'), to: '/media-tools' })
+  const coreStudios: TopNavChild[] = [
+    {
+      label: isEn ? 'Image Studio' : '生图工作台',
+      desc: 'GPT Image 2.6 · Seedream',
+      icon: 'image',
+      tone: 'teal',
+      to: '/image-studio',
+    },
+  ]
   if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
-    studioChildren.push({ label: isEn ? 'Video Studio' : '视频工作台', desc: 'Seedance 2.6 · Kling 4.5', to: '/video-studio' })
-    studioChildren.push({
-      label: isEn ? 'Digital Human' : '数字人工作台',
-      desc: isEn ? 'Lip-sync · Talking video & portrait' : '口播对口型 · 灵动/旗舰/极速',
-      to: { path: '/video-studio', query: { mode: 'digital_human' } },
+    coreStudios.push({
+      label: isEn ? 'Video Studio' : '视频工作台',
+      desc: isEn ? 'Seedance 2.6 · Kling 4.5 · Digital Human' : 'Seedance 2.6 · Kling 4.5 · 数字人口播',
+      icon: 'video',
+      tone: 'sky',
+      to: '/video-studio',
+      shortcut: {
+        label: isEn ? 'Digital Human' : '数字人',
+        to: { path: '/video-studio', query: { mode: 'digital_human' } },
+      },
     })
   }
-  studioChildren.push({
-    label: isEn ? 'Personal Assets' : '个人数字资产',
-    desc: isEn ? 'Voices, turnarounds & digital humans' : '声纹 · 角色三视图 · 数字人底片',
-    to: '/assets',
-  })
-  if (isFeatureFlagEnabled(FeatureFlags.playground)) {
-    studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
+  if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {
+    coreStudios.push(
+      {
+        label: isEn ? 'Audio Studio' : '音频工坊',
+        desc: isEn ? 'TTS · Suno vocal songs · Voice cloning' : 'AI 写歌与 BGM · 语音配音 · 声纹克隆',
+        icon: 'audio',
+        tone: 'amber',
+        to: '/audio-studio',
+      },
+      {
+        label: isEn ? 'Infinite Canvas' : '无限创意画布',
+        desc: isEn ? 'Node-based workflow' : '节点式图文视频编排',
+        icon: 'canvas',
+        tone: 'violet',
+        to: '/creative-canvas',
+      },
+    )
   }
-
-  const libraryChildren: TopNavChild[] = [
+  const creatorTools: TopNavChild[] = [
     {
-      label: isEn ? 'Tested Design Skills' : '设计 Skill 实测库',
-      desc: isEn ? '735+ skills with 60fps ON/OFF clips' : '735+ 实测对比 · 动态预览与一键安装',
-      to: '/library/skills',
+      label: isEn ? 'Media Tools' : '媒体工具箱',
+      desc: t('mediaTools.menu'),
+      icon: 'tools',
+      tone: 'emerald',
+      to: '/media-tools',
     },
     {
-      label: isEn ? 'Viral Video Ads' : '爆款广告原片库',
-      desc: isEn ? '1,606 short-video & evergreen ad breakdowns' : '1,606 爆款原片 · 钩子结构与复刻配方',
-      to: '/library/ads',
-    },
-    {
-      label: isEn ? 'ASO App Screens' : '商店页设计 & ASO',
-      desc: isEn ? '788 App Store galleries at 1290×2796' : '788 款应用三连屏高清截图与拆解',
-      to: '/library/aso',
-    },
-    {
-      label: isEn ? 'Growth Playbooks' : '实战指南 & 方向',
-      desc: isEn ? '148 visual, ad & product growth guides' : '148 篇选品、创意与增长指南',
-      to: '/library/playbooks',
+      label: isEn ? 'Video Breakdown' : '视频拆解复刻',
+      desc: isEn ? 'Frame breakdown & viral clone recipes' : '逐帧拉片 · 爆款钩子与复刻配方',
+      icon: 'breakdown',
+      tone: 'rose',
+      to: '/video-breakdown',
     },
   ]
 
@@ -1345,6 +1519,14 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       label: isEn ? 'Model Status' : '模型状态',
       desc: isEn ? 'Live availability & latency' : '实时可用性与延迟监控',
       to: '/monitor',
+    })
+  }
+
+  if (isFeatureFlagEnabled(FeatureFlags.playground)) {
+    modelsChildren.push({
+      label: isEn ? 'Model Playground' : '模型调试台',
+      desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话',
+      to: '/playground',
     })
   }
 
@@ -1383,28 +1565,37 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     })
   }
 
+  workspaceChildren.push({
+    label: isEn ? 'Personal Assets' : '个人数字资产',
+    desc: isEn ? 'Characters, voices & persistent assets' : '角色卡 · 声纹 · 三视图 · 数字人底片',
+    to: '/assets',
+  })
+
   const tabs: TopNavTab[] = [
     {
       key: 'overview',
       label: isEn ? 'Workspace' : '工作台',
       to: '/dashboard',
-      active: p === '/dashboard' || p.startsWith('/teams'),
+      active: p === '/dashboard' || p.startsWith('/teams') || p.startsWith('/assets'),
       children: workspaceChildren,
     },
     {
       key: 'studio',
       label: isEn ? 'AI Studios' : '聚合工坊',
-      to: studioChildren[0]?.to || '/playground',
+      to: '/image-studio',
       active:
         p.startsWith('/video-studio') ||
         p.startsWith('/image-studio') ||
         p.startsWith('/audio-studio') ||
         p.startsWith('/creative-canvas') ||
         p.startsWith('/media-tools') ||
-        p.startsWith('/assets') ||
-        p.startsWith('/batch-image') ||
-        p.startsWith('/playground'),
-      children: studioChildren,
+        p.startsWith('/video-breakdown') ||
+        p.startsWith('/batch-image'),
+      children: [...coreStudios, ...creatorTools],
+      groups: [
+        { label: isEn ? 'Core Studios' : '核心创作', items: coreStudios },
+        { label: isEn ? 'Creator Tools' : '效率工具', items: creatorTools },
+      ],
     },
     {
       key: 'library',
@@ -1412,18 +1603,15 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       badge: 'NEW',
       to: '/library',
       active: p.startsWith('/library'),
-      children: libraryChildren,
     },
   ]
 
   if (modelsChildren.length > 0) {
     tabs.push({
       key: 'models',
-      label: modelPlazaEnabled.value
-        ? (isEn ? 'Model Plaza' : '模型广场')
-        : (isEn ? 'Model Status' : '模型状态'),
+      label: modelsChildren[0].label,
       to: modelsChildren[0].to,
-      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status'),
+      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status') || p.startsWith('/playground'),
       children: modelsChildren.length > 1 ? modelsChildren : undefined,
     })
   }
@@ -1870,7 +2058,9 @@ function handleClickOutside(event: MouseEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && dropdownOpen.value) {
+  if (event.key !== 'Escape') return
+  if (openTopNavKey.value) closeTopNav()
+  if (dropdownOpen.value) {
     event.preventDefault()
     closeDropdown()
     userMenuButtonRef.value?.focus()
@@ -1897,6 +2087,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  closeTopNav()
   document.removeEventListener('click', handleClickOutside)
   document.removeEventListener('keydown', handleKeydown)
   stopRewardsSync?.()

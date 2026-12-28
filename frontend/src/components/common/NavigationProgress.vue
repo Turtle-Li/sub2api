@@ -3,13 +3,10 @@
  * 导航进度条组件
  * 在页面顶部显示加载进度，提供导航反馈
  */
-import { computed } from 'vue'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 
-const { isLoading } = useNavigationLoadingState()
-
-// 进度条可见性
-const isVisible = computed(() => isLoading.value)
+// The shared navigation timer already waits 120ms, including time before mount.
+const { isLoading: isVisible } = useNavigationLoadingState()
 </script>
 
 <template>

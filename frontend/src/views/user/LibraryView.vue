@@ -1129,7 +1129,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import {
@@ -1140,12 +1140,18 @@ import {
   type LibraryDetail,
   type LibraryItem,
   type LibraryMeta,
+  type LibraryPage,
   type LibraryRecommendResult,
   type LibrarySort,
   type LibraryTab,
 } from '@/api/library'
 import { useClipboard } from '@/composables/useClipboard'
 import { useLibraryFavorites } from '@/features/library/favorites'
+import { useAuthStore } from '@/stores/auth'
+import {
+  cacheLibraryList, cacheLibraryMeta, clearLibraryListCache, libraryCacheGeneration,
+  libraryListKey, readLibraryList, readLibraryMeta,
+} from '@/features/library/listCache'
 import LibraryMedia from '@/features/library/LibraryMedia.vue'
 import LibraryLiveTile from '@/features/library/LibraryLiveTile.vue'
 import LibraryDetailModal from '@/features/library/LibraryDetailModal.vue'
@@ -1182,6 +1188,7 @@ const primaryChannels: Array<{ key: LibraryTab; label: string }> = [
   { key: 'playbooks', label: '实战指南 & 方向' },
 ]
 
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const { copyToClipboard } = useClipboard()
@@ -1693,19 +1700,38 @@ function syncUrl(extraItemId?: string | null) {
   })
 }
 
+let metaReqSeq = 0
+
 async function fetchMeta() {
-  metaLoading.value = true
+  const seq = ++metaReqSeq
+  const generation = libraryCacheGeneration()
+  const userId = auth.user?.id
+  const cached = userId ? readLibraryMeta(userId) : undefined
+  meta.value = cached ?? null
+  metaLoading.value = !cached
   try {
     const res = await getLibraryMeta()
-    meta.value = res
-    if (res?.media_base_url) {
-      ensureMediaPreconnect(res.media_base_url)
-    }
+    if (seq !== metaReqSeq || generation !== libraryCacheGeneration()) return
+    if (!res.enabled) {
+      clearLibraryListCache()
+      listAbort?.abort()
+      items.value = []
+    } else if (userId) cacheLibraryMeta(userId, res)
+    if (!cached || JSON.stringify(cached) !== JSON.stringify(res)) meta.value = res
+    ensureMediaPreconnect(res.media_base_url)
   } catch {
-    meta.value = { enabled: true, counts: {} }
+    if (seq === metaReqSeq && !cached && !meta.value) meta.value = { enabled: true, counts: {} }
   } finally {
-    metaLoading.value = false
+    if (seq === metaReqSeq) metaLoading.value = false
   }
+}
+
+function showPage(result: LibraryPage) {
+  items.value = result.items
+  total.value = result.total
+  page.value = result.page
+  hasMore.value = result.has_more
+  hasLoadedList.value = true
 }
 
 async function fetchItems(targetPage = 1, append = false) {
@@ -1717,41 +1743,51 @@ async function fetchItems(targetPage = 1, append = false) {
 
   const seq = ++listReqSeq
   listAbort?.abort()
+  const generation = libraryCacheGeneration()
+  const userId = auth.user?.id
+  const params = {
+    tab: activeTab.value,
+    q: committedQuery.value || undefined,
+    cat: selectedCat.value || undefined,
+    badge: selectedBadge.value || undefined,
+    kind: selectedKind.value || undefined,
+    tag: selectedTag.value || undefined,
+    platform: selectedPlatform.value || undefined,
+    track: selectedTrack.value || undefined,
+    tone: selectedTone.value || undefined,
+    sort: selectedSort.value || undefined,
+    ab_only: activeTab.value === 'skills' ? abOnly.value : undefined,
+    has_video: hasVideoOnly.value || undefined,
+    page: targetPage,
+    page_size: pageSize.value,
+  }
+  const key = userId ? libraryListKey(userId, params) : ''
+  const previous = key ? readLibraryList(key) : undefined
+  const cached = !append && targetPage === 1 ? previous : undefined
+  listError.value = ''
+  if (cached) {
+    showPage(cached.page)
+    listLoading.value = false
+    if (!cached.stale) return
+  } else {
+    if (!append) {
+      items.value = []
+      page.value = 1
+      hasMore.value = false
+    }
+    listLoading.value = true
+  }
+
   const controller = new AbortController()
   listAbort = controller
-
-  // Critical fix: when replacing list (tab switch / filter change), clear old items immediately
-  // so the new channel template never renders stale items from another channel.
-  if (!append) {
-    items.value = []
-    page.value = 1
-    hasMore.value = false
-  }
-  listLoading.value = true
-  listError.value = ''
-
   try {
-    const res = await listLibraryItems(
-      {
-        tab: activeTab.value,
-        q: committedQuery.value || undefined,
-        cat: selectedCat.value || undefined,
-        badge: selectedBadge.value || undefined,
-        kind: selectedKind.value || undefined,
-        tag: selectedTag.value || undefined,
-        platform: selectedPlatform.value || undefined,
-        track: selectedTrack.value || undefined,
-        tone: selectedTone.value || undefined,
-        sort: selectedSort.value || undefined,
-        ab_only: activeTab.value === 'skills' ? abOnly.value : undefined,
-        has_video: hasVideoOnly.value || undefined,
-        page: targetPage,
-        page_size: pageSize.value,
-      },
-      controller.signal
-    )
-
-    if (seq !== listReqSeq) return
+    const res = await listLibraryItems(params, controller.signal)
+    if (seq !== listReqSeq || generation !== libraryCacheGeneration()) return
+    // An unchanged first page also validates the already appended tail.
+    if (cached && JSON.stringify(cached.firstPage) === JSON.stringify(res)) {
+      cacheLibraryList(key, cached.page, cached.firstPage)
+      return
+    }
 
     if (res.media_base_url) {
       ensureMediaPreconnect(res.media_base_url)
@@ -1761,6 +1797,7 @@ async function fetchItems(targetPage = 1, append = false) {
     }
 
     if (!res.enabled) {
+      clearLibraryListCache()
       meta.value = { ...(meta.value ?? { counts: {} }), enabled: false }
       items.value = []
       total.value = 0
@@ -1769,6 +1806,7 @@ async function fetchItems(targetPage = 1, append = false) {
       return
     }
 
+    let result = res
     if (append) {
       const seen = new Set(items.value.map((it) => it.id))
       const merged = [...items.value]
@@ -1778,16 +1816,12 @@ async function fetchItems(targetPage = 1, append = false) {
           merged.push(nextItem)
         }
       }
-      items.value = merged
-    } else {
-      items.value = res.items
+      result = { ...res, items: merged }
     }
-    total.value = res.total
-    page.value = res.page
-    hasMore.value = res.has_more
-    hasLoadedList.value = true
+    showPage(result)
+    if (key) cacheLibraryList(key, result, append ? previous?.firstPage : res)
   } catch (err: unknown) {
-    if (seq !== listReqSeq) return
+    if (cached || seq !== listReqSeq || generation !== libraryCacheGeneration()) return
     if ((err as { name?: string })?.name === 'CanceledError' || (err as { code?: string })?.code === 'ERR_CANCELED') {
       return
     }
@@ -2106,22 +2140,36 @@ watch(sentinelRef, () => {
   setupInfiniteScroll()
 })
 
-onMounted(async () => {
+async function loadLibrary() {
+  const initialItem = typeof route.query.item === 'string' ? route.query.item.trim() : ''
+  const generation = libraryCacheGeneration()
+  await Promise.all([fetchMeta(), fetchItems()])
+  if (generation === libraryCacheGeneration() && !listAbort?.signal.aborted && meta.value?.enabled !== false && initialItem) {
+    void openDetail(initialItem, false)
+  }
+}
+
+watch(() => auth.user?.id, id => {
+  ++metaReqSeq
+  ++listReqSeq
+  listAbort?.abort()
+  items.value = []
+  meta.value = null
+  total.value = 0
+  hasMore.value = false
+  if (id) void loadLibrary()
+})
+
+onBeforeMount(loadLibrary)
+onMounted(() => {
   document.addEventListener('keydown', handleGlobalKeydown)
   document.addEventListener('mousedown', handleOutsideClick)
   setupInfiniteScroll()
-
-  const initialItem = typeof route.query.item === 'string' ? route.query.item.trim() : ''
-  await Promise.all([
-    fetchMeta(),
-    fetchItems(1, false),
-  ])
-  if (meta.value?.enabled !== false && initialItem) {
-    void openDetail(initialItem, false)
-  }
 })
 
 onBeforeUnmount(() => {
+  ++listReqSeq
+  ++metaReqSeq
   document.removeEventListener('keydown', handleGlobalKeydown)
   document.removeEventListener('mousedown', handleOutsideClick)
   sentinelObserver?.disconnect()
@@ -2340,8 +2388,8 @@ onBeforeUnmount(() => {
 /* Level 2: Upstream-faithful Sticky Floating Glass Dock */
 .lib-dock-wrap {
   position: sticky;
-  top: 8px;
-  z-index: 30;
+  top: calc(var(--us-header-height, 64px) + 8px);
+  z-index: 20;
 }
 
 .lib-dock {

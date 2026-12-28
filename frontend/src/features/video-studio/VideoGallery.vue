@@ -39,7 +39,15 @@
     </div>
     <div v-if="listError" class="vs-notice" role="alert">无法读取视频列表。已显示的记录不会被清空。
       <button class="vs-text" type="button" :disabled="listing" @click="load(retryMore)">重新读取</button></div>
-    <div v-if="listing && !visibleJobs.length" class="vs-loading" role="status"><div aria-hidden="true"></div>正在读取视频记录…</div>
+    <div v-if="listing && !visibleJobs.length" role="status">
+      <span class="sr-only">正在读取视频记录…</span>
+      <div class="vs-cards wb-skel-grid" aria-hidden="true">
+        <div v-for="n in 6" :key="n" class="wb-skel-card">
+          <span class="wb-skel wb-skel-cover" />
+          <span class="wb-skel wb-skel-line" /><span class="wb-skel wb-skel-line" />
+        </div>
+      </div>
+    </div>
     <div v-else-if="filter === 'expired' && !visibleJobs.length && !listError" class="vs-filter-empty" role="status">
       <p>暂无已过期记录。成片超过保留期后会移入此处。</p>
       <button type="button" class="vs-text" @click="selectFilter('all')">返回可用视频</button>
@@ -323,6 +331,7 @@ const isLocalInFlight = (id: string) => props.inFlightIds.includes(id) && hasLoc
 const changes = new Map<string, number>()
 let revision = 0
 function put(job: VideoJob) {
+  if (job.status !== 'completed' || !job.has_poster) posterCache.invalidate(job.id)
   changes.set(job.id, ++revision)
   jobs.value = jobs.value.some(j => j.id === job.id) ? jobs.value.map(j => j.id === job.id ? job : j) : [job, ...jobs.value]
 }
@@ -361,6 +370,33 @@ function discardLocal(id: string) {
   removeLocalPending(id)
   jobs.value = jobs.value.filter(j => j.id !== id)
 }
+function reconcilePoster(merged: VideoJob, incoming: VideoJob, existing?: VideoJob): VideoJob {
+  if (merged.status !== 'completed') {
+    // A filtered-out card has no watcher to revoke its shared frame.
+    posterCache.invalidate(merged.id)
+    return merged
+  }
+  if (incoming.status !== 'completed') return merged
+
+  const now = Date.now()
+  const invalid = [incoming.poster_expires_at, incoming.expires_at].find(value =>
+    value !== undefined && !(Date.parse(value) > now))
+  if (invalid !== undefined) {
+    posterCache.invalidate(merged.id)
+    return { ...merged, poster_expires_at: invalid }
+  }
+
+  // Missing Redis size information cannot extend the last verified deadline.
+  const cached = Boolean(posterCache.url(merged.id))
+  if (!cached && !merged.has_poster) return merged
+  let expiry = incoming.poster_expires_at ?? existing?.poster_expires_at
+  for (const bound of [incoming.expires_at, !incoming.has_poster && existing?.poster_expires_at]) {
+    if (bound && (!expiry || Date.parse(bound) < Date.parse(expiry))) expiry = bound
+  }
+  if (cached && expiry !== existing?.poster_expires_at) posterCache.updateExpiry(merged.id, expiry)
+  return { ...merged, has_poster: true, poster_expires_at: expiry }
+}
+
 async function load(more = false) {
   if (listing.value && more) return
   if (lifetime.signal.aborted) return
@@ -382,7 +418,8 @@ async function load(more = false) {
       if (pageById.has(item.id)) continue
       const existing = existingById.get(item.id)
       const wasLocal = hasLocalPending(item.id)
-      const merged = mergeVideoJob(existing, item, { existingLocal: wasLocal, preferExistingOnTie: more && !wasLocal })
+      const job = mergeVideoJob(existing, item, { existingLocal: wasLocal, preferExistingOnTie: more && !wasLocal })
+      const merged = reconcilePoster(job, item, existing)
       pageById.set(item.id, merged)
       if (wasLocal) {
         removeLocalPending(item.id)

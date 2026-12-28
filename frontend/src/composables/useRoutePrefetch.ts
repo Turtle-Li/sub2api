@@ -8,7 +8,8 @@
  * - 只在实际需要预加载时才执行
  */
 import { ref, readonly } from 'vue'
-import type { RouteLocationNormalized, Router } from 'vue-router'
+import type { RouteLocationNormalized, RouteLocationRaw, Router } from 'vue-router'
+import { ensureRouteLocaleChunks } from '@/i18n'
 
 /**
  * 组件导入函数类型
@@ -31,7 +32,33 @@ const PREFETCH_ADJACENCY: Record<string, string[]> = {
   '/keys': ['/dashboard', '/usage'],
   '/usage': ['/keys', '/redeem'],
   '/redeem': ['/usage', '/profile'],
-  '/profile': ['/dashboard', '/keys']
+  '/profile': ['/dashboard', '/keys'],
+  '/image-studio': ['/library', '/assets'],
+  '/video-studio': ['/assets', '/video-breakdown'],
+  '/audio-studio': ['/assets', '/video-studio'],
+  '/creative-canvas': ['/image-studio', '/assets'],
+  '/library': ['/image-studio', '/video-studio'],
+  '/media-tools': ['/image-studio', '/video-breakdown'],
+  '/assets': ['/image-studio', '/video-studio'],
+  '/video-breakdown': ['/library', '/video-studio']
+}
+
+// Resolve the target without navigating or running guards. A failed speculative
+// import must never prevent the router from retrying on a real visit.
+export async function prefetchRouteTarget(router: Router, to: RouteLocationRaw): Promise<void> {
+  try {
+    const { path, matched, meta } = router.resolve(to)
+    if (!matched.length) return
+    await Promise.all([
+      ensureRouteLocaleChunks(path, meta),
+      ...matched.map(record => {
+        const component = record.components?.default
+        if (typeof component === 'function') return (component as ComponentImportFn)()
+      }),
+    ])
+  } catch {
+    // Best effort only (offline, stale chunks, or an unavailable route).
+  }
 }
 
 /**
@@ -81,7 +108,7 @@ export function useRoutePrefetch(router?: Router) {
     if (!router) return null
 
     const routes = router.getRoutes()
-    const route = routes.find((r) => r.path === path)
+    const route = routes.find((r) => r.path === path) ?? router.resolve(path).matched.at(-1)
 
     if (route && route.components?.default) {
       const component = route.components.default
@@ -97,7 +124,7 @@ export function useRoutePrefetch(router?: Router) {
    * 获取当前路由应该预加载的路由路径列表
    */
   const getPrefetchPaths = (route: RouteLocationNormalized): string[] => {
-    return PREFETCH_ADJACENCY[route.path] || []
+    return PREFETCH_ADJACENCY[route.name === 'Library' ? '/library' : route.path] || []
   }
 
   /**

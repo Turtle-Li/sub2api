@@ -1,9 +1,11 @@
+import { clearStudioSession } from '@/features/studio-ui/sessionCache'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, reactive } from 'vue'
 import VideoStudioView from '@/views/user/VideoStudioView.vue'
 import VideoComposer from '@/features/video-studio/VideoComposer.vue'
+import { createVideoPosterCache } from '../posterCache'
 import type { VideoJob, VideoModel, VideoSubmission } from '@/features/video-studio/api'
 import type { VideoSource } from '@/features/video-studio/source'
 
@@ -84,6 +86,7 @@ const modalClose = vi.fn(function (this: HTMLDialogElement) { this.removeAttribu
 let createdUrl: ReturnType<typeof vi.fn>
 let revokedUrl: ReturnType<typeof vi.fn>
 beforeEach(() => {
+  clearStudioSession()
   setActivePinia(createPinia())
   vi.resetAllMocks(); sessionStorage.clear(); desktop = true; auth.isAuthenticated = true; auth.user = { id: 11 }
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
@@ -105,6 +108,28 @@ beforeEach(() => {
 afterEach(() => { current?.unmount(); current = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('创作栏：能力、素材和原图归属', () => {
+  it('预留模式卡、表单与六张封面，仅为上次明确无数字人模型的账号跳过模式占位', async () => {
+    video.list.mockReturnValue(new Promise(() => {}))
+    let resolveModels!: (data: { enabled: boolean; items: VideoModel[] }) => void
+    video.models.mockReturnValueOnce(new Promise(resolve => { resolveModels = resolve }))
+    const first = mountPage()
+    await nextTick()
+    expect(first.findAll('.wb-mode-tabs-skel .wb-mode-tab-skel')).toHaveLength(2)
+    expect(first.get('.vs-form-skel').text()).toContain('正在读取可用模型')
+    resolveModels({ enabled: true, items: [h3] })
+    await flushPromises()
+    expect(first.findAll('.vs-cards .wb-skel-card')).toHaveLength(6)
+    await vi.waitFor(() => expect(first.find('.wb-mode-tabs').exists()).toBe(false))
+    first.unmount()
+    sessionStorage.clear()
+    video.models.mockReturnValue(new Promise(() => {}))
+    const warm = mountPage()
+    expect(warm.find('.wb-mode-tabs-skel').exists()).toBe(false)
+    warm.unmount()
+    auth.user = { id: 12 }
+    expect(mountPage().find('.wb-mode-tabs-skel').exists()).toBe(true)
+  })
+
   it('H3 与可灵分别报价，不展示内部渠道；可灵可提交完整首尾帧', async () => {
     video.models.mockResolvedValue({ enabled: true, items: [{ ...h3, provider: 'h3' }, kling] })
     mountPage(); await flushPromises()
@@ -914,6 +939,9 @@ describe('作品、跟踪、取片与移动端', () => {
     video.poster.mockResolvedValue(new Blob(['real-private-frame'], { type: 'image/jpeg' }))
     mountPage(); await flushPromises()
     expect(video.poster).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(get('.vs-card-stage').text()).toContain('7:4')
+    expect(get('.vs-poster').text()).toContain('正在读取封面帧')
+    expect(get('.vs-poster').text()).not.toContain('历史成片暂无封面')
+    expect(get('.vs-poster-placeholder').classes()).toContain('has-wave')
     intersect([{ isIntersecting: false } as IntersectionObserverEntry], null as unknown as IntersectionObserver)
     expect(video.poster).not.toHaveBeenCalled()
     intersect([{ isIntersecting: true } as IntersectionObserverEntry], null as unknown as IntersectionObserver)
@@ -929,6 +957,94 @@ describe('作品、跟踪、取片与移动端', () => {
     expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-1')
     current!.unmount(); current = undefined
     expect(revokedUrl).toHaveBeenCalledWith('blob:studio-1')
+  })
+  it('过期时间重置不替换 URL，无效或过期时间取消共享并回收', () => {
+    vi.useFakeTimers()
+    const cache = createVideoPosterCache()
+    const future = (ms: number) => new Date(Date.now() + ms).toISOString()
+    expect(cache.updateExpiry(id, future(1000))).toBe(false)
+    expect(cache.put(id, 'blob:cached', future(1000))).toBe(true)
+    expect(cache.updateExpiry(id, future(3000))).toBe(true)
+    vi.advanceTimersByTime(1500)
+    expect(cache.url(id)).toBe('blob:cached')
+    expect(revokedUrl).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1500)
+    expect(cache.url(id)).toBe('')
+    expect(revokedUrl).toHaveBeenCalledTimes(1)
+    for (const expiry of ['invalid', future(-1)]) {
+      cache.put(id, 'blob:next', future(1000))
+      expect(cache.updateExpiry(id, expiry)).toBe(false)
+      expect(cache.url(id)).toBe('')
+    }
+    expect(revokedUrl).toHaveBeenCalledTimes(3)
+    cache.dispose()
+  })
+  it('筛选隐藏期间索引明确返回成片过期，切回不恢复旧缓存', async () => {
+    const completed = job({ status: 'completed', has_poster: true })
+    video.list.mockResolvedValueOnce({ items: [completed] })
+      .mockResolvedValueOnce({ items: [{ ...completed, expires_at: '2020-01-01T00:00:00Z' }] })
+    video.poster.mockResolvedValue(new Blob(['frame']))
+    mountPage(); await flushPromises()
+    await click('失败')
+    await click('刷新索引')
+    expect(revokedUrl).toHaveBeenCalledWith('blob:studio-1')
+    await click('已完成')
+    expect(current!.find('.vs-poster img').exists()).toBe(false)
+    expect(video.poster).toHaveBeenCalledTimes(1)
+  })
+  it('切换筛选复用已验证封面，不重新请求或播放入场动画', async () => {
+    video.list.mockResolvedValue({ items: [job({ status: 'completed', has_poster: true })] })
+    video.poster.mockResolvedValue(new Blob(['frame']))
+    mountPage(); await flushPromises()
+    expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-1')
+    await click('失败')
+    expect(current!.find('.vs-poster').exists()).toBe(false)
+    expect(revokedUrl).not.toHaveBeenCalled()
+    await click('已完成')
+    expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-1')
+    expect(get('.vs-poster img').classes()).not.toContain('studio-media-reveal')
+    expect(video.poster).toHaveBeenCalledTimes(1)
+  })
+  it('纳秒变化不打断首次读取，重验期间保留封面，明确过期时立即撤销', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-21T00:00:00Z'))
+    const completed = job({ status: 'completed', has_poster: true })
+    const withExpiry = (seconds: string) => ({ items: [{ ...completed, poster_expires_at: '2026-11-21T00:00:' + seconds + 'Z' }] })
+    video.list.mockResolvedValueOnce(withExpiry('05.000000001')).mockResolvedValueOnce(withExpiry('05.000000002'))
+      .mockResolvedValueOnce(withExpiry('10.000000003')).mockResolvedValueOnce(withExpiry('01'))
+    let finish!: (blob: Blob) => void
+    video.poster.mockImplementationOnce(() => new Promise<Blob>(resolve => { finish = resolve }))
+      .mockImplementationOnce(() => new Promise<Blob>(resolve => { finish = resolve }))
+    mountPage(); await flushPromises()
+    const signal = video.poster.mock.calls[0][1] as AbortSignal
+    await click('刷新索引')
+    expect(signal.aborted).toBe(false)
+    expect(video.poster).toHaveBeenCalledTimes(1)
+    finish(new Blob(['first'])); await flushPromises()
+    await click('刷新索引')
+    expect(video.poster).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-1')
+    expect(revokedUrl).not.toHaveBeenCalled()
+    finish(new Blob(['second'])); await flushPromises()
+    expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-2')
+    await click('刷新索引')
+    expect(current!.find('.vs-poster img').exists()).toBe(false)
+    expect(revokedUrl).toHaveBeenCalledWith('blob:studio-2')
+    expect(video.poster).toHaveBeenCalledTimes(2)
+  })
+  it('列表探查暂时无封面时保留真实帧，重验返回 404 仍撤图', async () => {
+    const completed = job({ status: 'completed', has_poster: true })
+    video.list.mockResolvedValueOnce({ items: [completed] }).mockResolvedValue({ items: [{ ...completed, has_poster: false }] })
+    video.poster.mockResolvedValueOnce(new Blob(['first'])).mockRejectedValueOnce({ status: 503 }).mockRejectedValueOnce({ status: 404 })
+    mountPage(); await flushPromises()
+    await click('刷新索引')
+    expect(get('.vs-poster img').attributes('src')).toBe('blob:studio-1')
+    expect(revokedUrl).not.toHaveBeenCalled()
+    await click('刷新索引')
+    expect(current!.find('.vs-poster img').exists()).toBe(false)
+    expect(revokedUrl).toHaveBeenCalledWith('blob:studio-1')
+    expect(get('.vs-poster').text()).toContain('暂无可用封面帧')
   })
   it('无封面老记录使用诚实占位，仍可手动播放；老参数不倒推', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed', has_poster: false, size: '' })] })

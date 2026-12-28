@@ -68,7 +68,7 @@
     </div>
 
     <!-- Loading Skeleton -->
-    <div v-if="loading && cards.length === 0" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div v-if="loading && cards.length === 0" aria-hidden="true" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <div
         v-for="n in 4"
         :key="n"
@@ -175,13 +175,13 @@ const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith
 
 const meta = ref<LibraryMeta | null>(null)
 const activeTab = ref<ShowcaseTab>('skills')
-const loading = ref(false)
+const loading = ref(true)
 const tabCache = ref<Partial<Record<ShowcaseTab, LibraryItem[]>>>({})
 let activeController: AbortController | null = null
 let requestSeq = 0
 
 const visible = computed(() => {
-  if (!meta.value?.enabled) return false
+  if (meta.value?.enabled === false) return false
   return loading.value || cards.value.length > 0
 })
 
@@ -269,7 +269,7 @@ async function fetchTabPreview(tab: ShowcaseTab) {
 }
 
 function switchShowcaseTab(tab: ShowcaseTab) {
-  if (activeTab.value === tab) return
+  if (!meta.value?.enabled || activeTab.value === tab) return
   activeTab.value = tab
   void fetchTabPreview(tab)
 }
@@ -277,11 +277,14 @@ function switchShowcaseTab(tab: ShowcaseTab) {
 onMounted(async () => {
   try {
     const loaded = await getLibraryMeta()
-    if (!loaded?.enabled) return
     meta.value = loaded
+    if (!loaded?.enabled) {
+      loading.value = false
+      return
+    }
     await fetchTabPreview(activeTab.value)
   } catch {
-    // Keep dashboard clean when library is disabled or unreachable.
+    loading.value = false
   }
 })
 

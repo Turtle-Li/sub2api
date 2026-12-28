@@ -1,6 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearStudioSession } from '@/features/studio-ui/sessionCache'
 import DigitalAssetsView from '../DigitalAssetsView.vue'
+
+const auth = vi.hoisted(() => ({ user: { id: 1 } }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 
 const {
   listPersonal,
@@ -57,7 +61,28 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
+it('reserves both quota cards, then reuses them only for the same account', async () => {
+  const open = () => mount(DigitalAssetsView, {
+    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: true, BaseDialog: true } },
+  })
+  const first = open()
+  expect(first.findAll('.cc-quota-strip[aria-hidden] .cc-quota-card')).toHaveLength(2)
+  await flushPromises()
+  first.unmount()
+  listPersonal.mockReturnValue(new Promise(() => {}))
+  const warm = open()
+  expect(warm.get('.cc-quota-strip').text()).toContain('256.0 MB / 2 GB')
+  expect(listPersonal).toHaveBeenCalledTimes(2)
+  warm.unmount()
+  auth.user.id = 2
+  const other = open()
+  expect(other.findAll('.cc-quota-strip[aria-hidden] .cc-quota-card')).toHaveLength(2)
+  other.unmount()
+})
+
 beforeEach(() => {
+  clearStudioSession()
+  auth.user.id = 1
   vi.clearAllMocks()
   listPersonal.mockResolvedValue({
     space: 'personal',

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { shallowMount } from '@vue/test-utils'
+import { clearStudioSession } from '@/features/studio-ui/sessionCache'
 import AudioStudioWorkbench from '../AudioStudioWorkbench.vue'
+
+const auth = vi.hoisted(() => ({ user: { id: 1 } }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 
 const api = vi.hoisted(() => ({
   catalog: vi.fn(),
@@ -28,6 +32,8 @@ function mountWorkbench() {
 }
 
 beforeEach(() => {
+  clearStudioSession()
+  auth.user.id = 1
   vi.useFakeTimers()
   vi.resetAllMocks()
   visibility = 'visible'
@@ -54,6 +60,23 @@ afterEach(() => {
 })
 
 describe('AudioStudioWorkbench asset lifecycle', () => {
+  it('reserves the balance and revalidates the cached catalog only for its owner', async () => {
+    api.catalog.mockResolvedValueOnce({ user_balance: 45 })
+    const first = mountWorkbench()
+    expect(first.get('.as-balance-pill.wb-skel').attributes('aria-hidden')).toBe('true')
+    await vi.advanceTimersByTimeAsync(0)
+    first.unmount()
+    api.catalog.mockReturnValue(new Promise(() => {}))
+    const warm = mountWorkbench()
+    expect(warm.get('.as-balance-pill').text()).toContain('45.00')
+    expect(api.catalog).toHaveBeenCalledTimes(2)
+    warm.unmount()
+    auth.user.id = 2
+    const other = mountWorkbench()
+    expect(other.find('.as-balance-pill.wb-skel').exists()).toBe(true)
+    other.unmount()
+  })
+
   it('polls only after completion, backs off to 60s and resumes at six seconds', async () => {
     let finish!: (items: unknown[]) => void
     api.listAssets.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))

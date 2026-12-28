@@ -55,6 +55,17 @@ interface Props {
 function FixedField({ label, text }: { readonly label: string; readonly text: string }) {
   return <div className="studio-field wb-field"><span className="wb-label">{label}</span><div className="studio-field-static" aria-disabled="true">{text}</div></div>
 }
+export function ModelFieldsSkeleton() {
+  return <div className="studio-model-group studio-model-skel" aria-hidden="true">
+    <div className="studio-field wb-field"><span className="wb-skel wb-skel-line" /><span className="wb-skel studio-trigger-skel" /></div>
+    <div className="studio-parameters">
+      {[0, 1].map(index => <div key={index} className="studio-field wb-field">
+        <span className="wb-skel wb-skel-line" /><span className="wb-skel" />
+      </div>)}
+    </div>
+  </div>
+}
+
 export default function InputBar({
   refs, removeRef, prompt, setPrompt, editing, externalModeTabs = false, upload, models, modelLoading, model, setModel, busy, submitDisabled, submit,
   capabilities, imageSize, aspectRatio, setImageSize, setAspectRatio, referenceError, batchMode, setBatchMode,
@@ -72,14 +83,14 @@ export default function InputBar({
 
   return <section data-input-bar className="studio-input">
     <div className="studio-input-fields wb-composer-body wb-field-stack">
-      <div className="studio-model-group">
+      {modelLoading && !models.length ? <ModelFieldsSkeleton /> : <div className="studio-model-group">
         <ModelPicker models={models} value={model} size={imageSize} disabled={busy} loading={modelLoading} onChange={setModel} />
         <div className="studio-parameters">
           {capabilities?.aspect_ratios.length ? <div className="studio-field wb-field"><span className="wb-label">画面比例</span><LiquidSelect ariaLabel="图片比例" value={aspectRatio} options={capabilities.aspect_ratios.map(ratio => ({ value: ratio, label: ratio }))} onChange={setAspectRatio} /></div> : <FixedField label="画面比例" text="模型默认" />}
           {capabilities?.image_sizes.length ? <div className="studio-field wb-field"><span className="wb-label">分辨率</span><LiquidSelect ariaLabel="图片尺寸" value={imageSize} options={capabilities.image_sizes.map(size => ({ value: size, label: size }))} onChange={setImageSize} /></div> : <FixedField label="分辨率" text="模型默认" />}
         </div>
-      </div>
-      {!models.length && <p className="studio-muted">管理员配置可用模型后，即可在这里开始创作。</p>}
+      </div>}
+      {!modelLoading && !models.length && <p className="studio-muted">管理员配置可用模型后，即可在这里开始创作。</p>}
       {!editing && !externalModeTabs && (
         <div className="studio-tabs studio-mode" aria-label="创作模式">
           <button type="button" disabled={busy} aria-pressed={!batchMode} onClick={() => setBatchMode(false)}>单张创作</button>
