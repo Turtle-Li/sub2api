@@ -66,6 +66,7 @@ sub2api-src/
 │   │     ├── Vault 工具：backend/cmd/sub2api-{vault-agent,payment-vault-request,payment-vault-activate}/
 │   │     ├── 外部权威依赖：统一支付服务（https://pay.totools.cn，payment.allowed_return_urls 为多域名返回地址权威源，经 settings.payment_unified_public_binding_v1 同步至 Core）
 │   │     ├── 核心表：payment_orders, payment_audit_logs, user_bonus_balances, user_frozen_holds, finance_daily_ledger, unified_payment_webhook_inbox, subscription_reset_cards
+│   │     ├── 管理端用量列表（usage_logs）：backend/internal/{handler/admin/usage_handler.go,service/usage_service.go,pkg/usagestats/usage_log_types.go,repository/usage_log_repo_query.go}
 │   │     └── 前端：frontend/src/views/user/{Payment*,UserOrders,Subscriptions,Redeem,Membership,Affiliate,Usage}View.vue, components/payment/{paymentFlow.ts,UnifiedPaymentBinding.vue}
 │   └── 3c. Team Workspace（单团队约束、席位订阅、TM-兑换码、统一团队 Key 钱包策略、团队并发/存储/声纹共享）
 │         ├── 后端：backend/internal/server/routes/team_workspace.go, middleware/team_auth.go, handler/team_*.go, service/{team_*,payment_team,cli_team_billing}.go, repository/{team_*,cli_team_*,usage_log_wallet_scope_filter}.go
@@ -173,6 +174,7 @@ sub2api-src/
 
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
+| 管理端用量列表与索引 | `GET /api/v1/admin/usage` 的游标必须匹配降序键。ID 排序只传正数 `before_id`，时间排序还须传 RFC3339 或 RFC3339Nano 的 `before_created_at`。游标与 `page > 1`、升序或其他排序互斥。Gateway 迁移后须立即以同镜像发布 Worker，见[索引恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)。 | 同一时间戳跨页漏行，或 Worker 在迁移集校验时拒绝启动。 |
 | 团队充值退款 | 按 `team_payment_orders` 确认主体。预占按订单、团队、用户、资金来源顺序加锁，按余额扣除业务冻结、有效订阅钱包预留和 Redis 在途，净额最低为零并限制可退本金。已经移出余额的退款冻结不再扣减。Redis 读取失败拒绝自动退款。 | 毛余额超退或重复扣除退款预占。 |
 | 跨媒体数据库暂存 | 图片检查点、CC 交付字节和可选重试输入共用 1 GiB 逻辑字节上限。事务锁后重新统计，再写入并提交。图片保留私有暂存，CC 归档按 `db_capacity_exceeded` 重试，重试输入装不下仍保存回执。 | 并发写穿容量或丢失付费回执。 |
 | 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
@@ -203,6 +205,8 @@ sub2api-src/
 
 ### 本地整合（2026-12-28，未发布）
 
+- **P1-11a 用量日志**。无游标时保留页码、精确计数和原有快速分页策略。管理端省略 `sort_by` 时沿用 `created_at DESC, id DESC`，单传 `before_id` 时选用 `id DESC`。显式 `sort_by=` 或 `sort_by=id` 只接受 ID，显式 `sort_by=created_at` 续查必须成对传参。非法组合返回 400。只在可续查且有下一页时返回末条记录的 `next_cursor`，沿用筛选和排序，续查省略页码或传 1。游标模式即使传 `exact_total=true` 也仅取 `LIMIT + 1`，跳过计数和偏移，`total` 表示游标之后的匹配数，有下一页时用 `total_is_lower_bound=true` 标记下界。用户端、统计和趋势接口不接收该游标。
+- `fork_202612281330` 仅并发删除 [6 个指定索引](USAGE_LOGS_INDEX_TRIM_20261228.md)，保留 `idx_usage_logs_effective_upstream_model_created` 和 `idx_usage_logs_subscription_id`。校验器按命令前缀区分建索引与删索引，合并上游时须保留对名称含 `created` 的删除语句的回归覆盖。
 - 超分直接交付和旧索引均按完成顺序串行写 `final_image`，再按原顺序持写栅栏发布。恢复优先读已提交的检查点，冲突只认已落库的内容。
 - Core 清理总预算 35 秒。入口排空后在生产者阶段等待 Live 观察器，子截止时间最多 10 秒，失败保留结算和基础设施栅栏。Worker 容器停止窗口 45 秒。
 - OpenAI 网关未启用流式首输出期限时，响应头等待上限只约束收到响应头之前的阶段。客户端断开后仍可在排空预算内读取用量，响应体关闭即释放本次请求上下文。

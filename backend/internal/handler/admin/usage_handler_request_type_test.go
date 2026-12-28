@@ -15,6 +15,7 @@ import (
 
 type adminUsageRepoCapture struct {
 	service.UsageLogRepository
+	listRecords  []service.UsageLog
 	listResult   *pagination.PaginationResult
 	listParams   pagination.PaginationParams
 	listFilters  usagestats.UsageLogFilters
@@ -25,7 +26,7 @@ func (s *adminUsageRepoCapture) ListWithFilters(ctx context.Context, params pagi
 	s.listParams = params
 	s.listFilters = filters
 	if s.listResult != nil {
-		return []service.UsageLog{}, s.listResult, nil
+		return s.listRecords, s.listResult, nil
 	}
 	return []service.UsageLog{}, &pagination.PaginationResult{
 		Total:    0,

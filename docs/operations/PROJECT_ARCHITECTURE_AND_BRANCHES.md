@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 本地前向迁移（2026-12-28，未发布）为 `backend/migrations/fork_202612281330_trim_usage_logs_indexes_notx.sql`，逐条并发删除 6 个用量日志索引。[恢复 SQL 和上游分叉清单](USAGE_LOGS_INDEX_TRIM_20261228.md)单独保存在运维文档中。
+
 Core 本地前向迁移（2026-12-28，未发布）：`backend/migrations/fork_202612280430_cli_idempotency_grant_notx.sql` 在事务外并发创建 `cli_idempotency_keys(grant_id)` 索引，供授权过期清理使用。
 
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
@@ -100,6 +102,8 @@ sub2api-src/
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
+
+2026-12-28 的 `t3/usage-logs-trim-keyset-pagination` 从 `main` 的 `de6de12262` 隔离实现 Batch 6A-1，未推送、未上线。
 
 2026-12-28：`t3/sub2-audit-remediation-all` 从本地 `main` 的 `7e2e654d23` 隔离整合审查批次 1A–5，未推送、未上线。
 
@@ -217,14 +221,16 @@ sub2api-src/
 | **数字人 Aria 动画参考视频 + CLI v2.2.12** | `c6ea6c650c`（已上线东京生产） | `feat(digital-human): support stylized/animated reference videos for Aria (CLI v2.2.12)` | 放开 `aria` 动画/虚拟/风格化角色参考视频输入（`reference_videos`，≥2s/≤50 MB，不支持真人视频，422 `realistic_human_reference_not_allowed` 映射为 `REALISTIC_HUMAN_VIDEO_NOT_ALLOWED` 自动退费），保持 `nova` 仅单图；同步前端工作台/画布/目录/广场文案、Skill `rev 11` 与 CLI `v2.2.12`。零迁移、`deploy_caddy=false`；CI `#51909772356` **16/16 全绿**；Deploy `#51910769860` 验签镜像 `sub2api:auto-20261225-224905-c6ea6c65`（`3f9b2810e663` / `v0.2.32`，`before-start` 遇 `docker load` 后瞬时 `memory_psi` 拒止后待内存回稳至 `928 MiB` / `PSI=0.00%` 按 §6.4 经官方 `--prebuilt` 切槽成功）上线东京 `sub2api-blue`（`gateway`）+ `sub2api-worker`（双 `route.map` 同步 `green 0`、公网 `/health` & `/api/v1/ext-echo/public` & `/cli/manifest.json`（`2.2.12` / `skill_revision=11` / 5 端）& `/api/v1/catalog`（`aria.supports_plate_video=true`）& 跨海 `/readyz` 全 200、双进程 0 报错） ✅ |
 | **LM Detector v0.4.0 + 89 模型库 + xhigh/max 档位** | `68bb8e4eb0`（已随 `97cf4a8f31` 上线东京生产） | `chore(modeltrace): upgrade LM Detector to dubias sdk/go v0.4.0 (89 models) and support xhigh/max reasoning effort` | 升级 `github.com/Ikaleio/dubias/sdk/go` 至 `v0.4.0`（纯 Go 两阶段候选重排、样本数均衡加权、序列转移特征），更新内置参考库至 `fec1f13a4a`（89 模型，补齐 `gpt-6.3-astra` / `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6-astra` 的 `xhigh`/`max` 档位样本，新增 7 个模型、退役 2 个模型，通过上游 conformance 14/11/49/13 校验）；前后端全局设置新增 `xhigh` / `max` 推理档位选项（保持默认 `low`，老款 GPT-5.x 经 `normalizeOpenAIReasoningEffortForModel` 自动 `max → xhigh` 降级）；零迁移，随 `97cf4a8f31` 合体发布上线东京 `sub2api-green` + `sub2api-worker` ✅ |
 | **灵感与实测库（`/library`）+ CLI v2.2.13 + `LIBRARY_*` 蓝绿透传** | `ddd611fcf8`..`97cf4a8f31`（已上线东京生产） | `feat(library): add visual inspiration library, CLI v2.2.13, and blue-green LIBRARY_* passthrough` & `fix(library): satisfy golangci-lint errcheck and ST1013 checks` | 新增登录可见的视觉画廊 `/library`（Skills / Ads / ASO / Playbooks / Directions、ON/OFF 对比、ASO 高清灯箱、AI/CLI/工作台流转）、Web JWT `/api/v1/library/*` 与 CLI OAuth `/api/v1/cli/v1/library/*` 只读接口（singleflight 防击穿、零硬编码存储主机、零迁移）、`ttapi library` CLI `v2.2.13` + Skill `rev 12` 及蓝绿声明式 `LIBRARY_*` 透传（禁止 `LIBRARY_LOCAL_DIR`）。东京主机维护锁下同步新版 `sub2api-blue-green-release.sh`（SHA `99817994...`，保留 `.bak-20261226-library`）并配置 `LIBRARY_ENABLED=true` 指向独立海外 R2 域 `https://library-cdn.ttapi.cloud`；CI `#51934196971` 全绿；Deploy `#51935257698` **3/3 全绿**（验签镜像 `sha256:ad02b85aa0b5...` / `v0.2.32`）一次性上线 `sub2api-green` + `sub2api-worker`（0 重启 0 OOM、双 `route.map` 同步 `green 100`、公网 `/health` `/api/v1/ext-echo/public` `/library` `/cli/skill.md` & 跨海 `/readyz` 全 200、`/api/v1/library/meta` 未登录 401、`/cli/manifest.json` 验签 `2.2.13` / `rev 12` / 5 端可用、东京直连 R2 CDN 200） ✅ |
-
 | **商城商品买家白名单（`sub2-ext`）** | `feat/shop-product-whitelist` → `fork/main` | `feat(sub2-ext/shop): add per-product buyer allowlist (allowed_user_ids) hiding and checkout enforcement` | 新增硅谷前向迁移 `006_shop_product_whitelist.sql`（`shop_products.allowed_user_ids BIGINT[]`，NULL/空数组表示全员开放），对非白名单买家在列表隐藏、详情与 Daypass 选卡返 `404 SHOP_PRODUCT_NOT_FOUND`、并在 `Prepare`/`Bind`（含未绑预热 intent）强拦截返 `403 SHOP_PRODUCT_NOT_ALLOWED`，同时对买家视图与订单快照剥离白名单字段且兼容旧管理后台保存不覆盖原白名单；真实 PG 18 `-race` 全量测试通过，仅需发布硅谷 `sub2-ext`（零 Core 改动） ✅ |
+| **Batch 6A-1 / P1-11a** | `t3/usage-logs-trim-keyset-pagination`（基线 `de6de12262`） | 精简用量索引、修正并发迁移命令识别、增加管理端可选游标 | 本地迁移检查、Repository 与管理端竞态测试、架构守卫通过。未执行生产迁移。 |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
 ---
 
 ## 四、业务模块归属与解耦进度台账
+
+用量日志留在 Core。管理端列表支持按 ID 或时间与 ID 降序续查，保留页码契约。验证见 `TestUsageLogsIndexTrimMigration`、`TestMigrationEmbeddedNonTransactionalIndexes`、`TestUsageLogRepositoryCursor*` 和 `TestUsageAdminList*`。用户端与统计路径不变。
 
 审查整合仅本地验证，归属和生产流量不变。Core 负责团队退款净额、视频拆解暂存、超分逐项检查点、跨媒体数据库容量和 Live 停机。Ext 负责商城事务外预检、奖励隔离及 MonitorV3 快照预警。验证入口为 `TestPaymentTeamRefundNetWallet`、`TestBatchImageMediaByteaPostgresSerializesWriters`、`TestDaypassPrepareReleasesConnectionAndRechecksRevisionPG` 和 `services/sub2-ext/integration_test/run-local.sh`。另用独立 PostgreSQL 18 验证管理员范围、固定出口及回滚，未变更生产账号策略。
 
@@ -264,6 +270,8 @@ sub2api-src/
 ---
 
 ## 五、后续路线图与阶段门禁
+
+- P1-11a 发布前排查活跃 `pg_dump` 和长事务，Gateway 上线后立即以同一镜像发布 Worker，按[恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)复核迁移集、索引和查询计划。
 
 - 审查整合待独立验收及发布授权。切换前排空进程内视频拆解队列，核查临时盘、数据库实际余量及滞留归档。1 GiB 逻辑字节门禁不覆盖 WAL、索引和历史死元组。
 

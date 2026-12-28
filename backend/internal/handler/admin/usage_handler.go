@@ -57,6 +57,16 @@ type CreateUsageCleanupTaskRequest struct {
 	Timezone    string  `json:"timezone"`
 }
 
+type adminUsageLogCursor struct {
+	BeforeID        int64      `json:"before_id"`
+	BeforeCreatedAt *time.Time `json:"before_created_at,omitempty"`
+}
+
+type adminUsageLogPage struct {
+	response.PaginatedData
+	NextCursor *adminUsageLogCursor `json:"next_cursor,omitempty"`
+}
+
 // List handles listing all usage records with filters
 // GET /api/v1/admin/usage
 func (h *UsageHandler) List(c *gin.Context) {
@@ -193,10 +203,18 @@ func (h *UsageHandler) List(c *gin.Context) {
 		endTime = &t
 	}
 
+	rawID, hasID := c.GetQuery("before_id")
+	rawCreatedAt, hasCreatedAt := c.GetQuery("before_created_at")
+	// Keep the historical time sort for numbered pages and their paired continuations.
+	// A lone before_id selects the repository's default ID order when sort_by is omitted.
+	defaultSort := "created_at"
+	if hasID && !hasCreatedAt {
+		defaultSort = "id"
+	}
 	params := pagination.PaginationParams{
 		Page:      page,
 		PageSize:  pageSize,
-		SortBy:    c.DefaultQuery("sort_by", "created_at"),
+		SortBy:    c.DefaultQuery("sort_by", defaultSort),
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 	filters := usagestats.UsageLogFilters{
@@ -219,6 +237,26 @@ func (h *UsageHandler) List(c *gin.Context) {
 		EndTime:               endTime,
 		ExactTotal:            exactTotal,
 	}
+	if hasID {
+		id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "Invalid before_id")
+			return
+		}
+		filters.BeforeID = id
+	}
+	if hasCreatedAt {
+		ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rawCreatedAt))
+		if err != nil {
+			response.BadRequest(c, "Invalid before_created_at, use RFC3339")
+			return
+		}
+		filters.BeforeCreatedAt = &ts
+	}
+	if err := filters.ValidateCursor(params); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, filters)
 	if err != nil {
@@ -226,8 +264,19 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	data := response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	data := adminUsageLogPage{
+		PaginatedData: response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize),
+	}
 	data.TotalIsLowerBound = result.TotalIsLowerBound
+	if len(records) > 0 && (data.TotalIsLowerBound || page < data.Pages) {
+		last := &records[len(records)-1]
+		switch usagestats.UsageLogCursorSort(params) {
+		case "id":
+			data.NextCursor = &adminUsageLogCursor{BeforeID: last.ID}
+		case "created_at":
+			data.NextCursor = &adminUsageLogCursor{BeforeID: last.ID, BeforeCreatedAt: &last.CreatedAt}
+		}
+	}
 	response.Success(c, data)
 }
 

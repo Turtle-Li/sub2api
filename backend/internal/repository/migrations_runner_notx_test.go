@@ -3,12 +3,29 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMigrationEmbeddedNonTransactionalIndexes(t *testing.T) {
+	names, err := fs.Glob(migrations.FS, "*_notx.sql")
+	require.NoError(t, err)
+	require.NotEmpty(t, names)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			body, err := migrations.FS.ReadFile(name)
+			require.NoError(t, err)
+			nonTx, err := validateMigrationExecutionMode(name, string(body))
+			require.NoError(t, err)
+			require.True(t, nonTx)
+		})
+	}
+}
 
 func TestValidateMigrationExecutionMode(t *testing.T) {
 	t.Run("事务迁移包含CONCURRENTLY会被拒绝", func(t *testing.T) {

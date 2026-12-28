@@ -1,7 +1,13 @@
 // Package usagestats provides types for usage statistics and reporting.
 package usagestats
 
-import "time"
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+)
 
 const (
 	ModelSourceRequested = "requested"
@@ -289,8 +295,52 @@ type UsageLogFilters struct {
 	UpstreamModelMismatch *bool
 	StartTime             *time.Time
 	EndTime               *time.Time
-	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
+	// Optional descending list cursor. Both zero values preserve numbered pagination.
+	BeforeID        int64
+	BeforeCreatedAt *time.Time
+	// ExactTotal requests COUNT(*) for numbered pagination only.
 	ExactTotal bool
+}
+
+// UsageLogCursorSort returns the descending cursor key, or "" for numbered-only sorts.
+func UsageLogCursorSort(params pagination.PaginationParams) string {
+	if order := strings.ToLower(strings.TrimSpace(params.SortOrder)); order != "" && order != pagination.SortOrderDesc {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(params.SortBy)) {
+	case "", "id":
+		return "id"
+	case "created_at":
+		return "created_at"
+	default:
+		return ""
+	}
+}
+
+// ValidateCursor keeps the HTTP and SQL boundaries aligned without restricting numbered pages.
+func (f UsageLogFilters) ValidateCursor(params pagination.PaginationParams) error {
+	if f.BeforeID == 0 && f.BeforeCreatedAt == nil {
+		return nil
+	}
+	if f.BeforeID <= 0 {
+		return errors.New("before_id must be positive")
+	}
+	if params.Page > 1 {
+		return errors.New("cursor cannot be combined with page > 1")
+	}
+	switch UsageLogCursorSort(params) {
+	case "id":
+		if f.BeforeCreatedAt != nil {
+			return errors.New("before_created_at requires sort_by=created_at")
+		}
+	case "created_at":
+		if f.BeforeCreatedAt == nil {
+			return errors.New("before_created_at and before_id must be provided together for sort_by=created_at")
+		}
+	default:
+		return errors.New("cursor requires sort_by=id or created_at and sort_order=desc")
+	}
+	return nil
 }
 
 // UsageStats represents usage statistics

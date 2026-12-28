@@ -97,6 +97,9 @@ type UsageLogFilters = usagestats.UsageLogFilters
 
 // ListWithFilters lists usage logs with optional filters (for admin)
 func (r *usageLogRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	if err := filters.ValidateCursor(params); err != nil {
+		return nil, nil, err
+	}
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
@@ -141,6 +144,14 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		conditions = append(conditions, fmt.Sprintf("created_at < $%d", len(args)+1))
 		args = append(args, *filters.EndTime)
 	}
+	cursor := filters.BeforeID > 0
+	if filters.BeforeCreatedAt != nil {
+		conditions = append(conditions, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)+1, len(args)+2))
+		args = append(args, *filters.BeforeCreatedAt, filters.BeforeID)
+	} else if cursor {
+		conditions = append(conditions, fmt.Sprintf("id < $%d", len(args)+1))
+		args = append(args, filters.BeforeID)
+	}
 
 	whereClause := buildWhere(conditions)
 	var (
@@ -148,8 +159,8 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		page *pagination.PaginationResult
 		err  error
 	)
-	if shouldUseFastUsageLogTotal(filters) {
-		logs, page, err = r.listUsageLogsWithFastPagination(ctx, whereClause, args, params)
+	if cursor || shouldUseFastUsageLogTotal(filters) {
+		logs, page, err = r.listUsageLogsWithFastPagination(ctx, whereClause, args, params, cursor)
 	} else {
 		logs, page, err = r.listUsageLogsWithPagination(ctx, whereClause, args, params)
 	}
@@ -199,14 +210,13 @@ func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, wh
 	return logs, paginationResultFromTotal(total, params), nil
 }
 
-func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
-	limit := params.Limit()
-	offset := params.Offset()
-
-	limitPos := len(args) + 1
-	offsetPos := len(args) + 2
-	listArgs := append(append([]any{}, args...), limit+1, offset)
-	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderBy(params), limitPos, offsetPos)
+func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, cursor bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	listArgs := append(args, params.Limit()+1)
+	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d", usageLogSelectColumns, whereClause, usageLogOrderBy(params), len(listArgs))
+	if !cursor {
+		listArgs = append(listArgs, params.Offset())
+		query += fmt.Sprintf(" OFFSET $%d", len(listArgs))
+	}
 
 	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
 	if err != nil {

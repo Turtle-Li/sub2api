@@ -564,15 +564,17 @@ func validateMigrationExecutionMode(name, content string) (bool, error) {
 		}
 
 		if strings.Contains(normalizedStmt, "CONCURRENTLY") {
-			isCreateIndex := strings.Contains(normalizedStmt, "CREATE") && strings.Contains(normalizedStmt, "INDEX")
-			isDropIndex := strings.Contains(normalizedStmt, "DROP") && strings.Contains(normalizedStmt, "INDEX")
+			// Match the command, not identifiers such as idx_usage_logs_sub_created.
+			command := strings.Join(strings.Fields(normalizedStmt), " ")
+			isCreateIndex := strings.HasPrefix(command, "CREATE INDEX CONCURRENTLY ") || strings.HasPrefix(command, "CREATE UNIQUE INDEX CONCURRENTLY ")
+			isDropIndex := strings.HasPrefix(command, "DROP INDEX CONCURRENTLY ")
 			if !isCreateIndex && !isDropIndex {
 				return false, errors.New("*_notx.sql currently only supports CREATE/DROP INDEX CONCURRENTLY statements")
 			}
-			if isCreateIndex && !strings.Contains(normalizedStmt, "IF NOT EXISTS") {
+			if isCreateIndex && !strings.Contains(command, "IF NOT EXISTS") {
 				return false, errors.New("CREATE INDEX CONCURRENTLY in *_notx.sql must include IF NOT EXISTS for idempotency")
 			}
-			if isDropIndex && !strings.Contains(normalizedStmt, "IF EXISTS") {
+			if isDropIndex && !strings.Contains(command, "IF EXISTS") {
 				return false, errors.New("DROP INDEX CONCURRENTLY in *_notx.sql must include IF EXISTS for idempotency")
 			}
 			continue
