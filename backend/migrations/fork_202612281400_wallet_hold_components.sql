@@ -118,7 +118,13 @@ BEGIN
         RAISE EXCEPTION 'wallet paid component invariant violated for user %', NEW.id;
     END IF;
 
-    NEW.wallet_component_version := OLD.wallet_component_version + 1;
+    IF explicit_version
+       OR NEW.balance IS DISTINCT FROM OLD.balance
+       OR NEW.frozen_balance IS DISTINCT FROM OLD.frozen_balance
+       OR NEW.wallet_available_paid IS DISTINCT FROM OLD.wallet_available_paid
+       OR NEW.wallet_frozen_paid IS DISTINCT FROM OLD.wallet_frozen_paid THEN
+        NEW.wallet_component_version := OLD.wallet_component_version + 1;
+    END IF;
     RETURN NEW;
 END
 $$ LANGUAGE plpgsql;

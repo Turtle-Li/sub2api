@@ -666,6 +666,43 @@ func TestBatchImageResultIndexer_DirectCheckpoints_ShanghaiFallbackAndCOSDedup(t
 	})
 }
 
+func TestBatchImageShanghaiCOSResumeCleanupAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		user       int64
+		failIntent bool
+	}{
+		{"outside canary", 2, false},
+		{"ledger unavailable", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := newDirectTestConfig("http://100.64.0.3:18486")
+			cfg.BatchImage.ShanghaiDeliveryAllUsers = false
+			cfg.BatchImage.ShanghaiDeliveryCanaryUserID = 1
+			store := newDirectTestCOSStore("cos.example")
+			checkpoints := newBatchImageCheckpointMemory()
+			checkpoints.failIntent = tc.failIntent
+			job := &BatchImageJob{BatchID: "imgbatch_direct_resume", UserID: tc.user}
+			png := batchImageUpscaleTestPNG(24, 24)
+			_, err := checkpoints.SaveBatchImageCheckpoint(ctx, job.BatchID, "item", BatchImageCheckpointSource,
+				BatchImageResultCheckpoint{Data: batchImageUpscaleTestResultLine("item", png), MimeType: "application/x-ndjson"})
+			require.NoError(t, err)
+			key, err := batchImageUpscaleObjectKey(cfg, job.BatchID, "item", 0, "png")
+			require.NoError(t, err)
+			store.objects[key] = batchImageUpscaleTestStoreObject{data: png, contentType: "image/png"}
+			d := batchImageUpscaleDelivery{config: cfg, store: store, checkpoints: checkpoints}
+			item := (&BatchImageResultIndexer{}).prepareDirectCheckpointItem(ctx, ctx, job, "item", false, d, store)
+			require.NoError(t, item.fatalErr)
+			require.True(t, item.alreadyInCOS)
+			require.Empty(t, checkpoints.tasks)
+			_, err = d.publishDirectPreparedItem(ctx, job, &item)
+			require.NoError(t, err)
+			require.Empty(t, store.puts)
+		})
+	}
+}
+
 func TestBatchImageDownloadAndCleanup_DirectCheckpoints_1KContract(t *testing.T) {
 	ctx := context.Background()
 	png1 := batchImageUpscaleTestPNG(16, 16)

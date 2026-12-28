@@ -529,10 +529,13 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 		exists, existsErr := existsStore.Exists(checkCtx, key)
 		cancelCheck()
 		if existsErr == nil && exists {
-			if slot, err := batchImageShanghaiSlotForKey(d.config, key); err == nil {
-				if err := d.trackShanghaiSlot(ctx, slot, job.BatchID, customID, key, cp, true); err != nil {
-					out.fatalErr = batchImageDeliveryError("shanghai", "SHANGHAI_CLEANUP_INTENT_FAILED", err)
-					return out
+			if d.canUseShanghaiDirectPublish(job, cp.MimeType, cp.Width, cp.Height) {
+				slot, err := batchImageShanghaiSlotForKey(d.config, key)
+				if err == nil {
+					err = d.trackShanghaiSlot(ctx, slot, job.BatchID, customID, key, cp, true)
+				}
+				if err != nil {
+					slog.WarnContext(ctx, "batch_image.shanghai_resume_cleanup_failed", "batch_id", job.BatchID, "custom_id", customID, "error", err)
 				}
 			}
 			out.alreadyInCOS = true

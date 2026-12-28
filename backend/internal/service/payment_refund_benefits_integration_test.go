@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
@@ -224,6 +225,57 @@ func newRefundBenefitPGTestService(t *testing.T) (*dbent.Client, *sql.DB, contex
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	return client, db, ctx
+}
+
+func TestPaymentRefundPostgresGiftOnlyWalletMarkers(t *testing.T) {
+	client, db, ctx := newRefundBenefitPGTestService(t)
+	var uid, orderID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users
+		(email,password_hash,balance,wallet_available_paid,frozen_balance,wallet_frozen_paid)
+		VALUES ($1,'test',20,7,9,4) RETURNING id`, uuid.NewString()+"@test.invalid").Scan(&uid))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO payment_orders(user_id,amount,pay_amount,status,expires_at)
+		VALUES ($1,5,2,'COMPLETED',NOW()) RETURNING id`, uid).Scan(&orderID))
+	_, err := db.ExecContext(ctx, `INSERT INTO payment_wallet_fundings
+		(payment_order_id,user_id,paid_credit_amount,gift_credit_amount,cash_paid_minor,currency,reserved_gift_amount)
+		VALUES ($1,$2,2,3,200,'CNY',3)`, orderID, uid)
+	require.NoError(t, err)
+	for _, outcome := range []string{"capture", "release"} {
+		t.Run(outcome, func(t *testing.T) {
+			tx, err := client.Tx(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			// New quotes require positive principal. Exercise the gift-only
+			// wallet transition directly without relaxing that policy.
+			updated, err := updateReviewedRefundWallet(ctx, tx.Client(), uid, "refund_reserve", decimal.NewFromInt(3), decimal.Zero)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), updated)
+			reserved, err := tx.Client().User.Get(ctx, uid)
+			require.NoError(t, err)
+			require.Equal(t, 17.0, reserved.Balance)
+			require.Equal(t, 12.0, reserved.FrozenBalance)
+			require.Equal(t, 7.0, reserved.WalletAvailablePaid)
+			require.Equal(t, 4.0, reserved.WalletFrozenPaid)
+			require.Equal(t, int64(1), reserved.WalletComponentVersion)
+			order := &dbent.PaymentOrder{ID: orderID, UserID: uid}
+			attempt := &unifiedRefundAttempt{EntitlementReserved: true, RefundKind: refundReviewKindBalance, WalletGiftAmount: 3}
+			wantBalance := 17.0
+			if outcome == "capture" {
+				err = finalizeReviewedRefundEntitlement(ctx, tx.Client(), order, attempt)
+			} else {
+				err = releaseReviewedRefundEntitlement(ctx, tx.Client(), order, attempt)
+				wantBalance = 20
+			}
+			require.NoError(t, err)
+			require.False(t, attempt.EntitlementReserved)
+			u, err := tx.Client().User.Get(ctx, uid)
+			require.NoError(t, err)
+			require.Equal(t, wantBalance, u.Balance)
+			require.Equal(t, 9.0, u.FrozenBalance)
+			require.Equal(t, 7.0, u.WalletAvailablePaid)
+			require.Equal(t, 4.0, u.WalletFrozenPaid)
+			require.Equal(t, int64(2), u.WalletComponentVersion)
+		})
+	}
 }
 
 func TestPaymentRefundBenefitPostgresServiceLifecycleUsesRealReserveCaptureRelease(t *testing.T) {

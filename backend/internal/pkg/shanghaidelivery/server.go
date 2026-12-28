@@ -185,7 +185,12 @@ func (s *Server) cancelSlot(w http.ResponseWriter, r *http.Request) {
 				}
 				ctx, cancel := context.WithTimeout(r.Context(), PutTimeout)
 				defer cancel()
-				if match, _ := s.matchObject(ctx, head, slot.Image); !match {
+				match := s.matchObject(ctx, head, slot.Image)
+				if match == objectUnavailable {
+					cancelError(w, http.StatusServiceUnavailable, "storage_unavailable")
+					return
+				}
+				if match != objectMatched {
 					cancelError(w, http.StatusConflict, "proof_mismatch")
 					return
 				}
@@ -272,13 +277,25 @@ func (s *Server) reapImageSlot(id string, now time.Time) error {
 	if err != nil {
 		return errors.Join(err, reapImageWriting(dir, now))
 	}
-	if slot.Published && now.Sub(info.ModTime()) > 24*time.Hour {
+	age := now.Sub(info.ModTime())
+	if slot.Published && age > 24*time.Hour {
 		return s.removeImageSlot(dir)
 	}
-	if slot.Image == nil && (slot.MiniExpires == nil || slot.MiniFailed || now.Sub(*slot.MiniExpires) > 10*time.Minute) {
-		return s.removeImageSlot(dir)
+	if slot.Image == nil {
+		// A cloud claim or Mini failure can precede a long-running fallback,
+		// even when the original Mini ticket has already expired.
+		expired := age > 10*time.Minute
+		switch {
+		case slot.CloudClaimed || slot.MiniFailed:
+			expired = age > 30*time.Minute
+		case slot.MiniExpires != nil:
+			expired = now.Sub(*slot.MiniExpires) > 10*time.Minute
+		}
+		if expired {
+			return s.removeImageSlot(dir)
+		}
 	}
-	if slot.Image != nil && !slot.Published && (slot.MiniExpires != nil || slot.CloudClaimed) && now.Sub(info.ModTime()) > 30*time.Minute {
+	if slot.Image != nil && !slot.Published && (slot.MiniExpires != nil || slot.CloudClaimed) && age > 30*time.Minute {
 		slog.Warn("shanghai.unpublished_image_retained", "slot_id", id, "cloud_claimed", slot.CloudClaimed, "bytes", slot.Image.Bytes)
 	}
 	return reapImageWriting(dir, now)
@@ -564,15 +581,15 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), PutTimeout)
 		defer cancel()
-		equal, missing := s.matchObject(ctx, head, slot.Image)
-		if !equal && missing {
+		match := s.matchObject(ctx, head, slot.Image)
+		if match == objectMissing {
 			if !s.putObject(ctx, put, dir, slot.Image) {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
-			equal, _ = s.matchObject(ctx, head, slot.Image)
+			match = s.matchObject(ctx, head, slot.Image)
 		}
-		if !equal {
+		if match != objectMatched {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -601,25 +618,40 @@ func (s *Server) destination(raw, id, mime string) (*url.URL, bool) {
 	return u, err == nil && seconds > 0 && seconds <= 60
 }
 
-func (s *Server) matchObject(ctx context.Context, u *url.URL, expected *Image) (equal, missing bool) {
+type objectMatch uint8
+
+const (
+	objectUnavailable objectMatch = iota
+	objectMissing
+	objectMismatch
+	objectMatched
+)
+
+func (s *Server) matchObject(ctx context.Context, u *url.URL, expected *Image) objectMatch {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u.String(), nil)
 	if err != nil {
-		return false, false
+		return objectUnavailable
 	}
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return false, false
+		return objectUnavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return false, true
+		return objectMissing
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+		return objectUnavailable
 	}
 	digest := resp.Header.Get("X-Cos-Meta-Sub2-Sha256")
 	if digest == "" {
 		digest = resp.Header.Get("X-Amz-Meta-Sub2-Sha256")
 	}
-	return resp.StatusCode == http.StatusOK && resp.ContentLength == expected.Bytes &&
-		resp.Header.Get("Content-Type") == expected.MimeType && digest == expected.SHA256, false
+	if resp.StatusCode == http.StatusOK && resp.ContentLength == expected.Bytes &&
+		resp.Header.Get("Content-Type") == expected.MimeType && digest == expected.SHA256 {
+		return objectMatched
+	}
+	return objectMismatch
 }
 
 func (s *Server) putObject(ctx context.Context, u *url.URL, dir string, img *Image) bool {

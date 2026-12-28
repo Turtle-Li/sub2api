@@ -106,6 +106,10 @@ func (s *batchImageShanghaiSlot) finishCleanup(ctx context.Context, store shangh
 		}
 		delay = min(10*time.Second<<min(max(t.Attempts, 0), 9), time.Hour)
 	}
+	persistShanghaiCleanup(ctx, store, t, failure, delay)
+}
+
+func persistShanghaiCleanup(ctx context.Context, store shanghaiCleanupStore, t ShanghaiSlotCleanup, failure string, delay time.Duration) {
 	save, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer done()
 	if err := store.FinishShanghaiSlotCleanup(save, t, failure, delay); err != nil {
@@ -155,6 +159,14 @@ func (r *BatchImageWorkerRuntime) cleanClaimedShanghaiSlot(ctx context.Context, 
 	// Never race indexing, including a retry that starts after the SQL claim.
 	lock, ok, err := r.worker.queue.TryAcquireJobLock(ctx, t.BatchID, 30*time.Second)
 	if err != nil || !ok || lock == nil {
+		// Move a contended batch behind other due work without changing its
+		// intent. Finish checks both generation and lease before releasing it.
+		failure := "shanghai_batch_lock_busy"
+		if err != nil {
+			failure = "shanghai_batch_lock_failed"
+			slog.WarnContext(ctx, "batch_image.shanghai_cleanup_lock_failed", "slot_id", t.SlotID, "batch_id", t.BatchID)
+		}
+		persistShanghaiCleanup(ctx, r.shanghaiCleanup, t, failure, time.Minute)
 		return
 	}
 	defer func() {
@@ -168,6 +180,8 @@ func (r *BatchImageWorkerRuntime) cleanClaimedShanghaiSlot(ctx context.Context, 
 	}
 	slot, err := batchImageShanghaiSlotForKey(r.cfg, t.ObjectKey)
 	if err != nil || slot.id != t.SlotID {
+		slog.WarnContext(ctx, "batch_image.shanghai_cleanup_invalid_slot", "slot_id", t.SlotID, "batch_id", t.BatchID, "attempts", t.Attempts)
+		persistShanghaiCleanup(ctx, r.shanghaiCleanup, t, "shanghai_slot_invalid", time.Minute)
 		return
 	}
 	slot.finishCleanup(ctx, r.shanghaiCleanup, r.shanghaiSigner, t)

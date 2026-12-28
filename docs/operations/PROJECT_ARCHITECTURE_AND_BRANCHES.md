@@ -99,6 +99,8 @@ sub2api-src/
 
 ## 三、Git 远程、活跃工作树与分支拓扑
 
+2026-12-28 本地整合分支 `t3/stage2-audit-remediation-all` 从 `de6de12262` 依次整合 6A-1（`f3a0160454`）、6A-2（`6e55cef199`）、6B（`2a08c1f525`）和 6C（`766c6f7d49`）。后续独立提交收紧上海清理条件和退款钱包写入，保留默认关闭的冻结快照开关。未推送、未发布。
+
 2026-12-28 的 Batch 6B 在 `t3/wallet-hold-components-ledger` 基于 `de6de12262` 独立开发，范围为 Core P1-07 逐笔冻结、团队主钱包隔离及退款复核。未推送，未执行生产迁移或开关变更。
 
 ### 3.1 Remotes
@@ -260,6 +262,9 @@ RETURNING enabled, enabled_at;
 ```
 
 暂停新增快照时仍须由兼容版本结清已跟踪冻结。不可仅关开关就切回旧写入进程。先排空并核实无 held 记录，保留历史账本与退款审计，禁止删表或恢复旧库。
+
+Core 在退款预占、捕获和释放的同一条钱包更新中显式标记版本。无变化且无标记的更新保持既有报价版本。回归入口为 `TestWalletHoldPostgresStatementMarker`、`TestWalletHoldPostgresLegacyNoRowsClearsEvent` 和 `TestPaymentRefundPostgresGiftOnlyWalletMarkers`。
+
 - **多图交付** 由东京 Core 管理意图、索引写栅栏和重试。Gateway 的 `BatchImageWorkerRuntime` 在 `SharedWorkAllowed` 下用 `SKIP LOCKED` 及 45 秒租约认领，复查批次锁和记录版本。独立 Worker 不启动该循环。上海按原分片锁处理取消与本地回收，保留单图 DELETE 兼容。验证见 `TestShanghaiCancelSlot`、`TestShanghaiReapImageSlots`、`TestBatchImageShanghaiDirectCleanupOrder`。
 - **视频交付** CC 以归档令牌、数字人以执行所有者或接管租约绑定尝试键。东京负责校验 COS 元数据、魔数及入库，上海只处理受控传输。丢回执后优先复用已验证的对象，保留单账本与结算边界。验证见 `TestCCVideoAttemptHEADAdoption`、`TestDigitalHumanShanghaiArchiveAttempt` 和 `TestShanghaiVideoArchiveKeysAreLeaseFenced`。
 

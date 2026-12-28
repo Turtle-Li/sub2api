@@ -99,6 +99,42 @@ func TestWalletHoldLegacyNoTables(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestWalletHoldRolloutMissingIsNotInsufficientBalance(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	expectWalletLock(mock, 42, "10", "0", "3", "0", true)
+	mock.ExpectQuery("SELECT enabled FROM wallet_hold_component_rollout WHERE singleton").
+		WillReturnRows(sqlmock.NewRows([]string{"enabled"}))
+	_, _, err = holdPersonalWalletWithComponentsTx(t.Context(), tx, 42, bgmWalletHold("missing"), decimal.NewFromInt(1), decimal.Zero)
+	require.ErrorContains(t, err, "wallet hold component rollout row missing")
+	require.NotErrorIs(t, err, sql.ErrNoRows)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestWalletHoldLegacyNoRowsClearsEvent(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	expectWalletLock(mock, 42, "10", "0", "3", "0", false)
+	mock.ExpectQuery(`SELECT COALESCE.*'0' FROM payment_wallet_fundings`).WithArgs(42).
+		WillReturnRows(sqlmock.NewRows([]string{"reserved", "paid", "tracked"}).AddRow("0", "0", "0"))
+	mock.ExpectExec(`SELECT set_config\('sub2api.wallet_event_kind', 'legacy_hold_settle', true\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(walletSettleSQL).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen"}))
+	mock.ExpectExec(`SELECT set_config\('sub2api.wallet_event_kind', '', true\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+	_, _, err = settlePersonalWalletWithComponentsTx(t.Context(), tx, 42, bgmWalletHold("old"), decimal.NewFromInt(1), decimal.Zero, decimal.Zero)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestWalletHoldRejectsReplaysAndOwnershipMismatch(t *testing.T) {
 	for _, tc := range []struct {
 		owner int64

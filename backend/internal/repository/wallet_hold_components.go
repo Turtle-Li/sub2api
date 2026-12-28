@@ -68,6 +68,9 @@ func (w lockedHoldWallet) holdTx(ctx context.Context, tx *sql.Tx, userID int64, 
 	var enabled bool
 	if w.hasComponents && w.hasRollout {
 		err = tx.QueryRowContext(ctx, `SELECT enabled FROM wallet_hold_component_rollout WHERE singleton`).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, errors.New("wallet hold component rollout row missing")
+		}
 		if err != nil {
 			return 0, 0, err
 		}
@@ -203,11 +206,18 @@ func settlePersonalWalletWithComponentsTx(ctx context.Context, tx *sql.Tx, userI
 			AND wallet_frozen_paid >= $7::numeric
 		RETURNING balance, frozen_balance`, userID, s.released.total, s.extra, h.total,
 		s.released.paid, s.extraPaid, h.paid).Scan(&balance, &frozen)
+	if id == 0 {
+		// A zero-row UPDATE leaves the transaction usable. Clear the event
+		// before the caller can issue another wallet write in this transaction.
+		_, clearErr := tx.ExecContext(ctx, `SELECT set_config('sub2api.wallet_event_kind', '', true)`)
+		if err == nil {
+			err = clearErr
+		}
+	}
 	if err != nil {
 		return 0, 0, err
 	}
 	if id == 0 {
-		_, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.wallet_event_kind', '', true)`)
 		return
 	}
 	state := "released"

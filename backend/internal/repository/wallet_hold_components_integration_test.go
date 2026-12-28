@@ -148,15 +148,35 @@ func TestWalletHoldPostgresUnpaidAndExtraDebit(t *testing.T) {
 	}
 }
 
+func TestWalletHoldPostgresLegacyNoRowsClearsEvent(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	uid := walletHoldTestUser(t, tx, "7")
+	_, _, err := settlePersonalWalletWithComponentsTx(ctx, tx, uid, bgmWalletHold("old"), decimal.NewFromInt(1), decimal.Zero, decimal.Zero)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	var kind string
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT current_setting('sub2api.wallet_event_kind', true)`).Scan(&kind))
+	require.Empty(t, kind)
+	walletHoldExec(t, tx, `UPDATE users SET balance=balance-1 WHERE id=$1`, uid)
+	var events int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM wallet_principal_events WHERE user_id=$1`, uid).Scan(&events))
+	require.Zero(t, events)
+}
+
 func TestWalletHoldPostgresStatementMarker(t *testing.T) {
 	tx := testTx(t)
 	uid := walletHoldTestUser(t, tx, "7")
+	walletHoldExec(t, tx, `UPDATE users SET balance=balance, frozen_balance=frozen_balance,
+		wallet_available_paid=wallet_available_paid, wallet_frozen_paid=wallet_frozen_paid,
+		wallet_component_version=wallet_component_version WHERE id=$1`, uid)
+	var version int64
+	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT wallet_component_version FROM users WHERE id=$1`, uid).Scan(&version))
+	require.Zero(t, version)
 	walletHoldExec(t, tx, `UPDATE users SET wallet_component_version=wallet_component_version+50 WHERE id=$1`, uid)
 	walletHoldExec(t, tx, `UPDATE users SET balance=balance-2,wallet_component_version=wallet_component_version+1 WHERE id=$1`, uid)
 	assertHoldWallet(t, tx, uid, "18", "0", "7", "0")
 	walletHoldExec(t, tx, `UPDATE users SET balance=balance-2 WHERE id=$1`, uid)
 	assertHoldWallet(t, tx, uid, "16", "0", "5", "0")
-	var version int64
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT wallet_component_version FROM users WHERE id=$1`, uid).Scan(&version))
 	require.Equal(t, int64(3), version)
 	_, err := tx.ExecContext(t.Context(), `UPDATE users SET balance=1,wallet_component_version=wallet_component_version+1 WHERE id=$1`, uid)

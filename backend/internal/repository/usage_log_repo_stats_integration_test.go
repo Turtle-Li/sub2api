@@ -61,6 +61,20 @@ func TestUsageLogPaidFallbackHistoryFilters(t *testing.T) {
 	}
 }
 
+func TestUsageLog_UpstreamModelMismatchAfterIndexTrim(t *testing.T) {
+	tx := testTx(t)
+	var remaining string
+	require.NoError(t, tx.QueryRowContext(t.Context(), `
+		SELECT COALESCE(string_agg(indexname, ', ' ORDER BY indexname), '')
+		FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'usage_logs'
+		AND indexname IN (
+			'idx_usage_logs_created_model_upstream_model', 'idx_usage_logs_sub_created',
+			'idx_usage_logs_api_key_created_at', 'idx_usage_logs_model',
+			'idx_usage_logs_ip_address', 'idx_usage_logs_billing_type'
+		)`).Scan(&remaining))
+	require.Empty(t, remaining, "unexpected legacy indexes after applying all migrations")
+}
+
 func TestUsageLog_UpstreamModelMismatchFilterAndPartialIndex(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)

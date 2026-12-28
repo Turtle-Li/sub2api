@@ -1,6 +1,7 @@
 package shanghaidelivery
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
@@ -21,6 +22,14 @@ func TestShanghaiCancelSlot(t *testing.T) {
 	cos := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodHead {
 			t.Error("non-HEAD request")
+		}
+		switch r.URL.Query().Get("status") {
+		case "404":
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case "500":
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Content-Length", "5")
@@ -47,6 +56,9 @@ func TestShanghaiCancelSlot(t *testing.T) {
 		{"cloud needs proof", "cloud", good, 5, "", 409, "proof_required"},
 		{"foreign host", "mini", good, 5, "https://example.org/", 409, "proof_mismatch"},
 		{"mini bad proof", "mini-bad", good, 5, url, 409, "proof_mismatch"},
+		{"cloud missing object", "cloud", good, 5, url + "&status=404", 409, "proof_mismatch"},
+		{"cloud HEAD unavailable", "cloud", good, 5, url + "&status=500", 503, "storage_unavailable"},
+		{"mini HEAD timeout", "mini", good, 5, url + "&status=timeout", 503, "storage_unavailable"},
 		{"cloud stale CAS", "cloud", bad, 5, url, 412, "digest_mismatch"},
 		{"mini verified", "mini", "", 0, url, 204, ""},
 		{"cloud verified", "cloud", good, 5, url, 204, ""},
@@ -61,6 +73,11 @@ func TestShanghaiCancelSlot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{Root: t.TempDir(), Controller: netip.MustParseAddr("100.64.0.2"), COSHost: cos.Listener.Addr().String(), ObjectPrefix: "studio/prod", HTTP: cos.Client()}
+			if strings.HasSuffix(tc.head, "&status=timeout") {
+				s.HTTP = &http.Client{Transport: videoRoundTrip(func(*http.Request) (*http.Response, error) {
+					return nil, context.DeadlineExceeded
+				})}
+			}
 			dir := filepath.Join(s.Root, id)
 			if tc.mode != "absent" {
 				require.NoError(t, os.Mkdir(dir, 0700))
@@ -126,7 +143,7 @@ func TestShanghaiCleanupRetainsImageWithoutMetadata(t *testing.T) {
 }
 
 func TestShanghaiReapImageSlots(t *testing.T) {
-	now := time.Now()
+	now := time.Now().Truncate(time.Second)
 	s := &Server{Root: t.TempDir()}
 	for _, tc := range []struct {
 		name                   string
@@ -137,6 +154,13 @@ func TestShanghaiReapImageSlots(t *testing.T) {
 		{"old-published", 25 * time.Hour, ticket{}, true, true, false},
 		{"fresh-published", time.Hour, ticket{}, true, true, true},
 		{"no-ticket", time.Hour, ticket{}, false, false, false},
+		{"no-ticket-fresh", 9 * time.Minute, ticket{}, false, false, true},
+		{"no-ticket-boundary", 10 * time.Minute, ticket{}, false, false, true},
+		{"empty-cloud-fresh", 29 * time.Minute, ticket{CloudClaimed: true}, false, false, true},
+		{"empty-cloud-boundary", 30 * time.Minute, ticket{Expires: now.Add(-time.Hour), CloudClaimed: true}, false, false, true},
+		{"empty-cloud-stale", 31 * time.Minute, ticket{CloudClaimed: true}, false, false, false},
+		{"empty-mini-failed-fresh", 29 * time.Minute, ticket{Expires: now.Add(-time.Hour), MiniFailed: true}, false, false, true},
+		{"empty-mini-failed-stale", 31 * time.Minute, ticket{MiniFailed: true}, false, false, false},
 		{"expired", time.Hour, ticket{Expires: now.Add(-11 * time.Minute)}, false, false, false},
 		{"grace", time.Hour, ticket{Expires: now.Add(-9 * time.Minute)}, false, false, true},
 		{"failed", time.Hour, ticket{Expires: now.Add(time.Hour), MiniFailed: true}, false, false, false},

@@ -20,7 +20,7 @@ import (
 type cleanupLedger struct {
 	muCleanup  sync.Mutex
 	tasks      map[string]ShanghaiSlotCleanup
-	next       *ShanghaiSlotCleanup
+	pending    []*ShanghaiSlotCleanup
 	claims     int
 	stale      bool
 	failure    string
@@ -43,8 +43,11 @@ func (m *cleanupLedger) PutShanghaiSlotCleanup(_ context.Context, t *ShanghaiSlo
 }
 func (m *cleanupLedger) ClaimShanghaiSlotCleanup(context.Context) (*ShanghaiSlotCleanup, error) {
 	m.claims++
-	t := m.next
-	m.next = nil
+	if len(m.pending) == 0 {
+		return nil, nil
+	}
+	t := m.pending[0]
+	m.pending = m.pending[1:]
 	return t, nil
 }
 func (m *cleanupLedger) ShanghaiSlotCleanupCurrent(context.Context, ShanghaiSlotCleanup) (bool, error) {
@@ -114,20 +117,27 @@ func TestBatchImageShanghaiCleanupRetryAndCAS(t *testing.T) {
 
 type cleanupTestQueue struct {
 	BatchImageQueue
-	busy             bool
+	busyBatch        string
+	lockErr          error
 	locked, released int
 }
 
-func (q *cleanupTestQueue) TryAcquireJobLock(context.Context, string, time.Duration) (BatchImageJobLock, bool, error) {
+func (q *cleanupTestQueue) TryAcquireJobLock(_ context.Context, batch string, _ time.Duration) (BatchImageJobLock, bool, error) {
 	q.locked++
-	return q, !q.busy, nil
+	if q.lockErr != nil {
+		return nil, false, q.lockErr
+	}
+	if batch == q.busyBatch {
+		return nil, false, nil
+	}
+	return q, true, nil
 }
 func (q *cleanupTestQueue) Release(context.Context) error { q.released++; return nil }
 
 func TestBatchImageShanghaiCleanupGatewayFence(t *testing.T) {
 	previous := batchImageShanghaiHTTP
 	defer func() { batchImageShanghaiHTTP = previous }()
-	for _, mode := range []string{"worker", "busy", "superseded", "gateway", "ack"} {
+	for _, mode := range []string{"worker", "busy", "lock-error", "invalid-key", "mismatched-slot", "superseded", "gateway", "ack"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := &config.Config{ProcessMode: "gateway"}
 			cfg.BatchImage.ShanghaiDeliveryURL = "http://100.64.0.3:18486"
@@ -138,8 +148,18 @@ func TestBatchImageShanghaiCleanupGatewayFence(t *testing.T) {
 			if mode == "ack" {
 				task.State = shanghaiAckPending
 			}
-			q := &cleanupTestQueue{busy: mode == "busy"}
-			store := &cleanupLedger{next: task, stale: mode == "superseded"}
+			q := &cleanupTestQueue{}
+			switch mode {
+			case "busy":
+				q.busyBatch = task.BatchID
+			case "lock-error":
+				q.lockErr = errors.New("redis unavailable")
+			case "invalid-key":
+				task.ObjectKey = ""
+			case "mismatched-slot":
+				task.SlotID = "wrong"
+			}
+			store := &cleanupLedger{pending: []*ShanghaiSlotCleanup{task}, stale: mode == "superseded"}
 			require.NoError(t, store.PutShanghaiSlotCleanup(t.Context(), task))
 			calls := 0
 			batchImageShanghaiHTTP = &http.Client{Transport: cleanupRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -167,7 +187,41 @@ func TestBatchImageShanghaiCleanupGatewayFence(t *testing.T) {
 			}
 			if mode == "superseded" {
 				require.Equal(t, 1, q.released)
+				require.Zero(t, store.delay)
+			}
+			if mode == "busy" || mode == "lock-error" || mode == "invalid-key" || mode == "mismatched-slot" {
+				require.NotEmpty(t, store.failure)
+				require.GreaterOrEqual(t, store.delay, 30*time.Second)
+				require.LessOrEqual(t, store.delay, time.Minute)
+				require.Equal(t, shanghaiStaged, store.tasks[task.SlotID].State)
 			}
 		})
 	}
+}
+
+func TestBatchImageShanghaiCleanupBusyBatchDefersBeforeNextSlot(t *testing.T) {
+	cfg := &config.Config{ProcessMode: "gateway"}
+	cfg.BatchImage.ShanghaiDeliveryURL = "http://100.64.0.3:18486"
+	q := &cleanupTestQueue{busyBatch: "busy"}
+	store := &cleanupLedger{}
+	for _, batch := range []string{"busy", "ready"} {
+		task := &ShanghaiSlotCleanup{BatchID: batch, ObjectKey: batch, SlotID: shanghaidelivery.SlotID(batch), State: shanghaiAckPending, LeaseUntil: time.Now().Add(45 * time.Second)}
+		require.NoError(t, store.PutShanghaiSlotCleanup(t.Context(), task))
+		store.pending = append(store.pending, task)
+	}
+	busy := *store.pending[0]
+	previous := batchImageShanghaiHTTP
+	defer func() { batchImageShanghaiHTTP = previous }()
+	batchImageShanghaiHTTP = &http.Client{Transport: cleanupRoundTrip(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, http.MethodDelete, r.Method)
+		require.Equal(t, "/v1/slots/"+shanghaidelivery.SlotID("ready"), r.URL.Path)
+		require.NotEmpty(t, store.failure)
+		require.Positive(t, store.delay)
+		return cleanupReply(204, "")
+	})}
+	runtime := &BatchImageWorkerRuntime{cfg: cfg, worker: &BatchImageWorker{queue: q}, shanghaiCleanup: store}
+	runtime.reconcileShanghaiSlotCleanup(t.Context())
+	require.Equal(t, 2, q.locked)
+	require.Equal(t, 1, q.released)
+	require.Equal(t, map[string]ShanghaiSlotCleanup{busy.SlotID: busy}, store.tasks)
 }

@@ -75,13 +75,23 @@ signed `head_url`. Do not log or persist the URL.
   a matching digest and any supplied positive byte count. A Mini or cloud
   image also requires a scoped HEAD proving matching length, MIME and SHA-256.
 - Live empty tickets and busy shards return 423. A failed, expired or claimed
-  empty ticket may be cancelled. Proof refusal returns 409, stale digests 412
-  and local storage errors 503. Refresh CAS once on 412. Only 204 retires the intent.
-- The image sweeper uses the slot writer lock. It removes published slots older
-  than 24 hours, empty slots with no ticket, failed tickets or tickets expired
-  for over 10 minutes, and abandoned `image.writing` files after 30 minutes.
+  empty ticket may be cancelled. Missing or mismatched proof returns 409,
+  stale digests 412 and storage failures 503. The latter include HEAD transport
+  errors, timeouts, throttling and 5xx responses. Refresh CAS once on 412.
+  Only 204 retires the intent.
+- The image sweeper takes the slot writer lock. Empty slots marked
+  `cloud_claimed` or `mini_failed` are retained until the directory has been
+  idle for over 30 minutes, even if the original ticket already expired.
+  Other empty slots require over 10 minutes since ticket expiry or, without
+  a ticket, over 10 minutes since the directory was last modified.
+  Published slots expire after 24 hours and abandoned `image.writing` files
+  after 30 minutes.
   Unpublished images are retained. Investigate stale Mini/cloud warnings
   against the Tokyo ledger before any manual recovery.
+- A busy batch lock or invalid slot defers cleanup by one minute and releases
+  the SQL lease. For an object already in COS, Tokyo only records cleanup
+  when the job qualifies for Shanghai delivery. A failed ledger write there
+  raises a warning and leaves the existing delivery intact.
 
 ## Private object PUT (Tokyo to Shanghai)
 

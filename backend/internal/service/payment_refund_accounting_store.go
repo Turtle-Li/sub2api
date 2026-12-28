@@ -531,6 +531,36 @@ func reviewedWalletEntitlement(paid, gift float64) decimal.Decimal {
 	return decimal.NewFromFloat(paid).Add(decimal.NewFromFloat(gift)).Round(8)
 }
 
+// Ent marks wallet_component_version immutable. Advance it in the same
+// guarded UPDATE so the trigger honors a zero paid delta on gift-only moves.
+func updateReviewedRefundWallet(ctx context.Context, client *dbent.Client, userID int64, kind string, entitlement, paid decimal.Decimal) (int64, error) {
+	var query string
+	switch kind {
+	case "refund_reserve":
+		query = `UPDATE users SET balance=balance-$1, frozen_balance=frozen_balance+$1,
+			wallet_available_paid=wallet_available_paid-$2, wallet_frozen_paid=wallet_frozen_paid+$2,
+			wallet_component_version=wallet_component_version+1, updated_at=CURRENT_TIMESTAMP
+			WHERE id=$3 AND deleted_at IS NULL AND balance >= $1 AND wallet_available_paid >= $2`
+	case "refund_capture":
+		query = `UPDATE users SET frozen_balance=frozen_balance-$1, wallet_frozen_paid=wallet_frozen_paid-$2,
+			wallet_component_version=wallet_component_version+1, updated_at=CURRENT_TIMESTAMP
+			WHERE id=$3 AND deleted_at IS NULL AND frozen_balance >= $1 AND wallet_frozen_paid >= $2`
+	case "refund_release":
+		query = `UPDATE users SET balance=balance+$1, frozen_balance=frozen_balance-$1,
+			wallet_available_paid=wallet_available_paid+$2, wallet_frozen_paid=wallet_frozen_paid-$2,
+			wallet_component_version=wallet_component_version+1, updated_at=CURRENT_TIMESTAMP
+			WHERE id=$3 AND deleted_at IS NULL AND frozen_balance >= $1 AND wallet_frozen_paid >= $2`
+	default:
+		return 0, errors.New("unsupported refund wallet mutation")
+	}
+	setWalletEventKind(ctx, client, kind)
+	res, err := client.ExecContext(ctx, query, entitlement.String(), paid.String(), userID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *PaymentService) reserveReviewedRefundEntitlement(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder, plan *RefundPlan, now time.Time) (*RefundReview, error) {
 	if order == nil || plan == nil || strings.TrimSpace(plan.QuoteRevision) == "" {
 		return nil, errors.New("reviewed refund reservation is missing its quote")
@@ -576,16 +606,7 @@ func (s *PaymentService) reserveReviewedRefundEntitlement(ctx context.Context, c
 		paid := decimal.NewFromFloat(review.Balance.PaidCreditToReclaim)
 		gift := decimal.NewFromFloat(review.Balance.GiftCreditToReclaim)
 		cashMinor := int64(math.Round(review.DefaultRefundAmount * 100))
-		setWalletEventKind(ctx, client, "refund_reserve")
-		updated, err := client.User.Update().Where(
-			user.IDEQ(order.UserID), user.DeletedAtIsNil(),
-			user.BalanceGTE(entitlement.InexactFloat64()),
-			user.WalletAvailablePaidGTE(paid.InexactFloat64()),
-		).AddBalance(-entitlement.InexactFloat64()).
-			AddFrozenBalance(entitlement.InexactFloat64()).
-			AddWalletAvailablePaid(-paid.InexactFloat64()).
-			AddWalletFrozenPaid(paid.InexactFloat64()).
-			Save(ctx)
+		updated, err := updateReviewedRefundWallet(ctx, client, order.UserID, "refund_reserve", entitlement, paid)
 		if err != nil {
 			return nil, err
 		}
@@ -671,13 +692,7 @@ func finalizeReviewedRefundEntitlement(ctx context.Context, client *dbent.Client
 	case refundReviewKindBalance:
 		entitlement := reviewedWalletEntitlement(attempt.WalletPaidAmount, attempt.WalletGiftAmount)
 		paid := decimal.NewFromFloat(attempt.WalletPaidAmount)
-		setWalletEventKind(ctx, client, "refund_capture")
-		updated, err := client.User.Update().Where(
-			user.IDEQ(order.UserID), user.DeletedAtIsNil(),
-			user.FrozenBalanceGTE(entitlement.InexactFloat64()),
-			user.WalletFrozenPaidGTE(paid.InexactFloat64()),
-		).AddFrozenBalance(-entitlement.InexactFloat64()).
-			AddWalletFrozenPaid(-paid.InexactFloat64()).Save(ctx)
+		updated, err := updateReviewedRefundWallet(ctx, client, order.UserID, "refund_capture", entitlement, paid)
 		if err != nil {
 			return err
 		}
@@ -760,15 +775,7 @@ func releaseReviewedRefundEntitlement(ctx context.Context, client *dbent.Client,
 	case refundReviewKindBalance:
 		entitlement := reviewedWalletEntitlement(attempt.WalletPaidAmount, attempt.WalletGiftAmount)
 		paid := decimal.NewFromFloat(attempt.WalletPaidAmount)
-		setWalletEventKind(ctx, client, "refund_release")
-		updated, err := client.User.Update().Where(
-			user.IDEQ(order.UserID), user.DeletedAtIsNil(),
-			user.FrozenBalanceGTE(entitlement.InexactFloat64()),
-			user.WalletFrozenPaidGTE(paid.InexactFloat64()),
-		).AddBalance(entitlement.InexactFloat64()).
-			AddFrozenBalance(-entitlement.InexactFloat64()).
-			AddWalletAvailablePaid(paid.InexactFloat64()).
-			AddWalletFrozenPaid(-paid.InexactFloat64()).Save(ctx)
+		updated, err := updateReviewedRefundWallet(ctx, client, order.UserID, "refund_release", entitlement, paid)
 		if err != nil {
 			return err
 		}
