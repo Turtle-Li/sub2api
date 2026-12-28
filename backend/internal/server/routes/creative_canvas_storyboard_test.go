@@ -71,7 +71,9 @@ func TestCanvasDirectorCapabilitiesRouteAndFlags(t *testing.T) {
 					{"id":"cinematic","label":"电影叙事","default_shots":4,"hint":"电影宽银幕质感、明确景别切换、流畅运镜与光影氛围"},
 					{"id":"commercial","label":"产品短片","default_shots":4,"hint":"节奏明快、特写与场景交替、高质感商业棚拍布光"},
 					{"id":"anime","label":"动画分镜","default_shots":6,"hint":"二次元/动画电影构图、表现力强、角色服装与发色严格统一"},
-					{"id":"vlog","label":"情绪短片","default_shots":3,"hint":"自然手持氛围、温柔自然光、细腻生活细节与情绪留白"}
+					{"id":"vlog","label":"情绪短片","default_shots":3,"hint":"自然手持氛围、温柔自然光、细腻生活细节与情绪留白"},
+					{"id":"comic_drama","label":"AI 漫剧","default_shots":6,"hint":"9:16 竖屏漫剧/动态漫画节奏、前 3 秒强冲突钩子、多景别表情特写切换、角色与场景画风严格锁定"},
+					{"id":"short_drama","label":"竖屏短剧","default_shots":6,"hint":"9:16 真人影视质感竖屏短剧、紧凑戏剧冲突与正反打对话构图、自然电影布光与情绪张力"}
 				]
 			}`, tc.canvas && tc.playground, tc.playground), string(result.Data))
 		})
