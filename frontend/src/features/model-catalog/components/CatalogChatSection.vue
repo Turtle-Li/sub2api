@@ -120,9 +120,19 @@
               {{ t('modelCatalog.chat.subscriptionPool') }}
             </span>
           </div>
-          <span class="shrink-0 text-gray-400 dark:text-zinc-500">
-            {{ vendorLabel(model.vendor, isEn) }}
-          </span>
+          <div class="flex shrink-0 items-center gap-2.5">
+            <span class="text-gray-400 dark:text-zinc-500">
+              {{ vendorLabel(model.vendor, isEn) }}
+            </span>
+            <router-link
+              :to="{ path: `/model-plaza/series/${resolveSeriesSlugForChatModel(model)}`, query: { model: model.id } }"
+              data-testid="catalog-series-detail-link"
+              class="inline-flex items-center gap-1 font-medium text-gray-700 transition-colors hover:text-emerald-600 dark:text-zinc-300 dark:hover:text-emerald-300"
+            >
+              <span>{{ isEn ? 'Series Details' : '系列详情' }}</span>
+              <span aria-hidden="true">→</span>
+            </router-link>
+          </div>
         </div>
       </article>
     </div>
@@ -158,7 +168,12 @@
                     :style="{ backgroundColor: getVendorMeta(model.vendor).dotColor }"
                   ></span>
                   <div class="min-w-0">
-                    <span class="font-semibold text-gray-950 dark:text-white">{{ model.label }}</span>
+                    <router-link
+                      :to="{ path: `/model-plaza/series/${resolveSeriesSlugForChatModel(model)}`, query: { model: model.id } }"
+                      class="font-semibold text-gray-950 transition-colors hover:text-emerald-600 dark:text-white dark:hover:text-emerald-300"
+                    >
+                      {{ model.label }}
+                    </router-link>
                     <p class="font-mono text-[11px] text-gray-400 dark:text-zinc-500">{{ model.id }}</p>
                   </div>
                 </div>
@@ -209,6 +224,7 @@
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PublicChatChannel, PublicChatModel } from '../api'
+import { resolveSeriesSlugForChatModel } from '../series'
 import {
   formatCatalogMoney,
   formatPerMillionFromToken,

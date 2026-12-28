@@ -1,28 +1,15 @@
 <template>
-  <section id="library-spotlight" class="pb-8 pt-2" data-test="home-library-spotlight">
+  <section id="library-spotlight" class="tt-section scroll-mt-20" data-test="home-library-spotlight">
     <div class="tt-container">
-      <div class="relative overflow-hidden rounded-2xl border border-white/[0.1] bg-[#10141f] px-6 py-6 shadow-[0_24px_60px_-28px_rgba(0,0,0,0.65)] sm:px-8 sm:py-7">
-        <div
-          class="pointer-events-none absolute inset-0"
-          aria-hidden="true"
-          style="
-            background:
-              radial-gradient(520px 220px at 8% 0%, rgba(16, 185, 129, 0.14), transparent 65%),
-              radial-gradient(460px 220px at 92% 100%, rgba(139, 92, 246, 0.16), transparent 65%);
-          "
-        ></div>
-
+      <div class="tt-stage-shell relative overflow-hidden px-6 py-6 sm:px-8 sm:py-7">
         <!-- Header Row -->
         <div class="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div class="max-w-xl space-y-2">
-            <div class="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-300">
-              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-              <span>{{ t('home.ttai.library.eyebrow') }}</span>
-            </div>
-            <h2 class="text-[20px] font-semibold tracking-[-0.02em] text-white sm:text-[24px]">
+          <div class="max-w-xl space-y-2.5">
+            <p class="tt-eyebrow">{{ t('home.ttai.library.eyebrow') }}</p>
+            <h2 class="tt-h2">
               {{ t('home.ttai.library.title') }}
             </h2>
-            <p class="text-[13.5px] leading-relaxed text-[#a8b2c7]">
+            <p class="tt-lead">
               {{ t('home.ttai.library.desc') }}
             </p>
           </div>

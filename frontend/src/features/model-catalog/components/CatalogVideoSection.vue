@@ -264,9 +264,17 @@
         </div>
       </div>
 
-      <!-- Subtle Vendor Line -->
-      <div class="mt-3 flex items-center justify-end text-[11px] text-gray-400 dark:text-zinc-500">
-        <span>{{ vendorLabel(model.vendor, isEn) }}</span>
+      <!-- Subtle Vendor & Series Detail Link -->
+      <div class="mt-3 flex items-center justify-between gap-2 border-t border-gray-100/80 pt-2.5 text-[11px] dark:border-white/[0.06]">
+        <span class="text-gray-400 dark:text-zinc-500">{{ vendorLabel(model.vendor, isEn) }}</span>
+        <router-link
+          :to="{ path: `/model-plaza/series/${resolveSeriesSlugForVideoModel(model)}`, query: { model: model.id } }"
+          data-testid="catalog-series-detail-link"
+          class="inline-flex items-center gap-1 font-medium text-gray-700 transition-colors hover:text-emerald-600 dark:text-zinc-300 dark:hover:text-emerald-300"
+        >
+          <span>{{ isEn ? 'Series Details' : '系列详情与分辨率定价' }}</span>
+          <span aria-hidden="true">→</span>
+        </router-link>
       </div>
     </article>
   </div>
@@ -277,6 +285,7 @@ import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { acceptsDigitalHumanSubject, digitalHumanPricing, isStylizedVideoOnlyModel } from '@/features/video-studio/digitalHumanPolicy'
 import type { PublicVideoModel, PublicVideoPriceTier } from '../api'
+import { resolveSeriesSlugForVideoModel } from '../series'
 import {
   estimateVideoTierCost,
   formatCatalogMoney,

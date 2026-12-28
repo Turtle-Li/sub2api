@@ -205,6 +205,16 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'modelCatalog.title'
     }
   },
+  {
+    path: '/model-plaza/series/:slug',
+    name: 'ModelSeriesDetail',
+    component: () => import('@/features/model-catalog/ModelSeriesDetailView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'Model Series',
+      titleKey: 'modelCatalog.title'
+    }
+  },
 
   // ==================== User Routes ====================
   {
@@ -1241,8 +1251,8 @@ router.beforeEach(async (to, _from, next) => {
       next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
       return
     }
-    // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)
-    if (to.path === '/model-plaza') {
+    // Model Plaza & Series Detail:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)
+    if (to.path === '/model-plaza' || to.path.startsWith('/model-plaza/series/')) {
       if (!appStore.publicSettingsLoaded) {
         try {
           await appStore.fetchPublicSettings()

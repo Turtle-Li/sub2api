@@ -51,11 +51,11 @@ sub2api-src/
 │   ├── 2b. ModelTrace（LM Detector 指纹检测、严重偏移自动暂停与冷却二次复核恢复）
 │   │     ├── 后端：backend/internal/pkg/{lmdetector/,modeltrace/}, handler/admin/modeltrace_handler.go, service/modeltrace_*.go
 │   │     └── 前端：frontend/src/views/admin/ModelTraceView.vue
-│   └── 2c. 模型调度中心 & 独立公开模型广场（/api/v1/catalog & /api/v1/model-plaza）
+│   └── 2c. 模型调度中心 & 独立公开模型广场（/api/v1/catalog & /api/v1/model-plaza & /model-plaza/series/:slug）
 │         ├── Core 侧：backend/internal/server/routes/fork_routes.go, middleware/dispatch.go, handler/{dispatch,media_publish_fork,fork_model_catalog,model_plaza*,admin/ops_dispatch_handler}.go, service/{dispatch_*,ops_dispatch_service,model_plaza_*}.go
 │         ├── 独立服务：services/model-dispatch-center/{cmd/dispatch-center/,internal/{config,kernel,mainclient,plugin,plugins/{llm,mediaprice,videocc},pricewatch,feishu,store}/}（SQLite + Litestream）
 │         ├── 核心表：video_model_registry_{models,revisions,pointer}, dispatch_{price_changes,publications,price_observations,leases,idempotency,probe_ledger}
-│         └── 前端：frontend/src/features/model-catalog/, views/{ModelPlazaView,admin/DispatchMonitorView}.vue
+│         └── 前端：frontend/src/features/model-catalog/{api.ts,series.ts,ModelCatalogView.vue,ModelCatalogContent.vue,ModelSeriesDetailView.vue}, views/{HomeView,ModelPlazaView,admin/DispatchMonitorView}.vue（14 大模型系列详情页支持按分辨率/时长实时试算与 60s 目录缓存；首页与系列素材支持 `VITE_HOME_SHOWCASE_CDN_BASE` / `VITE_MEDIA_CDN_BASE` 可选 R2 CDN 注入与 `scripts/fork/sync-home-showcase-r2.sh` 同步，零硬编码生产域名）
 │
 ├── [3] 鉴权、账务、支付、订阅与团队空间（部署：东京 Core）
 │   ├── 3a. 登录/OAuth/Passkey/TOTP、合规 Step-Up、细粒度管理员密钥（adm_sc_*）与审计

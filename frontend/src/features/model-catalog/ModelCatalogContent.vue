@@ -70,6 +70,27 @@
         @update:chat-view-mode="chatViewMode = $event"
       />
 
+      <!-- Quick Series Detail Jump Rail -->
+      <div
+        v-if="activeTabSeries.length > 0"
+        class="flex flex-wrap items-center gap-2"
+        data-testid="catalog-series-rail"
+      >
+        <span class="text-[11.5px] font-medium text-gray-400 dark:text-zinc-500">
+          {{ isEn ? 'Series Pages:' : '按系列看详情与分辨率定价：' }}
+        </span>
+        <router-link
+          v-for="item in activeTabSeries"
+          :key="item.slug"
+          :to="`/model-plaza/series/${item.slug}`"
+          class="inline-flex items-center gap-1.5 rounded-full border border-gray-200/90 bg-white px-3 py-1 text-[11.5px] font-medium text-gray-700 transition-colors hover:border-gray-900 hover:text-gray-950 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-emerald-400/50 dark:hover:text-white"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" :style="{ backgroundColor: item.accent }"></span>
+          <span>{{ item.title }}</span>
+          <span class="font-mono text-[10.5px] opacity-65">{{ item.startingPriceText }}</span>
+        </router-link>
+      </div>
+
       <CatalogChatSection
         v-if="activeTab === 'chat' && filteredChatModels.length > 0"
         :models="filteredChatModels"
@@ -177,6 +198,7 @@ import type {
 } from './api'
 import { acceptsDigitalHumanSubject, digitalHumanOrderIndex, publicDigitalHumanModel } from '@/features/video-studio/digitalHumanPolicy'
 import { estimateVideoTierCost, getVendorMeta, isDigitalHumanCatalogModel, vendorLabel } from './vendors'
+import { buildModelSeriesList, type ModelSeriesKind } from './series'
 import CatalogToolbar, {
   type CatalogFeatureOption,
   type CatalogTabOption,
@@ -205,6 +227,12 @@ const router = useRouter()
 const { t, locale } = useI18n()
 
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+
+const activeTabSeries = computed(() => {
+  const targetKind: ModelSeriesKind =
+    activeTab.value === 'tts' || activeTab.value === 'bgm' ? 'audio' : activeTab.value
+  return buildModelSeriesList(props.catalog, isEn.value).filter((s) => s.kind === targetKind)
+})
 
 function parseTabParam(raw: unknown): CatalogTabKey | null {
   const val = String(raw || '').toLowerCase().trim()

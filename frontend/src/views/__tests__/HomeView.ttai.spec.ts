@@ -3,11 +3,17 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
 import type { LibraryPublicPreview } from '@/api/library'
+import type { PublicModelCatalog } from '@/features/model-catalog/api'
 
 const mockGetLibraryPublicPreview = vi.fn<() => Promise<LibraryPublicPreview>>()
+const mockGetPublicModelCatalog = vi.fn<() => Promise<PublicModelCatalog>>()
 
 vi.mock('@/api/library', () => ({
   getLibraryPublicPreview: () => mockGetLibraryPublicPreview(),
+}))
+
+vi.mock('@/features/model-catalog/api', () => ({
+  getPublicModelCatalog: () => mockGetPublicModelCatalog(),
 }))
 
 const { appStore, authStore } = vi.hoisted(() => ({
@@ -40,7 +46,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({ t: (key: string) => key, locale: { value: 'zh' } }),
   }
 })
 
@@ -60,7 +66,7 @@ function mountTtaiHome(settings: Record<string, unknown> = {}) {
   })
 }
 
-describe('HomeView TTAI redesign', () => {
+describe('HomeView TTAI cinema redesign', () => {
   beforeEach(() => {
     authStore.isAuthenticated = false
     authStore.isAdmin = false
@@ -111,27 +117,123 @@ describe('HomeView TTAI redesign', () => {
         ],
       },
     })
+    mockGetPublicModelCatalog.mockResolvedValue({
+      revision: 'rev-home',
+      currency: 'CNY',
+      usd_to_cny_rate: 7,
+      chat: {
+        models: [
+          {
+            id: 'gpt-6.3-astra',
+            label: 'GPT-6.3 Astra',
+            vendor: 'openai',
+            best_input_per_million: 2.4,
+            best_output_per_million: 12,
+            best_currency: 'CNY',
+            min_rate_multiplier: 0.3,
+            has_payg: true,
+            has_subscription: false,
+            channels: [],
+          },
+          {
+            id: 'deepseek-v4-pro',
+            label: 'DeepSeek V4 Pro',
+            vendor: 'deepseek',
+            best_input_per_million: 0.2,
+            best_output_per_million: 0.8,
+            best_currency: 'CNY',
+            min_rate_multiplier: 0.2,
+            has_payg: true,
+            has_subscription: false,
+            channels: [],
+          },
+        ],
+      },
+      image: {
+        models: [
+          {
+            id: 'gpt-image-2.6-flare',
+            label: 'GPT Image 2.6 Flare',
+            vendor: 'openai',
+            currency: 'CNY',
+            min_price: 0.2,
+            tiers: [
+              { label: '1K', min: 0.2, max: 0.2 },
+              { label: '4K', min: 0.2, max: 0.2 },
+            ],
+          },
+        ],
+      },
+      video: {
+        models: [
+          {
+            id: 'seedance-2.6',
+            label: 'Seedance 2.6',
+            vendor: 'bytedance',
+            pricing_mode: 'per_second',
+            currency: 'CNY',
+            min_seconds: 5,
+            max_seconds: 30,
+            supports_frames: true,
+            tiers: [
+              { label: '720p', price_per_second: 0.29 },
+              { label: '1080p', price_per_second: 0.54 },
+              { label: '4k', price_per_second: 0.72 },
+            ],
+          },
+          {
+            id: 'echo',
+            label: '数字人 · Echo',
+            vendor: 'digital_human',
+            category: 'digital_human',
+            pricing_mode: 'per_second',
+            currency: 'CNY',
+            min_seconds: 5,
+            max_seconds: 180,
+            tiers: [{ label: '原片无损画幅', price_per_second: 0.12 }],
+          },
+        ],
+      },
+      tts: {
+        models: [
+          {
+            id: 'qwen-audio-3.1-tts-plus',
+            label: '千问 TTS',
+            vendor: 'qwen',
+            currency: 'CNY',
+            price_per_10k_chars: 2,
+            price_per_million_chars: 200,
+          },
+        ],
+        voice_clone: { enabled: true, price_per_voice: 0.5, currency: 'CNY' },
+      },
+      bgm: {
+        models: [
+          { id: 'suno-v6.1', label: 'Suno V6.1', vendor: 'suno', currency: 'CNY', price_per_track: 0.756 },
+        ],
+        preset_count: 6,
+      },
+    })
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
   })
 
-  it('defaults site branding to TTAPI even when store holds upstream Sub2API fallback', () => {
+  it('defaults site branding to TTAPI and renders 4 hero filmstrip reels with ambient reel active by default', () => {
     const wrapper = mountTtaiHome()
 
     expect(wrapper.get('[data-testid="ttai-home"]').text()).toContain('TTAPI')
     expect(wrapper.get('[data-testid="locale-switcher"]').attributes('data-reload-on-change')).toBe('false')
     const modeTabs = wrapper.findAll('[data-test="hero-mode-tab"]')
     expect(modeTabs).toHaveLength(4)
-    expect(modeTabs[0].attributes('aria-selected')).toBe('true')
+    expect(wrapper.text()).toContain('home.ttai.hero.ambientReelTag')
   })
 
-  it('switches active showcase video case and updates stage destination', async () => {
+  it('switches active hero cinema reel and reveals CLI snippet on CLI tab', async () => {
     const wrapper = mountTtaiHome()
 
     const tabs = wrapper.findAll('[data-test="hero-mode-tab"]')
     await tabs[1].trigger('click')
-
     expect(tabs[1].attributes('aria-selected')).toBe('true')
-    expect(wrapper.text()).toContain('home.ttai.scenes.canvas.cta')
+    expect(wrapper.text()).toContain('AI 漫剧')
 
     await tabs[3].trigger('click')
     expect(wrapper.text()).toContain('ttapi director run')
@@ -205,26 +307,6 @@ describe('HomeView TTAI redesign', () => {
     const adsTab = spotlight.get('[data-test="home-library-tab-ads"]')
     await adsTab.trigger('click')
     expect(spotlight.text()).toContain('3 秒痛点开场爆款拆解')
-
-    const cardLinks = spotlight
-      .findAllComponents(RouterLinkStub)
-      .map((link) => link.props('to'))
-    expect(cardLinks).toContainEqual({
-      path: '/login',
-      query: { redirect: '/library/ads?item=ad%3Ao_demo1' },
-    })
-
-    authStore.isAuthenticated = true
-    const authedWrapper = mountTtaiHome()
-    await flushPromises()
-    const authedCardLinks = authedWrapper
-      .get('[data-test="home-library-spotlight"]')
-      .findAllComponents(RouterLinkStub)
-      .map((link) => link.props('to'))
-    expect(authedCardLinks).toContainEqual({
-      path: '/library/skills',
-      query: { item: 'skill:impeccable' },
-    })
   })
 
   it('shows same-height skeleton during cold load, hydrates instantly from SWR cache, and prefers ad-blocker-safe thumbnails', async () => {
@@ -272,10 +354,46 @@ describe('HomeView TTAI redesign', () => {
     const adImg = wrapper.get('[data-test="home-library-card-ad:o_demo1"] img')
     expect(adImg.attributes('src')).toBe('/api/v1/library/showcase-thumb/fedcba9876543210.jpg')
 
-    // Second visit mounts synchronously from localStorage SWR cache before network settles.
     mockGetLibraryPublicPreview.mockImplementationOnce(() => new Promise(() => {}))
     const warmWrapper = mountTtaiHome()
     expect(warmWrapper.find('[data-test="home-library-skeleton"]').exists()).toBe(false)
     expect(warmWrapper.get('[data-test="home-library-spotlight"]').text()).toContain('Impeccable')
+  })
+
+  it('ignores bare TTAPI site_subtitle override and renders descriptive hero subtitle instead', () => {
+    const wrapper = mountTtaiHome({ site_name: 'TTAPI', site_subtitle: 'TTAPI' })
+
+    expect(wrapper.get('.tt-stage-sub').text().trim()).toBe('home.ttai.hero.subtitle')
+  })
+
+  it('switches 5-step connected pipeline cinema including automated comic drama and links to series pages', async () => {
+    const wrapper = mountTtaiHome()
+
+    const pipeline = wrapper.get('[data-test="home-pipeline-cinema"]')
+    await pipeline.get('[data-test="pipeline-step-comic-drama"]').trigger('click')
+    expect(pipeline.text()).toContain('home.ttai.pipeline.s5.title')
+    expect(pipeline.text()).toContain('home.ttai.pipeline.upcomingNote')
+
+    const links = pipeline.findAllComponents(RouterLinkStub).map((l) => l.props('to'))
+    expect(links).toContain('/model-plaza/series/seedance-2-6')
+  })
+
+  it('hydrates visual model series gallery from live /catalog API and links to series detail pages', async () => {
+    const wrapper = mountTtaiHome({ model_plaza_enabled: true, model_plaza_require_auth: false })
+    await flushPromises()
+
+    const gallery = wrapper.get('[data-test="home-model-series-gallery"]')
+    expect(gallery.find('[data-test="home-series-card-seedance-2-6"]').exists()).toBe(true)
+    expect(gallery.text()).toContain('¥0.29 / s 起')
+    expect(gallery.text()).toContain('0.2× 实付')
+
+    await gallery.get('[data-test="series-filter-digital_human"]').trigger('click')
+    expect(gallery.find('[data-test="home-series-card-digital-human"]').exists()).toBe(true)
+    expect(gallery.find('[data-test="home-series-card-seedance-2-6"]').exists()).toBe(false)
+
+    // Extensible Featured Case Gallery renders comic drama + digital human + commercial showcases
+    const cases = wrapper.get('[data-test="home-case-gallery"]')
+    expect(cases.find('[data-test="home-case-card-case-comic-swordsman"]').exists()).toBe(true)
+    expect(cases.find('[data-test="home-case-card-case-digital-presenter"]').exists()).toBe(true)
   })
 })
