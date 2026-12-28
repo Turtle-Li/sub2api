@@ -33,7 +33,8 @@ func TestShanghaiCancelSlot(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Content-Length", "5")
-		w.Header().Set("X-Cos-Meta-Sub2-Sha256", proof.Load().(string))
+		digest, _ := proof.Load().(string)
+		w.Header().Set("X-Cos-Meta-Sub2-Sha256", digest)
 	}))
 	defer cos.Close()
 	id := SlotID(testKey)

@@ -16,14 +16,6 @@ func expectWalletLock(mock sqlmock.Sqlmock, userID int64, balance, frozen, paid,
 		AddRow(balance, frozen, paid, frozenPaid, "0", true, migrated, migrated))
 }
 
-func expectRolloutOffHold(mock sqlmock.Sqlmock, userID int64, cash string, balance float64) {
-	expectWalletLock(mock, userID, "20", "0", "5", "0", true)
-	mock.ExpectQuery("SELECT enabled FROM wallet_hold_component_rollout WHERE singleton").
-		WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(false))
-	mock.ExpectQuery(`UPDATE users SET balance = balance - \$2::numeric, frozen_balance = COALESCE\(frozen_balance,0\) \+ \$2::numeric, updated_at = NOW\(\).*status='active'.*balance >= \$2::numeric RETURNING balance, frozen_balance`).
-		WithArgs(userID, cash).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen"}).AddRow(balance, cash))
-}
-
 func expectFrozenProtection(mock sqlmock.Sqlmock, userID int64, reserved, paid, tracked string) {
 	mock.ExpectQuery(`SELECT COALESCE\(SUM\(reserved_paid_amount \+ reserved_gift_amount\),0\)::text.*SUM\(paid_amount\).*FROM wallet_hold_components.*state='held'.*FROM payment_wallet_fundings`).
 		WithArgs(userID).WillReturnRows(sqlmock.NewRows([]string{"reserved", "paid", "tracked"}).AddRow(reserved, paid, tracked))
@@ -79,11 +71,11 @@ func TestWalletHoldExactSplit(t *testing.T) {
 func TestWalletHoldLegacyNoTables(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	expectWalletLock(mock, 42, "10", "6", "1", "4", false)
 	mock.ExpectQuery(`SELECT COALESCE.*'0' FROM payment_wallet_fundings`).WithArgs(42).
 		WillReturnRows(sqlmock.NewRows([]string{"reserved", "paid", "tracked"}).AddRow("2", "2", "0"))
@@ -102,11 +94,11 @@ func TestWalletHoldLegacyNoTables(t *testing.T) {
 func TestWalletHoldRolloutMissingIsNotInsufficientBalance(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	expectWalletLock(mock, 42, "10", "0", "3", "0", true)
 	mock.ExpectQuery("SELECT enabled FROM wallet_hold_component_rollout WHERE singleton").
 		WillReturnRows(sqlmock.NewRows([]string{"enabled"}))
@@ -119,11 +111,11 @@ func TestWalletHoldRolloutMissingIsNotInsufficientBalance(t *testing.T) {
 func TestWalletHoldLegacyNoRowsClearsEvent(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	expectWalletLock(mock, 42, "10", "0", "3", "0", false)
 	mock.ExpectQuery(`SELECT COALESCE.*'0' FROM payment_wallet_fundings`).WithArgs(42).
 		WillReturnRows(sqlmock.NewRows([]string{"reserved", "paid", "tracked"}).AddRow("0", "0", "0"))

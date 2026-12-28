@@ -28,6 +28,14 @@ const (
 	accountQuotaIncrementSQL    = `(?s)UPDATE accounts SET extra = .*WHERE id = \$2 AND deleted_at IS NULL.*RETURNING`
 )
 
+func expectRolloutOffHold(mock sqlmock.Sqlmock, userID int64, cash string, balance float64) {
+	expectWalletLock(mock, userID, "20", "0", "5", "0", true)
+	mock.ExpectQuery("SELECT enabled FROM wallet_hold_component_rollout WHERE singleton").
+		WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(false))
+	mock.ExpectQuery(`UPDATE users SET balance = balance - \$2::numeric, frozen_balance = COALESCE\(frozen_balance,0\) \+ \$2::numeric, updated_at = NOW\(\).*status='active'.*balance >= \$2::numeric RETURNING balance, frozen_balance`).
+		WithArgs(userID, cash).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen"}).AddRow(balance, cash))
+}
+
 func TestDeductUsageBillingBalance_UsesNoBonusFastPath(t *testing.T) {
 	ctx := context.Background()
 	db, mock, err := sqlmock.New()

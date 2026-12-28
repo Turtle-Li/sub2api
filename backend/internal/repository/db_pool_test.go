@@ -111,7 +111,7 @@ func TestPoolConfigurationLogs(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 			db, err := sql.Open("postgres", "")
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			cfg := &config.Config{
 				ProcessMode: string(tt.mode),
 				Database: config.DatabaseConfig{MaxOpenConns: tt.open, MaxIdleConns: 2,
@@ -120,7 +120,7 @@ func TestPoolConfigurationLogs(t *testing.T) {
 			}
 			applyDBPoolSettings(db, cfg)
 			rdb := InitRedis(cfg)
-			defer rdb.Close()
+			defer func() { _ = rdb.Close() }()
 			dec := json.NewDecoder(&output)
 			var warnings int
 			var dbLogged, redisLogged bool

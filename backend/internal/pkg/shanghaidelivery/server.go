@@ -146,7 +146,7 @@ func (s *Server) cancelSlot(w http.ResponseWriter, r *http.Request) {
 	}
 	defer lock.Unlock()
 	dir := filepath.Join(s.Root, id)
-	info, err := os.Lstat(dir)
+	info, err := os.Lstat(dir) //nolint:gosec // G703: slot path validated by validID under private Root
 	if errors.Is(err, os.ErrNotExist) {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -214,7 +214,7 @@ func readImageSlotForCleanup(dir string) (Slot, error) {
 	if err != nil || slot.Image != nil {
 		return slot, err
 	}
-	if _, err = os.Lstat(filepath.Join(dir, "image")); err == nil {
+	if _, err = os.Lstat(filepath.Join(dir, "image")); err == nil { //nolint:gosec // G703: slot path validated by validID under private Root
 		return Slot{}, errors.New("missing image metadata")
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -225,7 +225,7 @@ func readImageSlotForCleanup(dir string) (Slot, error) {
 
 // All image.writing and .state-* files are created inside the locked slot.
 func (s *Server) removeImageSlot(dir string) error {
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.RemoveAll(dir); err != nil { //nolint:gosec // G703: slot path validated by validID under private Root
 		return err
 	}
 	return syncDir(s.Root)

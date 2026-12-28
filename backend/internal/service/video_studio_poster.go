@@ -463,31 +463,6 @@ func (s *OpenAIGatewayService) captureVideoStudioMedia(ctx context.Context, j *V
 	return preview.durationMS
 }
 
-// Archive the already verified file first. No decoder shares the transfer budget.
-func (s *OpenAIGatewayService) archiveCCStudioFile(ctx context.Context, j *VideoStudioJob, file *ccVideoFile) error {
-	if !runtimegate.SharedWorkAllowed() || !s.MediaCloudArchiveEnabled() {
-		return ErrMediaCloudUnavailable
-	}
-	snap := *j
-	snap.MediaProbe = nil
-	meta, err := s.mediaCloud.ArchiveVideoWithProbe(ctx, snap, file.File, file.size, file.contentType, nil, nil)
-	if err != nil {
-		return err
-	}
-	if meta == nil {
-		return ErrMediaCloudUnavailable
-	}
-	j.MediaObjectKey = meta.MediaObjectKey
-	j.MediaContentType = meta.MediaContentType
-	j.MediaSizeBytes = meta.MediaSizeBytes
-	j.MediaSHA256 = meta.MediaSHA256
-	j.MediaProbe = meta.MediaProbe.Clone()
-	j.ActualDurationMS = meta.MediaProbe.EffectiveDurationMS()
-	j.MediaArchivedAt = &meta.ArchivedAt
-	j.MediaExpiresAt = &meta.ExpiresAt
-	return nil
-}
-
 // Called only after committing the receipt and attempting settlement. The same
 // anonymous file is still open, so no extra upstream fetch is necessary.
 func (s *OpenAIGatewayService) previewCCStudioFile(ctx context.Context, j VideoStudioJob, file *ccVideoFile) {

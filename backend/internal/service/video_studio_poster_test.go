@@ -86,8 +86,11 @@ func TestCCVideoArchiveWithoutFFmpeg(t *testing.T) {
 	j := VideoStudioJob{ID: "stage", UserID: 1, Model: CCVideoModel, Status: "running"}
 	file, err := downloadCCVideo(t.Context(), func(context.Context) (*http.Response, error) { return ccTestHTTP("0000ftypisomtestvideo"), nil }, 45*time.Second)
 	require.NoError(t, err)
-	defer file.Close()
-	require.NoError(t, gw.archiveCCStudioFile(t.Context(), &j, file))
+	defer func() { _ = file.Close() }()
+	key := "u1/stage/video-test.mp4"
+	info, err := gw.putVideoAttempt(t.Context(), key, file)
+	require.NoError(t, err)
+	require.NoError(t, gw.recordVideoAttempt(t.Context(), &j, key, info))
 	require.NotEmpty(t, j.MediaObjectKey)
 	require.Empty(t, j.PosterObjectKey)
 	require.False(t, j.Visible(time.Now()).MediaArchived)

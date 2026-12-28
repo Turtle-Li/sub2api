@@ -40,7 +40,7 @@ type shanghaiCleanupStore interface {
 func (d batchImageUpscaleDelivery) trackShanghaiSlot(ctx context.Context, slot *batchImageShanghaiSlot, batchID, customID, key string, cp *BatchImageResultCheckpoint, alreadyInCOS bool) error {
 	store, ok := d.checkpoints.(shanghaiCleanupStore)
 	if !ok {
-		return errors.New("Shanghai cleanup ledger unavailable")
+		return errors.New("shanghai cleanup ledger unavailable")
 	}
 	sum := sha256.Sum256(cp.Data)
 	task := ShanghaiSlotCleanup{SlotID: slot.id, BatchID: batchID, CustomID: customID, ObjectKey: key,
@@ -50,7 +50,7 @@ func (d batchImageUpscaleDelivery) trackShanghaiSlot(ctx context.Context, slot *
 		task.Reason = shanghaidelivery.CancelFallbackVerified
 	}
 	if err := store.PutShanghaiSlotCleanup(ctx, &task); err != nil {
-		return errors.New("Shanghai cleanup intent write failed")
+		return errors.New("shanghai cleanup intent write failed")
 	}
 	slot.cleanup = &task
 	return nil
@@ -128,8 +128,12 @@ func (d batchImageUpscaleDelivery) cleanDirectSlot(ctx context.Context, slot *ba
 		t.State = shanghaiCancelPending
 		t.Reason = reason
 	}
+	store, ok := d.checkpoints.(shanghaiCleanupStore)
+	if !ok {
+		return
+	}
 	signer, _ := d.store.(batchImageShanghaiSigner)
-	slot.finishCleanup(context.WithoutCancel(ctx), d.checkpoints.(shanghaiCleanupStore), signer, t)
+	slot.finishCleanup(context.WithoutCancel(ctx), store, signer, t)
 }
 
 func (r *BatchImageWorkerRuntime) reconcileShanghaiSlotCleanup(ctx context.Context) {
