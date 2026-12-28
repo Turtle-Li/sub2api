@@ -565,7 +565,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		return nil, errors.New("CC 视频请求不能超过 24 MiB")
 	}
 	if q.Model == service.MuseVideoModel && len(b) > VideoStudioMuseBodyLimit {
-		return nil, errors.New("Muse 视频请求不能超过 60 MiB，请压缩或减少参考素材")
+		return nil, errors.New("当前 Muse 视频请求不能超过 60 MiB，请压缩或减少参考素材")
 	}
 	if service.IsGoodPutVideoModel(q.Model) && len(b) > service.GoodPutVideoRequestMaxBytes {
 		if service.IsGoodPutWanVideoModel(q.Model) {

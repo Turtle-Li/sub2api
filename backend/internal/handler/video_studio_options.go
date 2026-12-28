@@ -82,10 +82,6 @@ func studioReferenceMaxBytes(model, kind string) int {
 	return studioRefLimit
 }
 
-func validateStudioReference(ctx context.Context, value string, kinds []string) error {
-	return validateStudioReferenceForModel(ctx, "", value, kinds)
-}
-
 func validateStudioReferenceForModel(ctx context.Context, model, value string, kinds []string) error {
 	kind := studioMediaKind(value)
 	if kind == "image" && (len(kinds) == 0 || slices.Contains(kinds, kind)) {
