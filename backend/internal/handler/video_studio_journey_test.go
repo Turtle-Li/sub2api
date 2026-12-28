@@ -668,7 +668,7 @@ func studioJourney(t *testing.T, h *OpenAIGatewayHandler, model string) (*servic
 	bind := h.VideoStudioBind(middleware.OwnedSessionKeyAuth(h.apiKeyService, nil, h.cfg, VideoStudioKeyID))
 	root.GET("/models", h.VideoStudioModels)
 	root.GET("/jobs", h.VideoStudioList)
-	root.POST("/jobs", middleware.RequestBodyLimit(VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(512<<20)), h.PrepareVideoStudioSubmit, bind, h.VideoStudioSubmit)
+	root.POST("/jobs", middleware.RequestBodyLimit(VideoStudioMuseBodyLimit, httputil.NewBodyMemoryBudget(512<<20)), h.PrepareVideoStudioSubmit, bind, h.VideoStudioSubmit)
 	root.GET("/jobs/:id", h.PrepareVideoStudioRead, bind, h.VideoStudioGet)
 	root.GET("/jobs/:id/poster", h.PrepareVideoStudioRead, bind, h.VideoStudioPoster)
 	root.GET("/jobs/:id/content", h.PrepareVideoStudioRead, bind, h.VideoStudioContent)
@@ -720,6 +720,47 @@ func TestVideoStudioSavedPriceInvalidatesPreviouslyIssuedQuoteBeforeReservation(
 	require.Equal(t, 503, w.Code)
 	require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 	require.NotContains(t, w.Body.String(), "quote_id")
+}
+
+func TestVideoStudioHTTPBodyLimitIsolatesMuseFromOtherModels(t *testing.T) {
+	bigMP4 := makeStudioVideoDataURL("video/mp4", "mp42", 19<<20)
+
+	// Non-Muse > 24 MiB on the 60 MiB studio route must fail closed with HTTP 413.
+	h3Handler, _, _, h3Upstream := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, service.GoodPutH3Model)
+	h3Upstream.call = func(*http.Request, int64) (*http.Response, error) {
+		t.Fatal("oversize non-Muse request must never reach upstream")
+		return nil, nil
+	}
+	h3Key, _, _, h3Run := studioJourney(t, h3Handler, service.GoodPutH3Model)
+	h3Balance := h3Key.User.Balance
+	over24NonMuse, err := json.Marshal(studioSubmission{
+		ID: uuid.NewString(), Model: service.GoodPutH3Model, Quote: strings.Repeat("a", 64),
+		Prompt: "pan", Seconds: 5, Size: "1344x768", References: studioReferences{bigMP4},
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(over24NonMuse), VideoStudioBodyLimit)
+	w413 := h3Run("POST", "jobs", over24NonMuse)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w413.Code, w413.Body.String())
+	require.Equal(t, h3Balance, h3Key.User.Balance)
+
+	// Muse > 24 MiB (<= 60 MiB) passes RequestBodyLimit, memory budget reservation,
+	// and JSON decode, reaching downstream quote validation instead of returning 413/400/429.
+	museHandler, _, _, museUpstream := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, service.MuseVideoModel)
+	museUpstream.call = func(*http.Request, int64) (*http.Response, error) {
+		t.Fatal("stale quote request must stop before upstream")
+		return nil, nil
+	}
+	_, _, _, museRun := studioJourney(t, museHandler, service.MuseVideoModel)
+	over24Muse, err := json.Marshal(studioSubmission{
+		ID: uuid.NewString(), Model: service.MuseVideoModel, Quote: strings.Repeat("a", 64),
+		Prompt: "continue shot", Seconds: 15, Size: "16:9", VideoMode: "extend",
+		References: studioReferences{bigMP4},
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(over24Muse), VideoStudioBodyLimit)
+	require.LessOrEqual(t, len(over24Muse), VideoStudioMuseBodyLimit)
+	wMuse := museRun("POST", "jobs", over24Muse)
+	require.Equal(t, http.StatusConflict, wMuse.Code, wMuse.Body.String())
 }
 
 func TestVideoStudioH3SessionJourney(t *testing.T) {

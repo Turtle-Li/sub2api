@@ -152,7 +152,16 @@ export function videoModelLabel(model: Pick<VideoModel, 'id' | 'label'> | string
 }
 
 export function videoFrameRequestMiB(model: Pick<VideoModel, 'id'>): number | null {
+  if (model.id === 'muse-video') return VIDEO_MUSE_REQUEST_MAX_MIB
   return isH3Video(model) || isWanVideoId(model.id) ? 8 : model.id === 'kling-video-v3' ? 4 : null
+}
+
+export function videoReferenceMaxBytes(
+  model: Pick<VideoModel, 'id'> | string | null | undefined,
+  kind: VideoReferenceKind,
+): number {
+  const id = typeof model === 'string' ? model : model?.id
+  return id === 'muse-video' && kind === 'video' ? VIDEO_MUSE_REF_VIDEO_MAX_BYTES : VIDEO_IMAGE_MAX_BYTES
 }
 
 export function videoDurationMode(model: Pick<VideoModel, 'id' | 'provider' | 'duration_mode'>): VideoDurationMode {
@@ -277,6 +286,9 @@ export interface VideoJob {
 const base = '/video-studio'
 export const VIDEO_CONTENT_MAX_BYTES = 300_000_000 // Matches CC video archive ceiling (300 MB decimal).
 export const VIDEO_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+export const VIDEO_MUSE_REF_VIDEO_MAX_BYTES = 40 * 1024 * 1024
+export const VIDEO_STUDIO_REQUEST_MAX_MIB = 24
+export const VIDEO_MUSE_REQUEST_MAX_MIB = 60
 export const VIDEO_POSTER_MAX_BYTES = 128 * 1024
 const videoTypes = new Set(['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
@@ -307,7 +319,7 @@ export function validateVideoImage(value: string): void {
 
 export const videoReferenceTypes: Record<VideoReferenceKind, readonly string[]> = {
   image: ['image/png', 'image/jpeg', 'image/webp'],
-  video: ['video/mp4', 'video/webm'],
+  video: ['video/mp4', 'video/webm', 'video/quicktime'],
   audio: ['audio/mpeg', 'audio/wav'],
   file: ['application/pdf'],
 }
@@ -336,18 +348,25 @@ export function videoReferenceKind(value: string, declaredMime?: string): VideoR
   return (Object.keys(videoReferenceTypes) as VideoReferenceKind[]).find(kind => videoReferenceTypes[kind].includes(mime || '')) || ''
 }
 
-export function validateVideoReference(value: string, declaredMime?: string): void {
+export function validateVideoReference(
+  value: string,
+  declaredMime?: string,
+  maxBytes: number = VIDEO_IMAGE_MAX_BYTES,
+): void {
   if (isDigitalAssetURI(value)) {
     const kind = videoReferenceKind(value, declaredMime)
     if (!kind) throw new TypeError('无效的长期数字资产引用格式。')
     return
   }
   const kind = videoReferenceKind(value)
-  if (!kind) throw new TypeError('参考素材须为本地 Base64 图片、MP4/WebM、MP3/WAV 或 PDF，不支持远程地址。')
+  if (!kind) throw new TypeError('参考素材须为本地 Base64 图片、MP4/WebM/MOV、MP3/WAV 或 PDF，不支持远程地址。')
   if (kind === 'image') { validateVideoImage(value); return }
   const payload = value.slice(value.indexOf(',') + 1)
   const bytes = payload.length / 4 * 3 - (payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0)
-  if (bytes > VIDEO_IMAGE_MAX_BYTES) throw new RangeError('每个参考素材不能超过 8 MiB。')
+  if (bytes > maxBytes) {
+    const limitMiB = Math.round(maxBytes / (1024 * 1024))
+    throw new RangeError(kind === 'video' && maxBytes > VIDEO_IMAGE_MAX_BYTES ? `单个参考视频不能超过 ${limitMiB} MiB。` : `每个参考素材不能超过 ${limitMiB} MiB。`)
+  }
   if (!payload.length || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) throw new TypeError('参考素材的 Base64 数据无效。')
   const head = atob(payload.slice(0, 32))
   const valid = kind === 'video'
@@ -411,7 +430,10 @@ export const videoStudio = {
         body.request_id === '00000000-0000-0000-0000-000000000000') throw new TypeError('无效的视频提交编号。')
     if (body.first_frame !== undefined) validateVideoImage(body.first_frame)
     if (body.last_frame !== undefined) validateVideoImage(body.last_frame)
-    for (const reference of body.references ?? []) validateVideoReference(reference)
+    for (const reference of body.references ?? []) {
+      const kind = videoReferenceKind(reference)
+      validateVideoReference(reference, undefined, kind ? videoReferenceMaxBytes(body.model, kind) : VIDEO_IMAGE_MAX_BYTES)
+    }
     for (const item of body.media ?? []) {
       const url = typeof item?.url === 'string' ? item.url.trim() : ''
       if (!url) throw new TypeError('媒体素材地址不能为空。')
@@ -428,6 +450,9 @@ export const videoStudio = {
     }
     if (body.model === 'kling-video-v3' && new TextEncoder().encode(JSON.stringify(body)).byteLength > 4 * 1024 * 1024) {
       throw new RangeError('可灵 3.0 整个请求（含 Base64 和提示词）不能超过 4 MiB。')
+    }
+    if (body.model === 'muse-video' && new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_MUSE_REQUEST_MAX_MIB * 1024 * 1024) {
+      throw new RangeError(`Muse 整个请求（含 Base64 和提示词）不能超过 ${VIDEO_MUSE_REQUEST_MAX_MIB} MiB。`)
     }
     return (await apiClient.post<VideoJob>(`${base}/jobs`, body, {
       ...config, skipAuthReplay: true, timeout: 120_000,

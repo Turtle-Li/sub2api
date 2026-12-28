@@ -42,7 +42,7 @@ func mountStudioAgentEndpoints(c *gin.RouterGroup, kind string, h *handler.Handl
 	g := h.OpenAIGateway
 	c.GET("/models", g.VideoStudioModels)
 	c.GET("/jobs", g.VideoStudioList)
-	c.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), g.PrepareVideoStudioSubmit, g.VideoStudioSubmit)
+	c.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioMuseBodyLimit, budget), g.PrepareVideoStudioSubmit, g.VideoStudioSubmit)
 	c.GET("/jobs/:id", g.PrepareVideoStudioRead, g.VideoStudioGet)
 	c.GET("/jobs/:id/direct", g.PrepareVideoStudioRead, g.VideoStudioContentURL)
 	c.GET("/jobs/:id/content-url", g.PrepareVideoStudioRead, g.VideoStudioContentURL)

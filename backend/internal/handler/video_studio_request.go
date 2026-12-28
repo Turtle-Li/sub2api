@@ -26,8 +26,12 @@ import (
 )
 
 const VideoStudioBodyLimit = 24 << 20
+const VideoStudioMuseBodyLimit = 60 << 20
 const studioRefLimit = 8 << 20
+const studioMuseVideoRefLimit = 40 << 20
 const studioImageMaxPixels = 4096 * 4096
+
+var errStudioBodyTooLarge = errors.New("视频请求过大或读取失败")
 
 type studioReferences []string
 
@@ -153,8 +157,8 @@ func (q studioSubmission) seedanceConflict() bool {
 func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, error) {
 	var q studioSubmission
 	bad := errors.New("视频请求字段无效或重复")
-	if len(raw) > VideoStudioBodyLimit {
-		return q, bad
+	if len(raw) > VideoStudioMuseBodyLimit {
+		return q, errStudioBodyTooLarge
 	}
 	if _, yes := requestmodel.ConflictingField("application/json", raw); yes {
 		return q, bad
@@ -173,6 +177,9 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 	}{studioSubmission: &q}
 	if err := d.Decode(&input); err != nil || d.Decode(new(json.RawMessage)) != io.EOF {
 		return q, bad
+	}
+	if q.Model != service.MuseVideoModel && len(raw) > VideoStudioBodyLimit {
+		return q, errStudioBodyTooLarge
 	}
 	if q.seedanceConflict() {
 		return q, errStudioSeedanceConflict
@@ -457,7 +464,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if err := q.validateBooleanOptions(m); err != nil {
 		return nil, err
 	}
-	if err := q.validateMuseOptions(m); err != nil {
+	if err := q.validateMuseOptions(ctx, m); err != nil {
 		return nil, err
 	}
 	if !cc {
@@ -465,7 +472,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 			if kind := studioReferenceKind(ctx, q.Model, v); strings.HasPrefix(v, "https://") && kind != "" && slices.Contains(m.ReferenceKinds, kind) {
 				continue
 			}
-			if err := validateStudioReference(ctx, v, m.ReferenceKinds); err != nil {
+			if err := validateStudioReferenceForModel(ctx, q.Model, v, m.ReferenceKinds); err != nil {
 				return nil, err
 			}
 		}
@@ -556,6 +563,9 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	b, err := json.Marshal(body)
 	if cc && len(b) > VideoStudioBodyLimit {
 		return nil, errors.New("CC 视频请求不能超过 24 MiB")
+	}
+	if q.Model == service.MuseVideoModel && len(b) > VideoStudioMuseBodyLimit {
+		return nil, errors.New("Muse 视频请求不能超过 60 MiB，请压缩或减少参考素材")
 	}
 	if service.IsGoodPutVideoModel(q.Model) && len(b) > service.GoodPutVideoRequestMaxBytes {
 		if service.IsGoodPutWanVideoModel(q.Model) {

@@ -4,7 +4,21 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import { createPinia, setActivePinia } from 'pinia'
 import apiClient, { boundedBlobConfig } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { videoDurationMode, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoDurationMode, type VideoJob, type VideoModel, type VideoSubmission } from '../api'
+import {
+  validateVideoReference,
+  videoDurationMode,
+  videoFrameRequestMiB,
+  videoReferenceMaxBytes,
+  videoStudio,
+  VIDEO_CONTENT_MAX_BYTES,
+  VIDEO_IMAGE_MAX_BYTES,
+  VIDEO_MUSE_REF_VIDEO_MAX_BYTES,
+  VIDEO_MUSE_REQUEST_MAX_MIB,
+  type VideoDurationMode,
+  type VideoJob,
+  type VideoModel,
+  type VideoSubmission,
+} from '../api'
 
 vi.mock('@/i18n', () => ({ getLocale: () => 'zh-CN' }))
 
@@ -122,6 +136,68 @@ describe('video panel transport (real Axios interceptors, in-memory Fetch)', () 
     const image = 'data:image/png;base64,iVBORw0KGgoA' + 'AAAA'.repeat(1100000)
     await expect(videoStudio.create({ ...body, first_frame: image, last_frame: image })).rejects.toThrow(/8 MiB/)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('allows Muse reference videos (MP4/MOV) up to 40 MiB and requests up to 60 MiB while keeping 8 MiB for images and non-Muse models', async () => {
+    expect(videoFrameRequestMiB({ id: 'muse-video' })).toBe(VIDEO_MUSE_REQUEST_MAX_MIB)
+    expect(videoReferenceMaxBytes('muse-video', 'video')).toBe(VIDEO_MUSE_REF_VIDEO_MAX_BYTES)
+    expect(videoReferenceMaxBytes('muse-video', 'image')).toBe(VIDEO_IMAGE_MAX_BYTES)
+    expect(videoReferenceMaxBytes('minimax/h3', 'video')).toBe(VIDEO_IMAGE_MAX_BYTES)
+
+    // 9 MiB video payload (>8 MiB default, <=40 MiB Muse video limit)
+    const mp4Header = btoa('\x00\x00\x00\x18ftypmp42\x00\x00\x00') // 15 bytes -> 20 base64 chars, no padding
+    const movHeader = btoa('\x00\x00\x00\x18ftypqt  \x00\x00\x00')
+    const nineMiBVideoB64 = mp4Header + 'A'.repeat(12 * 1024 * 1024)
+    const nineMiBMovB64 = movHeader + 'A'.repeat(12 * 1024 * 1024)
+    const mp4Ref = `data:video/mp4;base64,${nineMiBVideoB64}`
+    const movRef = `data:video/quicktime;base64,${nineMiBMovB64}`
+
+    expect(() => validateVideoReference(movRef, undefined, VIDEO_MUSE_REF_VIDEO_MAX_BYTES)).not.toThrow()
+    expect(() => validateVideoReference(mp4Ref)).toThrow(/8 MiB/)
+
+    const museJob: VideoJob = { ...job, model: 'muse-video', seconds: 10 }
+    fetch.mockResolvedValueOnce(envelope(museJob))
+    await expect(videoStudio.create({
+      request_id: id,
+      model: 'muse-video',
+      quote_id: 'd'.repeat(64),
+      prompt: '接着结尾继续拍',
+      seconds: 10,
+      video_mode: 'extend',
+      references: [movRef],
+    })).resolves.toEqual(museJob)
+    expect(fetch).toHaveBeenCalledOnce()
+
+    // Non-Muse model still rejects > 8 MiB reference video
+    await expect(videoStudio.create({
+      ...body,
+      first_frame: undefined,
+      references: [mp4Ref],
+    })).rejects.toThrow(/8 MiB/)
+
+    // Muse still rejects > 40 MiB single reference video
+    const over40MiBRef = `data:video/mp4;base64,${mp4Header}${'A'.repeat(56 * 1024 * 1024)}`
+    await expect(videoStudio.create({
+      request_id: id,
+      model: 'muse-video',
+      quote_id: 'd'.repeat(64),
+      prompt: '续拍',
+      seconds: 10,
+      video_mode: 'extend',
+      references: [over40MiBRef],
+    })).rejects.toThrow(/40 MiB/)
+
+    // Muse rejects combined request > 60 MiB (two 26 MiB videos -> ~69.3 MiB encoded)
+    const video26MiB = `data:video/mp4;base64,${mp4Header}${'A'.repeat(35 * 1024 * 1024)}`
+    await expect(videoStudio.create({
+      request_id: id,
+      model: 'muse-video',
+      quote_id: 'd'.repeat(64),
+      prompt: '多段续拍',
+      seconds: 10,
+      video_mode: 'extend',
+      references: [video26MiB, video26MiB],
+    })).rejects.toThrow(/60 MiB/)
   })
 
   it.each(['not-an-id', '00000000-0000-0000-0000-000000000000'])('neither submits nor invents a replacement for an invalid intent ID %s', async request_id => {

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -286,4 +288,121 @@ func TestVideoStudioConstraintErrorListsAllowedSizesAndSeconds(t *testing.T) {
 	require.Contains(t, err.Error(), "1344x768, 768x1344")
 	require.Contains(t, err.Error(), "4-15s")
 	require.Contains(t, err.Error(), "1280x720")
+}
+
+func makeStudioVideoDataURL(mimeType string, brand string, totalBytes int) string {
+	raw := make([]byte, totalBytes)
+	raw[3] = 0x18
+	copy(raw[4:8], "ftyp")
+	copy(raw[8:12], brand)
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestVideoStudioMuseUpload40MiBAnd60MiBBodyContract(t *testing.T) {
+	ctx := t.Context()
+	museModel := service.VideoStudioModel{
+		ID: service.MuseVideoModel, MinSeconds: 4, MaxSeconds: 30, DefaultSeconds: 6,
+		Sizes:          []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+		MaxReferences:  10,
+		ReferenceKinds: []string{"image", "video", "audio", "file"},
+		MuseOptions: &service.VideoStudioMuseOptions{
+			ResolutionMaxBytes: 64, ExtraMaxBytes: 4096, TimeoutMax: 600, NativeSizeMaxBytes: 64,
+			VideoModes: []string{"edit", "extend"},
+		},
+	}
+
+	// 1. Muse accepts >8 MiB MP4 and QuickTime MOV reference videos up to 40 MiB
+	//    and >24 MiB request bodies up to 60 MiB.
+	const bigVideoBytes = 19 << 20 // ~25.3 MiB Base64 (>24 MiB standard body limit, <=60 MiB Muse limit)
+	bigMP4 := makeStudioVideoDataURL("video/mp4", "mp42", bigVideoBytes)
+	bigMuseReq := studioSubmission{
+		ID:         "01636b55-d5ba-46a0-87d8-292de0c73810",
+		Model:      service.MuseVideoModel,
+		Quote:      strings.Repeat("a", 64),
+		Prompt:     "continue seamlessly",
+		Seconds:    15,
+		Size:       "16:9",
+		VideoMode:  "extend",
+		References: studioReferences{bigMP4},
+	}
+	rawBigMuse, err := json.Marshal(bigMuseReq)
+	require.NoError(t, err)
+	require.Greater(t, len(rawBigMuse), VideoStudioBodyLimit)
+	require.LessOrEqual(t, len(rawBigMuse), VideoStudioMuseBodyLimit)
+
+	parsedMuse, err := decodeStudioSubmission(rawBigMuse)
+	require.NoError(t, err)
+	museBody, err := parsedMuse.providerBody(ctx, museModel)
+	require.NoError(t, err)
+	require.Contains(t, string(museBody), `"video_mode":"extend"`)
+	require.LessOrEqual(t, len(museBody), VideoStudioMuseBodyLimit)
+
+	// QuickTime MOV > 8 MiB also passes for Muse.
+	mov9MiB := makeStudioVideoDataURL("video/quicktime", "qt  ", 9<<20)
+	movReq := bigMuseReq
+	movReq.References = studioReferences{mov9MiB}
+	_, err = movReq.providerBody(ctx, museModel)
+	require.NoError(t, err)
+
+	// 2. Muse rejects video > 40 MiB and rejects non-video > 8 MiB.
+	tooBigVideo := makeStudioVideoDataURL("video/mp4", "mp42", studioMuseVideoRefLimit+3)
+	tooBigReq := bigMuseReq
+	tooBigReq.References = studioReferences{tooBigVideo}
+	_, err = tooBigReq.providerBody(ctx, museModel)
+	require.ErrorContains(t, err, "40 MiB")
+
+	bigPDF := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(append([]byte("%PDF-1.7\n"), make([]byte, studioRefLimit)...))
+	bigPDFReq := bigMuseReq
+	bigPDFReq.VideoMode = ""
+	bigPDFReq.References = studioReferences{bigPDF}
+	_, err = bigPDFReq.providerBody(ctx, museModel)
+	require.ErrorContains(t, err, "8 MiB")
+
+	// 3. Non-Muse models remain capped at 24 MiB request body and 8 MiB video reference.
+	nonMuseBig := studioSubmission{
+		ID:         "01636b55-d5ba-46a0-87d8-292de0c73810",
+		Model:      service.CCVideoModel,
+		Quote:      strings.Repeat("a", 64),
+		Prompt:     "waves",
+		Seconds:    5,
+		Size:       "1280x720",
+		References: studioReferences{bigMP4},
+	}
+	rawNonMuseBig, err := json.Marshal(nonMuseBig)
+	require.NoError(t, err)
+	require.Greater(t, len(rawNonMuseBig), VideoStudioBodyLimit)
+	_, err = decodeStudioSubmission(rawNonMuseBig)
+	require.ErrorIs(t, err, errStudioBodyTooLarge)
+
+	wanModel := service.VideoStudioModel{
+		ID: service.GoodPutWan27R2VModel, MinSeconds: 2, MaxSeconds: 10,
+		Sizes: []string{"1280x720"}, MaxReferences: 5, ReferenceKinds: []string{"image", "video"},
+	}
+	wan9MiB := studioSubmission{
+		Model: wanModel.ID, Prompt: "pan", Seconds: 5, Size: "1280x720",
+		References: studioReferences{makeStudioVideoDataURL("video/mp4", "mp42", 9<<20)},
+	}
+	_, err = wan9MiB.providerBody(ctx, wanModel)
+	require.ErrorContains(t, err, "8 MiB")
+
+	// 4. Muse accepts middleware-minted presigned asset:// HTTPS video URLs for extend,
+	//    while still rejecting arbitrary client-supplied HTTPS URLs.
+	const signedURL = "https://storage.example.invalid/signed/clip.mp4?sig=ok"
+	signedCtx := context.WithValue(ctx, studioAssetKindsKey{}, map[string]string{signedURL: "video/mp4"})
+	signedMuseReq := bigMuseReq
+	signedMuseReq.References = studioReferences{signedURL}
+	signedBody, err := signedMuseReq.providerBody(signedCtx, museModel)
+	require.NoError(t, err)
+	require.Contains(t, string(signedBody), signedURL)
+	require.Contains(t, string(signedBody), `"video_mode":"extend"`)
+
+	// Without studioAssetKindsKey context, client-supplied HTTPS URL is rejected.
+	_, err = signedMuseReq.providerBody(ctx, museModel)
+	require.Error(t, err)
+
+	// 5. Decode rejects raw payloads > 60 MiB even for Muse.
+	oversizeRaw := append([]byte(`{"model":"muse-video","prompt":"`), bytes.Repeat([]byte("a"), VideoStudioMuseBodyLimit)...)
+	oversizeRaw = append(oversizeRaw, []byte(`"}`)...)
+	_, err = decodeStudioSubmissionMode(oversizeRaw, true)
+	require.ErrorIs(t, err, errStudioBodyTooLarge)
 }

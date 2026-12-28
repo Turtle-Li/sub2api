@@ -499,6 +499,48 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(current!.text()).toContain('首尾帧仅支持图片')
     expect(generate().disabled).toBe(true)
   })
+  it('Muse 允许上传超过 8 MiB（最高 40 MiB）的 MP4/MOV 参考视频并开启接尾帧续拍，超 40 MiB 拦截且携带大视频时禁止切换到 8 MiB 模型', async () => {
+    const h3Media: VideoModel = { ...h3, max_references: 10, reference_kinds: ['image', 'video', 'audio'] }
+    const museExtend: VideoModel = {
+      ...museRich,
+      muse_options: { resolution_max_bytes: 64, extra_max_bytes: 4096, timeout_max: 600, native_size_max_bytes: 64, video_modes: ['edit', 'extend'] },
+    }
+    video.models.mockResolvedValue({ enabled: true, items: [museExtend, h3Media] })
+    mountPage(); await flushPromises(); await describeShot()
+
+    const fakeSizedVideo = (name: string, type: string, brand: string, fakeBytes: number) => {
+      const bytes = new Uint8Array(24)
+      bytes[3] = 0x18
+      bytes.set([0x66, 0x74, 0x79, 0x70], 4) // ftyp
+      for (let idx = 0; idx < 4; idx += 1) bytes[8 + idx] = brand.charCodeAt(idx)
+      const file = new File([bytes], name, { type })
+      Object.defineProperty(file, 'size', { value: fakeBytes })
+      return file
+    }
+
+    // 41 MiB video is rejected with 40 MiB hint
+    await upload('上传参考素材 1', fakeSizedVideo('超大续拍.mp4', 'video/mp4', 'mp42', 41 * 1024 * 1024))
+    expect(current!.text()).toContain('单个参考视频超过 40 MiB')
+
+    // 25 MiB QuickTime MOV video is accepted for Muse and exposes extend mode
+    await upload('上传参考素材 1', fakeSizedVideo('上一段.mov', 'video/quicktime', 'qt  ', 25 * 1024 * 1024))
+    expect(current!.text()).not.toContain('单个参考视频超过 40 MiB')
+    expect(current!.text()).toContain('上一段.mov')
+    expect(current!.find('[data-testid="muse-video-mode-field"]').exists()).toBe(true)
+
+    // Switching to H3 (8 MiB reference limit) while holding a 25 MiB video is blocked
+    await chooseModel('H3')
+    expect(get('.vs-model-trigger').text()).toContain('Muse')
+    expect(current!.text()).toContain('超过目标模型的网页单文件上限')
+    await click('撤销这次选择')
+
+    // Selecting "接尾帧续拍" submits video_mode: 'extend'
+    await click('接尾帧续拍', '[data-testid="muse-video-mode-field"]')
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const sent: VideoSubmission = video.create.mock.calls[0][0]
+    expect(sent.video_mode).toBe('extend')
+    expect(sent.references?.[0]).toMatch(/^data:video\/quicktime;base64,/)
+  })
   it('Muse 原生画布意图与“自动”画幅在刷新同一报价目录时保持不变，不冲突可正常提交', async () => {
     video.models.mockResolvedValue({ enabled: true, items: [museRich] })
     mountPage(); await flushPromises(); await describeShot()

@@ -282,7 +282,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		studioStop(c, 429, "参考图处理繁忙，本次未提交")
 		return
 	}
-	if err != nil || len(raw) > VideoStudioBodyLimit {
+	if err != nil || len(raw) > VideoStudioMuseBodyLimit {
 		studioStop(c, 413, "视频请求过大或读取失败")
 		return
 	}
@@ -295,6 +295,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 	quoteOnly := c.GetBool(cliQuoteOnly)
 	q, err := decodeStudioSubmissionMode(raw, quoteOnly)
 	if err != nil {
+		if errors.Is(err, errStudioBodyTooLarge) {
+			studioStop(c, 413, err.Error())
+			return
+		}
 		studioStop(c, 400, err.Error())
 		return
 	}

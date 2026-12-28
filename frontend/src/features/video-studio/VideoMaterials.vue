@@ -132,7 +132,7 @@
         <template v-if="mode === 'refs'">提示词可用「图1作为开场画面」引导，不保证锁帧。</template>
       </p>
       <p v-else-if="model.id === 'muse-video'" class="vs-hint">
-        Muse Video 2 支持图片 / 视频 / 音频 / PDF 混合参考（单图或首图作起始帧引导，不支持独立硬锁尾帧）；提示词可用「@Image1 / @Video1 / @Audio1」指代素材，上传参考视频后可在下方选择「编辑」或「续拍」模式。
+        Muse Video 2 支持图片 / 视频 / 音频 / PDF 混合参考（单图或首图作起始帧引导，不支持独立硬锁尾帧）；提示词可用「@Image1 / @Video1 / @Audio1」指代素材，上传参考视频（单个不超过 40 MiB）后可在下方选择「编辑」或「续拍」模式。
       </p>
       <p v-else class="vs-hint">{{ mode === 'frames' ? '用首帧确定开场；想指定结尾时，再加尾帧。' : '按当前顺序参考素材内容，不锁定首帧或尾帧。' }}</p>
       <div v-if="showRefVideoBar" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
@@ -201,7 +201,7 @@
       <p v-if="hasVideoReferenceLimits(model) && mode === 'refs'" class="vs-hint">
         {{ referenceCountsLabel }}
       </p>
-      <p class="vs-hint">{{ formatHint }}，最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="requestMiB">编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else>每个不超过 8 MiB。</template></p>
+      <p class="vs-hint">{{ formatHint }}，最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="model.id === 'muse-video'">参考视频单个不超过 40 MiB，其他素材不超过 8 MiB；编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else-if="requestMiB">编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else>每个不超过 8 MiB。</template></p>
     </template>
 
     <p v-if="inspecting" role="status" class="vs-hint">正在检查素材…</p>
@@ -231,8 +231,9 @@ import {
   validateVideoImage,
   validateVideoReference,
   videoFrameRequestMiB,
+  videoReferenceMaxBytes,
   videoReferenceTypes,
-  VIDEO_IMAGE_MAX_BYTES as maxFile,
+  VIDEO_STUDIO_REQUEST_MAX_MIB,
   type VideoModel,
   type VideoReferenceKind,
   type VideoSubmission,
@@ -295,7 +296,7 @@ const refVideoBarNote = computed(() => {
 })
 const allowedTypes = computed(() => referenceKinds.value.flatMap(kind => videoReferenceTypes[kind]))
 const accept = computed(() => mode.value === 'frames' ? videoReferenceTypes.image.join(',') : allowedTypes.value.join(','))
-const formatHint = computed(() => (mode.value === 'frames' && !combinedMode.value) ? 'PNG、JPEG、WebP' : referenceKinds.value.map(kind => ({ image: 'PNG/JPEG/WebP', video: 'MP4/WebM', audio: 'MP3/WAV', file: 'PDF' } as const)[kind]).join('、'))
+const formatHint = computed(() => (mode.value === 'frames' && !combinedMode.value) ? 'PNG、JPEG、WebP' : referenceKinds.value.map(kind => ({ image: 'PNG/JPEG/WebP', video: 'MP4/WebM/MOV', audio: 'MP3/WAV', file: 'PDF' } as const)[kind]).join('、'))
 const modes = computed(() => [{ value: 'frames', label: '首尾帧' }, { value: 'refs', label: refNoun() }] as const)
 const mode = ref<Mode>(canFrame(props.model) ? 'frames' : 'refs')
 const role = (i: number, m: Mode = mode.value, target: VideoModel = props.model) => m === 'frames' ? (i === 0 ? '首帧' : '尾帧') : `${refNoun(target)} ${i + 1}`
@@ -450,9 +451,12 @@ function apply(model: VideoModel, next: Mode) {
   closeChange()
   emit('choose', model)
 }
+function fitsAssetSizes(list: readonly Asset[], target: VideoModel) {
+  return list.every(asset => !('file' in asset) || asset.file.size <= videoReferenceMaxBytes(target, asset.kind))
+}
 function fitsRefs(target: VideoModel) {
   const kinds = modelRefKinds(target)
-  return assets.value.length <= refLimit(target) && assets.value.every(asset => kinds.includes(asset.kind))
+  return assets.value.length <= refLimit(target) && assets.value.every(asset => kinds.includes(asset.kind)) && fitsAssetSizes(assets.value, target)
 }
 function fitsFrames(target: VideoModel) {
   return canFrame(target) && assets.value.length <= 2 && assets.value.every(asset => asset.kind === 'image')
@@ -473,6 +477,7 @@ function requestChange(target: VideoModel, next: Mode) {
     const kinds = modelRefKinds(target)
     if (assets.value.some(asset => !kinds.includes(asset.kind))) { fileError.value = '目标模型不支持当前部分素材类型，未切换。请先移除不兼容素材。'; return }
     if (assets.value.length > refLimit(target)) { fileError.value = '目标模型容纳不了全部参考素材，未切换。请先移除多余素材。'; return }
+    if (!fitsAssetSizes(assets.value, target)) { fileError.value = '当前参考视频超过目标模型的网页单文件上限，未切换。请先移除或压缩后再切换。'; return }
   }
   if (next === mode.value || !assets.value.length) { apply(target, next); return }
   openConfirm(target, next, target.id !== props.model.id && mode.value === 'refs' && canFrame(target) && fitsRefs(target))
@@ -481,6 +486,10 @@ function chooseModel(target: VideoModel) {
   if (inspecting.value || props.disabled) return
   const targetCombined = isCombinedModel(target)
   if (combinedMode.value && targetCombined) {
+    if (!fitsAssetSizes(extraRefs.value, target)) {
+      fileError.value = '当前参考视频超过目标模型的网页单文件上限，未切换模型。请先移除或压缩后再切换。'
+      return
+    }
     fileError.value = ''
     closeChange()
     emit('choose', target)
@@ -499,6 +508,10 @@ function chooseModel(target: VideoModel) {
         fileError.value = '目标模型容纳不了当前全部参考素材，未切换模型。请先移除多余或不兼容素材。'
         return
       }
+      if (!fitsAssetSizes(extraRefs.value, target)) {
+        fileError.value = '当前参考视频超过目标模型的网页单文件上限，未切换模型。请先移除或压缩后再切换。'
+        return
+      }
       slots.value = [...extraRefs.value]
       extraRefs.value = []
       mode.value = 'refs'
@@ -514,6 +527,10 @@ function chooseModel(target: VideoModel) {
       const kinds = modelRefKinds(target)
       if (assets.value.some(a => !kinds.includes(a.kind))) {
         fileError.value = '目标模型不支持当前部分素材类型，未切换模型。请先移除不兼容素材。'
+        return
+      }
+      if (!fitsAssetSizes(assets.value, target)) {
+        fileError.value = '当前参考视频超过目标模型的网页单文件上限，未切换模型。请先移除或压缩后再切换。'
         return
       }
       extraRefs.value = [...assets.value]
@@ -544,6 +561,8 @@ function chooseModel(target: VideoModel) {
       openConfirm(target, 'frames', fitsRefs(target))
     } else if (fitsRefs(target)) {
       apply(target, 'refs')
+    } else if (!fitsAssetSizes(assets.value, target)) {
+      fileError.value = '当前参考视频超过目标模型的网页单文件上限，未切换模型。请先移除或压缩后再切换。'
     } else {
       fileError.value = '目标模型不支持当前全部素材（超出首尾帧 2 张图片限制，或包含不兼容的参考类型），未切换模型。请先移除不兼容素材。'
     }
@@ -651,22 +670,30 @@ async function inspectAndAssign(
     if (!allowed.includes(file.type) || !file.size) {
       throw new Error(
         options.onlyVideo
-          ? '请选择非空的 MP4 或 WebM 参考视频。'
+          ? '请选择非空的 MP4、WebM 或 MOV 参考视频。'
           : effectiveMode === 'frames'
             ? '请选择非空的 PNG、JPEG 或 WebP 图片。'
             : `请选择非空的 ${formatHint.value} 素材。`,
       )
     }
-    if (file.size > maxFile) {
+    const kind = options.onlyVideo
+      ? 'video'
+      : effectiveMode === 'frames'
+        ? 'image'
+        : referenceKinds.value.find(item => videoReferenceTypes[item].includes(file.type))
+    if (!kind) throw new Error('当前模型不支持这种素材类型。')
+    const maxBytes = videoReferenceMaxBytes(props.model, kind)
+    const maxMiBLabel = Math.round(maxBytes / (1024 * 1024))
+    if (file.size > maxBytes) {
       throw new Error(
-        options.onlyVideo
-          ? '单个参考视频超过 8 MiB，请压缩后再选择（更大视频可通过 API Key / CLI 传公网链接）。'
+        kind === 'video'
+          ? `单个参考视频超过 ${maxMiBLabel} MiB，请压缩后再选择（更大视频可通过 API Key / CLI 传公网链接）。`
           : effectiveMode === 'frames'
-            ? '单张图片超过 8 MiB，请压缩后再选择。'
-            : '单个素材超过 8 MiB，请压缩后再选择（更大素材可通过 API Key / CLI 传公网链接）。',
+            ? `单张图片超过 ${maxMiBLabel} MiB，请压缩后再选择。`
+            : `单个素材超过 ${maxMiBLabel} MiB，请压缩后再选择（更大素材可通过 API Key / CLI 传公网链接）。`,
       )
     }
-    const maxReqMiB = requestMiB.value ?? (props.model.provider === 'cc' || combinedMode.value ? 24 : null)
+    const maxReqMiB = requestMiB.value ?? (props.model.provider === 'cc' || combinedMode.value ? VIDEO_STUDIO_REQUEST_MAX_MIB : null)
     const encodedSize = (a: Asset | null | undefined) => (a && 'file' in a ? 4 * Math.ceil(a.file.size / 3) : 0)
     const existingSlotsBytes = slots.value.reduce(
       (n, a, index) => n + ((bucket === 'combined-refs' || index !== i) ? encodedSize(a) : 0),
@@ -686,14 +713,8 @@ async function inspectAndAssign(
     // Preserve MIME type on the sliced header Blob so DataURL prefix matches the declared file type.
     const head = await fileData(file.slice(0, 32, file.type), lifetime.signal)
     if (videoReferenceTypes.image.includes(file.type)) validateVideoImage(head)
-    else validateVideoReference(head)
+    else validateVideoReference(head, undefined, maxBytes)
     lifetime.signal.throwIfAborted()
-    const kind = options.onlyVideo
-      ? 'video'
-      : effectiveMode === 'frames'
-        ? 'image'
-        : referenceKinds.value.find(item => videoReferenceTypes[item].includes(file.type))
-    if (!kind) throw new Error('当前模型不支持这种素材类型。')
     if (effectiveMode === 'refs') {
       const replacing = bucket === 'combined-refs' ? extraRefs.value[i] : slots.value[i]
       const currentKindCount = refCounts.value[kind] - (replacing?.kind === kind ? 1 : 0)
@@ -774,7 +795,7 @@ async function encodeAsset(asset: Asset, signal: AbortSignal): Promise<string> {
     url = await fileData(asset.file, signal)
   }
   signal.throwIfAborted()
-  validateVideoReference(url)
+  validateVideoReference(url, undefined, videoReferenceMaxBytes(props.model, asset.kind))
   return url
 }
 async function prepare(signal: AbortSignal): Promise<Pick<VideoSubmission, 'first_frame' | 'last_frame' | 'references'>> {

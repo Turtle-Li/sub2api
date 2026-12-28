@@ -234,6 +234,7 @@ sub2api-src/
 - OpenAI 网关未启用流式首输出期限时，响应头等待上限只约束收到响应头之前的阶段。客户端断开后仍可在排空预算内读取用量，响应体关闭即释放本次请求上下文。
 - Ext 和 Core 按 MonitorV3 状态快照 JSON 字节数在 80% 告警，达到 512 KiB 即拒绝发布。CLI 2.3.1 使用可重建的流式 multipart 和有界轮询。
 - Ext 商城 `Prepare` 在事务外检查交付、续卡就绪和买家卡片。事务内优先核对已有幂等记录，锁商品后复查版本、白名单、SKU 与历史卡归属证明。
+- **4b Muse 网页续拍上传边界（40/60）**：Web Video Studio（`routes/video_studio.go`）与 Studio Agent（`routes/studio_agent.go`）的 `/jobs` 路由上限放宽至 `VideoStudioMuseBodyLimit = 60 MiB`，但 `PrepareVideoStudioSubmit` / `decodeStudioSubmissionMode` 仅对 `muse-video` 放行 `24–60 MiB`，所有非 Muse 模型超 `VideoStudioBodyLimit`（24 MiB）仍严格返回 `413`；`validateStudioReferenceForModel` 仅对 `muse-video` 的参考视频（MP4/WebM/QuickTime MOV）放宽至 `studioMuseVideoRefLimit = 40 MiB`，图片/音频/PDF 及其他模型仍严格 8 MiB；`studioReferenceKind` 与 `validateMuseOptions` 同步放行 `ResolveAssetReferenceMiddleware` 签发的 `asset://` 预签名视频用于 `video_mode: "edit" | "extend"`（拒绝客户端自填 URL）。`routes/cli.go` 经 `CLIPaidGate`（4×）与 `PrepareVideoStudioSubmit`（6×）叠加预算，保持 24 MiB 不动。前端 `video-studio/{api.ts,VideoMaterials.vue,VideoComposer.vue}` 同步对齐 40/60 限额、`.mov` 与切模型超限拦截。
 
 ### 已清理（2026-12-24）
 - ✅ **上海中继二级子目录与窄 MIME 静态白名单**（提交 `075cddb7d4`）：已从 `backend/internal/pkg/shanghaidelivery/{protocol.go,fetch.go}` 移除 `allowedObjectSubprefixes` 与硬编码 MIME 枚举；`digital-human-staging/`、`digital-assets/` 及未来新目录/合法 MIME 全部自动走上海中继（上线需先更新上海节点 `image-delivery` 再发东京 Core）。

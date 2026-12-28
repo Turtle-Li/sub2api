@@ -31,7 +31,7 @@ func (q studioSubmission) validateBooleanOptions(m service.VideoStudioModel) err
 	return nil
 }
 
-func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error {
+func (q studioSubmission) validateMuseOptions(ctx context.Context, m service.VideoStudioModel) error {
 	if q.NativeSize == "" && q.Resolution == "" && q.Timeout == nil && q.Extra == "" && q.VideoMode == "" {
 		return nil
 	}
@@ -45,7 +45,7 @@ func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error 
 		}
 		hasVideo := false
 		for _, ref := range q.References {
-			if studioMediaKind(ref) == "video" {
+			if studioReferenceKind(ctx, m.ID, ref) == "video" {
 				hasVideo = true
 				break
 			}
@@ -75,21 +75,36 @@ func studioMediaKind(data string) string {
 	}
 }
 
+func studioReferenceMaxBytes(model, kind string) int {
+	if model == service.MuseVideoModel && kind == "video" {
+		return studioMuseVideoRefLimit
+	}
+	return studioRefLimit
+}
+
 func validateStudioReference(ctx context.Context, value string, kinds []string) error {
+	return validateStudioReferenceForModel(ctx, "", value, kinds)
+}
+
+func validateStudioReferenceForModel(ctx context.Context, model, value string, kinds []string) error {
 	kind := studioMediaKind(value)
 	if kind == "image" && (len(kinds) == 0 || slices.Contains(kinds, kind)) {
 		return validateStudioImage(ctx, value)
 	}
+	maxBytes := studioReferenceMaxBytes(model, kind)
 	invalid := errors.New("参考素材格式不受支持、内容不符或超过 8 MiB")
+	if maxBytes == studioMuseVideoRefLimit {
+		invalid = errors.New("参考视频格式不受支持、内容不符或超过 40 MiB")
+	}
 	if kind == "" || !slices.Contains(kinds, kind) {
 		return invalid
 	}
 	head, s, _ := strings.Cut(value, ",")
-	if len(s) > base64.StdEncoding.EncodedLen(studioRefLimit) {
+	if len(s) > base64.StdEncoding.EncodedLen(maxBytes) {
 		return invalid
 	}
 	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil || len(b) == 0 || len(b) > studioRefLimit || !service.MatchesVideoStudioMediaType(b, strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64")) {
+	if err != nil || len(b) == 0 || len(b) > maxBytes || !service.MatchesVideoStudioMediaType(b, strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64")) {
 		return invalid
 	}
 	return nil
@@ -100,7 +115,7 @@ type studioAssetKindsKey struct{}
 type studioAssetURIsKey struct{}
 
 func studioReferenceKind(ctx context.Context, model, value string) string {
-	if model == service.GoodPutWan27R2VModel && strings.HasPrefix(value, "https://") {
+	if (model == service.GoodPutWan27R2VModel || model == service.MuseVideoModel) && strings.HasPrefix(value, "https://") {
 		kinds, _ := ctx.Value(studioAssetKindsKey{}).(map[string]string)
 		switch kinds[value] {
 		case "video/mp4", "video/webm", "video/quicktime":

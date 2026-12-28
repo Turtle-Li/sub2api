@@ -154,6 +154,10 @@ func CLIPaidGateWithVideoReader(store service.CLIPaidStore, videoReader CLIVideo
 						m.Model = model
 					})
 				}
+				if errors.Is(e, errStudioBodyTooLarge) {
+					middleware.AbortWithError(c, 413, "CLI_BODY_LIMIT", "Request body exceeds the limit")
+					return
+				}
 				middleware.AbortWithError(c, 400, "INVALID_VIDEO_REQUEST", e.Error())
 				return
 			}
