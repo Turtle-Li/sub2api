@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>知识库维护台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fff;
+      --side: #f5f7f8;
+      --ink: #18242a;
+      --muted: #57656f;
+      --line: #dce2e5;
+      --accent: #006653;
+      --tint: #e1f3ec;
+      --bad: #a32d32;
+      --red: #ffeded;
+      --warn: #885107;
+      --yellow: #fff3d8;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #15191c;
+        --side: #1c2226;
+        --ink: #e4ebee;
+        --muted: #acbbc4;
+        --line: #384349;
+        --accent: #76e0bd;
+        --tint: #143932;
+        --bad: #ff9f9f;
+        --red: #411f26;
+        --warn: #ffcf89;
+        --yellow: #382c16;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        14px/1.65 system-ui,
+        'PingFang SC',
+        sans-serif;
+      overflow-wrap: anywhere;
+    }
+    button,
+    select,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 8px 12px;
+      background: var(--bg);
+      max-width: 100%;
+    }
+    input:not([type='checkbox']),
+    textarea,
+    select {
+      display: block;
+      width: 100%;
+      margin-top: 5px;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 84px;
+    }
+    input[type='checkbox'] {
+      accent-color: var(--accent);
+    }
+    button {
+      cursor: pointer;
+      font-weight: 550;
+      line-height: 1.5;
+    }
+    button:hover {
+      background: var(--side);
+      border-color: var(--muted);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: transparent;
+    }
+    button.primary:hover {
+      filter: brightness(1.12);
+    }
+    button.danger {
+      color: var(--bad);
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    label {
+      display: block;
+      font-weight: 550;
+    }
+    label > * {
+      font-weight: 400;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 23px;
+      line-height: 1.35;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    h3 {
+      font-size: 15px;
+    }
+    p,
+    small,
+    .muted {
+      color: var(--muted);
+    }
+    small {
+      display: block;
+      font-size: 12px;
+    }
+    code,
+    pre,
+    .mono {
+      font: 13px/1.65 var(--mono);
+    }
+    pre {
+      margin: 0;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: var(--side);
+      padding: 14px;
+      border-radius: 6px;
+      max-height: 60vh;
+    }
+    #app {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+    }
+    aside {
+      background: var(--side);
+      border-right: 1px solid var(--line);
+      padding: 26px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .brand svg {
+      color: var(--accent);
+    }
+    #libraries {
+      flex: 1;
+    }
+    #libraries button,
+    .list button {
+      display: block;
+      text-align: left;
+      width: 100%;
+      background: transparent;
+      border-color: transparent;
+      padding: 10px 12px;
+      font-weight: 500;
+    }
+    #libraries button:hover,
+    .list button:hover {
+      background: var(--side);
+      border-color: var(--line);
+    }
+    #libraries button.selected,
+    .list button.selected {
+      background: var(--tint);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    main {
+      padding: 32px 4.5% 64px;
+      min-width: 0;
+      width: 100%;
+      max-width: 1440px;
+      margin: auto auto 0;
+      margin-top: 0;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .spread {
+      justify-content: space-between;
+    }
+    .stack {
+      display: grid;
+      gap: 18px;
+      grid-template-columns: minmax(0, 1fr);
+      align-content: start;
+    }
+    .grid {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: 1fr 1fr;
+    }
+    .split {
+      display: grid;
+      grid-template-columns: minmax(220px, 28%) minmax(0, 1fr);
+      gap: 28px;
+    }
+    .split > * {
+      min-width: 0;
+    }
+    nav {
+      display: flex;
+      gap: 26px;
+      overflow: auto;
+      border-bottom: 1px solid var(--line);
+      margin: 18px 0 28px;
+    }
+    nav button {
+      white-space: nowrap;
+      border: none;
+      border-radius: 0;
+      border-bottom: 2px solid transparent;
+      padding: 12px 0;
+      color: var(--muted);
+    }
+    nav button[aria-current='true'] {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .list {
+      max-height: 72vh;
+      overflow: auto;
+      border-right: 1px solid var(--line);
+      padding-right: 14px;
+    }
+    .entry {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .entry:first-child {
+      padding-top: 0;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      white-space: nowrap;
+      color: var(--muted);
+      background: var(--side);
+    }
+    .approved,
+    .add {
+      color: var(--accent);
+      background: var(--tint);
+    }
+    .error,
+    .high,
+    .del,
+    .rejected {
+      color: var(--bad);
+      background: var(--red);
+    }
+    .warning,
+    .pending,
+    .medium {
+      background: var(--yellow);
+      color: var(--warn);
+    }
+    .notice {
+      padding: 12px 16px;
+      border-radius: 6px;
+    }
+    .empty {
+      padding: 36px 0;
+    }
+    .welcome {
+      max-width: 540px;
+      margin: 14vh auto;
+    }
+    .welcome h1 {
+      font-size: 28px;
+    }
+    .welcome button {
+      justify-self: start;
+    }
+    dialog {
+      width: min(640px, 94%);
+      padding: 26px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      color: inherit;
+      background: var(--bg);
+      box-shadow: 0 16px 60px #07151e29;
+    }
+    dialog::backdrop {
+      background: #10212866;
+    }
+    #login {
+      width: min(390px, 94%);
+    }
+    #notice {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ink);
+      color: var(--bg);
+      padding: 11px 20px;
+      border-radius: 8px;
+      max-width: 94%;
+      z-index: 3;
+    }
+    #notice:empty {
+      display: none;
+    }
+    summary {
+      cursor: pointer;
+      padding: 9px 0;
+      font-weight: 600;
+    }
+    pre span {
+      display: block;
+    }
+    .grow {
+      flex: 1;
+      min-width: 130px;
+    }
+    .editor {
+      min-height: 44vh;
+    }
+    .history {
+      border-top: 1px solid var(--line);
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      width: 100%;
+      margin: 0;
+    }
+    @media (max-width: 860px) {
+      #app {
+        display: block;
+      }
+      aside {
+        padding: 14px 5%;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand {
+        font-size: 15px;
+      }
+      #libraries {
+        grid-row: 2;
+        grid-column: 1/-1;
+        display: flex;
+        overflow: auto;
+      }
+      #libraries button {
+        width: auto;
+        white-space: nowrap;
+      }
+      #libraries small,
+      aside > small {
+        display: none;
+      }
+      main {
+        padding: 22px 5%;
+      }
+      nav {
+        gap: 18px;
+        margin: 10px 0 22px;
+      }
+      .split {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 20px;
+      }
+      .list {
+        max-height: 220px;
+        border: none;
+        padding: 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .welcome {
+        margin: 8vh auto;
+      }
+      .grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      button {
+        min-height: 40px;
+      }
+      #notice {
+        width: max-content;
+      }
+      dialog {
+        padding: 18px;
+      }
+    }
+    @media (max-width: 460px) {
+      nav {
+        gap: 0;
+        justify-content: space-between;
+      }
+      nav button {
+        font-size: 12px;
+      }
+      #ingest textarea {
+        height: 190px;
+      }
+    }
+    @media (max-width: 340px) {
+      nav {
+        flex-wrap: wrap;
+        gap: 0 12px;
+      }
+      aside {
+        grid-template-columns: 1fr;
+      }
+      #libraries {
+        grid-row: auto;
+      }
+    }
+  </style>
+  <div id="app">
+    <aside>
+      <div class="brand">
+        <svg
+          width="26"
+          height="28"
+          viewBox="0 0 26 28"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path d="M3 5h14v18H3zM7 2h14v18M7 10h6m-6 4h6m-6 4h4" /></svg
+        >知识库维护台
+      </div>
+      <button data-act="new">＋ 接入大型知识库</button>
+      <div id="libraries"></div>
+      <small id="access"></small>
+    </aside>
+    <main>
+      <header id="head"></header>
+      <nav id="tabs" aria-label="知识库工具"></nav>
+      <section id="work" class="stack"></section>
+    </main>
+  </div>
+  <dialog id="login">
+    <form class="stack" id="loginForm">
+      <h1>登录维护台</h1>
+      <label
+        >管理令牌<input name="token" type="password" autocomplete="current-password" required autofocus
+      /></label>
+      <p role="alert"></p>
+      <button class="primary">登录</button>
+    </form>
+  </dialog>
+  <dialog id="modal"></dialog>
+  <div role="status" id="notice"></div>
+  <script>
+    const $ = (s) => document.querySelector(s)
+    const esc = (s) =>
+      String(s ?? '').replace(
+        /[&<>"']/g,
+        (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+      )
+    const date = (s) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '暂无')
+    const tabs = ['素材投喂', '变更审校', '知识库与规范', '健康巡检', '版本与同步']
+    const status = { pending: '待审校', approved: '已发布', rejected: '已拒绝' }
+    const button = (act, label, value = '', cls = '') =>
+      `<button type="button" data-act="${act}" data-value="${esc(value)}" class="${cls}">${label}</button>`
+    const pill = (p) => `<span class="pill ${esc(p.status)}">${status[p.status]}</span>`
+    const empty = (text) => `<p class="empty">${esc(text)}</p>`
+    const field = (name, label, value = '', attrs = '') =>
+      `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`
+    const work = $('#work'),
+      modal = $('#modal'),
+      login = $('#login')
+    let kb,
+      libraries = [],
+      schema = '',
+      tab = 0,
+      busy = false,
+      timer,
+      auth = false,
+      dirty = false
+    function notice(message, persistent = false) {
+      clearTimeout(timer)
+      $('#notice').textContent = message
+      if (!persistent) timer = setTimeout(() => ($('#notice').textContent = ''), 5500)
+    }
+    function gate() {
+      modal.close()
+      if (!login.open) login.showModal()
+    }
+    login.oncancel = (e) => e.preventDefault()
+    async function api(url, method = 'GET', body) {
+      const res = await fetch('/api/' + url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json()
+      if (res.status === 401) gate()
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+      return data
+    }
+    const request = (route = '', method, body) => api('kbs/' + kb.kb_id + route, method, body)
+    function confirmLeave() {
+      return !dirty || confirm('当前编辑尚未保存，确定离开？')
+    }
+    window.onbeforeunload = (e) => {
+      if (dirty) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    work.oninput = (e) => {
+      if (e.target.closest('form')) dirty = true
+    }
+    async function run(fn) {
+      if (busy) return
+      busy = true
+      document.body.setAttribute('aria-busy', 'true')
+      const area = $('dialog[open] p[role=alert]')
+      if (area) area.textContent = ''
+      const wait = setTimeout(() => notice('正在处理，请稍候…', true), 350)
+      try {
+        await fn()
+      } catch (e) {
+        const error = $('dialog[open] p[role=alert]')
+        if (error) error.textContent = e.message
+        else notice(e.message)
+      } finally {
+        clearTimeout(wait)
+        if ($('#notice').textContent === '正在处理，请稍候…') notice('')
+        busy = false
+        document.body.removeAttribute('aria-busy')
+      }
+    }
+    async function load(id = kb?.kb_id) {
+      const data = await api('kbs')
+      libraries = data.kbs
+      schema = data.defaultSchema
+      kb = libraries.find((k) => k.kb_id === id) || libraries[0]
+      $('#access').textContent = auth ? '管理令牌已启用' : '未启用令牌 · 仅限受信环境'
+      $('#libraries').innerHTML = libraries
+        .map((k) =>
+          button('select', `${esc(k.name)}<small>${esc(k.kb_id)}</small>`, k.kb_id, k === kb ? 'selected' : ''),
+        )
+        .join('')
+      $('#head').innerHTML =
+        `<div class="row spread"><div class="row">${kb ? `<h1>${esc(kb.name)}</h1><span class="pill ${kb.publish_mode === 'auto' ? 'warning' : ''}">${kb.publish_mode === 'auto' ? '自动发布' : '人工审校'}</span>` : ''}</div><div class="row">${kb ? button('settings', '接入设置') : ''}${auth ? button('logout', '退出') : ''}</div></div>`
+      if (!kb) {
+        $('#tabs').innerHTML = ''
+        work.innerHTML = `<div class="stack welcome"><h1>接入第一个知识库</h1><p>为持续更新的大型资料库整理页面、审校差异并追踪版本。仅维护主动接入的库，不导入或改写其他知识库。</p>${button('new', '＋ 接入大型知识库', '', 'primary')}</div>`
+        return
+      }
+      await show(tab)
+    }
+    async function show(next, selected) {
+      dirty = false
+      tab = Number(next)
+      $('#tabs').innerHTML = tabs
+        .map((t, i) => `<button data-act="tab" data-value="${i}" aria-current="${i === tab}">${t}</button>`)
+        .join('')
+      work.innerHTML = empty('正在读取…')
+      await [ingest, proposals, editor, lint, historyView][tab](selected)
+    }
+    function setup(edit) {
+      const k = edit ? kb : {}
+      modal.innerHTML = `<form id="setup" class="stack"><div class="row spread"><h2>${edit ? '接入设置' : '接入大型知识库'}</h2>${button('close', '取消')}</div>
+    <div class="grid">${field('kb_id', '本地标识', k.kb_id, edit ? 'readonly' : 'required placeholder="如 product-docs" pattern="[a-z0-9][a-z0-9_\\-]{1,48}"')}${field('name', '名称', k.name, 'required')}</div>
+    <div class="row"><div class="grow">${field('weknora_kb_id', 'WeKnora 知识库 ID（可选）', k.weknora_kb_id)}</div>${button('discover', '加载已有库')}</div><div id="choices" hidden></div>
+    <div class="grid"><label>发布策略<select name="publish_mode"><option value="manual">人工审校</option><option value="auto" ${k.publish_mode === 'auto' ? 'selected' : ''}>自动发布</option></select></label><label><input type="checkbox" name="auto_sync_weknora" ${k.auto_sync_weknora !== false ? 'checked' : ''}> 发布后自动同步</label></div>
+    <details><summary>高级设置</summary><div class="stack">${field('description', '简介', k.description)}${field('docs_origin', '文档地址', k.docs_origin, 'type="url"')}${field('weknora_api_key_env', '密钥环境变量名（不要填密钥）', k.weknora_api_key_env)}${field('llm_model', '模型（留空使用默认）', k.llm_model)}${field('max_context_pages', '上下文页数', k.max_context_pages || 12, 'type="number" min="1" max="40"')}</div></details>
+    ${edit ? '' : `<label>编辑规范 · SCHEMA.md<textarea name="schema" rows="6" required>${esc(schema)}</textarea></label>`}
+    <p role="alert" class="danger"></p><div class="row spread"><button class="primary">${edit ? '保存设置' : '确认接入'}</button>${edit ? button('archive', '归档本地库', '', 'danger') : ''}</div></form>`
+      modal.showModal()
+    }
+    async function discover() {
+      const { kbs, warning } = await api('weknora/kbs'),
+        box = $('#choices')
+      box.hidden = false
+      box.innerHTML = warning
+        ? `<p>${esc(warning)}，可以手动填写 ID。</p>`
+        : `<label>选择远端库<select><option value="">${kbs.length ? '请选择' : '暂无可用库'}</option>${kbs.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select></label>`
+      if (!warning)
+        box.querySelector('select').onchange = (e) => {
+          const f = $('#setup').elements
+          f.weknora_kb_id.value = e.target.value
+          if (!f.name.value) f.name.value = e.target.selectedOptions[0].text
+        }
+    }
+    async function ingest() {
+      const raw = await request('/raw')
+      work.innerHTML = `<form id="ingest" class="stack"><div class="row spread"><h2>新素材</h2><span class="muted">${esc(kb.llm_model)}</span></div>
+    <div class="grid">${field('sourceTitle', '素材标题', '', 'required maxlength="200" placeholder="例如：退款规则更新"')}<div><label for="file">从文件读取</label><div class="row" style="margin-top:5px">${button('choose', '选择文件')}<small class="grow" id="filename">.md / .txt / .json / .csv</small></div><input type="file" hidden id="file" style="display:none" accept=".md,.txt,.json,.csv"></div></div>
+    <label>素材正文<textarea name="sourceContent" rows="12" required maxlength="80000" placeholder="粘贴资料或选择本地文件。原文将独立保留。"></textarea></label>
+    ${field('note', '编译备注（可选）', '', 'placeholder="需要核对的条款、术语或更新范围"')}
+    <div class="row spread"><label><input name="dryRun" type="checkbox"> 仅生成草案，不自动发布</label><button class="primary">提交 AI 编译生成草案</button></div></form>
+    <hr><div><h2>原始素材 · ${raw.length}</h2>${raw.map((r) => `<div class="entry row spread"><div>${esc(r.title)}<small>${date(r.created_at)}</small></div>${button('raw', '查看原文', r.name)}</div>`).join('') || empty('尚未投喂素材。')}</div>`
+      $('#file').onchange = (e) =>
+        run(async () => {
+          const file = e.target.files[0]
+          if (!file) return
+          if (file.size > 4194304) throw Error('文件过大，请分批投喂')
+          const form = $('#ingest').elements
+          form.sourceContent.value = await file.text()
+          $('#filename').textContent = file.name
+          if (!form.sourceTitle.value) form.sourceTitle.value = file.name
+          dirty = true
+        })
+    }
+    function syncText(s) {
+      return s
+        ? `${s.dryRun ? '预览' : '同步'}：新增 ${s.created || 0} · 替换 ${s.replaced || 0} · 删除 ${s.deleted || 0} · 跳过 ${s.skipped || 0} · 失败 ${s.failed || 0} ${(s.errors || []).map((e) => (e.path || '') + ' ' + e.message).join('；')}`
+        : ''
+    }
+    async function proposals(key) {
+      const list = await request('/proposals')
+      key ||= list[0]?.proposal_id
+      if (!key) {
+        work.innerHTML = empty('暂无草案。投喂素材或在巡检中生成修复草案。')
+        return
+      }
+      const p = await request('/proposals/' + key)
+      work.innerHTML = `<div class="split"><div class="list">${list.map((r) => button('proposal', `${pill(r)} ${esc(r.summary)}<small>${date(r.created_at)}</small>`, r.proposal_id, r.proposal_id === key ? 'selected' : '')).join('')}</div>
+    <article class="stack"><div class="row"><h2>${esc(p.summary)}</h2>${pill(p)}</div><p>${esc(p.rationale || p.action)} · ${date(p.created_at)} ${p.usage?.total_tokens ? ' · ' + p.usage.total_tokens + ' tokens' : ''}</p>
+    ${p.safety_hold_reason ? `<div class="notice warning">${esc(p.safety_hold_reason)}</div>` : ''}${p.reason ? `<p>拒绝原因：${esc(p.reason)}</p>` : ''}
+    ${p.diffs
+      .map(
+        (d) =>
+          `<details open><summary>${esc(d.path)}　<span class="add">+${d.additions}</span> <span class="del">−${d.deletions}</span></summary><pre>${d.diff
+            .split('\n')
+            .map(
+              (l) =>
+                `<span class="${l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''}">${esc(l) || ' '}</span>`,
+            )
+            .join(
+              '',
+            )}</pre>${d.truncated ? `<details><summary>展开完整拟写正文</summary><pre>${esc(p.operations.find((o) => 'wiki/' + o.path === d.path)?.content || '删除或系统生成文件')}</pre></details>` : ''}</details>`,
+      )
+      .join('')}
+    ${p.status === 'pending' ? `<div class="row">${button('approve', kb.weknora_kb_id ? '确认合并并同步 WeKnora' : '确认合并', key, 'primary')}${button('reject', '拒绝', key, 'danger')}</div>` : ''}
+    <p>${esc(syncText(p.sync))}</p></article></div>`
+    }
+    async function editor(value) {
+      const pages = await request('/pages')
+      value ||= pages.length ? 'page:' + pages[0].path : 'schema'
+      const page = value.startsWith('page:'),
+        fresh = value === 'new',
+        editable = page || fresh || value === 'schema'
+      const item = fresh
+        ? {}
+        : await request(page ? '/page?path=' + encodeURIComponent(value.slice(5)) : '/' + value)
+      const links = [
+        ['schema', 'SCHEMA.md'],
+        ['index', 'index.md'],
+        ['log', 'log.md'],
+        ...pages.map((p) => ['page:' + p.path, p.path]),
+      ]
+      work.innerHTML = `<div class="split"><div class="list">${button('edit', '＋ 新建页面', 'new')}${links.map(([k, t]) => button('edit', esc(t), k, k === value ? 'selected' : '')).join('')}</div>
+    <form id="editor" class="stack"><h2>${esc(fresh ? '新建页面' : links.find(([k]) => k === value)?.[1])}${editable ? '' : ' · 只读'}</h2>
+    ${page || fresh ? `<div class="grid">${field('path', '相对路径', item.path, page ? 'readonly' : 'required placeholder="guide/start.md"')}${field('title', '标题', item.title)}${field('category', '分类', item.category)}${field('summary', '摘要', item.summary)}</div>` : ''}
+    <textarea aria-label="Markdown 正文" name="content" class="mono editor" ${editable ? 'required' : 'readonly'}>${esc(item.content)}</textarea>
+    ${editable ? `${field('commitMessage', '提交说明（可选）')}<div class="row"><button class="primary">保存并提交</button><label><input type="checkbox" name="syncWeKnora" ${kb.auto_sync_weknora ? 'checked' : ''}> 同步 WeKnora</label>${page ? button('delete', '删除页面', item.path, 'danger') : ''}</div>` : ''}</form></div>`
+    }
+    async function lint(key) {
+      const reports = await request('/lint')
+      key ||= reports[0]?.report_id
+      const r = key ? await request('/lint/' + key) : null
+      work.innerHTML = `<div class="row spread"><h2>页面健康巡检</h2><div class="row"><label><input id="fix" type="checkbox"> 生成修复草案</label>${button('scan', '开始巡检', '', 'primary')}</div></div><p>先检查链接、孤页和结构，再分批调用模型核对事实与规范。修复须人工审校。</p>
+  ${
+    r
+      ? `<div class="split"><div class="list">${reports.map((t) => button('report', `${date(t.created_at)}<small>${t.count} 个问题</small>`, t.report_id, t.report_id === key ? 'selected' : '')).join('')}</div><div><h3>已检查 ${r.scanned} 页 · ${r.issues.length} 个问题</h3>
+    ${r.warning ? `<p class="warning notice">${esc(r.warning)}</p>` : ''}${r.proposal_id ? button('proposal', '查看修复草案', r.proposal_id) : ''}
+    ${r.issues.map((i) => `<div class="entry"><span class="pill ${esc(i.severity)}">${esc(i.severity)}</span> ${i.source === 'ai' ? 'AI' : '本地'} · ${esc(i.type)} · <code>${esc(i.path)}</code><p>${esc(i.message)}</p></div>`).join('') || empty('本次未发现问题。')}</div></div>`
+      : empty('暂无巡检报告。')
+  }`
+    }
+    async function historyView() {
+      const info = await request(),
+        commits = await request('/history'),
+        s = info.sync_state
+      work.innerHTML = `<h2>WeKnora 对账</h2><p>${kb.weknora_kb_id ? `${esc(kb.weknora_kb_id)} · 已跟踪 ${s.tracked} 页 · 待核实 ${s.unconfirmed} 页 · 最近写入 ${date(s.last_sync)}` : '尚未绑定远端库，请在接入设置中填写 ID。'}</p>
+    ${kb.weknora_kb_id ? `<div class="row">${button('preview', '预览同步 (Dry-Run)')}${button('sync', '立即对账同步 WeKnora', '', 'primary')}<label><input id="force" type="checkbox"> 强制重建</label></div>` : ''}<p id="result" role="status"></p>
+    <h2>Git 版本记录</h2><div class="history">${commits.map((c, i) => `<div class="entry row spread"><div class="grow">${esc(c.message)}<small><code>${esc(c.sha.slice(0, 10))}</code> · ${date(c.date)}</small></div>${i ? button('rollback', kb.weknora_kb_id ? '回滚到此版本并同步' : '回滚到此版本', c.sha) : '<span class="pill approved">当前版本</span>'}</div>`).join('')}</div>`
+    }
+    document.addEventListener('submit', (e) => {
+      e.preventDefault()
+      const f = e.target,
+        data = Object.fromEntries(new FormData(f))
+      run(async () => {
+        if (f.id === 'loginForm') {
+          await api('auth/login', 'POST', data)
+          f.reset()
+          login.close()
+          await load()
+        }
+        if (f.id === 'setup') {
+          const edit = f.elements.kb_id.readOnly
+          data.max_context_pages = Number(data.max_context_pages)
+          data.auto_sync_weknora = f.elements.auto_sync_weknora.checked
+          if (!data.llm_model) delete data.llm_model
+          if (
+            data.publish_mode === 'auto' &&
+            (!edit || kb.publish_mode !== 'auto') &&
+            !confirm('自动模式将直接发布 AI 变更。请仅使用可信素材，确认启用？')
+          )
+            return
+          await api(edit ? 'kbs/' + kb.kb_id : 'kbs', edit ? 'PATCH' : 'POST', data)
+          modal.close()
+          tab = 0
+          await load(data.kb_id)
+        }
+        if (f.id === 'ingest') {
+          data.dryRun = f.elements.dryRun.checked
+          const p = await request('/ingest', 'POST', data)
+          await show(1, p.proposal_id)
+        }
+        if (f.id === 'editor') {
+          data.syncWeKnora = f.elements.syncWeKnora.checked
+          const r = await request(data.path ? '/page' : '/schema', 'PUT', data)
+          await show(2, data.path ? 'page:' + data.path : 'schema')
+          notice('已提交 ' + r.commit_sha.slice(0, 8) + ' ' + syncText(r.sync))
+        }
+      })
+    })
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]')
+      if (!b) return
+      const { act, value } = b.dataset
+      run(async () => {
+        if (['select', 'new', 'settings', 'tab', 'edit', 'logout'].includes(act) && !confirmLeave()) return
+        switch (act) {
+          case 'select':
+            tab = 0
+            return load(value)
+          case 'choose':
+            return $('#file').click()
+          case 'tab':
+            return show(value)
+          case 'new':
+          case 'settings':
+            return setup(act === 'settings')
+          case 'close':
+            return modal.close()
+          case 'discover':
+            return discover()
+          case 'logout':
+            await api('auth/logout', 'POST')
+            return location.reload()
+          case 'archive':
+            if (confirm('仅归档本地目录，不删除远端知识库。确认？')) {
+              await request('', 'DELETE', { confirm: true })
+              modal.close()
+              tab = 0
+              await load()
+            }
+            return
+          case 'raw':
+            modal.innerHTML = `<div class="stack">${button('close', '关闭')}<pre>${esc((await request('/raw?name=' + encodeURIComponent(value))).content)}</pre></div>`
+            return modal.showModal()
+          case 'proposal':
+            return show(1, value)
+          case 'approve':
+            if (!confirm('确认发布本草案中的全部变更？')) return
+            await request('/proposals/' + value + '/approve', 'POST', { syncWeKnora: true })
+            return show(1, value)
+          case 'reject': {
+            const reason = prompt('拒绝原因（可选）')
+            if (reason !== null) {
+              await request('/proposals/' + value + '/reject', 'POST', { reason })
+              await show(1, value)
+            }
+            return
+          }
+          case 'edit':
+            return show(2, value)
+          case 'delete':
+            if (confirm('删除 ' + value + '？')) {
+              const r = await request('/page?path=' + encodeURIComponent(value), 'DELETE', {
+                syncWeKnora: $('#editor').elements.syncWeKnora.checked,
+              })
+              await show(2)
+              notice('已删除 ' + syncText(r.sync))
+            }
+            return
+          case 'scan': {
+            const r = await request('/lint', 'POST', { generateFixProposal: $('#fix').checked })
+            return show(3, r.report_id)
+          }
+          case 'report':
+            return show(3, value)
+          case 'preview':
+          case 'sync': {
+            const force = $('#force').checked
+            if (
+              act === 'sync' &&
+              !confirm(force ? '将删除并重建所有已跟踪文档，继续？' : '确认更新远端索引并删除已移除页面的向量？')
+            )
+              return
+            const result = await request('/sync', 'POST', { dryRun: act === 'preview', force })
+            if (act === 'sync') await historyView()
+            $('#result').textContent = syncText(result)
+            return
+          }
+          case 'rollback':
+            if (
+              confirm(
+                '恢复页面、规范、目录及日志至 ' +
+                  value.slice(0, 10) +
+                  '，保留素材和版本历史，并同步已绑定的远端库？',
+              )
+            ) {
+              const r = await request('/rollback', 'POST', { targetSha: value, syncWeKnora: true })
+              await historyView()
+              $('#result').textContent = '已恢复 ' + syncText(r.sync)
+            }
+            return
+        }
+      })
+    })
+    run(async () => {
+      const state = await api('auth/status')
+      auth = state.auth_enabled
+      if (state.authenticated) await load()
+      else gate()
+    })
+  </script>
+</html>

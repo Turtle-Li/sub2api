@@ -1,0 +1,13 @@
+{
+  "name": "kb-wiki-maintainer",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": {
+    "kb-wiki": "./cli/kb-wiki.mjs"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
