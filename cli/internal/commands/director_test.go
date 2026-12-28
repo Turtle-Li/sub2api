@@ -87,7 +87,7 @@ func TestDirectorCommandsAndSelfDiscovery(t *testing.T) {
 
 	// 1. Help discovery checks
 	code, out, errOut := run("--help")
-	if code != 0 || !strings.Contains(out, "ttapi director <capabilities|quote|storyboard|optimize|assist>") {
+	if code != 0 || !strings.Contains(out, "ttapi director <capabilities|quote|breakdown|storyboard|optimize|assist>") {
 		t.Fatalf("root --help missing director discovery: code=%d out=%s err=%s", code, out, errOut)
 	}
 	code, out, errOut = run("canvas", "storyboard", "--help")

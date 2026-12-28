@@ -5,6 +5,8 @@ import {
   MAX_PROMPT_LENGTH,
   sliceUnicodeCodePoints,
   stripCanvasControlChars,
+  sanitizeShotFields,
+  SHOT_FIELD_KEYS,
 } from './document'
 import {
   collectCanvasSecretTokens,
@@ -22,10 +24,11 @@ import type {
   CanvasNodeColor,
   CanvasNodeDoc,
   CanvasNodeKind,
+  CanvasShotFields,
   CreativeCanvas,
 } from './types'
 
-export interface SerializedGraphNode {
+export interface SerializedGraphNode extends CanvasShotFields {
   readonly ref: string
   readonly id: string
   readonly kind: CanvasNodeKind
@@ -43,7 +46,7 @@ export interface SerializedGraphEdge {
   readonly role: string
 }
 
-export interface AnalyzedNodeBaseline {
+export interface AnalyzedNodeBaseline extends CanvasShotFields {
   readonly id: string
   readonly kind: CanvasNodeKind
   readonly title: string
@@ -72,6 +75,8 @@ export interface CanvasPatchUpdateItem {
   readonly nodeId: string
   readonly ref: string
   readonly kind: CanvasNodeKind
+  readonly originalFields?: CanvasShotFields
+  readonly nextFields?: CanvasShotFields
   readonly originalTitle: string
   readonly originalPrompt: string
   readonly originalColor?: CanvasNodeColor
@@ -91,7 +96,7 @@ export interface CanvasPatchAnchorItem {
   readonly attachToLabels: readonly string[]
 }
 
-export interface CanvasPatchShotItem {
+export interface CanvasPatchShotItem extends CanvasShotFields {
   readonly itemId: string
   readonly afterNodeId?: string
   readonly afterLabel?: string
@@ -155,7 +160,7 @@ function normalizeRawKey(value: unknown): string {
     .trim()
 }
 
-function nodeInsideGroup(node: CanvasNodeDoc, group: CanvasNodeDoc): boolean {
+export function nodeInsideGroup(node: CanvasNodeDoc, group: CanvasNodeDoc): boolean {
   const nDim = getNodeDimensions(node)
   const gDim = getNodeDimensions(group)
   const cx = node.x + nDim.width / 2
@@ -163,7 +168,7 @@ function nodeInsideGroup(node: CanvasNodeDoc, group: CanvasNodeDoc): boolean {
   return cx >= group.x && cx <= group.x + gDim.width && cy >= group.y && cy <= group.y + gDim.height
 }
 
-function compareReadingOrder(a: CanvasNodeDoc, b: CanvasNodeDoc): number {
+export function compareReadingOrder(a: CanvasNodeDoc, b: CanvasNodeDoc): number {
   const rank = (k: CanvasNodeKind) => (k === 'group' ? 0 : k === 'note' ? 1 : 2)
   const dr = rank(a.kind) - rank(b.kind)
   if (dr !== 0) return dr
@@ -348,6 +353,7 @@ export function serializeCanvasGraphContext(
       kind: node.kind,
       title: node.title || '',
       prompt: node.prompt || '',
+      ...sanitizeShotFields(node),
       color: node.color,
       outgoingEdgeTargets: outgoingByNode.get(node.id) ?? [],
       upstreamSignature:
@@ -380,6 +386,9 @@ export function serializeCanvasGraphContext(
       kind: node.kind,
       title: safeTitle || node.kind,
       prompt: safePrompt,
+      ...sanitizeShotFields(Object.fromEntries(SHOT_FIELD_KEYS.map(key => [
+        key, sanitizeCanvasTextForLlm(node[key], MAX_CONTEXT_PROMPT_CHARS, knownSecrets),
+      ]))),
       ...(node.color ? { color: node.color } : {}),
       ...(groupRef ? { groupRef } : {}),
       hasCompletedVideo: assetJobDone || completedDraftIds.has(node.id),
@@ -446,6 +455,7 @@ export function buildCanvasPatchSystemPrompt(context: CanvasGraphContext): strin
         ref: n.ref,
         kind: n.kind,
         title: n.title,
+        ...sanitizeShotFields(n),
         ...(n.prompt ? { prompt: n.prompt } : {}),
         ...(n.groupRef ? { group: n.groupRef } : {}),
         ...(n.hasCompletedVideo ? { completed_video: true } : {}),
@@ -472,6 +482,7 @@ export function buildCanvasPatchSystemPrompt(context: CanvasGraphContext): strin
     '      "ref": "N3",',
     '      "title": "可选，仅当需要改标题时填写非空字符串",',
     '      "prompt": "可选，仅当需要改写提示词时填写完整改写后的非空字符串（不要填 null 或空字符串）",',
+    '      "shot_size": "可选景别", "camera_move": "可选运镜", "keyframe_prompt": "可选首帧静图提示词", "speaker": "可选说话人 @handle",',
     '      "reason": "10~24字说明改动理由"',
     '    }',
     '  ],',
@@ -489,6 +500,7 @@ export function buildCanvasPatchSystemPrompt(context: CanvasGraphContext): strin
     '      "after_ref": "N6（从 tail_refs 选择要续接的已有节点；若是连续续写第 2 镜以后可留空并设 continuity 为 continue_prev）",',
     '      "title": "镜 5 · 简短镜名",',
     '      "prompt": "可直接用于 AI 视频生成的画面与运镜提示词（80~180字，自然承接前镜并保持角色画风一致）",',
+    '      "shot_size": "景别", "camera_move": "运镜", "keyframe_prompt": "首帧静图提示词", "speaker": "说话人 @handle",',
     '      "continuity": "continue_prev 或 root",',
     '      "anchor_keys": ["style_1"]',
     '    }',
@@ -499,6 +511,7 @@ export function buildCanvasPatchSystemPrompt(context: CanvasGraphContext): strin
     '1. 尊重用户已写好的内容：只修改确实薄弱或用户要求调整的节点，不需要动的节点不要放进 updates；无需新增时将对应数组留空 []；不想改动的字段直接省略，绝不要输出 null。',
     '2. 绝不捏造不存在的 ref：updates.ref、add_anchors.attach_to_refs、append_shots.after_ref 必须严格来自上方 nodes 里的 ref。',
     '3. 当用户要求「续写 / 补后面几镜 / 延长结尾」时，优先把第一条续写镜的 after_ref 指向最合适的 tail_refs，其余续写镜设 continuity 为 "continue_prev"，画面将自动接在原分镜右侧并保持零交叉排版。',
+    '仅视频或视频草稿允许 shot_size、camera_move、keyframe_prompt、speaker，分别限 32、64、4000、64 字。',
     '4. 语言默认与画布已有节点及用户指令保持一致，精炼有电影画面感。',
   ].join('\n')
 }
@@ -648,7 +661,12 @@ function normalizePatchPlanObject(
         : undefined
     const hasColorChange = rawColor !== undefined && rawColor !== node.color
 
-    if (!hasTitleChange && !hasPromptChange && !hasColorChange) continue
+    const fields = sanitizeShotFields(rec)
+    const nextFields = node.kind === 'video' || node.kind === 'video-draft'
+      ? Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== node[key as keyof CanvasShotFields]))
+      : {}
+    const hasShotChange = Object.keys(nextFields).length > 0
+    if (!hasTitleChange && !hasPromptChange && !hasColorChange && !hasShotChange) continue
     seenUpdateNodes.add(node.id)
     updates.push({
       itemId: `upd:${node.id}`,
@@ -658,6 +676,7 @@ function normalizePatchPlanObject(
       originalTitle: node.title || '',
       originalPrompt: node.prompt || '',
       originalColor: node.color,
+      ...(hasShotChange ? { originalFields: sanitizeShotFields(node), nextFields } : {}),
       ...(hasTitleChange ? { nextTitle } : {}),
       ...(hasPromptChange ? { nextPrompt: rawPrompt } : {}),
       ...(hasColorChange ? { nextColor: rawColor } : {}),
@@ -839,6 +858,7 @@ function normalizePatchPlanObject(
             parentLabel: parentItem.title,
           }
         : {}),
+      ...sanitizeShotFields(rec),
       title: title || `续写分镜 ${idx + 1}`,
       prompt,
       continuity,
@@ -924,7 +944,8 @@ export function validateAndBuildDirectorPatchRequest(
     if (
       (live.title || '') !== u.originalTitle ||
       (live.prompt || '') !== u.originalPrompt ||
-      live.color !== u.originalColor
+      live.color !== u.originalColor ||
+      (u.originalFields && SHOT_FIELD_KEYS.some(key => live[key] !== u.originalFields?.[key]))
     ) {
       return {
         ok: false,
@@ -933,6 +954,7 @@ export function validateAndBuildDirectorPatchRequest(
     }
     updates.push({
       node_id: u.nodeId,
+      ...u.nextFields,
       ...(u.nextTitle !== undefined ? { title: u.nextTitle } : {}),
       ...(u.nextPrompt !== undefined ? { prompt: u.nextPrompt } : {}),
       ...(u.nextColor !== undefined ? { color: u.nextColor } : {}),
@@ -998,6 +1020,7 @@ export function validateAndBuildDirectorPatchRequest(
         if (
           (source.title || '') !== baseline.title ||
           (source.prompt || '') !== baseline.prompt ||
+          SHOT_FIELD_KEYS.some(key => source[key] !== baseline[key]) ||
           !sameStringList(currentTargets, baseline.outgoingEdgeTargets) ||
           currentUpstream !== baseline.upstreamSignature
         ) {
@@ -1014,6 +1037,7 @@ export function validateAndBuildDirectorPatchRequest(
       ...(s.afterNodeId ? { after_node_id: s.afterNodeId } : {}),
       title: s.title,
       prompt: s.prompt,
+      ...sanitizeShotFields(s),
       continuity: s.continuity,
       ...(anchorKeys.length ? { anchor_keys: anchorKeys } : {}),
     })
@@ -1054,6 +1078,7 @@ export function toDirectorPatchRequest(
           y: 0,
           title: u.originalTitle,
           prompt: u.originalPrompt,
+          ...u.originalFields,
           color: u.originalColor,
         })),
       ...plan.addAnchors.flatMap(a =>

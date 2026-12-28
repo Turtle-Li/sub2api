@@ -1,8 +1,9 @@
 <template>
+  <Transition name="cc-panel">
   <section
     v-if="open"
     class="cc-director-dock"
-    :class="{ 'is-running': director.isRunning.value }"
+    :class="{ 'is-running': director.isRunning.value, 'cc-production': isBreakdown }"
     role="dialog"
     aria-modal="false"
     aria-label="画布 AI 分镜导演与助手"
@@ -44,7 +45,7 @@
 
     <div
       class="cc-dir-tabs"
-      :class="{ 'is-three': hasBoardNodes }"
+      :class="{ 'is-three': !hasBoardNodes, 'is-four': hasBoardNodes }"
       role="tablist"
       aria-label="AI 模式切换"
     >
@@ -59,6 +60,11 @@
       >
         {{ hasBoardNodes ? '新建分镜' : '一句话分镜' }}
       </button>
+      <button
+        type="button" role="tab" class="cc-dir-tab"
+        :class="{ 'is-active': isBreakdown }" :aria-selected="isBreakdown"
+        :disabled="director.isRunning.value" @click="switchMode('script_breakdown')"
+      >小说拆解</button>
       <button
         v-if="hasBoardNodes"
         type="button"
@@ -106,7 +112,7 @@
       </button>
     </div>
 
-    <div v-else-if="activeContextNode" class="cc-dir-context-bar">
+    <div v-else-if="activeContextNode && !isBreakdown" class="cc-dir-context-bar">
       <span class="cc-dir-context-tag">
         <span class="cc-dir-context-dot" />
         {{ contextPrefix }}：<b>{{ activeContextNode.title || fallbackKindLabel(activeContextNode.kind) }}</b>
@@ -135,6 +141,86 @@
         </button>
       </div>
 
+      <template v-else-if="isBreakdown">
+        <div v-if="director.isRunning.value" role="status" class="cc-dir-streaming-placeholder">
+          <span class="cc-dir-pulse-dot" />正在拆解人物、场景和剧情… 已生成 {{ director.rawOutput.value.length }} 字
+        </div>
+        <div v-else-if="director.runError.value" role="alert" class="cc-dir-alert is-error">{{ director.runError.value }}</div>
+        <div v-else-if="breakdown" class="cc-script">
+          <div class="script-overview">
+            <div class="script-line">
+              <h3>{{ breakdown.title || '剧本拆解' }}</h3>
+              <span class="cc-tag">{{ breakdown.aspect_ratio }}</span>
+            </div>
+            <p>{{ breakdown.logline }}</p>
+            <div v-if="breakdown.style_bible" class="script-style">
+              <b>统一风格</b>{{ breakdown.style_bible }}
+            </div>
+          </div>
+
+          <nav aria-label="拆解结果">
+            <button type="button" class="cc-tag has-dot is-cast" @click="jumpTo(castHeading)">角色卡 {{ breakdown.characters.length }}</button>
+            <button type="button" class="cc-tag has-dot is-complete" @click="jumpTo(sceneHeading)">场景锚点 {{ breakdown.scenes.length }}</button>
+            <button type="button" class="cc-tag has-dot is-locked" @click="jumpTo(episodeHeading)">场次拆分 {{ breakdown.episodes.length }}</button>
+          </nav>
+
+          <h4 ref="castHeading" tabindex="-1">角色卡清单</h4>
+          <article v-for="c in breakdown.characters" :key="c.handle">
+            <div class="script-line">
+              <span class="script-avatar" aria-hidden="true">{{ sliceUnicodeCodePoints(c.name, 1) }}</span>
+              <div class="script-identity">
+                <strong>{{ c.name }}</strong>
+                <span class="cc-tag is-cast">@{{ c.handle }}</span>
+              </div>
+              <button type="button" class="cc-studio-btn" :disabled="!!cardStatus.get(c.handle)" @click="createCard(c)">
+                <ProductionIcon v-if="!cardStatus.has(c.handle)" name="plus" :size="13" />
+                {{ cardStatus.get(c.handle) || '一键创建角色卡' }}
+              </button>
+            </div>
+            <p v-if="c.role_title || c.age_range || c.personality" class="script-meta">
+              {{ [c.role_title, c.age_range, c.personality].filter(Boolean).join(' · ') }}
+            </p>
+            <p v-if="c.appearance_prompt" class="script-detail"><b>外貌</b>{{ c.appearance_prompt }}</p>
+            <p v-if="c.voice_style_instruction" class="script-detail"><b>声音</b>{{ c.voice_style_instruction }}</p>
+          </article>
+
+          <h4 ref="sceneHeading" tabindex="-1">场景锚点</h4>
+          <article v-for="scene in breakdown.scenes" :key="scene.key">
+            <div class="script-line">
+              <div class="script-identity">
+                <strong class="has-dot">{{ scene.name }}</strong>
+                <span v-if="scene.time_of_day || scene.lighting" class="cc-tag is-complete">
+                  {{ [scene.time_of_day, scene.lighting].filter(Boolean).join(' · ') }}
+                </span>
+              </div>
+              <button type="button" class="cc-studio-btn" :disabled="writtenScenes.has(scene.key)" @click="writeScene(scene)">
+                <ProductionIcon :name="writtenScenes.has(scene.key) ? 'check' : 'plus'" :size="13" />
+                {{ writtenScenes.has(scene.key) ? '已写入' : '写入场景锚点' }}
+              </button>
+            </div>
+            <p>{{ scene.environment_prompt }}</p>
+          </article>
+
+          <h4 ref="episodeHeading" tabindex="-1">场次拆分</h4>
+          <article v-for="ep in breakdown.episodes" :key="ep.index">
+            <div class="script-line">
+              <span class="cc-tag is-locked">第 {{ String(ep.index).padStart(2, '0') }} 场</span>
+              <strong>{{ ep.title }}</strong>
+              <span class="cc-tag" title="建议镜数">{{ ep.target_shots }} 镜</span>
+            </div>
+            <p>{{ ep.summary || ep.storyboard_brief }}</p>
+            <div v-if="ep.character_handles.length" class="script-identity">
+              <span v-for="actor in ep.character_handles" :key="actor" class="cc-tag is-cast">@{{ actor }}</span>
+            </div>
+            <button type="button" class="cc-studio-btn is-primary" @click="prepareEpisode(ep)">
+              生成本场分镜 <ProductionIcon name="next" />
+            </button>
+          </article>
+          <p v-if="actionError" class="cc-dir-alert is-error" role="alert">{{ actionError }}</p>
+        </div>
+        <div v-else class="cc-dir-answer-card">粘贴故事原文，拆出角色卡、场景锚点和场次。可逐场确认后生成分镜。</div>
+      </template>
+
       <!-- 1. 一句话分镜 / 新建分镜 -->
       <template v-else-if="director.mode.value === 'storyboard'">
         <div v-if="director.lastCreated.value" class="cc-dir-success-card" role="status">
@@ -151,6 +237,9 @@
               @click="emit('focusGroup', director.lastCreated.value.group_id)"
             >
               定位分镜组
+            </button>
+            <button type="button" class="cc-btn is-sm" @click="emit('openBatchKeyframes', [...director.lastCreated.value.shot_node_ids])">
+              先批量定帧首图
             </button>
             <button
               type="button"
@@ -272,6 +361,10 @@
                 </span>
               </button>
               <template v-if="expandedShotIndex === idx">
+                <p v-if="shot.shot_size || shot.camera_move || shot.speaker" class="cc-dir-shot-snippet">
+                  {{ [shot.shot_size, shot.camera_move, shot.speaker].filter(Boolean).join(' · ') }}
+                </p>
+                <p v-if="shot.keyframe_prompt" class="cc-dir-shot-snippet">首帧 · {{ shot.keyframe_prompt }}</p>
                 <textarea
                   class="cc-dir-shot-edit"
                   rows="3"
@@ -442,6 +535,9 @@
                 </button>
               </div>
               <div v-if="expandedPatchItemId === item.itemId" class="cc-dir-patch-diff">
+                <div v-if="item.nextFields" class="cc-dir-diff-block is-after">
+                  <p v-for="(value, key) in item.nextFields" :key="key">{{ fieldLabels[key] }} · {{ value }}</p>
+                </div>
                 <div v-if="item.nextPrompt !== undefined" class="cc-dir-diff-block is-before">
                   <span class="cc-dir-diff-label">修改前</span>
                   <p>{{ item.originalPrompt || '（原提示词为空）' }}</p>
@@ -759,11 +855,11 @@
     </div>
 
     <div v-if="advancedOpen && hasAdvancedOptions" class="cc-dir-advanced">
-      <div v-if="director.mode.value === 'storyboard'" class="cc-dir-adv-row">
+      <div v-if="director.mode.value === 'storyboard' || isBreakdown" class="cc-dir-adv-row">
         <span class="cc-dir-adv-label">镜头数</span>
         <div class="cc-dir-seg-group">
           <button
-            v-for="count in SHOT_COUNT_CHOICES"
+            v-for="count in shotCountChoices"
             :key="count"
             type="button"
             class="cc-dir-seg"
@@ -775,11 +871,11 @@
         </div>
       </div>
 
-      <div v-if="director.mode.value === 'storyboard'" class="cc-dir-adv-row">
+      <div v-if="director.mode.value === 'storyboard' || isBreakdown" class="cc-dir-adv-row">
         <span class="cc-dir-adv-label">风格</span>
         <div class="cc-dir-seg-group">
           <button
-            v-for="preset in director.presets.value"
+            v-for="preset in visiblePresets"
             :key="preset.id"
             type="button"
             class="cc-dir-seg"
@@ -875,8 +971,8 @@
         ref="inputRef"
         v-model="promptInput"
         class="cc-dir-input"
-        rows="2"
-        maxlength="2000"
+        :rows="isBreakdown ? 4 : 2"
+        :maxlength="isBreakdown ? 12000 : 2000"
         :placeholder="inputPlaceholder"
         :disabled="director.isRunning.value || !director.directorEnabled.value"
         @keydown="onInputKeydown"
@@ -894,6 +990,7 @@
         </button>
         <span v-else class="cc-dir-muted-mini">⌘Enter 发送</span>
 
+        <span v-if="isBreakdown" class="cc-dir-muted-mini">{{ promptInput.length }} / 12000</span>
         <div class="cc-dir-composer-actions">
           <button
             v-if="director.isRunning.value"
@@ -906,7 +1003,7 @@
           <button
             v-else
             type="submit"
-            class="cc-btn is-sm is-primary"
+            :class="isBreakdown ? 'cc-studio-btn is-primary' : 'cc-btn is-sm is-primary'"
             :disabled="!canSubmit"
           >
             {{ submitLabel }}
@@ -915,9 +1012,11 @@
       </div>
     </form>
   </section>
+  </Transition>
 </template>
 
 <script setup lang="ts">
+import ProductionIcon from './ProductionIcon.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { CanvasStoryboardContinuity } from './api'
 import {
@@ -929,11 +1028,17 @@ import {
   STORYBOARD_EXAMPLE_IDEAS,
   type DirectorMode,
   type PolishActionId,
+  type ScriptCharacter,
+  type ScriptEpisode,
+  type ScriptScene,
 } from './directorProtocol'
 import { BUILTIN_BGM_PRESET_LABELS, SUBTITLE_STYLE_PRESETS } from './exportApi'
 import { BGM_PRESET_TAG_LABELS } from './audioApi'
 import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
 import type { useCanvasDirector } from './useCanvasDirector'
+import { digitalAssetAPI } from '@/api/digitalAsset'
+import type { CharacterCardBundle } from '@/types/digitalAsset'
+import { sliceUnicodeCodePoints } from './document'
 import CanvasDirectorModelPicker from './CanvasDirectorModelPicker.vue'
 import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
 
@@ -946,6 +1051,8 @@ const props = withDefaults(defineProps<{
   selectedNodeIds?: readonly string[]
   boardNodes?: readonly CanvasNodeDoc[]
   boardEdges?: readonly CanvasEdgeDoc[]
+  characterBundles?: readonly CharacterCardBundle[]
+  addSceneAnchor?: (scene: ScriptScene) => boolean
 }>(), {
   selectedNodeIds: () => [],
   boardNodes: () => [],
@@ -953,9 +1060,11 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  characterCreated: [bundle: CharacterCardBundle]
   close: []
   focusGroup: [groupId: string]
   openBatchQueue: [shotIds: string[]]
+  openBatchKeyframes: [shotIds: string[]]
   openBatchVoiceover: [shotIds: string[]]
   openExportDrawer: []
   applyNodePrompt: [nodeId: string, text: string, mode: 'replace' | 'append']
@@ -988,7 +1097,87 @@ const packagingBadges = computed(() => {
 })
 
 const inputRef = ref<HTMLTextAreaElement | null>(null)
-const promptInput = ref('')
+const isBreakdown = computed(() => props.director.mode.value === 'script_breakdown')
+const breakdown = computed(() => props.director.breakdown.value)
+const visiblePresets = computed(() => props.director.presets.value.filter(p =>
+  !isBreakdown.value || p.id === 'comic_drama' || p.id === 'short_drama',
+))
+const fieldLabels = { shot_size: '景别', camera_move: '运镜', keyframe_prompt: '首帧定帧提示词', speaker: '说话人' }
+const scriptInput = ref('')
+const normalInput = ref('')
+const promptInput = computed({
+  get: () => isBreakdown.value ? scriptInput.value : normalInput.value,
+  set(value: string) {
+    if (isBreakdown.value) scriptInput.value = value
+    else normalInput.value = value
+  },
+})
+const castHeading = ref<HTMLElement>()
+const sceneHeading = ref<HTMLElement>()
+const episodeHeading = ref<HTMLElement>()
+function jumpTo(heading?: HTMLElement) {
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start' })
+}
+
+const cardStatus = ref(new Map<string, string>())
+const createdCards = new Map<string, CharacterCardBundle>()
+const writtenScenes = ref(new Set<string>())
+const actionError = ref('')
+
+watch(breakdown, () => {
+  cardStatus.value.clear()
+  createdCards.clear()
+  writtenScenes.value.clear()
+  actionError.value = ''
+})
+
+async function createCard(character: ScriptCharacter) {
+  const source = breakdown.value
+  if (!source || cardStatus.value.has(character.handle)) return
+  const { name, ...spec } = character
+  cardStatus.value.set(spec.handle, '创建中…')
+  actionError.value = ''
+  try {
+    const bundle = await digitalAssetAPI.assembleCharacterCard({
+      space: 'personal', name, description: spec.role_title || spec.personality, tags: spec.style_tags, spec,
+    })
+    if (breakdown.value !== source) return
+    cardStatus.value.set(spec.handle, '已创建')
+    createdCards.set(spec.handle, bundle)
+    emit('characterCreated', bundle)
+  } catch {
+    if (breakdown.value !== source) return
+    cardStatus.value.delete(spec.handle)
+    actionError.value = '角色卡创建失败，请检查角色简称或稍后重试。'
+  }
+}
+
+function writeScene(scene: ScriptScene) {
+  actionError.value = ''
+  if (props.addSceneAnchor?.(scene)) writtenScenes.value.add(scene.key)
+  else actionError.value = '未能写入场景，请检查当前画布和节点上限。'
+}
+
+function prepareEpisode(ep: ScriptEpisode) {
+  const script = breakdown.value
+  if (!script) return
+  const handles = ep.character_handles.map(h => '@' + h).join(' ')
+  const header = [script.aspect_ratio, handles && '出场角色：' + handles].filter(Boolean).join(' · ')
+  const budget = 1950 - Array.from(header).length
+  const style = sliceUnicodeCodePoints(script.style_bible, Math.max(0, budget - Math.min(1100, Array.from(ep.storyboard_brief).length)))
+  const brief = sliceUnicodeCodePoints(ep.storyboard_brief, budget - Array.from(style).length)
+  switchMode('storyboard')
+  contextDetached.value = true
+  directorState.shotCount.value = ep.target_shots
+  if (directorState.presetId.value !== 'short_drama') directorState.presetId.value = 'comic_drama'
+  directorState.clearCastCharacters()
+  for (const handle of ep.character_handles) {
+    const card = createdCards.get(handle) || props.characterBundles?.find(b => b.handle === handle)
+    if (card) directorState.addCastCharacter(card)
+  }
+  useExample([header, style && '统一风格：' + style, '本场分镜：' + brief].filter(Boolean).join('\n'))
+}
 const advancedOpen = ref(false)
 const contextDetached = ref(false)
 const optimizeScopeDetached = ref(false)
@@ -1000,6 +1189,7 @@ const uncheckedPatchItemIds = ref<Set<string>>(new Set())
 const copied = ref(false)
 
 const directorState = props.director
+const shotCountChoices = computed(() => [...new Set([...SHOT_COUNT_CHOICES, directorState.shotCount.value])].sort((a, b) => a - b))
 
 const thinkingEnabledModel = computed({
   get: () => directorState.thinkingEnabled.value,
@@ -1123,7 +1313,7 @@ const canPolishContextNode = computed(() => {
 })
 
 const hasAdvancedOptions = computed(() => {
-  if (props.director.mode.value === 'storyboard') return true
+  if (isBreakdown.value || props.director.mode.value === 'storyboard') return true
   return Boolean(props.director.selectedModel.value?.model.capabilities.supports_thinking)
 })
 
@@ -1199,6 +1389,7 @@ const contextPrefix = computed(() => {
 })
 
 const inputPlaceholder = computed(() => {
+  if (isBreakdown.value) return '粘贴小说、故事梗概或剧本正文（最多 12000 字）…'
   if (props.director.mode.value === 'storyboard') {
     return '一句话描述画面或故事，生成整组分镜… (⌘Enter)'
   }
@@ -1212,6 +1403,7 @@ const inputPlaceholder = computed(() => {
 })
 
 const submitLabel = computed(() => {
+  if (isBreakdown.value) return '拆解剧本'
   if (props.director.mode.value === 'storyboard') return '生成分镜'
   if (props.director.mode.value === 'optimize') return '分析并建议'
   return '发送'
@@ -1301,6 +1493,10 @@ function formatTokenCount(total: number): string {
 }
 
 function switchMode(next: DirectorMode): void {
+  if (next === 'script_breakdown' && (!breakdown.value || !['short_drama', 'comic_drama'].includes(directorState.presetId.value))) {
+    selectPreset(directorState.presetId.value === 'short_drama' ? 'short_drama' : 'comic_drama', 6)
+  }
+  directorState.runError.value = ''
   directorState.mode.value = next
   expandedShotIndex.value = null
   expandedPatchItemId.value = null
@@ -1323,7 +1519,9 @@ async function handleSubmit(): Promise<void> {
   if (!text || !canSubmit.value) return
   expandedShotIndex.value = null
   expandedPatchItemId.value = null
-  if (props.director.mode.value === 'storyboard') {
+  if (isBreakdown.value) {
+    await props.director.generateScriptBreakdown(text)
+  } else if (props.director.mode.value === 'storyboard') {
     const source = canAttachMediaSource.value ? activeContextNode.value : null
     await props.director.generateStoryboard(text, source)
   } else if (props.director.mode.value === 'optimize') {
@@ -1399,6 +1597,100 @@ defineExpose({ focusInput })
 </script>
 
 <style scoped>
+.cc-dir-tabs.is-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cc-dir-tabs.is-four .cc-dir-tab { padding: 0 2px; }
+.cc-director-dock.cc-production {
+  width: min(420px, calc(100% - 28px));
+  max-height: min(830px, calc(100% - 28px));
+  background: var(--cc-bg);
+  border-radius: 20px;
+  border-color: var(--cc-line);
+  box-shadow: var(--lg-specular), var(--cc-shadow-strong);
+}
+.cc-production .cc-dir-body { max-height: none; grid-template-columns: minmax(0, 1fr); padding: 12px; }
+.cc-production .cc-dir-composer {
+  margin: 0 12px 12px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--cc-line);
+  background: var(--cc-field);
+}
+.cc-production .cc-dir-composer:focus-within { border-color: var(--lg-accent-border); }
+.cc-production .cc-dir-input {
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  box-shadow: none;
+}
+.cc-production .cc-dir-composer-foot { flex-wrap: wrap; }
+.cc-production .cc-dir-composer-actions { margin-left: auto; }
+.cc-script {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.script-overview, .cc-script article {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--cc-surface);
+  box-shadow: var(--lg-specular), 0 5px 16px -10px rgba(15,23,42,.18);
+  border: 1px solid var(--cc-line);
+}
+.script-overview {
+  padding: 15px;
+  border-radius: 14px;
+  background: radial-gradient(ellipse at top right, var(--lg-accent-soft), transparent 70%), var(--cc-surface);
+}
+.script-line, .script-identity, .cc-script nav, .script-line .has-dot {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.script-line { justify-content: space-between; }
+.script-identity { flex: 1; min-width: 0; flex-wrap: wrap; gap: 4px 7px; }
+.script-line > strong { flex: 1; }
+.script-line > .cc-tag, .script-line button { flex: none; }
+.script-line button { padding: 5px 9px; font-size: 11.5px; }
+.script-line button:disabled { color: var(--cc-accent); opacity: 1; background: var(--lg-accent-soft); }
+.script-line .has-dot::before { color: var(--cc-accent); }
+.cc-script h3 { font-weight: 700; font-size: 16px; letter-spacing: -.02em; }
+.cc-script h4 { margin: 7px 2px 0; font-weight: 650; font-size: 13px; scroll-margin-top: 10px; }
+.cc-script article p, .script-overview p { color: var(--cc-muted); white-space: pre-wrap; }
+.script-style { padding: 10px; border-radius: 10px; background: var(--cc-recess); font-size: 12px; }
+.script-style b { display: block; color: var(--cc-accent); margin-bottom: 3px; }
+.cc-script nav { flex-wrap: wrap; margin: 3px 0; }
+.cc-script nav button { min-height: 30px; flex: 1 0 auto; justify-content: center; }
+.cc-script nav button:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.script-avatar {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--cc-violet);
+  background: color-mix(in srgb, var(--cc-violet) 12%, transparent);
+  font-weight: 700;
+  box-shadow: var(--lg-specular);
+}
+.cc-script article .script-meta { color: var(--cc-ink); font-size: 12px; }
+.script-detail { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
+.script-detail b { flex: none; font-weight: 550; }
+.cc-script article > button { margin-top: 4px; }
+@media (max-width: 768px) {
+  .cc-director-dock.cc-production { width: auto; max-height: calc(100% - 20px); }
+  .cc-script nav { gap: 4px; }
+  .cc-script nav button { padding-inline: 6px; }
+}
+@media (max-height: 640px) {
+  .cc-production .cc-dir-input { max-height: 60px; }
+}
 .cc-dir-cast-bar {
   display: grid;
   gap: 6px;

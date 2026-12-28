@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeNode } from '../document'
+import { cloneCanvasDocument, sanitizeNode } from '../document'
 import {
+  DEFAULT_DIRECTOR_PRESETS,
   buildAssistantSystemPrompt,
   buildStoryboardDirectorSystemPrompt,
   formatStoryboardPromptsForCopy,
@@ -10,6 +11,23 @@ import {
 import type { CanvasNodeDoc } from '../types'
 
 describe('creative canvas AI director protocol', () => {
+  it('round trips drama shot fields through the blueprint and document whitelist', () => {
+    const fields = { shot_size: '特写', camera_move: '横摇', keyframe_prompt: '雨夜\n\t路灯', speaker: '@Lin' }
+    const node = { id: '11111111-1111-4111-8111-111111111111', kind: 'video-draft' as const, x: 0, y: 0, ...fields }
+    const dirty = { ...node, speaker: ' @Li\u0000n ', keyframe_prompt: ' 雨夜\r\n\t路\u0085灯 ' }
+    const doc = cloneCanvasDocument({ viewport: { x: 0, y: 0, zoom: 1 }, nodes: [dirty], edges: [] })
+    expect(doc.nodes[0]).toMatchObject(fields)
+    expect(sanitizeNode({ ...dirty, kind: 'note' })).not.toHaveProperty('speaker')
+    for (const [key, limit] of Object.entries({ shot_size: 32, camera_move: 64, speaker: 64, keyframe_prompt: 4000 })) {
+      expect(sanitizeNode({ ...node, kind: 'video', [key]: '🦊'.repeat(limit + 1) })).toMatchObject({ [key]: '🦊'.repeat(limit) })
+    }
+    const blueprint = parseStoryboardBlueprint(JSON.stringify({ shots: [{ title: '第一镜', prompt: '雨夜', ...dirty }] }))!
+    expect(toStoryboardApplyRequest(blueprint, { revision: 1 }).shots[0]).toMatchObject(fields)
+    for (const id of ['comic_drama', 'short_drama']) {
+      expect(DEFAULT_DIRECTOR_PRESETS.find(p => p.id === id)).toMatchObject({ defaultShots: 6, hint: expect.stringContaining('9:16') })
+    }
+  })
+
   it('parses fenced JSON storyboard blueprints and sanitizes colors, continuity and anchor refs', () => {
     const raw = [
       '好的，这是为您规划的分镜方案：',

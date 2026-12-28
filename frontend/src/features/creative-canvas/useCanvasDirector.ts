@@ -37,6 +37,10 @@ import {
 } from './canvasGraphContext'
 import {
   buildAssistantSystemPrompt,
+  buildScriptBreakdownSystemPrompt,
+  parseScriptBreakdownOutput,
+  sanitizeCanvasTextForLlm,
+  type ScriptBreakdownOutput,
   buildStoryboardDirectorSystemPrompt,
   collectCanvasSecretTokens,
   DEFAULT_DIRECTOR_PRESETS,
@@ -316,6 +320,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   const status = ref<PlaygroundRunStatus>('idle')
   const rawOutput = ref('')
   const thinkingText = ref('')
+  const breakdown = shallowRef<ScriptBreakdownOutput | null>(null)
   const blueprint = shallowRef<StoryboardBlueprint | null>(null)
   const blueprintIncomplete = ref(false)
   const patchPlan = shallowRef<CanvasPatchPlan | null>(null)
@@ -476,15 +481,18 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   const presets = computed<readonly DirectorStyleOption[]>(() => {
     const serverPresets = capabilities.value?.presets
     if (!serverPresets?.length) return DEFAULT_DIRECTOR_PRESETS
+    const drama = DEFAULT_DIRECTOR_PRESETS.filter(p =>
+      (p.id === 'comic_drama' || p.id === 'short_drama') && !serverPresets.some(s => s.id === p.id),
+    )
     return serverPresets.map(p => {
       const local = DEFAULT_DIRECTOR_PRESETS.find(d => d.id === p.id)
       return {
         id: p.id,
         label: p.label,
         defaultShots: p.default_shots || local?.defaultShots || 4,
-        hint: local?.hint || p.label,
+        hint: local?.hint || p.hint || p.label,
       }
-    })
+    }).concat(drama)
   })
 
   // Fail-closed: require explicit server capability confirmation before allowing text calls.
@@ -562,6 +570,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   }
 
   function clearResult(): void {
+    breakdown.value = null
     blueprintGeneration += 1
     patchGeneration += 1
     rawOutput.value = ''
@@ -631,6 +640,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     catalogError.value = ''
     selectedModelId.value = ''
     blockedKeyIds.clear()
+    clearCastCharacters()
     clearResult()
     sessionId = createCanvasUuid()
   }
@@ -868,7 +878,9 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     usage.value = null
     boundBoardId.value = input.originBoardId
 
-    if (input.kind === 'storyboard') {
+    if (input.kind === 'script_breakdown') {
+      breakdown.value = null
+    } else if (input.kind === 'storyboard') {
       blueprintGeneration += 1
       blueprint.value = null
       blueprintIncomplete.value = false
@@ -895,7 +907,9 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
 
     const purgeSafetyBlockedOutput = () => {
       rawOutput.value = ''
-      if (input.kind === 'storyboard') {
+      if (input.kind === 'script_breakdown') {
+        breakdown.value = null
+      } else if (input.kind === 'storyboard') {
         blueprintGeneration += 1
         blueprint.value = null
         blueprintIncomplete.value = false
@@ -991,7 +1005,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
             } else if (input.kind === 'optimize' && input.graphContext) {
               const parsed = parseCanvasPatchPlan(rawOutput.value, input.graphContext)
               if (parsed) patchPlan.value = parsed
-            } else {
+            } else if (input.kind === 'assistant') {
               assistantText.value = rawOutput.value
             }
             return
@@ -1044,7 +1058,16 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
         return false
       }
 
-      if (input.kind === 'storyboard') {
+      if (input.kind === 'script_breakdown') {
+        const parsed = !sawLengthTruncation && parseScriptBreakdownOutput(rawOutput.value)
+        if (!parsed) {
+          status.value = 'error'
+          runError.value = '未收到完整的小说拆解，请缩短原文后重试。'
+          void fetchUsageSummary(myRunToken, clientRequestId, responseId, tokenCounts, Date.now() - startedAt, uid)
+          return false
+        }
+        breakdown.value = parsed
+      } else if (input.kind === 'storyboard') {
         const rawParsed = parseStoryboardBlueprint(rawOutput.value)
         if (!rawParsed || rawParsed.shots.length === 0) {
           status.value = 'error'
@@ -1125,6 +1148,24 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
         }
       }
     }
+  }
+
+  async function generateScriptBreakdown(script: string): Promise<boolean> {
+    const text = script.trim()
+    if (!text || runLock || isRunning.value || applying.value) return false
+    if (Array.from(text).length > 12000) {
+      runError.value = '原文最多 12000 字，请缩短后再拆解。'
+      return false
+    }
+    mode.value = 'script_breakdown'
+    const preset = DEFAULT_DIRECTOR_PRESETS.find(p => p.id === (presetId.value === 'short_drama' ? 'short_drama' : 'comic_drama'))!
+    return runStream({
+      kind: 'script_breakdown',
+      systemPrompt: buildScriptBreakdownSystemPrompt(),
+      userPrompt: `预设：${preset.label}（${preset.hint}）\n单场目标镜数：${shotCount.value}\n剧本原文：\n${sanitizeCanvasTextForLlm(text, 12000)}`,
+      maxTokens: 7000,
+      originBoardId: deps.getBoard()?.id ?? null,
+    })
   }
 
   async function generateStoryboard(
@@ -1516,6 +1557,8 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     resetForOwnerChange,
     clearResult,
     abortRun,
+    breakdown,
+    generateScriptBreakdown,
     generateStoryboard,
     analyzeAndPlanPatch,
     askAssistant,

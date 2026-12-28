@@ -822,7 +822,8 @@ export function useCanvasEditor() {
           }
 
           const merged = sanitizeDocument({
-            viewport: currentLocal.viewport,
+            ...currentLocal,
+            assembly: res.canvas.document.assembly ?? currentLocal.assembly,
             nodes: [...currentLocal.nodes, ...addedNodes],
             edges: [...currentLocal.edges, ...addedEdges],
           })

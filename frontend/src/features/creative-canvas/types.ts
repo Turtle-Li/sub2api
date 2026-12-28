@@ -30,7 +30,14 @@ export interface CanvasCharacterRef {
   readonly revision?: string
 }
 
-export interface CanvasNodeDoc {
+export interface CanvasShotFields {
+  readonly shot_size?: string
+  readonly camera_move?: string
+  readonly keyframe_prompt?: string
+  readonly speaker?: string
+}
+
+export interface CanvasNodeDoc extends CanvasShotFields {
   readonly id: string
   readonly kind: CanvasNodeKind
   readonly x: number
@@ -61,6 +68,7 @@ export interface CanvasDocument {
   readonly nodes: readonly CanvasNodeDoc[]
   readonly edges: readonly CanvasEdgeDoc[]
   readonly assembly?: CanvasAssemblySpec
+  readonly extensions?: { readonly assembly?: CanvasAssemblySpec }
 }
 
 export interface CanvasPreviewNode {

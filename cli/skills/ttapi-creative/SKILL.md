@@ -2,7 +2,7 @@
 name: ttapi-creative
 description: 使用本机 ttapi CLI 登录 TTAPI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "14"
+  skill_revision: "15"
   min_cli_version: "2.2.3"
 ---
 
@@ -99,11 +99,11 @@ ttapi me --json
 
 | 主题 | 命令与用途 |
 | --- | --- |
-| `director` | `ttapi director storyboard` 规划分镜，`optimize` 优化提示词，`assist` 诊断画布 |
+| `director` | `ttapi director breakdown` 拆剧本，`storyboard` 规划分镜，`optimize` 优化提示词，`assist` 诊断画布 |
 | `media` | `ttapi image generate` 生图、`ttapi video generate` 生视频、查任务与下载 |
 | `digital_human` | 数字人口播对口型（`echo` / `pulse` / `aura` / `nova` / `aria`）、万能视频底片、单图直出与 Aria 动画参考视频流程 |
 | `audio` | `ttapi tts generate` 配音、`ttapi voice clone` 授权声纹、`ttapi bgm generate` 配乐 |
-| `canvas` | `ttapi canvas create` 建画布、编排与导出，含 `storyboard.json`、`export.json` 最小模板 |
+| `canvas` | `ttapi canvas create` 建画布、编排，`export-ttcut` 导出可编辑工程，含 `storyboard.json`、`export.json` 最小模板 |
 | `tools` | CLI 2.2.11 起：先查 `ttapi tools quota --json`，免费抠图、局部修补、人脸修复和语音转写不扣余额或积分 |
 | `library` | CLI 2.2.13 起：`ttapi library search` 搜索灵感与实测库，`show` 查看拆解，`fetch` 保存参考。第三方 Skill 先 `install --dry-run`，获准后再装 |
 | `characters` | `ttapi characters list` 查角色，`resolve` 核对授权与图序，生成时可重复传 `--character` |

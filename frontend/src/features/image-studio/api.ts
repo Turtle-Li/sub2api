@@ -112,8 +112,9 @@ export function studioAPI(route: number, signal: AbortSignal) {
       }
       return tasks.map(task => updated.get(task.id) || task)
     },
-    async submit(body: BatchImageSubmitRequest, idempotencyKey: string) {
-      return (await apiClient.post<BatchImageJob>(`${base}/batches`, body, { ...config, timeout: 120000, headers: { ...config.headers, 'Idempotency-Key': idempotencyKey } })).data
+    async submit(body: BatchImageSubmitRequest, idempotencyKey: string, sessionUserId?: number) {
+      return (await apiClient.post<BatchImageJob>(`${base}/batches`, body, { ...config, timeout: 120000,
+        ...(sessionUserId !== undefined && { sessionUserId, skipAuthReplay: true }), headers: { ...config.headers, 'Idempotency-Key': idempotencyKey } })).data
     },
     async image(task: { job: Pick<BatchImageJob, 'id'>; item: Pick<BatchImageItem, 'custom_id'> }, index = 0, limit?: { maxBytes: number; userId: number }) {
       const itemBase = `${base}/batches/${encodeURIComponent(task.job.id)}/items/${encodeURIComponent(task.item.custom_id)}`

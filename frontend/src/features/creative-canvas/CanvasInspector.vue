@@ -177,7 +177,7 @@
         <div class="cc-kv-label-row">
           <b>本镜角色（{{ (node.characters || []).length }} / 4）</b>
         </div>
-        <div v-if="node.characters?.length" class="cc-inspector-cast-chips">
+        <div v-if="node.characters?.length" class="cc-inspector-cast-chips cc-production">
           <span
             v-for="ch in node.characters"
             :key="ch.character_id"
@@ -425,6 +425,28 @@
       </div>
     </template>
 
+    <div v-if="node.kind === 'video-draft' || node.kind === 'video'" :key="node.id" class="cc-shot-fields cc-production">
+      <h4><ProductionIcon name="film" />漫剧分镜设定</h4>
+      <label v-for="field in shotInputs" :key="field.key">
+        <b>{{ field.label }}</b>
+        <input
+          :aria-label="field.label" :placeholder="field.placeholder"
+          :maxlength="SHOT_FIELD_LIMITS[field.key]" :value="node[field.key] || ''"
+          @change="emit('updateShotFields', node.id, { [field.key]: ($event.target as HTMLInputElement).value })"
+          @blur="emit('commitEdit')"
+        />
+      </label>
+      <label class="cc-shot-prompt">
+        <b>首帧定帧提示词</b>
+        <textarea
+          rows="3" aria-label="首帧定帧提示词" placeholder="描述静止画面的主体、构图和光线"
+          :maxlength="SHOT_FIELD_LIMITS.keyframe_prompt" :value="node.keyframe_prompt || ''"
+          @change="emit('updateShotFields', node.id, { keyframe_prompt: ($event.target as HTMLTextAreaElement).value })"
+          @blur="emit('commitEdit')"
+        />
+      </label>
+    </div>
+
     <div class="cc-node-foot" style="padding-top: 6px; border-top: 1px solid var(--cc-line)">
       <MediaToolsMenu v-if="imageAvailable || speechAvailable" :key="node.id" :image="imageAvailable" :speech="speechAvailable"
         @select="tool => node && emit('mediaTool', node.id, tool)" />
@@ -453,13 +475,14 @@
 </template>
 
 <script setup lang="ts">
+import ProductionIcon from './ProductionIcon.vue'
 import { computed, ref, useId, watch } from 'vue'
 import MediaToolsMenu from '@/features/media-tools/MediaToolsMenu.vue'
 import type { MediaTool } from '@/api/mediaTools'
 import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
-import type { IncomingMediaEdge } from './document'
+import { SHOT_FIELD_LIMITS, type IncomingMediaEdge } from './document'
 import NodeDigitalHumanSection, { type PrepareDigitalHumanBindFn } from './NodeDigitalHumanSection.vue'
 import NodeVoiceoverSection from './NodeVoiceoverSection.vue'
 import CharacterMentionPicker from '@/features/character-cards/CharacterMentionPicker.vue'
@@ -473,9 +496,16 @@ import type {
   CanvasNodeColor,
   CanvasNodeDoc,
   CanvasNodeKind,
+  CanvasShotFields,
   CanvasResolvedInput,
   CanvasTake,
 } from './types'
+
+const shotInputs = [
+  { key: 'shot_size', label: '景别', placeholder: '特写' },
+  { key: 'camera_move', label: '运镜', placeholder: '缓推' },
+  { key: 'speaker', label: '说话人', placeholder: '@角色名' },
+] as const
 
 const SWATCHES: readonly CanvasNodeColor[] = ['slate', 'teal', 'blue', 'violet', 'amber', 'rose']
 const SWATCH_LABELS: Readonly<Record<CanvasNodeColor, string>> = {
@@ -518,6 +548,7 @@ const emit = defineEmits<{
   locateNode: [nodeId: string]
   updateTitle: [nodeId: string, title: string]
   updatePrompt: [nodeId: string, prompt: string]
+  updateShotFields: [nodeId: string, fields: CanvasShotFields]
   updateCharacters: [nodeId: string, characters: CanvasCharacterRef[]]
   updateNarration: [nodeId: string, narration: string]
   setVoiceoverAudio: [nodeId: string, audioId: string | null]
@@ -642,6 +673,33 @@ function takeStatusLabel(take: CanvasTake): string {
 </script>
 
 <style scoped>
+.cc-shot-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 6px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--cc-field);
+  box-shadow: var(--lg-specular-field);
+}
+.cc-shot-fields h4, .cc-shot-prompt { grid-column: 1 / -1; }
+.cc-shot-fields h4 { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; }
+.cc-shot-fields svg { color: var(--cc-accent); }
+.cc-shot-fields label { display: grid; gap: 5px; min-width: 0; font-size: 11.5px; color: var(--cc-muted); }
+.cc-shot-fields b { padding-left: 4px; font-weight: 550; }
+.cc-shot-fields input, .cc-shot-fields textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--cc-recess);
+  border: 0;
+  border-radius: 999px;
+  color: var(--cc-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cc-shot-fields textarea { resize: vertical; padding: 3px 4px; border-radius: 6px; background: transparent; }
+.cc-shot-prompt { padding-top: 10px; border-top: 1px solid var(--cc-line); }
 .cc-inspector-cast {
   display: grid;
   gap: 6px;
@@ -662,7 +720,7 @@ function takeStatusLabel(take: CanvasTake): string {
   font-size: 0.72rem;
 }
 .cc-inspector-cast-chip strong {
-  color: #a78bfa;
+  color: var(--cc-violet);
   font-weight: 700;
 }
 .cc-inspector-cast-rm {

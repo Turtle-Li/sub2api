@@ -5,6 +5,14 @@
 先查 `ttapi capabilities --module canvas --compact --json` 和 `ttapi canvas --help`。画布编辑本身不触发付费生成。
 遇到 409 版本冲突，先 `canvas get` 刷新 `revision` 并核对他人的修改，不盲目覆盖。
 
+## 导出 TT Cut v1.0 工程
+
+CLI 2.3.2 起，`ttapi canvas export-ttcut "$canvas_id" --out ./film.ttcut --json` 写入 `project.json`。默认沿用画布画幅，缺省为 9:16，可用 `--aspect-ratio 16:9` 或 `1:1` 覆盖。帧率默认 30，另支持 24、25、60。优先读取已保存的镜头顺序，推断顺序时请复核候选 Take。
+
+加 `--download-media` 将原片、配音、BGM 下载至 `assets/`，核对摘要后才标为 portable。默认 linked 仅保留受控资源路径，重新下载需登录且素材仍可用。未实测时长标为 estimated。此命令不提交生成或云端渲染。
+
+分镜和视频节点可附加 `shot_size`（32 字）、`camera_move`（64 字）、`keyframe_prompt`（4000 字）和 `speaker`（64 字）。定帧描述与视频动作提示词分开填写。
+
 ## 建立与维护画布
 
 ```sh

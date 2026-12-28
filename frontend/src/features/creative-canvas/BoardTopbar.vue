@@ -1,5 +1,10 @@
 <template>
-  <header class="cc-topbar">
+  <header v-if="!board && loading" class="cc-topbar cc-topbar-skeleton" aria-hidden="true">
+    <span class="cc-shimmer" />
+    <span class="cc-shimmer" />
+    <span class="cc-shimmer" />
+  </header>
+  <header v-else class="cc-topbar">
     <div class="cc-brand">
       <button
         type="button"
@@ -202,6 +207,14 @@
       <p class="cc-status-popover-note">仅保存到服务端画布，不写入本地浏览器存储。</p>
     </div>
 
+    <div v-if="board" class="cc-view-tabs cc-production" role="tablist" aria-label="工作区视图"
+      @keydown.left.prevent="switchTab" @keydown.right.prevent="switchTab">
+      <button v-for="tab in viewTabs" :key="tab.mode" type="button" role="tab"
+        :aria-selected="viewMode === tab.mode" :tabindex="viewMode === tab.mode ? 0 : -1"
+        @click="emit('update:viewMode', tab.mode)">
+        <ProductionIcon :name="tab.mode" :size="13" />{{ tab.label }}
+      </button>
+    </div>
     <div class="cc-top-actions">
       <div v-if="board" class="cc-search-wrap cc-desktop-only cc-topbar-search-wrap">
         <input
@@ -280,6 +293,8 @@
           + 文字视频分镜
         </button>
 
+        <button v-if="draftCount" type="button" class="cc-btn cc-desktop-only cc-keyframe-btn"
+          :disabled="busy" @click="emit('openBatchKeyframes')">批量定帧图</button>
         <button
           v-if="(draftCount ?? 0) > 0"
           type="button"
@@ -420,6 +435,10 @@
             <button type="button" role="menuitem" class="cc-more-item" @click="moreOpen = false; emit('openLibrary')">
               打开灵感与实测库 ↗
             </button>
+            <button type="button" role="menuitem" class="cc-more-item cc-more-new-shot" :disabled="busy"
+              @click="moreOpen = false; canCreateDraft ? emit('createDraft') : emit('addRootDraft')">
+              {{ canCreateDraft ? createDraftLabel : '+ 文字视频分镜' }}
+            </button>
             <slot name="video-breakdown" :board-id="board.id" />
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('toggleDirector')">
               {{ directorOpen ? '收起 AI 分镜导演' : '打开 AI 分镜导演' }}
@@ -436,6 +455,9 @@
             </button>
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('autoLayout')">
               一键整理布局
+            </button>
+            <button v-if="draftCount" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openBatchKeyframes')">
+              批量定帧图
             </button>
             <button v-if="(draftCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openBatchQueue')">
               {{ batchRunning ? '查看批量生成队列…' : `一键批量生成 (${draftCount} 镜)` }}
@@ -485,6 +507,7 @@
 </template>
 
 <script setup lang="ts">
+import ProductionIcon from './ProductionIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { CanvasNodeKind, CanvasSummary, CreativeCanvas } from './types'
 import type { CanvasSaveErrorKind } from './useCanvasEditor'
@@ -515,6 +538,7 @@ const props = withDefaults(defineProps<{
   title: string
   dirty: boolean
   busy: boolean
+  loading?: boolean
   saving?: boolean
   conflict: boolean
   saveErrorKind?: CanvasSaveErrorKind
@@ -530,9 +554,11 @@ const props = withDefaults(defineProps<{
   canCompare: boolean
   completedShotCount?: number
   draftCount?: number
+  viewMode?: 'canvas' | 'table'
   batchRunning?: boolean
   searchableNodes?: readonly SearchableNodeEntry[]
 }>(), {
+  loading: false,
   saving: false,
   saveErrorKind: null,
   saveUnconfirmed: false,
@@ -543,11 +569,21 @@ const props = withDefaults(defineProps<{
   createDraftLabel: '+ 续接下一镜',
   completedShotCount: 0,
   draftCount: 0,
+  viewMode: 'canvas',
   batchRunning: false,
   searchableNodes: () => [],
 })
 
+const viewTabs = [{ mode: 'canvas', label: '画布' }, { mode: 'table', label: '分镜表' }] as const
+function switchTab(event: KeyboardEvent) {
+  const next = props.viewMode === 'canvas' ? 1 : 0
+  emit('update:viewMode', viewTabs[next].mode)
+  const tabs = event.currentTarget as HTMLElement
+  tabs.querySelectorAll('button')[next]?.focus()
+}
 const emit = defineEmits<{
+  'update:viewMode': [mode: 'canvas' | 'table']
+  openBatchKeyframes: []
   selectBoard: [id: string]
   openSwitcher: []
   openCreate: []
@@ -904,6 +940,63 @@ defineExpose({ focusSearch, closeMenus })
 </script>
 
 <style scoped>
+.cc-view-tabs {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  background: var(--cc-surface);
+  border: 1px solid var(--cc-line);
+  border-radius: 999px;
+  backdrop-filter: blur(18px);
+  box-shadow: var(--lg-specular), 0 6px 18px -10px rgba(15,23,42,.22);
+}
+.cc-view-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--cc-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .18s, color .18s, box-shadow .18s;
+}
+.cc-view-tabs button:hover { color: var(--cc-ink); background: var(--lg-accent-soft); }
+.cc-view-tabs button[aria-selected="true"] {
+  color: #04201d;
+  background: linear-gradient(135deg, #5eead4, #2dd4bf 52%, #14b8a6);
+  box-shadow: var(--lg-specular), 0 3px 12px -3px rgba(13,148,136,.48);
+}
+@container cc-topbar (max-width: 365px) {
+  .cc-view-tabs button svg { display: none; }
+}
+@container cc-topbar (max-width: 1560px) {
+  .cc-top-actions .cc-topbar-search-wrap, .cc-top-actions .cc-topbar-note-btn, .cc-top-actions .cc-topbar-focus-btn { display: none; }
+  .cc-top-actions .cc-more-compact-search { display: grid; }
+  .cc-top-actions .cc-more-note-compact, .cc-top-actions .cc-more-focus-compact { display: flex; }
+}
+@container cc-topbar (max-width: 1120px) {
+  .cc-top-actions > .cc-desktop-only:not(.cc-keyframe-btn, .cc-topbar-batch-btn) { display: none; }
+}
+@container cc-topbar (max-width: 850px) {
+  .cc-top-actions > .cc-desktop-only { display: none; }
+}
+.cc-top-actions .cc-more-new-shot { display: none; }
+@container cc-topbar (max-width: 630px) {
+  .cc-top-actions .cc-more-new-shot { display: flex; }
+  .cc-top-actions > .cc-btn.is-primary, .cc-brand .cc-title-display, .cc-brand .cc-brand-sep { display: none; }
+  .cc-view-tabs button { padding: 5px 6px; }
+}
+@container cc-topbar (max-width: 430px) {
+  .cc-brand .cc-boards-trigger-label, .cc-brand .cc-boards-count, .cc-top-actions .cc-director-trigger svg { display: none; }
+}
 .cc-boards-trigger {
   display: inline-flex;
   align-items: center;
@@ -951,7 +1044,7 @@ defineExpose({ focusSearch, closeMenus })
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-width: 96px;
+  min-width: 64px;
   flex: 0 1 auto;
   max-width: min(360px, 34vw);
   padding: 3px 6px 3px 8px;

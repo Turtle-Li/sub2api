@@ -6,6 +6,18 @@
 导演仅用永久余额（团队成员优先走团队公账，个人余额为 0 属正常，以 `quote.billing` 为准）。输入、缓存、输出的每百万 token 价格和倍率以实时返回为准，报价是估算区间。
 以下示例按任务选用，不要整段执行。每次生成、润色或咨询前先按相同参数 `quote` 或 `--dry-run`，结合估算区间与 `billing` 状态请用户确认费用后再提交。
 
+## 从剧本拆出角色、场景和分场
+
+CLI 2.3.2 起，`director breakdown` 对应 `script_breakdown`。选用 `--prompt` 或 UTF-8 `--file`，文件最多 64 KiB，正文最多 12,000 字。默认 `comic_drama`（AI 漫剧），也可用 `short_drama`（竖屏短剧）、`anime` 或 `cinematic`。每场默认 6 镜，可指定 1–8 镜。
+
+```sh
+ttapi director breakdown --file script.txt --preset comic_drama --shots 6 --dry-run --json
+# 用户确认报价后再执行
+ttapi director breakdown --file script.txt --preset comic_drama --shots 6 --out breakdown.json --json
+```
+
+`--out` 只保存拆解结果。核对角色和场景后，将选定的 `episodes[].storyboard_brief` 作为下一次 `director storyboard --prompt` 的输入，单独报价。只有 storyboard 支持 `--apply`。拆解不会创建角色卡或绑定声纹。
+
 ## 从一句话规划多镜头短片
 
 用 `storyboard` 生成角色与画风锚点、逐镜提示词和旁白，以及 BGM、字幕、片尾包装参数。
