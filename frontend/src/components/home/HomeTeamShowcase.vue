@@ -20,10 +20,9 @@
         </div>
       </div>
 
-      <!-- Visual-Text 50/50 Balanced Layout: Left Cinema Team Studio Photo x Right Clean 2x2 Cards -->
-      <div class="mt-9 grid items-stretch gap-5 lg:grid-cols-12">
-        <!-- Left 6 Columns: Full-Bleed Real-World Studio Photography with Floating Glass Ledger Pill -->
-        <div class="tt-team-visual group lg:col-span-6">
+      <!-- Visual-First Studio Showcase: 7-col Full Photography x 5-col Compact 4-Row Spec Rail -->
+      <div class="mt-8 grid items-stretch gap-5 lg:grid-cols-12">
+        <div class="tt-team-visual group lg:col-span-7">
           <img
             :src="teamStudioImg"
             :alt="t('home.ttai.team.preview.workspaceName')"
@@ -31,8 +30,7 @@
           />
           <div class="tt-team-scrim" aria-hidden="true"></div>
 
-          <div class="relative z-10 flex h-full min-h-[340px] flex-col justify-between p-5 sm:p-6">
-            <!-- Top Row: Subtle Status Tags -->
+          <div class="relative z-10 flex h-full min-h-[320px] flex-col justify-between p-5 sm:p-6">
             <div class="flex items-center justify-between gap-2">
               <span class="inline-flex items-center gap-2 rounded-full border border-white/18 bg-black/45 px-3 py-1 text-[11.5px] font-medium text-white/95 backdrop-blur-md">
                 <span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
@@ -43,7 +41,6 @@
               </span>
             </div>
 
-            <!-- Bottom Floating Liquid-Glass Summary Dock (Concise, zero text wall) -->
             <div class="tt-team-dock">
               <div class="grid grid-cols-3 gap-3">
                 <div class="min-w-0">
@@ -63,20 +60,18 @@
           </div>
         </div>
 
-        <!-- Right 6 Columns: Crisp 2x2 Glass Capability Grid -->
-        <div class="grid gap-4 sm:grid-cols-2 lg:col-span-6">
+        <div class="flex flex-col justify-between gap-3 lg:col-span-5">
           <div
             v-for="feat in teamFeatures"
             :key="feat.num"
-            class="tt-glass-card tt-feat-card"
+            class="tt-glass-card tt-feat-card flex items-start gap-3.5 !p-4"
             :class="`tt-feat-tone-${feat.tone}`"
           >
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-[11px] text-[var(--tt-ink-faint)]">{{ feat.num }}</span>
-              <span class="tt-feat-dot" aria-hidden="true"></span>
+            <span class="mt-0.5 font-mono text-[11px] font-semibold text-[var(--tt-ink-faint)]">{{ feat.num }}</span>
+            <div class="min-w-0">
+              <h3 class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--tt-ink)]">{{ t(feat.titleKey) }}</h3>
+              <p class="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-[var(--tt-ink-muted)]">{{ t(feat.descKey) }}</p>
             </div>
-            <h3 class="tt-h3 mt-4">{{ t(feat.titleKey) }}</h3>
-            <p class="tt-body mt-2">{{ t(feat.descKey) }}</p>
           </div>
         </div>
       </div>
@@ -180,36 +175,29 @@ const teamFeatures = [
   -webkit-backdrop-filter: blur(22px) saturate(140%);
 }
 
-/* Right 2x2 Bento Feature Cards */
+/* Right 2x2 Machined Obsidian Feature Cards */
 .tt-feat-card {
   display: flex;
   flex-direction: column;
   padding: 22px 20px;
   overflow: hidden;
+  border-top-width: 2px;
 }
 
-.tt-feat-card::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 92px;
-  pointer-events: none;
+.tt-feat-tone-indigo {
+  border-top-color: #38bdf8;
 }
 
-.tt-feat-tone-indigo::before {
-  background: radial-gradient(88% 100% at 90% 0%, rgba(129, 140, 248, 0.2), transparent 72%);
+.tt-feat-tone-sky {
+  border-top-color: #2dd4bf;
 }
 
-.tt-feat-tone-sky::before {
-  background: radial-gradient(88% 100% at 90% 0%, rgba(56, 189, 248, 0.2), transparent 72%);
+.tt-feat-tone-mint {
+  border-top-color: #34d399;
 }
 
-.tt-feat-tone-mint::before {
-  background: radial-gradient(88% 100% at 90% 0%, rgba(52, 211, 153, 0.18), transparent 72%);
-}
-
-.tt-feat-tone-amber::before {
-  background: radial-gradient(88% 100% at 90% 0%, rgba(251, 191, 36, 0.15), transparent 72%);
+.tt-feat-tone-amber {
+  border-top-color: #f59e0b;
 }
 
 .tt-feat-dot {
@@ -219,22 +207,18 @@ const teamFeatures = [
 }
 
 .tt-feat-tone-indigo .tt-feat-dot {
-  background: #818cf8;
-  box-shadow: 0 0 10px rgba(129, 140, 248, 0.7);
+  background: #38bdf8;
 }
 
 .tt-feat-tone-sky .tt-feat-dot {
-  background: #38bdf8;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+  background: #2dd4bf;
 }
 
 .tt-feat-tone-mint .tt-feat-dot {
   background: #34d399;
-  box-shadow: 0 0 10px rgba(52, 211, 153, 0.7);
 }
 
 .tt-feat-tone-amber .tt-feat-dot {
-  background: #fbbf24;
-  box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
+  background: #f59e0b;
 }
 </style>

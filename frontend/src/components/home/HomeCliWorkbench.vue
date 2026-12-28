@@ -403,39 +403,26 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Unified Liquid-Glass Stage Container */
+/* Machined Obsidian Stage Container */
 .tt-cli-stage {
   position: relative;
   border-radius: 24px;
   overflow: hidden;
   border: 1px solid var(--tt-glass-border);
-  background: rgba(13, 18, 30, 0.72);
-  backdrop-filter: blur(24px) saturate(135%);
-  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  background: var(--tt-surface);
   box-shadow:
-    0 28px 80px -30px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 24px 72px -32px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .tt-cli-backdrop {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0.14;
-  filter: blur(18px) saturate(125%);
-  transform: scale(1.1);
-  pointer-events: none;
+  display: none;
 }
 
 .tt-cli-aura {
   position: absolute;
   inset: 0;
-  background:
-    radial-gradient(56% 70% at 88% 12%, rgba(52, 211, 153, 0.14), transparent 68%),
-    radial-gradient(50% 66% at 14% 88%, rgba(56, 189, 248, 0.14), transparent 70%),
-    linear-gradient(180deg, rgba(13, 18, 30, 0.76) 0%, rgba(11, 15, 24, 0.9) 100%);
+  background: radial-gradient(48% 60% at 88% 8%, rgba(52, 211, 153, 0.07), transparent 68%);
   pointer-events: none;
 }
 

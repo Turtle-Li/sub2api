@@ -1,34 +1,35 @@
 /*
- * TTAI Homepage — Unified Liquid-Glass Workbench & Atmospheric Mesh Gradient System
- * Seamless visual continuity from the 29s cinematic hero through CLI, Team, Models & Final CTA.
+ * TTAPI Homepage — Obsidian Cinema Dark Design System
+ * Matte obsidian canvas, machined graphite surfaces, precision hairlines, and emerald-silver accents.
  * Strictly scoped under `.tt-home-root`.
  */
 
 .tt-home-root {
-  --tt-bg: #0b0f18;
-  --tt-bg-elevated: #121826;
-  --tt-header-bg: rgba(11, 15, 24, 0.46);
-  --tt-header-bg-scrolled: rgba(11, 15, 24, 0.72);
-  --tt-surface: rgba(17, 23, 37, 0.72);
-  --tt-surface-solid: #121928;
-  --tt-surface-subtle: rgba(255, 255, 255, 0.045);
-  --tt-surface-hover: rgba(255, 255, 255, 0.08);
-  --tt-bezel-bg: rgba(255, 255, 255, 0.04);
-  --tt-bezel-border: rgba(255, 255, 255, 0.12);
-  --tt-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.025) 100%);
-  --tt-glass-border: rgba(255, 255, 255, 0.11);
-  --tt-glass-border-hover: rgba(255, 255, 255, 0.24);
-  --tt-line: rgba(255, 255, 255, 0.09);
+  --tt-bg: #080a0f;
+  --tt-bg-elevated: #0e1119;
+  --tt-header-bg: rgba(8, 10, 15, 0.34);
+  --tt-header-bg-scrolled: rgba(8, 10, 15, 0.88);
+  --tt-surface: #0e1119;
+  --tt-surface-solid: #131722;
+  --tt-surface-subtle: rgba(255, 255, 255, 0.035);
+  --tt-surface-hover: rgba(255, 255, 255, 0.07);
+  --tt-bezel-bg: rgba(255, 255, 255, 0.03);
+  --tt-bezel-border: rgba(255, 255, 255, 0.09);
+  --tt-glass-bg: linear-gradient(180deg, #131824 0%, #0f131d 100%);
+  --tt-glass-border: rgba(255, 255, 255, 0.085);
+  --tt-glass-border-hover: rgba(255, 255, 255, 0.2);
+  --tt-line: rgba(255, 255, 255, 0.085);
   --tt-line-soft: rgba(255, 255, 255, 0.06);
-  --tt-line-strong: rgba(255, 255, 255, 0.22);
-  --tt-ink: #f5f7fc;
-  --tt-ink-muted: #b3bdd0;
-  --tt-ink-faint: #8693ac;
+  --tt-line-strong: rgba(255, 255, 255, 0.2);
+  --tt-ink: #f8fafc;
+  --tt-ink-muted: #a6b1c6;
+  --tt-ink-faint: #78849b;
   --tt-btn-bg: #ffffff;
-  --tt-btn-fg: #0b0f17;
-  --tt-btn-hover: #eef2fa;
-  --tt-accent: #7dd3fc;
+  --tt-btn-fg: #080a0f;
+  --tt-btn-hover: #edf1f8;
+  --tt-accent: #38bdf8;
   --tt-accent-mint: #34d399;
+  --tt-accent-amber: #f59e0b;
   position: relative;
   background-color: var(--tt-bg);
   color: var(--tt-ink);
@@ -36,78 +37,73 @@
 }
 
 .tt-home-root.tt-home-light {
-  --tt-bg: #f4f7fc;
+  --tt-bg: #f5f7fb;
   --tt-bg-elevated: #ffffff;
-  --tt-header-bg: rgba(15, 21, 34, 0.48);
-  --tt-header-bg-scrolled: rgba(244, 247, 252, 0.86);
-  --tt-surface: rgba(255, 255, 255, 0.82);
+  --tt-header-bg: rgba(8, 10, 15, 0.42);
+  --tt-header-bg-scrolled: rgba(245, 247, 251, 0.92);
+  --tt-surface: #ffffff;
   --tt-surface-solid: #ffffff;
   --tt-surface-subtle: rgba(15, 23, 42, 0.035);
-  --tt-surface-hover: rgba(15, 23, 42, 0.065);
-  --tt-bezel-bg: rgba(15, 23, 42, 0.035);
+  --tt-surface-hover: rgba(15, 23, 42, 0.07);
+  --tt-bezel-bg: rgba(15, 23, 42, 0.03);
   --tt-bezel-border: rgba(15, 23, 42, 0.1);
-  --tt-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.72) 100%);
+  --tt-glass-bg: #ffffff;
   --tt-glass-border: rgba(15, 23, 42, 0.09);
   --tt-glass-border-hover: rgba(15, 23, 42, 0.2);
   --tt-line: rgba(15, 23, 42, 0.09);
   --tt-line-soft: rgba(15, 23, 42, 0.06);
   --tt-line-strong: rgba(15, 23, 42, 0.2);
-  --tt-ink: #0f141f;
-  --tt-ink-muted: #4b5568;
-  --tt-ink-faint: #6f7a90;
-  --tt-btn-bg: #111622;
+  --tt-ink: #0f172a;
+  --tt-ink-muted: #475569;
+  --tt-ink-faint: #64748b;
+  --tt-btn-bg: #0f172a;
   --tt-btn-fg: #ffffff;
-  --tt-btn-hover: #21293d;
+  --tt-btn-hover: #1e293b;
   --tt-accent: #0284c7;
   --tt-accent-mint: #059669;
+  --tt-accent-amber: #d97706;
 }
 
-/* Rich Multi-Band Atmospheric Gradient Canvas for Below-the-Fold Continuity (Never flat solid dark) */
+/* Matte Obsidian Architectural Workbench Canvas (crisp dark depth without muddy rainbow haze) */
 .tt-home-root .tt-workbench-canvas {
   position: relative;
   background-color: var(--tt-bg);
   background-image:
-    radial-gradient(64% 24% at 14% 12%, rgba(56, 189, 248, 0.14), transparent 64%),
-    radial-gradient(58% 26% at 86% 28%, rgba(52, 211, 153, 0.12), transparent 64%),
-    radial-gradient(66% 26% at 20% 56%, rgba(129, 140, 248, 0.16), transparent 66%),
-    radial-gradient(60% 24% at 82% 76%, rgba(56, 189, 248, 0.13), transparent 66%),
-    radial-gradient(54% 22% at 50% 96%, rgba(99, 102, 241, 0.14), transparent 70%),
-    radial-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px);
-  background-size:
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    28px 28px;
-  background-position: 0 0;
+    radial-gradient(56% 18% at 50% 0%, rgba(52, 211, 153, 0.055), transparent 68%),
+    radial-gradient(48% 16% at 88% 36%, rgba(56, 189, 248, 0.045), transparent 68%),
+    radial-gradient(46% 16% at 12% 68%, rgba(52, 211, 153, 0.04), transparent 68%);
 }
 
 .tt-home-root.tt-home-light .tt-workbench-canvas {
   background-image:
-    radial-gradient(64% 24% at 14% 12%, rgba(14, 165, 233, 0.08), transparent 64%),
-    radial-gradient(58% 26% at 86% 28%, rgba(16, 185, 129, 0.07), transparent 64%),
-    radial-gradient(66% 26% at 20% 56%, rgba(99, 102, 241, 0.09), transparent 66%),
-    radial-gradient(60% 24% at 82% 76%, rgba(14, 165, 233, 0.08), transparent 66%),
-    radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
-  background-size:
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    28px 28px;
+    radial-gradient(56% 18% at 50% 0%, rgba(16, 185, 129, 0.045), transparent 68%),
+    radial-gradient(48% 16% at 88% 36%, rgba(14, 165, 233, 0.04), transparent 68%);
 }
 
-/* Shared Glass Panel Primitives (Crisp layered translucency without excessive compositor overhead) */
+/* Machined Obsidian Architectural Shell & Cards */
+.tt-home-root .tt-stage-shell {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid var(--tt-glass-border);
+  background-color: var(--tt-surface);
+  box-shadow:
+    0 24px 72px -32px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.tt-home-root.tt-home-light .tt-stage-shell {
+  box-shadow: 0 20px 54px -32px rgba(15, 23, 42, 0.12);
+}
+
 .tt-home-root .tt-glass-card {
   position: relative;
-  border-radius: 18px;
+  border-radius: 16px;
   border: 1px solid var(--tt-glass-border);
   background: var(--tt-glass-bg);
   box-shadow:
-    0 20px 54px -26px rgba(0, 0, 0, 0.58),
-    inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  transition: border-color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+    0 18px 44px -26px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .tt-home-root .tt-glass-card:hover {
@@ -115,9 +111,7 @@
 }
 
 .tt-home-root.tt-home-light .tt-glass-card {
-  box-shadow:
-    0 16px 40px -24px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  box-shadow: 0 14px 36px -24px rgba(15, 23, 42, 0.1);
 }
 
 /* Edge-to-edge full-width shell for header & footer */
@@ -136,15 +130,15 @@
 
 @media (min-width: 1280px) {
   .tt-home-root .tt-full-bar {
-    padding-left: 44px;
-    padding-right: 44px;
+    padding-left: 48px;
+    padding-right: 48px;
   }
 }
 
 /* Balanced content container for workbench sections */
 .tt-home-root .tt-container {
   width: 100%;
-  max-width: 1280px;
+  max-width: 1320px;
   margin-left: auto;
   margin-right: auto;
   padding-left: 20px;
@@ -160,39 +154,51 @@
 
 @media (min-width: 1280px) {
   .tt-home-root .tt-container {
-    padding-left: 40px;
-    padding-right: 40px;
+    padding-left: 44px;
+    padding-right: 44px;
   }
 }
 
 .tt-home-root .tt-section {
   position: relative;
-  padding-top: 76px;
-  padding-bottom: 76px;
+  padding-top: 72px;
+  padding-bottom: 72px;
   border-top: 1px solid var(--tt-line-soft);
 }
 
 @media (min-width: 1024px) {
   .tt-home-root .tt-section {
-    padding-top: 96px;
-    padding-bottom: 96px;
+    padding-top: 92px;
+    padding-bottom: 92px;
   }
 }
 
 .tt-home-root .tt-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--tt-ink-faint);
+  color: var(--tt-accent-mint);
+}
+
+.tt-home-root .tt-eyebrow::before {
+  content: '';
+  display: inline-block;
+  width: 20px;
+  height: 1.5px;
+  background: currentColor;
+  opacity: 0.78;
 }
 
 .tt-home-root .tt-h2 {
-  font-size: clamp(24px, 2.7vw, 34px);
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.028em;
+  font-size: clamp(26px, 3vw, 38px);
+  font-weight: 650;
+  line-height: 1.16;
+  letter-spacing: -0.03em;
   color: var(--tt-ink);
   text-wrap: balance;
 }
@@ -206,7 +212,7 @@
 }
 
 .tt-home-root .tt-lead {
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.7;
   color: var(--tt-ink-muted);
 }
@@ -217,20 +223,24 @@
   color: var(--tt-ink-muted);
 }
 
+.tt-home-root .tt-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .tt-home-root .tt-btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 41px;
-  padding: 0 21px;
+  height: 42px;
+  padding: 0 22px;
   border-radius: 999px;
   background-color: var(--tt-btn-bg);
   color: var(--tt-btn-fg);
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
   transition: opacity 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
 }
 
@@ -248,8 +258,8 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 41px;
-  padding: 0 19px;
+  height: 42px;
+  padding: 0 20px;
   border-radius: 999px;
   border: 1px solid var(--tt-line-strong);
   background: var(--tt-surface-subtle);

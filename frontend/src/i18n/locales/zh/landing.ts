@@ -114,19 +114,108 @@ export default {
     },
     ttai: {
       nav: {
-        studios: '聚合工坊',
+        pipeline: '全流程',
+        models: '模型系列',
+        cases: '作品案例',
         library: '灵感实测库',
         cli: 'AI CLI',
         team: '团队协作',
-        models: '模型矩阵',
         keyUsage: 'Key 用量查询',
         toggleUiNext: '体验新版',
         toggleUiClassic: '切回旧版'
       },
+      pipeline: {
+        eyebrow: 'END-TO-END WORKFLOW · 全流程打通',
+        title: '不止接口聚合，是一条完整打通的 AI 制片管线',
+        desc: '从爆款拆解、角色定妆、多模型生图出片到音色配乐与自动化漫剧，节点间数据直通。',
+        trackAria: '切换全流程制片阶段',
+        evolving: '演进中',
+        upcomingNote: '全自动漫剧流水线测试演进中',
+        s1: {
+          short: '爆款拆解',
+          title: '导入参考短片，秒级拆解逐镜脚本与钩子',
+          tagline: '自动提炼开场 3 秒结构、镜头景别与运镜提示词，一键送入无限画布或 CLI 复刻。',
+          chain: '参考原片 → 逐镜拆解 → 可编辑分镜脚本',
+          cta: '进入爆款拆解'
+        },
+        s2: {
+          short: '画布 & 定妆',
+          title: '无限画布多节点编排，锁定角色三视图与画风',
+          tagline: 'GPT Image、Gemini Image 与 Seedream 同台出图，角色卡跨镜头保持外貌与服装一致。',
+          chain: '分镜脚本 → 角色定妆图 → 一致性首尾帧',
+          cta: '打开无限画布'
+        },
+        s3: {
+          short: '影视视频',
+          title: '多引擎影视视频协同，480p 试片到 4K 正片直出',
+          tagline: 'Seedance 2.6、可灵 4.5 与通义万相 3.0 按需调度，精准绑定首尾帧与物理运镜。',
+          chain: '定妆关键帧 → 动态视频渲染 → 1080p/4K 成片',
+          cta: '进入视频工坊'
+        },
+        s4: {
+          short: '数字人 & 声乐',
+          title: '五档数字人精准对口型，配齐克隆音色与原创 BGM',
+          tagline: '¥0.50 复刻专属声线、5–180 秒棚拍级口播直出，再由 Suno V6.1 一键配原创配乐。',
+          chain: '克隆音色 → TTS 念白 → 数字人 + Suno BGM',
+          cta: '进入数字人工坊'
+        },
+        s5: {
+          short: '漫剧 & CLI',
+          title: '全自动 AI 漫剧流水线 & TTAPI CLI 批量渲染',
+          tagline: '角色卡与固定声纹驱动整集漫剧全自动生产（内测演进中），并已开放 CLI 脚本批产。',
+          chain: '剧本 → 角色锁定 → 多镜成片 → 全自动混音导出',
+          cta: '查看角色与资产库'
+        }
+      },
+      seriesGallery: {
+        eyebrow: 'MODEL SERIES · 旗舰模型系列',
+        title: '旗舰模型系列与实时定价',
+        desc: '点击任意系列卡片进入独立详情页，实时试算 480p–4K / 1K–4K 单价并一键复制模型 ID。',
+        filterAria: '按模态筛选模型系列',
+        tabs: {
+          featured: '精选旗舰',
+          video: '影视视频',
+          digitalHuman: '数字人',
+          image: '多模型生图',
+          chat: '大语言模型',
+          audio: '声音与配乐'
+        }
+      },
+      cases: {
+        eyebrow: 'SHOWREEL CASES · 全流程作品展映',
+        title: '用真实流动的画面说话，持续扩充全流程案例',
+        desc: '每个成片都标明背后打通的模型链条，点击模型标签直达该系列详情页。',
+        upcomingPill: '漫剧全自动化 · 即将上线',
+        trySimilar: '创作同款',
+        comic: {
+          cat: 'AI 全自动漫剧演示',
+          title: '《雨夜剑客》剧场版质感连续分镜'
+        },
+        presenter: {
+          cat: '棚拍数字人口播',
+          title: '蓝调建筑片场 · 创意总监口播正片'
+        },
+        auto: {
+          cat: '汽车商业大片',
+          title: '天空之镜盐湖 · 4K 概念超跑 TVC'
+        },
+        luxury: {
+          cat: '高定奢品微距',
+          title: '琥珀香水瓶 · 黄金焦散水波光影'
+        },
+        arch: {
+          cat: '文旅建筑短片',
+          title: '地中海暖石回廊 · 镜面水池运镜'
+        },
+        product: {
+          cat: '工业产品广告',
+          title: '拉丝钛金属耳机 · 逆光玻璃中庭'
+        }
+      },
       library: {
         eyebrow: 'INSPIRATION LIBRARY',
         title: '实测设计 Skill 与爆款案例库',
-        desc: '涵盖 60fps ON/OFF 设计 Skill 实测、爆款短视频广告原片与 App 商店页拆解，看中即可一键灌入生图/视频工坊或发给 AI CLI 复刻。',
+        desc: '60fps ON/OFF 设计 Skill 实测、爆款短视频原片与商店页拆解，看中即刻复刻。',
         ctaAuthed: '浏览全部',
         ctaGuest: '浏览全部',
         statSkills: '实测设计 Skill',
@@ -139,57 +228,66 @@ export default {
         statGuidesSub: '选品、投放与视觉手册'
       },
       hero: {
-        kicker: 'TTAPI · 全聚合 AI 工作台',
-        titleLine1: '全模态 AI 创作与终端工作台',
-        titleLine2: '网页工坊 · 原生 TTAPI CLI · 团队公账',
-        subtitle: '一套余额直连无限画布、影视视频、数字人口播、多模型生图、声纹配乐、原生 TTAPI CLI 与团队协作',
+        kicker: 'TTAPI · END-TO-END AI STUDIO',
+        ambientReelTag: 'LIVE SHOWREEL · 全模态电影展映',
+        reelSwitcherLabel: '切换实时片源',
+        backToShowreel: '返回综合展映',
+        titleLine1: '从剧本到成片，',
+        titleLine2: '全流程 AI 影像引擎',
+        subtitle: '打通大模型、多模型生图、Seedance 影视视频、五档数字人与音色配乐——同一套余额，网页直出与 /v1 网关无缝协同。',
+        primaryCta: '立即开始创作',
+        modelsCta: '探索模型系列',
+        rateVideo: 'Seedance 2.6 · ¥0.18/s 起',
+        rateCanvas: '全自动漫剧 · 角色卡驱动',
+        rateImage: '五档数字人 · ¥0.12/s 起',
+        rateCli: 'GPT / DeepSeek · 0.2× 起',
         cliCta: '接入 AI CLI',
         secondaryCta: '浏览模型广场',
         statusCta: '实时节点状态',
         dockAria: '切换精选视频案例',
         filmstripAria: '切换核心场景预览',
         showcaseBadge: 'Seedance 2.6 · 实测案例',
-        caseProductTitle: '声学科技产品广告',
-        caseProductSub: 'Seedance 2.6 · 光学玻璃与拉丝钛金属运镜',
-        caseCinemaTitle: '海滨建筑影视短片',
-        caseCinemaSub: '无限画布 · AI 导演分镜与黄金时刻调色',
-        caseLuxuryTitle: '奢品微距波光 TVC',
-        caseLuxurySub: '多模型生图与图生视频 · 焦散水波与慢动作',
-        caseAutoTitle: '天空之镜概念跑车',
-        caseAutoSub: 'TTAPI CLI · 终端一句指令驱动批量成片'
+        caseProductTitle: '概念超跑盐湖广告',
+        caseProductSub: 'Seedance 2.6 · 4K 镜面流体运镜',
+        caseCinemaTitle: '雨夜未来都市漫剧',
+        caseCinemaSub: 'AI 漫剧 · 剧本到连续分镜自动演进',
+        caseLuxuryTitle: '蓝调片场数字人口播',
+        caseLuxurySub: '五档数字人 · 原生 1080p 自然手势',
+        caseAutoTitle: '奢品微距与 CLI 批产',
+        caseAutoSub: 'TTAPI CLI · 一句指令自动化成片'
       },
       scenes: {
         cli: {
-          tab: 'AI CLI 工作台',
+          tab: 'CLI 批产',
           title: 'TTAPI CLI 全聚合工作台',
           subtitle: '直读本机素材 · 实时报价 · 批量成片',
-          prompt: '「发给 Claude Code / Codex / Cursor：用 TTAPI CLI 读取本机素材，先报 Seedance 2.5 与配音实时价格，确认后生成 3 镜短片并导出 MP4」',
+          prompt: '「发给 Claude Code / Codex / Cursor：用 TTAPI CLI 读取本机素材，先报 Seedance 2.6 与配音实时价格，确认后生成 3 镜短片并导出 MP4」',
           hint: '浏览器或 Linux 短码一次授权，零静态 API Key，支持个人与团队公账结算，随时一键撤销',
           cta: '配置 AI CLI'
         },
         canvas: {
-          tab: '无限画布',
-          title: '无限创意画布与 AI 导演',
-          subtitle: '剧本分镜到云端 MP4 一体化编排',
-          prompt: '「黄金时刻海滨清水混凝土建筑与无边镜面水池，低空缓推运镜，电影暖光调色并配乐成片」',
-          hint: '节点式编排让画面、声纹与配乐在同一画布协作，网页精细调整与云端导出无缝衔接',
+          tab: 'AI 漫剧',
+          title: '无限创意画布与全自动漫剧',
+          subtitle: '剧本分镜到角色一致成片',
+          prompt: '「新海诚光影与赛博雨夜未来都市，银发剑客立于雨湿天台远眺金色云海，电影缓推环绕运镜」',
+          hint: '节点式编排串联角色定妆、多镜动态与配乐，漫剧全自动化流水线持续演进中',
           cta: '打开无限画布'
         },
         video: {
-          tab: 'AI 视频',
+          tab: '影视视频',
           title: '影视级视频工作台',
-          subtitle: '首尾帧绑定与会话级镜头管理',
-          prompt: '「银色拉丝钛金属耳机悬浮于阳光玻璃中庭，柔光逆光漫反射，慢速环绕商业电影运镜」',
-          hint: '支持网页会话连续调整镜头，或经 TTAPI CLI 先看 720p / 1080p 实时报价再批量出片',
+          subtitle: 'Seedance 2.6 · 可灵 4.5 · 万相 3.0',
+          prompt: '「镜面盐湖暮色霞光，银灰概念超跑贴水疾驰，电影宽银幕低机位跟拍」',
+          hint: '按 480p / 720p / 1080p / 4K 透明按秒实付，首尾帧精准锁定',
           cta: '进入视频工坊'
         },
         image: {
-          tab: '多模型生图',
-          title: '多模型生图与高清超分',
-          subtitle: '批量分镜、中文海报与连续改图',
-          prompt: '「琥珀色玻璃香水瓶微距静物，水面焦散光斑缓慢流动，清澈水滴慢动作坠落，奢品商业光影」',
-          hint: '聚合 GPT Image 2.6、Gemini Image、Seedream 与万相，支持高清超分与批量分镜任务',
-          cta: '进入生图工坊'
+          tab: '高定数字人',
+          title: '五档棚拍级数字人口播',
+          subtitle: '5–180 秒精准对口型与自然手势',
+          prompt: '「蓝调混凝土电影片场，暖色主光勾勒轮廓，自然口播与细腻手势表达」',
+          hint: 'Echo 至 Aria 五档覆盖原片无损换嘴到原生 1080p 单图直出',
+          cta: '进入数字人工坊'
         },
         audio: {
           tab: '配音与配乐',

@@ -114,19 +114,108 @@ export default {
     },
     ttai: {
       nav: {
-        studios: 'Studios',
+        pipeline: 'Pipeline',
+        models: 'Models',
+        cases: 'Showreel',
         library: 'Library',
         cli: 'AI CLI',
         team: 'Teams',
-        models: 'Models',
         keyUsage: 'Key Usage',
         toggleUiNext: 'Try New UI',
         toggleUiClassic: 'Classic UI'
       },
+      pipeline: {
+        eyebrow: 'END-TO-END WORKFLOW',
+        title: 'Beyond API Relay — One Connected AI Production Pipeline',
+        desc: 'From viral breakdown and character sheets to cinema video, lip-sync presenters and automated comic drama.',
+        trackAria: 'Select production pipeline stage',
+        evolving: 'Evolving',
+        upcomingNote: 'Automated comic-drama pipeline in active testing',
+        s1: {
+          short: 'Breakdown',
+          title: 'Drop any reference clip to extract shot-by-shot scripts',
+          tagline: 'Dissects opening hooks, framing and camera cues, ready to send straight to Canvas or CLI.',
+          chain: 'Reference Video → Shot Teardown → Editable Storyboard',
+          cta: 'Open Breakdown'
+        },
+        s2: {
+          short: 'Canvas & Cast',
+          title: 'Orchestrate nodes on Infinite Canvas and lock character sheets',
+          tagline: 'Run GPT Image, Gemini Image and Seedream side by side to keep cast & lighting consistent.',
+          chain: 'Storyboard → Character Lock → Start & End Keyframes',
+          cta: 'Open Infinite Canvas'
+        },
+        s3: {
+          short: 'Cinema Video',
+          title: 'Multi-engine video generation from 480p drafts to 4K masters',
+          tagline: 'Dispatch Seedance 2.6, Kling 4.5 and Wan 3.0 with first/last-frame lock and fluid physics.',
+          chain: 'Keyframes → Multi-Model Motion → 1080p / 4K Cut',
+          cta: 'Open Video Studio'
+        },
+        s4: {
+          short: 'Avatar & Score',
+          title: '5-tier digital human lip-sync, voice cloning & Suno BGM',
+          tagline: 'Clone custom character voices for ¥0.50, render 5–180s studio presenters, and score with Suno V6.1.',
+          chain: 'Voice Clone → TTS Dialogue → Lip-Sync + Suno BGM',
+          cta: 'Open Digital Human'
+        },
+        s5: {
+          short: 'Drama & CLI',
+          title: 'Automated AI Comic Drama & TTAPI CLI Batch Rendering',
+          tagline: 'Character cards and bound voices power automated episode production (in testing), plus live CLI automation.',
+          chain: 'Script → Cast Lock → Multi-Shot Film → Automated Export',
+          cta: 'Open Asset Vault'
+        }
+      },
+      seriesGallery: {
+        eyebrow: 'MODEL SERIES',
+        title: 'Model Series & Live Resolution Pricing',
+        desc: 'Open any model series page to estimate 480p–4K or 1K–4K tariffs live and copy ready-to-run IDs.',
+        filterAria: 'Filter model series by modality',
+        tabs: {
+          featured: 'Featured',
+          video: 'Video',
+          digitalHuman: 'Digital Human',
+          image: 'Image',
+          chat: 'LLMs',
+          audio: 'Audio & BGM'
+        }
+      },
+      cases: {
+        eyebrow: 'SHOWREEL CASES',
+        title: 'Built with Moving Footage — Ready for Expanding Showcases',
+        desc: 'Every featured piece reveals its connected model chain; click any model tag to open its series detail page.',
+        upcomingPill: 'Automated Comic Drama · Coming Soon',
+        trySimilar: 'Create Similar',
+        comic: {
+          cat: 'AI Comic Drama Pipeline',
+          title: 'Rainy Metropolis Swordsman — Theatrical Storyboard'
+        },
+        presenter: {
+          cat: 'Studio Digital Human',
+          title: 'Blue-Hour Film Studio · Creative Director Keynote'
+        },
+        auto: {
+          cat: 'Automotive Commercial',
+          title: 'Mirror Salt-Flat · 4K Concept Hypercar TVC'
+        },
+        luxury: {
+          cat: 'Luxury Macro Cinema',
+          title: 'Amber Flacon · Golden Water Caustic Study'
+        },
+        arch: {
+          cat: 'Architectural Short',
+          title: 'Mediterranean Stone Pavilion · Infinity Pool Glide'
+        },
+        product: {
+          cat: 'Industrial Product Film',
+          title: 'Brushed Titanium Acoustics · Glass Atrium Orbit'
+        }
+      },
       library: {
         eyebrow: 'INSPIRATION LIBRARY',
         title: 'Tested Design Skills, Viral Ads & ASO Gallery',
-        desc: 'Browse 60fps ON/OFF design skill tests, viral video ad breakdowns, and App Store screens, then send any reference straight into Image/Video Studio or AI CLI.',
+        desc: 'Live 60fps ON/OFF skill previews, viral video teardowns and App Store screens ready to remix.',
         ctaAuthed: 'Browse All',
         ctaGuest: 'Browse All',
         statSkills: 'Tested Skills',
@@ -139,57 +228,66 @@ export default {
         statGuidesSub: 'Visual & creative teardowns'
       },
       hero: {
-        kicker: 'TTAPI · UNIFIED AI WORKBENCH',
-        titleLine1: 'All-in-One AI Studio & CLI Workbench',
-        titleLine2: 'Web Studios · Native CLI · Team Wallets',
-        subtitle: 'One unified balance across Infinite Canvas, Video, Digital Human, Image Studios, Voice & BGM, TTAPI CLI, and Teams',
+        kicker: 'TTAPI · END-TO-END AI STUDIO',
+        ambientReelTag: 'LIVE SHOWREEL · MULTIMODAL CINEMA',
+        reelSwitcherLabel: 'Switch Live Reel',
+        backToShowreel: 'Back to Showreel',
+        titleLine1: 'From Script to Screen,',
+        titleLine2: 'End-to-End AI Cinema Engine',
+        subtitle: 'Unifying LLMs, Image, Seedance Video, 5-tier Digital Humans and original audio—one balance across web studios and /v1 APIs.',
+        primaryCta: 'Start Creating',
+        modelsCta: 'Explore Model Series',
+        rateVideo: 'Seedance 2.6 · From ¥0.18/s',
+        rateCanvas: 'AI Comic Drama · Cast Locked',
+        rateImage: '5-Tier Avatar · From ¥0.12/s',
+        rateCli: 'GPT / DeepSeek · From 0.2×',
         cliCta: 'Connect AI CLI',
         secondaryCta: 'Explore Model Plaza',
         statusCta: 'Live Node Status',
         dockAria: 'Switch showcase video cases',
         filmstripAria: 'Switch core capability previews',
         showcaseBadge: 'Seedance 2.6 · Showcase Reel',
-        caseProductTitle: 'Acoustic Tech Commercial',
-        caseProductSub: 'Seedance 2.6 · Smoked glass & brushed titanium orbit',
-        caseCinemaTitle: 'Coastal Architecture Film',
-        caseCinemaSub: 'Infinite Canvas · AI Director golden-hour aerial',
-        caseLuxuryTitle: 'Luxury Caustic TVC',
-        caseLuxurySub: 'Image-to-Video · Amber glass & water ripples',
-        caseAutoTitle: 'Salt-Flat Concept Coupe',
-        caseAutoSub: 'TTAPI CLI · One-prompt automated batch render'
+        caseProductTitle: 'Salt-Flat Concept Hypercar',
+        caseProductSub: 'Seedance 2.6 · 4K mirror-surface glide',
+        caseCinemaTitle: 'Twilight Rain Anime Drama',
+        caseCinemaSub: 'AI Comic Drama · Script-to-storyboard pipeline',
+        caseLuxuryTitle: 'Blue-Hour Studio Presenter',
+        caseLuxurySub: '5-Tier Digital Human · Native 1080p gestures',
+        caseAutoTitle: 'Luxury Macro & CLI Batch',
+        caseAutoSub: 'TTAPI CLI · One-command automated render'
       },
       scenes: {
         cli: {
-          tab: 'AI CLI Workbench',
+          tab: 'CLI Batch',
           title: 'TTAPI CLI Agent Workbench',
           subtitle: 'Local assets · Live quotes · Batch production',
-          prompt: '"Tell Claude Code, Codex, or Cursor: use TTAPI CLI to read local files, quote Seedance 2.5 + TTS rates first, then render 3 clips and export MP4"',
+          prompt: '"Tell Claude Code, Codex, or Cursor: use TTAPI CLI to read local files, quote Seedance 2.6 + TTS rates first, then render 3 clips and export MP4"',
           hint: 'One-click browser or Linux device-code auth with zero static API keys, supporting personal and team wallets',
           cta: 'Set Up AI CLI'
         },
         canvas: {
-          tab: 'Infinite Canvas',
-          title: 'Infinite Canvas & AI Director',
-          subtitle: 'Node workflow from script to cloud MP4 export',
-          prompt: '"Golden-hour coastal concrete pavilion and infinity mirror pool, low aerial push-in with warm cinema grade and score"',
-          hint: 'Orchestrate visuals, narration, and music on a single node graph with cloud timeline rendering',
+          tab: 'AI Drama',
+          title: 'Infinite Canvas & Automated Comic Drama',
+          subtitle: 'Script to cast-consistent animated episodes',
+          prompt: '"Neo-noir twilight metropolis in Makoto Shinkai light, lone silver-haired swordsman on a rain-slicked rooftop overlooking golden clouds"',
+          hint: 'Orchestrate character cards, multi-shot video and voiceover on one graph with full automation evolving',
           cta: 'Open Infinite Canvas'
         },
         video: {
-          tab: 'AI Video',
+          tab: 'Cinema Video',
           title: 'Cinematic Video Studio',
-          subtitle: 'First/last-frame locking & session storyboard control',
-          prompt: '"Brushed titanium headphones floating in a sunlit architectural glass atrium, soft rim light and slow commercial orbit"',
-          hint: 'Iterate shot-by-shot in the web studio, or let TTAPI CLI quote live 720p/1080p rates before batch rendering',
+          subtitle: 'Seedance 2.6 · Kling 4.5 · Wan 3.0',
+          prompt: '"Silver concept hypercar gliding over twilight mirror salt flats, low anamorphic tracking shot"',
+          hint: 'Transparent per-second tiers across 480p / 720p / 1080p / 4K with start & end frame lock',
           cta: 'Open Video Studio'
         },
         image: {
-          tab: 'Multi-Model Image',
-          title: 'Image Studio & Upscale',
-          subtitle: 'Batch storyboards, crisp posters & iterative edits',
-          prompt: '"Macro amber glass perfume flacon with golden water caustics and slow-motion droplet ripples in commercial studio light"',
-          hint: 'Unifies GPT Image 2.6, Gemini Image, Seedream, and Wanx with multi-model comparison and HD upscaling',
-          cta: 'Open Image Studio'
+          tab: 'Digital Human',
+          title: '5-Tier Studio Digital Humans',
+          subtitle: '5–180s precision lip-sync & natural gestures',
+          prompt: '"Architectural obsidian film studio at blue hour, warm tungsten key light, poised director delivering keynote"',
+          hint: 'From lossless Echo to native 1080p gesture-directed Nova & Aria',
+          cta: 'Open Digital Human'
         },
         audio: {
           tab: 'Voice & BGM',

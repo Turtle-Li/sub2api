@@ -154,6 +154,8 @@ jobs:
             BUILD_GOMAXPROCS=4
             BUILD_GO_PARALLELISM=4
             BUILD_GO_MEMORY_LIMIT=6GiB
+            VITE_HOME_SHOWCASE_CDN_BASE=${{ vars.VITE_HOME_SHOWCASE_CDN_BASE }}
+            VITE_MEDIA_CDN_BASE=${{ vars.VITE_MEDIA_CDN_BASE }}
             COMMIT=${{ steps.metadata.outputs.commit }}
             VERSION=${{ steps.metadata.outputs.version }}
             DATE=${{ steps.metadata.outputs.build_date }}

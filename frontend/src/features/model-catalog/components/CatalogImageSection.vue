@@ -155,9 +155,19 @@
             {{ model.aspect_ratios.slice(0, 4).join(' · ') }}
           </span>
         </div>
-        <span class="shrink-0 text-gray-400 dark:text-zinc-500">
-          {{ vendorLabel(model.vendor, isEn) }}
-        </span>
+        <div class="flex shrink-0 items-center gap-2.5">
+          <span class="text-gray-400 dark:text-zinc-500">
+            {{ vendorLabel(model.vendor, isEn) }}
+          </span>
+          <router-link
+            :to="{ path: `/model-plaza/series/${resolveSeriesSlugForImageModel(model)}`, query: { model: model.id } }"
+            data-testid="catalog-series-detail-link"
+            class="inline-flex items-center gap-1 font-medium text-gray-700 transition-colors hover:text-emerald-600 dark:text-zinc-300 dark:hover:text-emerald-300"
+          >
+            <span>{{ isEn ? 'Series Details' : '系列详情' }}</span>
+            <span aria-hidden="true">→</span>
+          </router-link>
+        </div>
       </div>
     </article>
   </div>
@@ -167,6 +177,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PublicImageModel } from '../api'
+import { resolveSeriesSlugForImageModel } from '../series'
 import {
   formatCatalogMoney,
   formatMoneyRange,

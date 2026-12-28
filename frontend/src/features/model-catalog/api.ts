@@ -158,11 +158,46 @@ export interface PublicModelCatalog {
   }
 }
 
+const CATALOG_CACHE_TTL_MS = 60_000
+let cachedCatalog: PublicModelCatalog | null = null
+let cachedAt = 0
+let inflightCatalog: Promise<PublicModelCatalog> | null = null
+
+export function clearPublicModelCatalogCache(): void {
+  cachedCatalog = null
+  cachedAt = 0
+  inflightCatalog = null
+}
+
 export async function getPublicModelCatalog(options?: {
   signal?: AbortSignal
+  force?: boolean
 }): Promise<PublicModelCatalog> {
-  const { data } = await apiClient.get<PublicModelCatalog>('/catalog', {
-    signal: options?.signal,
-  })
-  return data
+  const skipCache = Boolean(options?.force) || import.meta.env.MODE === 'test'
+  if (!skipCache && cachedCatalog && Date.now() - cachedAt < CATALOG_CACHE_TTL_MS) {
+    return cachedCatalog
+  }
+  if (!skipCache && inflightCatalog) {
+    return inflightCatalog
+  }
+  const req = apiClient
+    .get<PublicModelCatalog>('/catalog', {
+      signal: options?.signal,
+    })
+    .then(({ data }) => {
+      if (!skipCache) {
+        cachedCatalog = data
+        cachedAt = Date.now()
+      }
+      return data
+    })
+    .finally(() => {
+      if (inflightCatalog === req) {
+        inflightCatalog = null
+      }
+    })
+  if (!skipCache) {
+    inflightCatalog = req
+  }
+  return req
 }
