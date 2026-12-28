@@ -132,3 +132,62 @@ func TestWebDirectorCatalogFallbackWhenWalletUnconfigured(t *testing.T) {
 	require.Equal(t, "playground", body.Data.Mode)
 	require.True(t, body.Data.Enabled)
 }
+
+func TestPlaygroundWalletCatalogFallbackWhenUnconfigured(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	gw := &OpenAIGatewayHandler{
+		cfg: &config.Config{
+			Gateway: config.GatewayConfig{
+				PlaygroundEnabled: true,
+			},
+		},
+	}
+	r.GET("/playground/wallet/catalog", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	}, gw.PlaygroundWalletCatalog(nil))
+
+	req := httptest.NewRequest(http.MethodGet, "/playground/wallet/catalog", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body struct {
+		Code int `json:"code"`
+		Data struct {
+			Enabled             bool   `json:"enabled"`
+			FundingSource       string `json:"funding_source"`
+			BonusBalanceAllowed bool   `json:"bonus_balance_allowed"`
+			Models              []any  `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.False(t, body.Data.Enabled)
+	require.Equal(t, "permanent_balance_only", body.Data.FundingSource)
+	require.False(t, body.Data.BonusBalanceAllowed)
+	require.Empty(t, body.Data.Models)
+}
+
+func TestPlaygroundWalletResponsesUnavailableWhenUnconfigured(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	gw := &OpenAIGatewayHandler{
+		cfg: &config.Config{
+			Gateway: config.GatewayConfig{
+				PlaygroundEnabled: true,
+			},
+		},
+	}
+	r.POST("/playground/wallet/v1/responses", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	}, gw.PlaygroundWalletResponses(nil))
+
+	req := httptest.NewRequest(http.MethodPost, "/playground/wallet/v1/responses", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Contains(t, rec.Body.String(), "WALLET_UNAVAILABLE")
+}

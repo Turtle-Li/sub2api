@@ -3,6 +3,10 @@
     <PlaygroundWorkspace
       v-if="auth.isAuthenticated && auth.user && !sessionChanged"
       :key="auth.user.id"
+      :initial-tab="initialLabTab"
+      :initial-rail-mode="initialRailMode"
+      :initial-library-ref="initialLibraryRef"
+      :open-params-on-mount="openParamsOnMount"
     />
     <div
       v-else
@@ -15,21 +19,51 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import type { LibraryTab } from '@/api/library'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PlaygroundWorkspace from '@/features/playground/components/PlaygroundWorkspace.vue'
 import { usePlaygroundStore } from '@/features/playground/usePlaygroundStore'
-import type { PlaygroundMode } from '@/features/playground/types'
+import type { PlaygroundLabTab, PlaygroundMode } from '@/features/playground/types'
 import { useAuthStore } from '@/stores/auth'
+
+const VALID_LIBRARY_TABS = new Set<LibraryTab>(['skills', 'ads', 'aso', 'playbooks', 'directions'])
 
 const { t } = useI18n()
 const auth = useAuthStore()
 const route = useRoute()
 const store = usePlaygroundStore()
 const sessionChanged = ref(false)
+
+const initialLabTab = computed<PlaygroundLabTab>(() => {
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.toLowerCase().trim() : ''
+  if (rawTab === 'arena' || route.query.mode === 'compare') return 'arena'
+  return 'studio'
+})
+
+const initialRailMode = computed<'compose' | 'library'>(() => {
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.toLowerCase().trim() : ''
+  return rawTab === 'library' ? 'library' : 'compose'
+})
+
+const openParamsOnMount = computed(() => {
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.toLowerCase().trim() : ''
+  return rawTab === 'workbench'
+})
+
+const initialLibraryRef = computed<{ tab: LibraryTab; id: string } | null>(() => {
+  const rawTab =
+    typeof route.query.library_tab === 'string' ? route.query.library_tab.toLowerCase().trim() : ''
+  const rawId =
+    typeof route.query.library_id === 'string' ? route.query.library_id.trim() : ''
+  if (rawId && VALID_LIBRARY_TABS.has(rawTab as LibraryTab)) {
+    return { tab: rawTab as LibraryTab, id: rawId }
+  }
+  return null
+})
 
 function parseDeepLink() {
   const rawGroupId = Number(route.query.groupId)
@@ -39,7 +73,7 @@ function parseDeepLink() {
       ? route.query.model.trim()
       : null
   const mode: PlaygroundMode | undefined =
-    route.query.mode === 'compare' ? 'compare' : undefined
+    route.query.mode === 'compare' || route.query.tab === 'arena' ? 'compare' : undefined
   return { groupId, modelName, mode }
 }
 

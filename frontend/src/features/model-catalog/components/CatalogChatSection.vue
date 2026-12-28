@@ -132,6 +132,16 @@
               <span>{{ isEn ? 'Series Details' : '系列详情' }}</span>
               <span aria-hidden="true">→</span>
             </router-link>
+            <router-link
+              v-if="canTryInLab(model)"
+              :to="labDeepLink(model)"
+              data-testid="catalog-chat-try-btn"
+              class="inline-flex items-center gap-1 rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-medium text-teal-700 transition-colors hover:border-teal-500/60 hover:bg-teal-500/20 dark:border-teal-400/30 dark:bg-teal-500/12 dark:text-teal-300 dark:hover:bg-teal-500/22"
+              :title="isEn ? `Test ${model.id} in AI Lab` : `前往 AI 实验室实测 ${model.id}`"
+            >
+              <span>{{ isEn ? 'Test' : '实测' }}</span>
+              <span aria-hidden="true">↗</span>
+            </router-link>
           </div>
         </div>
       </article>
@@ -195,7 +205,7 @@
                 {{ formatOfficialSummary(model) || '—' }}
               </td>
               <td class="px-5 py-3.5 text-right align-middle">
-                <div class="inline-flex flex-wrap items-center justify-end gap-1">
+                <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
                   <button
                     v-for="ch in model.channels"
                     :key="ch.group_id"
@@ -210,6 +220,16 @@
                   >
                     {{ formatRateMultiplier(ch.rate_multiplier) }}x
                   </button>
+                  <router-link
+                    v-if="canTryInLab(model)"
+                    :to="labDeepLink(model)"
+                    data-testid="catalog-chat-table-try-btn"
+                    class="inline-flex items-center gap-0.5 rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[11px] font-medium text-teal-700 transition-colors hover:bg-teal-500/20 dark:border-teal-400/30 dark:text-teal-300"
+                    :title="isEn ? `Test ${model.id} in AI Lab` : `前往 AI 实验室实测 ${model.id}`"
+                  >
+                    <span>{{ isEn ? 'Test' : '实测' }}</span>
+                    <span aria-hidden="true">↗</span>
+                  </router-link>
                 </div>
               </td>
             </tr>
@@ -223,6 +243,8 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores/app'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import type { PublicChatChannel, PublicChatModel } from '../api'
 import { resolveSeriesSlugForChatModel } from '../series'
 import {
@@ -240,7 +262,11 @@ const props = defineProps<{
 }>()
 
 const { t, locale } = useI18n()
+const appStore = useAppStore()
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const playgroundEnabled = computed(() =>
+  resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.playground)
+)
 
 const selectedChannelByModel = reactive<Record<string, number>>({})
 
@@ -255,6 +281,21 @@ function activeChannel(model: PublicChatModel): PublicChatChannel {
     if (found) return found
   }
   return model.channels[0]
+}
+
+function canTryInLab(model: PublicChatModel): boolean {
+  return Boolean(playgroundEnabled.value && activeChannel(model)?.group_id)
+}
+
+function labDeepLink(model: PublicChatModel) {
+  const ch = activeChannel(model)
+  return {
+    path: '/playground',
+    query: {
+      groupId: String(ch.group_id),
+      model: model.id,
+    },
+  }
 }
 
 function formatChannelIO(ch: PublicChatChannel): string {

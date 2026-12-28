@@ -111,7 +111,7 @@ export default {
   nav: {
     audioStudio: "Audio Studio",
     mediaTools: "Media tools",
-    playground: "Playground",
+    playground: "AI Lab",
     creativeCanvas: "Creative Canvas",
     modelTrace: "Model Fingerprint",
     dispatchMonitor: "Dispatch Monitor",

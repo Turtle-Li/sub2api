@@ -218,6 +218,78 @@ func SelectCanvasDirectorLatestModels(groups []CanvasDirectorCatalogGroupRef) []
 	return out
 }
 
+// SortPlaygroundModelsLatestFirst returns model indices ordered with each
+// channel's latest flagship generation first (e.g. gpt-6.3-astra before
+// gpt-5.4, gemini-4-neon before gemini-3.1-pro, claude-sonnet-5-6
+// before claude-sonnet-4-6) while retaining every model in the slice.
+func SortPlaygroundModelsLatestFirst(platform string, names []string) []int {
+	if len(names) <= 1 {
+		out := make([]int, len(names))
+		for i := range names {
+			out[i] = i
+		}
+		return out
+	}
+
+	presentBase := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		if norm := normalizeCanvasDirectorModelName(raw); norm != "" {
+			presentBase[norm] = struct{}{}
+		}
+	}
+
+	type entry struct {
+		idx       int
+		info      canvasDirectorModelInfo
+		noise     bool
+		isAlias   bool
+	}
+	entries := make([]entry, len(names))
+	for i, raw := range names {
+		norm := normalizeCanvasDirectorModelName(raw)
+		entries[i] = entry{
+			idx:     i,
+			info:    parseCanvasDirectorModelInfo(raw, platform),
+			noise:   isCanvasDirectorNoiseModel(norm),
+			isAlias: hasCleanerCanvasDirectorSibling(norm, presentBase),
+		}
+	}
+
+	slices.SortFunc(entries, func(a, b entry) int {
+		if a.noise != b.noise {
+			if !a.noise {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(a.info.familyPriority, b.info.familyPriority); c != 0 {
+			return c
+		}
+		if c := compareCanvasDirectorGenerationDesc(a.info.generation, b.info.generation); c != 0 {
+			return c
+		}
+		if a.isAlias != b.isAlias {
+			if !a.isAlias {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(a.info.variantRank, b.info.variantRank); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.info.normalized, b.info.normalized); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.idx, b.idx)
+	})
+
+	out := make([]int, len(entries))
+	for i, e := range entries {
+		out[i] = e.idx
+	}
+	return out
+}
+
 func canvasDirectorGroupPriority(platform string, hasGPT bool, topModelFamilyPriority int) int {
 	p := strings.ToLower(strings.TrimSpace(platform))
 	switch {

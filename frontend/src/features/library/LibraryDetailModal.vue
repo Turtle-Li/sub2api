@@ -551,6 +551,8 @@
                     :key="target.key"
                     type="button"
                     class="lib-btn is-ghost"
+                    :class="{ 'is-playground': target.highlight }"
+                    :data-test="`handoff-${target.key}`"
                     @click="$emit('handoff-workbench', target.route)"
                   >
                     {{ target.label }}
@@ -627,8 +629,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import type { LibraryDetail } from '@/api/library'
 import { useClipboard } from '@/composables/useClipboard'
+import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import LibraryMedia from './LibraryMedia.vue'
 import {
   badgeDisplayLabel,
@@ -793,14 +797,26 @@ const activeDockButtonLabel = computed(() => {
 
 const workbenchButtons = computed(() => {
   const targets = props.detail?.handoff.workbench_targets ?? []
-  const map: Record<string, { route: string; label: string }> = {
+  const map: Record<string, { route: string; label: string; highlight?: boolean }> = {
     'image-studio': { route: '/image-studio', label: '生图工作台' },
     'video-studio': { route: '/video-studio', label: '视频工作台' },
     'creative-canvas': { route: '/creative-canvas', label: '无限创意画布' },
   }
-  return targets
-    .filter((key) => Boolean(map[key]))
-    .map((key) => ({ key, ...map[key] }))
+  const list: Array<{ key: string; route: string; label: string; highlight?: boolean }> = []
+  if (getActivePinia() && isFeatureFlagEnabled(FeatureFlags.playground)) {
+    list.push({
+      key: 'playground',
+      route: '/playground',
+      label: '✦ 网页工坊试跑',
+      highlight: true,
+    })
+  }
+  for (const key of targets) {
+    if (map[key]) {
+      list.push({ key, ...map[key] })
+    }
+  }
+  return list
 })
 
 function stripInlineMarkdown(text: string): string {
@@ -1810,6 +1826,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .lib-btn.is-ghost:hover {
   border-color: var(--us-accent, #a78bfa);
+}
+
+.lib-btn.is-ghost.is-playground {
+  border-color: rgba(45, 212, 191, 0.42);
+  background: rgba(45, 212, 191, 0.1);
+  color: #2dd4bf;
+  font-weight: 600;
+}
+
+.lib-btn.is-ghost.is-playground:hover {
+  border-color: rgba(45, 212, 191, 0.72);
+  background: rgba(45, 212, 191, 0.18);
+}
+
+:global([data-user-theme='light']) .lib-btn.is-ghost.is-playground {
+  border-color: rgba(13, 148, 136, 0.38);
+  background: rgba(13, 148, 136, 0.08);
+  color: #0f766e;
 }
 
 .lib-workbench-row {

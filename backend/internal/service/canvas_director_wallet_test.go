@@ -203,3 +203,19 @@ func TestParseDirectorOptimizeAndResponsesExtraction(t *testing.T) {
 	require.Equal(t, "resp_sse_1", id)
 	require.Equal(t, "你好导演", text)
 }
+
+func TestSortPlaygroundModelsLatestFirst(t *testing.T) {
+	gptNames := []string{"gpt-5.4", "gpt-5.4-mini", "gpt-6.2-sol", "gpt-6.3-astra"}
+	gptOrder := SortPlaygroundModelsLatestFirst(PlatformOpenAI, gptNames)
+	require.Equal(t, "gpt-6.3-astra", gptNames[gptOrder[0]])
+	require.Equal(t, "gpt-6.2-sol", gptNames[gptOrder[1]])
+
+	geminiNeonNames := []string{"gemini-3.1-pro", "gemini-3.8-flash", "gemini-4-carbon", "gemini-4-argon", "gemini-4-neon"}
+	geminiNeonOrder := SortPlaygroundModelsLatestFirst(PlatformGemini, geminiNeonNames)
+	require.Equal(t, "gemini-4-neon", geminiNeonNames[geminiNeonOrder[0]])
+	require.Equal(t, "gemini-4-carbon", geminiNeonNames[geminiNeonOrder[1]])
+
+	claudeNames := []string{"claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-5-6"}
+	claudeOrder := SortPlaygroundModelsLatestFirst(PlatformAnthropic, claudeNames)
+	require.Equal(t, "claude-sonnet-5-6", claudeNames[claudeOrder[0]])
+}

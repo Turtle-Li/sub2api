@@ -45,6 +45,8 @@ export interface PlaygroundModelCapabilities {
   is_coding_featured: boolean
 }
 
+export const PLAYGROUND_WALLET_GROUP_ID = -1
+
 export interface PlaygroundCatalogModel {
   name: string
   platform: string
@@ -55,6 +57,9 @@ export interface PlaygroundCatalogModel {
   official_pricing: PlazaOfficialPricing | null
   long_context_basis?: PlazaLongContextBasis
   time_pricing?: PlazaTimePricing | null
+  recommended?: boolean
+  tags?: string[]
+  best_for?: string
 }
 
 export interface PlaygroundCatalogGroup {
@@ -77,6 +82,24 @@ export interface PlaygroundCatalogGroup {
   claude_code_only?: boolean
   has_fallback_group?: boolean
   availability?: PlazaGroupAvailability | null
+  models: PlaygroundCatalogModel[]
+  is_managed_wallet?: boolean
+  funding_source?: string
+  bonus_balance_allowed?: boolean
+  healthy_account_count?: number
+  default_model?: string
+}
+
+export interface PlaygroundManagedWalletCatalog {
+  enabled: boolean
+  default_model?: string
+  pricing_group_name?: string
+  rate_multiplier?: number
+  display_currency?: 'USD' | 'CNY'
+  display_usd_rate?: number
+  funding_source?: string
+  bonus_balance_allowed?: boolean
+  healthy_account_count?: number
   models: PlaygroundCatalogModel[]
 }
 
@@ -268,6 +291,22 @@ export interface PlaygroundMessage {
 
 export type PlaygroundMode = 'single' | 'compare'
 
+export type PlaygroundLabTab = 'studio' | 'arena'
+
+export type PlaygroundArenaVote = 'A' | 'B' | 'tie' | null
+
+export interface PlaygroundAttachedLibraryItem {
+  id: string
+  refId: string
+  tab: 'skills' | 'ads' | 'aso' | 'playbooks' | 'directions'
+  title: string
+  summary: string
+  badge?: string
+  category?: string
+  thumb?: string
+  recommendsSandbox: boolean
+}
+
 export interface PlaygroundSession {
   id: string
   userId: number
@@ -287,7 +326,9 @@ export interface PlaygroundPreset {
   descKey: string
   badgeKey: string
   recommendedMode: PlaygroundMode
+  labTab?: PlaygroundLabTab
   recommendedCache?: boolean
+  defaultVars?: Record<string, string>
   systemPrompt: string
   prompt: string
   followUpPrompt?: string

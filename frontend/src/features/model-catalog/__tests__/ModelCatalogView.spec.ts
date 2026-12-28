@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { useAppStore } from '@/stores/app'
 import zhCatalog from '@/i18n/locales/zh/fork/modelCatalog'
 import ModelCatalogContent from '../ModelCatalogContent.vue'
 import type { PublicModelCatalog } from '../api'
@@ -411,5 +412,30 @@ describe('ModelCatalogContent', () => {
     await jumpBtn.trigger('click')
     await flushPromises()
     expect(wrapper.findAll('[data-testid="catalog-bgm-card"]')).toHaveLength(1)
+  })
+
+  it('shows lightweight AI Lab deep-link test CTA on chat cards and table rows only when playground is enabled', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=chat')
+    // Default (playground_enabled unset/false): CTA stays hidden
+    expect(wrapper.find('[data-testid="catalog-chat-try-btn"]').exists()).toBe(false)
+
+    // Enable playground feature flag dynamically
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = {
+      ...(appStore.cachedPublicSettings ?? {}),
+      playground_enabled: true,
+    } as typeof appStore.cachedPublicSettings
+    await flushPromises()
+
+    const cardTryBtns = wrapper.findAll('[data-testid="catalog-chat-try-btn"]')
+    expect(cardTryBtns).toHaveLength(2)
+    expect(cardTryBtns[0].attributes('href')).toBe('/playground?groupId=1&model=gpt-5.4')
+
+    // Switch to table view and verify table row CTA
+    await wrapper.find('[data-testid="catalog-view-table"]').trigger('click')
+    await flushPromises()
+    const tableTryBtns = wrapper.findAll('[data-testid="catalog-chat-table-try-btn"]')
+    expect(tableTryBtns).toHaveLength(2)
+    expect(tableTryBtns[0].attributes('href')).toBe('/playground?groupId=1&model=gpt-5.4')
   })
 })

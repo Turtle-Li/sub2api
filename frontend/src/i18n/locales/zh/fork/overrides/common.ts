@@ -111,7 +111,7 @@ export default {
   nav: {
     audioStudio: "音频工坊",
     mediaTools: "媒体工具箱",
-    playground: "模型调试台",
+    playground: "AI 实验室",
     creativeCanvas: "创作画布",
     modelTrace: "模型指纹监控",
     dispatchMonitor: "调度监控",

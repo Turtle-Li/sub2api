@@ -109,11 +109,27 @@ func TestPlaygroundRegisteredIsolationAndGroupAdmission(t *testing.T) {
 		require.Equal(t, 404, w.Code, suffix)
 		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 	}
-	for _, p := range []struct{ method, path string }{{"GET", "/catalog"}, {"POST", "/keys"}, {"GET", "/usage/invalid"}} {
-		require.Equal(t, 404, playgroundRouteRequest(g, p.method, base+p.path, `{}`, false).Code)
+	for _, p := range []struct{ method, path string }{
+		{"GET", "/catalog"},
+		{"GET", "/wallet/catalog"},
+		{"POST", "/wallet/v1/responses"},
+		{"POST", "/keys"},
+		{"GET", "/usage/invalid"},
+	} {
+		w := playgroundRouteRequest(g, p.method, base+p.path, `{}`, false)
+		require.Equal(t, 404, w.Code, p.path)
+		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 	}
 	cfg.Gateway.PlaygroundEnabled = true
 	require.Equal(t, 401, playgroundRouteRequest(g, "GET", base+"/catalog", "", false).Code)
+	require.Equal(t, 401, playgroundRouteRequest(g, "GET", base+"/wallet/catalog", "", false).Code)
+	require.Equal(t, 401, playgroundRouteRequest(g, "POST", base+"/wallet/v1/responses", `{}`, false).Code)
+	walletCatalogResp := playgroundRouteRequest(g, "GET", base+"/wallet/catalog", "", true)
+	require.Equal(t, 200, walletCatalogResp.Code)
+	require.Contains(t, walletCatalogResp.Body.String(), `"enabled":false`)
+	walletInvokeResp := playgroundRouteRequest(g, "POST", base+"/wallet/v1/responses", `{"model":"gpt-5.4","input":"hi"}`, true)
+	require.Equal(t, 503, walletInvokeResp.Code)
+	require.NotEmpty(t, walletInvokeResp.Header().Get("X-Client-Request-ID"))
 	for _, suffix := range invocations {
 		w := playgroundRouteRequest(g, "POST", base+"/keys/1"+suffix, `{"model":"text","input":"PRIVATE-PROMPT"}`, true)
 		require.Equal(t, 401, w.Code)

@@ -1072,7 +1072,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/dashboard': ['总览', 'Home'],
     '/keys': ['密钥', 'Keys'],
     '/teams': ['团队', 'Team'],
-    '/playground': ['调试', 'Play'],
+    '/playground': ['实验室', 'Lab'],
     '/image-studio': ['生图', 'Image'],
     '/video-studio': ['视频', 'Video'],
     '/video-studio?mode=digital_human': ['数字人', 'Avatar'],

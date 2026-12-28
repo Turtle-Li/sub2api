@@ -6,6 +6,7 @@ import { PlaygroundSSEParser } from '@/features/playground/protocols'
 import type {
   PlaygroundCatalogResponse,
   PlaygroundKeySummary,
+  PlaygroundManagedWalletCatalog,
   PlaygroundProtocol,
   PlaygroundStreamEvent,
   PlaygroundUsageRecord,
@@ -26,6 +27,24 @@ export async function getPlaygroundCatalog(options?: {
     sessionUserId: options?.sessionUserId,
   })
   return data
+}
+
+export async function getPlaygroundWalletCatalog(options?: {
+  signal?: AbortSignal
+  sessionUserId?: number
+}): Promise<PlaygroundManagedWalletCatalog | null> {
+  try {
+    const { data } = await apiClient.get<PlaygroundManagedWalletCatalog>(
+      '/playground/wallet/catalog',
+      {
+        signal: options?.signal,
+        sessionUserId: options?.sessionUserId,
+      }
+    )
+    return data
+  } catch {
+    return null
+  }
 }
 
 export async function ensurePlaygroundKey(

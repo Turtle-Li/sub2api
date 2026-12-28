@@ -682,4 +682,42 @@ describe('LibraryView', () => {
     expect(wrapper.find('[data-test="library-ai-search-bar"]').exists()).toBe(false)
     expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
   })
+
+  it('keeps fixed-width count slots mounted in top channels and category dock before meta resolves (zero CLS)', async () => {
+    let resolveMeta: ((value: LibraryMeta) => void) | null = null
+    mockGetLibraryMeta.mockImplementation(
+      () =>
+        new Promise<LibraryMeta>((resolve) => {
+          resolveMeta = resolve
+        })
+    )
+
+    const wrapper = mountLibrary()
+    await flushPromises()
+
+    // Before meta resolves, all 4 top channel tabs and 5 skill dock tabs already mount fixed count slots
+    const pendingChannelCounts = wrapper.findAll('.lib-channel-count')
+    expect(pendingChannelCounts).toHaveLength(4)
+    expect(pendingChannelCounts.every((el) => el.classes().includes('is-pending'))).toBe(true)
+
+    const pendingDockCounts = wrapper.findAll('.lib-dock-count')
+    expect(pendingDockCounts).toHaveLength(5)
+    expect(pendingDockCounts.every((el) => el.classes().includes('is-pending'))).toBe(true)
+
+    // After meta resolves, counts hydrate in place without adding/removing slot nodes
+    resolveMeta!(baseMeta)
+    await flushPromises()
+
+    const resolvedChannelCounts = wrapper.findAll('.lib-channel-count')
+    expect(resolvedChannelCounts).toHaveLength(4)
+    expect(resolvedChannelCounts.every((el) => !el.classes().includes('is-pending'))).toBe(true)
+    expect(resolvedChannelCounts[0].text()).toBe('735')
+    expect(resolvedChannelCounts[1].text()).toBe('1,606')
+
+    const resolvedDockCounts = wrapper.findAll('.lib-dock-count')
+    expect(resolvedDockCounts).toHaveLength(5)
+    expect(resolvedDockCounts.every((el) => !el.classes().includes('is-pending'))).toBe(true)
+    expect(resolvedDockCounts[0].text()).toBe('735')
+    expect(resolvedDockCounts[1].text()).toBe('185')
+  })
 })

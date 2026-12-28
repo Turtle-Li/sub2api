@@ -144,6 +144,11 @@
                               <path d="M12 3l1.7 4.8L18.5 9.5l-4.8 1.7L12 16l-1.7-4.8L5.5 9.5l4.8-1.7L12 3z" />
                               <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
                             </svg>
+                            <svg v-else-if="child.icon === 'lab'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M10 3v5.2L5.3 16.7A2.4 2.4 0 0 0 7.4 20h9.2a2.4 2.4 0 0 0 2.1-3.3L14 8.2V3" />
+                              <path d="M8.5 3h7" />
+                              <path d="M7.8 14.5h8.4" />
+                            </svg>
                             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                               <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
                               <path d="M7.5 4.5v15M16.5 4.5v15M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21" />
@@ -1378,7 +1383,7 @@ function handleToggleUiVersion() {
   )
 }
 
-type TopNavStudioIcon = 'image' | 'video' | 'audio' | 'canvas' | 'tools' | 'breakdown'
+type TopNavStudioIcon = 'image' | 'video' | 'audio' | 'canvas' | 'tools' | 'breakdown' | 'lab'
 type TopNavStudioTone = 'teal' | 'sky' | 'amber' | 'violet' | 'emerald' | 'rose'
 
 interface TopNavChild {
@@ -1505,6 +1510,15 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       to: '/video-breakdown',
     },
   ]
+  if (isFeatureFlagEnabled(FeatureFlags.playground)) {
+    creatorTools.push({
+      label: isEn ? 'AI Lab' : 'AI 实验室',
+      desc: isEn ? 'Library sandbox · Live preview · Dual compare' : '灵感试跑 · 实时沙箱 · 双模型对比',
+      icon: 'lab',
+      tone: 'teal',
+      to: '/playground',
+    })
+  }
 
   const modelsChildren: TopNavChild[] = []
   if (modelPlazaEnabled.value) {
@@ -1519,14 +1533,6 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       label: isEn ? 'Model Status' : '模型状态',
       desc: isEn ? 'Live availability & latency' : '实时可用性与延迟监控',
       to: '/monitor',
-    })
-  }
-
-  if (isFeatureFlagEnabled(FeatureFlags.playground)) {
-    modelsChildren.push({
-      label: isEn ? 'Model Playground' : '模型调试台',
-      desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话',
-      to: '/playground',
     })
   }
 
@@ -1590,6 +1596,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/creative-canvas') ||
         p.startsWith('/media-tools') ||
         p.startsWith('/video-breakdown') ||
+        p.startsWith('/playground') ||
         p.startsWith('/batch-image'),
       children: [...coreStudios, ...creatorTools],
       groups: [
@@ -1611,7 +1618,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       key: 'models',
       label: modelsChildren[0].label,
       to: modelsChildren[0].to,
-      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status') || p.startsWith('/playground'),
+      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status'),
       children: modelsChildren.length > 1 ? modelsChildren : undefined,
     })
   }

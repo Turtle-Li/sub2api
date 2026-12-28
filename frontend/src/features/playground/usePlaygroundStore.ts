@@ -4,9 +4,12 @@ import {
   ensurePlaygroundKey,
   getPlaygroundCatalog,
   getPlaygroundUsage,
+  getPlaygroundWalletCatalog,
   streamPlaygroundInvocation,
 } from '@/api/playground'
+import { getLocale } from '@/i18n'
 import { normalizePlaygroundError } from './errors'
+import { pickLatestModelForGroup, sortModelsLatestFirst } from './modelRanking'
 import { estimateStreamingCost, mergeServerUsageIntoMetrics } from './pricing'
 import { buildProtocolRequest, extractConversationTurns } from './protocols'
 import {
@@ -18,20 +21,22 @@ import {
   setClearOnLogoutPreference,
   subscribePlaygroundSync,
 } from './storage'
-import type {
-  PlaygroundCatalogGroup,
-  PlaygroundCatalogModel,
-  PlaygroundCatalogResponse,
-  PlaygroundKeySummary,
-  PlaygroundMessage,
-  PlaygroundMessageMetrics,
-  PlaygroundMode,
-  PlaygroundNormalizedError,
-  PlaygroundParams,
-  PlaygroundPreset,
-  PlaygroundProtocol,
-  PlaygroundSession,
-  PlaygroundSlotConfig,
+import {
+  PLAYGROUND_WALLET_GROUP_ID,
+  type PlaygroundCatalogGroup,
+  type PlaygroundCatalogModel,
+  type PlaygroundCatalogResponse,
+  type PlaygroundKeySummary,
+  type PlaygroundManagedWalletCatalog,
+  type PlaygroundMessage,
+  type PlaygroundMessageMetrics,
+  type PlaygroundMode,
+  type PlaygroundNormalizedError,
+  type PlaygroundParams,
+  type PlaygroundPreset,
+  type PlaygroundProtocol,
+  type PlaygroundSession,
+  type PlaygroundSlotConfig,
 } from './types'
 
 const USAGE_POLL_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000]
@@ -93,6 +98,7 @@ export function createEmptyMetrics(
 export const usePlaygroundStore = defineStore('playground', () => {
   const activeUserId = ref<number | null>(null)
   const catalog = ref<PlaygroundCatalogResponse | null>(null)
+  const managedWallet = ref<PlaygroundManagedWalletCatalog | null>(null)
   const catalogLoading = ref(false)
   const catalogError = ref<PlaygroundNormalizedError | null>(null)
 
@@ -116,7 +122,44 @@ export const usePlaygroundStore = defineStore('playground', () => {
   const activePollTimers = new Set<ReturnType<typeof setTimeout>>()
   let unsubscribeSync: (() => void) | null = null
 
-  const groups = computed(() => catalog.value?.groups ?? [])
+  const managedWalletGroup = computed<PlaygroundCatalogGroup | null>(() => {
+    const w = managedWallet.value
+    if (!w || !w.enabled || !w.models || w.models.length === 0) return null
+    const isEn = getLocale().toLowerCase().startsWith('en')
+    return {
+      id: PLAYGROUND_WALLET_GROUP_ID,
+      name: isEn ? 'Web Direct · Managed OpenAI' : '网页直连 · OpenAI 托管池',
+      description: isEn
+        ? 'Keyless official OpenAI API pool · Permanent balance only'
+        : '免建 Key 直连官方 OpenAI API 池 · 仅扣永久余额',
+      platform: 'openai',
+      subscription_type: 'standard',
+      rate_multiplier: typeof w.rate_multiplier === 'number' && w.rate_multiplier > 0 ? w.rate_multiplier : 1,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1,
+      is_exclusive: false,
+      long_context_pricing_enabled: false,
+      display_currency: w.display_currency,
+      display_usd_rate: w.display_usd_rate,
+      has_active_subscription: false,
+      models: sortModelsLatestFirst(w.models),
+      is_managed_wallet: true,
+      funding_source: w.funding_source || 'permanent_balance_only',
+      bonus_balance_allowed: w.bonus_balance_allowed ?? false,
+      healthy_account_count: w.healthy_account_count,
+      default_model: w.default_model,
+    }
+  })
+
+  const groups = computed(() => {
+    const rawGroups = (catalog.value?.groups ?? []).map((g) => ({
+      ...g,
+      models: sortModelsLatestFirst(g.models),
+    }))
+    return managedWalletGroup.value ? [managedWalletGroup.value, ...rawGroups] : rawGroups
+  })
   const keys = computed(() => catalog.value?.keys ?? [])
   const userSummary = computed(
     () =>
@@ -176,6 +219,11 @@ export const usePlaygroundStore = defineStore('playground', () => {
     return anyActive ? anyActive.id : null
   }
 
+  function isGroupManagedWallet(groupId: number | null): boolean {
+    if (groupId === PLAYGROUND_WALLET_GROUP_ID) return true
+    return Boolean(findGroup(groupId)?.is_managed_wallet)
+  }
+
   function pickDefaultSlot(
     preferredGroupId?: number | null,
     preferredModelName?: string | null,
@@ -184,14 +232,15 @@ export const usePlaygroundStore = defineStore('playground', () => {
     const list = groups.value.filter((g) => g.models.length > 0)
     let group: PlaygroundCatalogGroup | undefined
 
-    if (preferredGroupId) {
+    if (preferredGroupId !== null && preferredGroupId !== undefined) {
       group = list.find((g) => g.id === preferredGroupId)
     }
     if (!group && list.length > 0) {
-      // Prefer a group that already has an active key, otherwise fallback by index.
-      const withKey = list.filter((g) => pickPreferredKeyId(g.id) !== null)
-      if (withKey.length > fallbackIndex) {
-        group = withKey[fallbackIndex]
+      // Slot 0 prefers keyless managed OpenAI wallet first when available;
+      // otherwise prefer groups that already have an active key or are keyless.
+      const ready = list.filter((g) => g.is_managed_wallet || pickPreferredKeyId(g.id) !== null)
+      if (ready.length > fallbackIndex) {
+        group = ready[fallbackIndex]
       } else {
         group = list[Math.min(fallbackIndex, list.length - 1)]
       }
@@ -203,10 +252,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
         model = group.models.find((m) => m.name === preferredModelName)
       }
       if (!model) {
-        const featured = group.models.filter((m) => m.capabilities.is_coding_featured)
-        model =
-          featured[Math.min(fallbackIndex, Math.max(0, featured.length - 1))] ??
-          group.models[Math.min(fallbackIndex, Math.max(0, group.models.length - 1))]
+        model = pickLatestModelForGroup(group, 0)
       }
     }
 
@@ -214,7 +260,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
       groupId: group?.id ?? null,
       modelName: model?.name ?? '',
       protocol: model?.default_protocol ?? 'openai_chat',
-      apiKeyId: group ? pickPreferredKeyId(group.id) : null,
+      apiKeyId: group && !group.is_managed_wallet ? pickPreferredKeyId(group.id) : null,
       params: createDefaultParams(limits.value.default_max_tokens),
     }
   }
@@ -286,7 +332,11 @@ export const usePlaygroundStore = defineStore('playground', () => {
       groupId: group.id,
       modelName: model?.name ?? '',
       protocol,
-      apiKeyId: existingKeyValid ? slot.apiKeyId : pickPreferredKeyId(group.id),
+      apiKeyId: group.is_managed_wallet
+        ? null
+        : existingKeyValid
+          ? slot.apiKeyId
+          : pickPreferredKeyId(group.id),
     }
   }
 
@@ -337,6 +387,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
       sessions.value = []
       activeSessionId.value = null
       catalog.value = null
+      managedWallet.value = null
       catalogError.value = null
       activeUserId.value = userId
     }
@@ -389,13 +440,15 @@ export const usePlaygroundStore = defineStore('playground', () => {
     catalogLoading.value = true
     catalogError.value = null
     try {
-      const [loadedCatalog, storedSessions] = await Promise.all([
+      const [loadedCatalog, loadedWallet, storedSessions] = await Promise.all([
         getPlaygroundCatalog({ sessionUserId: userId }),
+        getPlaygroundWalletCatalog({ sessionUserId: userId }),
         listUserSessions(userId),
       ])
       if (sessionEpoch !== expectedEpoch || activeUserId.value !== userId) return
       const ownedSessions = storedSessions.filter((item) => item.userId === userId)
       catalog.value = loadedCatalog
+      managedWallet.value = loadedWallet
       sessions.value = ownedSessions
 
       if (deepLink?.groupId || deepLink?.modelName) {
@@ -433,8 +486,12 @@ export const usePlaygroundStore = defineStore('playground', () => {
 
   async function refreshCatalog() {
     if (!activeUserId.value) return
-    const loaded = await getPlaygroundCatalog({ sessionUserId: activeUserId.value })
+    const [loaded, loadedWallet] = await Promise.all([
+      getPlaygroundCatalog({ sessionUserId: activeUserId.value }),
+      getPlaygroundWalletCatalog({ sessionUserId: activeUserId.value }),
+    ])
     catalog.value = loaded
+    managedWallet.value = loadedWallet
     if (activeSession.value) {
       activeSession.value.slotA = reconcileSlotWithCatalog(activeSession.value.slotA)
       activeSession.value.slotB = reconcileSlotWithCatalog(activeSession.value.slotB)
@@ -514,12 +571,11 @@ export const usePlaygroundStore = defineStore('playground', () => {
     const target = slot === 'A' ? s.slotA : s.slotB
     const group = findGroup(groupId)
     if (!group) return
-    const firstModel =
-      group.models.find((m) => m.capabilities.is_coding_featured) ?? group.models[0]
+    const firstModel = pickLatestModelForGroup(group, 0)
     target.groupId = group.id
     target.modelName = firstModel?.name ?? ''
     target.protocol = firstModel?.default_protocol ?? 'openai_chat'
-    target.apiKeyId = pickPreferredKeyId(group.id)
+    target.apiKeyId = group.is_managed_wallet ? null : pickPreferredKeyId(group.id)
     void persistActiveSession()
   }
 
@@ -570,7 +626,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
     const s = activeSession.value
     if (!s || !activeUserId.value) return null
     const target = slot === 'A' ? s.slotA : s.slotB
-    if (!target.groupId) return null
+    if (!target.groupId || isGroupManagedWallet(target.groupId)) return null
 
     ensuringKeySlot.value = slot
     try {
@@ -693,8 +749,9 @@ export const usePlaygroundStore = defineStore('playground', () => {
     const messages = slot === 'A' ? s.messagesA : s.messagesB
     const group = findGroup(slotConfig.groupId)
     const model = findModel(slotConfig.groupId, slotConfig.modelName)
+    const useManagedWallet = Boolean(group?.is_managed_wallet)
 
-    if (!group || !model || !slotConfig.apiKeyId) {
+    if (!group || !model || (!useManagedWallet && !slotConfig.apiKeyId)) {
       return
     }
 
@@ -748,13 +805,17 @@ export const usePlaygroundStore = defineStore('playground', () => {
     let thinkingStartAt: number | null = null
     let thinkingEndAt: number | null = null
 
+    const effectiveProtocol: PlaygroundProtocol = useManagedWallet
+      ? 'openai_responses'
+      : slotConfig.protocol
     const built = buildProtocolRequest({
-      keyId: slotConfig.apiKeyId,
+      keyId: slotConfig.apiKeyId ?? 0,
       model,
-      protocol: slotConfig.protocol,
+      protocol: effectiveProtocol,
       sessionId: s.id,
       turns,
       params: slotConfig.params,
+      managedWallet: useManagedWallet,
     })
 
     // Client-side payload size guard matching backend 2 MiB hard ceiling.
@@ -784,7 +845,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
     try {
       const result = await streamPlaygroundInvocation({
         path: built.path,
-        protocol: slotConfig.protocol,
+        protocol: effectiveProtocol,
         body: built.body,
         sessionUserId: userId,
         signal: controller.signal,
@@ -1112,12 +1173,15 @@ export const usePlaygroundStore = defineStore('playground', () => {
     sessions.value = []
     activeSessionId.value = null
     catalog.value = null
+    managedWallet.value = null
     activeUserId.value = null
   }
 
   return {
     activeUserId,
     catalog,
+    managedWallet,
+    managedWalletGroup,
     catalogLoading,
     catalogError,
     groups,
@@ -1137,6 +1201,7 @@ export const usePlaygroundStore = defineStore('playground', () => {
     clearOnLogout,
     findGroup,
     findModel,
+    isGroupManagedWallet,
     keysForGroup,
     initializeForUser,
     refreshCatalog,

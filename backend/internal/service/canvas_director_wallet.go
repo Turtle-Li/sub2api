@@ -173,6 +173,9 @@ type CanvasDirectorWalletModel struct {
 	InputPricePer1M       float64  `json:"input_price_per_1m"`
 	CachedInputPricePer1M float64  `json:"cached_input_price_per_1m"`
 	OutputPricePer1M      float64  `json:"output_price_per_1m"`
+	BaseInputPrice        float64  `json:"base_input_price,omitempty"`
+	BaseCachedInputPrice  float64  `json:"base_cached_input_price,omitempty"`
+	BaseOutputPrice       float64  `json:"base_output_price,omitempty"`
 	Currency              string   `json:"currency"`
 	SupportsThinking      bool     `json:"supports_thinking"`
 }
@@ -185,6 +188,7 @@ type CanvasDirectorResolvedWallet struct {
 	PricingGroup            *Group
 	EffectiveRateMultiplier float64
 	Currency                string
+	DisplayUSDRate          float64
 	Accounts                []*Account
 	DefaultModel            string
 	Models                  []CanvasDirectorWalletModel
@@ -498,13 +502,17 @@ func (s *OpenAIGatewayService) ResolveDirectorWallet(
 	for _, rm := range ranked {
 		label, bestFor, tags, supportsThinking := directorModelProfile(rm.id)
 		var in1M, cache1M, out1M float64
+		var baseIn, baseCache, baseOut float64
 		if s.billingService != nil {
 			if pricing, pErr := s.billingService.GetModelPricing(rm.id); pErr == nil && pricing != nil {
-				in1M = roundDirectorPrice(pricing.InputPricePerToken * 1e6 * effectiveRate * usdToCurrency)
+				baseIn = pricing.InputPricePerToken
 				cacheRate := pricing.CacheReadPricePerToken
 				if cacheRate <= 0 {
 					cacheRate = pricing.InputPricePerToken * 0.1
 				}
+				baseCache = cacheRate
+				baseOut = pricing.OutputPricePerToken
+				in1M = roundDirectorPrice(pricing.InputPricePerToken * 1e6 * effectiveRate * usdToCurrency)
 				cache1M = roundDirectorPrice(cacheRate * 1e6 * effectiveRate * usdToCurrency)
 				out1M = roundDirectorPrice(pricing.OutputPricePerToken * 1e6 * effectiveRate * usdToCurrency)
 			}
@@ -519,6 +527,9 @@ func (s *OpenAIGatewayService) ResolveDirectorWallet(
 			InputPricePer1M:       in1M,
 			CachedInputPricePer1M: cache1M,
 			OutputPricePer1M:      out1M,
+			BaseInputPrice:        baseIn,
+			BaseCachedInputPrice:  baseCache,
+			BaseOutputPrice:       baseOut,
 			Currency:              currency,
 			SupportsThinking:      supportsThinking,
 		})
@@ -529,6 +540,7 @@ func (s *OpenAIGatewayService) ResolveDirectorWallet(
 		PricingGroup:            g,
 		EffectiveRateMultiplier: effectiveRate,
 		Currency:                currency,
+		DisplayUSDRate:          usdToCurrency,
 		Accounts:                healthy,
 		DefaultModel:            defaultModel,
 		Models:                  models,

@@ -20,6 +20,7 @@ export interface BuildProtocolRequestInput {
   sessionId: string
   turns: ConversationTurn[]
   params: PlaygroundParams
+  managedWallet?: boolean
 }
 
 export interface BuiltProtocolRequest {
@@ -101,9 +102,9 @@ export function extractConversationTurns(messages: PlaygroundMessage[]): Convers
 }
 
 export function buildProtocolRequest(input: BuildProtocolRequestInput): BuiltProtocolRequest {
-  const { keyId, model, protocol, sessionId, turns, params } = input
+  const { keyId, model, protocol, sessionId, turns, params, managedWallet } = input
   const caps = model.capabilities
-  const basePath = `/playground/keys/${keyId}`
+  const basePath = managedWallet ? '/playground/wallet' : `/playground/keys/${keyId}`
   const systemText = params.systemPrompt.trim()
   const maxTokens = Math.max(64, Math.floor(params.maxTokens || 4096))
 

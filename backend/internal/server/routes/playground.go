@@ -20,6 +20,7 @@ func RegisterPlaygroundRoutes(v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth 
 ) {
 	playground := v1.Group("/playground", middleware.PlaygroundEnabledGuard(cfg), gin.HandlerFunc(jwtAuth), middleware.BackendModeUserGuard(settings))
 	playground.GET("/catalog", rateLimiter.Global(), h.ModelPlaza.PlaygroundCatalog(subscriptions, cfg))
+	playground.GET("/wallet/catalog", rateLimiter.Global(), h.OpenAIGateway.PlaygroundWalletCatalog(settings))
 	playground.POST("/keys", rateLimiter.Global(), gin.HandlerFunc(auditLog), middleware.RequestBodyLimit(handler.PlaygroundEnsureKeyMaxBodyBytes), h.APIKey.PlaygroundEnsureKey(redisClient, cfg))
 	playground.GET("/usage/:client_request_id", rateLimiter.Global(), h.Usage.PlaygroundUsage(cfg))
 
@@ -36,6 +37,19 @@ func RegisterPlaygroundRoutes(v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth 
 		}
 	}
 	gate := httputil.NewLargeRequestBodyGate(max(threshold, 1), max(maxActive, 1), maxWaiters, wait)
+	// Keyless managed OpenAI API-key wallet invocation channel (shares the
+	// internal AI Director pool with Codex headers stripped and permanent
+	// balance enforcement).
+	walletInvoke := playground.Group("/wallet",
+		middleware.PlaygroundExposeHeaders(),
+		middleware.PlaygroundBodyLimit(cfg, httputil.NewBodyMemoryBudget(budgetBytes), gate),
+		middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute),
+		middleware.PlaygroundConcurrencyGuard(redisClient, service.PlaygroundMaxConcurrentRuns, 10*time.Minute),
+		middleware.PlaygroundRequestID(),
+		handler.OpsErrorLoggerMiddleware(ops),
+		handler.InboundEndpointMiddleware(),
+	)
+	walletInvoke.POST("/v1/responses", h.OpenAIGateway.PlaygroundWalletResponses(settings))
 	// This group never inherits user-route audit logging or the panel Global
 	// limit. Its prompt bodies go only through the ordinary gateway pipeline.
 	invoke := playground.Group("/keys/:key_id",

@@ -765,8 +765,7 @@ describe('AppHeader dropdown quick check-in', () => {
       const modelsSubItems = modelsTab.findAll('.us-top-submenu-item').map((el) => el.text())
       expect(modelsSubItems.some((txt) => txt.includes('模型广场'))).toBe(true)
       expect(modelsSubItems.some((txt) => txt.includes('模型状态'))).toBe(true)
-
-      expect(modelsSubItems[2]).toContain('模型调试台')
+      expect(modelsSubItems.some((txt) => txt.includes('模型调试台') || txt.includes('AI 实验室'))).toBe(false)
       expect(modelsTab.findAllComponents(RouterLinkStub)[1].props('to')).toEqual({
         path: '/model-plaza', query: { embedded: '1' },
       })
@@ -776,7 +775,7 @@ describe('AppHeader dropdown quick check-in', () => {
       expect(studio.findAll('.us-top-submenu-group').map(group => group.get('h3').text()))
         .toEqual(['核心创作', '效率工具'])
       expect(studio.findAll('.us-top-submenu-item').map(link => link.get('.truncate').text()))
-        .toEqual(['生图工作台', '视频工作台', '音频工坊', '无限创意画布', '媒体工具箱', '视频拆解复刻'])
+        .toEqual(['生图工作台', '视频工作台', '音频工坊', '无限创意画布', '媒体工具箱', '视频拆解复刻', 'AI 实验室'])
       const studioSubText = wrapper.get('[data-test="top-nav-studio"] .us-top-submenu').text()
       expect(studioSubText).toContain('媒体工具箱')
       expect(studioSubText).not.toContain('模型广场')
@@ -892,14 +891,16 @@ describe('top navigation interactions', () => {
     expect(studio.find('.us-top-submenu').exists()).toBe(false)
   })
 
-  it('keeps the playground accessible by itself and selects assets under Workspace', async () => {
+  it('places AI Lab under Studios creator tools and selects assets under Workspace', async () => {
     routeState.path = '/playground'
     const wrapper = mountHeader('zh', { publicSettings: { playground_enabled: true, channel_monitor_enabled: false } })
-    const models = wrapper.get('[data-test="top-nav-models"]')
-    expect(models.getComponent(RouterLinkStub).props('to')).toBe('/playground')
-    expect(models.get('.us-top-nav-item').classes()).toContain('is-active')
-    await models.trigger('mouseenter')
-    expect(models.find('.us-top-submenu').exists()).toBe(false)
+    expect(wrapper.find('[data-test="top-nav-models"]').exists()).toBe(false)
+    const studio = wrapper.get('[data-test="top-nav-studio"]')
+    expect(studio.get('.us-top-nav-item').classes()).toContain('is-active')
+    await studio.trigger('mouseenter')
+    const labLink = studio.findAllComponents(RouterLinkStub).find(link => link.props('to') === '/playground')
+    expect(labLink).toBeDefined()
+    expect(labLink!.text()).toContain('AI 实验室')
     routeState.path = '/assets'
     const assets = mountHeader('zh')
     expect(assets.get('[data-test="top-nav-overview"] .us-top-nav-item').classes()).toContain('is-active')

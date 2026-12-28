@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type {
-  PlaygroundCatalogResponse,
-  PlaygroundSession,
-  PlaygroundStreamEvent,
+import {
+  PLAYGROUND_WALLET_GROUP_ID,
+  type PlaygroundCatalogResponse,
+  type PlaygroundSession,
+  type PlaygroundStreamEvent,
 } from '../types'
 import type { PlaygroundSyncEvent } from '../storage'
 
 const apiMocks = vi.hoisted(() => ({
   getPlaygroundCatalog: vi.fn(),
+  getPlaygroundWalletCatalog: vi.fn(),
   ensurePlaygroundKey: vi.fn(),
   getPlaygroundUsage: vi.fn(),
   streamPlaygroundInvocation: vi.fn(),
@@ -26,6 +28,7 @@ const storageMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/playground', () => ({
   getPlaygroundCatalog: apiMocks.getPlaygroundCatalog,
+  getPlaygroundWalletCatalog: apiMocks.getPlaygroundWalletCatalog,
   ensurePlaygroundKey: apiMocks.ensurePlaygroundKey,
   getPlaygroundUsage: apiMocks.getPlaygroundUsage,
   streamPlaygroundInvocation: apiMocks.streamPlaygroundInvocation,
@@ -154,6 +157,7 @@ describe('usePlaygroundStore regression guards', () => {
     storageMocks.syncListeners.clear()
     storageMocks.saveUserSession.mockResolvedValue({ ok: true })
     storageMocks.getClearOnLogoutPreference.mockReturnValue(false)
+    apiMocks.getPlaygroundWalletCatalog.mockResolvedValue(null)
     apiMocks.getPlaygroundUsage.mockResolvedValue(null)
   })
 
@@ -364,5 +368,143 @@ describe('usePlaygroundStore regression guards', () => {
     expect(store.sessions).toEqual([])
     expect(store.activeSession).toBeNull()
     expect(storageMocks.saveUserSession).not.toHaveBeenCalled()
+  })
+
+  it('prefers keyless managed OpenAI wallet when enabled and streams via /playground/wallet/v1/responses', async () => {
+    storageMocks.listUserSessions.mockResolvedValue([])
+    apiMocks.getPlaygroundCatalog.mockResolvedValue(makeCatalog(2))
+    apiMocks.getPlaygroundWalletCatalog.mockResolvedValue({
+      enabled: true,
+      default_model: 'gpt-5.4',
+      rate_multiplier: 0.3,
+      display_currency: 'USD',
+      display_usd_rate: 1,
+      funding_source: 'permanent_balance_only',
+      bonus_balance_allowed: false,
+      healthy_account_count: 2,
+      models: [
+        {
+          name: 'gpt-5.4',
+          platform: 'openai',
+          supported_protocols: ['openai_responses'],
+          default_protocol: 'openai_responses',
+          capabilities: {
+            supports_thinking: true,
+            thinking_mode: 'openai_effort',
+            allows_temperature: false,
+            allows_top_p: false,
+            forbid_temp_and_top_p_together: false,
+            forbid_sampling_when_thinking: true,
+            supports_prompt_cache: true,
+            prompt_cache_mode: 'openai_key',
+            min_cache_tokens: 1024,
+            is_coding_featured: true,
+          },
+          pricing: null,
+          official_pricing: null,
+        },
+      ],
+    })
+    apiMocks.streamPlaygroundInvocation.mockImplementationOnce(
+      async ({ onEvent }: { onEvent: (ev: PlaygroundStreamEvent) => void }) => {
+        onEvent({ type: 'text_delta', text: 'Hello from managed wallet' })
+        onEvent({ type: 'done', finishReason: 'completed' })
+        return {}
+      }
+    )
+
+    const store = usePlaygroundStore()
+    await store.initializeForUser(19)
+
+    expect(store.groups[0].id).toBe(PLAYGROUND_WALLET_GROUP_ID)
+    expect(store.groups[0].is_managed_wallet).toBe(true)
+    expect(store.activeSession?.slotA.groupId).toBe(PLAYGROUND_WALLET_GROUP_ID)
+    expect(store.activeSession?.slotA.apiKeyId).toBeNull()
+
+    await store.sendPrompt('Test wallet')
+    expect(apiMocks.ensurePlaygroundKey).not.toHaveBeenCalled()
+    expect(apiMocks.streamPlaygroundInvocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/playground/wallet/v1/responses',
+        protocol: 'openai_responses',
+      })
+    )
+    expect(store.activeSession?.messagesA.at(-1)?.status).toBe('done')
+  })
+
+  it('defaults both Slot A and Slot B to each channel latest flagship model when creating a new session', async () => {
+    storageMocks.listUserSessions.mockResolvedValue([])
+    const baseCatalog = makeCatalog(2)
+    const claudeModelBase = baseCatalog.groups[0].models[0]
+    baseCatalog.groups = [
+      {
+        ...baseCatalog.groups[0],
+        models: [
+          { ...claudeModelBase, name: 'claude-sonnet-4-6' },
+          { ...claudeModelBase, name: 'claude-sonnet-5-6' },
+        ],
+      },
+      {
+        ...baseCatalog.groups[0],
+        id: 20,
+        name: 'Gemini Direct',
+        platform: 'gemini',
+        models: [
+          {
+            ...claudeModelBase,
+            name: 'gemini-3.1-pro',
+            platform: 'gemini',
+            supported_protocols: ['gemini_native'],
+            default_protocol: 'gemini_native',
+          },
+          {
+            ...claudeModelBase,
+            name: 'gemini-4-neon',
+            platform: 'gemini',
+            supported_protocols: ['gemini_native'],
+            default_protocol: 'gemini_native',
+          },
+        ],
+      },
+    ]
+    apiMocks.getPlaygroundCatalog.mockResolvedValue(baseCatalog)
+    apiMocks.getPlaygroundWalletCatalog.mockResolvedValue({
+      enabled: true,
+      default_model: 'gpt-6.3-astra',
+      rate_multiplier: 0.3,
+      display_currency: 'USD',
+      display_usd_rate: 1,
+      funding_source: 'permanent_balance_only',
+      bonus_balance_allowed: false,
+      healthy_account_count: 2,
+      models: [
+        {
+          ...claudeModelBase,
+          name: 'gpt-5.4',
+          platform: 'openai',
+          supported_protocols: ['openai_responses'],
+          default_protocol: 'openai_responses',
+        },
+        {
+          ...claudeModelBase,
+          name: 'gpt-6.3-astra',
+          platform: 'openai',
+          supported_protocols: ['openai_responses'],
+          default_protocol: 'openai_responses',
+        },
+      ],
+    })
+
+    const store = usePlaygroundStore()
+    await store.initializeForUser(23)
+
+    expect(store.activeSession?.slotA.groupId).toBe(PLAYGROUND_WALLET_GROUP_ID)
+    expect(store.activeSession?.slotA.modelName).toBe('gpt-6.3-astra')
+    expect(store.activeSession?.slotB.groupId).toBe(10)
+    expect(store.activeSession?.slotB.modelName).toBe('claude-sonnet-5-6')
+
+    // Switching Slot B to Gemini group must also auto-select gemini-4-neon over gemini-3.1-pro
+    store.updateSlotGroup('B', 20)
+    expect(store.activeSession?.slotB.modelName).toBe('gemini-4-neon')
   })
 })

@@ -187,6 +187,16 @@ func buildPlaygroundCatalog(cfg *config.Config, groups []service.PlazaGroup, key
 		if len(modelDTOs) == 0 {
 			continue
 		}
+		modelNames := make([]string, len(modelDTOs))
+		for i, m := range modelDTOs {
+			modelNames[i] = m.Name
+		}
+		order := service.SortPlaygroundModelsLatestFirst(g.Platform, modelNames)
+		sortedModels := make([]playgroundCatalogModel, len(modelDTOs))
+		for i, idx := range order {
+			sortedModels[i] = modelDTOs[idx]
+		}
+		modelDTOs = sortedModels
 		// Don't use the ordinary plaza model DTO projection for this group.
 		group.Models = nil
 		dto := toModelPlazaGroupDTO(&group, rates)
@@ -386,6 +396,9 @@ func playgroundModelMetadata(groupPlatform string, model service.PlazaModel) ([]
 	c.SupportsThinking = c.ThinkingMode != "none"
 	c.SupportsPromptCache = c.PromptCacheMode != "none"
 	c.IsCodingFeatured = strings.Contains(name, "codex") || strings.Contains(name, "coder") || strings.Contains(name, "sonnet") ||
-		strings.Contains(name, "opus") || strings.HasPrefix(name, "gpt-5") || strings.HasPrefix(name, "gpt-6") || strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "deepseek-v")
+		strings.Contains(name, "opus") || strings.Contains(name, "fable") || strings.Contains(name, "mythos") ||
+		strings.HasPrefix(name, "gpt-5") || strings.HasPrefix(name, "gpt-6") ||
+		strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "gemini-4") ||
+		strings.HasPrefix(name, "deepseek-v") || strings.HasPrefix(name, "grok-4")
 	return protocols, def, c
 }

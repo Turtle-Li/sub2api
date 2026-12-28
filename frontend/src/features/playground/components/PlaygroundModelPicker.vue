@@ -13,7 +13,7 @@
     </span>
 
     <!-- Group Selector -->
-    <div :class="compactGrid ? 'min-w-0 flex-1' : 'w-[168px] shrink-0 sm:w-[192px]'">
+    <div :class="compactGrid ? 'min-w-0 flex-[1.35]' : 'w-[168px] shrink-0 sm:w-[192px]'">
       <LiquidSelect
         :model-value="slotConfig.groupId ? String(slotConfig.groupId) : ''"
         :options="groupOptions"
@@ -26,7 +26,7 @@
     </div>
 
     <!-- Model Selector -->
-    <div :class="compactGrid ? 'min-w-0 flex-[1.25]' : 'min-w-[180px] max-w-[260px] flex-1'">
+    <div :class="compactGrid ? 'min-w-0 flex-1' : 'min-w-[180px] max-w-[260px] flex-1'">
       <LiquidSelect
         :model-value="slotConfig.modelName"
         :options="modelOptions"
@@ -38,9 +38,19 @@
       />
     </div>
 
-    <!-- Only show one-click enable CTA when the selected group has no active key yet -->
+    <!-- Keyless managed OpenAI wallet badge (shown in Arena headers; left rail shows dedicated strip below) -->
+    <span
+      v-if="activeGroup?.is_managed_wallet && (!compactGrid || slotLabel)"
+      class="hidden shrink-0 items-center whitespace-nowrap rounded-md border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-teal-700 dark:text-teal-300 sm:inline-flex"
+      :title="t('playground.picker.managedDirectHint')"
+      data-testid="playground-managed-wallet-badge"
+    >
+      {{ t('playground.picker.managedDirectBadge') }}
+    </span>
+
+    <!-- Only show one-click enable CTA when the selected ordinary group has no active key yet -->
     <button
-      v-if="activeGroup && groupKeys.length === 0"
+      v-else-if="activeGroup && !activeGroup.is_managed_wallet && groupKeys.length === 0"
       type="button"
       class="pg-cta-btn inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold"
       :disabled="disabled || ensuringKey"
@@ -69,10 +79,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
 import { resolveEffectiveRateMultiplier } from '../pricing'
-import type {
-  PlaygroundCatalogGroup,
-  PlaygroundKeySummary,
-  PlaygroundSlotConfig,
+import {
+  PLAYGROUND_WALLET_GROUP_ID,
+  type PlaygroundCatalogGroup,
+  type PlaygroundKeySummary,
+  type PlaygroundSlotConfig,
 } from '../types'
 
 const props = defineProps<{
@@ -101,8 +112,9 @@ const activeGroup = computed(
 const groupOptions = computed<LiquidSelectOption[]>(() =>
   props.groups.map((g) => {
     const rate = resolveEffectiveRateMultiplier(g)
-    const meta =
-      g.subscription_type === 'subscription'
+    const meta = g.is_managed_wallet
+      ? `${t('playground.picker.managedDirectBadge')} · ${rate}x`
+      : g.subscription_type === 'subscription'
         ? t('playground.picker.subscriptionBadge')
         : `${rate}x`
     return {
@@ -117,6 +129,7 @@ const modelOptions = computed<LiquidSelectOption[]>(() => {
   if (!activeGroup.value) return []
   return activeGroup.value.models.map((m) => {
     const tags: string[] = []
+    if (m.recommended) tags.push('★')
     if (m.capabilities.supports_thinking) tags.push('Think')
     if (m.capabilities.is_coding_featured) tags.push('Code')
     return {
@@ -129,7 +142,7 @@ const modelOptions = computed<LiquidSelectOption[]>(() => {
 
 function onGroupChange(val: string) {
   const id = Number(val)
-  if (Number.isFinite(id) && id > 0) {
+  if (Number.isFinite(id) && (id > 0 || id === PLAYGROUND_WALLET_GROUP_ID)) {
     emit('update-group', id)
   }
 }

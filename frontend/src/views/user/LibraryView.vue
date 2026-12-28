@@ -14,8 +14,15 @@
             :class="{ 'is-active': isChannelActive(ch.key) }"
             @click="switchTab(ch.key)"
           >
-            <span>{{ ch.label }}</span>
-            <span v-if="channelCount(ch.key) > 0" class="lib-channel-count">{{ formatChannelCount(channelCount(ch.key)) }}</span>
+            <span class="lib-tab-label" :data-label="ch.label">{{ ch.label }}</span>
+            <span
+              class="lib-channel-count"
+              :class="{
+                'is-pending': metaLoading && channelCount(ch.key) <= 0,
+                'is-empty': !metaLoading && channelCount(ch.key) <= 0,
+              }"
+              :aria-hidden="channelCount(ch.key) <= 0 ? 'true' : undefined"
+            >{{ channelCount(ch.key) > 0 ? formatChannelCount(channelCount(ch.key)) : '' }}</span>
           </button>
         </nav>
 
@@ -70,8 +77,15 @@
                     :aria-selected="!selectedCat"
                     @click="selectCategory('')"
                   >
-                    <span>全部</span>
-                    <span v-if="meta?.counts?.skills" class="lib-n">{{ meta.counts.skills }}</span>
+                    <span class="lib-tab-label" data-label="全部">全部</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && !(meta?.counts?.skills),
+                        'is-empty': !metaLoading && !(meta?.counts?.skills),
+                      }"
+                      :aria-hidden="!(meta?.counts?.skills) ? 'true' : undefined"
+                    >{{ meta?.counts?.skills || '' }}</span>
                   </button>
                   <button
                     v-for="cat in orderedSkillCategories"
@@ -82,8 +96,15 @@
                     :aria-selected="selectedCat === cat"
                     @click="selectCategory(cat)"
                   >
-                    <span>{{ skillCategoryLabel(cat) }}</span>
-                    <span v-if="facetCount('skills', 'categories', cat) > 0" class="lib-n">{{ facetCount('skills', 'categories', cat) }}</span>
+                    <span class="lib-tab-label" :data-label="skillCategoryLabel(cat)">{{ skillCategoryLabel(cat) }}</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && facetCount('skills', 'categories', cat) <= 0,
+                        'is-empty': !metaLoading && facetCount('skills', 'categories', cat) <= 0,
+                      }"
+                      :aria-hidden="facetCount('skills', 'categories', cat) <= 0 ? 'true' : undefined"
+                    >{{ facetCount('skills', 'categories', cat) > 0 ? facetCount('skills', 'categories', cat) : '' }}</span>
                   </button>
                 </template>
 
@@ -96,8 +117,15 @@
                     :aria-selected="!selectedCat && !selectedTrack"
                     @click="selectAdsQuick('', '')"
                   >
-                    <span>全部</span>
-                    <span v-if="meta?.counts?.ads" class="lib-n">{{ meta.counts.ads }}</span>
+                    <span class="lib-tab-label" data-label="全部">全部</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && !(meta?.counts?.ads),
+                        'is-empty': !metaLoading && !(meta?.counts?.ads),
+                      }"
+                      :aria-hidden="!(meta?.counts?.ads) ? 'true' : undefined"
+                    >{{ meta?.counts?.ads || '' }}</span>
                   </button>
                   <button
                     type="button"
@@ -106,8 +134,15 @@
                     :aria-selected="selectedTrack === 'organic' && !selectedCat"
                     @click="selectAdsQuick('organic', '')"
                   >
-                    <span>社媒自然流</span>
-                    <span v-if="facetCount('ads', 'tracks', 'organic') > 0" class="lib-n">{{ facetCount('ads', 'tracks', 'organic') }}</span>
+                    <span class="lib-tab-label" data-label="社媒自然流">社媒自然流</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && facetCount('ads', 'tracks', 'organic') <= 0,
+                        'is-empty': !metaLoading && facetCount('ads', 'tracks', 'organic') <= 0,
+                      }"
+                      :aria-hidden="facetCount('ads', 'tracks', 'organic') <= 0 ? 'true' : undefined"
+                    >{{ facetCount('ads', 'tracks', 'organic') > 0 ? facetCount('ads', 'tracks', 'organic') : '' }}</span>
                   </button>
                   <button
                     type="button"
@@ -116,8 +151,15 @@
                     :aria-selected="selectedTrack === 'paid' && !selectedCat"
                     @click="selectAdsQuick('paid', '')"
                   >
-                    <span>常青买量</span>
-                    <span v-if="facetCount('ads', 'tracks', 'paid') > 0" class="lib-n">{{ facetCount('ads', 'tracks', 'paid') }}</span>
+                    <span class="lib-tab-label" data-label="常青买量">常青买量</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && facetCount('ads', 'tracks', 'paid') <= 0,
+                        'is-empty': !metaLoading && facetCount('ads', 'tracks', 'paid') <= 0,
+                      }"
+                      :aria-hidden="facetCount('ads', 'tracks', 'paid') <= 0 ? 'true' : undefined"
+                    >{{ facetCount('ads', 'tracks', 'paid') > 0 ? facetCount('ads', 'tracks', 'paid') : '' }}</span>
                   </button>
                   <span v-if="topDockCategories.length" class="lib-dock-sep" aria-hidden="true" />
                   <button
@@ -129,7 +171,7 @@
                     :aria-selected="selectedCat === cat"
                     @click="selectCategory(cat)"
                   >
-                    <span>{{ cat }}</span>
+                    <span class="lib-tab-label" :data-label="cat">{{ cat }}</span>
                     <span v-if="facetCount('ads', 'categories', cat) > 0" class="lib-n">{{ facetCount('ads', 'categories', cat) }}</span>
                   </button>
                 </template>
@@ -143,8 +185,15 @@
                     :aria-selected="!selectedCat"
                     @click="selectCategory('')"
                   >
-                    <span>全部</span>
-                    <span v-if="meta?.counts?.aso" class="lib-n">{{ meta.counts.aso }}</span>
+                    <span class="lib-tab-label" data-label="全部">全部</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && !(meta?.counts?.aso),
+                        'is-empty': !metaLoading && !(meta?.counts?.aso),
+                      }"
+                      :aria-hidden="!(meta?.counts?.aso) ? 'true' : undefined"
+                    >{{ meta?.counts?.aso || '' }}</span>
                   </button>
                   <button
                     v-for="cat in topDockCategories"
@@ -155,7 +204,7 @@
                     :aria-selected="selectedCat === cat"
                     @click="selectCategory(cat)"
                   >
-                    <span>{{ cat }}</span>
+                    <span class="lib-tab-label" :data-label="cat">{{ cat }}</span>
                     <span v-if="facetCount('aso', 'categories', cat) > 0" class="lib-n">{{ facetCount('aso', 'categories', cat) }}</span>
                   </button>
                 </template>
@@ -169,8 +218,15 @@
                     :aria-selected="activeTab === 'playbooks' && !selectedCat"
                     @click="selectEditorialMode('playbooks', '')"
                   >
-                    <span>实战指南</span>
-                    <span v-if="meta?.counts?.playbooks" class="lib-n">{{ meta.counts.playbooks }}</span>
+                    <span class="lib-tab-label" data-label="实战指南">实战指南</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && !(meta?.counts?.playbooks),
+                        'is-empty': !metaLoading && !(meta?.counts?.playbooks),
+                      }"
+                      :aria-hidden="!(meta?.counts?.playbooks) ? 'true' : undefined"
+                    >{{ meta?.counts?.playbooks || '' }}</span>
                   </button>
                   <button
                     type="button"
@@ -179,8 +235,15 @@
                     :aria-selected="activeTab === 'directions'"
                     @click="selectEditorialMode('directions', '')"
                   >
-                    <span>方向参考</span>
-                    <span v-if="meta?.counts?.directions" class="lib-n">{{ meta.counts.directions }}</span>
+                    <span class="lib-tab-label" data-label="方向参考">方向参考</span>
+                    <span
+                      class="lib-n lib-dock-count"
+                      :class="{
+                        'is-pending': metaLoading && !(meta?.counts?.directions),
+                        'is-empty': !metaLoading && !(meta?.counts?.directions),
+                      }"
+                      :aria-hidden="!(meta?.counts?.directions) ? 'true' : undefined"
+                    >{{ meta?.counts?.directions || '' }}</span>
                   </button>
                   <template v-if="activeTab === 'playbooks' && allCategories.length">
                     <span class="lib-dock-sep" aria-hidden="true" />
@@ -193,7 +256,7 @@
                       :aria-selected="selectedCat === cat"
                       @click="selectCategory(cat)"
                     >
-                      <span>{{ cat }}</span>
+                      <span class="lib-tab-label" :data-label="cat">{{ cat }}</span>
                     </button>
                   </template>
                 </template>
@@ -929,6 +992,19 @@
                     <span>{{ hasSkillCompareMedia(item) ? '看对比' : '看详情' }}</span>
                   </button>
                   <button
+                    v-if="playgroundEnabled"
+                    type="button"
+                    class="lib-copy-ic-btn"
+                    title="在 AI 实验室网页试跑"
+                    :aria-label="`在网页工坊试跑 ${cardHeading(item, 'skills')}`"
+                    data-test="card-try-playground-btn"
+                    @click="quickTryInPlayground(item, 'skills')"
+                  >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M5 3.6l7.2 4.4L5 12.4V3.6z" />
+                    </svg>
+                  </button>
+                  <button
                     type="button"
                     class="lib-copy-ic-btn"
                     title="一键复制给 AI 使用"
@@ -1145,7 +1221,9 @@ import {
   type LibrarySort,
   type LibraryTab,
 } from '@/api/library'
+import { getActivePinia } from 'pinia'
 import { useClipboard } from '@/composables/useClipboard'
+import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { useLibraryFavorites } from '@/features/library/favorites'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -2030,11 +2108,31 @@ function retryDetail() {
 
 function handleWorkbenchHandoff(targetRoute: string) {
   if (!activeDetail.value) return
-  const staged = stageLibraryWorkbenchHandoff(activeDetail.value)
+  const detail = activeDetail.value
+  const staged = stageLibraryWorkbenchHandoff(detail)
   closeDetail()
+  const query: Record<string, string> = { from_library: staged.ref_id }
+  if (targetRoute === '/playground') {
+    query.library_tab = detail.tab
+    query.library_id = String(detail.item.id)
+  }
   void router.push({
     path: targetRoute,
-    query: { from_library: staged.ref_id },
+    query,
+  })
+}
+
+const playgroundEnabled = computed(() =>
+  Boolean(getActivePinia() && isFeatureFlagEnabled(FeatureFlags.playground))
+)
+
+function quickTryInPlayground(item: LibraryItem, tab: LibraryTab) {
+  void router.push({
+    path: '/playground',
+    query: {
+      library_tab: tab,
+      library_id: String(item.id),
+    },
   })
 }
 
@@ -2270,8 +2368,8 @@ onBeforeUnmount(() => {
 .lib-channel-btn {
   position: relative;
   display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 7px;
   height: 42px;
   padding: 0 2px;
   border: 0;
@@ -2282,6 +2380,22 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   cursor: pointer;
   transition: color 0.16s ease;
+}
+
+/* Reserve exact bold label width so active/inactive switching never shifts neighbors */
+.lib-tab-label {
+  display: inline-grid;
+  align-items: center;
+}
+
+.lib-tab-label::after {
+  content: attr(data-label);
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
 .lib-channel-btn:hover {
@@ -2304,12 +2418,39 @@ onBeforeUnmount(() => {
   background: var(--lib-ink);
 }
 
+/* Fixed-width count slot prevents horizontal layout shift when async meta arrives */
 .lib-channel-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  min-width: 44px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--lib-fill);
   font-family: var(--lib-mono);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
   color: var(--lib-ink3);
   font-variant-numeric: tabular-nums;
+  transition: opacity 0.2s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.lib-channel-btn.is-active .lib-channel-count {
+  background: var(--lib-fill-2);
+  color: var(--lib-ink2);
+}
+
+.lib-channel-count.is-pending {
+  opacity: 0.52;
+}
+
+.lib-channel-count.is-empty {
+  visibility: hidden;
+  opacity: 0;
 }
 
 .lib-cli-trigger {
@@ -2462,11 +2603,44 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+/* Fixed-width count slot inside dock category tabs prevents pill expansion on meta hydration */
+.lib-dock-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--lib-fill);
+  line-height: 1;
+  transition: opacity 0.2s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.lib-dock-count.is-pending {
+  opacity: 0.45;
+}
+
+.lib-dock-count.is-empty {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.lib-dock-tab[aria-selected='true'] .lib-dock-count {
+  background: rgba(9, 9, 11, 0.09);
+}
+
+:global([data-user-theme='light']) .lib-dock-tab[aria-selected='true'] .lib-dock-count {
+  background: rgba(255, 255, 255, 0.16);
+}
+
 .lib-dock-tab[aria-selected='true'] .lib-n,
 .lib-pill[aria-pressed='true'] .lib-n,
 .lib-seg button[aria-pressed='true'] .lib-n {
   color: inherit;
-  opacity: 0.62;
+  opacity: 0.72;
 }
 
 .lib-dock-sep {

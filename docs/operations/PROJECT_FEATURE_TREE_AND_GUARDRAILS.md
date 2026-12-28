@@ -40,9 +40,9 @@ sub2api-src/
 │   │     ├── Service：backend/internal/service/{gateway_*,openai_*,openai_ws_*,openai_ws_v2/*,anthropic_*,antigravity_*,gemini_*,grok_*,ollama_*,composite_*,virtual_bundle_*,attachment_gateway/*}.go
 │   │     ├── 协议包：backend/internal/pkg/{openai,openai_compat,claude,anthropicfp,gemini,antigravity,xai,requestmodel,tlsfingerprint}/
 │   │     └── 前端：frontend/src/views/user/{KeysView,AvailableChannelsView}.vue, views/admin/{VirtualBundlesView,GroupsView,ChannelsView}.vue
-│   └── 1b. 内容审核、Prompt 风控审计、Playground、Management MCP、桌面控制台与插件
-│         ├── 后端：backend/internal/{securityaudit/,managementmcp/,server/routes/{playground,mcp}.go,handler/{content_moderation*,security_audit_*,playground_*,mcp_oauth_handler,admin/{desktop_console,plugin}_handler}.go}
-│         └── 前端：frontend/src/features/{playground,prompt-audit}/, views/user/{PlaygroundView,MCPView}.vue, views/admin/{RiskControlView,PluginsView}.vue
+│   └── 1b. 内容审核、Prompt 风控审计、Playground（AI 实验室）、Management MCP、桌面控制台与插件
+│         ├── 后端：backend/internal/{securityaudit/,managementmcp/,server/routes/{playground,mcp}.go,handler/{content_moderation*,security_audit_*,playground_*,canvas_director_wallet.go,mcp_oauth_handler,admin/{desktop_console,plugin}_handler}.go,service/canvas_director_{catalog,wallet}.go}（新增免 Key 托管池端点 `GET /api/v1/playground/wallet/catalog` 与 `POST /api/v1/playground/wallet/v1/responses`，复用 CanvasDirectorWallet 永久余额扣费与 Codex 请求头清洗；各渠道目录默认按最新旗舰世代降序 `SortPlaygroundModelsLatestFirst`）
+│         └── 前端：frontend/src/features/{playground,prompt-audit}/, views/user/{PlaygroundView,MCPView}.vue, views/admin/{RiskControlView,PluginsView}.vue（AI 实验室内置灵感库在线试跑、零外联 HTML/SVG/JSON 实时沙箱与 `100vw×100dvh` 全屏预览、双模型对比与下游工坊接力；导航位于「聚合工坊 → 效率工具」，模型广场仅保留轻量 `实测 ↗` 深链）
 │
 ├── [2] 账号调度、模型控制面与质量监控（部署：东京 Core + 独立调度中心）
 │   ├── 2a. 账号池、代理固定出口、加权随机调度、定时测试与 Paid Fallback
@@ -306,6 +306,7 @@ sub2api-src/
 - **CLI 刷新防重放**：先锁授权，再锁 RT；数据库只存摘要。首次消费后 10 分钟内，同一 attempt、父 RT 未过期、子 RT 未消费且无其他活跃分支，才可替换孤儿凭据（服务端最多恢复 3 次）；否则提交整族吊销。CLI 每次命令只发一次，连续 3 次结果不明即停；未写出和 429 不计数。登录或轮换成功后只清理安全旧目录里的同名 profile，不在状态输出中暴露 attempt 或 Token。
 - **Body 读取错误统一报 `413`**：`backend/internal/handler/{cli_paid.go:138-140, video_studio.go:261-263}` 未区分 `http.MaxBytesError` 与客户端断连。
 - **视频目录未命中统一报 `409/403`**：`backend/internal/handler/video_studio.go:448-456`（CC 报报价变化、CLI 报不可委派），无法区分拼写错与策略暂停。
+- **1b Playground / AI 实验室托管池与零外联沙箱契约（2026-12-29）**：`GET /api/v1/playground/wallet/catalog` 与 `POST /api/v1/playground/wallet/v1/responses` 严格受 `PlaygroundEnabledGuard`、`jwtAuth`、`BackendModeUserGuard`、限流与并发守卫保护，复用 `CanvasDirectorWallet`（官方 OpenAI API Key 池、强制 `DisallowBonusBalance` 仅扣永久余额、自动执行 `stripDirectorCodexHeaders` 避免 `codex_byok_restricted_by_api_credit_promo`）。前后端（`canvas_director_catalog.go` / `modelRanking.ts`）统一按最新世代降序选型（GPT `6.3` > `6.2` > `5.4`、Gemini `4-neon` > `4-carbon` > `3.1-pro`、Claude `5-6` > `4-6`）。前端 `PlaygroundArtifactPreview.vue`（分屏与 `<Teleport to="body">` 全屏弹层）强制保持 `sandbox="allow-scripts"`（严禁 `allow-same-origin`）、`referrerpolicy="no-referrer"` 与零外联 CSP。
 - **AI 导演模型过滤与思考前缀判断**：`backend/internal/service/{canvas_director_wallet.go:211-255, canvas_director_catalog.go:261-284}`（接入新推理模型家族时需核对）。
 - **会员等级 1..6 配额表双处硬编码**：`backend/internal/repository/media_cloud.go:221-238` 与 `service/digital_asset.go:74-90`（调整等级数时需同步）。
 - **Gateway 纯文本小上限路由表 & Dispatch PriceWatch / `media.price` 白名单**：`backend/internal/server/routes/gateway.go:44-50`、`backend/internal/service/dispatch_media_price.go:44-54`（`media.price` L2 调价 11 模型写边界白名单 + `dispatch.apply.media_price` 权限）、`services/model-dispatch-center/internal/pricewatch/{watcher,quotes}.go`（`wan/*` 清单、Kie 详情页精确解析与 `Variants`/外围起价止噪）及 `services/model-dispatch-center/internal/plugins/mediaprice/`（环境变量 `MEDIA_PRICE_DISPATCH_ENABLED`、`GOODPUT_WATCH_ENABLED`；上线须先升 Core 并增授 `dispatch.apply.media_price` 再升调度中心）。
