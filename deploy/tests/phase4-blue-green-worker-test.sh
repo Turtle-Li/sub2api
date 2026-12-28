@@ -56,6 +56,9 @@ if cmd == "fixture":
             "UNIFIED_PAYMENT_ENABLED=true", "UNIFIED_PAYMENT_VAULT_AGENT_SOCKET=/run/payment/public.sock",
             "SUB2API_FEISHU_ENABLED=true", "SUB2API_OPS_FEISHU_ALERTS_ENABLED=true", "SHOP_DAYPASS_ENABLED=true",
             "SUB2API_RELEASE_PROCESS_MODE=all", "FUTURE_VAULT_AGENT_SOCKET=/run/future/public.sock",
+            "DATABASE_MAX_OPEN_CONNS=30", "DATABASE_MAX_IDLE_CONNS=10",
+            "DATABASE_CONN_MAX_LIFETIME_MINUTES=60", "DATABASE_CONN_MAX_IDLE_TIME_MINUTES=15",
+            "REDIS_POOL_SIZE=128", "REDIS_MIN_IDLE_CONNS=10",
             "DATABASE_HOST=from-slot", "APP_ENV=fixture"])}
     elif args == ["restart"]:
         state[worker]["restart"] = "on-failure:4"
@@ -129,6 +132,10 @@ elif cmd == "create":
         env.append("SUB2API_TRAFFIC_STATE_FILE=/exposed")
     if fault == "image-vault-env":
         env.append("IMAGE_UPSCALE_VAULT_AGENT_SOCKET=/run/unmounted/public.sock")
+    if fault == "duplicate-pool-env":
+        env.append("DATABASE_MAX_OPEN_CONNS=8")
+    if fault == "wrong-pool-env":
+        env = ["REDIS_POOL_SIZE=128" if line.startswith("REDIS_POOL_SIZE=") else line for line in env]
     if fault == "vault-mount":
         mounts.append("volume|sub2api_feishu_vault|/run/sub2api-feishu-vault|false")
     if fault == "traffic-mount":
@@ -249,6 +256,7 @@ run_worker() {
   fi
   env -i "PATH=$ROOT/bin:$PATH" "TMPDIR=$ROOT/tmp" "FIXTURE_ROOT=$ROOT" \
     "SUB2API_APP_DIR=$ROOT" \
+    DATABASE_MAX_OPEN_CONNS=24 DATABASE_MAX_IDLE_CONNS=6 REDIS_POOL_SIZE=128 REDIS_MIN_IDLE_CONNS=10 \
     SUB2API_WORKER_RELEASE_HEALTH_ATTEMPTS=1 \
     "SUB2API_WORKER_RELEASE_HOLD_LOCK=${HOLD_LOCK:-false}" "LOCK_BUSY=${LOCK_BUSY:-0}" \
     SUB2API_MAINTENANCE_LOCK_ALLOW_NON_ROOT_FOR_TESTS=1 "SUB2API_MAINTENANCE_LOCK_FILE=$ROOT/lock/maintenance.lock" \
@@ -258,7 +266,7 @@ run_worker() {
     "SUB2API_INTERNAL_HEALTH_TOKEN_FILE=${TOKEN_FILE:-}" "SUB2API_WORKER_BACKGROUND_STATE_FILE=${BACKGROUND_FILE:-}" \
     "SUB2API_TRAFFIC_STATE_FILE_HOST=$ROOT/traffic-state" \
     "SUB2API_WORKER_HEALTH_ADDR=${WORKER_ADDR:-127.0.0.1:18089}" "SUB2API_WORKER_CONTAINER=${WORKER_NAME:-sub2api-worker}" \
-    ${extra_env[@]+"${extra_env[@]}"} \
+    ${extra_env[@]+"${extra_env[@]}"} ${pool_env[@]+"${pool_env[@]}"} \
     bash "$DIR/../sub2api-worker-release.sh" "$@" >"$ROOT/output" 2>&1
 }
 fixture() { "$ROOT/bin/docker" fixture "$@"; }
@@ -269,12 +277,19 @@ s = json.load(open(sys.argv[1]))
 assert set(s) == {"sub2api-worker", "sub2api-green"}
 w = s["sub2api-worker"]
 assert w["id"] == "1" * 64 and w["running"] and w["restart"] == sys.argv[2]
-assert w["env"] == ["DATABASE_HOST=from-slot", "APP_ENV=fixture", "SUB2API_NO_SUPERVISOR=1", "SUB2API_PROCESS_MODE=worker", "SUB2API_WORKER_HEALTH_ADDR=127.0.0.1:18089"]
+assert w["env"] == [
+    "DATABASE_HOST=from-slot", "APP_ENV=fixture",
+    "DATABASE_MAX_OPEN_CONNS=8", "DATABASE_MAX_IDLE_CONNS=2",
+    "DATABASE_CONN_MAX_LIFETIME_MINUTES=30", "DATABASE_CONN_MAX_IDLE_TIME_MINUTES=5",
+    "REDIS_POOL_SIZE=16", "REDIS_MIN_IDLE_CONNS=2",
+    "SUB2API_NO_SUPERVISOR=1", "SUB2API_PROCESS_MODE=worker", "SUB2API_WORKER_HEALTH_ADDR=127.0.0.1:18089",
+], w["env"]
 assert w["mounts"] == ["volume|sub2api_sub2api_data|/app/data|true"]
 assert s["sub2api-green"]["running"]
 PY
 }
 
+pool_env=()
 fixture reset
 run_worker --status
 has "$ROOT/output" 'exists=false'
@@ -308,15 +323,29 @@ has "$ROOT/output" '/internal/readyz:'
 has "$ROOT/output" '/internal/worker-status:'
 has "$ROOT/events" 'status old token=false'
 
+: >"$ROOT/events"
+for bad in DATABASE_MAX_OPEN_CONNS= DATABASE_MAX_OPEN_CONNS=0 DATABASE_MAX_OPEN_CONNS=33 DATABASE_MAX_OPEN_CONNS=08 \
+  DATABASE_MAX_OPEN_CONNS=18446744073709551616 DATABASE_MAX_IDLE_CONNS=-1 DATABASE_MAX_IDLE_CONNS=9 \
+  DATABASE_CONN_MAX_LIFETIME_MINUTES=1441 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=31 \
+  REDIS_POOL_SIZE=129 REDIS_MIN_IDLE_CONNS=17 REDIS_MIN_IDLE_CONNS=invalid; do
+  pool_env=("SUB2API_WORKER_$bad")
+  if run_worker --sync sub2api:fixed-two; then fail "accepted invalid Worker pool setting $bad"; fi
+  has "$ROOT/output" "SUB2API_WORKER_${bad%%=*}"
+done
+pool_env=()
+lacks "$ROOT/events" 'update'
+lacks "$ROOT/events" 'create'
+check_old
+
 fixture restart
-for fault in cannot-stop-old create create-response-lost start readyz image-traffic-env image-vault-env vault-mount traffic-mount network-drift; do
+for fault in cannot-stop-old create create-response-lost start readyz image-traffic-env image-vault-env duplicate-pool-env wrong-pool-env vault-mount traffic-mount network-drift; do
   : >"$ROOT/events"
   if DOCKER_FAULT="$fault" run_worker --sync sub2api:fixed-two sub2api-green; then fail "accepted $fault"; fi
   check_old on-failure:4
   has "$ROOT/output" 'restored previous Worker'
   case "$fault" in
     cannot-stop-old) lacks "$ROOT/events" 'create ' ;;
-    image-traffic-env|image-vault-env|vault-mount|traffic-mount) lacks "$ROOT/events" 'start new' ;;
+    image-traffic-env|image-vault-env|duplicate-pool-env|wrong-pool-env|vault-mount|traffic-mount) lacks "$ROOT/events" 'start new' ;;
     readyz|network-drift) has "$ROOT/events" 'stop new' ;;
   esac
 done
@@ -357,8 +386,12 @@ sed -i.bak '/^SUB2API_TRAFFIC_STATE_FILE=/d' "$ROOT/pg-redis.env"
 check_old on-failure:4
 
 : >"$ROOT/events"
+pool_env=(SUB2API_WORKER_DATABASE_MAX_OPEN_CONNS=12 SUB2API_WORKER_DATABASE_MAX_IDLE_CONNS=0
+  SUB2API_WORKER_DATABASE_CONN_MAX_LIFETIME_MINUTES=45 SUB2API_WORKER_DATABASE_CONN_MAX_IDLE_TIME_MINUTES=9
+  SUB2API_WORKER_REDIS_POOL_SIZE=32 SUB2API_WORKER_REDIS_MIN_IDLE_CONNS=0)
 DEPENDENCY_MODE=external TOKEN_FILE="$ROOT/token" BACKGROUND_FILE="$ROOT/worker-background" \
   WORKER_ADDR='[::1]:18089' run_worker --sync sub2api:fixed-two
+pool_env=()
 python3 - "$ROOT" <<'PY'
 import json, sys
 from pathlib import Path
@@ -369,6 +402,10 @@ w = s["sub2api-worker"]
 assert w["id"] == "2" * 64 and w["running"] and w["restart"] == "unless-stopped"
 assert "DATABASE_HOST=pg.fixture" in w["env"] and "DATABASE_HOST=from-slot" not in w["env"]
 assert "DATABASE_SSLMODE=verify-full" in w["env"] and "REDIS_ENABLE_TLS=true" in w["env"]
+for setting in ("DATABASE_MAX_OPEN_CONNS=12", "DATABASE_MAX_IDLE_CONNS=0",
+                "DATABASE_CONN_MAX_LIFETIME_MINUTES=45", "DATABASE_CONN_MAX_IDLE_TIME_MINUTES=9",
+                "REDIS_POOL_SIZE=32", "REDIS_MIN_IDLE_CONNS=0"):
+    assert [v for v in w["env"] if v.startswith(setting.split("=")[0] + "=")] == [setting]
 assert "SUB2API_WORKER_HEALTH_ADDR=[::1]:18089" in w["env"]
 assert w["health"]["Test"] == ["CMD-SHELL", "wget -Y off -q -T 5 -O /dev/null http://[::1]:18089/internal/readyz"]
 assert set(w["mounts"]) == {

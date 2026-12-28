@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/ent"
@@ -32,6 +33,7 @@ type AppLifecycle struct {
 }
 
 type Application struct {
+	DB            *sql.DB
 	Dispatch      *service.DispatchRuntime
 	Server        *http.Server
 	Health        *server.HealthService
@@ -69,7 +71,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 		provideCleanupFromLifecycle,
 
 		// Application struct
-		wire.Struct(new(Application), "Dispatch", "Server", "Health", "OpenAIHandler", "PromptAudit", "PluginManager", "Lifecycle", "Cleanup"),
+		wire.Struct(new(Application), "DB", "Dispatch", "Server", "Health", "OpenAIHandler", "PromptAudit", "PluginManager", "Lifecycle", "Cleanup"),
 	)
 	return nil, nil
 }

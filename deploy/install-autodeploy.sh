@@ -805,6 +805,7 @@ for file in \
   deploy/sub2api-origin-connection-probe.py \
   deploy/sub2api-server-release.sh \
   deploy/sub2api-worker-release.sh \
+  deploy/sub2api-pool-contract.sh \
   deploy/sub2api-external-runtime-contract.sh \
   deploy/sub2api-runtime-mount-contract.sh \
   deploy/sub2api-release-router.sh \
@@ -841,6 +842,7 @@ bash -n "${SOURCE_ROOT}/deploy/sub2api-github-image-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-caddy-config-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-server-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-pool-contract.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-runtime-mount-contract.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-release-router.sh"
@@ -1015,6 +1017,8 @@ install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-origin-connection-probe.py" \
   "${SCRIPT_DIR}/sub2api-origin-connection-probe.py"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-server-release.sh" \
   "${SCRIPT_DIR}/sub2api-server-release.sh"
+install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-pool-contract.sh" \
+  "${SCRIPT_DIR}/sub2api-pool-contract.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh" \
   "${SCRIPT_DIR}/sub2api-worker-release.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh" \

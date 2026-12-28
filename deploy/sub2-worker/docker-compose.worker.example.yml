@@ -21,6 +21,13 @@ services:
       CONFIG_FILE: /app/config/config.yaml
       SUB2API_PROCESS_MODE: worker
       SUB2API_WORKER_HEALTH_ADDR: 127.0.0.1:18089
+      # Override the shared Gateway YAML with the same budget as Worker --sync.
+      DATABASE_MAX_OPEN_CONNS: ${SUB2API_WORKER_DATABASE_MAX_OPEN_CONNS:-8}
+      DATABASE_MAX_IDLE_CONNS: ${SUB2API_WORKER_DATABASE_MAX_IDLE_CONNS:-2}
+      DATABASE_CONN_MAX_LIFETIME_MINUTES: ${SUB2API_WORKER_DATABASE_CONN_MAX_LIFETIME_MINUTES:-30}
+      DATABASE_CONN_MAX_IDLE_TIME_MINUTES: ${SUB2API_WORKER_DATABASE_CONN_MAX_IDLE_TIME_MINUTES:-5}
+      REDIS_POOL_SIZE: ${SUB2API_WORKER_REDIS_POOL_SIZE:-16}
+      REDIS_MIN_IDLE_CONNS: ${SUB2API_WORKER_REDIS_MIN_IDLE_CONNS:-2}
       # Optional: deployment slot active/standby fence file (never use SUB2API_TRAFFIC_STATE_FILE here).
       # SUB2API_BACKGROUND_STATE_FILE: /run/sub2api/background-state
       # Optional: 0600 token file for /internal/worker-status inspection.

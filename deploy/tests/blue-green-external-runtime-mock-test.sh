@@ -430,6 +430,18 @@ make_state sub2api sub2api:old true unless-stopped "$old_env" "$old_mounts"
 make_state sub2api-caddy caddy:old true unless-stopped "$old_env" "$old_mounts"
 make_state sub2api-upscale-vault sub2api:prebuilt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true unless-stopped "$old_env" "$old_mounts"
 
+pool_keys=(DATABASE_MAX_OPEN_CONNS DATABASE_MAX_IDLE_CONNS DATABASE_CONN_MAX_LIFETIME_MINUTES
+  DATABASE_CONN_MAX_IDLE_TIME_MINUTES REDIS_POOL_SIZE REDIS_MIN_IDLE_CONNS)
+unset "${pool_keys[@]}"
+assert_pool_env() {
+  local file="$1" key
+  shift
+  for key in "${pool_keys[@]}"; do
+    [ "$(grep "^${key}=" "$file")" = "$key=$1" ] || fail "missing, duplicate or incorrect $key"
+    shift
+  done
+}
+
 run_helper() {
   env \
     PATH="$FAKE_BIN:$PATH" \
@@ -579,6 +591,54 @@ if [ "${1:-}" = --phase4-worker ]; then
   printf 'Phase4 blue-green process mode and healthy Worker gate passed.\n'
   exit 0
 fi
+
+# A minimal source must not acquire any implicit Gateway pool values.
+source_env="$(state_path sub2api)/env"
+target_env="$(state_path sub2api-green)/env"
+PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+for key in "${pool_keys[@]}"; do assert_not_contains "$target_env" "$key="; done
+rm -rf "$(state_path sub2api-green)"
+printf '%s\n' DATABASE_MAX_OPEN_CONNS=30 DATABASE_MAX_IDLE_CONNS=10 \
+  DATABASE_CONN_MAX_LIFETIME_MINUTES=60 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=15 \
+  REDIS_POOL_SIZE=256 REDIS_MIN_IDLE_CONNS=20 >>"$source_env"
+PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+assert_pool_env "$target_env" 30 10 60 15 256 20
+pool_release() {
+  DATABASE_MAX_OPEN_CONNS=24 DATABASE_MAX_IDLE_CONNS=6 \
+    DATABASE_CONN_MAX_LIFETIME_MINUTES=30 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=5 \
+    REDIS_POOL_SIZE=128 REDIS_MIN_IDLE_CONNS=10 PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+}
+: >"$CALLS"
+if pool_release; then fail 'reused a precreated target with stale pool limits'; fi
+assert_contains "$OUTPUT" 'existing external precreated target does not match'
+assert_not_contains "$CALLS" 'start sub2api-green'
+rm -rf "$(state_path sub2api-green)"
+pool_release
+assert_pool_env "$target_env" 24 6 30 5 128 10
+pool_release
+printf 'REDIS_MIN_IDLE_CONNS=10\n' >>"$target_env"
+if pool_release; then fail 'reused target with duplicate Redis pool key'; fi
+assert_contains "$OUTPUT" 'does not match'
+rm -rf "$(state_path sub2api-green)"
+: >"$CALLS"
+for bad in DATABASE_MAX_OPEN_CONNS=0 DATABASE_MAX_OPEN_CONNS=257 DATABASE_MAX_IDLE_CONNS=-1 \
+  DATABASE_MAX_IDLE_CONNS=31 DATABASE_CONN_MAX_LIFETIME_MINUTES=14 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=1441 \
+  REDIS_POOL_SIZE=4097 REDIS_POOL_SIZE=19 REDIS_MIN_IDLE_CONNS=1.2 REDIS_POOL_SIZE=18446744073709551616; do
+  if (export "$bad"; PRECREATE_ONLY=true run_helper) >"$OUTPUT" 2>&1; then fail "accepted invalid pool setting $bad"; fi
+  assert_contains "$OUTPUT" "${bad%%=*}"
+done
+printf 'DATABASE_MAX_OPEN_CONNS=30\n' >>"$source_env"
+if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'duplicate source pool key accepted'; fi
+assert_contains "$OUTPUT" 'DATABASE_MAX_OPEN_CONNS'
+assert_not_contains "$CALLS" 'create --name'
+cp "$old_env" "$source_env"
+DATABASE_MAX_IDLE_CONNS=0 REDIS_MIN_IDLE_CONNS=0 PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+assert_contains "$target_env" 'DATABASE_MAX_IDLE_CONNS=0'
+assert_contains "$target_env" 'REDIS_MIN_IDLE_CONNS=0'
+assert_not_contains "$target_env" 'DATABASE_MAX_OPEN_CONNS='
+assert_not_contains "$target_env" 'REDIS_POOL_SIZE='
+if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'reused target with unrequested pool overrides'; fi
+assert_contains "$OUTPUT" 'does not match'
 
 # A reviewed release may replace the inherited URL policy only when all four
 # settings are supplied together. The exact host list is verified on the
@@ -949,11 +1009,13 @@ rm -f "$(state_path sub2api-green)/env.bak"
 # Opt-in overrides are checked before any Docker action, even for names
 # inside an otherwise supported namespace. Do not echo their values.
 : >"$CALLS"
-for forbidden in SUB2API_RELEASE_PROCESS_MODE FEATURE_PASSWORD FEATURE_API_KEY FEATURE_AUTH_TOKEN FEATURE_SECRET \
+for forbidden in "${pool_keys[@]}" SUB2API_RELEASE_PROCESS_MODE FEATURE_PASSWORD FEATURE_API_KEY FEATURE_AUTH_TOKEN FEATURE_SECRET \
   FEATURE_VAULT_AGENT_SOCKET FEATURE_WEBHOOK_URL UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64 \
   DIGITAL_HUMAN_COLAB_TOKEN DIGITAL_HUMAN_MODAL_TOKEN DIGITAL_HUMAN_RUNNINGHUB_API_KEY BATCH_IMAGE_DELIVERY_ENABLED BATCH_IMAGE_SHANGHAI_DELIVERY_URL LIBRARY_LOCAL_DIR \
   DATABASE_HOST SERVER_MAX_REQUEST_BODY_SIZE SUB2API_PROCESS_MODE LD_PRELOAD 'FEATURE_A,FEATURE_A' 'FEATURE_A,' 'FEATURE_A[0]'; do
   if SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS="$forbidden" FEATURE_A=test FEATURE_PASSWORD=private-fixture \
+    DATABASE_MAX_OPEN_CONNS=24 DATABASE_MAX_IDLE_CONNS=6 DATABASE_CONN_MAX_LIFETIME_MINUTES=30 \
+    DATABASE_CONN_MAX_IDLE_TIME_MINUTES=5 REDIS_POOL_SIZE=128 REDIS_MIN_IDLE_CONNS=10 \
     FEATURE_API_KEY=private-fixture FEATURE_AUTH_TOKEN=private-fixture FEATURE_SECRET=private-fixture \
     DIGITAL_HUMAN_COLAB_TOKEN=private-fixture DIGITAL_HUMAN_MODAL_TOKEN=private-fixture DIGITAL_HUMAN_RUNNINGHUB_API_KEY=private-fixture \
     BATCH_IMAGE_DELIVERY_ENABLED=true BATCH_IMAGE_SHANGHAI_DELIVERY_URL=https://example.invalid LIBRARY_LOCAL_DIR=/tmp/private-fixture \
@@ -1811,13 +1873,19 @@ assert_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_RUNNINGHUB_API_
 assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_VIDU_API_KEY='
 assert_not_contains "$(state_path sub2api-green)/env" 'DIGITAL_HUMAN_HEYGEN_API_KEY='
 
-# Historical isolated recovery must ignore forward Digital Human overrides/revocations.
+# Historical recovery ignores forward pool settings (even invalid ones) and credentials.
 make_state sub2api sub2api:old true unless-stopped "$absent_target_env" "$absent_target_mounts"
+printf '%s\n' DATABASE_MAX_OPEN_CONNS=30 DATABASE_MAX_IDLE_CONNS=10 \
+  DATABASE_CONN_MAX_LIFETIME_MINUTES=60 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=15 \
+  REDIS_POOL_SIZE=256 REDIS_MIN_IDLE_CONNS=20 >>"$(state_path sub2api)/env"
 rm -rf "$(state_path sub2api-green)"
 printf 'reverse_proxy sub2api-green:8080\n' >"$APP_DIR/Caddyfile"
 printf 'reverse_proxy sub2api-green:8080\n' >"$CADDY_STARTUP_FILE"
 printf 'reverse_proxy sub2api-green:8080\n' >"$CADDY_ACTIVE_FILE"
 if ! FAKE_DOCKER_CADDY_FLOW=true \
+  DATABASE_MAX_OPEN_CONNS=invalid DATABASE_MAX_IDLE_CONNS=6 \
+  DATABASE_CONN_MAX_LIFETIME_MINUTES=30 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=5 \
+  REDIS_POOL_SIZE=128 REDIS_MIN_IDLE_CONNS=10 \
   DIGITAL_HUMAN_MODAL_TOKEN='forward-only-modal-secret' \
   HELPER_OLD_CONTAINER=sub2api-green \
   HELPER_NEW_CONTAINER=sub2api \
@@ -1832,5 +1900,6 @@ if ! FAKE_DOCKER_CADDY_FLOW=true \
 fi
 assert_not_contains "$(state_path sub2api)/env" 'DIGITAL_HUMAN_MODAL_TOKEN='
 assert_not_contains "$OUTPUT" 'forward-only-modal-secret'
+assert_pool_env "$(state_path sub2api)/env" 30 10 60 15 256 20
 
 printf 'Blue-green external runtime mock tests passed.\n'

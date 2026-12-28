@@ -2,6 +2,7 @@ package repository
 
 import (
 	"crypto/tls"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -17,11 +18,15 @@ import (
 // 2. 无超时控制可能导致慢操作阻塞
 //
 // 新实现支持可配置的连接池和超时参数：
-// 1. PoolSize: 控制最大并发连接数（默认 128）
-// 2. MinIdleConns: 保持最小空闲连接，减少冷启动延迟（默认 10）
+// 1. PoolSize: 按进程配置连接池大小
+// 2. MinIdleConns: 保持最小空闲连接，减少冷启动延迟
 // 3. DialTimeout/ReadTimeout/WriteTimeout: 精确控制各阶段超时
 func InitRedis(cfg *config.Config) *redis.Client {
 	client := redis.NewClient(buildRedisOptions(cfg))
+	opts := client.Options()
+	slog.Info("redis connection pool configured",
+		"process_mode", cfg.EffectiveProcessMode(),
+		"redis_pool_size", opts.PoolSize, "redis_min_idle_conns", opts.MinIdleConns)
 	if cfg.Server.EnableServerTiming {
 		client.AddHook(serverTimingRedisHook{})
 	}

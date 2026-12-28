@@ -90,6 +90,54 @@ reviewed receiver before opting into publication of this template. Install the s
 `sub2api-runtime-mount-contract.sh` alongside both helpers via the installer;
 never deploy a standalone copy of just the guard or blue-green script.
 
+### Gateway and Worker connection budgets
+
+On the shared 2C/1.9G PostgreSQL host, `max_connections=100` and three
+superuser reservations leave 97 ordinary connections. With both Gateway
+slots present, **blue + green + worker = 24+24+8=56**. The remaining 41
+also serve `codex_proxy_green`, maintenance and any additional draining
+processes. Count every live pool, including older slots with larger limits.
+
+Set the following keys directly in the protected release environment
+(`/etc/sub2api-autodeploy.env`). Keep them out of
+`SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS` and the external dependency file.
+**Never edit `/etc/sub2api-candidate-app.env` by hand.**
+
+| Gateway key | Compose value | Worker release key | Worker default |
+| --- | ---: | --- | ---: |
+| `DATABASE_MAX_OPEN_CONNS` | 24 | `SUB2API_WORKER_DATABASE_MAX_OPEN_CONNS` | 8 |
+| `DATABASE_MAX_IDLE_CONNS` | 6 | `SUB2API_WORKER_DATABASE_MAX_IDLE_CONNS` | 2 |
+| `DATABASE_CONN_MAX_LIFETIME_MINUTES` | 30 | `SUB2API_WORKER_DATABASE_CONN_MAX_LIFETIME_MINUTES` | 30 |
+| `DATABASE_CONN_MAX_IDLE_TIME_MINUTES` | 5 | `SUB2API_WORKER_DATABASE_CONN_MAX_IDLE_TIME_MINUTES` | 5 |
+| `REDIS_POOL_SIZE` | 128 | `SUB2API_WORKER_REDIS_POOL_SIZE` | 16 |
+| `REDIS_MIN_IDLE_CONNS` | 10 | `SUB2API_WORKER_REDIS_MIN_IDLE_CONNS` | 2 |
+
+Install `sub2api-pool-contract.sh` with both release helpers via
+`install-autodeploy.sh`. The installer preserves existing release settings.
+A forward Gateway release takes each explicit value first, then the source
+container's environment. Missing keys stay absent. Set all six Gateway
+values to adopt this budget on an existing host. A stale or duplicate
+value blocks candidate reuse. Rebuild the inactive candidate through the
+normal release procedure. Historical recovery uses the target's own values.
+Worker `--sync` discards all six inherited keys, applies its own budget and
+verifies exactly one matching entry per key before start.
+
+Use decimal integers. Gateway PG and Redis sizes allow 1–256 and 1–4096
+respectively, Worker sizes 1–32 and 1–128. Idle counts allow zero up to
+their corresponding pool sizes. Both PG durations allow 1–1440 minutes
+with idle time at most the lifetime. These per-process checks do not
+guarantee headroom on the shared server.
+
+Check startup logs by `process_mode` for the effective PG and Redis values.
+PG limits above 16 for Worker or 64 for Gateway/all trigger a budget warning.
+Every 60 seconds the `database connection pool stats` log reports
+`sql.DBStats` occupancy, total and interval wait counts and durations (ms),
+and idle/lifetime closures. It rises from INFO to WARN on any increase in
+`wait_count` or at least 80% utilization. Compare `wait_count_delta` and
+`wait_duration_delta_ms` across slots with database headroom before resizing.
+
+### Production release installation
+
 Official upstream changes are deliberately merged into fork `main` by a
 maintainer first. The release server does not poll or merge the official
 upstream itself.

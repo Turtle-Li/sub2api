@@ -206,7 +206,7 @@ gateway_only_env_key() {
 }
 
 verify_new_worker() {
-  local id="$1" env_file="$2" expected_mounts="$3" actual
+  local id="$1" env_file="$2" expected_mounts="$3" actual key value
   [ "$(inspect "$id" '{{.Image}} {{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.StopTimeout}}')" = "$image_id $NETWORK unless-stopped 45" ] \
     && [ "$(inspect "$id" '{{json .Config.Cmd}}')" = '["/app/sub2api","--mode=worker"]' ] \
     && [ "$(inspect "$id" '{{json .Config.Entrypoint}}')" = '["/app/docker-entrypoint.sh"]' ] \
@@ -221,6 +221,10 @@ verify_new_worker() {
   while IFS= read -r line; do
     if gateway_only_env_key "${line%%=*}"; then return 1; fi
   done <"$env_file"
+  for key in "${POOL_OVERRIDE_KEYS[@]}"; do
+    value="$(one_env_value "$env_file" "$key")" || return 1
+    [ "$value" = "${!key}" ] || return 1
+  done
   [ "$(one_env_value "$env_file" SUB2API_PROCESS_MODE)" = worker ] \
     && [ "$(one_env_value "$env_file" SUB2API_NO_SUPERVISOR)" = 1 ] \
     && [ "$(one_env_value "$env_file" SUB2API_WORKER_HEALTH_ADDR)" = "$WORKER_HEALTH_ADDR" ] \
@@ -237,7 +241,6 @@ verify_new_worker() {
     ! grep -q '^SUB2API_BACKGROUND_STATE_FILE=' "$env_file" || return 1
   fi
   if [ "$DEPENDENCY_MODE" = external ]; then
-    local key value
     for key in "${EXTERNAL_ENV_KEYS[@]}"; do
       value="$(one_env_value "$env_file" "$key")" || return 1
       [ "$value" = "$(external_value "$key")" ] || return 1
@@ -383,6 +386,21 @@ case "$1" in
     exit 0 ;;
 esac
 
+pool_contract="$SCRIPT_DIR/sub2api-pool-contract.sh"
+[ -f "$pool_contract" ] && [ -r "$pool_contract" ] && [ ! -L "$pool_contract" ] \
+  || die "pool contract helper is missing or unsafe"
+# shellcheck source=sub2api-pool-contract.sh
+. "$pool_contract"
+# --sync owns a separate budget, even when the release environment also sets
+# Gateway overrides. Check it before stopping the existing Worker.
+DATABASE_MAX_OPEN_CONNS="${SUB2API_WORKER_DATABASE_MAX_OPEN_CONNS-8}"
+DATABASE_MAX_IDLE_CONNS="${SUB2API_WORKER_DATABASE_MAX_IDLE_CONNS-2}"
+DATABASE_CONN_MAX_LIFETIME_MINUTES="${SUB2API_WORKER_DATABASE_CONN_MAX_LIFETIME_MINUTES-30}"
+DATABASE_CONN_MAX_IDLE_TIME_MINUTES="${SUB2API_WORKER_DATABASE_CONN_MAX_IDLE_TIME_MINUTES-5}"
+REDIS_POOL_SIZE="${SUB2API_WORKER_REDIS_POOL_SIZE-16}"
+REDIS_MIN_IDLE_CONNS="${SUB2API_WORKER_REDIS_MIN_IDLE_CONNS-2}"
+validate_pool_settings worker
+
 image="$2"
 case "$image" in ''|-*|*[!a-zA-Z0-9._:/@-]*|*:latest) die "use a pinned, locally loaded Worker image, never :latest" ;; esac
 case "${image##*/}" in *:*) ;; *) die "supply a release tag, digest, or sha256 image ID, not an implicit :latest" ;; esac
@@ -444,6 +462,7 @@ operation_id="${runtime_env##*/}-$$"
 while IFS= read -r line; do
   if gateway_only_env_key "${line%%=*}"; then continue; fi
   case "${line%%=*}" in
+    DATABASE_MAX_OPEN_CONNS|DATABASE_MAX_IDLE_CONNS|DATABASE_CONN_MAX_LIFETIME_MINUTES|DATABASE_CONN_MAX_IDLE_TIME_MINUTES|REDIS_POOL_SIZE|REDIS_MIN_IDLE_CONNS) continue ;;
     SUB2API_PROCESS_MODE|SUB2API_NO_SUPERVISOR|SUB2API_WORKER_HEALTH_ADDR|SERVER_WORKER_HEALTH_ADDR|SUB2API_TRAFFIC_STATE_FILE|SUB2API_BACKGROUND_STATE_FILE|SUB2API_INTERNAL_HEALTH_TOKEN_FILE) continue ;;
     DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS|PGSSLROOTCERT)
       [ "$DEPENDENCY_MODE" != external ] || continue ;;
@@ -451,6 +470,9 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >>"$runtime_env"
 done <"$source_env"
 [ "$DEPENDENCY_MODE" != external ] || write_external_overrides "$runtime_env"
+for key in "${POOL_OVERRIDE_KEYS[@]}"; do
+  printf '%s=%s\n' "$key" "${!key}" >>"$runtime_env"
+done
 printf 'SUB2API_NO_SUPERVISOR=1\n' >>"$runtime_env"
 printf 'SUB2API_PROCESS_MODE=worker\nSUB2API_WORKER_HEALTH_ADDR=%s\n' "$WORKER_HEALTH_ADDR" >>"$runtime_env"
 [ -z "$HEALTH_TOKEN_FILE" ] || printf 'SUB2API_INTERNAL_HEALTH_TOKEN_FILE=%s\n' "$TOKEN_PATH" >>"$runtime_env"

@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/Wei-Shaw/sub2api/internal/server/graceful"
@@ -336,6 +337,7 @@ func runWorkerServer(cfg *config.Config) {
 		app.Health.SetStarted(true)
 	}
 
+	stopDBStats := repository.StartDBStatsSampler(app.DB, cfg.EffectiveProcessMode())
 	log.Printf("Worker started (mode=%s, health=%s, jobs=%d)", cfg.EffectiveProcessMode(), ln.Addr().String(), len(app.Runtime.Snapshots()))
 
 	quit := make(chan os.Signal, 1)
@@ -366,6 +368,7 @@ func runWorkerServer(cfg *config.Config) {
 	}
 	healthCancel()
 
+	stopDBStats()
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), workerShutdownGraceTimeout)
 	defer stopCancel()
 	if failures := app.Runtime.StopAll(stopCtx); len(failures) > 0 {
@@ -432,6 +435,7 @@ func runConfiguredServer(cfg *config.Config, rt *graceful.Runtime) {
 	}
 
 	serveErrCh := startHTTPServer(app.Server, rt.Listener())
+	stopDBStats := repository.StartDBStatsSampler(app.DB, cfg.EffectiveProcessMode())
 	if err := rt.NotifyReady(); err != nil {
 		log.Printf("Warning: failed to notify supervisor of readiness: %v", err)
 	}
@@ -457,6 +461,7 @@ func runConfiguredServer(cfg *config.Config, rt *graceful.Runtime) {
 		log.Printf("Server stopped unexpectedly: %v", serveErr)
 		exitCode = 1
 	}
+	stopDBStats()
 	cleaned = true
 	if err := app.Cleanup(ingressDrained); err != nil {
 		log.Printf("Server cleanup failed: %v", err)

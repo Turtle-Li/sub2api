@@ -954,6 +954,51 @@ func TestLoadOpenAIWSClientFirstMessageTimeoutFromEnv(t *testing.T) {
 	require.Equal(t, 120, cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds)
 }
 
+func TestLoadPoolConfigFromReleaseEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		idle, minIdle int
+		wantErr       string
+	}{
+		{"zero idle", 0, 0, ""},
+		{"idle equal to capacity", 8, 16, ""},
+		{"database idle overflow", 9, 2, "database.max_idle_conns cannot exceed database.max_open_conns"},
+		{"redis idle overflow", 2, 17, "redis.min_idle_conns cannot exceed redis.pool_size"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(configPath, []byte(`database:
+  max_open_conns: 30
+  max_idle_conns: 10
+redis:
+  pool_size: 128
+  min_idle_conns: 10
+`), 0o600))
+			t.Setenv("CONFIG_FILE", configPath)
+			t.Setenv("DATABASE_MAX_OPEN_CONNS", "8")
+			t.Setenv("DATABASE_MAX_IDLE_CONNS", fmt.Sprint(tt.idle))
+			t.Setenv("DATABASE_CONN_MAX_LIFETIME_MINUTES", "40")
+			t.Setenv("DATABASE_CONN_MAX_IDLE_TIME_MINUTES", "7")
+			t.Setenv("REDIS_POOL_SIZE", "16")
+			t.Setenv("REDIS_MIN_IDLE_CONNS", fmt.Sprint(tt.minIdle))
+
+			cfg, err := LoadForBootstrapWithMode(ProcessModeWorker)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 8, cfg.Database.MaxOpenConns)
+			require.Equal(t, tt.idle, cfg.Database.MaxIdleConns)
+			require.Equal(t, 40, cfg.Database.ConnMaxLifetimeMinutes)
+			require.Equal(t, 7, cfg.Database.ConnMaxIdleTimeMinutes)
+			require.Equal(t, 16, cfg.Redis.PoolSize)
+			require.Equal(t, tt.minIdle, cfg.Redis.MinIdleConns)
+		})
+	}
+}
+
 func TestLoadRequestBodyEnvOverridesPersistedConfig(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	configPath := filepath.Join(t.TempDir(), "config.yaml")

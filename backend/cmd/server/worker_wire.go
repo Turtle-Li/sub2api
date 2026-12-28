@@ -45,7 +45,7 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 		provideWorkerHealthServer,
 
 		NewRedisDispatchPubSub,
-		service.NewWorkerDispatchRuntime, wire.Struct(new(WorkerApplication), "Dispatch", "Health", "HealthServer", "Runtime"),
+		service.NewWorkerDispatchRuntime, wire.Struct(new(WorkerApplication), "DB", "Dispatch", "Health", "HealthServer", "Runtime"),
 	)
 	return nil, nil
 }

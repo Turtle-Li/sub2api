@@ -8,6 +8,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"time"
@@ -57,12 +58,62 @@ func applyDBPoolSettings(db *sql.DB, cfg *config.Config) {
 	db.SetConnMaxLifetime(settings.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(settings.ConnMaxIdleTime)
 
+	mode := cfg.EffectiveProcessMode()
 	slog.Info("database connection pool configured",
-		slog.Group("effective",
-			slog.Int("max_open", settings.MaxOpenConns),
-			slog.Int("max_idle", settings.MaxIdleConns),
-			slog.Duration("max_lifetime", settings.ConnMaxLifetime),
-			slog.Duration("max_idle_time", settings.ConnMaxIdleTime),
-		),
+		"process_mode", mode,
+		"max_open_conns", settings.MaxOpenConns,
+		"max_idle_conns", settings.MaxIdleConns,
+		"conn_max_lifetime_minutes", int(settings.ConnMaxLifetime/time.Minute),
+		"conn_max_idle_time_minutes", int(settings.ConnMaxIdleTime/time.Minute),
 	)
+	budget := 64
+	if mode == config.ProcessModeWorker {
+		budget = 16
+	}
+	if settings.MaxOpenConns > budget {
+		slog.Warn("database connection pool exceeds process budget",
+			"process_mode", mode, "max_open_conns", settings.MaxOpenConns, "budget", budget)
+	}
+}
+
+// StartDBStatsSampler observes the existing process pool without issuing SQL.
+// The returned function cancels and joins the sampler before pool teardown.
+func StartDBStatsSampler(db *sql.DB, mode config.ProcessMode) func() {
+	return startDBStatsSampler(db.Stats, mode, time.Minute, slog.Default())
+}
+
+func startDBStatsSampler(stats func() sql.DBStats, mode config.ProcessMode, interval time.Duration, logger *slog.Logger) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	previous := stats()
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				current := stats()
+				waitDelta := current.WaitCount - previous.WaitCount
+				level := slog.LevelInfo
+				if waitDelta > 0 || (current.MaxOpenConnections > 0 && current.InUse*5 >= current.MaxOpenConnections*4) {
+					level = slog.LevelWarn
+				}
+				logger.Log(ctx, level, "database connection pool stats",
+					"process_mode", mode, "max_open", current.MaxOpenConnections,
+					"open", current.OpenConnections, "in_use", current.InUse, "idle", current.Idle,
+					"wait_count", current.WaitCount, "wait_count_delta", waitDelta,
+					"wait_duration_ms", current.WaitDuration.Milliseconds(),
+					"wait_duration_delta_ms", (current.WaitDuration - previous.WaitDuration).Milliseconds(),
+					"max_idle_closed", current.MaxIdleClosed, "max_lifetime_closed", current.MaxLifetimeClosed)
+				previous = current
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

@@ -19,6 +19,7 @@ import (
 // WorkerApplication holds the narrow dependency root for --mode=worker:
 // zero public gateway routes, zero setup wizard, zero schema mutations/seeds.
 type WorkerApplication struct {
+	DB           *sql.DB
 	Dispatch     *service.DispatchRuntime
 	Health       *WorkerHealth
 	HealthServer *http.Server

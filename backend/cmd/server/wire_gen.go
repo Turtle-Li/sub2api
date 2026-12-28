@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/forkext"
@@ -472,6 +473,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	appLifecycle := provideAppLifecycle(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService)
 	v := provideCleanupFromLifecycle(appLifecycle)
 	application := &Application{
+		DB:            db,
 		Dispatch:      dispatchRuntime,
 		Server:        httpServer,
 		Health:        healthService,
@@ -525,6 +527,7 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 	workerHealth := provideWorkerHealth(db, redisClient, backgroundRuntime, buildInfo)
 	httpServer := provideWorkerHealthServer(cfg, workerHealth)
 	workerApplication := &WorkerApplication{
+		DB:           db,
 		Dispatch:     dispatchRuntime,
 		Health:       workerHealth,
 		HealthServer: httpServer,
@@ -544,6 +547,7 @@ type AppLifecycle struct {
 }
 
 type Application struct {
+	DB            *sql.DB
 	Dispatch      *service.DispatchRuntime
 	Server        *http.Server
 	Health        *server.HealthService

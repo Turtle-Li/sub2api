@@ -353,6 +353,8 @@ for dir in "${APP_DIR}/scripts" "${TEST_ROOT}/libexec"; do
 done
 [ -r "${APP_DIR}/scripts/sub2api-external-runtime-contract.sh" ] \
   || fail 'shared external runtime contract was not installed'
+cmp -s "$DEPLOY_DIR/sub2api-pool-contract.sh" "${APP_DIR}/scripts/sub2api-pool-contract.sh" \
+  || fail 'missing or stale shared pool contract'
 [ -x "${APP_DIR}/scripts/sub2api-url-allowlist-config.sh" ] \
   || fail 'URL allowlist config helper was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-image-upscale-config.sh" ] \

@@ -72,6 +72,8 @@
 
 ### 首次启动并切槽（WP4-1B）
 
+先核对[独立连接池预算](../README.md#gateway-and-worker-connection-budgets)。本地和外部依赖模式的 `--sync` 都会移除源槽六个池参数，改用 `SUB2API_WORKER_DATABASE_*` 和 `SUB2API_WORKER_REDIS_*`。默认 PG 最大打开和空闲连接为 8 和 2，存活和空闲时间为 30 和 5 分钟，Redis 池大小和最小空闲数为 16 和 2。Worker 示例 Compose 也覆盖共享 YAML 中的池参数。
+
 完成阶段 A 后，在东京项目授权的 root 操作上下文中加载受保护的发布环境。`ACTIVE_SLOT` 取已验证的活动槽：Router Mode 用控制器 `selected` 并确认无 intent；Direct Caddy Mode 要求启动、宿主机和 admin 三个视图指向同一槽。不要猜颜色。
 
 ```bash

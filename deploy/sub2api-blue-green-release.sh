@@ -1287,6 +1287,9 @@ validate_release_overrides() {
   for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
     if [ -n "${!key:-}" ]; then validate_body_limit "$key" "${!key}"; fi
   done
+  if [ "$ALLOW_ISOLATED_OLD_CONTAINER" = false ] && [ "$ROUTE_CONTRACT_WARN_ONLY" = false ]; then
+    validate_pool_settings gateway
+  fi
   # Validate managed Digital Human credentials before touching Docker/Caddy.
   # Never echo credential values in logs or errors.
   for key in "${DIGITAL_HUMAN_ENV_KEYS[@]}"; do
@@ -1348,6 +1351,15 @@ resolve_release_overrides() {
   RELEASE_SOURCE_ENV_FILE="$TEMP_FILE"
   docker inspect "$source" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$RELEASE_SOURCE_ENV_FILE" \
     || die "cannot read release source environment"
+  for key in "${POOL_OVERRIDE_KEYS[@]}"; do
+    inherited="$(awk -v k="$key" 'index($0, k "=") == 1 { n++; v=substr($0,length(k)+2) }
+      END { if (n>1) exit 1; print v }' "$RELEASE_SOURCE_ENV_FILE")" || die "duplicate source pool setting for $key"
+    value="${!key:-$inherited}"
+    if [ "$historical" = true ]; then value="$inherited"; fi
+    printf -v "$key" '%s' "$value"
+  done
+  # Cross-check partial overrides against the values inherited from this slot.
+  validate_pool_settings gateway
   for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}"; do
     inherited="$(awk -v k="$key" 'index($0, k "=") == 1 { n++; v=substr($0,length(k)+2) }
       END { if (n>1) exit 1; print v }' "$RELEASE_SOURCE_ENV_FILE")" || die "duplicate source byte limit for $key"
@@ -1408,6 +1420,9 @@ make_runtime_env_file() {
     case "$key" in SUB2API_RELEASE_*) continue ;; esac
     if [[ ",${SUB2API_RELEASE_PASSTHROUGH_ENV_KEYS:-}," == *",$key,"* ]]; then continue; fi
 	case "$key" in
+      DATABASE_MAX_OPEN_CONNS|DATABASE_MAX_IDLE_CONNS|DATABASE_CONN_MAX_LIFETIME_MINUTES|DATABASE_CONN_MAX_IDLE_TIME_MINUTES|REDIS_POOL_SIZE|REDIS_MIN_IDLE_CONNS)
+        continue
+        ;;
       SHOP_DAYPASS_ENABLED|SHOP_DAYPASS_PRODUCT_ID)
         continue
         ;;
@@ -1486,6 +1501,9 @@ make_runtime_env_file() {
   if [ "$DEPENDENCY_MODE" = external ]; then
 	write_external_overrides "$output_file"
   fi
+  for key in "${POOL_OVERRIDE_KEYS[@]}"; do
+    if [ -n "${!key}" ]; then printf '%s=%s\n' "$key" "${!key}" >>"$output_file"; fi
+  done
   for key in "${REQUEST_BODY_OVERRIDE_KEYS[@]}" ${PASSTHROUGH_ENV_KEYS[@]+"${PASSTHROUGH_ENV_KEYS[@]}"}; do
     printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
   done
@@ -1538,6 +1556,13 @@ container_matches_release_overrides() {
   local -a keys=()
   if grep -q '^SUB2API_RELEASE_' "$inspect_env"; then return 1; fi
   if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then keys+=("${REQUEST_BODY_OVERRIDE_KEYS[@]}"); fi
+  for key in "${POOL_OVERRIDE_KEYS[@]}"; do
+    if [ -n "${!key}" ]; then
+      keys+=("$key")
+    elif grep -q "^${key}=" "$inspect_env"; then
+      return 1
+    fi
+  done
   for key in ${keys[@]+"${keys[@]}"} ${PASSTHROUGH_ENV_KEYS[@]+"${PASSTHROUGH_ENV_KEYS[@]}"}; do
     actual_value="$(awk -v k="$key" 'index($0,k "=") == 1 { n++; v=substr($0,length(k)+2) }
       END { if (n!=1) exit 1; print v }' "$inspect_env")" || return 1
@@ -2271,6 +2296,11 @@ mount_contract="$(dirname -- "${BASH_SOURCE[0]}")/sub2api-runtime-mount-contract
   || die "runtime mount contract helper is missing or unsafe"
 # shellcheck source=sub2api-runtime-mount-contract.sh
 . "$mount_contract"
+pool_contract="$(dirname -- "${BASH_SOURCE[0]}")/sub2api-pool-contract.sh"
+[ -f "$pool_contract" ] && [ -r "$pool_contract" ] && [ ! -L "$pool_contract" ] \
+  || die "pool contract helper is missing or unsafe"
+# shellcheck source=sub2api-pool-contract.sh
+. "$pool_contract"
 validate_release_overrides
 validate_unified_payment_runtime
 validate_batch_image_delivery_cos_runtime

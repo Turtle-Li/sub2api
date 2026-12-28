@@ -136,6 +136,7 @@ sub2api-src/
 └── [7] 基础设施、进程拆分、蓝绿发布与 Fork 治理（部署：东京/硅谷/上海/台湾）
     ├── 7a. Core 进程模式（all/gateway/worker）与优雅排空：backend/cmd/server/{main,wire,fork_providers,worker_runtime,worker_wire,worker_health,shutdown_cleanup_fork}.go, internal/forkext/, internal/server/{http,health,traffic_admission,drain/,graceful/}, repository/standby_fence.go
     ├── 7b. 发布与自愈脚本：deploy/{sub2api-blue-green-release.sh,sub2api-server-release.sh,sub2api-worker-release.sh,sub2api-runtime-guard.sh,sub2api-maintenance-lock.sh,sub2api-release-router.*,verify_image_route_contract.py}
+    │   └── 连接池预算和观测：deploy/{sub2api-pool-contract.sh,install-autodeploy.sh}、backend/internal/repository/{db_pool,redis}.go、backend/cmd/server/main.go
     └── 7c. Fork 治理与迁移守卫：scripts/fork/{check_fork_migrations.py,pre-push-fast-check.sh,merge_conflict_kpi.py,migrate_sub2ext_*.py}, frontend/src/locales/fork/
 ```
 
@@ -175,6 +176,7 @@ sub2api-src/
 | 你正在做的改动 | 必须同步检查的联动点 / 隐藏限制 | 典型踩坑后果 |
 | --- | --- | --- |
 | 管理端用量列表与索引 | `GET /api/v1/admin/usage` 的游标必须匹配降序键。ID 排序只传正数 `before_id`，时间排序还须传 RFC3339 或 RFC3339Nano 的 `before_created_at`。游标与 `page > 1`、升序或其他排序互斥。Gateway 迁移后须立即以同镜像发布 Worker，见[索引恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)。 | 同一时间戳跨页漏行，或 Worker 在迁移集校验时拒绝启动。 |
+| Gateway / Worker 池预算 | 蓝绿、Worker 和 `sub2api-pool-contract.sh` 通过安装器一起更新。六个受管键直接配置，禁止进入 passthrough 或外部依赖文件。生产严禁手改 `/etc/sub2api-candidate-app.env`。核对所有存活槽的实际值和每分钟 DBStats。 | Worker 误继承大池、复用过期候选或叠加排空槽耗尽共享 PG 连接。 |
 | 团队充值退款 | 按 `team_payment_orders` 确认主体。预占按订单、团队、用户、资金来源顺序加锁，按余额扣除业务冻结、有效订阅钱包预留和 Redis 在途，净额最低为零并限制可退本金。已经移出余额的退款冻结不再扣减。Redis 读取失败拒绝自动退款。 | 毛余额超退或重复扣除退款预占。 |
 | 跨媒体数据库暂存 | 图片检查点、CC 交付字节和可选重试输入共用 1 GiB 逻辑字节上限。事务锁后重新统计，再写入并提交。图片保留私有暂存，CC 归档按 `db_capacity_exceeded` 重试，重试输入装不下仍保存回执。 | 并发写穿容量或丢失付费回执。 |
 | 免费工具新增入口、格式或模型 | 联查 `safeModel`、`mediaExtension`、multipart 参数、三入口共享额度、Web 菜单和 CLI 展示。 | 上游成功但被模型名过滤，或显示与实际剩余次数不一致。 |
@@ -207,6 +209,10 @@ sub2api-src/
 
 - **P1-11a 用量日志**。无游标时保留页码、精确计数和原有快速分页策略。管理端省略 `sort_by` 时沿用 `created_at DESC, id DESC`，单传 `before_id` 时选用 `id DESC`。显式 `sort_by=` 或 `sort_by=id` 只接受 ID，显式 `sort_by=created_at` 续查必须成对传参。非法组合返回 400。只在可续查且有下一页时返回末条记录的 `next_cursor`，沿用筛选和排序，续查省略页码或传 1。游标模式即使传 `exact_total=true` 也仅取 `LIMIT + 1`，跳过计数和偏移，`total` 表示游标之后的匹配数，有下一页时用 `total_is_lower_bound=true` 标记下界。用户端、统计和趋势接口不接收该游标。
 - `fork_202612281330` 仅并发删除 [6 个指定索引](USAGE_LOGS_INDEX_TRIM_20261228.md)，保留 `idx_usage_logs_effective_upstream_model_created` 和 `idx_usage_logs_subscription_id`。校验器按命令前缀区分建索引与删索引，合并上游时须保留对名称含 `created` 的删除语句的回归覆盖。
+- **P1-12 连接池预算**。2C/1.9G 共享 PG 的 `max_connections=100`，扣除超级用户保留的 3 条，普通连接上限 97。基线为 blue + green + worker = `24+24+8=56`。其余 41 条由 `codex_proxy_green`、维护和额外排空进程共享。旧槽可能保持原值，切换期按各进程实际上限相加。
+  - 蓝绿受管键为 `DATABASE_MAX_OPEN_CONNS`、`DATABASE_MAX_IDLE_CONNS`、`DATABASE_CONN_MAX_LIFETIME_MINUTES`、`DATABASE_CONN_MAX_IDLE_TIME_MINUTES`、`REDIS_POOL_SIZE`、`REDIS_MIN_IDLE_CONNS`。Compose 依次为 `24/6/30/5/128/10`。前向发布优先取显式值，其次取源容器，双方缺失就省略。值漂移或重复拒绝复用。历史回退只用目标槽原值。
+  - Worker 先过滤上述六键，再从 `SUB2API_WORKER_DATABASE_MAX_OPEN_CONNS`、`SUB2API_WORKER_DATABASE_MAX_IDLE_CONNS`、`SUB2API_WORKER_DATABASE_CONN_MAX_LIFETIME_MINUTES`、`SUB2API_WORKER_DATABASE_CONN_MAX_IDLE_TIME_MINUTES`、`SUB2API_WORKER_REDIS_POOL_SIZE`、`SUB2API_WORKER_REDIS_MIN_IDLE_CONNS` 取值，默认 `8/2/30/5/16/2`。启动前逐键验唯一值。PG/Redis 池大小下限 1，Gateway 上限 256/4096，Worker 上限 32/128。空闲数允许 0 且不超过各自容量，两项时间在 1–1440 分钟内且空闲时间不超过存活时间。
+  - 保留 Go 内置默认值。初始化按 `process_mode` 记录实际池配置，Worker 的 PG 上限大于 16 或 all/gateway 大于 64 时告警。每 60 秒记录 `sql.DBStats` 占用、等待次数和时长的累计值及增量、空闲与寿命回收数。新增等待或占用达到 80% 升为 WARN。先查 `wait_count_delta`、`wait_duration_delta_ms` 与共享库余量，再按[发布手册](../../deploy/README.md#gateway-and-worker-connection-budgets)调参。
 - 超分直接交付和旧索引均按完成顺序串行写 `final_image`，再按原顺序持写栅栏发布。恢复优先读已提交的检查点，冲突只认已落库的内容。
 - Core 清理总预算 35 秒。入口排空后在生产者阶段等待 Live 观察器，子截止时间最多 10 秒，失败保留结算和基础设施栅栏。Worker 容器停止窗口 45 秒。
 - OpenAI 网关未启用流式首输出期限时，响应头等待上限只约束收到响应头之前的阶段。客户端断开后仍可在排空预算内读取用量，响应体关闭即释放本次请求上下文。

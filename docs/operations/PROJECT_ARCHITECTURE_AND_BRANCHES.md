@@ -105,6 +105,8 @@ sub2api-src/
 
 2026-12-28 的 `t3/usage-logs-trim-keyset-pagination` 从 `main` 的 `de6de12262` 隔离实现 Batch 6A-1，未推送、未上线。
 
+2026-12-28，`t3/pool-budget-dbstats` 从 `main` 的 `de6de12262` 隔离实施 Batch 6A-2（P1-12），未推送、未上线。
+
 2026-12-28：`t3/sub2-audit-remediation-all` 从本地 `main` 的 `7e2e654d23` 隔离整合审查批次 1A–5，未推送、未上线。
 
 2026-12-27：`t3/fix-checkin-invalid_challenge-caddy-real` 从 `384151fa7e` 隔离修复签到挑战，已合并至 `main` 并推送 `fork/main`，未上线（待统一发布）。
@@ -224,6 +226,8 @@ sub2api-src/
 | **商城商品买家白名单（`sub2-ext`）** | `feat/shop-product-whitelist` → `fork/main` | `feat(sub2-ext/shop): add per-product buyer allowlist (allowed_user_ids) hiding and checkout enforcement` | 新增硅谷前向迁移 `006_shop_product_whitelist.sql`（`shop_products.allowed_user_ids BIGINT[]`，NULL/空数组表示全员开放），对非白名单买家在列表隐藏、详情与 Daypass 选卡返 `404 SHOP_PRODUCT_NOT_FOUND`、并在 `Prepare`/`Bind`（含未绑预热 intent）强拦截返 `403 SHOP_PRODUCT_NOT_ALLOWED`，同时对买家视图与订单快照剥离白名单字段且兼容旧管理后台保存不覆盖原白名单；真实 PG 18 `-race` 全量测试通过，仅需发布硅谷 `sub2-ext`（零 Core 改动） ✅ |
 | **Batch 6A-1 / P1-11a** | `t3/usage-logs-trim-keyset-pagination`（基线 `de6de12262`） | 精简用量索引、修正并发迁移命令识别、增加管理端可选游标 | 本地迁移检查、Repository 与管理端竞态测试、架构守卫通过。未执行生产迁移。 |
 
+**Batch 6A-2 / P1-12** 为 Gateway 和 Worker 分配独立连接池预算，按进程采样 DBStats。以 `git log -1 --diff-filter=A -- deploy/sub2api-pool-contract.sh` 定位提交。本地发布模拟、配置和仓储竞态测试、架构守卫均通过，无迁移。
+
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
 ---
@@ -231,6 +235,8 @@ sub2api-src/
 ## 四、业务模块归属与解耦进度台账
 
 用量日志留在 Core。管理端列表支持按 ID 或时间与 ID 降序续查，保留页码契约。验证见 `TestUsageLogsIndexTrimMigration`、`TestMigrationEmbeddedNonTransactionalIndexes`、`TestUsageLogRepositoryCursor*` 和 `TestUsageAdminList*`。用户端与统计路径不变。
+
+Core 负责 [Gateway 与 Worker 的连接池预算](../../deploy/README.md#gateway-and-worker-connection-budgets)。蓝绿复用与历史回退由 `deploy/tests/blue-green-external-runtime-mock-test.sh` 覆盖，Worker 由 `deploy/tests/phase4-blue-green-worker-test.sh` 覆盖。后端验证见 `TestLoadPoolConfigFromReleaseEnv` 和 `TestDBStatsSamplerDeltasAndShutdown`。未切流，不涉及 Ext 或数据库结构变更。
 
 审查整合仅本地验证，归属和生产流量不变。Core 负责团队退款净额、视频拆解暂存、超分逐项检查点、跨媒体数据库容量和 Live 停机。Ext 负责商城事务外预检、奖励隔离及 MonitorV3 快照预警。验证入口为 `TestPaymentTeamRefundNetWallet`、`TestBatchImageMediaByteaPostgresSerializesWriters`、`TestDaypassPrepareReleasesConnectionAndRechecksRevisionPG` 和 `services/sub2-ext/integration_test/run-local.sh`。另用独立 PostgreSQL 18 验证管理员范围、固定出口及回滚，未变更生产账号策略。
 
@@ -272,6 +278,7 @@ sub2api-src/
 ## 五、后续路线图与阶段门禁
 
 - P1-11a 发布前排查活跃 `pg_dump` 和长事务，Gateway 上线后立即以同一镜像发布 Worker，按[恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)复核迁移集、索引和查询计划。
+- P1-12 待独立验收与发布授权。安装两份发布脚本和共享池校验脚本后，显式设置 Gateway 六项值。分批核对每个存活槽及 Worker 的实际连接数、DBStats 等待增量和同库余量，旧槽排空前不能假设已达到 `24+24+8=56`。
 
 - 审查整合待独立验收及发布授权。切换前排空进程内视频拆解队列，核查临时盘、数据库实际余量及滞留归档。1 GiB 逻辑字节门禁不覆盖 WAL、索引和历史死元组。
 
