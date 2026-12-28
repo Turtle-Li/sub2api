@@ -12,6 +12,8 @@ Core 本地前向迁移（2026-12-28，未发布）为 `backend/migrations/fork_
 
 Core 本地前向迁移（2026-12-28，未发布）`backend/migrations/fork_202612281400_wallet_hold_components.sql` 新增个人冻结构成、默认关闭的单行开关和单语句钱包版本标记，不回填历史冻结，不修改迁移 245。
 
+2026-12-28 本地前向迁移 `backend/migrations/fork_202612281430_shanghai_slot_cleanup_and_archive_attempt_key.sql` 新增独立清理表 `shanghai_slot_cleanup_tasks` 和到期、批次索引。仅 `cc_video_jobs` 与 `digital_human_video_jobs` 新增可空 `archive_attempt_key`。保留原 Studio 交付列和历史迁移。
+
 Core 本地前向迁移（2026-12-28，未发布）：`backend/migrations/fork_202612280430_cli_idempotency_grant_notx.sql` 在事务外并发创建 `cli_idempotency_keys(grant_id)` 索引，供授权过期清理使用。
 
 Core 本地前向迁移（2026-12-24，未发布）：`backend/migrations/fork_202612242340_backfill_cli_team_media_attributions.sql` 从团队钱包负向用量流水幂等回填媒体及人工确认扣费的报表归因，按原任务补齐业务字段。只写 `team_usage_attributions`，不改余额、流水、预算计数器或历史迁移。
@@ -111,6 +113,8 @@ sub2api-src/
 
 2026-12-28，`t3/pool-budget-dbstats` 从 `main` 的 `de6de12262` 隔离实施 Batch 6A-2（P1-12），未推送、未上线。
 
+2026-12-28 本地分支 `t3/shanghai-safe-cancel-video-head` 基于 `de6de12262` 实现 Batch 6C（P1-22、P2-05b）。未推送、未执行生产迁移或发布。
+
 2026-12-28：`t3/sub2-audit-remediation-all` 从本地 `main` 的 `7e2e654d23` 隔离整合审查批次 1A–5，未推送、未上线。
 
 2026-12-27：`t3/fix-checkin-invalid_challenge-caddy-real` 从 `384151fa7e` 隔离修复签到挑战，已合并至 `main` 并推送 `fork/main`，未上线（待统一发布）。
@@ -143,6 +147,8 @@ sub2api-src/
 | `t3/canvas-ai-storyboard-director` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-canvas-ai-storyboard-cd58627762f97fa9/sub2api-src` | `33063fb31c` | 无限画布 / 分镜优化分支（**按约定解耦期不触碰 `creative_canvas`**） |
 
 ### 3.3 解耦分支 `t3/plugin-decoupling-phase-zero` 分层提交索引（按时间正序）
+
+Batch 6C 独立基线 `de6de12262`，本批提交涵盖上海控制协议、Gateway 清理任务和视频持久化尝试键。验证入口见 §4。
 
 独立审查整合分支依次保留 1A `6e5e3ab3c8`、1B `3526028f16`、2A `983b298580`、2B `48d6c85344`、3A `a2c9a6e878`、3B `c60aeecc2a`、4A `3031b692b7`、4B `f08bf74155`，收尾批次 Batch 5 为 `00cd01aec0`。四个 Go 模块本地编译、架构守卫、核心竞态回归、双 PostgreSQL 18 与 Redis 联调、前端关键用例及本地快速检查通过。
 
@@ -254,6 +260,8 @@ RETURNING enabled, enabled_at;
 ```
 
 暂停新增快照时仍须由兼容版本结清已跟踪冻结。不可仅关开关就切回旧写入进程。先排空并核实无 held 记录，保留历史账本与退款审计，禁止删表或恢复旧库。
+- **多图交付** 由东京 Core 管理意图、索引写栅栏和重试。Gateway 的 `BatchImageWorkerRuntime` 在 `SharedWorkAllowed` 下用 `SKIP LOCKED` 及 45 秒租约认领，复查批次锁和记录版本。独立 Worker 不启动该循环。上海按原分片锁处理取消与本地回收，保留单图 DELETE 兼容。验证见 `TestShanghaiCancelSlot`、`TestShanghaiReapImageSlots`、`TestBatchImageShanghaiDirectCleanupOrder`。
+- **视频交付** CC 以归档令牌、数字人以执行所有者或接管租约绑定尝试键。东京负责校验 COS 元数据、魔数及入库，上海只处理受控传输。丢回执后优先复用已验证的对象，保留单账本与结算边界。验证见 `TestCCVideoAttemptHEADAdoption`、`TestDigitalHumanShanghaiArchiveAttempt` 和 `TestShanghaiVideoArchiveKeysAreLeaseFenced`。
 
 审查整合仅本地验证，归属和生产流量不变。Core 负责团队退款净额、视频拆解暂存、超分逐项检查点、跨媒体数据库容量和 Live 停机。Ext 负责商城事务外预检、奖励隔离及 MonitorV3 快照预警。验证入口为 `TestPaymentTeamRefundNetWallet`、`TestBatchImageMediaByteaPostgresSerializesWriters`、`TestDaypassPrepareReleasesConnectionAndRechecksRevisionPG` 和 `services/sub2-ext/integration_test/run-local.sh`。另用独立 PostgreSQL 18 验证管理员范围、固定出口及回滚，未变更生产账号策略。
 
@@ -297,6 +305,7 @@ RETURNING enabled, enabled_at;
 - P1-11a 发布前排查活跃 `pg_dump` 和长事务，Gateway 上线后立即以同一镜像发布 Worker，按[恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)复核迁移集、索引和查询计划。
 - P1-12 待独立验收与发布授权。安装两份发布脚本和共享池校验脚本后，显式设置 Gateway 六项值。分批核对每个存活槽及 Worker 的实际连接数、DBStats 等待增量和同库余量，旧槽排空前不能假设已达到 `24+24+8=56`。
 - Batch 6B 待独立验收及发布授权。先核对上节写入进程和旧槽排空条件，再决定是否开启逐笔快照。
+- Batch 6C 待独立验收与发布授权。**先编译部署上海 `image-delivery` 并验证，再蓝绿发布东京 Core 并同步发布 Worker**。观察清理积压、旧版告警及未发布单图。回滚保留新增表列、意图行和受保护对象，排空新 Core 后再考虑回退中继。
 
 - 审查整合待独立验收及发布授权。切换前排空进程内视频拆解队列，核查临时盘、数据库实际余量及滞留归档。1 GiB 逻辑字节门禁不覆盖 WAL、索引和历史死元组。
 
@@ -348,6 +357,8 @@ RETURNING enabled, enabled_at;
 ## 六、新对话速查：改动位置路由表与双端发布 SOP
 
 > **给其他对话 / 新协作者的首要提醒**：线上 `echo`、`rewards`、`channel_monitor_v3`、`shop` 均已处于 `ext` 态，真实后端流量由硅谷独立微服务 **`services/sub2-ext/`** 承接；**Phase 3 已彻底移除 `backend/` 中这 3 个模块的旧本地业务实现**（不再存在旧代码双写问题，非 `ext` 态统一返回 `503 MODULE_MOVED_TO_EXT`）。
+
+上海图片与视频协议变更须遵守[两阶段发布与回滚顺序](../../deploy/shanghai-image-delivery/README.md#required-rollout-order-for-slot-cancellation-and-video-recovery)。取消只在 AWS 对端控制监听器开放，旧上海 404/405 不能清除任务。
 
 ### 6.1 按业务模块定位代码与运行节点（先查表再动手）
 

@@ -138,7 +138,36 @@ func (r *mediaCloudRepository) SaveVideoStudioArchive(ctx context.Context, meta 
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 1 {
+		return n == 1, err
+	}
+	// The first commit can succeed even if its response is lost. A retry of the
+	// same key must not change the original retention clock or discard the object.
+	return r.VideoStudioArchiveMatches(ctx, meta)
+}
+
+func (r *mediaCloudRepository) VideoStudioArchiveMatches(ctx context.Context, meta service.VideoStudioArchiveMetadata) (bool, error) {
+	var saved bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM video_studio_jobs
+ WHERE user_id=$1 AND id=$2 AND media_object_key=$3 AND $3<>''
+   AND ($4='' OR receipt=$4) AND media_deleted_at IS NULL AND state NOT IN ('failed','expired'))`,
+		meta.UserID, meta.JobID, meta.MediaObjectKey, meta.DigitalHumanReceipt).Scan(&saved)
+	return saved, err
+}
+
+func (r *mediaCloudRepository) VideoArchiveKeyProtected(ctx context.Context, meta service.VideoStudioArchiveMetadata) (bool, error) {
+	var protected bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM cc_video_jobs WHERE user_id=$1 AND (studio_request_id=$2 OR id=$2)
+  AND (archive_attempt_key=$3 OR delivery_object_key=$3)
+ UNION ALL
+ SELECT 1 FROM digital_human_video_jobs WHERE user_id=$1 AND (studio_request_id=$2 OR id=$2)
+  AND (archive_attempt_key=$3 OR media_object_key=$3)
+ UNION ALL
+ SELECT 1 FROM video_studio_jobs WHERE user_id=$1 AND id=$2
+  AND (media_object_key=$3 OR (poster_object_key=$4 AND $4<>'')))`,
+		meta.UserID, meta.JobID, meta.MediaObjectKey, meta.PosterObjectKey).Scan(&protected)
+	return protected, err
 }
 
 func (r *mediaCloudRepository) ListExpiredVideoArchives(ctx context.Context, now time.Time, limit int) ([]service.MediaCloudAsset, error) {

@@ -177,6 +177,32 @@ func (j MiniJob) Valid() bool {
 	return err == nil
 }
 
+const (
+	CancelFallbackVerified = "fallback_cos_verified"
+	CancelBatchAborted     = "direct_batch_aborted"
+	CancelStageFailed      = "stage_failed"
+	CancelStale            = "stale_cleanup"
+)
+
+type CancelSlot struct {
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	ExpectedBytes  int64  `json:"expected_bytes,omitempty"`
+	Reason         string `json:"reason"`
+	HeadURL        string `json:"head_url,omitempty"`
+}
+
+func (c CancelSlot) validReason() bool {
+	switch c.Reason {
+	case CancelFallbackVerified, CancelBatchAborted, CancelStageFailed, CancelStale:
+		return true
+	}
+	return false
+}
+
+type CancelError struct {
+	Code string `json:"code"`
+}
+
 type Publish struct {
 	PutURL  string `json:"put_url"`
 	HeadURL string `json:"head_url"`

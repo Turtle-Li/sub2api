@@ -50,6 +50,7 @@ func makeTestWAV(durationSec float64) []byte {
 }
 
 type fakeDHJobRepo struct {
+	archiveKeys           map[string]string
 	segments              map[string][]DigitalHumanSegment
 	mu                    sync.Mutex
 	jobs                  map[string]*DigitalHumanVideoJob
@@ -68,6 +69,24 @@ func newFakeDHJobRepo() *fakeDHJobRepo {
 		byPublicID: make(map[string]*DigitalHumanVideoJob),
 		doneCh:     make(chan string, 16),
 	}
+}
+
+func (r *fakeDHJobRepo) PersistDigitalHumanArchiveAttempt(_ context.Context, id string, lease time.Time, previous, candidate string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.archiveKeys == nil {
+		r.archiveKeys = map[string]string{}
+	}
+	if job := r.jobs[id]; job != nil && job.State == "review" && !job.NextPollAt.Equal(lease) {
+		return "", errors.New("lease lost")
+	}
+	if previous != "" && previous != r.archiveKeys[id] {
+		return "", errors.New("key changed")
+	}
+	if previous != "" || r.archiveKeys[id] == "" {
+		r.archiveKeys[id] = candidate
+	}
+	return r.archiveKeys[id], nil
 }
 
 func (r *fakeDHJobRepo) DigitalHumanVideoJobs() DigitalHumanVideoJobRepository { return r }
@@ -323,6 +342,29 @@ func (s *fakeDHObjectStore) Put(_ context.Context, key, _ string, body io.Reader
 	s.objects[key] = b
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *fakeDHObjectStore) Stat(_ context.Context, key string) (DeliveryObjectStat, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.objects[key]
+	return testVideoStat(b, "video/mp4", ok)
+}
+func (s *fakeDHObjectStore) PutIfAbsent(_ context.Context, key, _ string, r io.Reader, _ int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.putErr != nil {
+		return false, s.putErr
+	}
+	if _, exists := s.objects[key]; exists {
+		return false, nil
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return false, err
+	}
+	s.objects[key] = b
+	return true, nil
 }
 
 func (s *fakeDHObjectStore) Open(_ context.Context, key string) (io.ReadCloser, int64, string, error) {

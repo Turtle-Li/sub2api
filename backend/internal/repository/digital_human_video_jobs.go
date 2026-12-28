@@ -339,6 +339,20 @@ func (r digitalHumanVideoLedger) ClaimDueReviewDigitalHumanJobs(ctx context.Cont
 	}
 	return jobs, err
 }
+
+// Running jobs are fenced by their process owner. A recovery claim changes
+// state to review and uses the exact next_poll_at as its expiring lease.
+func (r digitalHumanVideoLedger) PersistDigitalHumanArchiveAttempt(ctx context.Context, id string, lease time.Time, previous, candidate string) (string, error) {
+	var key string
+	err := r.db.QueryRowContext(ctx, `UPDATE digital_human_video_jobs
+ SET archive_attempt_key=CASE WHEN $4<>'' THEN $3 ELSE COALESCE(NULLIF(archive_attempt_key,''),$3) END
+ WHERE id=$1 AND ((state='pending' AND owner_instance=$2)
+    OR (state='review' AND next_poll_at=$5 AND next_poll_at>clock_timestamp()))
+   AND ($4='' OR archive_attempt_key=$4)
+ RETURNING archive_attempt_key`, id, service.DigitalHumanOwnerInstance, candidate, previous, lease).Scan(&key)
+	return key, err
+}
+
 func (r digitalHumanVideoLedger) RescheduleDigitalHumanReview(ctx context.Context, id string, lease time.Time, delay time.Duration) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE digital_human_video_jobs SET next_poll_at=NOW()+$3*INTERVAL '1 second' WHERE id=$1 AND state='review' AND next_poll_at=$2`, id, lease, delay.Seconds())
 	return err

@@ -429,6 +429,13 @@ type BatchImageArchiveSummaryRepository interface {
 	SummarizeBatchImageSingleFileArchive(ctx context.Context, batchID, marker string) (*BatchImageArchiveSingleFileSummary, error)
 }
 
+// DeliveryObjectStat is read from one authenticated COS HEAD response.
+type DeliveryObjectStat struct {
+	Size        int64
+	ContentType string
+	SHA256      string
+}
+
 // BatchImageDeliveryObjectStore exposes only exact-object capabilities required
 // by the batch delivery control plane. Implementations must keep permanent COS
 // credentials server-side and return short-lived signed URLs.

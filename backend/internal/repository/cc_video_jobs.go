@@ -196,6 +196,18 @@ func (r videoJobLedger) ClaimCCArchiveJob(ctx context.Context, leaseToken string
  RETURNING `+r.jobColumns(), leaseToken, leaseSecs))
 }
 
+// An empty previous key initializes or reuses the durable attempt. Only
+// the current lease holder may rotate an observed, untrustworthy object.
+func (r videoJobLedger) PersistCCArchiveAttempt(ctx context.Context, id, token, previous, candidate string) (string, error) {
+	var key string
+	err := r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs
+ SET archive_attempt_key=CASE WHEN $4<>'' THEN $3 ELSE COALESCE(NULLIF(archive_attempt_key,''),$3) END
+ WHERE id=$1 AND archive_lease_token=$2 AND $2<>'' AND archive_lease_until>clock_timestamp()
+   AND ($4='' OR archive_attempt_key=$4)
+ RETURNING archive_attempt_key`, id, token, candidate, previous).Scan(&key)
+	return key, err
+}
+
 func (r videoJobLedger) ClaimCCSettleJob(ctx context.Context) (*service.DurableVideoJob, error) {
 	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs
  SET next_poll_at=clock_timestamp()+INTERVAL '15 seconds'
@@ -279,6 +291,26 @@ func (r videoJobLedger) RecordCCFailureDetail(ctx context.Context, id, code, mes
      failure_message=COALESCE(NULLIF($3,''), failure_message)
  WHERE id=$1 AND upstream_succeeded_at IS NULL AND delivery_phase=''`, id, code, message)
 	return err
+}
+
+// Paid legacy jobs may recover media under the same archive lease, but never
+// transition through the pre-settlement state or run settlement again.
+func (r videoJobLedger) SaveCCLegacyArchive(ctx context.Context, id, token, kind, key string, data []byte) (bool, error) {
+	var result sql.Result
+	err := r.writeCCBytes(ctx, data, func(q batchImageSQLExecutor) error {
+		var err error
+		result, err = q.ExecContext(ctx, `UPDATE cc_video_jobs SET archived_at=NOW(),delivery_phase='archived',
+ delivery_type=$3,delivery_object_key=$4,delivery_bytes=$5,archive_lease_token='',archive_lease_until=NULL,
+ cleanup_at=CASE WHEN $3!='studio' THEN NOW()+INTERVAL '24 hours' WHEN input_count>0 THEN cleanup_at END
+ WHERE id=$1 AND state='completed' AND archived_at IS NULL AND archive_lease_token=$2
+ AND $2<>'' AND archive_lease_until>clock_timestamp()`, id, token, kind, key, data)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 func (r videoJobLedger) SaveCCDelivery(ctx context.Context, id, kind string, data []byte) error {

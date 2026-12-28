@@ -370,7 +370,7 @@ func viduTestGateway(t *testing.T, d *DigitalHumanDispatcher) (*OpenAIGatewaySer
 		if req.URL.Host != "media.example" {
 			return nil, errors.New("unexpected media host")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("test-video"))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("0000ftypisomtest-video"))}, nil
 	}
 	t.Cleanup(func() { _ = gw.StopDigitalHumanJobs(context.Background()); dhMediaFetch = fetch })
 	return gw, repo, alerts

@@ -279,7 +279,7 @@ func TestDigitalHumanReconcilerRecoverRefundRunningAndLowCoins(t *testing.T) {
 	origFetch := dhMediaFetch
 	defer func() { dhMediaFetch = origFetch }()
 	dhMediaFetch = func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("test-video"))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("0000ftypisomtest-video"))}, nil
 	}
 
 	sum := gw.ReconcileDigitalHumanJobsOnce(context.Background())

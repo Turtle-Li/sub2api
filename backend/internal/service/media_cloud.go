@@ -717,15 +717,44 @@ func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudi
 		return nil, fmt.Errorf("persist video archive metadata: %w", err)
 	}
 	if !saved {
-		// Another worker won with its own distinct object key; safely remove only
-		// this attempt's unreferenced objects.
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
-		cancel()
-		if j.Lane == VideoLaneDigitalHuman {
-			return s.existingDigitalHumanArchive(ctx, j)
+		// Only one-off uploads are disposable. An attempt key is shared by all
+		// retries and the other writer may have committed exactly the same key.
+		same := j.MediaObjectKey != "" && j.MediaObjectKey == mediaKey && j.MediaDeletedAt == nil
+		protected := false
+		if guard, ok := s.store.(interface {
+			VideoStudioArchiveMatches(context.Context, VideoStudioArchiveMetadata) (bool, error)
+			VideoArchiveKeyProtected(context.Context, VideoStudioArchiveMetadata) (bool, error)
+		}); ok {
+			same, err = guard.VideoStudioArchiveMatches(ctx, meta)
+			if err != nil {
+				return nil, err
+			}
+			if !same && len(uploadedKeys) > 0 {
+				protected, err = guard.VideoArchiveKeyProtected(ctx, meta)
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
-		return nil, nil
+		if same {
+			return &meta, nil
+		}
+		var winner *VideoStudioArchiveMetadata
+		if j.Lane == VideoLaneDigitalHuman {
+			winner, err = s.existingDigitalHumanArchive(ctx, j)
+			if err != nil {
+				return nil, err
+			}
+			if winner != nil && winner.MediaObjectKey == mediaKey {
+				return winner, nil
+			}
+		}
+		if len(uploadedKeys) > 0 && !protected {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
+			cancel()
+		}
+		return winner, nil
 	}
 	// Only sweep user quota for already-completed jobs; pre-settlement staged
 	// archives trigger quota sweep after settlement commits.

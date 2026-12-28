@@ -69,6 +69,7 @@ var batchImageShanghaiHTTP = func() *http.Client {
 }()
 
 type batchImageShanghaiSlot struct {
+	cleanup  *ShanghaiSlotCleanup
 	endpoint string
 	id       string
 	client   *http.Client
@@ -110,6 +111,15 @@ func (s *batchImageShanghaiSlot) request(ctx context.Context, method, subpath st
 		return errors.New("shanghai controller transport failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if (subpath == "/cancel" || method == http.MethodDelete) && resp.StatusCode != http.StatusNoContent {
+		if subpath == "/cancel" && resp.StatusCode == http.StatusPreconditionFailed {
+			var reply shanghaidelivery.CancelError
+			if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&reply) != nil || reply.Code != "digest_mismatch" {
+				return errors.New("unrecognized Shanghai precondition")
+			}
+		}
+		return shanghaiHTTPStatus(resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return shanghaiHTTPStatus(resp.StatusCode)
 	}

@@ -90,6 +90,7 @@ func (s *ccMemoryStore) Delete(_ context.Context, keys []string) error {
 }
 
 type ccTestLedger struct {
+	archiveKey string
 	UsageBillingRepository
 	CCVideoJobRepository
 	job                    DurableVideoJob
@@ -204,6 +205,16 @@ func (r *ccTestLedger) MarkCCArchiveRetry(_ context.Context, id, token string, _
 	}
 	return nil
 }
+func (r *ccTestLedger) PersistCCArchiveAttempt(_ context.Context, id, token, previous, candidate string) (string, error) {
+	if r.job.ID != id || token == "" || r.job.ArchiveLeaseToken != token || previous != "" && previous != r.archiveKey {
+		return "", errors.New("lease or key changed")
+	}
+	if r.archiveKey == "" || previous != "" {
+		r.archiveKey = candidate
+	}
+	return r.archiveKey, nil
+}
+
 func (r *ccTestLedger) SaveCCPreSettlementDelivery(_ context.Context, id, token, kind, key string, b []byte) (bool, error) {
 	if r.job.ID != id || r.job.ArchiveLeaseToken != token || r.job.DeliveryPhase != "archiving" {
 		return false, nil
@@ -1063,8 +1074,9 @@ func TestCCVideoUnreadableArchiveDoesNotSettle(t *testing.T) {
 	require.True(t, gw.reconcileCCArchive(t.Context()))
 	require.Equal(t, "archiving", r.job.DeliveryPhase)
 	require.Zero(t, r.finishes)
-	require.Empty(t, obj.objects)
-	require.Len(t, obj.deleted, 1)
+	require.NotEmpty(t, r.archiveKey)
+	require.Contains(t, obj.objects, r.archiveKey, "a failed verification must preserve the durable attempt")
+	require.Empty(t, obj.deleted)
 }
 
 type ccUnreadableObject struct{ *fakeMediaCloudObjectStore }
@@ -1078,6 +1090,10 @@ func (r *ccTestLedger) CCStudioJob(context.Context, int64, string) (VideoStudioJ
 }
 
 type ccFailedPut struct{ *fakeMediaCloudObjectStore }
+
+func (*ccFailedPut) PutIfAbsent(context.Context, string, string, io.Reader, int64) (bool, error) {
+	return false, errors.New("COS unavailable")
+}
 
 func (*ccFailedPut) Put(context.Context, string, string, io.Reader, int64) error {
 	return errors.New("COS unavailable")

@@ -500,6 +500,7 @@ func TestBatchImageCOSPutUsesMultipartForLargeReaderAt(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && q.Has("uploads"):
 			require.Equal(t, "video/mp4", r.Header.Get("Content-Type"))
+			require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(payload)), r.Header.Get("X-Amz-Meta-Sub2-Sha256"))
 			w.Header().Set("Content-Type", "application/xml")
 			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>private-bucket</Bucket><Key>videos/test.mp4</Key><UploadId>up-123</UploadId></InitiateMultipartUploadResult>`)
 		case r.Method == http.MethodPut && q.Get("uploadId") == "up-123":
@@ -884,4 +885,52 @@ func TestBatchImageCOSCopyDigitalHumanOwnedFilm(t *testing.T) {
 	require.Zero(t, calls.Load())
 	require.NoError(t, s.CopyObject(t.Context(), src, dst, "video/mp4", metadata))
 	require.EqualValues(t, 3, calls.Load())
+}
+
+func TestBatchImageCOSDigestAndStat(t *testing.T) {
+	const data = "0000ftypisomtestvideo"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("versioning") {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<VersioningConfiguration/>`)
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if r.Header.Get("X-Amz-Meta-Sub2-Sha256") != digest {
+				t.Error("missing digest")
+			}
+			if strings.HasSuffix(r.URL.Path, "stable") && r.Header.Get("X-Cos-Forbid-Overwrite") != "true" {
+				t.Error("conditional create required")
+			}
+			b, err := io.ReadAll(r.Body)
+			if err != nil || string(b) != data {
+				t.Error("body changed")
+			}
+		case http.MethodHead:
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Header().Set("Content-Type", "video/mp4")
+			if strings.HasSuffix(r.URL.Path, "cos") {
+				w.Header().Set("X-Cos-Meta-Sub2-Sha256", digest)
+			} else {
+				w.Header().Set("X-Amz-Meta-Sub2-Sha256", digest)
+			}
+		default:
+			t.Errorf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+	store := testBatchImageCOSStore(t, server.URL)
+	require.NoError(t, store.Put(t.Context(), "plain", "video/mp4", bytes.NewBufferString(data), int64(len(data))))
+	ok, err := store.PutIfAbsent(t.Context(), "stable", "video/mp4", strings.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	require.True(t, ok)
+	for _, key := range []string{"cos", "amz"} {
+		info, err := store.Stat(t.Context(), key)
+		require.NoError(t, err)
+		require.EqualValues(t, len(data), info.Size)
+		require.Equal(t, "video/mp4", info.ContentType)
+		require.Equal(t, digest, info.SHA256)
+	}
 }

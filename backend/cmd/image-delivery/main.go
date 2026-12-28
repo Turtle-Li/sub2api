@@ -87,6 +87,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go transfer.ReapFetchObjects(ctx)
+	go transfer.ReapImageSlots(ctx)
 	fail := make(chan error, len(servers))
 	for _, srv := range servers {
 		ln, err := net.Listen("tcp4", srv.Addr)

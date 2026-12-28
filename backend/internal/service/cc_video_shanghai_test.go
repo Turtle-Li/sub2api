@@ -4,7 +4,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -28,7 +31,7 @@ func (f *ccRelayFake) FetchAndPutCCVideoViaShanghai(ctx context.Context, key, _ 
 	if f.failure != nil {
 		return shanghaidelivery.FetchObjectReceipt{}, f.failure
 	}
-	r := shanghaidelivery.FetchObjectReceipt{Bytes: int64(len(relayMovie)), ContentType: "video/mp4", SHA256: strings.Repeat("a", 64), MD5Base64: "AAAAAAAAAAAAAAAAAAAAAA==", Published: true}
+	r := shanghaidelivery.FetchObjectReceipt{Bytes: int64(len(relayMovie)), ContentType: "video/mp4", SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(relayMovie))), MD5Base64: "AAAAAAAAAAAAAAAAAAAAAA==", Published: true}
 	if f.badLength {
 		r.Bytes++
 	}
@@ -175,4 +178,115 @@ func TestCCVideoChannelHealth(t *testing.T) {
 		changed = snapshot(changed, sku.UpstreamCost*1.25)
 	}
 	require.Empty(t, snapshot(changed, sku.UpstreamCost).priceAlerts)
+}
+
+func (f *fakeMediaCloudObjectStore) Stat(_ context.Context, key string) (DeliveryObjectStat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.objects[key]
+	return testVideoStat(b, f.types[key], ok)
+}
+
+func (f *fakeMediaCloudObjectStore) PutIfAbsent(_ context.Context, key, ct string, r io.Reader, _ int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.objects[key]; ok {
+		return false, nil
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return false, err
+	}
+	f.objects[key] = b
+	f.types[key] = ct
+	return true, nil
+}
+func (s *ccMemoryStore) Stat(_ context.Context, key string) (DeliveryObjectStat, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.objects[key]
+	return testVideoStat(b, s.contentTypes[key], ok)
+}
+func (s *ccMemoryStore) PutIfAbsent(ctx context.Context, key, ct string, r io.Reader, size int64) (bool, error) {
+	if _, err := s.Stat(ctx, key); err == nil {
+		return false, nil
+	}
+	err := s.Put(ctx, key, ct, r, size)
+	return err == nil, err
+}
+
+type ccLeaseLostLedger struct{ *ccTestLedger }
+
+func (r *ccLeaseLostLedger) SaveCCPreSettlementDelivery(context.Context, string, string, string, string, []byte) (bool, error) {
+	return false, nil
+}
+
+func TestCCVideoShanghaiRetryUsesPersistedAttempt(t *testing.T) {
+	for _, mode := range []string{"recover", "missing", "dirty", "lease lost", "studio", "claim rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			job := DurableVideoJob{ID: "job", PublicID: "receipt", StudioRequestID: "studio", UserID: 23, APIKeyID: 5, State: "pending", Model: CCVideoModel, DeliveryPhase: "archiving", ArchiveLeaseToken: "lease", CreatedAt: time.Now()}
+			old := "cc-private/results/job-old"
+			if mode == "studio" {
+				job.APIKeyID = 0
+				old = "video-studio/u23/studio/video-old.mp4"
+			}
+			ledger := &ccTestLedger{job: job, archiveKey: old}
+			var repo CCVideoJobRepository = ledger
+			if mode == "lease lost" {
+				repo = &ccLeaseLostLedger{ledger}
+			}
+			gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(*http.Request, int64) (*http.Response, error) {
+				t.Fatal("should not re-poll or download")
+				return nil, nil
+			}})
+			gw.cfg.BatchImage.ShanghaiVideoFetchEnabled = true
+			objects := &ccRelayFake{fakeMediaCloudObjectStore: newFakeMediaCloudObjectStore()}
+			meta := &fakeMediaCloudStore{saveResult: true}
+			gw.SetMediaCloud(NewMediaCloudService(meta, objects, nil, gw.cfg))
+			var account *Account
+			if mode == "missing" || mode == "dirty" {
+				account = ccTestAccount()
+			}
+			if mode != "missing" {
+				payload := relayMovie
+				if mode == "dirty" {
+					payload = "incorrect header data"
+				}
+				require.NoError(t, objects.Put(t.Context(), old, "video/mp4", strings.NewReader(payload), int64(len(payload))))
+			}
+			token := "lease"
+			if mode == "claim rejected" {
+				token = "expired"
+			}
+			err := gw.archiveCCPreSettlement(t.Context(), repo, job, account, "https://cdn.example.org/movie.mp4", token)
+			require.Empty(t, objects.deleted)
+			if mode == "lease lost" || mode == "claim rejected" {
+				require.Error(t, err)
+				require.Empty(t, objects.ack)
+				require.Contains(t, objects.objects, old)
+				require.Zero(t, ledger.finishes)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, ledger.archiveKey, ledger.job.CCDeliveryObjectKey)
+			require.Equal(t, ledger.archiveKey, objects.ack)
+			require.Equal(t, 1, ledger.finishes)
+			if mode == "missing" || mode == "dirty" {
+				require.Equal(t, ledger.archiveKey, objects.key)
+			} else {
+				require.Empty(t, objects.key)
+			}
+			if mode == "dirty" {
+				require.NotEqual(t, old, ledger.archiveKey)
+				require.Contains(t, objects.objects, old)
+			} else {
+				require.Equal(t, old, ledger.archiveKey)
+			}
+			if mode == "studio" {
+				require.Len(t, meta.savedMeta, 1)
+				require.Equal(t, old, meta.savedMeta[0].MediaObjectKey)
+				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(relayMovie))), meta.savedMeta[0].MediaSHA256)
+			}
+		})
+	}
 }

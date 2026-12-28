@@ -28,7 +28,6 @@ const (
 
 	batchImageDirectPublishMaxConcurrency = 4
 	batchImageDirectWaveSize1K            = 4
-	batchImageShanghaiDeleteTimeout       = 3 * time.Second
 )
 
 func batchImageUsesDirectCheckpoints(job *BatchImageJob) bool {
@@ -61,15 +60,6 @@ func batchImageShanghaiSlotForKey(cfg *config.Config, objectKey string) (*batchI
 		id:       id,
 		client:   batchImageShanghaiHTTP,
 	}, nil
-}
-
-func (s *batchImageShanghaiSlot) deleteBestEffort(ctx context.Context) {
-	if s == nil {
-		return
-	}
-	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), batchImageShanghaiDeleteTimeout)
-	defer cancel()
-	_ = s.request(delCtx, http.MethodDelete, "", nil, "", nil)
 }
 
 func batchImageShanghaiAllowsUser(cfg *config.Config, userID int64) bool {
@@ -105,20 +95,24 @@ func (d batchImageUpscaleDelivery) canUseShanghaiDirectPublish(job *BatchImageJo
 // different upscale bytes do not leak Shanghai disk.
 func (d batchImageUpscaleDelivery) stageDirectToShanghai(
 	ctx context.Context,
-	objectKey string,
+	batchID, customID, objectKey string,
 	checkpoint *BatchImageResultCheckpoint,
 ) (*batchImageShanghaiSlot, *shanghaidelivery.Image, error) {
 	slot, err := batchImageShanghaiSlotForKey(d.config, objectKey)
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := d.trackShanghaiSlot(ctx, slot, batchID, customID, objectKey, checkpoint, false); err != nil {
+		return nil, nil, err
+	}
 	state, err := slot.status(ctx)
 	if err != nil {
+		d.cleanDirectSlot(ctx, slot, shanghaidelivery.CancelStageFailed)
 		return nil, nil, err
 	}
 	img, err := slot.stage(ctx, checkpoint, state)
 	if err != nil {
-		slot.deleteBestEffort(ctx)
+		d.cleanDirectSlot(ctx, slot, shanghaidelivery.CancelStageFailed)
 		return nil, nil, err
 	}
 	return slot, img, nil
@@ -309,7 +303,7 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 			if p.fatalErr != nil {
 				for rest := idx; rest < len(prepared); rest++ {
 					if prepared[rest].shanghaiSlot != nil {
-						prepared[rest].shanghaiSlot.deleteBestEffort(ctx)
+						d.cleanDirectSlot(ctx, prepared[rest].shanghaiSlot, shanghaidelivery.CancelBatchAborted)
 					}
 				}
 				clearWave()
@@ -334,7 +328,7 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 				// stage them to the Shanghai jumpbox for fast intranet COS publish.
 				if !p.alreadyInCOS && p.shanghaiSlot == nil && cp != nil &&
 					d.canUseShanghaiDirectPublish(job, cp.MimeType, cp.Width, cp.Height) {
-					slot, img, stageErr := d.stageDirectToShanghai(ctx, p.objectKey, cp)
+					slot, img, stageErr := d.stageDirectToShanghai(ctx, job.BatchID, p.customID, p.objectKey, cp)
 					if stageErr == nil && slot != nil && img != nil {
 						p.shanghaiSlot = slot
 						p.shanghaiImage = img
@@ -360,7 +354,7 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 					errors.Is(publishErr, ErrBatchImageUpscaleWriteFenceFailed) {
 					for rest := idx + 1; rest < len(prepared); rest++ {
 						if prepared[rest].shanghaiSlot != nil {
-							prepared[rest].shanghaiSlot.deleteBestEffort(ctx)
+							d.cleanDirectSlot(ctx, prepared[rest].shanghaiSlot, shanghaidelivery.CancelBatchAborted)
 						}
 					}
 					clearWave()
@@ -370,7 +364,7 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 				if d.checkpoints != nil && safeBatchImageUpscaleRetry(publishErr) {
 					for rest := idx + 1; rest < len(prepared); rest++ {
 						if prepared[rest].shanghaiSlot != nil {
-							prepared[rest].shanghaiSlot.deleteBestEffort(ctx)
+							d.cleanDirectSlot(ctx, prepared[rest].shanghaiSlot, shanghaidelivery.CancelBatchAborted)
 						}
 					}
 					clearWave()
@@ -535,6 +529,12 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 		exists, existsErr := existsStore.Exists(checkCtx, key)
 		cancelCheck()
 		if existsErr == nil && exists {
+			if slot, err := batchImageShanghaiSlotForKey(d.config, key); err == nil {
+				if err := d.trackShanghaiSlot(ctx, slot, job.BatchID, customID, key, cp, true); err != nil {
+					out.fatalErr = batchImageDeliveryError("shanghai", "SHANGHAI_CLEANUP_INTENT_FAILED", err)
+					return out
+				}
+			}
 			out.alreadyInCOS = true
 			return out
 		}
@@ -545,7 +545,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 	// or recovered final upscale checkpoint). Freshly upscaled 2K/4K bytes are
 	// staged in Phase 2 to minimize slot lifetime before ordered publication.
 	if (!requiresUpscale || out.fromCheckpoint) && d.canUseShanghaiDirectPublish(job, cp.MimeType, cp.Width, cp.Height) {
-		slot, img, stageErr := d.stageDirectToShanghai(ctx, key, cp)
+		slot, img, stageErr := d.stageDirectToShanghai(ctx, job.BatchID, customID, key, cp)
 		if stageErr == nil && slot != nil && img != nil {
 			out.shanghaiSlot = slot
 			out.shanghaiImage = img
@@ -590,14 +590,14 @@ func (d batchImageUpscaleDelivery) publishDirectPreparedItem(
 	if p.shanghaiSlot != nil && p.shanghaiImage != nil {
 		output, err := d.publishShanghaiForKey(ctx, job, p.objectKey, p.shanghaiSlot, p.shanghaiImage)
 		if err == nil {
-			p.shanghaiSlot.deleteBestEffort(ctx)
+			d.cleanDirectSlot(ctx, p.shanghaiSlot, "")
 			if d.thumbnails != nil && len(cp.Data) > 0 {
 				d.thumbnails.persistSource(ctx, job, p.customID, cp.Data)
 			}
 			return output, nil
 		}
-		p.shanghaiSlot.deleteBestEffort(ctx)
 		if ctx.Err() != nil || errors.Is(err, ErrBatchImageIndexStateConflict) {
+			d.cleanDirectSlot(ctx, p.shanghaiSlot, shanghaidelivery.CancelBatchAborted)
 			return nil, err
 		}
 		slog.WarnContext(ctx, "batch_image.shanghai_direct_publish_fallback",
@@ -608,7 +608,13 @@ func (d batchImageUpscaleDelivery) publishDirectPreparedItem(
 	}
 
 	// Fallback: direct COS Put under the transactional write fence.
-	return d.publish(ctx, job, p.customID, cp)
+	output, err := d.publish(ctx, job, p.customID, cp)
+	if err != nil {
+		d.cleanDirectSlot(ctx, p.shanghaiSlot, shanghaidelivery.CancelBatchAborted)
+	} else {
+		d.cleanDirectSlot(ctx, p.shanghaiSlot, shanghaidelivery.CancelFallbackVerified)
+	}
+	return output, err
 }
 
 const (

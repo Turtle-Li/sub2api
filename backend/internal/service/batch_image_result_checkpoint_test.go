@@ -16,6 +16,7 @@ import (
 )
 
 type batchImageCheckpointMemory struct {
+	cleanupLedger
 	mu      sync.Mutex
 	entries map[[3]string]BatchImageResultCheckpoint
 }

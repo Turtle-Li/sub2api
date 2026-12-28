@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -329,6 +331,30 @@ func validBatchImageCOSVaultValue(value string, maximum int) bool {
 	return value != "" && len(value) <= maximum && strings.TrimSpace(value) == value && !strings.ContainsAny(value, "\r\n\x00")
 }
 
+// Compute metadata before starting either kind of upload. Readers without
+// random access are spooled once, never buffered without a size bound in RAM.
+func deliveryUploadBody(body io.Reader, size int64) (io.ReaderAt, map[string]string, func(), error) {
+	h := sha256.New()
+	ra, ok := body.(io.ReaderAt)
+	cleanup := func() {}
+	if ok {
+		body = io.NewSectionReader(ra, 0, size)
+	} else {
+		f, err := os.CreateTemp("", "cos-upload-*")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		cleanup = func() { _ = f.Close(); _ = os.Remove(f.Name()) }
+		ra = f
+		body = io.TeeReader(body, f)
+	}
+	if _, err := io.CopyN(h, body, size); err != nil {
+		cleanup()
+		return nil, nil, nil, errors.New("read COS delivery body failed")
+	}
+	return ra, map[string]string{"sub2-sha256": hex.EncodeToString(h.Sum(nil))}, cleanup, nil
+}
+
 func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -347,24 +373,29 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 			body = io.NewSectionReader(ra, 0, size)
 		}
 	}
+	ra, metadata, cleanup, err := deliveryUploadBody(body, size)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	partSize := s.multipartPartSize
 	if partSize <= 0 {
 		partSize = batchImageCOSMultipartPartSize
 	}
-	if ra, ok := body.(io.ReaderAt); ok && size > partSize && !s.multipartDenied.Load() {
-		fallback, err := s.putMultipart(ctx, key, contentType, ra, size, partSize)
+	if size > partSize && !s.multipartDenied.Load() {
+		fallback, err := s.putMultipart(ctx, key, contentType, ra, size, partSize, metadata)
 		if err == nil {
 			return nil
 		}
 		if !fallback {
 			return err
 		}
-		body = io.NewSectionReader(ra, 0, size)
 	}
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+		Metadata:      metadata,
 		Bucket:        &s.bucket,
 		Key:           &key,
-		Body:          body,
+		Body:          io.NewSectionReader(ra, 0, size),
 		ContentLength: &size,
 		ContentType:   &contentType,
 	})
@@ -452,12 +483,14 @@ func (s *batchImageCOSDeliveryStore) putMultipart(
 	key, contentType string,
 	ra io.ReaderAt,
 	size, partSize int64,
+	metadata map[string]string,
 ) (bool, error) {
 	partCount := int((size + partSize - 1) / partSize)
 	if partCount <= 1 || partCount > batchImageCOSMultipartMaxParts {
 		return false, errors.New("invalid COS multipart upload size")
 	}
 	createOut, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Metadata:    metadata,
 		Bucket:      &s.bucket,
 		Key:         &key,
 		ContentType: &contentType,
@@ -680,10 +713,16 @@ func (s *batchImageCOSDeliveryStore) PutIfAbsent(ctx context.Context, key, conte
 	if err := s.requireNeverVersionedBucket(ctx); err != nil {
 		return false, err
 	}
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	ra, metadata, cleanup, err := deliveryUploadBody(body, size)
+	if err != nil {
+		return false, err
+	}
+	defer cleanup()
+	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+		Metadata:      metadata,
 		Bucket:        &s.bucket,
 		Key:           &key,
-		Body:          body,
+		Body:          io.NewSectionReader(ra, 0, size),
 		ContentLength: &size,
 		ContentType:   &contentType,
 	}, s3.WithAPIOptions(func(stack *middleware.Stack) error {
@@ -848,8 +887,13 @@ func (s *batchImageCOSDeliveryStore) CopyObject(ctx context.Context, src, dst, c
 }
 
 func (s *batchImageCOSDeliveryStore) Head(ctx context.Context, key string) (int64, string, error) {
+	info, err := s.Stat(ctx, key)
+	return info.Size, info.ContentType, err
+}
+
+func (s *batchImageCOSDeliveryStore) Stat(ctx context.Context, key string) (service.DeliveryObjectStat, error) {
 	if err := s.ready(); err != nil {
-		return 0, "", err
+		return service.DeliveryObjectStat{}, err
 	}
 	result, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: &s.bucket,
@@ -857,18 +901,28 @@ func (s *batchImageCOSDeliveryStore) Head(ctx context.Context, key string) (int6
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return 0, "", context.Canceled
+			return service.DeliveryObjectStat{}, context.Canceled
 		}
 		if isS3ObjectNotFound(err) {
-			return 0, "", service.ErrBatchImageDeliveryObjectMissing
+			return service.DeliveryObjectStat{}, service.ErrBatchImageDeliveryObjectMissing
 		}
-		return 0, "", fmt.Errorf("%w: %s", service.ErrBatchImageDeliveryTransient, batchImageCOSOperationError("head COS delivery object", err).Error())
+		return service.DeliveryObjectStat{}, fmt.Errorf("%w: %s", service.ErrBatchImageDeliveryTransient, batchImageCOSOperationError("head COS delivery object", err).Error())
 	}
 	size := int64(0)
 	if result.ContentLength != nil {
 		size = *result.ContentLength
 	}
-	return size, strings.TrimSpace(stringValue(result.ContentType)), nil
+	digest := result.Metadata["sub2-sha256"]
+	// The S3 decoder only maps x-amz-meta-*. Native COS may return x-cos-meta-*.
+	if raw, ok := awsmiddleware.GetRawResponse(result.ResultMetadata).(*smithyhttp.Response); ok && raw != nil && raw.Response != nil {
+		if raw.StatusCode != http.StatusOK {
+			return service.DeliveryObjectStat{}, service.ErrBatchImageDeliveryTransient
+		}
+		if cos := raw.Header.Get("X-Cos-Meta-Sub2-Sha256"); cos != "" {
+			digest = cos
+		}
+	}
+	return service.DeliveryObjectStat{Size: size, ContentType: strings.TrimSpace(stringValue(result.ContentType)), SHA256: digest}, nil
 }
 
 func (s *batchImageCOSDeliveryStore) Exists(ctx context.Context, key string) (bool, error) {

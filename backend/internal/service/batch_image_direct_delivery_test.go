@@ -658,6 +658,10 @@ func TestBatchImageResultIndexer_DirectCheckpoints_ShanghaiFallbackAndCOSDedup(t
 		require.NoError(t, err)
 		require.Equal(t, 1, res.SuccessCount)
 		require.Zero(t, shanghaiCalls.Load())
+		require.Len(t, repo.cleanupLedger.tasks, 1)
+		pending := repo.cleanupLedger.tasks[shanghaidelivery.SlotID(key)]
+		require.Equal(t, shanghaiCancelPending, pending.State)
+		require.Equal(t, shanghaidelivery.CancelFallbackVerified, pending.Reason)
 		require.Empty(t, store.puts)
 	})
 }
@@ -1227,4 +1231,94 @@ func TestOpenAIImagesBatchProvider_DirectCheckpoints_PropagatesFallbackGroupID(t
 	require.NoError(t, err)
 	require.Equal(t, BatchProviderStateSucceeded, status.InternalState)
 	require.Equal(t, []int64{45, 45}, groupIDs)
+}
+
+func TestBatchImageShanghaiDirectCleanupOrder(t *testing.T) {
+	for _, mode := range []string{"fallback", "intent failure", "stage failure", "abort", "ack failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := newDirectTestConfig("http://100.64.0.3:18486")
+			store := newDirectTestCOSStore("cos.example")
+			checkpoints := newBatchImageCheckpointMemory()
+			checkpoints.failIntent = mode == "intent failure"
+			d := batchImageUpscaleDelivery{checkpoints: checkpoints, store: store, config: cfg, writeFencer: noopBatchImageUpscaleWriteFencer{}}
+			job := &BatchImageJob{BatchID: "imgbatch_direct_order", UserID: 1}
+			key, err := batchImageUpscaleObjectKey(cfg, job.BatchID, "item", 0, "png")
+			require.NoError(t, err)
+			id := shanghaidelivery.SlotID(key)
+			cp := &BatchImageResultCheckpoint{Data: batchImageUpscaleTestPNG(24, 32), MimeType: "image/png", Width: 24, Height: 32}
+			spool := &shanghaidelivery.Server{Root: t.TempDir(), Controller: netip.MustParseAddr("100.64.0.2"), COSHost: store.signedHost, ObjectPrefix: cfg.BatchImage.DeliveryCOSPrefix, HTTP: &http.Client{Transport: shanghaiTestTransport(newMultiKeyShanghaiCOS().handle)}}
+			old := batchImageShanghaiHTTP
+			defer func() { batchImageShanghaiHTTP = old }()
+			calls, cancels := 0, 0
+			batchImageShanghaiHTTP = &http.Client{Transport: cleanupRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				task, tracked := checkpoints.tasks[id]
+				require.True(t, tracked, "intent must exist before any Shanghai I/O")
+				require.Equal(t, shanghaiStaged, task.State)
+				require.Equal(t, key, task.ObjectKey)
+				require.Equal(t, "item", task.CustomID)
+				if strings.HasSuffix(r.URL.Path, "/data") && mode == "stage failure" {
+					return cleanupReply(503, "")
+				}
+				if strings.HasSuffix(r.URL.Path, "/publish") && mode == "fallback" {
+					return cleanupReply(502, "")
+				}
+				if r.Method == "DELETE" {
+					require.Equal(t, "ack failure", mode)
+					return cleanupReply(503, "")
+				}
+				if strings.HasSuffix(r.URL.Path, "/cancel") {
+					cancels++
+					raw, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					var req shanghaidelivery.CancelSlot
+					require.NoError(t, json.Unmarshal(raw, &req))
+					require.NotEmpty(t, req.ExpectedSHA256)
+					require.EqualValues(t, len(cp.Data), req.ExpectedBytes)
+					switch mode {
+					case "fallback":
+						require.Equal(t, shanghaidelivery.CancelFallbackVerified, req.Reason)
+						require.NotEmpty(t, req.HeadURL)
+						require.Equal(t, cp.Data, store.objects[key].data, "fallback must commit before cancel")
+					case "stage failure":
+						require.Equal(t, shanghaidelivery.CancelStageFailed, req.Reason)
+					case "abort":
+						require.Equal(t, shanghaidelivery.CancelBatchAborted, req.Reason)
+					default:
+						t.Fatalf("unexpected cancel for %s", mode)
+					}
+				}
+				r.RemoteAddr = "100.64.0.2:5000"
+				w := httptest.NewRecorder()
+				spool.Control().ServeHTTP(w, r)
+				return w.Result(), nil
+			})}
+			slot, img, err := d.stageDirectToShanghai(ctx, job.BatchID, "item", key, cp)
+			switch mode {
+			case "intent failure":
+				require.Error(t, err)
+				require.Zero(t, calls)
+				return
+			case "stage failure":
+				require.Error(t, err)
+			case "abort":
+				require.NoError(t, err)
+				d.cleanDirectSlot(ctx, slot, shanghaidelivery.CancelBatchAborted)
+			default:
+				require.NoError(t, err)
+				_, err = d.publishDirectPreparedItem(ctx, job, &directCheckpointPreparedItem{customID: "item", checkpoint: cp, objectKey: key, shanghaiSlot: slot, shanghaiImage: img})
+				require.NoError(t, err)
+			}
+			if mode == "ack failure" {
+				require.Equal(t, shanghaiAckPending, checkpoints.tasks[id].State)
+				require.Positive(t, checkpoints.delay)
+			} else {
+				require.Equal(t, 1, cancels)
+				require.Empty(t, checkpoints.tasks)
+				require.NoDirExists(t, filepath.Join(spool.Root, id))
+			}
+		})
+	}
 }

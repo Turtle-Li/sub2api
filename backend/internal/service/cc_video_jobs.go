@@ -678,15 +678,8 @@ func (s *OpenAIGatewayService) pollCCUpstreamStatus(ctx context.Context, a *Acco
 }
 
 func (s *OpenAIGatewayService) reconcileLegacyCompletedCCArchive(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob) {
-	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
-	if err != nil || !a.supportsCCVideo() || a.ID != j.AccountID {
-		return
-	}
-	task, err := s.pollCCUpstreamStatus(ctx, a, j.NativeID)
-	if err != nil || task.Status != "SUCCEEDED" || !runtimegate.SharedWorkAllowed() {
-		return
-	}
-	s.archiveCC(ctx, repo, j, a, task.URL)
+	_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), j)
+	_ = s.archiveCCPreSettlement(ctx, repo, j, nil, "", j.ArchiveLeaseToken)
 }
 
 // reconcileCCArchive runs inside the bounded asynchronous archive worker pool
@@ -725,25 +718,7 @@ func (s *OpenAIGatewayService) reconcileCCArchive(ctx context.Context) bool {
 		s.parkCCArchive(ctx, repo, *j, leaseToken, "origin_invalid", "invalid archive origin")
 		return true
 	}
-	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
-	if err != nil || !a.supportsCCVideo() || a.ID != j.AccountID {
-		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "account unavailable for archive", false})
-		return true
-	}
-	pollCtx, pollCancel := context.WithTimeout(ctx, 20*time.Second)
-	task, pollErr := s.pollCCUpstreamStatus(pollCtx, a, j.NativeID)
-	pollCancel()
-	if pollErr != nil || !runtimegate.SharedWorkAllowed() {
-		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "upstream status refresh failed during archive", false})
-		return true
-	}
-	if task.Status != "SUCCEEDED" {
-		// Upstream previously confirmed SUCCEEDED; do not blindly refund on a
-		// single transient/contradictory poll, retry until deadline.
-		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "upstream status not SUCCEEDED during archive", false})
-		return true
-	}
-	if err := s.archiveCCPreSettlement(ctx, repo, *j, a, task.URL, leaseToken); err != nil {
+	if err := s.archiveCCPreSettlement(ctx, repo, *j, nil, "", leaseToken); err != nil {
 		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, err)
 	}
 	return true
@@ -882,45 +857,48 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 // Verify the same private read path used for downloads, including after recovery
 // of a previous attempt whose Studio metadata commit outcome was unknown.
 func (s *OpenAIGatewayService) verifyCCObject(ctx context.Context, key string, expected int64) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	body, size, _, err := s.mediaCloud.OpenArchivedVideo(ctx, key)
+	err := s.verifyVideoHeader(ctx, key, expected, "")
 	if errors.Is(err, ErrStudioThumbnailObjectMissing) {
 		return ccArchiveError{"object_missing", "archived video object missing", true}
 	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = body.Close() }()
-	if expected <= 0 || size != expected {
-		return errors.New("CC archive size mismatch")
-	}
-	_, err = io.CopyN(io.Discard, body, min(expected, 512))
 	return err
 }
 
-// The lease fences the receipt, not the hot retry deadline. An ambiguous
-// metadata commit is never replaced by a DB fallback or a destructive delete.
+// Both recovery and fresh transfer converge on the same fenced receipt.
+// A lost lease or ambiguous commit must never delete a shared attempt key.
 func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
 	defer cancel()
 	var row VideoStudioJob
 	var file *ccVideoFile
-	var relay ccShanghaiFetcher
+	var ack bool
+	legacy := j.State == "completed"
 	save := func(kind, key string, b []byte) error {
 		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer stop()
-		saved, err := repo.SaveCCPreSettlementDelivery(saveCtx, j.ID, token, kind, key, b)
+		var saved bool
+		var err error
+		if legacy {
+			ledger, ok := repo.(interface {
+				SaveCCLegacyArchive(context.Context, string, string, string, string, []byte) (bool, error)
+			})
+			if !ok {
+				return ErrMediaCloudUnavailable
+			}
+			saved, err = ledger.SaveCCLegacyArchive(saveCtx, j.ID, token, kind, key, b)
+		} else {
+			saved, err = repo.SaveCCPreSettlementDelivery(saveCtx, j.ID, token, kind, key, b)
+		}
 		if err != nil {
 			return err
 		}
 		if !saved {
-			if kind == "cos" {
-				_ = s.mediaCloud.objectStore.Delete(saveCtx, []string{key})
-			}
 			return errors.New("archive lease lost")
 		}
-		if s.settleCCArchivedJob(ctx, repo, j) && j.APIKeyID == 0 {
+		if ack {
+			s.ackVideoAttempt(ctx, key)
+		}
+		if (legacy || s.settleCCArchivedJob(ctx, repo, j)) && j.APIKeyID == 0 {
 			row.Status = "completed"
 			if row.MediaArchivedAt == nil {
 				now := time.Now()
@@ -932,11 +910,6 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 				s.previewCCStudioObject(row)
 			}
 		}
-		if relay != nil {
-			ackCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer done()
-			_ = relay.AckShanghaiFetchObject(ackCtx, key)
-		}
 		return nil
 	}
 	if j.APIKeyID == 0 {
@@ -945,8 +918,14 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 		if err != nil {
 			return err
 		}
-		if row.Receipt != j.PublicID || row.MediaDeletedAt != nil {
-			return ccArchiveError{"studio_unavailable", "studio receipt mismatch or deleted media", true}
+		if row.Receipt != j.PublicID {
+			return ccArchiveError{"studio_unavailable", "studio receipt mismatch", true}
+		}
+		if row.MediaDeletedAt != nil {
+			if legacy {
+				return save("studio", "", nil)
+			}
+			return ccArchiveError{"studio_unavailable", "deleted media", true}
 		}
 		if row.MediaObjectKey != "" {
 			if !s.MediaCloudArchiveEnabled() {
@@ -955,24 +934,67 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 			if err := s.verifyCCObject(ctx, row.MediaObjectKey, row.MediaSizeBytes); err != nil {
 				return err
 			}
+			ack = true
 			return save("studio", row.MediaObjectKey, nil)
 		}
 	}
+	var key string
 	var err error
-	if candidate := s.ccShanghaiFetcher(j.UserID); candidate != nil && target != "" {
+	accept := func(info *DeliveryObjectStat) error {
+		if j.APIKeyID != 0 {
+			return save("cos", key, nil)
+		}
+		if err := s.recordVideoAttempt(ctx, &row, key, info); err != nil {
+			return err
+		}
+		return save("studio", row.MediaObjectKey, nil)
+	}
+	if s.MediaCloudArchiveEnabled() {
+		ledger, ok := repo.(ccArchiveAttemptLedger)
+		if !ok {
+			return ErrMediaCloudUnavailable
+		}
+		var info *DeliveryObjectStat
+		key, info, err = s.prepareVideoAttempt(ctx, j, &row, func(previous, candidate string) (string, error) {
+			return ledger.PersistCCArchiveAttempt(ctx, j.ID, token, previous, candidate)
+		})
+		if err != nil {
+			return err
+		}
+		if info != nil {
+			ack = true
+			return accept(info)
+		}
+	}
+	// A lost receipt can be recovered even when the old upstream URL expired
+	// or the provider is no longer available. Poll only after a confirmed miss.
+	if a == nil {
+		a, err = s.accountRepo.GetByID(ctx, j.AccountID)
+		if err != nil || a == nil || !a.supportsCCVideo() || a.ID != j.AccountID {
+			return ccArchiveError{"upstream_temporary", "account unavailable for archive", false}
+		}
+		pollCtx, stop := context.WithTimeout(ctx, 20*time.Second)
+		task, pollErr := s.pollCCUpstreamStatus(pollCtx, a, j.NativeID)
+		stop()
+		if pollErr != nil || !runtimegate.SharedWorkAllowed() {
+			return ccArchiveError{"upstream_temporary", "upstream status refresh failed during archive", false}
+		}
+		if task.Status != "SUCCEEDED" {
+			return ccArchiveError{"upstream_temporary", "upstream status not SUCCEEDED during archive", false}
+		}
+		target = task.URL
+	}
+	if relay := s.ccShanghaiFetcher(j.UserID); relay != nil && target != "" {
 		if err = s.validateCCArchiveTarget(target); err != nil {
 			return err
 		}
-		key, fetchErr := s.fetchCCArchive(ctx, candidate, j, &row, target)
-		if fetchErr != nil {
-			return fetchErr
+		info, err := s.fetchCCArchive(ctx, relay, key, target)
+		if err != nil {
+			return err
 		}
-		if key != "" {
-			relay = candidate
-			if j.APIKeyID == 0 {
-				return save("studio", key, nil)
-			}
-			return save("cos", key, nil)
+		if info != nil {
+			ack = true
+			return accept(info)
 		}
 	}
 	file, err = s.downloadCCArchive(ctx, j, a, target)
@@ -986,30 +1008,13 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 	}
 	putCtx, stop := context.WithTimeout(ctx, 240*time.Second)
 	defer stop()
-	if j.APIKeyID == 0 {
-		err = s.archiveCCStudioFile(putCtx, &row, file)
-		if err == nil {
-			if err = s.verifyCCObject(ctx, row.MediaObjectKey, file.size); err != nil {
-				return err
-			}
-			return save("studio", row.MediaObjectKey, nil)
-		}
-		var failure ccArchiveError
-		if !errors.As(err, &failure) || failure.code != "cos_put_failed" {
-			return err
-		}
-	} else {
-		key := ccDeliveryKey(s.ccObjectPrefix(), j.ID) + "-" + uuid.NewString()
-		if err = s.mediaCloud.objectStore.Put(putCtx, key, file.contentType, file.File, file.size); err == nil {
-			if err = s.verifyCCObject(ctx, key, file.size); err != nil {
-				_ = s.mediaCloud.objectStore.Delete(ctx, []string{key})
-				return err
-			}
-			return save("cos", key, nil)
-		}
+	info, err := s.putVideoAttempt(putCtx, key, file)
+	if err == nil {
+		return accept(info)
 	}
-	if file.size > ccVideoDBFallbackMaxBytes {
-		return ccArchiveError{"cos_put_failed", "video object upload failed", false}
+	var failure ccArchiveError
+	if !errors.As(err, &failure) || failure.code != "cos_put_failed" || file.size > ccVideoDBFallbackMaxBytes {
+		return err
 	}
 	if err = saveCCDatabaseArchive(ctx, repo, j.ID, file, ccVideoDBFallbackMaxBytes, saveDB); err != nil {
 		return err
@@ -1042,47 +1047,6 @@ func (s *OpenAIGatewayService) downloadCCArchive(ctx context.Context, j DurableV
 	return downloadCCVideo(ctx, func(reqCtx context.Context) (*http.Response, error) {
 		return s.openCCArchiveMedia(reqCtx, j, a, proxy, target)
 	}, 45*time.Second)
-}
-
-// Legacy jobs were already charged. Restore media without settling again.
-func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target string) {
-	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
-	defer cancel()
-	prefix := s.ccObjectPrefix()
-	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
-	var row VideoStudioJob
-	if j.APIKeyID == 0 && s.MediaCloudArchiveEnabled() {
-		var err error
-		row, err = repo.CCStudioJob(ctx, j.UserID, j.StudioRequestID)
-		if err != nil || row.Receipt != j.PublicID {
-			return
-		}
-		if row.MediaObjectKey != "" || row.MediaDeletedAt != nil {
-			_ = repo.SaveCCDelivery(ctx, j.ID, "studio", nil)
-			return
-		}
-	}
-	f, err := s.downloadCCArchive(ctx, j, a, target)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	if !s.MediaCloudArchiveEnabled() {
-		_ = saveCCDatabaseArchive(ctx, repo, j.ID, f, VideoArchiveMaxBytes, func(data []byte) error {
-			return repo.SaveCCDelivery(ctx, j.ID, f.contentType, data)
-		})
-		return
-	}
-	if j.APIKeyID == 0 {
-		if s.archiveCCStudioFile(ctx, &row, f) == nil {
-			_ = repo.SaveCCDelivery(ctx, j.ID, "studio", nil)
-			s.previewCCStudioFile(ctx, row, f)
-		}
-		return
-	}
-	if s.mediaCloud.objectStore.Put(ctx, ccDeliveryKey(prefix, j.ID), f.contentType, f.File, f.size) == nil {
-		_ = repo.SaveCCDelivery(ctx, j.ID, "cos", nil)
-	}
 }
 
 func (j *DurableVideoJob) ccDeliveryExpiry() time.Time {

@@ -14,6 +14,8 @@ type BatchImageWorkerRuntime struct {
 	billingRecovery *BatchImageBillingRecoveryService
 	queueRecovery   *BatchImageQueueRecoveryService
 	shanghaiAcks    batchImageShanghaiAcknowledgementStore
+	shanghaiCleanup shanghaiCleanupStore
+	shanghaiSigner  batchImageShanghaiSigner
 	alerts          *OperationalAlerts
 	cfg             *config.Config
 
@@ -99,6 +101,8 @@ func ProvideBatchImageWorkerRuntime(
 	workerOptions := NewBatchImageWorkerOptionsFromConfig(cfg)
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, workerOptions), cfg)
 	runtime.shanghaiAcks, _ = repo.(batchImageShanghaiAcknowledgementStore)
+	runtime.shanghaiCleanup, _ = repo.(shanghaiCleanupStore)
+	runtime.shanghaiSigner, _ = deliveryStore.(batchImageShanghaiSigner)
 	runtime.alerts = alerts
 	runtime.billingRecovery = &BatchImageBillingRecoveryService{
 		Repo:       repo,
@@ -219,6 +223,7 @@ func (r *BatchImageWorkerRuntime) runBillingRecovery(ctx context.Context) {
 		if runtimegate.SharedWorkAllowed() {
 			_, _ = r.billingRecovery.ReleaseStaleUnsubmittedOnce(ctx)
 			reconcileBatchImageShanghaiAcknowledgements(ctx, r.cfg, r.shanghaiAcks, r.alerts)
+			r.reconcileShanghaiSlotCleanup(ctx)
 		}
 		sleepOrDone(ctx, interval)
 	}

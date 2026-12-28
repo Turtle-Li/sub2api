@@ -78,10 +78,12 @@ sub2api-src/
 │   ├── 4a. Image Studio（生图/批量生图/异步图任务/2K4K 超分/COS+上海交付）
 │   │     ├── Core：backend/internal/server/routes/image_studio.go, handler/{batch_image_*,image_studio_*,image_task_handler,openai_images*,muse_image}.go, service/{batch_image*,image_*,muse_image,goodput_wan_image}.go, repository/{image_*,batch_image*,s3_client}.go
 │   │     ├── 上海中继：backend/cmd/image-delivery/main.go, backend/internal/pkg/shanghaidelivery/{protocol,server,fetch,fetch_source}.go, deploy/shanghai-image-delivery/
+│   │     ├── 多图清理：service/{batch_image_direct_delivery,batch_image_shanghai_cleanup,batch_image_worker_runtime}.go → repository/batch_image_shanghai_cleanup.go → shanghai_slot_cleanup_tasks
 │   │     ├── 原生桥：image-provider-bridge/（Python，stdin 传密钥）
 │   │     └── 前端/CLI：frontend/src/features/image-studio/, views/admin/ImageModelsView.vue, cli/internal/commands/image_download.go
 │   ├── 4b. Video Studio（5 通道视频：CC/Seedance/Kling4.5/HappyWan/Wan 混合采购、HiAPI、GoodPut、WorkBuddy、Muse）
 │   │     ├── Core：backend/internal/server/routes/video_studio.go, handler/{video_studio*,video_failure,cc_video,seedance,hiapi_video,goodput_video,workbuddy_video,muse_video}.go, service/{video_studio*,video_billing*,cc_video*,hiapi_video*,goodput_video*,workbuddy_video*,muse_video}.go, repository/{video_studio*,cc_video_shanghai,ops_repo_*video*}.go
+│   │     ├── 视频归档：service/{cc_video_shanghai,cc_video_jobs,digital_human_video,media_cloud}.go → repository/batch_image_delivery_cos.go，尝试键仅存入 cc_video_jobs / digital_human_video_jobs
 │   │     ├── 核心表：video_studio_jobs, cc_video_jobs, cc_video_health_signals, hiapi_video_jobs, goodput_video_jobs, workbuddy_video_jobs, muse_studio_video_jobs
 │   │     └── 前端/CLI：frontend/src/features/video-studio/, cli/internal/commands/{video_catalog,video_media}.go
 │   ├── 4c. 数字人（echo → pulse（默认推荐）→ aura → nova → aria；Nova 仅单图 + 音频，Aria 支持单图或动画/虚拟角色参考视频（不支持真人视频，422 `realistic_human_reference_not_allowed` 映射为 `REALISTIC_HUMAN_VIDEO_NOT_ALLOWED` 自动退费），两者均 5–180s 原生单段；A1/B1 长片仍拼接）
@@ -178,6 +180,7 @@ sub2api-src/
 | --- | --- | --- |
 | 管理端用量列表与索引 | `GET /api/v1/admin/usage` 的游标必须匹配降序键。ID 排序只传正数 `before_id`，时间排序还须传 RFC3339 或 RFC3339Nano 的 `before_created_at`。游标与 `page > 1`、升序或其他排序互斥。Gateway 迁移后须立即以同镜像发布 Worker，见[索引恢复手册](USAGE_LOGS_INDEX_TRIM_20261228.md)。 | 同一时间戳跨页漏行，或 Worker 在迁移集校验时拒绝启动。 |
 | Gateway / Worker 池预算 | 蓝绿、Worker 和 `sub2api-pool-contract.sh` 通过安装器一起更新。六个受管键直接配置，禁止进入 passthrough 或外部依赖文件。生产严禁手改 `/etc/sub2api-candidate-app.env`。核对所有存活槽的实际值和每分钟 DBStats。 | Worker 误继承大池、复用过期候选或叠加排空槽耗尽共享 PG 连接。 |
+| 上海批图与视频归档 | **先编译部署并验证上海 `image-delivery`，再蓝绿发布东京 Core 并同步发布 Worker**。仅 Gateway 的 `BatchImageWorkerRuntime` 在共享工作门控下认领清理。视频租约持有者先落尝试键，再查 HEAD 和魔数。 | 旧版 404/405 被误认成删除成功、抢删在途图或重复拉取成片。 |
 | 团队充值退款 | 按 `team_payment_orders` 确认主体。预占按订单、团队、用户、资金来源顺序加锁，按余额扣除业务冻结、有效订阅钱包预留和 Redis 在途，净额最低为零并限制可退本金。已经移出余额的退款冻结不再扣减。Redis 读取失败拒绝自动退款。 | 毛余额超退或重复扣除退款预占。 |
 | 个人、团队冻结及管理端处置（P1-07） | 业务行 → 团队 hold（如有）→ users → wallet_hold_components。个人按每笔冻结先消耗实付、按原构成退差，超额从可用实付优先扣。批图赠金只作快照，过期和撤销仍归赠金桶。团队业务冻结属于毛余额，始终不携带实付。 | 显式写入须在同一条 UPDATE 递增 wallet_component_version，即使实付变化为零也不能回落到旧触发器推算。禁止事务级显式标志。 |
 | 跨媒体数据库暂存 | 图片检查点、CC 交付字节和可选重试输入共用 1 GiB 逻辑字节上限。事务锁后重新统计，再写入并提交。图片保留私有暂存，CC 归档按 `db_capacity_exceeded` 重试，重试输入装不下仍保存回执。 | 并发写穿容量或丢失付费回执。 |
@@ -204,6 +207,8 @@ sub2api-src/
 - 批图按 `batch_image:<batch>`、五张视频表按 `video:<table>:<id>`、数字人按 `digital_human:<id>`、画布 BGM 按 `bgm:<asset>` 定位个人账本。备用池命中为直扣。管理端视频和 BGM 采用业务行的规范 ID，批图与数字人继续由各自状态机处置。
 - 历史冻结只分配超出退款预占实付与已跟踪冻结实付之和的部分，流水标记为 `legacy_hold_settle`。孤儿计算从冻结总额中扣除业务冻结与 `max(退款预占总额, 冻结实付 − 已跟踪冻结实付)`，释放不增加可用实付。
 - 退款预占实付缺口转 `WALLET_FROZEN_PAID_DEFICIT`。个人冻结不足以覆盖已知现金、未知实付超出未跟踪现金或开关关闭时仍有未跟踪现金，转 `UNATTRIBUTED_FROZEN_HOLD_REVIEW`。比较容差为 0.00000001，团队继续按净可用余额复核。
+- **P1-22（2026-12-28，本地）** 多图暂存先记意图。发布成功走原 DELETE，回退上传确认后才取消。取消遇 412 重读槽位一次，遇 404/405 告警并保留任务，遇忙锁或存储故障退避。上海按分片锁清理过期空槽、已发布旧槽和遗留写文件。未发布 Mini / 云图必须有精确 COS 证明，禁止按时间清图。详见[取消与回收](../../deploy/shanghai-image-delivery/README.md#image-slot-cancellation-and-local-recovery)。
+- **P2-05b（2026-12-28，本地）** 仅采纳当前任务已持久化且前缀合法的键，HEAD 200、12–300,000,000 字节、MP4 / QuickTime / WebM 类型、64 位小写十六进制摘要、前 12–512 字节容器匹配须同时成立。404 同键条件写入，脏对象在租约内换键，权限、上游或网络故障只重试。丢租约、核验失败及 Studio 并发保存均须保留稳定键。
 
 - **✅ 2c / 4b 视频目录排序、推荐与缓存**。公开目录、分组广场、工作室及能力目录沿用 `video_model_ordering.go`，按家族、数字版本降序、同代主版优先排列。每份可用列表只推荐最新 Seedance 旗舰，暂不可用及下架公告不参与。数字人保持原顺序。调度中心 `videocc` 按版本和变体分配 `DisplayPriority`，禁止从旧模板减一。历史优先级只在展示时统一，`seedRegistryLegacyOrder` 和 capability-2 引导载荷哈希必须保持不变。媒体发布提交及注册表刷新同步失效两个广场缓存，`/api/v1/catalog` 另按注册表 ID、指针版本与失效次数隔离并发构建。视频选择器按短边 ≥ 2000 标注 4K。
 

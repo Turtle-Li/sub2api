@@ -14,6 +14,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -73,6 +74,7 @@ func (s *Server) Control() http.Handler {
 	mux.HandleFunc("POST /v1/slots/{id}/publish", s.publish)
 	mux.HandleFunc("GET /v1/slots/{id}/thumbnail", s.preview)
 	mux.HandleFunc("DELETE /v1/slots/{id}", s.acknowledge)
+	mux.HandleFunc("POST /v1/slots/{id}/cancel", s.cancelSlot)
 	mux.HandleFunc("PUT /v1/objects/{id}", s.relayObject)
 	if s.fetchEnabled() {
 		mux.HandleFunc("POST /v1/fetch-objects/{id}", s.withFetch(s.stageFetch))
@@ -107,7 +109,7 @@ func (s *Server) withSlot(w http.ResponseWriter, r *http.Request, run func(strin
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	lock := &s.locks[sha256.Sum256([]byte(id))[0]%byte(len(s.locks))]
+	lock := s.slotLock(id)
 	if !lock.TryLock() {
 		w.WriteHeader(http.StatusConflict)
 		return
@@ -117,6 +119,187 @@ func (s *Server) withSlot(w http.ResponseWriter, r *http.Request, run func(strin
 		return
 	}
 	run(id, filepath.Join(s.Root, id))
+}
+
+func (s *Server) slotLock(id string) *sync.Mutex {
+	return &s.locks[sha256.Sum256([]byte(id))[0]%byte(len(s.locks))]
+}
+
+func cancelError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(CancelError{Code: code})
+}
+
+func (s *Server) cancelSlot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req CancelSlot
+	if !validID(id) || !readRequest(w, r, &req) || !req.validReason() || req.ExpectedBytes < 0 {
+		cancelError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	lock := s.slotLock(id)
+	if !lock.TryLock() {
+		cancelError(w, http.StatusLocked, "slot_busy")
+		return
+	}
+	defer lock.Unlock()
+	dir := filepath.Join(s.Root, id)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil || !info.IsDir() {
+		cancelError(w, http.StatusServiceUnavailable, "storage_unavailable")
+		return
+	}
+	slot, err := readImageSlotForCleanup(dir)
+	if err != nil {
+		cancelError(w, http.StatusServiceUnavailable, "storage_unavailable")
+		return
+	}
+	if !slot.Published {
+		if slot.Image == nil {
+			if slot.MiniExpires != nil && time.Now().Before(*slot.MiniExpires) && !slot.MiniFailed && !slot.CloudClaimed {
+				cancelError(w, http.StatusLocked, "slot_busy")
+				return
+			}
+		} else {
+			unique := slot.MiniExpires != nil || slot.CloudClaimed
+			if unique && req.HeadURL == "" {
+				cancelError(w, http.StatusConflict, "proof_required")
+				return
+			}
+			if ((!unique || req.ExpectedSHA256 != "") && (req.ExpectedSHA256 == "" || subtle.ConstantTimeCompare([]byte(req.ExpectedSHA256), []byte(slot.Image.SHA256)) != 1)) ||
+				(req.ExpectedBytes > 0 && req.ExpectedBytes != slot.Image.Bytes) {
+				cancelError(w, http.StatusPreconditionFailed, "digest_mismatch")
+				return
+			}
+			if unique {
+				head, ok := s.destination(req.HeadURL, id, slot.Image.MimeType)
+				if !ok {
+					cancelError(w, http.StatusConflict, "proof_mismatch")
+					return
+				}
+				ctx, cancel := context.WithTimeout(r.Context(), PutTimeout)
+				defer cancel()
+				if match, _ := s.matchObject(ctx, head, slot.Image); !match {
+					cancelError(w, http.StatusConflict, "proof_mismatch")
+					return
+				}
+			}
+		}
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	if err := s.removeImageSlot(dir); err != nil {
+		cancelError(w, http.StatusServiceUnavailable, "storage_unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// An empty JSON record is syntactically valid, but cannot prove a slot is
+// empty if the image file is still present. Never sweep those bytes.
+func readImageSlotForCleanup(dir string) (Slot, error) {
+	slot, err := readSlot(dir)
+	if err != nil || slot.Image != nil {
+		return slot, err
+	}
+	if _, err = os.Lstat(filepath.Join(dir, "image")); err == nil {
+		return Slot{}, errors.New("missing image metadata")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return Slot{}, err
+	}
+	return slot, nil
+}
+
+// All image.writing and .state-* files are created inside the locked slot.
+func (s *Server) removeImageSlot(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return syncDir(s.Root)
+}
+
+func (s *Server) ReapImageSlots(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		s.reapImageSlots(time.Now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) reapImageSlots(now time.Time) {
+	entries, err := os.ReadDir(s.Root)
+	if err != nil {
+		slog.Warn("shanghai.image_spool_scan_failed")
+		return
+	}
+	for _, entry := range entries {
+		id := entry.Name()
+		if !entry.IsDir() || !validID(id) {
+			continue
+		}
+		lock := s.slotLock(id)
+		if !lock.TryLock() {
+			continue
+		}
+		err := s.reapImageSlot(id, now)
+		lock.Unlock()
+		if err != nil {
+			slog.Warn("shanghai.image_slot_reap_failed", "slot_id", id)
+		}
+	}
+}
+
+func (s *Server) reapImageSlot(id string, now time.Time) error {
+	dir := filepath.Join(s.Root, id)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return err
+	}
+	slot, err := readImageSlotForCleanup(dir)
+	if err != nil {
+		return errors.Join(err, reapImageWriting(dir, now))
+	}
+	if slot.Published && now.Sub(info.ModTime()) > 24*time.Hour {
+		return s.removeImageSlot(dir)
+	}
+	if slot.Image == nil && (slot.MiniExpires == nil || slot.MiniFailed || now.Sub(*slot.MiniExpires) > 10*time.Minute) {
+		return s.removeImageSlot(dir)
+	}
+	if slot.Image != nil && !slot.Published && (slot.MiniExpires != nil || slot.CloudClaimed) && now.Sub(info.ModTime()) > 30*time.Minute {
+		slog.Warn("shanghai.unpublished_image_retained", "slot_id", id, "cloud_claimed", slot.CloudClaimed, "bytes", slot.Image.Bytes)
+	}
+	return reapImageWriting(dir, now)
+}
+
+func reapImageWriting(dir string, now time.Time) error {
+	writing := filepath.Join(dir, "image.writing")
+	tmp, err := os.Lstat(writing)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if tmp.Mode().IsRegular() && now.Sub(tmp.ModTime()) > 30*time.Minute {
+		if err := os.Remove(writing); err != nil {
+			return err
+		}
+		return syncDir(dir)
+	}
+	return nil
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {

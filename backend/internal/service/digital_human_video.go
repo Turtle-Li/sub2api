@@ -1315,6 +1315,9 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 	if old, lookupErr := s.mediaCloud.existingDigitalHumanArchive(ctx, studioJob); lookupErr != nil {
 		return "", lookupErr
 	} else if old != nil {
+		if !job.IsSegmented && outputStageKey == "" {
+			s.ackVideoAttempt(ctx, old.MediaObjectKey)
+		}
 		return old.MediaObjectKey, nil
 	}
 	if localFilm {
@@ -1329,20 +1332,38 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 		}
 		return s.archiveDHFile(ctx, studioJob, film, info.Size(), "video/mp4")
 	}
-	if !job.IsSegmented && res != nil && res.Provider == "runninghub" && outputStageKey == "" && dhMediaURL(res.OutputURL) {
-		if relay := s.ccShanghaiFetcher(job.UserID); relay != nil {
-			// Digital human results always belong to Studio, including API-key submissions.
-			key, err := s.fetchCCArchive(ctx, relay, DurableVideoJob{UserID: job.UserID, ID: job.ID}, &studioJob, res.OutputURL)
-			if err == nil && key != "" {
-				// The Studio CAS has persisted a verified archive. Releasing the relay
-				// receipt now is safe even if billing later needs recovery.
-				ack, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = relay.AckShanghaiFetchObject(ack, key)
-				stop()
+	var attemptKey string
+	if !job.IsSegmented && outputStageKey == "" && res != nil && !dhProviderUsesOutputPut(res.Provider) {
+		ledger, ok := s.digitalHumanVideoJobs().(digitalHumanArchiveAttemptLedger)
+		if !ok {
+			return "", ErrMediaCloudUnavailable
+		}
+		// Digital human API-key jobs also archive under the Studio owner row.
+		var info *DeliveryObjectStat
+		var err error
+		attemptKey, info, err = s.prepareVideoAttempt(ctx, DurableVideoJob{ID: job.ID, UserID: job.UserID}, &studioJob, func(previous, candidate string) (string, error) {
+			return ledger.PersistDigitalHumanArchiveAttempt(ctx, job.ID, job.NextPollAt, previous, candidate)
+		})
+		if err != nil {
+			return "", err
+		}
+		if info == nil && res.Provider == "runninghub" && dhMediaURL(res.OutputURL) {
+			if relay := s.ccShanghaiFetcher(job.UserID); relay != nil {
+				info, err = s.fetchCCArchive(ctx, relay, attemptKey, res.OutputURL)
+				if err != nil {
+					return "", err
+				}
 			}
-			if err != nil || key != "" {
-				return key, err
+		}
+		if info != nil {
+			if (res.OutputBytes > 0 && res.OutputBytes != info.Size) || (res.OutputSHA256 != "" && !strings.EqualFold(res.OutputSHA256, info.SHA256)) {
+				return "", errDHInvalidFilm
 			}
+			if err = s.recordVideoAttempt(ctx, &studioJob, attemptKey, info); err != nil {
+				return "", err
+			}
+			s.ackVideoAttempt(ctx, attemptKey)
+			return studioJob.MediaObjectKey, nil
 		}
 	}
 	var upload DigitalHumanUploadReceipt
@@ -1509,6 +1530,29 @@ func (s *OpenAIGatewayService) archiveDigitalHumanResult(
 			return "", errDHInvalidFilm
 		}
 		contentType = shanghaidelivery.VideoContainer(head)
+	}
+	if attemptKey != "" {
+		var head [12]byte
+		if _, err := tmp.ReadAt(head[:], 0); err != nil {
+			return "", errDHInvalidFilm
+		}
+		contentType = shanghaidelivery.VideoContainer(head)
+		if contentType == "" {
+			return "", errDHInvalidFilm
+		}
+		file := &ccVideoFile{File: tmp, size: written, contentType: contentType}
+		info, err := s.putVideoAttempt(ctx, attemptKey, file)
+		if err != nil {
+			return "", err
+		}
+		if info.SHA256 != actualSHA {
+			return "", errDHInvalidFilm
+		}
+		if err = s.recordVideoAttempt(ctx, &studioJob, attemptKey, info); err != nil {
+			return "", err
+		}
+		s.previewCCStudioFile(ctx, studioJob, file)
+		return studioJob.MediaObjectKey, nil
 	}
 	return s.archiveDHFile(ctx, studioJob, tmp, written, contentType)
 }

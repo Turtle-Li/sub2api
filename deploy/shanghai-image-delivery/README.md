@@ -9,6 +9,23 @@ restart or reconfigure the colocated VSO, Daypass, database, tracking, or Nginx
 services. The owner-approved video extension is limited to controlled CC
 fetch-and-put. Hosting the video workspace or retaining source URLs is forbidden.
 
+## Required rollout order for slot cancellation and video recovery
+
+1. **Build, deploy and verify Shanghai `image-delivery` first.** On the approved
+   private control path verify peer rejection, the legacy DELETE and a cancel of
+   a fresh absent test slot (204). Check a disposable test checkpoint with a
+   stale digest (412), then the correct digest (204). Do not probe customer slots.
+2. **Only then blue/green Tokyo Core and release Worker in sync.** Use the same
+   approved main revision and the forward migration
+   `fork_202612281430_shanghai_slot_cleanup_and_archive_attempt_key.sql`.
+   Gateway owns the cleanup loop. Check pending counts, retry age, acknowledgements
+   and a lost video receipt before draining the previous generation.
+
+For rollback stop new admissions, preserve the database additions, spool and
+pending intents, and drain in-flight writes. Keep the compatible Shanghai binary
+until every Core using cancel has drained. A 404 or 405 from an older relay
+leaves the task pending with an upgrade warning. Never infer deletion from it.
+
 ## Runtime boundary
 
 - Independent service `sub2api-image-delivery.service`, binary at
@@ -43,6 +60,28 @@ fetch-and-put. Hosting the video workspace or retaining source URLs is forbidden
   a 30-second outbound budget; there is no detached upload or retry queue on
   the node, and AWS must hold its existing indexing write permit while issuing
   a publish. Pending bytes must not be manually deleted or recycled on timeout.
+
+## Image slot cancellation and local recovery
+
+Only the AWS peer on the control listener can POST `/v1/slots/{id}/cancel`.
+The original DELETE contract remains in force for ACK and old clients. Tokyo
+records a durable intent before PUT. Use `fallback_cos_verified` only after
+a successful fallback or confirmed object, `direct_batch_aborted` on a stopped
+wave, `stage_failed` for a failed stage and `stale_cleanup` for abandoned work.
+The request may include `expected_sha256`, `expected_bytes` and a freshly
+signed `head_url`. Do not log or persist the URL.
+
+- Missing or published slots return 204. A checkpoint-backed image requires
+  a matching digest and any supplied positive byte count. A Mini or cloud
+  image also requires a scoped HEAD proving matching length, MIME and SHA-256.
+- Live empty tickets and busy shards return 423. A failed, expired or claimed
+  empty ticket may be cancelled. Proof refusal returns 409, stale digests 412
+  and local storage errors 503. Refresh CAS once on 412. Only 204 retires the intent.
+- The image sweeper uses the slot writer lock. It removes published slots older
+  than 24 hours, empty slots with no ticket, failed tickets or tickets expired
+  for over 10 minutes, and abandoned `image.writing` files after 30 minutes.
+  Unpublished images are retained. Investigate stale Mini/cloud warnings
+  against the Tokyo ledger before any manual recovery.
 
 ## Private object PUT (Tokyo to Shanghai)
 
@@ -94,6 +133,14 @@ if a host list is present. The controller cannot change these settings.
 3. AWS verifies private reads and keeps sole responsibility for receipt and
    settlement. `DELETE /v1/fetch-objects/{id}` is idempotent. A minute timer
    removes idle video directories after 30 minutes, never image slots.
+
+CC and direct digital-human video transfers bind an attempt key under the
+job lease before fetching. A retry uses only that job's scoped key. HEAD 200
+must have 12–300,000,000 bytes, a supported video type, 64 lowercase hex
+digits in `x-cos-meta-sub2-sha256` or `x-amz-meta-sub2-sha256`, and matching
+container bytes in the first 512 bytes. Reuse a missing key with conditional
+create, rotate inconsistent objects without deleting them, and retry transient
+errors on the same key. ACK follows the durable receipt.
 
 AWS `/etc/sub2api-autodeploy.env` uses the existing
 `BATCH_IMAGE_SHANGHAI_DELIVERY_URL=http://<verified-Shanghai-Tailnet-IPv4>:18486`.
