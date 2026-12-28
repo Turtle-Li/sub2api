@@ -27,9 +27,26 @@ func (h *LibraryHandler) PublicPreview(c *gin.Context) {
 		return
 	}
 	if p.Enabled {
-		c.Header("Cache-Control", "public, max-age=120")
+		c.Header("Cache-Control", "public, max-age=120, stale-while-revalidate=600")
 	}
 	response.Success(c, p)
+}
+
+func (h *LibraryHandler) ShowcaseThumb(c *gin.Context) {
+	data, contentType, err := h.svc.ShowcaseThumb(c.Request.Context(), c.Param("token"))
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "public, max-age=86400, immutable")
+	c.Data(http.StatusOK, contentType, data)
+}
+
+func (h *LibraryHandler) WarmupPreview() {
+	if h == nil || h.svc == nil {
+		return
+	}
+	h.svc.WarmupPublicPreview()
 }
 
 func (h *LibraryHandler) Recommend(c *gin.Context) {

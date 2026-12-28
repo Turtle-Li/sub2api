@@ -48,6 +48,15 @@
                 <span>{{ tab.label }}</span>
               </button>
             </div>
+            <div
+              v-else-if="loadingPreview"
+              class="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1"
+              aria-hidden="true"
+            >
+              <span class="h-6 w-16 animate-pulse rounded-full bg-white/[0.08]"></span>
+              <span class="h-6 w-16 animate-pulse rounded-full bg-white/[0.05]"></span>
+              <span class="h-6 w-16 animate-pulse rounded-full bg-white/[0.05]"></span>
+            </div>
 
             <router-link
               :to="resolveEntryTarget('/library')"
@@ -64,7 +73,7 @@
         <div v-if="activeCards.length > 0" class="relative z-10 mt-6">
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <router-link
-              v-for="(card, idx) in activeCards"
+              v-for="card in activeCards"
               :key="`${activeTab}-${card.id}`"
               :to="resolveCardTarget(card)"
               :data-test="`home-library-card-${card.id}`"
@@ -74,21 +83,25 @@
                 <LibraryLiveTile
                   v-if="activeTab !== 'aso'"
                   :poster="cardPoster(card)"
+                  :fallback-poster="cardFallbackPoster(card)"
                   :video-src="cardVideo(card)"
                   :alt="cardTitle(card)"
                   :mode="activeTab === 'skills' ? 'viewport' : 'hover'"
-                  :position="activeTab === 'skills' ? 'top center' : 'center'"
-                  :eager="idx < 4"
+                  :position="activeTab === 'skills' ? 'top center' : 'center 22%'"
+                  :eager="false"
+                  :poster-eager="true"
                   fallback-label=""
                 />
                 <div v-else class="grid h-full w-full grid-cols-3 gap-1.5 bg-[#0e121c] p-2">
                   <img
-                    v-for="(shot, sIdx) in asoThumbs(card)"
-                    :key="shot"
-                    :src="shot"
+                    v-for="(shot, sIdx) in asoThumbEntries(card)"
+                    :key="shot.src"
+                    :src="shot.src"
                     :alt="`${cardTitle(card)} ${sIdx + 1}`"
-                    loading="lazy"
+                    loading="eager"
+                    decoding="async"
                     class="h-full w-full rounded-md object-cover object-top"
+                    @error="handleAsoThumbError($event, shot.fallback)"
                   />
                 </div>
                 <span
@@ -117,6 +130,27 @@
                 </p>
               </div>
             </router-link>
+          </div>
+        </div>
+
+        <!-- Same-height Card Skeleton during initial cold fetch (eliminates empty flash & layout jump) -->
+        <div
+          v-else-if="loadingPreview"
+          data-test="home-library-skeleton"
+          class="relative z-10 mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+          aria-hidden="true"
+        >
+          <div
+            v-for="idx in 4"
+            :key="idx"
+            class="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141926]/80"
+          >
+            <div class="aspect-[16/10] w-full animate-pulse bg-white/[0.06]"></div>
+            <div class="flex flex-col gap-2 px-3.5 py-3">
+              <div class="h-4 w-2/3 animate-pulse rounded bg-white/[0.09]"></div>
+              <div class="h-3 w-full animate-pulse rounded bg-white/[0.05]"></div>
+              <div class="h-3 w-4/5 animate-pulse rounded bg-white/[0.04]"></div>
+            </div>
           </div>
         </div>
 
@@ -175,15 +209,60 @@ import {
 
 type PreviewTab = 'skills' | 'ads' | 'aso'
 
+const HOME_PREVIEW_CACHE_KEY = 'ttapi:home:library-preview:v2'
+const HOME_PREVIEW_CACHE_TTL_MS = 30 * 60 * 1000
+
 const props = defineProps<{
   isAuthenticated: boolean
 }>()
 
 const { t } = useI18n()
 
-const preview = ref<LibraryPublicPreview | null>(null)
-const activeTab = ref<PreviewTab>('skills')
+function readCachedPreview(): LibraryPublicPreview | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    const raw = window.localStorage.getItem(HOME_PREVIEW_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: LibraryPublicPreview }
+    if (!parsed || typeof parsed.savedAt !== 'number' || Date.now() - parsed.savedAt > HOME_PREVIEW_CACHE_TTL_MS) {
+      return null
+    }
+    const data = parsed.data
+    if (!data?.enabled || !data.tabs) return null
+    if (!data.tabs.skills?.length && !data.tabs.ads?.length && !data.tabs.aso?.length) return null
+    return data
+  } catch {
+    return null
+  }
+}
+
+function writeCachedPreview(data: LibraryPublicPreview) {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.setItem(
+      HOME_PREVIEW_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), data }),
+    )
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function pickInitialTab(data: LibraryPublicPreview | null): PreviewTab {
+  if (!data?.tabs) return 'skills'
+  if (data.tabs.skills?.length) return 'skills'
+  if (data.tabs.ads?.length) return 'ads'
+  if (data.tabs.aso?.length) return 'aso'
+  return 'skills'
+}
+
+const initialCachedPreview = readCachedPreview()
+const preview = ref<LibraryPublicPreview | null>(initialCachedPreview)
+const activeTab = ref<PreviewTab>(pickInitialTab(initialCachedPreview))
+const loadingPreview = ref(!initialCachedPreview)
 let controller: AbortController | null = null
+const warmedThumbUrls = new Set<string>()
+const preconnectedOrigins = new Set<string>()
 
 const hasLivePreview = computed(() => {
   if (!preview.value?.enabled) return false
@@ -228,9 +307,19 @@ function cardTitle(card: LibraryPreviewCard): string {
   return (card.name || card.title || card.id).trim()
 }
 
-function cardPoster(card: LibraryPreviewCard): string {
+function cardDirectPoster(card: LibraryPreviewCard): string {
   const m = card.media_urls || {}
-  return m.thumb || m.thumbs?.[0] || m.icon || ''
+  return m.thumb || m.cover || m.slides?.[0] || m.thumbs?.[0] || m.icon || ''
+}
+
+function cardPoster(card: LibraryPreviewCard): string {
+  return (card.safe_thumb_url || '').trim() || cardDirectPoster(card)
+}
+
+function cardFallbackPoster(card: LibraryPreviewCard): string {
+  const primary = cardPoster(card)
+  const direct = cardDirectPoster(card)
+  return direct && direct !== primary ? direct : ''
 }
 
 function cardVideo(card: LibraryPreviewCard): string {
@@ -240,9 +329,62 @@ function cardVideo(card: LibraryPreviewCard): string {
   return ''
 }
 
-function asoThumbs(card: LibraryPreviewCard): string[] {
-  const list = card.media_urls?.thumbs || []
-  return list.filter(Boolean).slice(0, 3)
+function asoThumbEntries(card: LibraryPreviewCard): Array<{ src: string; fallback: string }> {
+  const safeList = (card.safe_thumb_urls || []).filter(Boolean).slice(0, 3)
+  const directList = (card.media_urls?.thumbs || []).filter(Boolean).slice(0, 3)
+  if (safeList.length > 0) {
+    return safeList.map((src, idx) => ({
+      src,
+      fallback: directList[idx] && directList[idx] !== src ? directList[idx] : '',
+    }))
+  }
+  return directList.map((src) => ({ src, fallback: '' }))
+}
+
+function handleAsoThumbError(event: Event, fallback: string) {
+  const img = event.target as HTMLImageElement | null
+  if (!img || !fallback || img.dataset.fallbackTried === '1') return
+  img.dataset.fallbackTried = '1'
+  img.src = fallback
+}
+
+function injectPreconnect(rawUrl: string) {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || !rawUrl) return
+  try {
+    const parsed = new URL(rawUrl, window.location.origin)
+    if (parsed.origin === window.location.origin || preconnectedOrigins.has(parsed.origin)) return
+    preconnectedOrigins.add(parsed.origin)
+    if (document.head.querySelector(`link[rel="preconnect"][href="${parsed.origin}"]`)) return
+    const link = document.createElement('link')
+    link.rel = 'preconnect'
+    link.href = parsed.origin
+    link.crossOrigin = 'anonymous'
+    document.head.appendChild(link)
+  } catch {
+    // Ignore invalid URLs.
+  }
+}
+
+function warmPreviewMedia(data: LibraryPublicPreview) {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return
+  const tabs = data.tabs || {}
+  const allCards = [...(tabs.skills || []), ...(tabs.ads || []), ...(tabs.aso || [])]
+  for (const card of allCards) {
+    const m = card.media_urls || {}
+    if (m.loop) injectPreconnect(m.loop)
+    if (m.video) injectPreconnect(m.video)
+    if (m.thumb) injectPreconnect(m.thumb)
+    const thumbCandidates = card.tab === 'aso'
+      ? asoThumbEntries(card).map((entry) => entry.src)
+      : [cardPoster(card)]
+    for (const src of thumbCandidates) {
+      if (!src || warmedThumbUrls.has(src)) continue
+      warmedThumbUrls.add(src)
+      const img = new Image()
+      img.decoding = 'async'
+      img.src = src
+    }
+  }
 }
 
 function cardStat(card: LibraryPreviewCard): string {
@@ -263,17 +405,31 @@ function cardStat(card: LibraryPreviewCard): string {
 }
 
 onMounted(async () => {
+  if (initialCachedPreview) {
+    warmPreviewMedia(initialCachedPreview)
+  }
   controller = new AbortController()
   try {
     const res = await getLibraryPublicPreview(controller.signal)
-    if (!res?.enabled) return
-    preview.value = res
-    if (!res.tabs?.skills?.length) {
-      if (res.tabs?.ads?.length) activeTab.value = 'ads'
-      else if (res.tabs?.aso?.length) activeTab.value = 'aso'
+    if (!res?.enabled) {
+      preview.value = null
+      try {
+        window.localStorage?.removeItem(HOME_PREVIEW_CACHE_KEY)
+      } catch {
+        // Ignore storage errors.
+      }
+      return
     }
+    preview.value = res
+    writeCachedPreview(res)
+    if (!res.tabs?.[activeTab.value]?.length) {
+      activeTab.value = pickInitialTab(res)
+    }
+    warmPreviewMedia(res)
   } catch {
-    // Gracefully keep static 4-stat teaser strip on error.
+    // Gracefully keep cached preview or static 4-stat teaser strip on error.
+  } finally {
+    loadingPreview.value = false
   }
 })
 

@@ -144,8 +144,11 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 		library := s.V1.Group("/library")
 		if s.PanelRateLimiter != nil {
 			library.Use(s.PanelRateLimiter.PublicIP())
+			s.Handlers.Library.WarmupPreview()
 		}
-		library.GET("/preview", middleware.BackendModeUserGuard(s.SettingService), s.Handlers.Library.PublicPreview)
+		guard := middleware.BackendModeUserGuard(s.SettingService)
+		library.GET("/preview", guard, s.Handlers.Library.PublicPreview)
+		library.GET("/showcase-thumb/:token", guard, s.Handlers.Library.ShowcaseThumb)
 	}},
 	{Name: "channel_monitor_v3_public", Register: func(s PublicV1Scope) {
 		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)

@@ -226,4 +226,56 @@ describe('HomeView TTAI redesign', () => {
       query: { item: 'skill:impeccable' },
     })
   })
+
+  it('shows same-height skeleton during cold load, hydrates instantly from SWR cache, and prefers ad-blocker-safe thumbnails', async () => {
+    let resolvePreview!: (value: LibraryPublicPreview) => void
+    mockGetLibraryPublicPreview.mockImplementationOnce(
+      () =>
+        new Promise<LibraryPublicPreview>((resolve) => {
+          resolvePreview = resolve
+        }),
+    )
+
+    const wrapper = mountTtaiHome()
+    expect(wrapper.find('[data-test="home-library-skeleton"]').exists()).toBe(true)
+
+    resolvePreview({
+      enabled: true,
+      counts: { skills: 1, ads: 1, aso: 1 },
+      tabs: {
+        skills: [
+          {
+            id: 'skill:impeccable',
+            tab: 'skills',
+            name: 'Impeccable',
+            summary: '去 AI 味设计规范',
+            media_urls: { thumb: 'https://cdn.example.test/skills/impeccable.jpg' },
+            safe_thumb_url: '/api/v1/library/showcase-thumb/0123456789abcdef.jpg',
+          },
+        ],
+        ads: [
+          {
+            id: 'ad:o_demo1',
+            tab: 'ads',
+            title: '3 秒痛点开场爆款拆解',
+            summary: '强反差开场钩子',
+            media_urls: { thumb: 'https://cdn.example.test/ads/media/thumbs/o_demo1.jpg' },
+            safe_thumb_url: '/api/v1/library/showcase-thumb/fedcba9876543210.jpg',
+          },
+        ],
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="home-library-skeleton"]').exists()).toBe(false)
+    await wrapper.get('[data-test="home-library-tab-ads"]').trigger('click')
+    const adImg = wrapper.get('[data-test="home-library-card-ad:o_demo1"] img')
+    expect(adImg.attributes('src')).toBe('/api/v1/library/showcase-thumb/fedcba9876543210.jpg')
+
+    // Second visit mounts synchronously from localStorage SWR cache before network settles.
+    mockGetLibraryPublicPreview.mockImplementationOnce(() => new Promise(() => {}))
+    const warmWrapper = mountTtaiHome()
+    expect(warmWrapper.find('[data-test="home-library-skeleton"]').exists()).toBe(false)
+    expect(warmWrapper.get('[data-test="home-library-spotlight"]').text()).toContain('Impeccable')
+  })
 })

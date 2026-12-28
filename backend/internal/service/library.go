@@ -3,11 +3,14 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"maps"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,11 +29,38 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const (
+	libraryShowcaseThumbLimit     = 512 << 10
+	libraryShowcaseMaxAssets      = 64
+	libraryShowcaseThumbPrefix    = "/api/v1/library/showcase-thumb/"
+	libraryPreviewStaleMinTTL     = 30 * time.Minute
+	libraryShowcaseThumbMinTTL    = 10 * time.Minute
+	libraryShowcaseWarmupTimeout  = 25 * time.Second
+	libraryShowcaseWarmupParallel = 4
+)
+
 var (
-	libraryID             = regexp.MustCompile(`^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$`)
-	libraryTabs           = map[string]string{"skill": "skills", "ad": "ads", "aso": "aso", "guide": "playbooks", "dir": "directions"}
-	libraryTabNames       = slices.Collect(maps.Values(libraryTabs))
-	errLibraryUnavailable = apperrors.ServiceUnavailable("LIBRARY_UNAVAILABLE", "暂时无法读取灵感与实测库")
+	libraryID                = regexp.MustCompile(`^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$`)
+	libraryShowcaseToken     = regexp.MustCompile(`^[0-9a-f]{16}\.(jpg|jpeg|png|webp|avif|gif)$`)
+	libraryTabs              = map[string]string{"skill": "skills", "ad": "ads", "aso": "aso", "guide": "playbooks", "dir": "directions"}
+	libraryTabNames          = slices.Collect(maps.Values(libraryTabs))
+	errLibraryUnavailable    = apperrors.ServiceUnavailable("LIBRARY_UNAVAILABLE", "暂时无法读取灵感与实测库")
+	errLibraryThumbNotFound  = apperrors.NotFound("LIBRARY_THUMB_NOT_FOUND", "未找到预览缩略图")
+	libraryShowcaseImageExts = map[string]string{
+		".jpg":  "image/jpeg",
+		".jpeg": "image/jpeg",
+		".png":  "image/png",
+		".webp": "image/webp",
+		".avif": "image/avif",
+		".gif":  "image/gif",
+	}
+	libraryShowcaseAllowedMimes = map[string]bool{
+		"image/jpeg": true,
+		"image/png":  true,
+		"image/webp": true,
+		"image/avif": true,
+		"image/gif":  true,
+	}
 )
 
 type LibraryQuery struct {
@@ -80,22 +110,31 @@ type LibraryPublicPreview struct {
 
 // Keep the guest response independent of LibraryItem, including nested media.
 type LibraryPreviewCard struct {
-	ID        string         `json:"id"`
-	Tab       string         `json:"tab"`
-	Name      string         `json:"name,omitempty"`
-	Title     string         `json:"title,omitempty"`
-	Category  string         `json:"category,omitempty"`
-	Badge     string         `json:"badge,omitempty"`
-	Stars     any            `json:"stars,omitempty"`
-	Plays     any            `json:"plays,omitempty"`
-	Days      any            `json:"days,omitempty"`
-	Rev       any            `json:"rev,omitempty"`
-	Rat       any            `json:"rat,omitempty"`
-	Platform  string         `json:"platform,omitempty"`
-	StyleTier string         `json:"style_tier,omitempty"`
-	Tone      string         `json:"tone,omitempty"`
-	Summary   string         `json:"summary,omitempty"`
-	MediaURLs map[string]any `json:"media_urls,omitempty"`
+	ID            string         `json:"id"`
+	Tab           string         `json:"tab"`
+	Name          string         `json:"name,omitempty"`
+	Title         string         `json:"title,omitempty"`
+	Category      string         `json:"category,omitempty"`
+	Badge         string         `json:"badge,omitempty"`
+	Stars         any            `json:"stars,omitempty"`
+	Plays         any            `json:"plays,omitempty"`
+	Days          any            `json:"days,omitempty"`
+	Rev           any            `json:"rev,omitempty"`
+	Rat           any            `json:"rat,omitempty"`
+	Platform      string         `json:"platform,omitempty"`
+	StyleTier     string         `json:"style_tier,omitempty"`
+	Tone          string         `json:"tone,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	MediaURLs     map[string]any `json:"media_urls,omitempty"`
+	SafeThumbURL  string         `json:"safe_thumb_url,omitempty"`
+	SafeThumbURLs []string       `json:"safe_thumb_urls,omitempty"`
+}
+
+type libraryShowcaseAsset struct {
+	upstreamURL string
+	data        []byte
+	contentType string
+	loadedUntil time.Time
 }
 
 type LibraryDetail struct {
@@ -124,12 +163,19 @@ type libraryCacheEntry struct {
 }
 
 type LibraryService struct {
-	recommendLimit libraryRecommendLimit
-	cfg            config.LibraryConfig
-	client         *http.Client
-	flight         singleflight.Group
-	mu             sync.Mutex
-	cache          map[string]libraryCacheEntry
+	recommendLimit    libraryRecommendLimit
+	cfg               config.LibraryConfig
+	client            *http.Client
+	flight            singleflight.Group
+	mu                sync.Mutex
+	cache             map[string]libraryCacheEntry
+	previewMu         sync.Mutex
+	previewSnap       *LibraryPublicPreview
+	previewFreshUntil time.Time
+	previewStaleUntil time.Time
+	previewRefreshing bool
+	previewAssets     map[string]*libraryShowcaseAsset
+	previewWarmOnce   sync.Once
 }
 
 func NewLibraryService(cfg *config.Config) *LibraryService {
@@ -147,10 +193,15 @@ func NewLibraryService(cfg *config.Config) *LibraryService {
 	if c.HTTPTimeoutSec <= 0 {
 		c.HTTPTimeoutSec = 15
 	}
-	return &LibraryService{cfg: c, cache: make(map[string]libraryCacheEntry), client: &http.Client{
-		Timeout:       time.Duration(c.HTTPTimeoutSec) * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return &LibraryService{
+		cfg:           c,
+		cache:         make(map[string]libraryCacheEntry),
+		previewAssets: make(map[string]*libraryShowcaseAsset),
+		client: &http.Client{
+			Timeout:       time.Duration(c.HTTPTimeoutSec) * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
 func (s *LibraryService) LocalMode() bool {
@@ -421,7 +472,7 @@ func libraryStat(v any) any {
 	return nil
 }
 
-func (i LibraryItem) previewMedia(base string) map[string]any {
+func (i LibraryItem) previewMedia(tab, base string) map[string]any {
 	if base == "" {
 		return nil
 	}
@@ -437,9 +488,32 @@ func (i LibraryItem) previewMedia(base string) map[string]any {
 		}
 		return ""
 	}
+	previewImageURL := func(rel string) string {
+		if strings.Contains(rel, "api/v1/library/media/") {
+			return ""
+		}
+		if _, ok := libraryShowcaseImageExts[strings.ToLower(filepath.Ext(rel))]; !ok {
+			return ""
+		}
+		return libraryURL(base, rel)
+	}
 	for _, key := range []string{"thumb", "loop", "video", "icon"} {
 		if u := previewURL(LibraryItem(media).text(key)); u != "" {
 			urls[key] = u
+		}
+	}
+	if tab == "ads" {
+		if _, hasThumb := urls["thumb"]; !hasThumb {
+			if u := previewImageURL(LibraryItem(media).text("cover")); u != "" {
+				urls["thumb"] = u
+			} else {
+				for _, rel := range libraryStrings(media["slides"]) {
+					if u := previewImageURL(rel); u != "" {
+						urls["thumb"] = u
+						break
+					}
+				}
+			}
 		}
 	}
 	var thumbs []string
@@ -457,6 +531,30 @@ func (i LibraryItem) previewMedia(base string) map[string]any {
 	return urls
 }
 
+func libraryShowcaseImageToken(tab, cardID, rawURL string) (string, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", false
+	}
+	ext := strings.ToLower(filepath.Ext(u.Path))
+	if _, ok := libraryShowcaseImageExts[ext]; !ok {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(tab + "|" + cardID + "|" + rawURL))
+	return hex.EncodeToString(sum[:8]) + ext, true
+}
+
+func registerShowcaseAsset(assets map[string]*libraryShowcaseAsset, tab, cardID, rawURL string) string {
+	token, ok := libraryShowcaseImageToken(tab, cardID, rawURL)
+	if !ok {
+		return ""
+	}
+	if _, exists := assets[token]; !exists {
+		assets[token] = &libraryShowcaseAsset{upstreamURL: rawURL}
+	}
+	return libraryShowcaseThumbPrefix + token
+}
+
 func (i LibraryItem) previewRank(tab string) (int, float64, float64) {
 	media, _ := i["media"].(map[string]any)
 	var rank int
@@ -469,7 +567,8 @@ func (i LibraryItem) previewRank(tab string) (int, float64, float64) {
 	if i.hasVideo(tab, true) {
 		rank = 1
 	}
-	if LibraryItem(media).text("thumb") != "" && ((tab == "skills" && LibraryItem(media).text("loop") != "") || (tab == "ads" && rank == 1)) {
+	hasPoster := LibraryItem(media).text("thumb") != "" || (tab == "ads" && (LibraryItem(media).text("cover") != "" || len(libraryStrings(media["slides"])) > 0))
+	if hasPoster && ((tab == "skills" && LibraryItem(media).text("loop") != "") || (tab == "ads" && rank == 1)) {
 		rank = 2
 	}
 	if tab == "ads" {
@@ -478,7 +577,7 @@ func (i LibraryItem) previewRank(tab string) (int, float64, float64) {
 	return rank, libraryNumber(i["stars"]), 0
 }
 
-func libraryPreviewCards(tab, base string, items []LibraryItem) []LibraryPreviewCard {
+func libraryPreviewCards(tab, base string, items []LibraryItem, assets map[string]*libraryShowcaseAsset) []LibraryPreviewCard {
 	type candidate struct {
 		item               LibraryItem
 		rank               int
@@ -495,14 +594,162 @@ func libraryPreviewCards(tab, base string, items []LibraryItem) []LibraryPreview
 	cards := make([]LibraryPreviewCard, 0, 4)
 	for _, row := range ranked[:min(4, len(ranked))] {
 		i := row.item
-		cards = append(cards, LibraryPreviewCard{
-			ID: i.text("id"), Tab: tab, Name: i.text("name", "app"), Title: i.text("title"), Category: i.text("cat", "category"),
+		cardID := i.text("id")
+		mediaURLs := i.previewMedia(tab, base)
+		card := LibraryPreviewCard{
+			ID: cardID, Tab: tab, Name: i.text("name", "app"), Title: i.text("title"), Category: i.text("cat", "category"),
 			Badge: i.text("badge", "verdict"), Stars: libraryStat(i["stars"]), Plays: libraryStat(i["plays"]), Days: libraryStat(i["days"]),
 			Rev: libraryStat(i["rev"]), Rat: libraryStat(i["rat"]), Platform: i.text("platform"), StyleTier: i.text("style_tier"),
-			Tone: i.text("tone"), Summary: i.summary(140), MediaURLs: i.previewMedia(base),
-		})
+			Tone: i.text("tone"), Summary: i.summary(140), MediaURLs: mediaURLs,
+		}
+		if base != "" && assets != nil && len(mediaURLs) > 0 {
+			if thumb, _ := mediaURLs["thumb"].(string); thumb != "" {
+				card.SafeThumbURL = registerShowcaseAsset(assets, tab, cardID, thumb)
+			}
+			if thumbs, ok := mediaURLs["thumbs"].([]string); ok && len(thumbs) > 0 {
+				safeList := make([]string, 0, len(thumbs))
+				for _, u := range thumbs {
+					if safe := registerShowcaseAsset(assets, tab, cardID, u); safe != "" {
+						safeList = append(safeList, safe)
+					}
+				}
+				if len(safeList) > 0 {
+					card.SafeThumbURLs = safeList
+					if card.SafeThumbURL == "" {
+						card.SafeThumbURL = safeList[0]
+					}
+				}
+			}
+			if card.SafeThumbURL == "" {
+				if icon, _ := mediaURLs["icon"].(string); icon != "" {
+					card.SafeThumbURL = registerShowcaseAsset(assets, tab, cardID, icon)
+				}
+			}
+		}
+		cards = append(cards, card)
 	}
 	return cards
+}
+
+func libraryMaxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (s *LibraryService) buildPublicPreview(ctx context.Context) (*LibraryPublicPreview, []string, error) {
+	tabs := []string{"skills", "ads", "aso"}
+	catalogs, err := s.catalogs(ctx, tabs)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := s.cfg.MediaBaseURL // Never use the local, authenticated media fallback.
+	if u, err := url.Parse(base); err != nil || strings.Contains(u.Path, "/api/v1/library/media") {
+		base = ""
+	}
+	p := &LibraryPublicPreview{
+		Enabled: true,
+		Counts:  make(map[string]int, len(tabs)),
+		Tabs:    make(map[string][]LibraryPreviewCard, len(tabs)),
+	}
+	nextAssets := make(map[string]*libraryShowcaseAsset, 24)
+	for n, tab := range tabs {
+		p.Counts[tab] = len(catalogs[n])
+		p.Tabs[tab] = libraryPreviewCards(tab, base, catalogs[n], nextAssets)
+	}
+	now := time.Now()
+	ttl := time.Duration(s.cfg.CacheTTLSeconds) * time.Second
+	staleTTL := libraryMaxDuration(ttl*6, libraryPreviewStaleMinTTL)
+
+	s.previewMu.Lock()
+	merged := make(map[string]*libraryShowcaseAsset, min(libraryShowcaseMaxAssets, len(nextAssets)+len(s.previewAssets)))
+	tokens := make([]string, 0, len(nextAssets))
+	for tok, asset := range nextAssets {
+		tokens = append(tokens, tok)
+		if prev, ok := s.previewAssets[tok]; ok && prev.upstreamURL == asset.upstreamURL {
+			merged[tok] = prev
+		} else {
+			merged[tok] = asset
+		}
+	}
+	// Retain previous generation tokens up to cap so in-flight page loads never 404 across refresh boundaries.
+	for tok, prev := range s.previewAssets {
+		if len(merged) >= libraryShowcaseMaxAssets {
+			break
+		}
+		if _, exists := merged[tok]; !exists {
+			merged[tok] = prev
+		}
+	}
+	s.previewAssets = merged
+	s.previewSnap = p
+	s.previewFreshUntil = now.Add(ttl)
+	s.previewStaleUntil = now.Add(staleTTL)
+	s.previewMu.Unlock()
+
+	return p, tokens, nil
+}
+
+func (s *LibraryService) warmShowcaseTokens(ctx context.Context, tokens []string) {
+	if len(tokens) == 0 || s.LocalMode() || s.cfg.MediaBaseURL == "" {
+		return
+	}
+	var group errgroup.Group
+	group.SetLimit(libraryShowcaseWarmupParallel)
+	for _, token := range tokens {
+		tok := token
+		group.Go(func() error {
+			_, _, _ = s.ShowcaseThumb(ctx, tok)
+			return nil
+		})
+	}
+	_ = group.Wait()
+}
+
+// WarmupPublicPreview asynchronously primes the public homepage preview and its
+// allowlisted showcase thumbnails once at server startup in remote mode.
+func (s *LibraryService) WarmupPublicPreview() {
+	if s == nil || !s.cfg.Enabled || s.LocalMode() || s.cfg.CatalogBaseURL == "" {
+		return
+	}
+	s.previewWarmOnce.Do(func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), libraryShowcaseWarmupTimeout)
+			defer cancel()
+			_, tokens, err := s.buildPublicPreview(ctx)
+			if err != nil {
+				return
+			}
+			s.warmShowcaseTokens(ctx, tokens)
+		}()
+	})
+}
+
+func (s *LibraryService) triggerBackgroundPreviewRefresh() {
+	s.previewMu.Lock()
+	if s.previewRefreshing {
+		s.previewMu.Unlock()
+		return
+	}
+	s.previewRefreshing = true
+	s.previewMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.previewMu.Lock()
+			s.previewRefreshing = false
+			s.previewMu.Unlock()
+		}()
+		timeout := libraryMaxDuration(time.Duration(s.cfg.HTTPTimeoutSec)*2*time.Second, libraryShowcaseWarmupTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, tokens, err := s.buildPublicPreview(ctx)
+		if err != nil {
+			return
+		}
+		s.warmShowcaseTokens(ctx, tokens)
+	}()
 }
 
 func (s *LibraryService) PublicPreview(ctx context.Context) (*LibraryPublicPreview, error) {
@@ -510,23 +757,166 @@ func (s *LibraryService) PublicPreview(ctx context.Context) (*LibraryPublicPrevi
 	if s == nil || !s.cfg.Enabled {
 		return p, nil
 	}
-	return libraryCached(ctx, s, "preview", func(ctx context.Context) (*LibraryPublicPreview, error) {
-		tabs := []string{"skills", "ads", "aso"}
-		catalogs, err := s.catalogs(ctx, tabs)
+	now := time.Now()
+	s.previewMu.Lock()
+	snap := s.previewSnap
+	fresh := snap != nil && now.Before(s.previewFreshUntil)
+	stale := snap != nil && now.Before(s.previewStaleUntil)
+	s.previewMu.Unlock()
+
+	if fresh {
+		return snap, nil
+	}
+	if stale {
+		s.triggerBackgroundPreviewRefresh()
+		return snap, nil
+	}
+
+	ch := s.flight.DoChan("public_preview", func() (any, error) {
+		built, _, err := s.buildPublicPreview(context.WithoutCancel(ctx))
 		if err != nil {
 			return nil, err
 		}
-		base := s.cfg.MediaBaseURL // Never use the local, authenticated media fallback.
-		if u, err := url.Parse(base); err != nil || strings.Contains(u.Path, "/api/v1/library/media") {
-			base = ""
-		}
-		p.Enabled = true
-		for n, tab := range tabs {
-			p.Counts[tab] = len(catalogs[n])
-			p.Tabs[tab] = libraryPreviewCards(tab, base, catalogs[n])
-		}
-		return p, nil
+		return built, nil
 	})
+	select {
+	case <-ctx.Done():
+		if snap != nil {
+			return snap, nil
+		}
+		return nil, ctx.Err()
+	case result := <-ch:
+		if result.Err != nil {
+			if snap != nil {
+				return snap, nil
+			}
+			return nil, errLibraryUnavailable
+		}
+		typed, ok := result.Val.(*LibraryPublicPreview)
+		if !ok {
+			if snap != nil {
+				return snap, nil
+			}
+			return nil, errLibraryUnavailable
+		}
+		return typed, nil
+	}
+}
+
+func validateShowcaseImageContentType(headerCT, token string, data []byte) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	if headerCT != "" {
+		if mediaType, _, err := mime.ParseMediaType(headerCT); err == nil {
+			mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+			if libraryShowcaseAllowedMimes[mediaType] {
+				return mediaType, true
+			}
+		}
+	}
+	detected := strings.ToLower(strings.TrimSpace(http.DetectContentType(data)))
+	if mediaType, _, err := mime.ParseMediaType(detected); err == nil && libraryShowcaseAllowedMimes[mediaType] {
+		return mediaType, true
+	}
+	// Go's DetectContentType does not recognize AVIF containers; verify ISOBMFF ftyp box.
+	if strings.HasSuffix(token, ".avif") && len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if brand == "avif" || brand == "avis" || brand == "mif1" {
+			return "image/avif", true
+		}
+	}
+	return "", false
+}
+
+// ShowcaseThumb serves strictly allowlisted public homepage preview thumbnails
+// over a same-origin, ad-blocker-safe path backed by bounded in-memory caching.
+func (s *LibraryService) ShowcaseThumb(ctx context.Context, token string) ([]byte, string, error) {
+	if s == nil || !s.cfg.Enabled || !libraryShowcaseToken.MatchString(token) {
+		return nil, "", errLibraryThumbNotFound
+	}
+	s.previewMu.Lock()
+	hasSnap := s.previewSnap != nil
+	entry := s.previewAssets[token]
+	var cachedData []byte
+	var cachedCT string
+	if entry != nil && len(entry.data) > 0 && time.Now().Before(entry.loadedUntil) {
+		cachedData = entry.data
+		cachedCT = entry.contentType
+	}
+	s.previewMu.Unlock()
+
+	if len(cachedData) > 0 {
+		return cachedData, cachedCT, nil
+	}
+	if !hasSnap {
+		_, _ = s.PublicPreview(ctx)
+		s.previewMu.Lock()
+		entry = s.previewAssets[token]
+		if entry != nil && len(entry.data) > 0 && time.Now().Before(entry.loadedUntil) {
+			cachedData = entry.data
+			cachedCT = entry.contentType
+		}
+		s.previewMu.Unlock()
+		if len(cachedData) > 0 {
+			return cachedData, cachedCT, nil
+		}
+	}
+	if entry == nil || entry.upstreamURL == "" {
+		return nil, "", errLibraryThumbNotFound
+	}
+	upstreamURL := entry.upstreamURL
+
+	type thumbPayload struct {
+		data        []byte
+		contentType string
+	}
+	ch := s.flight.DoChan("thumb:"+token, func() (any, error) {
+		reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(s.cfg.HTTPTimeoutSec)*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, upstreamURL, nil)
+		if err != nil || req.URL.Host == "" || req.URL.User != nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+			return nil, errLibraryUnavailable
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return nil, errLibraryUnavailable
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			return nil, errLibraryUnavailable
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, libraryShowcaseThumbLimit+1))
+		if err != nil || len(b) == 0 || int64(len(b)) > libraryShowcaseThumbLimit {
+			return nil, errLibraryUnavailable
+		}
+		ct, ok := validateShowcaseImageContentType(resp.Header.Get("Content-Type"), token, b)
+		if !ok {
+			return nil, errLibraryUnavailable
+		}
+		ttl := libraryMaxDuration(time.Duration(s.cfg.CacheTTLSeconds)*2*time.Second, libraryShowcaseThumbMinTTL)
+		s.previewMu.Lock()
+		if current := s.previewAssets[token]; current != nil && current.upstreamURL == upstreamURL {
+			current.data = b
+			current.contentType = ct
+			current.loadedUntil = time.Now().Add(ttl)
+		}
+		s.previewMu.Unlock()
+		return thumbPayload{data: b, contentType: ct}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case result := <-ch:
+		if result.Err != nil {
+			return nil, "", result.Err
+		}
+		typed, ok := result.Val.(thumbPayload)
+		if !ok || len(typed.data) == 0 {
+			return nil, "", errLibraryUnavailable
+		}
+		return typed.data, typed.contentType, nil
+	}
 }
 
 func libraryFacets(items []LibraryItem) (map[string][]string, map[string]map[string]int) {

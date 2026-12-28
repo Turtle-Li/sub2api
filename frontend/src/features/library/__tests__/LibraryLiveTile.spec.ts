@@ -266,4 +266,31 @@ describe('LibraryLiveTile scroll-instant scheduler v2', () => {
     expect(oldTile.find('video').exists()).toBe(false)
     expect(newTile.find('video').exists()).toBe(true)
   })
+
+  it('renders same-origin showcase-thumb directly, marks cached images ready, and falls back on error', async () => {
+    const wrapper = mount(LibraryLiveTile, {
+      props: {
+        poster: '/api/v1/library/showcase-thumb/0123456789abcdef.jpg',
+        fallbackPoster: 'https://cdn.example.test/fallback.jpg',
+        alt: 'Safe Ad Poster',
+        mode: 'hover',
+        eager: false,
+        posterEager: true,
+      },
+    })
+    activeWrappers.push(wrapper)
+    await nextTick()
+
+    const img = wrapper.get('img.live-tile-poster')
+    expect(img.attributes('src')).toBe('/api/v1/library/showcase-thumb/0123456789abcdef.jpg')
+    expect(img.attributes('loading')).toBe('eager')
+
+    // Simulate primary poster failing -> switches automatically to fallbackPoster.
+    await img.trigger('error')
+    await nextTick()
+    const fallbackImg = wrapper.get('img.live-tile-poster')
+    expect(fallbackImg.attributes('src')).toBe('https://cdn.example.test/fallback.jpg')
+    await fallbackImg.trigger('load')
+    expect(fallbackImg.classes()).toContain('is-ready')
+  })
 })

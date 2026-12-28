@@ -167,6 +167,8 @@ export interface LibraryPreviewCard {
   tone?: string
   summary?: string
   media_urls?: LibraryMediaUrls
+  safe_thumb_url?: string
+  safe_thumb_urls?: string[]
 }
 
 export interface LibraryPublicPreview {

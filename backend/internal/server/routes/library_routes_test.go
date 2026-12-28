@@ -59,10 +59,12 @@ func TestLibraryRoutes(t *testing.T) {
 	const web, cli = "/api/v1/library/", "/api/v1/cli/v1/library/"
 	preview := get(web+"preview", "")
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
-	require.Equal(t, "public, max-age=120", preview.Header().Get("Cache-Control"))
+	require.Equal(t, "public, max-age=120, stale-while-revalidate=600", preview.Header().Get("Cache-Control"))
 	require.Equal(t, preview.Body.String(), get(web+"preview?tab=playbooks&page=5&q=none", "").Body.String())
 	require.Contains(t, preview.Body.String(), "skill:demo")
 	require.NotContains(t, preview.Body.String(), "/library/media")
+	require.Equal(t, http.StatusNotFound, get(web+"showcase-thumb/0123456789abcdef.jpg", "").Code)
+	require.Equal(t, http.StatusNotFound, get(web+"showcase-thumb/..%2Fsecret.jpg", "").Code)
 	post := func(prefix, token, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, prefix+"recommend", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

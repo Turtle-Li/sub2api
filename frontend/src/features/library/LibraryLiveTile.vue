@@ -13,16 +13,17 @@
     <img
       v-if="posterToRender && !posterFailed"
       :key="posterToRender"
+      ref="posterImgRef"
       :src="posterToRender"
       :alt="alt"
-      :loading="eager ? 'eager' : 'lazy'"
-      :fetchpriority="eager ? 'high' : 'auto'"
+      :loading="effectivePosterEager ? 'eager' : 'lazy'"
+      :fetchpriority="effectivePosterEager ? 'high' : 'auto'"
       decoding="async"
       class="live-tile-poster"
       :class="{ 'is-ready': posterReady }"
       :style="mediaStyle"
       @load="posterReady = true"
-      @error="posterFailed = true"
+      @error="onPosterError"
     >
 
     <!-- Live looping MP4 layer (progressive scroll-instant playback with smooth crossfade) -->
@@ -419,30 +420,38 @@ import { apiClient } from '@/api/client'
 
 const props = withDefaults(defineProps<{
   poster?: string
+  fallbackPoster?: string
   videoSrc?: string
   alt?: string
   mode?: 'viewport' | 'hover'
   fit?: 'cover' | 'contain'
   position?: string
   eager?: boolean
+  posterEager?: boolean
   fallbackLabel?: string
 }>(), {
   poster: '',
+  fallbackPoster: '',
   videoSrc: '',
   alt: '',
   mode: 'viewport',
   fit: 'cover',
   position: 'top center',
   eager: false,
+  posterEager: undefined,
   fallbackLabel: '暂无预览图',
 })
 
 const rootRef = ref<HTMLElement | null>(null)
+const posterImgRef = ref<HTMLImageElement | null>(null)
 const videoRef = ref<HTMLVideoElement | null>(null)
 
 const posterToRender = ref('')
 const posterReady = ref(false)
 const posterFailed = ref(false)
+const usedPosterFallback = ref(false)
+
+const effectivePosterEager = computed(() => (props.posterEager !== undefined ? props.posterEager : props.eager))
 
 const resolvedVideoSrc = ref('')
 const videoAttached = ref(false)
@@ -484,7 +493,14 @@ const videoVisible = computed(() => {
 })
 
 function isDirectUrl(value: string): boolean {
-  return /^(https?:\/\/|data:|blob:)/i.test(value)
+  return /^(https?:\/\/|data:|blob:|\/api\/v1\/library\/showcase-thumb\/)/i.test(value)
+}
+
+function syncLoadedPosterState() {
+  const img = posterImgRef.value
+  if (img && img.complete && img.naturalWidth > 0) {
+    posterReady.value = true
+  }
 }
 
 function clearTimers() {
@@ -521,17 +537,21 @@ async function fetchAuthedBlob(url: string): Promise<string> {
   return URL.createObjectURL(response.data)
 }
 
-async function syncPoster(value: string) {
+async function syncPoster(value: string, isFallback = false) {
   const seq = ++posterReqSeq
   revokePosterBlob()
   posterReady.value = false
   posterFailed.value = false
   posterToRender.value = ''
+  if (!isFallback) {
+    usedPosterFallback.value = false
+  }
 
   const normalized = (value || '').trim()
   if (!normalized) return
   if (isDirectUrl(normalized)) {
     posterToRender.value = normalized
+    void nextTick(syncLoadedPosterState)
     return
   }
   try {
@@ -542,9 +562,22 @@ async function syncPoster(value: string) {
     }
     posterBlobUrl = blobUrl
     posterToRender.value = blobUrl
+    void nextTick(syncLoadedPosterState)
   } catch {
-    if (seq === posterReqSeq) posterFailed.value = true
+    if (seq === posterReqSeq) {
+      onPosterError()
+    }
   }
+}
+
+function onPosterError() {
+  const fallback = (props.fallbackPoster || '').trim()
+  if (!usedPosterFallback.value && fallback && fallback !== (props.poster || '').trim()) {
+    usedPosterFallback.value = true
+    void syncPoster(fallback, true)
+    return
+  }
+  posterFailed.value = true
 }
 
 function resolveVideoSourceSyncOrAsync(): Promise<boolean> {
@@ -880,6 +913,7 @@ watch(
 
 onMounted(() => {
   bindGlobalListeners()
+  syncLoadedPosterState()
 
   controllers.set(controllerId, {
     id: controllerId,

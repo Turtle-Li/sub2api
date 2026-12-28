@@ -641,6 +641,101 @@ func TestLibraryRemoteLimitsAndRedirect(t *testing.T) {
 	}
 }
 
+func TestLibraryShowcaseThumbAllowlistAndSWR(t *testing.T) {
+	var catalogCalls, imgCalls atomic.Int32
+	var summaryVersion atomic.Int32
+	summaryVersion.Store(1)
+	jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog/catalog_skills.json":
+			catalogCalls.Add(1)
+			v := summaryVersion.Load()
+			_, _ = fmt.Fprintf(w, `{"items":[{"id":"skill:s1","stars":100,"one":"skill-v%d","media":{"thumb":"skills/s1.jpg","loop":"skills/s1.mp4"}}]}`, v)
+		case "/catalog/catalog_ads.json":
+			_, _ = fmt.Fprint(w, `{"items":[{"id":"ad:a1","plays":5000,"one":"ad-cover","media":{"cover":"ads/media/thumbs/a1.jpg","video":"ads/media/a1.mp4"}},{"id":"ad:a2","plays":100,"media":{"thumb":"ads/media/thumbs/bad.jpg"}}]}`)
+		case "/catalog/catalog_aso.json":
+			_, _ = fmt.Fprint(w, `{"items":[{"id":"aso:1","rev":200,"media":{"thumbs":["aso/1.jpg"]}}]}`)
+		case "/media/ads/media/thumbs/a1.jpg", "/media/skills/s1.jpg", "/media/aso/1.jpg":
+			imgCalls.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jpegBytes)
+		case "/media/ads/media/thumbs/bad.jpg":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprint(w, "<html>not-an-image</html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s := NewLibraryService(&config.Config{Library: config.LibraryConfig{
+		Enabled:         true,
+		CatalogBaseURL:  srv.URL + "/catalog",
+		MediaBaseURL:    srv.URL + "/media",
+		CacheTTLSeconds: 1,
+		HTTPTimeoutSec:  3,
+	}})
+
+	p, err := s.PublicPreview(t.Context())
+	require.NoError(t, err)
+	require.Len(t, p.Tabs["ads"], 2)
+	adCard := p.Tabs["ads"][0]
+	require.Equal(t, "ad:a1", adCard.ID)
+	require.Equal(t, srv.URL+"/media/ads/media/thumbs/a1.jpg", adCard.MediaURLs["thumb"])
+	require.True(t, strings.HasPrefix(adCard.SafeThumbURL, libraryShowcaseThumbPrefix))
+	require.NotContains(t, adCard.SafeThumbURL, "/ads/")
+
+	// Valid allowlisted token fetches upstream once and serves from in-memory cache thereafter.
+	token := strings.TrimPrefix(adCard.SafeThumbURL, libraryShowcaseThumbPrefix)
+	data1, ct1, err := s.ShowcaseThumb(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, "image/jpeg", ct1)
+	require.Equal(t, jpegBytes, data1)
+	require.EqualValues(t, 1, imgCalls.Load())
+
+	data2, ct2, err := s.ShowcaseThumb(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, "image/jpeg", ct2)
+	require.Equal(t, jpegBytes, data2)
+	require.EqualValues(t, 1, imgCalls.Load())
+
+	// Non-image upstream payload is rejected (prevents HTML/XSS proxy).
+	badToken := strings.TrimPrefix(p.Tabs["ads"][1].SafeThumbURL, libraryShowcaseThumbPrefix)
+	_, _, err = s.ShowcaseThumb(t.Context(), badToken)
+	require.ErrorIs(t, err, errLibraryUnavailable)
+
+	// Unknown or malformed tokens return 404 without upstream calls.
+	for _, invalid := range []string{"0123456789abcdef.jpg", "../etc/passwd", "not-hex.jpg", "0123456789abcdef.svg"} {
+		_, _, err = s.ShowcaseThumb(t.Context(), invalid)
+		require.ErrorIs(t, err, errLibraryThumbNotFound, invalid)
+	}
+
+	// Expire freshness window while within stale grace: PublicPreview returns stale immediately
+	// and refreshes in background without blocking the caller.
+	summaryVersion.Store(2)
+	s.mu.Lock()
+	for k, e := range s.cache {
+		e.until = time.Now().Add(-time.Second)
+		s.cache[k] = e
+	}
+	s.mu.Unlock()
+	s.previewMu.Lock()
+	s.previewFreshUntil = time.Now().Add(-time.Second)
+	s.previewMu.Unlock()
+
+	staleResp, err := s.PublicPreview(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "skill-v1", staleResp.Tabs["skills"][0].Summary)
+
+	require.Eventually(t, func() bool {
+		next, err := s.PublicPreview(t.Context())
+		return err == nil && len(next.Tabs["skills"]) > 0 && next.Tabs["skills"][0].Summary == "skill-v2"
+	}, 3*time.Second, 25*time.Millisecond)
+	require.GreaterOrEqual(t, catalogCalls.Load(), int32(2))
+}
+
 func TestLibraryCuratedCatalog(t *testing.T) {
 	root := os.Getenv("LIBRARY_TEST_FIXTURE_ROOT")
 	if root == "" {
