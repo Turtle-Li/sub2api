@@ -65,7 +65,7 @@ func (h *GalleryHandler) Media(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrGalleryNotFound)
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	c.Header("Content-Type", mime)
 	c.Header("Cache-Control", "no-store")
 	http.ServeContent(c.Writer, c.Request, c.Param("file"), time.Time{}, f)

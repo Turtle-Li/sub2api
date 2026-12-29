@@ -7,10 +7,10 @@ ARG ALPINE_IMAGE=alpine:3.21
 
 FROM ${GOLANG_IMAGE} AS builder
 WORKDIR /src/backend
+COPY backend/go.mod backend/go.sum ./
 COPY backend/cmd/media-render ./cmd/media-render
 COPY backend/internal/canvasrender ./internal/canvasrender
-RUN printf 'module github.com/Wei-Shaw/sub2api\n\ngo 1.24\n' > go.mod \
-  && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/sub2-media-render ./cmd/media-render
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/sub2-media-render ./cmd/media-render
 
 FROM ${ALPINE_IMAGE}
 RUN apk add --no-cache \

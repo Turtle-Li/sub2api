@@ -163,7 +163,7 @@ func (r *galleryRepository) Insert(ctx context.Context, item *service.GalleryIte
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	// Serialize against ban/unban, including a ban during a long transcode.
 	var id int64
 	if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", item.UserID).Scan(&id); err != nil {
@@ -206,7 +206,7 @@ func (r *galleryRepository) Ban(ctx context.Context, user, admin int64, reason s
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", user).Scan(&user); err != nil {
 		return service.ErrGalleryNotFound
 	}
@@ -228,7 +228,7 @@ func (r *galleryRepository) Mutate(ctx context.Context, publicID string, m servi
 	if err != nil {
 		return item, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var id int64
 	// Lock before inserting a report or toggling a like. Each succeeding query
 	// observes the previous committed count even under simultaneous requests.

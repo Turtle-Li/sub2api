@@ -125,12 +125,12 @@ func galleryWebP(ctx context.Context, bin string, args []string, dst string, qua
 	if err := exec.CommandContext(ctx, bin, append(args, "-frames:v", "1", frame)...).Run(); err != nil {
 		return fmt.Errorf("gallery frame: %w", err)
 	}
-	defer os.Remove(frame)
+	defer func() { _ = os.Remove(frame) }()
 	in, err := os.Open(frame)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	img, err := png.Decode(in)
 	if err != nil {
 		return err

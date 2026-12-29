@@ -64,7 +64,7 @@ func galleryMoveFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".gallery-tmp-*")
 	if err != nil {
 		return err
@@ -187,7 +187,7 @@ func (s *GalleryService) prepareMedia(ctx context.Context, item *GalleryItem, sr
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "source")
 	f, err := os.Create(path)
 	if err != nil {
@@ -195,11 +195,11 @@ func (s *GalleryService) prepareMedia(ctx context.Context, item *GalleryItem, sr
 	}
 	reader, err := s.openSource(ctx, *item, src)
 	if err != nil || reader == nil {
-		f.Close()
+		_ = f.Close()
 		return ErrGallerySource
 	}
 	digest, err := galleryCopy(f, reader)
-	reader.Close()
+	_ = reader.Close()
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -214,7 +214,7 @@ func (s *GalleryService) prepareMedia(ctx context.Context, item *GalleryItem, sr
 				return ErrGallerySource
 			}
 			expected, err = galleryCopy(io.Discard, original)
-			original.Close()
+			_ = original.Close()
 			if err != nil {
 				return ErrGallerySource
 			}
@@ -285,7 +285,7 @@ func (s *GalleryService) remoteGallery(ctx context.Context, dir, path, kind, dig
 	if err != nil {
 		return result, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.render.RemoteURL, "/")+"/gallery?kind="+kind, f)
 	if err != nil {
 		return result, err
@@ -300,9 +300,9 @@ func (s *GalleryService) remoteGallery(ctx context.Context, dir, path, kind, dig
 	if err != nil {
 		return result, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	media, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || resp.StatusCode != 200 || media != "multipart/form-data" || params["boundary"] == "" {
+	if err != nil || resp.StatusCode != http.StatusOK || media != "multipart/form-data" || params["boundary"] == "" {
 		return result, ErrGalleryUnavailable
 	}
 	result.DurationMS, _ = strconv.ParseInt(resp.Header.Get(canvasrender.HeaderDurationMS), 10, 64)

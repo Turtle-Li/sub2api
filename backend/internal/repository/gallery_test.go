@@ -25,7 +25,7 @@ func TestGallerySourceRequiresCompletedOwner(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			db, m, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			m.ExpectQuery(pattern).WithArgs(7, "asset").WillReturnError(sql.ErrNoRows)
 			_, err = NewGalleryRepository(db).Source(t.Context(), 7, kind, "asset")
 			require.ErrorIs(t, err, service.ErrGallerySource)
@@ -37,7 +37,7 @@ func TestGallerySourceRequiresCompletedOwner(t *testing.T) {
 func TestGalleryReportThresholdAndOwnership(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	repo := NewGalleryRepository(db)
 	lock := func() {
 		m.ExpectBegin()
@@ -64,7 +64,7 @@ func TestGalleryReportThresholdAndOwnership(t *testing.T) {
 func TestGalleryInsertDuplicateRollsBackAcceptance(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	m.ExpectBegin()
 	m.ExpectQuery("SELECT id FROM users.*FOR UPDATE").WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
 	m.ExpectQuery("SELECT EXISTS.*gallery_user_bans.*gallery_guideline_acceptances").WithArgs(7, "v1").WillReturnRows(sqlmock.NewRows([]string{"banned", "accepted"}).AddRow(false, false))
@@ -90,7 +90,7 @@ func TestGalleryR2SignedUploadAndDelete(t *testing.T) {
 				t.Error("wrong object")
 			}
 		case http.MethodDelete:
-			w.WriteHeader(204)
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Error(r.Method)
 		}

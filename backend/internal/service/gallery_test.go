@@ -175,7 +175,7 @@ func TestGalleryPublishRemoteAndCleanup(t *testing.T) {
 	f, ct, err := local.LocalMedia(ctx, localItem.PublicID, localItem.PublicID+".mp4")
 	require.NoError(t, err)
 	data, err := io.ReadAll(f)
-	f.Close()
+	_ = f.Close()
 	require.NoError(t, err)
 	require.Equal(t, "video/mp4", ct)
 	require.Equal(t, "marked-public.mp4", string(data))
