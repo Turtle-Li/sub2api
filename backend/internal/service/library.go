@@ -1162,11 +1162,70 @@ func (i LibraryItem) searchText(keys ...string) string {
 	return strings.ToLower(b.String())
 }
 
+func libraryCompactLower(values ...string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.Join(values, " "))), "")
+}
+
+func libraryMatchesExcludeFlag(item LibraryItem, avoidCompact, target string) bool {
+	flag := strings.ToLower(strings.TrimSpace(target))
+	if flag == "" {
+		return false
+	}
+	flags := libraryStrings(item["flags"])
+	for _, f := range flags {
+		if strings.EqualFold(strings.TrimSpace(f), flag) {
+			return true
+		}
+		for _, part := range strings.FieldsFunc(f, func(r rune) bool { return r == '、' || r == ',' || r == '，' }) {
+			if strings.EqualFold(strings.TrimSpace(part), flag) {
+				return true
+			}
+		}
+	}
+	flagsCompact := libraryCompactLower(flags...)
+	stack := libraryStrings(item["stack"])
+	if avoidCompact == "" {
+		avoidCompact = libraryCompactLower(item.searchText("card_avoid", "avoid_when"))
+	}
+	hasAny := func(haystack string, needles ...string) bool {
+		for _, n := range needles {
+			if strings.Contains(haystack, n) {
+				return true
+			}
+		}
+		return false
+	}
+	switch flag {
+	case "paid-api", "api-key", "paid_api", "apikey", "需自备api", "需付费":
+		if hasAny(flagsCompact, "paid-api", "paidapi", "api-key", "apikey", "需自备api", "自备api", "需付费", "付费api", "付费生成", "api密钥") {
+			return true
+		}
+		if slices.ContainsFunc(stack, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "image-gen-api") }) {
+			return true
+		}
+		return hasAny(avoidCompact, "付费api", "paidapi", "paid-api", "apikey", "api-key", "api密钥", "免key", "无key", "没有key", "没有密钥", "免费本地", "需自备api")
+	case "gpu", "blender", "需gpu", "本地gpu":
+		if hasAny(flagsCompact, "gpu", "显卡", "cuda", "blender") {
+			return true
+		}
+		return hasAny(avoidCompact, "gpu", "显卡", "cuda")
+	case "macos-only", "macos", "mac-only", "限macos":
+		if hasAny(flagsCompact, "macos-only", "macosonly", "mac-only", "限macos", "仅mac", "只支持mac") {
+			return true
+		}
+		return hasAny(avoidCompact, "仅mac", "macosonly", "macos-only", "只支持mac", "windows用户", "windows环境", "限macos")
+	case "non-commercial", "非商用":
+		return hasAny(flagsCompact, "非商用", "non-commercial", "需授权")
+	default:
+		return strings.Contains(flagsCompact, libraryCompactLower(flag))
+	}
+}
+
 func (i LibraryItem) matches(q LibraryQuery) bool {
 	contains := func(key, value string) bool {
 		return slices.ContainsFunc(libraryStrings(i[key]), func(s string) bool { return strings.EqualFold(s, strings.TrimSpace(value)) })
 	}
-	if q.Stack != "" && !contains("stack", q.Stack) || q.CardTier != "" && !contains("card_tier", q.CardTier) || q.ExcludeFlag != "" && contains("flags", q.ExcludeFlag) {
+	if q.Stack != "" && !contains("stack", q.Stack) || q.CardTier != "" && !contains("card_tier", q.CardTier) || q.ExcludeFlag != "" && libraryMatchesExcludeFlag(i, "", q.ExcludeFlag) {
 		return false
 	}
 	if (q.Cat != "" && i.text("cat", "category") != q.Cat) || (q.Tier != "" && i.text("tier") != q.Tier) ||

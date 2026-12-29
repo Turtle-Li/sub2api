@@ -92,7 +92,7 @@ func TestLibraryRoutes(t *testing.T) {
 	require.Contains(t, get(web+"meta", "test.jwt").Body.String(), `"ai_search":{"available":false,"funding_source":"permanent_balance_only","bonus_balance_allowed":false}`)
 	require.NotContains(t, get(cli+"meta", "s2cli_at_test").Body.String(), "ai_search")
 	for prefix, token := range map[string]string{web: "test.jwt", cli: "s2cli_at_test"} {
-		for _, route := range []string{"meta", "items", "items/skill:demo"} {
+		for _, route := range []string{"meta", "items", "items/skill:demo", "items/batch?ids=skill:demo", "excluded"} {
 			require.Equal(t, 401, get(prefix+route, "").Code, route)
 			w := get(prefix+route, token)
 			require.Equal(t, 200, w.Code, w.Body.String())
@@ -101,6 +101,14 @@ func TestLibraryRoutes(t *testing.T) {
 		require.Equal(t, 400, get(prefix+"items/skill:%5C..%5Cbad", token).Code)
 		require.Equal(t, 404, get(prefix+"items/skill:..%2Fbad", token).Code)
 	}
+	// CLI free recommend works with account:read; paid use_ai requires canvas:director.
+	cliFree := post(cli, "s2cli_at_test", `{"idea":"设计"}`)
+	require.Equal(t, http.StatusOK, cliFree.Code, cliFree.Body.String())
+	require.Contains(t, cliFree.Body.String(), `"mode":"smart_match"`)
+	auth.scopes = []string{useraccess.AccountRead, useraccess.CanvasDirector}
+	cliPaid := post(cli, "s2cli_at_test", aiBody)
+	require.Equal(t, http.StatusOK, cliPaid.Code, cliPaid.Body.String())
+	require.Contains(t, cliPaid.Body.String(), `"fallback_reason":"ai_unavailable"`)
 	auth.scopes = []string{useraccess.ImageRead}
 	for _, route := range []string{"meta", "items", "items/skill:demo"} {
 		require.Equal(t, 403, get(cli+route, "s2cli_at_test").Code)

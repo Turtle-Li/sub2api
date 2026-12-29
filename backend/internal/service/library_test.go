@@ -757,3 +757,101 @@ func TestLibraryCuratedCatalog(t *testing.T) {
 		t.Logf("%s: %d items, first report %d bytes", tab, p.Total, len(d.ContentMarkdown))
 	}
 }
+
+func TestLibraryModuleBCardsExcludedBatchAndConstraints(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "_curated"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "_curated", "catalog_index.json"), []byte(`{
+		"profile_name":"test","generated_at":"2026-12-29",
+		"counts":{"skills":5,"ads":1,"aso":0,"playbooks":0,"directions":0},
+		"cards_meta":{"skills_enriched":5,"excluded_count":1}
+	}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "_curated", "catalog_skills.json"), []byte(`{"items":[
+		{"id":"skill:vue-ui","slug":"vue-ui","name":"Vue Kit","repo":"demo/vue-kit","cat":"UI","tier":"T1","badge":"值得装","card_tier":"S","stack":["vue","tailwind"],"license":"MIT","card_summary":"Vue 落地页设计规范","card_best_for":"Vue 营销页","media":{"thumb":"vue.jpg"}},
+		{"id":"skill:web-any-ui","slug":"web-any-ui","name":"Universal Web","repo":"demo/web-any","cat":"UI","tier":"T1","badge":"值得装","card_tier":"A","stack":["web-any","css"],"license":"Apache-2.0","card_summary":"通用网页去 AI 味设计","media":{"thumb":"any.jpg"}},
+		{"id":"skill:react-only","slug":"react-only","name":"React Shadcn","repo":"demo/react-shadcn","cat":"UI","tier":"T1","badge":"值得装","card_tier":"S","stack":["react","shadcn"],"license":"MIT","card_summary":"React 组件设计"},
+		{"id":"skill:paid-cn-flag","slug":"paid-cn-flag","name":"Paid Image Skill","repo":"demo/paid-img","cat":"UI","tier":"T1","card_tier":"A","stack":["web-any","image-gen-api"],"flags":["需自备 API"],"card_summary":"生图落地页"},
+		{"id":"skill:gpu-mac-cn","slug":"gpu-mac-cn","name":"Blender Mac Skill","repo":"demo/gpu-mac","cat":"Motion","tier":"T1","card_tier":"A","stack":["web-any"],"flags":["需点名调用、需本地 Blender/GPU","限 macOS"],"card_summary":"3D 动效落地页"}
+	]}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "_curated", "catalog_ads.json"), []byte(`{"items":[{"id":"ad:one","app":"Run","cat":"短视频"}]}`), 0600))
+	for _, empty := range []string{"aso", "playbooks", "directions"} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "_curated", "catalog_"+empty+".json"), []byte(`{"items":[]}`), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "_curated", "catalog_skills_excluded.json"), []byte(`{"items":[{
+		"slug":"superdesign","name":"superdesign","stars":"7.7k","category":"ui","repo":"superdesigndev/superdesign",
+		"exclude_reason":"仓库已归档不再维护","verdict":"撞脸严重","alternative_guidance":"改用 Universal Web","alternative_slugs":["web-any-ui"]
+	}]}`), 0600))
+
+	s := NewLibraryService(&config.Config{Library: config.LibraryConfig{Enabled: true, LocalDir: root, MediaBaseURL: "https://cdn.example"}})
+	ctx := t.Context()
+
+	// 1. ExcludedSkills + Lookup + FindOfficial
+	excluded, err := s.ExcludedSkills(ctx)
+	require.NoError(t, err)
+	require.Len(t, excluded, 1)
+	foundEx, err := s.LookupExcludedSkill(ctx, "https://github.com/superdesigndev/superdesign.git")
+	require.NoError(t, err)
+	require.NotNil(t, foundEx)
+	require.Equal(t, "superdesign", foundEx.Slug)
+	official, ok, err := s.FindOfficialSkillByRepoOrSlug(ctx, "demo/vue-kit")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "skill:vue-ui", official.text("id"))
+
+	// 2. Batch lookup order, dedup, not_found, invalid errors
+	batch, err := s.GetItemsByIDs(ctx, []string{"ad:one", "skill:vue-ui", "ad:one", "skill:missing"})
+	require.NoError(t, err)
+	require.Len(t, batch.Items, 2)
+	require.Equal(t, "ad:one", batch.Items[0].Item.text("id"))
+	require.Equal(t, "skill:vue-ui", batch.Items[1].Item.text("id"))
+	require.Equal(t, []string{"skill:missing"}, batch.NotFoundIDs)
+	_, err = s.GetItemsByIDs(ctx, []string{"bad-id"})
+	require.Error(t, err)
+
+	// 3. ListItems semantic Chinese exclude_flag matching
+	noPaid, err := s.ListItems(ctx, LibraryQuery{Tab: "skills", ExcludeFlag: "paid-api"})
+	require.NoError(t, err)
+	for _, it := range noPaid.Items {
+		require.NotEqual(t, "skill:paid-cn-flag", it.text("id"))
+	}
+	noGPU, err := s.ListItems(ctx, LibraryQuery{Tab: "skills", ExcludeFlag: "gpu"})
+	require.NoError(t, err)
+	for _, it := range noGPU.Items {
+		require.NotEqual(t, "skill:gpu-mac-cn", it.text("id"))
+	}
+	noMac, err := s.ListItems(ctx, LibraryQuery{Tab: "skills", ExcludeFlag: "macos-only"})
+	require.NoError(t, err)
+	for _, it := range noMac.Items {
+		require.NotEqual(t, "skill:gpu-mac-cn", it.text("id"))
+	}
+
+	// 4. Recommend hard constraints + excluded warnings + compare_url + enriched AI payload
+	var capturedPayload string
+	res, err := s.RecommendWithReranker(ctx, 42, LibraryRecommendRequest{
+		Idea:         "Vue 项目做落地页，不要付费API，不要GPU，Windows环境，想参考 superdesign",
+		Tab:          "skills",
+		UseAI:        true,
+		Limit:        4,
+	}, func(_ context.Context, in LibraryAIRerankInput) (*LibraryAIRerankOutput, string, error) {
+		capturedPayload = in.UserPayload
+		return &LibraryAIRerankOutput{
+			Text:  `{"summary":"为你挑选了 Vue 与通用网页方案","picks":[{"id":"skill:vue-ui","reason":"契合 Vue","how_to_use":"先看样式"},{"id":"skill:web-any-ui","reason":"通用底座","how_to_use":"直接套用"}]}`,
+			Model: "gpt-6-luna",
+		}, "", nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ai_rerank", res.Mode)
+	require.Len(t, res.Items, 2)
+	require.Equal(t, []string{"skill:vue-ui", "skill:web-any-ui"}, res.CompareIDs)
+	require.Equal(t, "/library/skills?pick=skill:vue-ui,skill:web-any-ui", res.CompareURL)
+	require.Len(t, res.ExcludedWarnings, 1)
+	require.Equal(t, "superdesign", res.ExcludedWarnings[0].Slug)
+	require.Len(t, res.ExcludedWarnings[0].Alternatives, 1)
+	require.Equal(t, "skill:web-any-ui", res.ExcludedWarnings[0].Alternatives[0].text("id"))
+	// Eliminated incompatible skills must never enter the AI shortlist!
+	require.NotContains(t, capturedPayload, "skill:react-only")
+	require.NotContains(t, capturedPayload, "skill:paid-cn-flag")
+	require.NotContains(t, capturedPayload, "skill:gpu-mac-cn")
+	require.Contains(t, capturedPayload, `"card_tier":"S"`)
+	require.Contains(t, capturedPayload, `"excluded_warnings"`)
+}

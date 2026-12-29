@@ -88,6 +88,7 @@ const rows: Array<{ label: string; read: (item: LibraryItem) => string | undefin
 ]
 
 function copyLink() {
+  if (!props.items.length) return
   const tab = props.items[0].tab
   const path = props.items.every(entry => entry.tab === tab) ? '/library/' + tab : '/library'
   const ids = props.items.map(entry => entry.item.id).join(',')

@@ -528,24 +528,9 @@ func (q *libraryIdeaQuery) applyConstraints(req LibraryRecommendRequest) {
 }
 
 func (q libraryIdeaQuery) compatible(item LibraryItem, avoid string) (float64, bool) {
-	flags := libraryStrings(item["flags"])
 	for _, flag := range q.excluded {
-		if slices.ContainsFunc(flags, func(f string) bool { return strings.EqualFold(strings.TrimSpace(f), flag) }) {
+		if libraryMatchesExcludeFlag(item, avoid, flag) {
 			return 0, false
-		}
-		switch flag {
-		case "paid-api", "api-key":
-			if libraryContainsAny(avoid, "付费api", "paidapi", "paid-api", "apikey", "api-key", "api密钥", "免key", "无key", "没有key", "没有密钥", "免费本地") {
-				return 0, false
-			}
-		case "gpu":
-			if libraryContainsAny(avoid, "gpu", "显卡", "cuda") {
-				return 0, false
-			}
-		case "macos-only":
-			if libraryContainsAny(avoid, "仅mac", "macosonly", "macos-only", "只支持mac", "windows用户", "windows环境") {
-				return 0, false
-			}
 		}
 	}
 	if len(q.stacks) == 0 {
@@ -557,8 +542,11 @@ func (q libraryIdeaQuery) compatible(item LibraryItem, avoid string) (float64, b
 	for _, s := range stack {
 		name := libraryStack(s)
 		switch name {
-		case "universal", "any", "通用":
+		case "universal", "any", "通用", "web-any":
 			universal = true
+		case "shadcn":
+			exclusive = true
+			matched = matched || slices.Contains(q.stacks, "react") || slices.Contains(q.stacks, "shadcn")
 		case "vue", "react", "svelte", "angular", "swift", "python":
 			exclusive = true
 			matched = matched || slices.Contains(q.stacks, name)
