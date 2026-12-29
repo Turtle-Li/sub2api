@@ -94,7 +94,7 @@ func TestLibraryRecommend(t *testing.T) {
 		default:
 			t.Error("unexpected retry")
 		}
-		fmt.Fprint(w, `{"code":0,"data":{"compare_ids":["skill:a","skill:b"]}}`)
+		_, _ = fmt.Fprint(w, `{"code":0,"data":{"compare_ids":["skill:a","skill:b"]}}`)
 	}))
 	defer srv.Close()
 	a, _, _ := newTestAppWithServer(t, srv.URL)

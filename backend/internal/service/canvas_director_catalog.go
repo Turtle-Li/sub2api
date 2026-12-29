@@ -239,10 +239,10 @@ func SortPlaygroundModelsLatestFirst(platform string, names []string) []int {
 	}
 
 	type entry struct {
-		idx       int
-		info      canvasDirectorModelInfo
-		noise     bool
-		isAlias   bool
+		idx     int
+		info    canvasDirectorModelInfo
+		noise   bool
+		isAlias bool
 	}
 	entries := make([]entry, len(names))
 	for i, raw := range names {

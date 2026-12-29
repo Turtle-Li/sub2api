@@ -828,10 +828,10 @@ func TestLibraryModuleBCardsExcludedBatchAndConstraints(t *testing.T) {
 	// 4. Recommend hard constraints + excluded warnings + compare_url + enriched AI payload
 	var capturedPayload string
 	res, err := s.RecommendWithReranker(ctx, 42, LibraryRecommendRequest{
-		Idea:         "Vue 项目做落地页，不要付费API，不要GPU，Windows环境，想参考 superdesign",
-		Tab:          "skills",
-		UseAI:        true,
-		Limit:        4,
+		Idea:  "Vue 项目做落地页，不要付费API，不要GPU，Windows环境，想参考 superdesign",
+		Tab:   "skills",
+		UseAI: true,
+		Limit: 4,
 	}, func(_ context.Context, in LibraryAIRerankInput) (*LibraryAIRerankOutput, string, error) {
 		capturedPayload = in.UserPayload
 		return &LibraryAIRerankOutput{

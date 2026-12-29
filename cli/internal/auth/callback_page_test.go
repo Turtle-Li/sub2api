@@ -117,11 +117,11 @@ func TestRenderCallbackPageStatesSiteThemeAndNoSub2(t *testing.T) {
 	}
 
 	errHTML := renderCallbackPage(callbackPageData{
-		Kind:       callbackKindError,
-		Chinese:    true,
-		SiteName:   "Sub2API",
-		ErrorCode:  "state_mismatch",
-		ErrorDesc:  `<img src=x onerror=alert(1)>`,
+		Kind:      callbackKindError,
+		Chinese:   true,
+		SiteName:  "Sub2API",
+		ErrorCode: "state_mismatch",
+		ErrorDesc: `<img src=x onerror=alert(1)>`,
 	})
 	if !strings.Contains(errHTML, "授权校验未通过") || strings.Contains(errHTML, `<img src=x`) {
 		t.Fatalf("expected escaped Chinese error page")

@@ -1148,8 +1148,8 @@ func (i LibraryItem) searchText(keys ...string) string {
 			_, _ = b.WriteString(value)
 			_ = b.WriteByte('\n')
 		case []string:
-			b.WriteString(strings.Join(value, "\n"))
-			b.WriteByte('\n')
+			_, _ = b.WriteString(strings.Join(value, "\n"))
+			_ = b.WriteByte('\n')
 		case []any:
 			for _, elem := range value {
 				if text, ok := elem.(string); ok {

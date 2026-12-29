@@ -158,7 +158,13 @@ func invalidLibraryInput() error {
 func validLibraryText(v string, n int) bool {
 	return utf8.ValidString(v) && !strings.ContainsRune(v, 0) && utf8.RuneCountInString(v) <= n
 }
-func libraryToken(n int) string { b := make([]byte, n); rand.Read(b); return hex.EncodeToString(b) }
+func libraryToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
 func ValidLibraryFavoriteID(id string) bool {
 	return libraryID.MatchString(id) || communityID.MatchString(id)
 }

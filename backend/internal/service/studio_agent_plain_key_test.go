@@ -118,12 +118,12 @@ func TestEnsureStudioAgentPlainKeyCreatesOnceAndReusesConcurrently(t *testing.T)
 		groupRepoStub: &groupRepoStub{},
 		groups: map[int64]*Group{
 			gid: {
-				ID:                       gid,
-				Name:                     "生图",
-				Platform:                 PlatformOpenAI,
-				Status:                   StatusActive,
-				SubscriptionType:         SubscriptionTypeStandard,
-				AllowImageGeneration:     true,
+				ID:                        gid,
+				Name:                      "生图",
+				Platform:                  PlatformOpenAI,
+				Status:                    StatusActive,
+				SubscriptionType:          SubscriptionTypeStandard,
+				AllowImageGeneration:      true,
 				AllowBatchImageGeneration: true,
 			},
 		},

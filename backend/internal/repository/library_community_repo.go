@@ -64,7 +64,7 @@ func (r *libraryCommunityRepository) Favorites(ctx context.Context, uid int64) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	ids := []string{}
 	for rows.Next() {
 		var id string
@@ -112,7 +112,7 @@ func (r *libraryCommunityRepository) Collections(ctx context.Context, uid int64)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []service.LibraryCollection{}
 	for rows.Next() {
 		c, err := scanCollection(rows)
@@ -138,7 +138,7 @@ func (r *libraryCommunityRepository) Collection(ctx context.Context, uid, id int
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var item service.LibraryCollectionItem
 			if err := rows.Scan(&item.ItemID, &item.Note, &item.Title); err != nil {
@@ -252,7 +252,7 @@ func (r *libraryCommunityRepository) Skills(ctx context.Context, mine int64, sta
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		if len(result.Items) == size {
 			result.HasMore = true
@@ -291,7 +291,7 @@ func (r *libraryCommunityRepository) Skill(ctx context.Context, id string, a ser
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var f service.LibraryCommunityFile
 			if err := rows.Scan(&f.ID, &f.RelPath, &f.ContentType, &f.Size); err != nil {
