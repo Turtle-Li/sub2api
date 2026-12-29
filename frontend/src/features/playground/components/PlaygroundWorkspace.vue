@@ -245,12 +245,12 @@
             <!-- Model & Channel Picker -->
             <div class="lab-rail-section">
               <div class="lab-section-label">
-                <span>{{ t('playground.picker.group') }} & {{ t('playground.picker.model') }}</span>
+                <span>{{ store.isPlatformDirectMode ? t('playground.picker.platform') : t('playground.picker.group') }} & {{ t('playground.picker.model') }}</span>
                 <span
                   v-if="activeGroupA?.is_managed_wallet"
                   class="font-mono text-[10.5px] font-semibold text-teal-600 dark:text-teal-300"
                 >
-                  {{ t('playground.picker.managedDirectStatus') }}
+                  {{ t('playground.picker.apiDirectBadge') }}
                 </span>
                 <span
                   v-else-if="activeGroupA?.availability?.ttft_p50_ms"
@@ -273,14 +273,14 @@
                 @ensure-key="store.ensureKeyForSlot('A')"
               />
 
-              <!-- Managed Wallet Channel Pill OR Live Unit Pricing Summary -->
+              <!-- Direct API Channel Pill OR Live Unit Pricing Summary -->
               <div
                 v-if="activeGroupA?.is_managed_wallet"
                 class="lab-wallet-strip"
                 data-testid="playground-wallet-strip"
               >
                 <span class="lab-wallet-dot" aria-hidden="true" />
-                <span class="truncate">{{ t('playground.picker.managedDirectHint') }}</span>
+                <span class="truncate">{{ activeGroupA.description || t('playground.picker.managedDirectHint') }}</span>
               </div>
 
               <div v-if="!store.userSummary.is_simple_mode && unitPricesA" class="lab-price-strip pg-tabular">

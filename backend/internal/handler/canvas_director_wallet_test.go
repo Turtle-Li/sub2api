@@ -191,3 +191,195 @@ func TestPlaygroundWalletResponsesUnavailableWhenUnconfigured(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.Contains(t, rec.Body.String(), "WALLET_UNAVAILABLE")
 }
+
+type playgroundDirectAccountRepoStub struct {
+	service.AccountRepository
+	byPlatform map[string][]service.Account
+}
+
+func (r *playgroundDirectAccountRepoStub) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	return append([]service.Account(nil), r.byPlatform[platform]...), nil
+}
+
+type playgroundDirectGroupRepoStub struct {
+	service.GroupRepository
+	active []service.Group
+}
+
+func (r *playgroundDirectGroupRepoStub) ListActive(_ context.Context) ([]service.Group, error) {
+	return append([]service.Group(nil), r.active...), nil
+}
+
+type playgroundDirectUserRepoStub struct {
+	service.UserRepository
+	user *service.User
+}
+
+func (r *playgroundDirectUserRepoStub) GetByID(_ context.Context, id int64) (*service.User, error) {
+	if r.user != nil && r.user.ID == id {
+		cp := *r.user
+		return &cp, nil
+	}
+	return nil, service.ErrUserNotFound
+}
+
+func TestPlaygroundDirectCatalogReturnsOpenAIAndGeminiPlatformChannels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Gateway.PlaygroundEnabled = true
+	cfg.Default.RateMultiplier = 1
+
+	acctRepo := &playgroundDirectAccountRepoStub{
+		byPlatform: map[string][]service.Account{
+			service.PlatformOpenAI: {
+				{
+					ID: 1, Name: "openai-key", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "sk-test",
+						"model_mapping": map[string]any{
+							"gpt-6.3-astra": "gpt-6.3-astra",
+							"gpt-5.4":       "gpt-5.4",
+						},
+					},
+				},
+			},
+			service.PlatformGemini: {
+				{
+					ID: 2, Name: "gemini-key", Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "AIza-test",
+						"model_mapping": map[string]any{
+							"gemini-4-neon":  "gemini-4-neon",
+							"gemini-3.1-pro": "gemini-3.1-pro",
+						},
+					},
+				},
+			},
+		},
+	}
+	groupRepo := &playgroundDirectGroupRepoStub{
+		active: []service.Group{
+			{ID: 6, Name: "按量", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.3},
+			{ID: 9, Name: "按量", Platform: service.PlatformGemini, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.4},
+		},
+	}
+	userRepo := &playgroundDirectUserRepoStub{
+		user: &service.User{ID: 7, Status: service.StatusActive, Balance: 50},
+	}
+
+	keys := service.NewAPIKeyService(directorLedgerKeys{}, userRepo, groupRepo, nil, nil, nil, cfg)
+	billing := service.NewBillingService(cfg, nil)
+	oaSvc := service.NewOpenAIGatewayService(acctRepo, &openAIWSUsageHandlerUsageLogRepoStub{}, nil,
+		nil, nil, nil, nil, cfg, nil, nil, billing, nil, nil,
+		nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	gwSvc := service.NewGatewayService(acctRepo, groupRepo, &openAIWSUsageHandlerUsageLogRepoStub{}, nil, nil,
+		nil, nil, nil, cfg, nil, nil, billing, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	oaHandler := &OpenAIGatewayHandler{cfg: cfg, gatewayService: oaSvc, apiKeyService: keys}
+	gwHandler := &GatewayHandler{cfg: cfg, gatewayService: gwSvc, apiKeyService: keys}
+
+	r := gin.New()
+	r.GET("/playground/wallet/catalog", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	}, oaHandler.PlaygroundDirectCatalog(nil, gwHandler, nil))
+
+	req := httptest.NewRequest(http.MethodGet, "/playground/wallet/catalog", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body struct {
+		Code int `json:"code"`
+		Data struct {
+			Enabled  bool `json:"enabled"`
+			Channels []struct {
+				ChannelID           string  `json:"channel_id"`
+				Platform            string  `json:"platform"`
+				Name                string  `json:"name"`
+				DefaultModel        string  `json:"default_model"`
+				RateMultiplier      float64 `json:"rate_multiplier"`
+				BonusBalanceAllowed bool    `json:"bonus_balance_allowed"`
+				Models              []struct {
+					Name            string `json:"name"`
+					DefaultProtocol string `json:"default_protocol"`
+				} `json:"models"`
+			} `json:"channels"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.True(t, body.Data.Enabled)
+	require.Len(t, body.Data.Channels, 2)
+
+	require.Equal(t, "openai", body.Data.Channels[0].ChannelID)
+	require.Equal(t, "OpenAI GPT", body.Data.Channels[0].Name)
+	require.Equal(t, "gpt-6.3-astra", body.Data.Channels[0].DefaultModel)
+	require.Equal(t, "openai_responses", body.Data.Channels[0].Models[0].DefaultProtocol)
+	require.False(t, body.Data.Channels[0].BonusBalanceAllowed)
+
+	require.Equal(t, "gemini", body.Data.Channels[1].ChannelID)
+	require.Equal(t, "Google Gemini", body.Data.Channels[1].Name)
+	require.Equal(t, "gemini-4-neon", body.Data.Channels[1].DefaultModel)
+	require.Equal(t, "gemini_native", body.Data.Channels[1].Models[0].DefaultProtocol)
+	require.False(t, body.Data.Channels[1].BonusBalanceAllowed)
+}
+
+func TestPlaygroundWalletGeminiRejectsUnsupportedActionAndModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Gateway.PlaygroundEnabled = true
+
+	acctRepo := &playgroundDirectAccountRepoStub{
+		byPlatform: map[string][]service.Account{
+			service.PlatformGemini: {
+				{
+					ID: 2, Name: "gemini-key", Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":       "AIza-test",
+						"model_mapping": map[string]any{"gemini-4-neon": "gemini-4-neon"},
+					},
+				},
+			},
+		},
+	}
+	groupRepo := &playgroundDirectGroupRepoStub{
+		active: []service.Group{
+			{ID: 9, Name: "Gemini", Platform: service.PlatformGemini, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.4},
+		},
+	}
+	userRepo := &playgroundDirectUserRepoStub{
+		user: &service.User{ID: 7, Status: service.StatusActive, Balance: 50},
+	}
+
+	keys := service.NewAPIKeyService(directorLedgerKeys{}, userRepo, groupRepo, nil, nil, nil, cfg)
+	gwSvc := service.NewGatewayService(acctRepo, groupRepo, &openAIWSUsageHandlerUsageLogRepoStub{}, nil, nil,
+		nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	gwHandler := &GatewayHandler{
+		cfg:                 cfg,
+		gatewayService:      gwSvc,
+		geminiCompatService: &service.GeminiMessagesCompatService{},
+		apiKeyService:       keys,
+	}
+
+	r := gin.New()
+	r.POST("/playground/wallet/v1beta/models/*modelAction", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	}, gwHandler.PlaygroundWalletGemini(nil))
+
+	// Unsupported action
+	req1 := httptest.NewRequest(http.MethodPost, "/playground/wallet/v1beta/models/gemini-4-neon:predict", strings.NewReader(`{}`))
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+	require.Equal(t, http.StatusForbidden, rec1.Code)
+
+	// Unsupported / image model
+	req2 := httptest.NewRequest(http.MethodPost, "/playground/wallet/v1beta/models/gemini-nano-banana-3:generateContent", strings.NewReader(`{"contents":[]}`))
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusBadRequest, rec2.Code)
+	require.Contains(t, rec2.Body.String(), "MODEL_NOT_SUPPORTED")
+}

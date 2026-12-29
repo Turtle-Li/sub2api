@@ -68,13 +68,17 @@ const initialLibraryRef = computed<{ tab: LibraryTab; id: string } | null>(() =>
 function parseDeepLink() {
   const rawGroupId = Number(route.query.groupId)
   const groupId = Number.isFinite(rawGroupId) && rawGroupId > 0 ? rawGroupId : null
+  const platform =
+    typeof route.query.platform === 'string' && route.query.platform.trim()
+      ? route.query.platform.trim().toLowerCase()
+      : null
   const modelName =
     typeof route.query.model === 'string' && route.query.model.trim()
       ? route.query.model.trim()
       : null
   const mode: PlaygroundMode | undefined =
     route.query.mode === 'compare' || route.query.tab === 'arena' ? 'compare' : undefined
-  return { groupId, modelName, mode }
+  return { groupId, platform, modelName, mode }
 }
 
 function bootForCurrentUser() {

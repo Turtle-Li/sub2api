@@ -12,13 +12,13 @@
       {{ slotLabel }}
     </span>
 
-    <!-- Group Selector -->
+    <!-- Platform / Group Selector -->
     <div :class="compactGrid ? 'min-w-0 flex-[1.35]' : 'w-[168px] shrink-0 sm:w-[192px]'">
       <LiquidSelect
         :model-value="slotConfig.groupId ? String(slotConfig.groupId) : ''"
         :options="groupOptions"
-        :ariaLabel="t('playground.picker.group')"
-        :placeholder="t('playground.picker.selectGroup')"
+        :ariaLabel="isDirectOnly ? t('playground.picker.platform') : t('playground.picker.group')"
+        :placeholder="isDirectOnly ? t('playground.picker.selectPlatform') : t('playground.picker.selectGroup')"
         :disabled="disabled || groupOptions.length === 0"
         compact
         @update:model-value="onGroupChange"
@@ -38,14 +38,14 @@
       />
     </div>
 
-    <!-- Keyless managed OpenAI wallet badge (shown in Arena headers; left rail shows dedicated strip below) -->
+    <!-- Keyless direct API channel badge (shown in Arena headers; left rail shows dedicated strip below) -->
     <span
       v-if="activeGroup?.is_managed_wallet && (!compactGrid || slotLabel)"
       class="hidden shrink-0 items-center whitespace-nowrap rounded-md border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-teal-700 dark:text-teal-300 sm:inline-flex"
-      :title="t('playground.picker.managedDirectHint')"
+      :title="activeGroup.description || t('playground.picker.managedDirectHint')"
       data-testid="playground-managed-wallet-badge"
     >
-      {{ t('playground.picker.managedDirectBadge') }}
+      {{ t('playground.picker.apiDirectBadge') }}
     </span>
 
     <!-- Only show one-click enable CTA when the selected ordinary group has no active key yet -->
@@ -80,7 +80,7 @@ import { useI18n } from 'vue-i18n'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
 import { resolveEffectiveRateMultiplier } from '../pricing'
 import {
-  PLAYGROUND_WALLET_GROUP_ID,
+  isManagedWalletGroupId,
   type PlaygroundCatalogGroup,
   type PlaygroundKeySummary,
   type PlaygroundSlotConfig,
@@ -109,11 +109,15 @@ const activeGroup = computed(
   () => props.groups.find((g) => g.id === props.slotConfig.groupId) ?? null
 )
 
+const isDirectOnly = computed(
+  () => props.groups.length > 0 && props.groups.every((g) => Boolean(g.is_managed_wallet))
+)
+
 const groupOptions = computed<LiquidSelectOption[]>(() =>
   props.groups.map((g) => {
     const rate = resolveEffectiveRateMultiplier(g)
     const meta = g.is_managed_wallet
-      ? `${t('playground.picker.managedDirectBadge')} · ${rate}x`
+      ? `${t('playground.picker.apiDirectBadge')} · ${rate}x`
       : g.subscription_type === 'subscription'
         ? t('playground.picker.subscriptionBadge')
         : `${rate}x`
@@ -142,7 +146,7 @@ const modelOptions = computed<LiquidSelectOption[]>(() => {
 
 function onGroupChange(val: string) {
   const id = Number(val)
-  if (Number.isFinite(id) && (id > 0 || id === PLAYGROUND_WALLET_GROUP_ID)) {
+  if (Number.isFinite(id) && (id > 0 || isManagedWalletGroupId(id))) {
     emit('update-group', id)
   }
 }

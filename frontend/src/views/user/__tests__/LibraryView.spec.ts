@@ -197,6 +197,7 @@ describe('LibraryView', () => {
     mockRoute.params.tab = 'skills'
     mockRoute.query = {}
     sessionStorage.clear()
+    window.localStorage.removeItem('ttapi:library-ai-search-confirmed:v1')
     mockGetLibraryMeta.mockResolvedValue(baseMeta)
     mockListLibraryItems.mockImplementation(async (params: unknown) => {
       const p = params as { tab?: string; page?: number }
@@ -639,15 +640,40 @@ describe('LibraryView', () => {
     await flushPromises()
 
     // Clicking AI option opens balance confirmation dialog without showing raw model IDs or calling API early
-    await wrapper.get('[data-test="library-ai-search-toggle"]').trigger('click')
+    const aiToggle = wrapper.get('[data-test="library-ai-search-toggle"]')
+    expect(aiToggle.text()).toBe('AI')
+    expect(aiToggle.attributes('aria-pressed')).toBe('false')
+    await aiToggle.trigger('click')
     const confirmBox = wrapper.get('[data-test="library-ai-confirm"]')
     expect(confirmBox.text()).toContain('账户永久余额')
     expect(confirmBox.text()).not.toContain('gpt-')
     expect(mockRecommendLibraryItems).not.toHaveBeenCalled()
 
-    // Accept confirmation -> still normal gallery (no bulky AI panel before pressing Enter)
-    await wrapper.get('[data-test="library-ai-confirm-accept"]').trigger('click')
+    // Regression: mousedown/click INSIDE the Teleported modal must NEVER close it (only clicking backdrop outside closes it)
+    const modalEl = confirmBox.element as HTMLElement
+    modalEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    modalEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-confirm"]').exists()).toBe(true)
+
+    // Clicking the backdrop outside closes the modal cleanly
+    const backdropEl = wrapper.get('[data-test="library-ai-confirm-backdrop"]').element as HTMLElement
+    backdropEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    backdropEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-confirm"]').exists()).toBe(false)
+
+    // Re-open, mousedown + click Accept confirmation -> arms AI search and persists confirmation in localStorage
+    await aiToggle.trigger('click')
+    const acceptEl = wrapper.get('[data-test="library-ai-confirm-accept"]').element as HTMLElement
+    acceptEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    acceptEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-confirm"]').exists()).toBe(false)
+    expect(window.localStorage.getItem('ttapi:library-ai-search-confirmed:v1')).toBe('1')
+    expect(aiToggle.attributes('aria-pressed')).toBe('true')
+    expect(aiToggle.classes()).toContain('is-active')
+    expect(aiToggle.text()).toBe('AI')
     expect(wrapper.find('[data-test="library-ai-search-bar"]').exists()).toBe(false)
 
     // Press Enter to run AI search strictly within the active filter ("动效")
@@ -681,6 +707,20 @@ describe('LibraryView', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="library-ai-search-bar"]').exists()).toBe(false)
     expect(wrapper.findAll('.lib-skills-grid .lib-cd')).toHaveLength(2)
+
+    // Clicking AI toggle while active immediately turns OFF AI search
+    await aiToggle.trigger('click')
+    await flushPromises()
+    expect(aiToggle.attributes('aria-pressed')).toBe('false')
+    expect(aiToggle.text()).toBe('AI')
+
+    // Clicking AI toggle again re-enables immediately WITHOUT re-opening confirmation modal (persisted in localStorage)
+    await aiToggle.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="library-ai-confirm"]').exists()).toBe(false)
+    expect(aiToggle.attributes('aria-pressed')).toBe('true')
+    expect(aiToggle.classes()).toContain('is-active')
+    expect(aiToggle.text()).toBe('AI')
   })
 
   it('keeps fixed-width count slots mounted in top channels and category dock before meta resolves (zero CLS)', async () => {

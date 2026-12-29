@@ -324,10 +324,11 @@
                   :class="{ 'is-active': aiSearchMode }"
                   :aria-pressed="aiSearchMode"
                   data-test="library-ai-search-toggle"
-                  :title="aiSearchMode ? '关闭 AI 搜索，仅保留普通关键词搜索' : '开启 AI 搜索（按量从账户永久余额扣费）'"
+                  :title="aiSearchMode ? 'AI 搜索已开启，点击关闭并恢复普通搜索' : '开启 AI 搜索（按量从账户永久余额扣费）'"
                   @click="handleAISearchToggle"
                 >
-                  <svg class="lib-ai-chip-ic" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <span v-if="aiSearchMode" class="lib-ai-chip-dot" aria-hidden="true" />
+                  <svg v-else class="lib-ai-chip-ic" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <defs>
                       <linearGradient id="libAiChipGrad" x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
                         <stop offset="0%" stop-color="#e2e8f0" />
@@ -651,7 +652,9 @@
             v-if="aiConfirmOpen"
             class="lib-ai-modal-backdrop"
             role="presentation"
-            @click.self="aiConfirmOpen = false"
+            data-test="library-ai-confirm-backdrop"
+            @mousedown="onAIConfirmBackdropMouseDown"
+            @click="onAIConfirmBackdropClick"
           >
             <div
               class="lib-ai-modal"
@@ -659,6 +662,8 @@
               aria-modal="true"
               aria-label="开启 AI 搜索确认"
               data-test="library-ai-confirm"
+              @mousedown.stop
+              @click.stop
             >
               <div class="lib-ai-modal-head">
                 <span class="lib-ai-modal-ic" aria-hidden="true">
@@ -691,7 +696,7 @@
                 开启后，在搜索框输入想法并按<strong>回车</strong>，将调用 AI 理解自然语言并在当前筛选范围（或全库）内精准匹配案例；未按回车或关闭时保持普通免费搜索。
               </p>
               <p class="lib-ai-modal-note">
-                费用与 AI 导演一致，按实际用量从<strong>账户永久余额</strong>扣除（单次通常不到 1 分钱）；余额不足时自动切回免费智能匹配，随时可关闭或点「返回全部」恢复列表。
+                费用与 AI 导演一致，按实际用量从<strong>账户永久余额</strong>扣除（单次通常不到 1 分钱）；余额不足时自动切回免费智能匹配。本机确认一次后将自动记住，后续点击 AI 按钮即可直接开关。
               </p>
               <div class="lib-ai-modal-actions">
                 <button
@@ -1443,6 +1448,18 @@ function applyAIConstraints() {
   else searchInputRef.value?.focus()
 }
 const aiConfirmOpen = ref(false)
+let aiConfirmBackdropMouseDown = false
+
+function onAIConfirmBackdropMouseDown(event: MouseEvent) {
+  aiConfirmBackdropMouseDown = event.target === event.currentTarget
+}
+
+function onAIConfirmBackdropClick(event: MouseEvent) {
+  if (aiConfirmBackdropMouseDown && event.target === event.currentTarget) {
+    aiConfirmOpen.value = false
+  }
+  aiConfirmBackdropMouseDown = false
+}
 const aiScope = ref<'all' | 'current'>('all')
 const aiLoading = ref(false)
 const aiError = ref('')
@@ -1482,7 +1499,13 @@ function aiTabLabel(tab: LibraryTab): string {
 
 function isAISearchBillingConfirmed(): boolean {
   try {
-    return typeof window !== 'undefined' && window.sessionStorage?.getItem(AI_SEARCH_CONFIRMED_KEY) === '1'
+    if (typeof window === 'undefined') return false
+    if (window.localStorage?.getItem(AI_SEARCH_CONFIRMED_KEY) === '1') return true
+    if (window.sessionStorage?.getItem(AI_SEARCH_CONFIRMED_KEY) === '1') {
+      window.localStorage?.setItem(AI_SEARCH_CONFIRMED_KEY, '1')
+      return true
+    }
+    return false
   } catch {
     return false
   }
@@ -1517,7 +1540,7 @@ function handleAISearchToggle() {
 
 function confirmEnableAISearch() {
   try {
-    window.sessionStorage?.setItem(AI_SEARCH_CONFIRMED_KEY, '1')
+    window.localStorage?.setItem(AI_SEARCH_CONFIRMED_KEY, '1')
   } catch {
     // Ignore storage failures in restricted browsing contexts.
   }
@@ -2448,11 +2471,10 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 }
 
 function handleOutsideClick(event: MouseEvent) {
-  if (!filterOpen.value && !aiConfirmOpen.value) return
+  if (!filterOpen.value) return
   const target = event.target as Node | null
   if (dockWrapRef.value && target && !dockWrapRef.value.contains(target)) {
     filterOpen.value = false
-    aiConfirmOpen.value = false
   }
 }
 
@@ -3021,7 +3043,26 @@ onBeforeUnmount(() => {
 }
 
 .lib-search.is-ai-armed {
-  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.28);
+  width: 304px;
+  background: rgba(15, 34, 40, 0.72);
+  box-shadow:
+    inset 0 0 0 1px rgba(45, 212, 191, 0.72),
+    0 0 0 3px rgba(45, 212, 191, 0.14);
+}
+
+.lib-search.is-ai-armed .lib-search-ic {
+  color: #2dd4bf;
+}
+
+:global(html:not(.dark)) .lib-search.is-ai-armed {
+  background: rgba(240, 253, 250, 0.92);
+  box-shadow:
+    inset 0 0 0 1px rgba(13, 148, 136, 0.65),
+    0 0 0 3px rgba(20, 184, 166, 0.14);
+}
+
+:global(html:not(.dark)) .lib-search.is-ai-armed .lib-search-ic {
+  color: #0d9488;
 }
 
 .lib-search-ic {
@@ -3127,42 +3168,66 @@ onBeforeUnmount(() => {
   opacity: 0.65;
 }
 
+.lib-ai-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #042f2e;
+  box-shadow: 0 0 0 2px rgba(4, 47, 46, 0.22);
+  flex-shrink: 0;
+}
+
 .lib-ai-chip.is-active {
-  color: #f1f5f9;
-  font-weight: 600;
-  border: 1px solid transparent;
-  background:
-    linear-gradient(#171b28, #171b28) padding-box,
-    linear-gradient(135deg, rgba(226, 232, 240, 0.72) 0%, rgba(125, 211, 252, 0.78) 52%, rgba(196, 181, 253, 0.82) 100%) border-box;
+  padding: 0 9px 0 8px;
+  color: #042f2e;
+  font-weight: 700;
+  border: 1px solid rgba(94, 234, 212, 0.9);
+  background: linear-gradient(135deg, #2dd4bf 0%, #38bdf8 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 0 12px -2px rgba(125, 211, 252, 0.24);
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 2px 10px -2px rgba(45, 212, 191, 0.55);
+}
+
+.lib-ai-chip.is-active:hover {
+  color: #042f2e;
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 2px 14px -1px rgba(45, 212, 191, 0.7);
 }
 
 .lib-ai-chip.is-active .lib-ai-chip-star {
-  fill: url(#libAiChipGrad);
+  fill: #042f2e;
   stroke: none;
 }
 
 .lib-ai-chip.is-active .lib-ai-chip-sub {
-  fill: #c4b5fd;
-  opacity: 0.95;
+  fill: #042f2e;
+  opacity: 0.9;
+}
+
+:global(html:not(.dark)) .lib-ai-chip-dot {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
 }
 
 :global(html:not(.dark)) .lib-ai-chip.is-active {
-  color: #0f172a;
-  background:
-    linear-gradient(#ffffff, #ffffff) padding-box,
-    linear-gradient(135deg, rgba(56, 189, 248, 0.8) 0%, rgba(139, 92, 246, 0.85) 100%) border-box;
-  box-shadow: 0 2px 8px -3px rgba(99, 102, 241, 0.28);
+  color: #ffffff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #0d9488 0%, #2563eb 100%);
+  box-shadow: 0 2px 10px -2px rgba(13, 148, 136, 0.45);
+}
+
+:global(html:not(.dark)) .lib-ai-chip.is-active:hover {
+  color: #ffffff;
 }
 
 :global(html:not(.dark)) .lib-ai-chip.is-active .lib-ai-chip-star {
-  fill: #6366f1;
+  fill: #ffffff;
 }
 
 :global(html:not(.dark)) .lib-ai-chip.is-active .lib-ai-chip-sub {
-  fill: #0ea5e9;
+  fill: #ffffff;
 }
 
 /* Filter Popover Trigger */

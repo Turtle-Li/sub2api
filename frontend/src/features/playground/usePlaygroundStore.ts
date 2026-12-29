@@ -22,10 +22,13 @@ import {
   subscribePlaygroundSync,
 } from './storage'
 import {
-  PLAYGROUND_WALLET_GROUP_ID,
+  PLAYGROUND_DIRECT_OPENAI_ID,
+  directChannelGroupId,
+  isManagedWalletGroupId,
   type PlaygroundCatalogGroup,
   type PlaygroundCatalogModel,
   type PlaygroundCatalogResponse,
+  type PlaygroundDirectChannel,
   type PlaygroundKeySummary,
   type PlaygroundManagedWalletCatalog,
   type PlaygroundMessage,
@@ -122,43 +125,99 @@ export const usePlaygroundStore = defineStore('playground', () => {
   const activePollTimers = new Set<ReturnType<typeof setTimeout>>()
   let unsubscribeSync: (() => void) | null = null
 
-  const managedWalletGroup = computed<PlaygroundCatalogGroup | null>(() => {
-    const w = managedWallet.value
-    if (!w || !w.enabled || !w.models || w.models.length === 0) return null
+  function buildDirectPlatformGroup(ch: PlaygroundDirectChannel): PlaygroundCatalogGroup {
     const isEn = getLocale().toLowerCase().startsWith('en')
+    const platformKey = (ch.platform || ch.channel_id || '').toLowerCase()
+    const defaultName =
+      ch.name ||
+      (platformKey === 'gemini'
+        ? 'Google Gemini'
+        : platformKey === 'anthropic'
+          ? 'Anthropic Claude'
+          : 'OpenAI GPT')
+    const localizedDesc =
+      platformKey === 'gemini'
+        ? isEn
+          ? 'Gemini API Key web direct · Permanent balance only'
+          : 'Gemini API Key 网页直连 · 仅扣永久余额'
+        : platformKey === 'anthropic'
+          ? isEn
+            ? 'Claude Web direct (Sonnet) · Permanent balance only'
+            : 'Claude 网页直连（Sonnet）· 仅扣永久余额'
+          : isEn
+            ? 'OpenAI API Key web direct · Permanent balance only'
+            : 'OpenAI API Key 网页直连 · 仅扣永久余额'
     return {
-      id: PLAYGROUND_WALLET_GROUP_ID,
-      name: isEn ? 'Web Direct · Managed OpenAI' : '网页直连 · OpenAI 托管池',
-      description: isEn
-        ? 'Keyless official OpenAI API pool · Permanent balance only'
-        : '免建 Key 直连官方 OpenAI API 池 · 仅扣永久余额',
-      platform: 'openai',
+      id: directChannelGroupId(ch.channel_id || platformKey),
+      channel_id: ch.channel_id || platformKey,
+      name: defaultName,
+      description: localizedDesc,
+      platform: platformKey || 'openai',
       subscription_type: 'standard',
-      rate_multiplier: typeof w.rate_multiplier === 'number' && w.rate_multiplier > 0 ? w.rate_multiplier : 1,
+      rate_multiplier:
+        typeof ch.rate_multiplier === 'number' && ch.rate_multiplier > 0 ? ch.rate_multiplier : 1,
       peak_rate_enabled: false,
       peak_start: '',
       peak_end: '',
       peak_rate_multiplier: 1,
       is_exclusive: false,
       long_context_pricing_enabled: false,
-      display_currency: w.display_currency,
-      display_usd_rate: w.display_usd_rate,
+      display_currency: ch.display_currency,
+      display_usd_rate: ch.display_usd_rate,
       has_active_subscription: false,
-      models: sortModelsLatestFirst(w.models),
+      models: sortModelsLatestFirst(ch.models ?? []),
       is_managed_wallet: true,
-      funding_source: w.funding_source || 'permanent_balance_only',
-      bonus_balance_allowed: w.bonus_balance_allowed ?? false,
-      healthy_account_count: w.healthy_account_count,
-      default_model: w.default_model,
+      funding_source: ch.funding_source || 'permanent_balance_only',
+      bonus_balance_allowed: ch.bonus_balance_allowed ?? false,
+      healthy_account_count: ch.healthy_account_count,
+      default_model: ch.default_model,
     }
+  }
+
+  const directPlatformGroups = computed<PlaygroundCatalogGroup[]>(() => {
+    const w = managedWallet.value
+    if (!w) return []
+    if (Array.isArray(w.channels) && w.channels.length > 0) {
+      return w.channels
+        .filter((ch) => Array.isArray(ch.models) && ch.models.length > 0)
+        .map(buildDirectPlatformGroup)
+    }
+    if (!w.enabled || !w.models || w.models.length === 0) return []
+    return [
+      buildDirectPlatformGroup({
+        channel_id: 'openai',
+        platform: 'openai',
+        name: 'OpenAI GPT',
+        default_model: w.default_model,
+        pricing_group_name: w.pricing_group_name,
+        rate_multiplier: w.rate_multiplier,
+        display_currency: w.display_currency,
+        display_usd_rate: w.display_usd_rate,
+        funding_source: w.funding_source,
+        bonus_balance_allowed: w.bonus_balance_allowed,
+        healthy_account_count: w.healthy_account_count,
+        models: w.models,
+      }),
+    ]
   })
 
+  const managedWalletGroup = computed<PlaygroundCatalogGroup | null>(
+    () =>
+      directPlatformGroups.value.find((g) => g.id === PLAYGROUND_DIRECT_OPENAI_ID) ??
+      directPlatformGroups.value[0] ??
+      null
+  )
+
+  const isPlatformDirectMode = computed(() => directPlatformGroups.value.length > 0)
+
   const groups = computed(() => {
-    const rawGroups = (catalog.value?.groups ?? []).map((g) => ({
+    if (directPlatformGroups.value.length > 0) {
+      return directPlatformGroups.value
+    }
+    return (catalog.value?.groups ?? []).map((g) => ({
       ...g,
       models: sortModelsLatestFirst(g.models),
     }))
-    return managedWalletGroup.value ? [managedWalletGroup.value, ...rawGroups] : rawGroups
   })
   const keys = computed(() => catalog.value?.keys ?? [])
   const userSummary = computed(
@@ -220,14 +279,26 @@ export const usePlaygroundStore = defineStore('playground', () => {
   }
 
   function isGroupManagedWallet(groupId: number | null): boolean {
-    if (groupId === PLAYGROUND_WALLET_GROUP_ID) return true
+    if (isManagedWalletGroupId(groupId)) return true
     return Boolean(findGroup(groupId)?.is_managed_wallet)
+  }
+
+  function inferPlatformFromModelName(modelName?: string | null): string | null {
+    const norm = (modelName || '').toLowerCase().trim()
+    if (!norm) return null
+    if (norm.includes('gemini')) return 'gemini'
+    if (norm.includes('claude')) return 'anthropic'
+    if (norm.startsWith('gpt-') || norm.startsWith('o1') || norm.startsWith('o3') || norm.startsWith('o4')) {
+      return 'openai'
+    }
+    return null
   }
 
   function pickDefaultSlot(
     preferredGroupId?: number | null,
     preferredModelName?: string | null,
-    fallbackIndex = 0
+    fallbackIndex = 0,
+    preferredPlatform?: string | null
   ): PlaygroundSlotConfig {
     const list = groups.value.filter((g) => g.models.length > 0)
     let group: PlaygroundCatalogGroup | undefined
@@ -235,9 +306,21 @@ export const usePlaygroundStore = defineStore('playground', () => {
     if (preferredGroupId !== null && preferredGroupId !== undefined) {
       group = list.find((g) => g.id === preferredGroupId)
     }
+    if (!group && preferredModelName) {
+      const targetLower = preferredModelName.toLowerCase()
+      group = list.find((g) => g.models.some((m) => m.name.toLowerCase() === targetLower))
+    }
+    const resolvedPlatform = (preferredPlatform || inferPlatformFromModelName(preferredModelName) || '').toLowerCase()
+    if (!group && resolvedPlatform) {
+      group = list.find(
+        (g) =>
+          g.platform.toLowerCase() === resolvedPlatform ||
+          (g.channel_id && g.channel_id.toLowerCase() === resolvedPlatform)
+      )
+    }
     if (!group && list.length > 0) {
-      // Slot 0 prefers keyless managed OpenAI wallet first when available;
-      // otherwise prefer groups that already have an active key or are keyless.
+      // Slot 0 prefers OpenAI GPT direct channel; Slot 1 prefers Google Gemini direct channel;
+      // in legacy group mode prefer groups with an active key or managed wallet.
       const ready = list.filter((g) => g.is_managed_wallet || pickPreferredKeyId(g.id) !== null)
       if (ready.length > fallbackIndex) {
         group = ready[fallbackIndex]
@@ -249,7 +332,8 @@ export const usePlaygroundStore = defineStore('playground', () => {
     let model: PlaygroundCatalogModel | undefined
     if (group) {
       if (preferredModelName) {
-        model = group.models.find((m) => m.name === preferredModelName)
+        const targetLower = preferredModelName.toLowerCase()
+        model = group.models.find((m) => m.name.toLowerCase() === targetLower)
       }
       if (!model) {
         model = pickLatestModelForGroup(group, 0)
@@ -270,14 +354,20 @@ export const usePlaygroundStore = defineStore('playground', () => {
     options?: {
       mode?: PlaygroundMode
       groupId?: number | null
+      platform?: string | null
       modelName?: string | null
       title?: string
     }
   ): PlaygroundSession {
     const now = Date.now()
-    const slotA = pickDefaultSlot(options?.groupId, options?.modelName, 0)
-    // Pick a distinct secondary model/group for Compare slot B whenever available.
-    let slotB = pickDefaultSlot(null, null, 1)
+    const slotA = pickDefaultSlot(options?.groupId, options?.modelName, 0, options?.platform)
+    // Pick a distinct secondary platform/model for Compare slot B whenever available.
+    const distinctGroup = groups.value.find(
+      (g) => g.models.length > 0 && g.id !== slotA.groupId
+    )
+    let slotB = distinctGroup
+      ? pickDefaultSlot(distinctGroup.id, null, 1)
+      : pickDefaultSlot(null, null, 1)
     if (
       slotB.groupId === slotA.groupId &&
       slotB.modelName === slotA.modelName &&
@@ -310,10 +400,23 @@ export const usePlaygroundStore = defineStore('playground', () => {
     }
   }
 
-  function reconcileSlotWithCatalog(slot: PlaygroundSlotConfig): PlaygroundSlotConfig {
+  function reconcileSlotWithCatalog(
+    slot: PlaygroundSlotConfig,
+    fallbackIndex = 0
+  ): PlaygroundSlotConfig {
     const group = findGroup(slot.groupId)
     if (!group) {
-      return pickDefaultSlot(null, null, 0)
+      const inferredPlatform =
+        slot.protocol === 'gemini_native'
+          ? 'gemini'
+          : slot.protocol === 'anthropic_messages'
+            ? 'anthropic'
+            : inferPlatformFromModelName(slot.modelName)
+      const migrated = pickDefaultSlot(null, slot.modelName || null, fallbackIndex, inferredPlatform)
+      return {
+        ...migrated,
+        params: { ...slot.params },
+      }
     }
     const model =
       group.models.find((m) => m.name === slot.modelName) ?? group.models[0] ?? null
@@ -378,7 +481,12 @@ export const usePlaygroundStore = defineStore('playground', () => {
 
   async function initializeForUser(
     userId: number,
-    deepLink?: { groupId?: number | null; modelName?: string | null; mode?: PlaygroundMode }
+    deepLink?: {
+      groupId?: number | null
+      platform?: string | null
+      modelName?: string | null
+      mode?: PlaygroundMode
+    }
   ) {
     if (activeUserId.value !== userId) {
       sessionEpoch++
@@ -451,10 +559,11 @@ export const usePlaygroundStore = defineStore('playground', () => {
       managedWallet.value = loadedWallet
       sessions.value = ownedSessions
 
-      if (deepLink?.groupId || deepLink?.modelName) {
+      if (deepLink?.groupId || deepLink?.platform || deepLink?.modelName) {
         const fresh = createSessionObject(userId, {
           mode: deepLink.mode ?? 'single',
           groupId: deepLink.groupId ?? null,
+          platform: deepLink.platform ?? null,
           modelName: deepLink.modelName ?? null,
         })
         if (sessionEpoch !== expectedEpoch || activeUserId.value !== userId) return
@@ -463,8 +572,8 @@ export const usePlaygroundStore = defineStore('playground', () => {
         await saveUserSession(fresh)
       } else if (sessions.value.length > 0) {
         const first = sessions.value[0]
-        first.slotA = reconcileSlotWithCatalog(first.slotA)
-        first.slotB = reconcileSlotWithCatalog(first.slotB)
+        first.slotA = reconcileSlotWithCatalog(first.slotA, 0)
+        first.slotB = reconcileSlotWithCatalog(first.slotB, 1)
         activeSessionId.value = first.id
       } else {
         const fresh = createSessionObject(userId)
@@ -493,8 +602,8 @@ export const usePlaygroundStore = defineStore('playground', () => {
     catalog.value = loaded
     managedWallet.value = loadedWallet
     if (activeSession.value) {
-      activeSession.value.slotA = reconcileSlotWithCatalog(activeSession.value.slotA)
-      activeSession.value.slotB = reconcileSlotWithCatalog(activeSession.value.slotB)
+      activeSession.value.slotA = reconcileSlotWithCatalog(activeSession.value.slotA, 0)
+      activeSession.value.slotB = reconcileSlotWithCatalog(activeSession.value.slotB, 1)
     }
   }
 
@@ -526,8 +635,8 @@ export const usePlaygroundStore = defineStore('playground', () => {
       (s) => s.id === sessionId && s.userId === activeUserId.value
     )
     if (!found) return
-    found.slotA = reconcileSlotWithCatalog(found.slotA)
-    found.slotB = reconcileSlotWithCatalog(found.slotB)
+    found.slotA = reconcileSlotWithCatalog(found.slotA, 0)
+    found.slotB = reconcileSlotWithCatalog(found.slotB, 1)
     activeSessionId.value = found.id
     pendingFollowUpPrompt.value = ''
   }
@@ -805,9 +914,10 @@ export const usePlaygroundStore = defineStore('playground', () => {
     let thinkingStartAt: number | null = null
     let thinkingEndAt: number | null = null
 
-    const effectiveProtocol: PlaygroundProtocol = useManagedWallet
-      ? 'openai_responses'
-      : slotConfig.protocol
+    const effectiveProtocol: PlaygroundProtocol =
+      model.supported_protocols.includes(slotConfig.protocol)
+        ? slotConfig.protocol
+        : model.default_protocol
     const built = buildProtocolRequest({
       keyId: slotConfig.apiKeyId ?? 0,
       model,
@@ -1181,7 +1291,9 @@ export const usePlaygroundStore = defineStore('playground', () => {
     activeUserId,
     catalog,
     managedWallet,
+    directPlatformGroups,
     managedWalletGroup,
+    isPlatformDirectMode,
     catalogLoading,
     catalogError,
     groups,

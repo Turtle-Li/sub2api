@@ -1465,15 +1465,11 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   ]
   if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
     coreStudios.push({
-      label: isEn ? 'Video Studio' : '视频工作台',
+      label: isEn ? 'Video Studio / Digital Human' : '视频工作台 / 数字人',
       desc: isEn ? 'Seedance 2.6 · Kling 4.5 · Digital Human' : 'Seedance 2.6 · Kling 4.5 · 数字人口播',
       icon: 'video',
       tone: 'sky',
       to: '/video-studio',
-      shortcut: {
-        label: isEn ? 'Digital Human' : '数字人',
-        to: { path: '/video-studio', query: { mode: 'digital_human' } },
-      },
     })
   }
   if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {

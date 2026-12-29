@@ -775,15 +775,15 @@ describe('AppHeader dropdown quick check-in', () => {
       expect(studio.findAll('.us-top-submenu-group').map(group => group.get('h3').text()))
         .toEqual(['核心创作', '效率工具'])
       expect(studio.findAll('.us-top-submenu-item').map(link => link.get('.truncate').text()))
-        .toEqual(['生图工作台', '视频工作台', '音频工坊', '无限创意画布', '媒体工具箱', '视频拆解复刻', 'AI 实验室'])
+        .toEqual(['生图工作台', '视频工作台 / 数字人', '音频工坊', '无限创意画布', '媒体工具箱', '视频拆解复刻', 'AI 实验室'])
       const studioSubText = wrapper.get('[data-test="top-nav-studio"] .us-top-submenu').text()
       expect(studioSubText).toContain('媒体工具箱')
       expect(studioSubText).not.toContain('模型广场')
       expect(wrapper.get('[data-test="top-nav-studio"] .us-top-nav-item').classes()).not.toContain('is-active')
 
-      const shortcut = studio.findAllComponents(RouterLinkStub).find(link => link.text() === '数字人')!
-      expect(shortcut.props('to')).toEqual({ path: '/video-studio', query: { mode: 'digital_human' } })
-      await shortcut.trigger('click')
+      expect(studio.find('.us-top-submenu-shortcut').exists()).toBe(false)
+      const videoLink = studio.findAllComponents(RouterLinkStub).find(link => link.props('to') === '/video-studio')!
+      await videoLink.trigger('click')
       expect(studio.find('.us-top-submenu').exists()).toBe(false)
 
       await wrapper.get('[data-test="top-nav-developer"]').trigger('mouseenter')

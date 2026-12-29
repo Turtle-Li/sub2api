@@ -45,7 +45,29 @@ export interface PlaygroundModelCapabilities {
   is_coding_featured: boolean
 }
 
+export type PlaygroundDirectChannelId = 'openai' | 'gemini' | 'anthropic'
+
 export const PLAYGROUND_WALLET_GROUP_ID = -1
+export const PLAYGROUND_DIRECT_OPENAI_ID = -1
+export const PLAYGROUND_DIRECT_GEMINI_ID = -2
+export const PLAYGROUND_DIRECT_ANTHROPIC_ID = -3
+
+export function directChannelGroupId(channelId: string): number {
+  switch (channelId.toLowerCase()) {
+    case 'openai':
+      return PLAYGROUND_DIRECT_OPENAI_ID
+    case 'gemini':
+      return PLAYGROUND_DIRECT_GEMINI_ID
+    case 'anthropic':
+      return PLAYGROUND_DIRECT_ANTHROPIC_ID
+    default:
+      return PLAYGROUND_WALLET_GROUP_ID
+  }
+}
+
+export function isManagedWalletGroupId(groupId: number | null | undefined): boolean {
+  return typeof groupId === 'number' && groupId < 0
+}
 
 export interface PlaygroundCatalogModel {
   name: string
@@ -83,11 +105,28 @@ export interface PlaygroundCatalogGroup {
   has_fallback_group?: boolean
   availability?: PlazaGroupAvailability | null
   models: PlaygroundCatalogModel[]
+  channel_id?: PlaygroundDirectChannelId | string
   is_managed_wallet?: boolean
   funding_source?: string
   bonus_balance_allowed?: boolean
   healthy_account_count?: number
   default_model?: string
+}
+
+export interface PlaygroundDirectChannel {
+  channel_id: PlaygroundDirectChannelId | string
+  platform: string
+  name: string
+  description?: string
+  default_model?: string
+  pricing_group_name?: string
+  rate_multiplier?: number
+  display_currency?: 'USD' | 'CNY'
+  display_usd_rate?: number
+  funding_source?: string
+  bonus_balance_allowed?: boolean
+  healthy_account_count?: number
+  models: PlaygroundCatalogModel[]
 }
 
 export interface PlaygroundManagedWalletCatalog {
@@ -101,6 +140,7 @@ export interface PlaygroundManagedWalletCatalog {
   bonus_balance_allowed?: boolean
   healthy_account_count?: number
   models: PlaygroundCatalogModel[]
+  channels?: PlaygroundDirectChannel[]
 }
 
 export interface PlaygroundKeySummary {

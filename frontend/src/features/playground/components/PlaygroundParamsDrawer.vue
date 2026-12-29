@@ -102,8 +102,8 @@
               v-if="group?.is_managed_wallet"
               class="rounded-lg border border-teal-500/25 bg-teal-500/8 px-2.5 py-2 text-[11px] leading-relaxed text-teal-800 dark:border-teal-400/25 dark:bg-teal-500/12 dark:text-teal-200"
             >
-              <div class="font-semibold">{{ t('playground.picker.managedDirectTitle') }}</div>
-              <p class="mt-0.5 opacity-85">{{ t('playground.picker.managedDirectHint') }}</p>
+              <div class="font-semibold">{{ group.name || t('playground.picker.managedDirectTitle') }}</div>
+              <p class="mt-0.5 opacity-85">{{ group.description || t('playground.picker.managedDirectHint') }}</p>
             </div>
             <LiquidSelect
               v-else-if="groupKeys.length > 0"

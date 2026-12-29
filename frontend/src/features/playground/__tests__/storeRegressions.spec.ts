@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import {
+  PLAYGROUND_DIRECT_GEMINI_ID,
+  PLAYGROUND_DIRECT_OPENAI_ID,
   PLAYGROUND_WALLET_GROUP_ID,
   type PlaygroundCatalogResponse,
   type PlaygroundSession,
@@ -432,40 +434,13 @@ describe('usePlaygroundStore regression guards', () => {
     expect(store.activeSession?.messagesA.at(-1)?.status).toBe('done')
   })
 
-  it('defaults both Slot A and Slot B to each channel latest flagship model when creating a new session', async () => {
+  it('exposes only clean platform-level direct channels (OpenAI GPT + Google Gemini), hiding raw internal groups and routing Gemini via /playground/wallet/v1beta', async () => {
     storageMocks.listUserSessions.mockResolvedValue([])
     const baseCatalog = makeCatalog(2)
-    const claudeModelBase = baseCatalog.groups[0].models[0]
+    const modelBase = baseCatalog.groups[0].models[0]
     baseCatalog.groups = [
-      {
-        ...baseCatalog.groups[0],
-        models: [
-          { ...claudeModelBase, name: 'claude-sonnet-4-6' },
-          { ...claudeModelBase, name: 'claude-sonnet-5-6' },
-        ],
-      },
-      {
-        ...baseCatalog.groups[0],
-        id: 20,
-        name: 'Gemini Direct',
-        platform: 'gemini',
-        models: [
-          {
-            ...claudeModelBase,
-            name: 'gemini-3.1-pro',
-            platform: 'gemini',
-            supported_protocols: ['gemini_native'],
-            default_protocol: 'gemini_native',
-          },
-          {
-            ...claudeModelBase,
-            name: 'gemini-4-neon',
-            platform: 'gemini',
-            supported_protocols: ['gemini_native'],
-            default_protocol: 'gemini_native',
-          },
-        ],
-      },
+      { ...baseCatalog.groups[0], id: 6, name: '按量', platform: 'openai' },
+      { ...baseCatalog.groups[0], id: 19, name: '按量', platform: 'gemini' },
     ]
     apiMocks.getPlaygroundCatalog.mockResolvedValue(baseCatalog)
     apiMocks.getPlaygroundWalletCatalog.mockResolvedValue({
@@ -477,34 +452,106 @@ describe('usePlaygroundStore regression guards', () => {
       funding_source: 'permanent_balance_only',
       bonus_balance_allowed: false,
       healthy_account_count: 2,
-      models: [
+      models: [],
+      channels: [
         {
-          ...claudeModelBase,
-          name: 'gpt-5.4',
+          channel_id: 'openai',
           platform: 'openai',
-          supported_protocols: ['openai_responses'],
-          default_protocol: 'openai_responses',
+          name: 'OpenAI GPT',
+          default_model: 'gpt-6.3-astra',
+          rate_multiplier: 0.3,
+          display_currency: 'USD',
+          display_usd_rate: 1,
+          funding_source: 'permanent_balance_only',
+          bonus_balance_allowed: false,
+          healthy_account_count: 2,
+          models: [
+            {
+              ...modelBase,
+              name: 'gpt-5.4',
+              platform: 'openai',
+              supported_protocols: ['openai_responses'],
+              default_protocol: 'openai_responses',
+            },
+            {
+              ...modelBase,
+              name: 'gpt-6.3-astra',
+              platform: 'openai',
+              supported_protocols: ['openai_responses'],
+              default_protocol: 'openai_responses',
+            },
+          ],
         },
         {
-          ...claudeModelBase,
-          name: 'gpt-6.3-astra',
-          platform: 'openai',
-          supported_protocols: ['openai_responses'],
-          default_protocol: 'openai_responses',
+          channel_id: 'gemini',
+          platform: 'gemini',
+          name: 'Google Gemini',
+          default_model: 'gemini-4-neon',
+          rate_multiplier: 0.4,
+          display_currency: 'USD',
+          display_usd_rate: 1,
+          funding_source: 'permanent_balance_only',
+          bonus_balance_allowed: false,
+          healthy_account_count: 1,
+          models: [
+            {
+              ...modelBase,
+              name: 'gemini-3.1-pro',
+              platform: 'gemini',
+              supported_protocols: ['gemini_native'],
+              default_protocol: 'gemini_native',
+            },
+            {
+              ...modelBase,
+              name: 'gemini-4-neon',
+              platform: 'gemini',
+              supported_protocols: ['gemini_native'],
+              default_protocol: 'gemini_native',
+            },
+          ],
         },
       ],
     })
+    apiMocks.streamPlaygroundInvocation.mockImplementation(
+      async ({ onEvent }: { onEvent: (ev: PlaygroundStreamEvent) => void }) => {
+        onEvent({ type: 'text_delta', text: 'ok' })
+        onEvent({ type: 'done', finishReason: 'STOP' })
+        return {}
+      }
+    )
 
     const store = usePlaygroundStore()
     await store.initializeForUser(23)
 
-    expect(store.activeSession?.slotA.groupId).toBe(PLAYGROUND_WALLET_GROUP_ID)
-    expect(store.activeSession?.slotA.modelName).toBe('gpt-6.3-astra')
-    expect(store.activeSession?.slotB.groupId).toBe(10)
-    expect(store.activeSession?.slotB.modelName).toBe('claude-sonnet-5-6')
+    // Only the 2 clean platform direct channels are visible — internal "按量" groups are hidden.
+    expect(store.isPlatformDirectMode).toBe(true)
+    expect(store.groups.map((g) => ({ id: g.id, name: g.name }))).toEqual([
+      { id: PLAYGROUND_DIRECT_OPENAI_ID, name: 'OpenAI GPT' },
+      { id: PLAYGROUND_DIRECT_GEMINI_ID, name: 'Google Gemini' },
+    ])
 
-    // Switching Slot B to Gemini group must also auto-select gemini-4-neon over gemini-3.1-pro
-    store.updateSlotGroup('B', 20)
+    // Slot A defaults to OpenAI GPT (gpt-6.3-astra), Slot B defaults to Google Gemini (gemini-4-neon).
+    expect(store.activeSession?.slotA.groupId).toBe(PLAYGROUND_DIRECT_OPENAI_ID)
+    expect(store.activeSession?.slotA.modelName).toBe('gpt-6.3-astra')
+    expect(store.activeSession?.slotB.groupId).toBe(PLAYGROUND_DIRECT_GEMINI_ID)
     expect(store.activeSession?.slotB.modelName).toBe('gemini-4-neon')
+
+    // Switching Slot A to Google Gemini streams via keyless Gemini wallet endpoint.
+    store.updateSlotGroup('A', PLAYGROUND_DIRECT_GEMINI_ID)
+    expect(store.activeSession?.slotA.modelName).toBe('gemini-4-neon')
+    expect(store.activeSession?.slotA.protocol).toBe('gemini_native')
+
+    await store.sendPrompt('Test Gemini direct')
+    expect(apiMocks.streamPlaygroundInvocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/playground/wallet/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
+        protocol: 'gemini_native',
+      })
+    )
+
+    // Deep-link from Model Plaza with raw internal groupId maps seamlessly to matching platform channel.
+    await store.initializeForUser(23, { groupId: 19, modelName: 'gemini-3.1-pro' })
+    expect(store.activeSession?.slotA.groupId).toBe(PLAYGROUND_DIRECT_GEMINI_ID)
+    expect(store.activeSession?.slotA.modelName).toBe('gemini-3.1-pro')
   })
 })
