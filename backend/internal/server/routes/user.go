@@ -53,6 +53,7 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 			library.GET("/media/*filepath", h.Library.Media)
 		}
 	}
+	RegisterLibraryCommunityUserRoutes(authenticated, h.LibraryCommunity)
 	if h.MediaTools != nil {
 		var limit int64
 		if cfg != nil {

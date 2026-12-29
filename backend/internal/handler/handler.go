@@ -64,6 +64,7 @@ type Handlers struct {
 	MediaTools       *MediaToolsHandler
 	VideoBreakdown   *VideoBreakdownHandler
 	Library          *LibraryHandler
+	LibraryCommunity *LibraryCommunityHandler
 	MediaActivity    *MediaActivityHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler

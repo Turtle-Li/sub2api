@@ -318,6 +318,24 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/library/collections/:code',
+    name: 'LibraryCollectionShare',
+    component: () => import('@/views/user/LibraryCollectionShareView.vue'),
+    meta: { requiresAuth: false, title: '灵感合集' }
+  },
+  {
+    path: '/library/community/preview/:token',
+    name: 'LibraryCommunityPreview',
+    component: () => import('@/views/user/LibraryCommunityPreviewView.vue'),
+    meta: { requiresAuth: false, title: '社区 Skill 预览' }
+  },
+  {
+    path: '/admin/library-community',
+    name: 'LibraryCommunityAdmin',
+    component: () => import('@/views/admin/LibraryCommunityAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: '灵感库社区审核' }
+  },
+  {
     path: '/library/:tab(skills|ads|aso|playbooks|directions)?',
     name: 'Library',
     component: () => import('@/views/user/LibraryView.vue'),
