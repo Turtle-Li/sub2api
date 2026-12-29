@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"maps"
@@ -66,6 +68,7 @@ var (
 type LibraryQuery struct {
 	Tab, Q, Cat, Tier, Badge, Tag, Kind string
 	Platform, Track, Tone, Sort         string
+	Stack, CardTier, ExcludeFlag        string
 	ABOnly, HasVideo                    bool
 	Page, PageSize                      int
 }
@@ -78,7 +81,13 @@ type LibraryAISearchMeta struct {
 	BonusBalanceAllowed bool   `json:"bonus_balance_allowed"`
 }
 
+type LibraryCardsMeta struct {
+	SkillsEnriched int `json:"skills_enriched"`
+	ExcludedCount  int `json:"excluded_count"`
+}
+
 type LibraryMeta struct {
+	CardsMeta    *LibraryCardsMeta                    `json:"cards_meta,omitempty"`
 	AISearch     *LibraryAISearchMeta                 `json:"ai_search,omitempty"`
 	Enabled      bool                                 `json:"enabled"`
 	ProfileName  string                               `json:"profile_name,omitempty"`
@@ -101,6 +110,30 @@ type LibraryPage struct {
 }
 
 type LibraryItem map[string]any
+
+type LibraryBatchItem struct {
+	Tab  string      `json:"tab"`
+	Item LibraryItem `json:"item"`
+}
+
+type LibraryBatchResult struct {
+	Enabled      bool               `json:"enabled"`
+	MediaBaseURL string             `json:"media_base_url"`
+	Items        []LibraryBatchItem `json:"items"`
+	NotFoundIDs  []string           `json:"not_found_ids"`
+}
+
+type LibraryExcludedSkill struct {
+	Slug                string   `json:"slug"`
+	Name                string   `json:"name"`
+	Stars               string   `json:"stars"`
+	Category            string   `json:"category"`
+	Repo                string   `json:"repo"`
+	ExcludeReason       string   `json:"exclude_reason"`
+	Verdict             string   `json:"verdict"`
+	AlternativeGuidance string   `json:"alternative_guidance"`
+	AlternativeSlugs    []string `json:"alternative_slugs"`
+}
 
 type LibraryPublicPreview struct {
 	Enabled bool                            `json:"enabled"`
@@ -242,7 +275,7 @@ func libraryCached[T any](ctx context.Context, s *LibraryService, key string, lo
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		// Bound retained report data even if every item is requested in one TTL.
-		if _, exists := s.cache[key]; !exists && len(s.cache) >= 64+len(libraryTabs)+2 {
+		if _, exists := s.cache[key]; !exists && len(s.cache) >= 64+len(libraryTabs)+3 {
 			var oldest string
 			for k, e := range s.cache {
 				if strings.HasPrefix(k, "report:") && (oldest == "" || e.until.Before(s.cache[oldest].until)) {
@@ -317,6 +350,9 @@ func (s *LibraryService) read(ctx context.Context, rel string, catalog bool) ([]
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				return nil, fs.ErrNotExist
+			}
 			return nil, errLibraryUnavailable
 		}
 		body = resp.Body
@@ -352,6 +388,125 @@ func (s *LibraryService) catalog(ctx context.Context, tab string) ([]LibraryItem
 	})
 }
 
+func (s *LibraryService) Enabled() bool {
+	return s != nil && s.cfg.Enabled
+}
+
+func (s *LibraryService) ExcludedSkills(ctx context.Context) ([]LibraryExcludedSkill, error) {
+	if !s.Enabled() {
+		return []LibraryExcludedSkill{}, nil
+	}
+	return libraryCached(ctx, s, "excluded", func(ctx context.Context) ([]LibraryExcludedSkill, error) {
+		b, err := s.read(ctx, "catalog_skills_excluded.json", true)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(bytes.TrimSpace(b)) == 0) {
+			return []LibraryExcludedSkill{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			Items []LibraryExcludedSkill `json:"items"`
+		}
+		if err := json.Unmarshal(b, &data); err != nil {
+			return nil, err
+		}
+		if data.Items == nil {
+			return []LibraryExcludedSkill{}, nil
+		}
+		return data.Items, nil
+	})
+}
+
+func librarySkillKey(value string) string {
+	key := strings.ToLower(strings.TrimSpace(value))
+	key = strings.TrimPrefix(key, "skill:")
+	key = strings.TrimPrefix(key, "https://github.com/")
+	return strings.TrimSuffix(strings.TrimRight(key, "/"), ".git")
+}
+
+func (s *LibraryService) LookupExcludedSkill(ctx context.Context, query string) (*LibraryExcludedSkill, error) {
+	key := librarySkillKey(query)
+	if key == "" {
+		return nil, nil
+	}
+	items, err := s.ExcludedSkills(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if key == librarySkillKey(item.Slug) || key == librarySkillKey(item.Repo) {
+			item.AlternativeSlugs = slices.Clone(item.AlternativeSlugs)
+			return &item, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *LibraryService) FindOfficialSkillByRepoOrSlug(ctx context.Context, repoOrSlug string) (LibraryItem, bool, error) {
+	key := librarySkillKey(repoOrSlug)
+	if key == "" || !s.Enabled() {
+		return nil, false, nil
+	}
+	items, err := s.catalog(ctx, "skills")
+	if err != nil {
+		return nil, false, err
+	}
+	for _, item := range items {
+		if key == librarySkillKey(item.text("slug", "id")) || key == librarySkillKey(item.text("repo", "repo_url")) {
+			return item.withMedia(s.mediaBase()), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (s *LibraryService) GetItemsByIDs(ctx context.Context, ids []string) (*LibraryBatchResult, error) {
+	if len(ids) == 0 || len(ids) > 12 {
+		return nil, apperrors.BadRequest("INVALID_LIBRARY_IDS", "请提供 1 到 12 个条目编号")
+	}
+	var tabs, ordered []string
+	wanted := make(map[string]LibraryBatchItem, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if !libraryID.MatchString(id) {
+			return nil, apperrors.BadRequest("INVALID_LIBRARY_ID", "无效的实测库条目编号")
+		}
+		if _, ok := wanted[id]; ok {
+			continue
+		}
+		wanted[id] = LibraryBatchItem{}
+		ordered = append(ordered, id)
+		prefix, _, _ := strings.Cut(id, ":")
+		if tab := libraryTabs[prefix]; !slices.Contains(tabs, tab) {
+			tabs = append(tabs, tab)
+		}
+	}
+	result := &LibraryBatchResult{Enabled: s.Enabled(), Items: []LibraryBatchItem{}, NotFoundIDs: []string{}}
+	if !result.Enabled {
+		return result, nil
+	}
+	result.MediaBaseURL = s.mediaBase()
+	catalogs, err := s.catalogs(ctx, tabs)
+	if err != nil {
+		return nil, err
+	}
+	for i, items := range catalogs {
+		for _, item := range items {
+			id := item.text("id")
+			if _, ok := wanted[id]; ok {
+				wanted[id] = LibraryBatchItem{Tab: tabs[i], Item: item.withMedia(result.MediaBaseURL)}
+			}
+		}
+	}
+	for _, id := range ordered {
+		if match := wanted[id]; match.Item != nil {
+			result.Items = append(result.Items, match)
+		} else {
+			result.NotFoundIDs = append(result.NotFoundIDs, id)
+		}
+	}
+	return result, nil
+}
+
 func (i LibraryItem) text(keys ...string) string {
 	for _, key := range keys {
 		if v, _ := i[key].(string); v != "" {
@@ -362,6 +517,14 @@ func (i LibraryItem) text(keys ...string) string {
 }
 
 func libraryStrings(value any) []string {
+	switch v := value.(type) {
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	case []string:
+		return slices.Clone(v)
+	}
 	list, _ := value.([]any)
 	values := make([]string, 0, len(list))
 	for _, v := range list {
@@ -942,11 +1105,13 @@ func libraryFacets(items []LibraryItem) (map[string][]string, map[string]map[str
 		add("tones", item.text("tone"))
 		add("fit_tags", item.text("fit_tag"))
 		add("grades", item.text("grade"))
-		// Count matching items, not duplicate tags in a single item.
-		tags := libraryStrings(item["domain_tags"])
-		slices.Sort(tags)
-		for _, tag := range slices.Compact(tags) {
-			add("domain_tags", tag)
+		// Count each item once per value, even when a catalog repeats a tag.
+		for _, key := range []string{"domain_tags", "card_tier", "stack", "flags"} {
+			values := libraryStrings(item[key])
+			slices.Sort(values)
+			for _, value := range slices.Compact(values) {
+				add(key, value)
+			}
 		}
 	}
 	facets := make(map[string][]string, len(counts))
@@ -982,6 +1147,9 @@ func (i LibraryItem) searchText(keys ...string) string {
 		case string:
 			_, _ = b.WriteString(value)
 			_ = b.WriteByte('\n')
+		case []string:
+			b.WriteString(strings.Join(value, "\n"))
+			b.WriteByte('\n')
 		case []any:
 			for _, elem := range value {
 				if text, ok := elem.(string); ok {
@@ -995,6 +1163,12 @@ func (i LibraryItem) searchText(keys ...string) string {
 }
 
 func (i LibraryItem) matches(q LibraryQuery) bool {
+	contains := func(key, value string) bool {
+		return slices.ContainsFunc(libraryStrings(i[key]), func(s string) bool { return strings.EqualFold(s, strings.TrimSpace(value)) })
+	}
+	if q.Stack != "" && !contains("stack", q.Stack) || q.CardTier != "" && !contains("card_tier", q.CardTier) || q.ExcludeFlag != "" && contains("flags", q.ExcludeFlag) {
+		return false
+	}
 	if (q.Cat != "" && i.text("cat", "category") != q.Cat) || (q.Tier != "" && i.text("tier") != q.Tier) ||
 		(q.Badge != "" && i.text("badge", "verdict") != q.Badge) || (q.Kind != "" && i.text("kind") != q.Kind && i.text("style_tier") != q.Kind) ||
 		(q.Platform != "" && i.text("platform") != q.Platform) || (q.Track != "" && i.text("track") != q.Track) ||
@@ -1011,7 +1185,7 @@ func (i LibraryItem) matches(q LibraryQuery) bool {
 	if q.Q == "" {
 		return true
 	}
-	text := i.searchText("id", "slug", "title", "name", "native_name", "app", "brand", "dev", "cat", "category", "track", "platform", "badge", "verdict", "verdict_note", "one", "oneliner", "description", "sub", "style_tier", "tone", "repo", "domain_tags", "visual_vibe", "best_for")
+	text := i.searchText("id", "slug", "title", "name", "native_name", "app", "brand", "dev", "cat", "category", "track", "platform", "badge", "verdict", "verdict_note", "one", "oneliner", "description", "sub", "style_tier", "tone", "repo", "domain_tags", "visual_vibe", "best_for", "card_tier", "card_category", "stack", "flags", "keywords", "card_summary", "card_best_for", "card_avoid", "avoid_when", "license")
 	if strings.Contains(text, q.Q) {
 		return true
 	}

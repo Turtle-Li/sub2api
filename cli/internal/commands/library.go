@@ -18,6 +18,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 )
 
 var libraryID = regexp.MustCompile(`^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$`)
@@ -59,6 +62,22 @@ func (a *App) cmdLibrary(ctx context.Context, profile string, jsonOut bool, args
 			return nil, err
 		}
 		return api.doJSONGet(ctx, "/library/items", q)
+	case "excluded":
+		q := url.Values{}
+		if len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-") {
+			return nil, errors.New("usage: ttapi library excluded [query] [--json]")
+		}
+		if len(args) == 1 {
+			q.Set("q", strings.TrimSpace(args[0]))
+		}
+		return api.doJSONGet(ctx, "/library/excluded", q)
+	case "recommend":
+		body, err := libraryRecommendBody(args)
+		if err != nil {
+			return nil, err
+		}
+		raw, _, err := api.c.DoJSON(ctx, client.RequestOptions{Method: http.MethodPost, Path: "/library/recommend", Body: body})
+		return raw, err
 	case "show", "install", "fetch":
 	default:
 		return nil, fmt.Errorf("unknown library command %q (run ttapi library --help)", sub)
@@ -170,6 +189,52 @@ func (a *App) installLibrary(ctx context.Context, d libraryDetail, host, out str
 		}
 	}
 	return result, nil
+}
+
+func libraryRecommendBody(args []string) ([]byte, error) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return nil, errors.New("expected an idea (run ttapi library --help)")
+	}
+	idea := strings.TrimSpace(args[0])
+	if n := utf8.RuneCountInString(idea); n < 2 || n > 400 {
+		return nil, errors.New("idea must contain 2–400 characters")
+	}
+	fs := flag.NewFlagSet("library recommend", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	tab := fs.String("tab", "all", "catalog tab")
+	limit := fs.Int("limit", 6, "number of recommendations")
+	ai := fs.Bool("use-ai", false, "allow paid AI reranking")
+	body := map[string]any{"idea": idea}
+	for flagName, key := range map[string]string{"stack": "stack", "exclude-flag": "exclude_flags"} {
+		var list []string
+		fs.Func(flagName, "comma-separated values", func(value string) error {
+			for _, part := range strings.Split(value, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					return errors.New("expected non-empty values")
+				}
+				list = append(list, part)
+			}
+			body[key] = list
+			return nil
+		})
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return nil, err
+	}
+	if fs.NArg() != 0 {
+		return nil, errors.New("quote the idea as one argument")
+	}
+	switch *tab {
+	case "all", "skills", "ads", "aso", "playbooks", "directions":
+	default:
+		return nil, errors.New("invalid library tab")
+	}
+	if *limit < 1 || *limit > 10 {
+		return nil, errors.New("--limit must be 1–10")
+	}
+	body["tab"], body["limit"], body["use_ai"] = *tab, *limit, *ai
+	return json.Marshal(body)
 }
 
 func librarySearchQuery(args []string) (url.Values, error) {

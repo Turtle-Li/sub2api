@@ -45,6 +45,8 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 		library := authenticated.Group("/library")
 		library.GET("/meta", h.Library.MetaWithDirector(h.OpenAIGateway, settingService))
 		library.GET("/items", h.Library.ListItems)
+		library.GET("/items/batch", h.Library.BatchGetItems)
+		library.GET("/excluded", h.Library.ListExcludedSkills)
 		library.GET("/items/:id", h.Library.GetItem)
 		library.POST("/recommend", middleware.RequestBodyLimit(8192), h.Library.RecommendWithDirector(h.OpenAIGateway, settingService))
 		if h.Library.LocalMode() {

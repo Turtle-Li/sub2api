@@ -168,6 +168,9 @@ func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *se
 		library := account.Group("/library")
 		library.GET("/meta", h.Library.Meta)
 		library.GET("/items", h.Library.ListItems)
+		library.GET("/items/batch", h.Library.BatchGetItems)
+		library.GET("/excluded", h.Library.ListExcludedSkills)
+		library.POST("/recommend", middleware.RequestBodyLimit(8192), h.Library.RecommendWithDirector(h.OpenAIGateway, settings))
 		library.GET("/items/:id", h.Library.GetItem)
 	}
 	account.GET("/me", h.CLIOAuth.Me)

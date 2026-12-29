@@ -28,6 +28,15 @@ export interface LibraryMediaUrls {
 }
 
 export interface LibraryItem {
+  card_tier?: string
+  card_category?: string
+  compare_mode?: string
+  flags?: string | string[]
+  stack?: string | string[]
+  keywords?: string | string[]
+  card_summary?: string
+  card_best_for?: string | string[]
+  card_avoid?: string | string[]
   id: string
   slug?: string
   rid?: string
@@ -91,6 +100,7 @@ export interface LibraryAISearchMeta {
 }
 
 export interface LibraryMeta {
+  cards_meta?: { skills_enriched: number; excluded_count: number }
   enabled: boolean
   profile_name?: string
   generated_at?: string
@@ -133,6 +143,9 @@ export interface LibraryDetail {
 }
 
 export interface LibraryListParams {
+  stack?: string
+  card_tier?: string
+  exclude_flag?: string
   tab: LibraryTab
   q?: string
   cat?: string
@@ -177,7 +190,39 @@ export interface LibraryPublicPreview {
   tabs: Partial<Record<'skills' | 'ads' | 'aso', LibraryPreviewCard[]>>
 }
 
+export interface LibraryBatchItem {
+  tab: LibraryTab
+  item: LibraryItem
+}
+
+export interface LibraryBatchResult {
+  enabled: boolean
+  media_base_url: string
+  items: LibraryBatchItem[]
+  not_found_ids: string[]
+}
+
+export interface LibraryExcludedSkill {
+  slug: string
+  name: string
+  stars?: string
+  category?: string
+  repo: string
+  exclude_reason: string
+  verdict?: string
+  alternative_guidance?: string
+  alternative_slugs?: string[]
+}
+
+export interface LibraryExcludedWarning extends LibraryExcludedSkill {
+  alternatives?: LibraryItem[]
+}
+
 export interface LibraryRecommendRequest {
+  stack?: string[]
+  constraints?: string[]
+  exclude_flags?: string[]
+  include_excluded_warnings?: boolean
   idea: string
   tab?: 'all' | LibraryTab
   limit?: number
@@ -195,6 +240,11 @@ export interface LibraryRecommendRequest {
 }
 
 export interface LibraryRecommendation {
+  card_tier?: string
+  stack?: string[]
+  flags?: string[]
+  avoid_note?: string
+  constraint_warnings?: string[]
   tab: LibraryTab
   item: LibraryItem
   reason: string
@@ -210,6 +260,10 @@ export interface LibraryRecommendUsage {
 }
 
 export interface LibraryRecommendResult {
+  excluded_warnings?: LibraryExcludedWarning[]
+  compare_ids?: string[]
+  compare_url?: string
+  applied_constraints?: string[]
   enabled: boolean
   mode: 'ai_rerank' | 'smart_match'
   idea: string
@@ -251,6 +305,20 @@ export async function listLibraryItems(params: LibraryListParams, signal?: Abort
   return data
 }
 
+export async function batchGetLibraryItems(ids: string[], signal?: AbortSignal): Promise<LibraryBatchResult> {
+  const { data } = await apiClient.get<LibraryBatchResult>(`${base}/items/batch`, {
+    params: { ids: ids.join(',') }, signal,
+  })
+  return data
+}
+
+export async function listLibraryExcludedSkills(q?: string, signal?: AbortSignal) {
+  const { data } = await apiClient.get<{ enabled: boolean; count: number; items: LibraryExcludedSkill[] }>(
+    `${base}/excluded`, { params: { q }, signal },
+  )
+  return data
+}
+
 export async function getLibraryItem(id: string, signal?: AbortSignal): Promise<LibraryDetail> {
   const { data } = await apiClient.get<LibraryDetail>(`${base}/items/${encodeURIComponent(id)}`, { signal })
   return data
@@ -269,5 +337,7 @@ export default {
   getLibraryMeta,
   listLibraryItems,
   getLibraryItem,
+  batchGetLibraryItems,
+  listLibraryExcludedSkills,
   recommendLibraryItems,
 }

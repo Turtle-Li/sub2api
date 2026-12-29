@@ -63,6 +63,94 @@ func TestLibraryReadCommands(t *testing.T) {
 	}
 }
 
+func TestLibraryRecommend(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != libraryPrefix+"recommend" || r.Header.Get("Authorization") != "Bearer s2cli_at_test" {
+			t.Error("expected authenticated recommendation POST")
+		}
+		var body struct {
+			Idea, Tab string
+			Limit     int
+			Stack     []string
+			Exclude   []string `json:"exclude_flags"`
+			AI        bool     `json:"use_ai"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Idea != "Vue 项目" {
+			t.Error(body)
+		}
+		switch calls.Add(1) {
+		case 1:
+			if body.Tab != "all" || body.Limit != 6 || body.AI || len(body.Stack)+len(body.Exclude) != 0 {
+				t.Error(body)
+			}
+		case 2:
+			if body.Tab != "skills" || body.Limit != 3 || !body.AI || strings.Join(body.Stack, ",") != "vue,tailwind" || strings.Join(body.Exclude, ",") != "paid-api,gpu" {
+				t.Error(body)
+			}
+		default:
+			t.Error("unexpected retry")
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"compare_ids":["skill:a","skill:b"]}}`)
+	}))
+	defer srv.Close()
+	a, _, _ := newTestAppWithServer(t, srv.URL)
+	for _, extra := range [][]string{nil, {"--stack", "vue, tailwind", "--tab", "skills", "--exclude-flag", "paid-api", "--exclude-flag", "gpu", "--limit", "3", "--use-ai"}} {
+		out, _ := runSkillCLI(t, a, 0, append([]string{"library", "recommend", "Vue 项目", "--json"}, extra...)...)
+		if !strings.Contains(out, "skill:b") {
+			t.Fatal(out)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestLibraryExcludedListAndHelp(t *testing.T) {
+	a := libraryApp(t, func(r *http.Request) any {
+		if r.URL.Path != libraryPrefix+"excluded" || r.URL.RawQuery != "" {
+			t.Error(r.URL)
+		}
+		return map[string]any{"count": 0, "items": []any{}}
+	})
+	out, _ := runSkillCLI(t, a, 0, "library", "excluded", "--json")
+	if !strings.Contains(out, `"items": []`) {
+		t.Fatal(out)
+	}
+	help, _ := runSkillCLI(t, a, 0, "library", "--help")
+	for _, want := range []string{"library recommend", "library excluded", "--use-ai", "canvas:director"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("missing help for %q", want)
+		}
+	}
+}
+
+func TestLibraryExcludedAndInvalidRequests(t *testing.T) {
+	a := libraryApp(t, func(r *http.Request) any {
+		if r.URL.Path != libraryPrefix+"excluded" || r.URL.Query().Get("q") != "owner/中文 + demo" {
+			t.Error(r.URL)
+		}
+		return map[string]int{"count": 1}
+	})
+	out, _ := runSkillCLI(t, a, 0, "library", "excluded", "owner/中文 + demo", "--json")
+	if !strings.Contains(out, `"count": 1`) {
+		t.Fatal(out)
+	}
+	a = libraryApp(t, func(*http.Request) any { t.Error("unexpected API request"); return nil })
+	for _, args := range [][]string{
+		{"excluded", "one", "two"}, {"excluded", "--unknown"},
+		{"recommend"}, {"recommend", "a"}, {"recommend", strings.Repeat("文", 401)},
+		{"recommend", "ui", "--tab", "bad"}, {"recommend", "ui", "--limit", "11"},
+		{"recommend", "ui", "--limit", "0"}, {"recommend", "ui", "--stack", "vue, "},
+		{"recommend", "ui", "--exclude-flag", ""}, {"recommend", "ui", "extra"},
+	} {
+		runSkillCLI(t, a, 1, append([]string{"library"}, args...)...)
+	}
+}
+
 func TestLibraryLocalValidation(t *testing.T) {
 	a := libraryApp(t, func(*http.Request) any { t.Error("invalid command reached API"); return nil })
 	for _, args := range [][]string{{"show", "skill:../bad"}, {"show", "ad:%2Fbad"}, {"install", "ad:a"}, {"install", "skill:a", "--host", "invalid"}, {"fetch", "skill:a"}, {"search", "--tab", "bad"}, {"search", "--limit", "101"}, {"search", "--page", "0"}} {

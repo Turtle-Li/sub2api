@@ -12,6 +12,11 @@ import (
 
 const libraryHelpText = `Inspiration and field-tested resources (account:read):
   ttapi library meta [--json]
+  ttapi library recommend <idea> [--tab all|skills|ads|aso|playbooks|directions] [--stack vue,tailwind] [--exclude-flag paid-api] [--limit 6] [--use-ai] [--json]
+  ttapi library excluded [query] [--json]
+
+Recommendations are free by default. --use-ai allows paid reranking (canvas:director).
+
   ttapi library search [query] [--tab skills|ads|aso|playbooks|directions] [--cat CAT] [--tag TAG] [--tier T1|T2] [--worth] [--ab] [--kind KIND] [--badge BADGE] [--limit N] [--page N] [--json]
   ttapi library show <ref_id> [--json]
   ttapi library install <skill:slug> [--host claude|codex|cursor|auto] [--zero-prompt] [--out FILE] [--dry-run] [--json]

@@ -327,6 +327,7 @@
                 :class="{ 'is-fav-active': favoritesOnly }"
                 :aria-pressed="favoritesOnly"
                 data-test="library-favorites-toggle"
+                aria-label="查看当前频道已收藏的灵感"
                 title="查看当前频道已收藏的灵感"
                 @click="toggleFavoritesOnly"
               >
@@ -355,7 +356,7 @@
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
                   <path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3" />
                 </svg>
-                <span>筛选</span>
+                <span>{{ aiSearchMode ? '筛选与约束' : '筛选' }}</span>
                 <b v-if="activeFilterCount > 0" class="lib-fbtn-badge">{{ activeFilterCount }}</b>
               </button>
             </div>
@@ -363,6 +364,26 @@
 
           <!-- Upstream-inspired Popover Filter Panel (.lib-fp) -->
           <div v-if="filterOpen" class="lib-fp" role="dialog" aria-label="多维筛选面板">
+            <template v-if="aiSearchMode">
+              <div v-for="group in constraintGroups" :key="group.key" class="lib-fp-group">
+                <h3>{{ group.label }}</h3>
+                <div class="lib-pills" role="group" :aria-label="group.label">
+                  <button
+                    v-for="[value, label] in group.options"
+                    :key="value"
+                    type="button"
+                    class="lib-pill"
+                    :aria-pressed="constraints[group.key].includes(value)"
+                    @click="toggleConstraint(constraints[group.key], value)"
+                  >{{ label }}</button>
+                </div>
+              </div>
+              <div class="lib-fp-group">
+                <button class="lib-mini-pill is-solid" type="button" :disabled="aiLoading" @click="applyAIConstraints">
+                  {{ searchInput.trim().length >= 2 ? '按条件 AI 搜索（按量付费）' : '输入需求后按回车搜索' }}
+                </button>
+              </div>
+            </template>
             <!-- SKILLS Filters -->
             <template v-if="activeTab === 'skills'">
               <div class="lib-fp-group">
@@ -753,6 +774,23 @@
           </div>
         </div>
 
+        <div v-if="aiResult && !aiLoading && !aiError" class="lib-result-actions">
+          <span v-for="value in aiResult.applied_constraints" :key="value">{{ constraintLabel(value) }}</span>
+          <button
+            v-if="(aiResult.compare_ids?.length ?? 0) >= 2"
+            type="button"
+            class="lib-mini-pill is-solid"
+            data-test="library-compare-recommendations"
+            @click="compareRecommendations"
+          >一键打开对比看板</button>
+        </div>
+        <LibraryExcludedBanner
+          :warnings="aiViewActive ? (aiLoading || aiError ? [] : aiResult?.excluded_warnings ?? []) : searchWarnings"
+          :picked="pickedIds"
+          @open-item="openDetail"
+          @add-compare="toggleCompare($event, 'skills')"
+        />
+
         <!-- AI Search Native Gallery View (Reuses standard full-size gallery cards) -->
         <template v-if="aiViewActive">
           <section v-if="aiError" class="lib-empty-panel">
@@ -876,7 +914,14 @@
                     </button>
                   </div>
                 </div>
+                <div v-if="rec.card_tier || rec.flags?.length" class="lib-rec-data">
+                  <strong v-if="rec.card_tier">官方 {{ rec.card_tier }} 级</strong>
+                  <span v-for="flag in rec.flags" :key="flag">{{ flag }}</span>
+                </div>
                 <p class="lib-meta-desc">{{ rec.reason }}</p>
+                <p v-if="rec.constraint_warnings?.length || rec.avoid_note" class="lib-rec-caution">
+                  {{ rec.constraint_warnings?.join(' · ') || '避坑提醒 · ' + rec.avoid_note }}
+                </p>
                 <p v-if="rec.how_to_use" class="lib-ai-card-tip">{{ rec.how_to_use }}</p>
               </div>
             </article>
@@ -979,6 +1024,14 @@
                 </h3>
 
                 <div class="lib-meta-actions" @click.stop>
+                  <button
+                    type="button"
+                    class="lib-pick-btn"
+                    :aria-pressed="pickedIds.includes(item.id)"
+                    :disabled="pickedIds.length >= 6 && !pickedIds.includes(item.id)"
+                    :aria-label="`${pickedIds.includes(item.id) ? '移出对比' : '加入对比'} ${cardHeading(item, 'skills')}`"
+                    @click="toggleCompare(item, 'skills')"
+                  >{{ pickedIds.includes(item.id) ? '已选' : '+ 对比' }}</button>
                   <button
                     type="button"
                     class="lib-ab-btn"
@@ -1188,12 +1241,33 @@
       </template>
 
       <!-- Detail Modal: Split-View ON/OFF Slider / 60fps Sync / Lightbox / Reader / AI & Workbench Handoff -->
+      <div v-if="!detailOpen && !boardOpen && (picked.length || compareError)" class="lib-compare-bar">
+        <template v-if="compareError">
+          <span role="status">{{ compareError }}</span>
+          <button type="button" @click="restorePicks(route.query.pick)">重试</button>
+        </template>
+        <button v-else type="button" data-test="library-open-compare" @click="boardOpen = true">
+          打开对比看板 · {{ picked.length }}/6
+        </button>
+        <button type="button" @click="clearCompare">清空对比</button>
+      </div>
+      <LibraryCompareBoard
+        v-if="boardOpen && picked.length && !detailOpen"
+        :items="picked"
+        @close="boardOpen = false"
+        @remove="removeCompare"
+        @clear="clearCompare"
+        @open-item="openDetail"
+      />
       <LibraryDetailModal
         :open="detailOpen"
         :loading="detailLoading"
         :error="detailError"
         :detail="activeDetail"
         :favorited="activeDetail ? isFavorite(activeDetail.item.id) : false"
+        :in-compare="pickedIds.includes(activeDetailId)"
+        :compare-full="picked.length >= 6"
+        @toggle-compare="activeDetail && toggleCompare(activeDetail.item, activeDetail.tab)"
         @close="closeDetail"
         @retry="retryDetail"
         @handoff-workbench="handleWorkbenchHandoff"
@@ -1209,6 +1283,10 @@ import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, wat
 import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import {
+  batchGetLibraryItems,
+  listLibraryExcludedSkills,
+  type LibraryBatchItem,
+  type LibraryExcludedWarning,
   getLibraryItem,
   getLibraryMeta,
   listLibraryItems,
@@ -1233,6 +1311,8 @@ import {
 import LibraryMedia from '@/features/library/LibraryMedia.vue'
 import LibraryLiveTile from '@/features/library/LibraryLiveTile.vue'
 import LibraryDetailModal from '@/features/library/LibraryDetailModal.vue'
+import LibraryCompareBoard from '@/features/library/LibraryCompareBoard.vue'
+import LibraryExcludedBanner from '@/features/library/LibraryExcludedBanner.vue'
 import { stageLibraryWorkbenchHandoff } from '@/features/library/handoff'
 import {
   adPreviewVideo,
@@ -1301,6 +1381,33 @@ const AI_TAB_LABELS: Record<LibraryTab, string> = {
 
 const filterOpen = ref(false)
 const aiSearchMode = ref(false)
+const constraintGroups = [
+  { key: 'stack', label: '技术栈', options: [['vue', 'Vue'], ['react', 'React'], ['tailwind', 'Tailwind'], ['swift', 'Swift'], ['python', 'Python']] },
+  { key: 'exclude_flags', label: '约束排除', options: [['paid-api', '免付费 API'], ['gpu', '免 GPU'], ['macos-only', '不限 macOS']] },
+] as const
+const constraints = ref<{ stack: string[]; exclude_flags: string[] }>({ stack: [], exclude_flags: [] })
+
+function toggleConstraint(list: string[], value: string) {
+  const index = list.indexOf(value)
+  if (index === -1) list.push(value)
+  else list.splice(index, 1)
+}
+
+function constraintLabel(value: string) {
+  const [kind, key] = value.split(':')
+  if (kind === 'exclude' && key === 'api-key') return '免 API Key'
+  for (const group of constraintGroups) {
+    const option = group.options.find(([id]) => id === key)
+    if (option) return option[1]
+  }
+  return kind === 'exclude' ? '排除 ' + key : value
+}
+
+function applyAIConstraints() {
+  filterOpen.value = false
+  if (searchInput.value.trim().length >= 2) void runAISearchNow()
+  else searchInputRef.value?.focus()
+}
 const aiConfirmOpen = ref(false)
 const aiScope = ref<'all' | 'current'>('all')
 const aiLoading = ref(false)
@@ -1389,6 +1496,7 @@ function confirmEnableAISearch() {
 }
 
 function disableAISearch() {
+  constraints.value = { stack: [], exclude_flags: [] }
   aiSearchMode.value = false
   aiConfirmOpen.value = false
   exitAISearchResults()
@@ -1414,6 +1522,8 @@ async function runAISearchNow() {
         tab: targetTab,
         limit: 9,
         use_ai: true,
+        stack: constraints.value.stack.length ? [...constraints.value.stack] : undefined,
+        exclude_flags: constraints.value.exclude_flags.length ? [...constraints.value.exclude_flags] : undefined,
         cat: selectedCat.value || undefined,
         badge: selectedBadge.value || undefined,
         kind: selectedKind.value || undefined,
@@ -1452,6 +1562,7 @@ function switchAIScope(next: 'all' | 'current') {
 }
 
 function clearFiltersAndRerunAI() {
+  constraints.value = { stack: [], exclude_flags: [] }
   resetChannelFilters()
   syncUrl()
   void fetchItems(1, false)
@@ -1583,6 +1694,118 @@ const detailError = ref('')
 const activeDetailId = ref('')
 const activeDetail = ref<LibraryDetail | null>(null)
 
+const picked = ref<LibraryBatchItem[]>([])
+const pickedIds = computed(() => picked.value.map(entry => entry.item.id))
+const boardOpen = ref(false)
+const compareError = ref('')
+const pickQuery = ref('')
+let pickAbort: AbortController | undefined
+
+function updatePicks(entries: LibraryBatchItem[], open = boardOpen.value) {
+  pickAbort?.abort()
+  compareError.value = ''
+  picked.value = entries.slice(0, 6)
+  boardOpen.value = open && picked.value.length > 0
+  pickQuery.value = pickedIds.value.join(',')
+  syncUrl()
+}
+
+function removeCompare(id: string) {
+  updatePicks(picked.value.filter(entry => entry.item.id !== id))
+}
+
+function clearCompare() {
+  updatePicks([])
+}
+
+function toggleCompare(item: LibraryItem, tab: LibraryTab) {
+  if (pickedIds.value.includes(item.id)) removeCompare(item.id)
+  else if (picked.value.length < 6) updatePicks([...picked.value, { tab, item }])
+}
+
+function compareRecommendations() {
+  const result = aiResult.value
+  if (!result?.compare_ids) return
+  const entries = result.compare_ids.flatMap(id => {
+    const pick = result.items.find(entry => entry.item.id === id)
+    return pick ? [{ tab: pick.tab, item: pick.item }] : []
+  })
+  updatePicks(entries, true)
+}
+
+async function restorePicks(raw: unknown) {
+  const ids = typeof raw === 'string'
+    ? [...new Set(raw.split(',').map(id => id.trim()).filter(id => /^(skill|ad|aso|guide|dir):[A-Za-z0-9._-]{1,128}$/.test(id)))].slice(0, 6)
+    : []
+  pickAbort?.abort()
+  pickQuery.value = ids.join(',')
+  compareError.value = ''
+  if (pickQuery.value === pickedIds.value.join(',')) return
+  picked.value = []
+  boardOpen.value = false
+  if (!ids.length) return
+  const controller = new AbortController()
+  pickAbort = controller
+  try {
+    const result = await batchGetLibraryItems(ids, controller.signal)
+    if (controller.signal.aborted) return
+    picked.value = result.items
+    boardOpen.value = picked.value.length >= 2
+    if (result.not_found_ids?.length) {
+      pickQuery.value = pickedIds.value.join(',')
+      syncUrl()
+    }
+  } catch {
+    if (!controller.signal.aborted) compareError.value = '对比条目加载失败'
+  }
+}
+
+watch(() => route.query.pick, restorePicks, { immediate: true })
+
+const searchWarnings = ref<LibraryExcludedWarning[]>([])
+const warningCache = new Map<string, { until: number; items: LibraryExcludedWarning[] }>()
+watch(
+  [() => auth.user?.id, () => activeTab.value === 'skills' && !aiViewActive.value && !favoritesOnly.value
+    ? committedQuery.value.toLowerCase() : ''] as const,
+  async ([userId, q], _, onCleanup) => {
+    searchWarnings.value = []
+    if (!userId || q.length < 2) return
+    const cacheKey = JSON.stringify([userId, q])
+    const cached = warningCache.get(cacheKey)
+    if (cached && cached.until > Date.now()) {
+      searchWarnings.value = cached.items
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    onCleanup(() => controller.abort())
+    try {
+      const { items } = await listLibraryExcludedSkills(q, signal)
+      if (signal.aborted) return
+      searchWarnings.value = items
+      const alternativeIds = [...new Set(items.flatMap(w => w.alternative_slugs ?? []))]
+        .filter(slug => /^[A-Za-z0-9._-]{1,128}$/.test(slug)).slice(0, 12).map(slug => 'skill:' + slug)
+      let warnings: LibraryExcludedWarning[] = items
+      if (alternativeIds.length) {
+        const batch = await batchGetLibraryItems(alternativeIds, signal)
+        if (signal.aborted) return
+        warnings = items.map(w => ({
+          ...w,
+          alternatives: batch.items.filter(({ item }) => w.alternative_slugs?.includes(item.slug || item.id.slice(6)))
+            .slice(0, 3).map(({ item }) => item),
+        }))
+      }
+      searchWarnings.value = warnings
+      const oldest = warningCache.keys().next().value
+      if (warningCache.size >= 24 && oldest) warningCache.delete(oldest)
+      warningCache.set(cacheKey, { items: warnings, until: Date.now() + 60_000 })
+    } catch {
+      // Warnings are supplementary. Keep any loaded reasons even if alternatives fail.
+    }
+  },
+  { immediate: true },
+)
+
 let listAbort: AbortController | null = null
 let detailAbort: AbortController | null = null
 let listReqSeq = 0
@@ -1659,7 +1882,7 @@ const sortLabelMap: Record<string, string> = {
 
 // Count of advanced filters living inside the popover
 const activeFilterCount = computed(() => {
-  let count = 0
+  let count = aiSearchMode.value ? constraints.value.stack.length + constraints.value.exclude_flags.length : 0
   if (selectedBadge.value) count += 1
   if (abOnly.value) count += 1
   if (hasVideoOnly.value) count += 1
@@ -1767,6 +1990,7 @@ function syncUrl(extraItemId?: string | null) {
 
   const itemId = extraItemId === undefined ? (detailOpen.value ? activeDetailId.value : '') : (extraItemId ?? '')
   if (itemId) nextQuery.item = itemId
+  if (pickQuery.value) nextQuery.pick = pickQuery.value
 
   syncingRouteInternally = true
   void router.replace({
@@ -2014,6 +2238,7 @@ function selectSort(sort: LibrarySort) {
 }
 
 function clearAllFilters() {
+  constraints.value = { stack: [], exclude_flags: [] }
   exitAISearchResults()
   searchInput.value = ''
   committedQuery.value = ''
@@ -2160,7 +2385,7 @@ function handleGlobalKeydown(event: KeyboardEvent) {
       return
     }
   }
-  if (event.key === '/' && !detailOpen.value) {
+  if (event.key === '/' && !detailOpen.value && !boardOpen.value) {
     const target = event.target as HTMLElement | null
     const tag = target?.tagName?.toLowerCase()
     if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return
@@ -2248,6 +2473,12 @@ async function loadLibrary() {
 }
 
 watch(() => auth.user?.id, id => {
+  warningCache.clear()
+  searchWarnings.value = []
+  pickAbort?.abort()
+  picked.value = []
+  boardOpen.value = false
+  if (id) void restorePicks(route.query.pick)
   ++metaReqSeq
   ++listReqSeq
   listAbort?.abort()
@@ -2266,6 +2497,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  pickAbort?.abort()
   ++listReqSeq
   ++metaReqSeq
   document.removeEventListener('keydown', handleGlobalKeydown)
@@ -2280,6 +2512,41 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.lib-compare-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--lib-sheet);
+  color: var(--lib-ink);
+  border: 1px solid var(--lib-line-s);
+  box-shadow: var(--lib-pop-sh);
+  font-size: 13px;
+}
+.lib-compare-bar button { padding: 9px 14px; border-radius: 11px; font-weight: 550; }
+.lib-compare-bar button:first-child { background: var(--lib-pri); color: var(--lib-pri-ink); }
+.lib-compare-bar button:hover { opacity: .82; }
+.lib-result-actions, .lib-rec-data { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.lib-result-actions:not(:empty) { margin: 10px 0 16px; }
+.lib-result-actions button { margin-left: auto; }
+.lib-result-actions span, .lib-rec-data span, .lib-rec-data strong {
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 7px;
+  background: var(--lib-fill);
+}
+.lib-rec-caution { font-size: 13px; line-height: 1.55; color: color-mix(in srgb, var(--lib-ink) 58%, #e88d16); }
+.lib-pick-btn[aria-pressed='true'] { color: var(--lib-pri-ink); background: var(--lib-pri); }
+.lib-pick-btn:disabled { opacity: .6; cursor: not-allowed; }
+
 /* Upstream-faithful gallery palette (Dark default aligned with Style A shell, warm editorial paper in Light mode) */
 .lib-page {
   --lib-ink: #f4f4f6;
@@ -3272,7 +3539,7 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-.lib-ab-btn {
+.lib-ab-btn, .lib-pick-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3290,7 +3557,7 @@ onBeforeUnmount(() => {
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.lib-ab-btn:hover {
+.lib-ab-btn:hover, .lib-pick-btn:hover {
   background: var(--lib-fill-2);
   color: var(--lib-ink);
 }
@@ -3592,8 +3859,14 @@ onBeforeUnmount(() => {
   .lib-search,
   .lib-search:focus-within {
     flex: 1;
+    min-width: 0;
     width: auto;
   }
+}
+
+@media (max-width: 520px) {
+  .lib-fbtn { padding: 0 10px; gap: 4px; }
+  .lib-fav-toggle span { display: none; }
 }
 
 .lib-fav-ic {

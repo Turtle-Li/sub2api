@@ -2,6 +2,15 @@
 
 先登录并确认有 `account:read` 权限。运行 `ttapi library meta --json` 查看 `data.enabled`、各库数量和可筛选标签。未启用时不要猜测条目或改用其他服务。
 
+## 按需求推荐与避坑（CLI 2.3.3 起）
+
+```sh
+ttapi library recommend "Vue 项目做落地页" --tab skills --stack vue,tailwind --exclude-flag paid-api,gpu --limit 6 --json
+ttapi library excluded superdesign --json
+```
+
+推荐默认免费，跨频道匹配，返回 1–10 条以内的结果。核对 `applied_constraints`、`avoid_note` 和 `excluded_warnings`，用 `compare_url` 打开对比。仅在用户明确同意使用永久余额付费精排后追加 `--use-ai`，需要 `canvas:director` 权限。若降级为免费匹配，说明 `billing_note`，不要自动重试。省略 `excluded` 的查询词可查看全部排除项，按 `alternative_slugs` 查找替代方案。
+
 ## 选参考
 
 ```sh

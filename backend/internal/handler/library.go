@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -74,6 +76,12 @@ func (h *LibraryHandler) recommend(c *gin.Context, gw *OpenAIGatewayHandler, set
 	var req service.LibraryRecommendRequest
 	if err != nil || json.Unmarshal(b, &req) != nil {
 		response.BadRequest(c, "无效的推荐请求")
+		return
+	}
+	// Preserve the unavailable (404) paid route for read-only CLI grants.
+	// Free matching needs only account:read. A wallet call also needs canvas:director.
+	if principal := middleware.GetCLIPrincipal(c); req.UseAI && principal != nil && (principal.Grant == nil || !slices.Contains(principal.Grant.Scopes, useraccess.CanvasDirector)) {
+		middleware.AbortWithError(c, http.StatusNotFound, "CLI_SCOPE_REQUIRED", "Missing required CLI scope: "+useraccess.CanvasDirector)
 		return
 	}
 	var reranker service.LibraryAIRerankFunc
@@ -235,6 +243,7 @@ func (h *LibraryHandler) ListItems(c *gin.Context) {
 	ab := c.Query("ab_only")
 	video := c.Query("has_video")
 	result, err := h.svc.ListItems(c.Request.Context(), service.LibraryQuery{
+		Stack: c.Query("stack"), CardTier: c.Query("card_tier"), ExcludeFlag: c.Query("exclude_flag"),
 		Tab: c.Query("tab"), Q: c.Query("q"), Cat: c.Query("cat"), Tier: c.Query("tier"),
 		Badge: c.Query("badge"), Tag: c.Query("tag"), Kind: c.Query("kind"),
 		Platform: c.Query("platform"), Track: c.Query("track"), Tone: c.Query("tone"), Sort: c.Query("sort"),
@@ -244,6 +253,30 @@ func (h *LibraryHandler) ListItems(c *gin.Context) {
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, result)
 	}
+}
+
+func (h *LibraryHandler) BatchGetItems(c *gin.Context) {
+	result, err := h.svc.GetItemsByIDs(c.Request.Context(), strings.SplitN(c.Query("ids"), ",", 13))
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, result)
+	}
+}
+
+func (h *LibraryHandler) ListExcludedSkills(c *gin.Context) {
+	items, err := h.svc.ExcludedSkills(c.Request.Context())
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if q := strings.ToLower(strings.TrimSpace(c.Query("q"))); q != "" {
+		filtered := make([]service.LibraryExcludedSkill, 0)
+		for _, item := range items {
+			if slices.ContainsFunc([]string{item.Slug, item.Name, item.Repo, item.Category, item.ExcludeReason}, func(value string) bool { return strings.Contains(strings.ToLower(value), q) }) {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	response.Success(c, gin.H{"enabled": h.svc.Enabled(), "count": len(items), "items": items})
 }
 
 func (h *LibraryHandler) GetItem(c *gin.Context) {

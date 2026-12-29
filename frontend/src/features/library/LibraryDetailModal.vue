@@ -414,6 +414,18 @@
                     {{ badgeLabel }}
                   </span>
                   <span v-if="categoryLabel" class="lib-cat-pill">{{ categoryLabel }}</span>
+                  <span v-if="detail.item.card_tier" class="lib-status-pill is-worth">官方 {{ detail.item.card_tier }} 级</span>
+                  <span v-for="stack in toStringList(detail.item.stack)" :key="stack" class="lib-cat-pill">{{ stack }}</span>
+                  <span v-if="detail.item.license" class="lib-cat-pill">{{ detail.item.license }}</span>
+                  <span v-for="flag in toStringList(detail.item.flags)" :key="flag" class="lib-risk">{{ flag }}</span>
+                  <button
+                    type="button"
+                    class="lib-fav-pill"
+                    :aria-pressed="!!inCompare"
+                    :disabled="compareFull && !inCompare"
+                    data-test="modal-compare-btn"
+                    @click="emit('toggle-compare')"
+                  >{{ inCompare ? '移出对比' : compareFull ? '对比已满（6 项）' : '加入对比' }}</button>
                   <span v-if="statLabel" class="lib-stat-pill">{{ statLabel }}</span>
                   <button
                     type="button"
@@ -658,6 +670,8 @@ const props = defineProps<{
   error: string
   detail: LibraryDetail | null
   favorited?: boolean
+  inCompare?: boolean
+  compareFull?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -665,6 +679,7 @@ const emit = defineEmits<{
   (event: 'retry'): void
   (event: 'handoff-workbench', route: string): void
   (event: 'toggle-favorite', id: string): void
+  (event: 'toggle-compare'): void
 }>()
 
 const { copyToClipboard } = useClipboard()
@@ -686,7 +701,7 @@ const onVideoRef = ref<InstanceType<typeof LibraryMedia> | null>(null)
 const offVideoRef = ref<InstanceType<typeof LibraryMedia> | null>(null)
 
 const modalTitle = computed(() => (props.detail ? itemTitle(props.detail.item) : '素材详情'))
-const modalSummary = computed(() => (props.detail ? itemSummary(props.detail.item) : ''))
+const modalSummary = computed(() => (props.detail ? props.detail.item.card_summary || itemSummary(props.detail.item) : ''))
 const badgeLabel = computed(() => (props.detail ? badgeDisplayLabel(props.detail.item, props.detail.tab) : ''))
 const isRecommended = computed(() => (props.detail ? isRecommendedBadge(props.detail.item) : false))
 const categoryLabel = computed(() => (props.detail ? itemCategory(props.detail.item) : ''))
@@ -710,8 +725,12 @@ function toStringList(value: unknown): string[] {
 }
 
 const visualVibeText = computed(() => toStringList(props.detail?.item.visual_vibe).join(' · '))
-const bestForList = computed(() => toStringList(props.detail?.item.best_for))
-const avoidWhenList = computed(() => toStringList(props.detail?.item.avoid_when))
+function decisionList(official: unknown, legacy: unknown) {
+  const values = toStringList(official)
+  return values.length ? values : toStringList(legacy)
+}
+const bestForList = computed(() => decisionList(props.detail?.item.card_best_for, props.detail?.item.best_for))
+const avoidWhenList = computed(() => decisionList(props.detail?.item.card_avoid, props.detail?.item.avoid_when))
 
 const hasSkillDecisionNotes = computed(() => {
   return Boolean(visualVibeText.value || bestForList.value.length || avoidWhenList.value.length)
@@ -1018,6 +1037,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <style scoped>
+.lib-risk {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgb(245 158 11 / 14%);
+  color: var(--us-text-primary, #f4f6fb);
+}
+.lib-fav-pill:disabled { opacity: .65; cursor: not-allowed; }
 .lib-modal-backdrop {
   position: fixed;
   inset: 0;
