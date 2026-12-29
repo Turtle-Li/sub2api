@@ -150,6 +150,16 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 		library.GET("/preview", guard, s.Handlers.Library.PublicPreview)
 		library.GET("/showcase-thumb/:token", guard, s.Handlers.Library.ShowcaseThumb)
 	}},
+	{Name: "library_community_public", Register: func(s PublicV1Scope) {
+		if s.Handlers == nil || s.Handlers.LibraryCommunity == nil {
+			return
+		}
+		h := s.Handlers.LibraryCommunity
+		group := s.V1.Group("/library", s.PanelRateLimiter.PublicIP(), middleware.BackendModeUserGuard(s.SettingService))
+		group.GET("/collections/share/:code", h.Share)
+		group.GET("/community-skills/preview/:token", h.Preview)
+		group.GET("/community-skills/preview/:token/files/:fileId", h.PreviewFile)
+	}},
 	{Name: "channel_monitor_v3_public", Register: func(s PublicV1Scope) {
 		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)
 	}},

@@ -1081,6 +1081,7 @@ var ProviderSet = wire.NewSet(
 	NewCLIOAuthService,
 	NewMediaToolsService,
 	NewLibraryService,
+	NewLibraryCommunityService,
 	NewMediaActivityRecorder,
 	ProvideVoiceUpstreamReaper,
 	ProvideCreativeCapabilityService,
