@@ -10,7 +10,7 @@
       <button type="button" class="vs-text" :disabled="checking" @click="readTracked">{{ checking ? '查询中…' : '更新状态' }}</button>
       <button type="button" class="vs-icon" aria-label="关闭任务跟踪" @click="stopTracking"><Icon name="x" size="xs" aria-hidden="true" /></button>
     </div>
-    <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" :save-asset-enabled="saveAssetEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @extend-frame="(job, file, label, opener) => emit('extendFrame', job, file, label, opener)" @canvas="job => emit('canvas', job)" @save-asset="job => emit('saveAsset', job)" />
+    <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" :save-asset-enabled="saveAssetEnabled" :publish-gallery-enabled="publishGalleryEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @extend-frame="(job, file, label, opener) => emit('extendFrame', job, file, label, opener)" @canvas="job => emit('canvas', job)" @save-asset="job => emit('saveAsset', job)" @publish-gallery="job => emit('publishGallery', job)" />
     <div class="vs-gallery-head wb-gallery-head">
       <div class="vs-title-line wb-gallery-title">
         <h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">{{ digitalHumanMode && onlyDigitalHuman ? '数字人作品' : '我的视频' }}</h2>
@@ -77,6 +77,13 @@
             <div class="vs-card-actions">
               <button v-if="canvasEnabled && job.status === 'completed'" type="button" class="vs-icon vs-canvas-button" aria-label="加入画布" title="加入画布" @click.stop="emit('canvas', job)"><Icon name="grid" size="xs" aria-hidden="true" /></button>
               <button v-if="saveAssetEnabled && job.status === 'completed'" type="button" class="vs-icon vs-save-asset-button" aria-label="存为长期资产" title="存为长期资产" @click.stop="emit('saveAsset', job)"><Icon name="inbox" size="xs" aria-hidden="true" /></button>
+              <button v-if="publishGalleryEnabled && job.status === 'completed'" type="button" class="vs-icon vs-publish-gallery-button" aria-label="发布到画廊" title="发布到画廊" @click.stop="emit('publishGallery', job)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                  <polyline points="16 6 12 2 8 6" />
+                  <line x1="12" y1="2" x2="12" y2="15" />
+                </svg>
+              </button>
               <button v-if="job.status === 'completed'" type="button" class="vs-icon" aria-label="下载" title="下载" @click.stop="delivery?.open(job, 'download', $event.currentTarget as HTMLElement)"><Icon name="download" size="xs" aria-hidden="true" /></button>
               <button type="button" class="vs-icon vs-details-button" aria-label="详情" title="详情" @click.stop="delivery?.open(job, 'details', $event.currentTarget as HTMLElement)"><Icon name="infoCircle" size="xs" aria-hidden="true" /></button>
               <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' || isDeliveryDelayedJob(job) ? '核对原任务' : '查询状态' }}</button>
@@ -116,6 +123,7 @@ const props = withDefaults(defineProps<{
   mobile: boolean
   canvasEnabled?: boolean
   saveAssetEnabled?: boolean
+  publishGalleryEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
   showAiGuide?: boolean
   digitalHumanMode?: boolean
@@ -126,6 +134,7 @@ const props = withDefaults(defineProps<{
   heldIds: () => [],
   canvasEnabled: false,
   saveAssetEnabled: false,
+  publishGalleryEnabled: false,
   modelLabels: () => ({}),
   showAiGuide: false,
   digitalHumanMode: false,
@@ -141,7 +150,7 @@ function refreshAll() {
   emit('cloudRefresh')
   void load()
 }
-const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; openAiGuide: []; openLibrary: []; cloudRefresh: [] }>()
+const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]; canvas: [job: VideoJob]; saveAsset: [job: VideoJob]; publishGallery: [job: VideoJob]; openAiGuide: []; openLibrary: []; cloudRefresh: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const isDeliveryDelayedJob = (job: VideoJob) => job.status !== 'completed' && job.status !== 'failed' && job.phase === 'delivery_delayed'
 function jobStatusState(job: VideoJob): VideoJob['status'] {

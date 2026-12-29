@@ -565,6 +565,9 @@
                 <button type="button" class="cc-btn is-sm" @click="previewExport(latestCompletedExport.id)">
                   在线预览成片
                 </button>
+                <button type="button" class="cc-btn is-sm" data-test="cc-export-publish-gallery-latest" @click="openPublishGallery(latestCompletedExport)">
+                  发布到画廊
+                </button>
                 <button type="button" class="cc-btn is-sm is-primary" @click="downloadExport(latestCompletedExport)">
                   下载最终 MP4 成片
                 </button>
@@ -599,6 +602,7 @@
                   <span v-else class="cc-pill is-warn">失败</span>
                   <template v-if="job.status === 'completed'">
                     <button type="button" class="cc-btn is-sm" @click="previewExport(job.id)">播放</button>
+                    <button type="button" class="cc-btn is-sm" data-test="cc-export-publish-gallery" @click="openPublishGallery(job)">发布到画廊</button>
                     <button type="button" class="cc-btn is-sm is-primary" @click="downloadExport(job)">下载 MP4</button>
                   </template>
                 </div>
@@ -642,6 +646,12 @@
         </footer>
       </aside>
     </div>
+    <GalleryPublishModal
+      v-if="galleryPublishSource"
+      :open="true"
+      :source="galleryPublishSource"
+      @close="galleryPublishSource = null"
+    />
   </Teleport>
 </template>
 
@@ -651,6 +661,8 @@ import { compileCanvasToTTCutProject, compileSubtitlesToSrt } from './ttcutExpor
 import type { CanvasDocument } from './types'
 import AIBgmComposerPanel from './AIBgmComposerPanel.vue'
 import BgmWaveformAligner, { type AlignerShotOption } from './BgmWaveformAligner.vue'
+import GalleryPublishModal from '@/features/gallery/GalleryPublishModal.vue'
+import type { GalleryPublishSource } from '@/api/gallery'
 import {
   audioStudioApi,
   formatAudioDuration,
@@ -1449,6 +1461,21 @@ async function previewExport(exportId: string): Promise<void> {
     previewVideoUrl.value = await canvasExportApi.fetchExportVideoBlobUrl(props.boardId, exportId)
   } catch (err) {
     submitError.value = getApiErrorMessage(err, '加载成片视频失败')
+  }
+}
+
+const galleryPublishSource = ref<GalleryPublishSource | null>(null)
+
+function openPublishGallery(job: CanvasExportJob): void {
+  if (job.status !== 'completed') return
+  galleryPublishSource.value = {
+    sourceType: 'canvas_export',
+    sourceId: job.id,
+    mediaType: 'video',
+    defaultTitle: job.title || '画布成片',
+    defaultChannel: 'canvas',
+    ratio: job.aspect_ratio || undefined,
+    durationMs: job.duration_ms || undefined,
   }
 }
 

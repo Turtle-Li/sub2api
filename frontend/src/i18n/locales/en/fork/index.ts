@@ -3,6 +3,7 @@ import membership from './membership'
 import rewards from './rewards'
 import team from './team'
 import playground from './playground'
+import gallery from './gallery'
 import cli from './cli'
 import channelMonitorV3 from './channelMonitorV3'
 import modelPlazaMedia from './modelPlazaMedia'
@@ -30,6 +31,7 @@ export const forkPureRootModules = {
   rewards: { rewards },
   team: { team },
   playground: { playground },
+  gallery: { gallery },
   cli: { cli },
   channelMonitorV3,
   modelPlazaMedia: { modelPlazaMedia },
@@ -67,6 +69,7 @@ export const forkAdditive = {
   rewards,
   team,
   playground,
+  gallery,
   cli,
   ...channelMonitorV3,
   modelPlazaMedia,

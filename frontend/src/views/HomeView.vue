@@ -116,6 +116,9 @@
             <a href="#models" class="tt-hero-nav-link">{{ t('home.ttai.nav.models') }}</a>
             <a href="#cases" class="tt-hero-nav-link">{{ t('home.ttai.nav.cases') }}</a>
             <a href="#library-spotlight" class="tt-hero-nav-link">{{ t('home.ttai.nav.library') }}</a>
+            <router-link to="/gallery" data-test="home-nav-gallery" class="tt-hero-nav-link">
+              {{ t('home.ttai.nav.gallery') }}
+            </router-link>
             <a href="#cli-workbench" class="tt-hero-nav-link">{{ t('home.ttai.nav.cli') }}</a>
             <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-hero-nav-link">
               {{ t('nav.modelPlaza') }}
@@ -346,7 +349,10 @@
     <!-- ACT 5: Live Public Inspiration Library (SWR Cache & Real CDN Skills/Ads/ASO) -->
     <HomeLibraryShowcase :is-authenticated="isAuthenticated" />
 
-    <!-- ACT 6: Native TTAPI CLI Hardware Stage -->
+    <!-- ACT 6: Real AI-Generated Cases (Curated Gallery Showcase -> Full /gallery) -->
+    <HomeCaseLibrary :is-authenticated="isAuthenticated" />
+
+    <!-- ACT 7: Native TTAPI CLI Hardware Stage -->
     <HomeCliWorkbench :is-authenticated="isAuthenticated" />
 
     <!-- ACT 7: Compact Visual-First Team Studio -->
@@ -453,6 +459,7 @@ import HomePipelineCinema from '@/components/home/HomePipelineCinema.vue'
 import HomeModelSeriesGallery from '@/components/home/HomeModelSeriesGallery.vue'
 import HomeCaseGallery from '@/components/home/HomeCaseGallery.vue'
 import HomeLibraryShowcase from '@/components/home/HomeLibraryShowcase.vue'
+import HomeCaseLibrary from '@/components/home/HomeCaseLibrary.vue'
 import HomeCliWorkbench from '@/components/home/HomeCliWorkbench.vue'
 import HomeTeamShowcase from '@/components/home/HomeTeamShowcase.vue'
 import {

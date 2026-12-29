@@ -37,6 +37,7 @@ interface StudioProps {
   readonly onCanvas?: OriginalAction
   readonly onToolsTarget?: ToolsTarget
   readonly onSaveAsset?: OriginalAction
+  readonly onPublishGallery?: OriginalAction
 }
 const galleryFilters = [['all', '全部'], ['pending', '生成中'], ['completed', '可查看'], ['failed', '失败'], ['expired', '已过期']] as const
 const starterImageRecipes = [
@@ -107,7 +108,7 @@ function WorkspaceSkeleton({ actions }: { actions: number }) {
   </div>
 }
 
-function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps) {
+function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset, onPublishGallery }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
   const [error, setError] = useState('')
@@ -125,14 +126,14 @@ function StudioSession({ userId, initialPrompt, characterHandoff, onOpenLibrary,
   return <div className="image-studio wb-root">
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
-      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} characterHandoff={characterHandoff} onOpenLibrary={onOpenLibrary} onManageCharacters={onManageCharacters} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} />
+      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} initialPrompt={initialPrompt} characterHandoff={characterHandoff} onOpenLibrary={onOpenLibrary} onManageCharacters={onManageCharacters} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} onToolsTarget={onToolsTarget} onSaveAsset={onSaveAsset} onPublishGallery={onPublishGallery} />
       : keys === null && !error
         ? <WorkspaceSkeleton actions={[onOpenLibrary, onManageCharacters, onAiGuide].filter(Boolean).length} />
         : <div className="studio-empty" role="status"><p>暂无可用的生图权限，请联系管理员。</p></div>}
   </div>
 }
 
-function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
+function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, characterHandoff, onOpenLibrary, onManageCharacters, onAiGuide, onOpenMembership, onVideo, onCanvas, onToolsTarget, onSaveAsset, onPublishGallery }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
@@ -788,6 +789,6 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
     />}
     </section>
     <button className="studio-mobile-create" onClick={() => { composer.current?.showModal(); composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus() }}><span>{parent ? '继续修改这张图' : '描述想要的画面…'}</span><strong>展开 ↑</strong></button>
-    {selectedDetail && <DetailModal key={selectedDetail.id} task={selectedDetail} api={api.client} onVideo={directoryCurrent && currentDetail ? onVideo : undefined} onCanvas={directoryCurrent && currentDetail ? onCanvas : undefined} onToolsTarget={directoryCurrent && currentDetail ? onToolsTarget : undefined} onSaveAsset={directoryCurrent && currentDetail ? onSaveAsset : undefined} cancel={cancel} close={() => setDetail(null)} edit={(index, image) => void edit(selectedDetail, index, image)} />}
+    {selectedDetail && <DetailModal key={selectedDetail.id} task={selectedDetail} api={api.client} onVideo={directoryCurrent && currentDetail ? onVideo : undefined} onCanvas={directoryCurrent && currentDetail ? onCanvas : undefined} onToolsTarget={directoryCurrent && currentDetail ? onToolsTarget : undefined} onSaveAsset={directoryCurrent && currentDetail ? onSaveAsset : undefined} onPublishGallery={directoryCurrent && currentDetail ? onPublishGallery : undefined} cancel={cancel} close={() => setDetail(null)} edit={(index, image) => void edit(selectedDetail, index, image)} />}
   </div>
 }

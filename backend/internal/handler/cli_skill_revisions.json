@@ -90,6 +90,12 @@
       "template_sha256": "bc67c353b57c79ecd5495424e67149219954fd598a4fded025da500f575fd2e9",
       "summary": "CLI 2.3.2 漫剧和竖屏短剧拆解、分镜字段与 TT Cut v1.0 工程导出",
       "breaking": false
+    },
+    {
+      "revision": 16,
+      "template_sha256": "c3f4c8249e0b9a10e8279d1ea29b5463e16c91cf0b2093f105521552f44ad772",
+      "summary": "CLI 2.4.0 公开画廊浏览、发布与撤回",
+      "breaking": false
     }
   ]
 }

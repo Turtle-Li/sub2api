@@ -316,6 +316,15 @@
               <Icon name="inbox" size="xs" aria-hidden="true" />
               <span>存为长期资产</span>
             </button>
+            <button
+              v-if="canPublishGallery"
+              type="button"
+              class="vs-more-item vs-delivery-publish-gallery-btn"
+              role="menuitem"
+              @click="runMoreAction(publishToGallery)"
+            >
+              <span>发布到画廊</span>
+            </button>
             <button v-if="canReleaseVideo" type="button" class="vs-more-item" role="menuitem" @click="runMoreAction(backToDetails)">
               释放视频
             </button>
@@ -348,6 +357,9 @@
           </button>
           <button v-if="canSaveAsset" type="button" class="vs-button vs-delivery-save-asset-btn" data-testid="vs-delivery-save-asset" @click="saveAsAsset">
             <Icon name="inbox" size="xs" aria-hidden="true" />存为长期资产
+          </button>
+          <button v-if="canPublishGallery" type="button" class="vs-button vs-delivery-publish-gallery-btn" data-testid="vs-delivery-publish-gallery" @click="publishToGallery">
+            发布到画廊
           </button>
           <button v-if="canReleaseVideo" type="button" class="vs-text vs-delivery-release-btn" @click="backToDetails">释放视频</button>
         </template>
@@ -412,6 +424,7 @@ const props = withDefaults(defineProps<{
   modelLabels?: Readonly<Record<string, string>>
   canvasEnabled?: boolean
   saveAssetEnabled?: boolean
+  publishGalleryEnabled?: boolean
   allowReuse?: boolean
   canvasContext?: DeliveryCanvasContext | null
 }>(), {
@@ -419,6 +432,7 @@ const props = withDefaults(defineProps<{
   modelLabels: () => ({}),
   canvasEnabled: false,
   saveAssetEnabled: false,
+  publishGalleryEnabled: false,
   allowReuse: true,
   canvasContext: null,
 })
@@ -430,6 +444,7 @@ const emit = defineEmits<{
   extendFrame: [job: VideoJob, file: File, label: string, opener?: HTMLElement]
   canvas: [job: VideoJob]
   saveAsset: [job: VideoJob]
+  publishGallery: [job: VideoJob]
 }>()
 
 const states: Record<VideoJob['status'], string> = {
@@ -497,6 +512,7 @@ const posterUrl = computed(() => job.value ? props.cache.url(job.value.id) : '')
 const displayModelName = computed(() => job.value ? videoModelDisplayName(job.value.model, props.modelLabels) : '')
 const canAddToCanvas = computed(() => Boolean(props.canvasEnabled && job.value?.status === 'completed'))
 const canSaveAsset = computed(() => Boolean(props.saveAssetEnabled && job.value?.status === 'completed'))
+const canPublishGallery = computed(() => Boolean(props.publishGalleryEnabled && job.value?.status === 'completed'))
 const canExtendFrame = computed(() => Boolean(props.allowReuse && job.value?.status === 'completed'))
 const canExtendCurrentFrame = computed(() => Boolean(canExtendFrame.value && url.value && action.value === 'play' && previewable.value && !decodeError.value))
 const extractingFrame = ref(false)
@@ -513,7 +529,7 @@ const canToggleCirclePreview = computed(() => Boolean(
     (action.value === 'details' && posterUrl.value)),
 ))
 const secondaryActionCount = computed(() =>
-  (props.allowReuse ? 1 : 0) + (canAddToCanvas.value ? 1 : 0) + (canSaveAsset.value ? 1 : 0) + (canReleaseVideo.value ? 1 : 0),
+  (props.allowReuse ? 1 : 0) + (canAddToCanvas.value ? 1 : 0) + (canSaveAsset.value ? 1 : 0) + (canPublishGallery.value ? 1 : 0) + (canReleaseVideo.value ? 1 : 0),
 )
 const useMoreMenu = computed(() => (props.mobile || isNarrowViewport.value) && secondaryActionCount.value > 1)
 
@@ -1010,6 +1026,13 @@ function saveAsAsset() {
   if (!current || current.status !== 'completed' || !props.saveAssetEnabled) return
   close()
   emit('saveAsset', current)
+}
+
+function publishToGallery() {
+  const current = job.value
+  if (!current || current.status !== 'completed' || !props.publishGalleryEnabled) return
+  close()
+  emit('publishGallery', current)
 }
 
 function triggerDownload() {

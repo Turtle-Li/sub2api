@@ -206,6 +206,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/gallery',
+    name: 'Gallery',
+    component: () => import('@/features/gallery/GalleryView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: '画廊',
+      titleKey: 'gallery.title'
+    }
+  },
+  {
     path: '/model-plaza/series/:slug',
     name: 'ModelSeriesDetail',
     component: () => import('@/features/model-catalog/ModelSeriesDetailView.vue'),

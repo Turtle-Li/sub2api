@@ -63,6 +63,7 @@ type Handlers struct {
 	CLIOAuth         *CLIOAuthHandler
 	MediaTools       *MediaToolsHandler
 	VideoBreakdown   *VideoBreakdownHandler
+	Gallery          *GalleryHandler
 	Library          *LibraryHandler
 	LibraryCommunity *LibraryCommunityHandler
 	MediaActivity    *MediaActivityHandler

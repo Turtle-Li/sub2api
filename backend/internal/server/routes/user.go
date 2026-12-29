@@ -41,6 +41,15 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 		voices.POST("/enroll/quote", h.CLIOAuth.WebEnroll(h.OpenAIGateway, true))
 		voices.POST("", handler.CLIMediaActivityMiddleware(), h.CLIOAuth.WebEnroll(h.OpenAIGateway, false))
 	}
+	if h.Gallery != nil {
+		g := authenticated.Group("/gallery", middleware.RequestBodyLimit(16<<10))
+		g.GET("/me/status", h.Gallery.Status)
+		g.GET("/me/items", h.Gallery.Mine)
+		g.POST("/publish", h.Gallery.Publish)
+		g.DELETE("/items/:public_id", h.Gallery.Withdraw)
+		g.POST("/items/:public_id/like", h.Gallery.Like)
+		g.POST("/items/:public_id/report", h.Gallery.Report)
+	}
 	if h.Library != nil {
 		library := authenticated.Group("/library")
 		library.GET("/meta", h.Library.MetaWithDirector(h.OpenAIGateway, settingService))

@@ -1,0 +1,65 @@
+# TTAPI 公开「画廊」第一期设计契约（PUBLIC_GALLERY_V1）
+
+## 1. 产品定位与核心原则
+- **统一命名**：全站导航、路由标题与按钮统一称为 **「画廊」**（英文：`Gallery`），前端路由 `/gallery`（游客免登录可浏览）。
+- **仅限本平台真实生成作品**：不开放任意本地文件上传，仅支持从 TTAPI 工作台（视频工坊、生图工坊、无限画布、数字资产库）或 TTAPI CLI 将当前用户真实生成的作品一键发布到画廊。
+- **先放后管（免每日人工初审）**：因为站内生成已过上游模型安全门禁，作品发布后立即公开（`status='published'`）；同时配备三道零日常维护成本的底线护栏：
+  1. **首次确认发布准则**：默认折叠为一行可展开勾选；首次发布必须同意并落库 `gallery_guideline_acceptances(user_id, version='v1')`；后续再次发布免弹窗/免强制勾选。
+  2. **举报阈值自动隐藏**：作品详情页提供举报入口，同一作品被 `>= 3` 个不同账号举报时，事务内自动隐藏（`status='hidden_reported'`）。
+  3. **管理员一键处置**：支持后台一键下架（`status='removed'`）、设为/取消精选、封禁/解封恶意用户的画廊发布权限。
+- **播放 = 下载（统一带动态品牌水印）**：
+  - 用户工作台/CLI 下载的个人原片始终无水印；
+  - 发布到画廊的公开副本自动经 FFmpeg 压制为 Web 秒开轻量版（30fps / H.264 CRF 27 / AAC 96k / `+faststart`）并烧录**双层品牌水印**：
+    1. 右下角主水印：`[TTAPI 银白立方体真实图标] TTAPI` + `ttapi.cloud`（**不含“AI 生成”字样**），素材路径 `backend/internal/canvasrender/assets/ttapi_gallery_wm_main.png`；
+    2. 动态防裁切副水印：半透明 `TTAPI · ttapi.cloud`（`ttapi_gallery_wm_ghost.png`），视频播放期间每 5 秒温和换位（左上 → 中下 → 右上 → 中上循环），防固定裁剪白嫖。
+  - 对象托管在独立 Cloudflare R2 桶 `ttapi-gallery`（`https://gallery-cdn.ttapi.cloud`），目录规范：`case-library/`（官方首页/精选案例）、`community/public/`（用户公开发布作品）。前端用户文案不暴露 R2/CDN 等技术词。
+
+## 2. 即梦式两层分类契约
+- **一级频道 `channel`**（数据库存储值）：
+  - `video`（视频）
+  - `image`（图片）
+  - `drama`（漫剧 · 短剧）
+  - `digital_human`（数字人）
+  - `canvas`（工作流画布）
+  - *(查询专用聚合频道：`featured` = 精选推荐，返回全部公开作品按官方/精选/热度与最新综合排序)*
+- **二级题材标签 `tags`**（每件作品 0–3 个，单个 ≤ 16 字符）：
+  - 预设标签：`国风仙侠`、`动漫二次元`、`影视短剧`、`电商产品`、`商业广告`、`人像摄影`、`3D 潮玩`、`自媒体爆款`、`治愈风景`、`科幻赛博`、`海报设计`
+
+## 3. 数据库迁移契约
+文件：`backend/migrations/fork_202612292200_public_gallery.sql`
+- `gallery_items`：保存公开画廊作品元数据、来源追溯（`source_type`: `video_job` | `image_job` | `canvas_export` | `digital_asset` | `official`；`source_id`）、媒体与封面 URL、水印状态、分类/标签、脱敏作者名、点赞/复刻/举报计数；建立部分唯一索引 `(user_id, source_type, source_id)` WHERE `status IN ('processing', 'published', 'hidden_reported')` 防重复发布。
+- `gallery_guideline_acceptances`：记录 `(user_id PRIMARY KEY, version, accepted_at)`。
+- `gallery_likes`：记录 `(item_id, user_id, created_at)` 联合主键。
+- `gallery_reports`：记录 `(id, item_id, reporter_user_id, reason, detail, created_at)`，唯一约束 `(item_id, reporter_user_id)`。
+- `gallery_user_bans`：记录 `(user_id PRIMARY KEY, reason, banned_by, created_at)`。
+
+## 4. HTTP & CLI 接口契约
+### 公开接口（`/api/v1/gallery`，游客可读，可选识别登录态）
+- `GET /api/v1/gallery/items`
+  - Query: `channel` (`featured|all|video|image|drama|digital_human|canvas`), `tag`, `ratio` (`16:9|9:16|3:4|1:1`), `q`, `sort` (`featured|latest|popular`), `limit` (default 24, max 60), `offset`
+  - Response `{ code: 0, data: { items: GalleryItemDTO[], total: number, has_more: boolean, guideline_version: "v1" } }`
+  - 注：内置 14 条官方精选种子案例（指向 `https://gallery-cdn.ttapi.cloud/case-library/...`），与数据库社区作品合并呈现（数据库已有同 `public_id` 时以数据库记录为准），确保开箱即有丰富画廊内容。
+- `GET /api/v1/gallery/items/:public_id`
+- `POST /api/v1/gallery/items/:public_id/remix`（递增 `remix_count`）
+
+### 用户鉴权接口（`/api/v1/gallery`，需用户 JWT）
+- `GET /api/v1/gallery/me/status` → `{ guideline_accepted, accepted_version, current_version: "v1", banned, published_count }`
+- `GET /api/v1/gallery/me/items` → 当前用户已发布/已撤回/被隐藏的画廊作品列表
+- `POST /api/v1/gallery/publish`
+  - Body: `{ source_type, source_id, title, subtitle?, channel, tags?, prompt_public, accept_guidelines? }`
+  - 行为：校验用户未被禁言 → 校验准则已同意（若未同意且 `accept_guidelines=true` 则落库 `v1`，否则返回 `400 GALLERY_GUIDELINES_REQUIRED`）→ 校验源资产属于当前 `user_id` 且已完成生成 → 解析真实模型/画幅/时长/提示词与源媒体 URL → 当配置了画廊 R2 + 水印管线时压制 Web 版并烧录动态双层水印上传至 `ttapi-gallery`（`community/public/`），未配置外部 R2 时安全降级存储可访问媒体元数据 → 写入 `gallery_items`（`status='published'`）并返回 `GalleryItemDTO`。
+- `DELETE /api/v1/gallery/items/:public_id`（仅作者本人，置 `status='withdrawn'`）
+- `POST /api/v1/gallery/items/:public_id/like`（切换点赞，返回 `{ liked: bool, like_count: int }`）
+- `POST /api/v1/gallery/items/:public_id/report`（Body `{ reason, detail? }`，满 3 人自动置 `hidden_reported`，返回 `{ reported: true, hidden: bool }`）
+
+### 管理员接口（`/api/v1/admin/gallery`）
+- `GET /api/v1/admin/gallery/items`（支持 `status` 筛选）
+- `POST /api/v1/admin/gallery/items/:public_id/status`（`{ status?: "published"|"removed", is_featured?: bool }`）
+- `POST /api/v1/admin/gallery/users/:user_id/ban` & `DELETE /api/v1/admin/gallery/users/:user_id/ban`
+
+### CLI 路由与命令（`/api/v1/cli/v1/gallery` & `ttapi gallery`）
+- `GET /api/v1/cli/v1/gallery/items`（`AccountRead`）
+- `POST /api/v1/cli/v1/gallery/publish`（`CanvasWrite` / 或 `VideoCreate|ImageCreate` 对应权限，复用 `GalleryHandler.Publish`）
+- `DELETE /api/v1/cli/v1/gallery/items/:public_id`（撤回）
+- CLI 命令：`ttapi gallery list`、`ttapi gallery publish --source <type>:<id> --title ... --channel ... [--tag ...] [--hide-prompt] [--accept-guidelines]`、`ttapi gallery withdraw <public_id>`
+- 按 `AGENTS.md` 门禁：同步升级 CLI 版本号并通过 `bash cli/check-version-bump.sh` 与 `TestArchitectureGuard`。

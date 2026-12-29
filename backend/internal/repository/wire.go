@@ -91,6 +91,7 @@ var ProviderSet = wire.NewSet(
 	ProvideTeamWorkspaceRepository,
 	ProvideTeamBudgetAlertWorker,
 	wire.Bind(new(service.TeamWorkspaceStore), new(*TeamWorkspaceRepository)),
+	NewGalleryRepository,
 	NewCreativeCanvasRepository,
 	NewCanvasAudioAssetRepository,
 	ProvideCanvasAudioBlobStore,

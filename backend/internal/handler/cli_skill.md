@@ -2,7 +2,7 @@
 name: ttapi-creative
 description: 使用本机 ttapi CLI 登录 TTAPI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "15"
+  skill_revision: "16"
   min_cli_version: "2.2.3"
 ---
 
@@ -105,6 +105,8 @@ ttapi me --json
 | `audio` | `ttapi tts generate` 配音、`ttapi voice clone` 授权声纹、`ttapi bgm generate` 配乐 |
 | `canvas` | `ttapi canvas create` 建画布、编排，`export-ttcut` 导出可编辑工程，含 `storyboard.json`、`export.json` 最小模板 |
 | `tools` | CLI 2.2.11 起：先查 `ttapi tools quota --json`，免费抠图、局部修补、人脸修复和语音转写不扣余额或积分 |
+| `gallery` | CLI 2.4.0 起，`ttapi gallery list --channel featured` 浏览画廊，`ttapi gallery withdraw <public_id>` 撤回自己的作品。 |
+| 发布画廊 | 仅在用户明确同意公开后执行 `ttapi gallery publish --source video_job:<id> --title 标题 --channel video --tag 国风仙侠`。也支持 `image_job:<batch_id>:<custom_id>:<index>`、`canvas_export`、`digital_asset`。默认公开提示词，隐藏用 `--hide-prompt`。首次须本人确认准则后加 `--accept-guidelines`。 |
 | `library` | CLI 2.2.13 起：`ttapi library search` 搜索灵感与实测库，`show` 查看拆解，`fetch` 保存参考。第三方 Skill 先 `install --dry-run`，获准后再装 |
 | `characters` | `ttapi characters list` 查角色，`resolve` 核对授权与图序，生成时可重复传 `--character` |
 | `breakdown` | CLI 2.2.14 起：视频拆解与爆款复刻，先 `ttapi breakdown models`、`quote`，获准后 `analyze`，`clone` 预览分镜，确认后写画布 |

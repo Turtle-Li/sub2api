@@ -76,6 +76,7 @@ var forkRootRoutes = httproutes.Registry[RootScope]{
 	{Name: "shop", Register: func(s RootScope) {
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter, s.InternalDeps.Bridge())
 	}},
+	{Name: "gallery_public", Register: registerGalleryPublicRoutes},
 	{Name: "model_plaza_media", Register: registerModelPlazaMediaRoutes},
 	{Name: "fork_model_catalog", Register: registerForkModelCatalogRoutes},
 	{Name: "media_publish_admin", Register: registerMediaPublishAdminRoutes},
@@ -232,6 +233,24 @@ func registerForkStudioAgentRoutes(s UserScope) {
 	a.POST("/plain-key", s.Handlers.APIKey.StudioAgentEnsurePlainKey)
 	a.POST("/keys", s.Handlers.APIKey.StudioAgentManage)
 	a.DELETE("/keys/:id", s.Handlers.APIKey.StudioAgentManage)
+}
+
+func registerGalleryPublicRoutes(s RootScope) {
+	if s.Handlers == nil || s.Handlers.Gallery == nil {
+		return
+	}
+	h := s.Handlers.Gallery
+	g := s.V1.Group("/gallery")
+	if s.PanelRateLimiter != nil {
+		g.Use(s.PanelRateLimiter.PublicIP())
+	}
+	if s.OptionalJWTAuth != nil {
+		g.Use(gin.HandlerFunc(s.OptionalJWTAuth))
+	}
+	g.GET("/items", h.List)
+	g.GET("/items/:public_id", h.Detail)
+	g.GET("/media/:public_id/:file", h.Media)
+	g.POST("/items/:public_id/remix", h.Remix)
 }
 
 func registerModelPlazaMediaRoutes(s RootScope) {

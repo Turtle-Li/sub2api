@@ -64,6 +64,7 @@ func (s *renderServer) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/render", s.handleRender)
+	mux.HandleFunc("/gallery", s.handleGallery)
 	mux.HandleFunc("/analyze-audio", s.handleAnalyzeAudio)
 	return mux
 }

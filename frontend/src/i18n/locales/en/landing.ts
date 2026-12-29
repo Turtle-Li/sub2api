@@ -117,6 +117,7 @@ export default {
         pipeline: 'Pipeline',
         models: 'Models',
         cases: 'Showreel',
+        gallery: 'Gallery',
         library: 'Library',
         cli: 'AI CLI',
         team: 'Teams',
@@ -211,6 +212,34 @@ export default {
           cat: 'Industrial Product Film',
           title: 'Brushed Titanium Acoustics · Glass Atrium Orbit'
         }
+      },
+      caseLibrary: {
+        eyebrow: 'GALLERY · FEATURED SHOWCASE',
+        title: 'Real AI-Generated Cases',
+        desc: 'Spanning AI anime, short dramas, commerce TVCs, and creator reels—generated natively with audio. Click any card to play and remix its storyboard prompt.',
+        filterAria: 'Filter featured AI-generated cases by genre',
+        tabs: {
+          all: 'All',
+          story: 'Anime & Drama',
+          commerce: 'Commerce & Brand',
+          social: 'Creator'
+        },
+        enterGallery: 'Explore More in Gallery',
+        previewing: 'Previewing',
+        closeModal: 'Close case preview',
+        specResolution: 'Resolution',
+        specAudio: 'Audio',
+        specAudioYes: 'Native',
+        specSize: 'Size',
+        promptLabel: 'Timeline Storyboard Prompt',
+        copyPrompt: 'Copy prompt',
+        copied: 'Copied',
+        tryInStudio: 'Recreate in Studio',
+        prevCase: 'Previous',
+        nextCase: 'Next',
+        videoUnavailableTitle: 'Video temporarily unavailable',
+        videoUnavailableDesc: 'Playback could not be loaded over the current connection. Retry below or copy the storyboard prompt to recreate it in the studio.',
+        retryVideo: 'Retry video'
       },
       library: {
         eyebrow: 'INSPIRATION LIBRARY',

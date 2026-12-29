@@ -24,6 +24,12 @@
       :source="saveAssetSource"
       @close="saveAssetSource = null"
     />
+    <GalleryPublishModal
+      v-if="galleryPublishSource"
+      :open="true"
+      :source="galleryPublishSource"
+      @close="galleryPublishSource = null"
+    />
   </AppLayout>
 </template>
 <script setup lang="ts">
@@ -44,6 +50,8 @@ import { isSafeStudioOriginal, type StudioOriginal } from '@/features/image-stud
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
+import GalleryPublishModal from '@/features/gallery/GalleryPublishModal.vue'
+import type { GalleryPublishSource } from '@/api/gallery'
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
 import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
 import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
@@ -66,6 +74,7 @@ const canvasEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.creativeC
 const canvasDialogOpen = ref(false)
 const canvasPayload = shallowRef<AddToCanvasPayload | null>(null)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
+const galleryPublishSource = shallowRef<GalleryPublishSource | null>(null)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
 const characterHandoff = shallowRef<CharacterWorkbenchHandoff | null>(null)
 const libraryPromptSeed = shallowRef<{ text: string; key: number; force: boolean } | null>(null)
@@ -130,6 +139,19 @@ async function openSaveAsset(userId: number, original: StudioOriginal) {
   await nextTick()
 }
 
+async function openPublishGallery(userId: number, original: StudioOriginal) {
+  if (auth.user?.id !== userId) throw new Error('当前不能发布该作品到画廊。')
+  if (!isSafeStudioOriginal(original)) throw new Error('原图定位无效或已过期，无法发布到画廊。')
+  galleryPublishSource.value = {
+    sourceType: 'image_job',
+    sourceId: `${original.batchId}:${original.itemId}:${original.index}`,
+    mediaType: 'image',
+    defaultTitle: `生图作品 · 第 ${original.index + 1} 张`,
+    defaultChannel: 'image',
+  }
+  await nextTick()
+}
+
 function render() {
   const userId = auth.user?.id
   root?.render(userId ? createElement(Studio, {
@@ -147,6 +169,7 @@ function render() {
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
     onSaveAsset: (original: StudioOriginal) => openSaveAsset(userId, original),
+    onPublishGallery: (original: StudioOriginal) => openPublishGallery(userId, original),
   }) : null)
 }
 onMounted(() => {

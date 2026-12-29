@@ -34,6 +34,13 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	RegisterLibraryCommunityAdminRoutes(admin, h.LibraryCommunity)
+	if h.Gallery != nil {
+		g := admin.Group("/gallery", middleware.RequestBodyLimit(16<<10))
+		g.GET("/items", h.Gallery.AdminList)
+		g.POST("/items/:public_id/status", h.Gallery.Moderate)
+		g.POST("/users/:user_id/ban", h.Gallery.Ban)
+		g.DELETE("/users/:user_id/ban", h.Gallery.Ban)
+	}
 	registerForkAdminRoutes(AdminScope{Admin: admin, Handlers: h, StepUpAuth: stepUpAuth, ExtBridge: firstExtBridge(bridges)})
 	{
 		// 部署与运营合规确认

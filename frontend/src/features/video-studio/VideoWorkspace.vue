@@ -168,8 +168,8 @@
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas" :requested-mode="requestedMode" :external-mode-tabs="true"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @catalog-failed="reserveModeTabs = false" @mode-change="onComposerModeChange" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide" :digital-human-mode="activeComposerMode === 'digital_human'" :external-top-actions="true"
-      @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" @cloud-refresh="cloudRefreshKey += 1" />
+    <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :publish-gallery-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide" :digital-human-mode="activeComposerMode === 'digital_human'" :external-top-actions="true"
+      @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @publish-gallery="openPublishVideoGallery" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" @cloud-refresh="cloudRefreshKey += 1" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
@@ -185,6 +185,12 @@
       :source="saveAssetSource"
       @close="saveAssetSource = null"
     />
+    <GalleryPublishModal
+      v-if="galleryPublishSource"
+      :open="true"
+      :source="galleryPublishSource"
+      @close="galleryPublishSource = null"
+    />
   </div>
 </template>
 
@@ -197,6 +203,8 @@ import Icon from '@/components/icons/Icon.vue'
 import StudioCloudBadge from '@/features/studio-ui/StudioCloudBadge.vue'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import SaveAsPersistentAssetModal, { type QuickSavePersistentSource } from '@/components/digital-assets/SaveAsPersistentAssetModal.vue'
+import GalleryPublishModal from '@/features/gallery/GalleryPublishModal.vue'
+import type { GalleryPublishSource } from '@/api/gallery'
 import { isCanvasUuid } from '@/features/creative-canvas/document'
 import {
   acknowledgeCanvasBatchQueueEntry,
@@ -205,7 +213,7 @@ import {
 } from '@/features/creative-canvas/handoff'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import { clearImage, pendingImage } from '@/features/video-studio/source'
-import { isDigitalHumanVideoModel, videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
+import { isDigitalHumanVideoId, isDigitalHumanVideoModel, videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { parseCanvasDraftQuery, stripCanvasDraftQuery, verifyCanvasDraft, type CanvasDraftState, type CanvasRouteRef } from './canvasDraft'
 import { isConfirmedVideoJobStatus, selectMonotonicStatus } from './jobState'
@@ -222,12 +230,30 @@ const router = useRouter()
 const desktop = useMediaQuery('(min-width: 821px)')
 const mobile = computed(() => !desktop.value)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
+const galleryPublishSource = shallowRef<GalleryPublishSource | null>(null)
 function openSaveVideoAsset(job: VideoJob) {
   if (job.status !== 'completed') return
   saveAssetSource.value = {
     source_kind: 'video_studio',
     source_id: job.id,
     title: `${videoModelDisplayName(job.model, modelLabels.value)} 视频作品`,
+  }
+}
+function openPublishVideoGallery(job: VideoJob) {
+  if (job.status !== 'completed') return
+  const modelLabel = videoModelDisplayName(job.model, modelLabels.value)
+  const isDigitalHuman = isDigitalHumanVideoId(job.id)
+  const rawParams = job.parameters as Record<string, unknown> | undefined
+  const rawPrompt = typeof rawParams?.prompt === 'string' ? rawParams.prompt : ''
+  galleryPublishSource.value = {
+    sourceType: 'video_job',
+    sourceId: job.id,
+    mediaType: 'video',
+    defaultTitle: `${modelLabel} 视频作品`,
+    defaultChannel: isDigitalHuman ? 'digital_human' : 'video',
+    model: modelLabel,
+    durationMs: job.actual_duration_ms || (job.seconds ? job.seconds * 1000 : undefined),
+    promptPreview: rawPrompt || undefined,
   }
 }
 const railStorageKey = 'sub2:video-studio:rail-collapsed'

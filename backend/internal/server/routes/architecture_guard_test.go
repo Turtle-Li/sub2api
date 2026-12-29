@@ -185,6 +185,7 @@ func TestArchitectureGuardCLIRoutesRegistered(t *testing.T) {
 	h.AudioStudio = &handler.AudioStudioHandler{}
 	h.MediaTools = &handler.MediaToolsHandler{}
 	h.VideoBreakdown = &handler.VideoBreakdownHandler{}
+	h.Gallery = &handler.GalleryHandler{}
 	h.Library = &handler.LibraryHandler{}
 	h.TeamWorkspace = &handler.TeamWorkspaceHandler{}
 	RegisterCLIRoutes(r, r.Group("/api/v1"), h, mcpRouteNext, nil, nil, nil, nil, cfg, nil)

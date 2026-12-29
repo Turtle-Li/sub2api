@@ -992,6 +992,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
     { path: '/media-tools', label: t('nav.mediaTools'), icon: MediaToolsIcon, hideInSimpleMode: true },
     { path: '/assets', label: '个人数字资产', icon: CreativeCanvasIcon, hideInSimpleMode: true },
+    { path: '/gallery', label: t('gallery.title'), icon: LibraryGalleryIcon, hideInSimpleMode: true },
     { path: '/library', label: '灵感与实测库', icon: LibraryGalleryIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     ...channelNavItems(),
@@ -1038,6 +1039,7 @@ function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
     itemPath === '/creative-canvas' ||
     itemPath === '/media-tools' ||
     itemPath === '/assets' ||
+    itemPath === '/gallery' ||
     itemPath === '/library'
   ) {
     return 'studio'
@@ -1079,6 +1081,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
     '/creative-canvas': ['画布', 'Canvas'],
     '/media-tools': ['工具', 'Tools'],
     '/assets': ['资产', 'Assets'],
+    '/gallery': ['画廊', 'Gallery'],
     '/library': ['灵感', 'Library'],
     '/batch-image': ['批量', 'Batch'],
     '/usage': ['用量', 'Usage'],

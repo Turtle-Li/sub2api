@@ -59,6 +59,11 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 }
 
 func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, cfg *config.Config) {
+	if h.Gallery != nil {
+		gallery := g.Group("/gallery", middleware.RequireCLIScope(useraccess.CanvasWrite), middleware.RequestBodyLimit(16<<10))
+		gallery.POST("/publish", h.Gallery.Publish)
+		gallery.DELETE("/items/:public_id", h.Gallery.Withdraw)
+	}
 	board := h.CreativeCanvas
 	c := g.Group("/canvases", middleware.RequireCLIScope(useraccess.CanvasWrite))
 	c.POST("", board.Create)
@@ -164,6 +169,9 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 }
 func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config) {
 	account := g.Group("", middleware.RequireCLIScope(useraccess.AccountRead))
+	if h.Gallery != nil {
+		account.GET("/gallery/items", h.Gallery.List)
+	}
 	if h.Library != nil {
 		library := account.Group("/library")
 		library.GET("/meta", h.Library.Meta)

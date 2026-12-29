@@ -116,6 +116,10 @@ sub2api-src/
 │   ├── 4i. 视频拆解与爆款复刻（Video Breakdown & Viral Clone）
 │   │     ├── Core：backend/internal/{config/video_breakdown.go,service/video_breakdown_*.go,handler/video_breakdown.go,server/routes/{video_breakdown,cli}.go}；独立计算 Worker，不新增 DB 迁移
 │   │     └── CLI 2.2.14：cli/internal/commands/breakdown.go，ttapi guide --topic breakdown（在线/离线 Skill revision 13）
+│   ├── 4k. 公开画廊（Gallery，/gallery），契约见 docs/features/PUBLIC_GALLERY_V1.md
+│   │     ├── Core 入口在 backend/internal/server/routes/{fork_routes,user,admin,cli}.go，业务实现见 backend/internal/{handler,service,repository}/gallery*.go，迁移见 backend/migrations/fork_202612292200_public_gallery.sql
+│   │     ├── 公开副本由 backend/internal/canvasrender/gallery.go 和 backend/cmd/media-render/gallery.go 处理
+│   │     └── CLI 2.4.0 在 cli/internal/commands/gallery.go 提供 ttapi gallery list / publish / withdraw，在线与内置 Skill 同步到 revision 16
 │   └── 4f. Digital Assets 资产库（`asset://`）与统一 IP 角色卡（`character_card`，`da_cc_`）、MediaCloud 留存清理与媒体活动观测；全站三大创作工作台（生图/视频/数字人）统一升级 Studio V2 视觉规范（见 `DESIGN.md` 与 `frontend/src/styles/studio-workbench.css`）
 │         ├── Core：backend/internal/server/routes/{team_workspace,cli,gateway,image_studio,video_studio,audio_studio,creative_canvas}.go（三端统一 `/characters`、`/characters/resolve`、`/:public_id/character-bundle`、`ExpandCharacters` 服务端角色展开 + 1 跳透明 `asset://` 穿透二次鉴权 + 稳定逻辑指纹）, handler/{digital_asset*,character_generation,character_media,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,digital_asset_character_card,character_resolve,creative_canvas_character,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,creative_canvas,media_cloud,media_activity_repo}.go（画布版本升至 `CanvasCharacterVersion = 5`，兼容 v1–v4）
 │         ├── 核心表：digital_assets（含 `character_card` 类型与 `idx_digital_assets_character_card_handle` 索引，迁移 `fork_202612272330_character_cards.sql`）, digital_asset_items, digital_asset_shares, user_digital_asset_policies, media_activity_logs（按月分区）, media_activity_hourly
@@ -183,6 +187,14 @@ sub2api-src/
 ### 4j. 前端持久布局与导航
 
 `frontend/src/App.vue` 按 `composables/useAppShellHost.ts` 选择布局。已登录的显式认证路由与内嵌模型广场复用 `components/layout/PersistentAppShell.vue`。公开页、独立授权及支付页、团队加入页和桌面控制台自行管理布局。视图保留原有 `AppLayout`，有宿主时仅同步 `compact` 并渲染插槽。
+
+### 4k. 公开画廊（`/gallery`）
+
+- `/api/v1/gallery` 的公开列表、详情、媒体和复刻计数使用 PublicIP 限流与可选 JWT。游客只能看到已发布作品。首次加载补齐 14 个官方案例，保留同一 public_id 的已有记录。用户登录后可查发布资格和本人作品，发布、撤回、点赞或举报。管理员通过 `/api/v1/admin/gallery` 管理作品状态与发布封禁。用户和管理员路由的请求体上限为 16 KiB。
+- CLI 在 `/api/v1/cli/v1/gallery` 下用 AccountRead 读取列表，用 CanvasWrite 发布和撤回，写请求体上限为 16 KiB。发布前须确认用户同意公开，默认公开提示词，`--hide-prompt` 可隐藏。首次接受当前版本准则后才能发布。不同用户的举报数达到阈值后自动隐藏作品。
+- 仅发布本人已生成的 `video_job`、`image_job`、`canvas_export` 和可追溯生成来源的个人 `digital_asset`。批量图片支持 `<batch_id>:<custom_id>:<index>` 精确选图，序号从 0 开始。撤回和下架只清理社区副本，保留私有原片与官方素材。
+- `GALLERY_ENABLED` 默认开启，准则版本为 `v1`，举报阈值为 3，水印模式为 `dynamic_dual`。默认公开地址为 `https://gallery-cdn.ttapi.cloud`，独立 R2 桶为 `ttapi-gallery`。通过运行环境配置 R2 账户或端点及访问凭据，两项凭据均禁止输出到 JSON。单机开发完全不配置 R2 时使用本机用户缓存目录下的 `ttapi/gallery`。配置不全或转码失败时拒绝发布。
+- 复用 `gateway.canvas_export` 的渲染配置。远端 `POST /gallery?kind=video|image` 用 HMAC 校验时间、媒体类型和内容摘要，只传媒体字节。视频主水印固定，副水印每 5 秒换位，图片只加主水印。公开链路禁止返回私有原片、对象键或预签名 URL。
 
 ## 三、「改什么必须同步检查什么」防踩坑联动矩阵
 

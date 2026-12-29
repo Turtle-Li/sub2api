@@ -1080,6 +1080,7 @@ var ProviderSet = wire.NewSet(
 	NewMCPOAuthService,
 	NewCLIOAuthService,
 	NewMediaToolsService,
+	NewGalleryService,
 	NewLibraryService,
 	NewLibraryCommunityService,
 	NewMediaActivityRecorder,

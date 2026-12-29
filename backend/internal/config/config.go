@@ -117,6 +117,7 @@ type Config struct {
 	ImageUpscale            ImageUpscaleConfig            `mapstructure:"image_upscale"`
 	MediaTools              MediaToolsConfig              `mapstructure:"media_tools"`
 	VideoBreakdown          VideoBreakdownConfig          `mapstructure:"video_breakdown" json:"-"`
+	Gallery                 GalleryConfig                 `mapstructure:"gallery"`
 	Library                 LibraryConfig                 `mapstructure:"library"`
 	DigitalHuman            DigitalHumanConfig            `mapstructure:"digital_human"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
@@ -426,6 +427,19 @@ const ImageUpscaleAliyunHostAgentSocket = "/run/sub2api-upscale-vault/aliyun/pub
 
 // ImageUpscaleColabHostAgentSocket is the fixed socket for the scheduler token.
 const ImageUpscaleColabHostAgentSocket = "/run/sub2api-upscale-vault/colab/public.sock"
+
+type GalleryConfig struct {
+	Enabled             bool   `mapstructure:"enabled"`
+	PublicBaseURL       string `mapstructure:"public_base_url"`
+	R2AccountID         string `mapstructure:"r2_account_id"`
+	R2Endpoint          string `mapstructure:"r2_endpoint"`
+	R2Bucket            string `mapstructure:"r2_bucket"`
+	R2AccessKeyID       string `mapstructure:"r2_access_key_id" json:"-"`
+	R2SecretAccessKey   string `mapstructure:"r2_secret_access_key" json:"-"`
+	ReportHideThreshold int    `mapstructure:"report_hide_threshold"`
+	GuidelineVersion    string `mapstructure:"guideline_version"`
+	WatermarkMode       string `mapstructure:"watermark_mode"`
+}
 
 type LibraryConfig struct {
 	RecommendAPIURL string `mapstructure:"recommend_api_url" json:"-"`
@@ -2926,6 +2940,17 @@ func setDefaults() {
 	viper.SetDefault("batch_image.delivery_cdn_base_url", "")
 	viper.SetDefault("batch_image.delivery_cdn_auth_key", "")
 	viper.SetDefault("batch_image.delivery_cdn_expire_offset_seconds", 0)
+	viper.SetDefault("gallery.enabled", true)
+	viper.SetDefault("gallery.public_base_url", "https://gallery-cdn.ttapi.cloud")
+	viper.SetDefault("gallery.r2_account_id", "")
+	viper.SetDefault("gallery.r2_endpoint", "")
+	viper.SetDefault("gallery.r2_bucket", "ttapi-gallery")
+	viper.SetDefault("gallery.r2_access_key_id", "")
+	viper.SetDefault("gallery.r2_secret_access_key", "")
+	viper.SetDefault("gallery.report_hide_threshold", 3)
+	viper.SetDefault("gallery.guideline_version", "v1")
+	viper.SetDefault("gallery.watermark_mode", "dynamic_dual")
+
 	viper.SetDefault("library.enabled", false)
 	viper.SetDefault("library.catalog_base_url", "")
 	viper.SetDefault("library.media_base_url", "")

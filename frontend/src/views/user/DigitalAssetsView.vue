@@ -389,6 +389,15 @@
                 素材 ({{ asset.items?.length ?? 0 }})
               </button>
               <button
+                v-if="canPublishAssetToGallery(asset)"
+                type="button"
+                class="btn btn-secondary btn-xs"
+                :data-test="`publish-gallery-asset-btn-${asset.id}`"
+                @click="openPublishAssetGallery(asset)"
+              >
+                发布到画廊
+              </button>
+              <button
                 type="button"
                 class="btn btn-secondary btn-xs"
                 :data-test="`share-asset-btn-${asset.id}`"
@@ -529,6 +538,15 @@
                         >
                           查看来源
                         </RouterLink>
+                        <button
+                          v-if="item.source_kind === 'video_studio' || item.source_kind === 'batch_image'"
+                          type="button"
+                          class="btn btn-secondary btn-xs"
+                          :data-test="`publish-gallery-ephemeral-btn-${item.source_id}`"
+                          @click="openPublishEphemeralGallery(item)"
+                        >
+                          发布到画廊
+                        </button>
                         <button
                           v-if="item.can_promote"
                           type="button"
@@ -828,6 +846,12 @@
       @deleted="onCharacterDeleted"
       @launch="launchCharacterToWorkbench"
     />
+    <GalleryPublishModal
+      v-if="galleryPublishSource"
+      :open="true"
+      :source="galleryPublishSource"
+      @close="galleryPublishSource = null"
+    />
   </AppLayout>
 </template>
 
@@ -843,6 +867,8 @@ import DigitalAssetFilesModal from '@/components/digital-assets/DigitalAssetFile
 import DigitalAssetThumbnail from '@/components/digital-assets/DigitalAssetThumbnail.vue'
 import CharacterCastStudio from '@/features/character-cards/CharacterCastStudio.vue'
 import CharacterCardDrawer from '@/features/character-cards/CharacterCardDrawer.vue'
+import GalleryPublishModal from '@/features/gallery/GalleryPublishModal.vue'
+import type { GalleryPublishSource } from '@/api/gallery'
 import { saveCharacterWorkbenchHandoff, type CharacterHandoffTarget } from '@/features/character-cards/handoff'
 import '@/features/character-cards/characterStudio.css'
 import { buildAssetReferenceURI, digitalAssetAPI, formatStorageBytes, formatStorageMB } from '@/api/digitalAsset'
@@ -866,6 +892,52 @@ const route = useRoute()
 const router = useRouter()
 
 const spaceTier = ref<'characters' | 'persistent' | 'ephemeral'>('persistent')
+const galleryPublishSource = ref<GalleryPublishSource | null>(null)
+
+function canPublishAssetToGallery(asset: DigitalAsset): boolean {
+  if (asset.owner_space !== 'personal' || asset.status !== 'ready') return false
+  const promotedFrom = typeof asset.spec?.promoted_from === 'string' ? asset.spec.promoted_from : ''
+  if (promotedFrom !== 'video_studio' && promotedFrom !== 'batch_image') return false
+  const firstMime = asset.items?.[0]?.mime_type || ''
+  return firstMime.startsWith('video/') || firstMime.startsWith('image/')
+}
+
+function openPublishAssetGallery(asset: DigitalAsset) {
+  if (!canPublishAssetToGallery(asset)) return
+  const firstMime = asset.items?.[0]?.mime_type || ''
+  const isImage = firstMime.startsWith('image/')
+  galleryPublishSource.value = {
+    sourceType: 'digital_asset',
+    sourceId: asset.id,
+    mediaType: isImage ? 'image' : 'video',
+    defaultTitle: asset.name || '我的作品',
+    defaultChannel: isImage ? 'image' : 'video',
+  }
+}
+
+function openPublishEphemeralGallery(item: EphemeralCloudMediaItem) {
+  if (item.source_kind === 'video_studio') {
+    galleryPublishSource.value = {
+      sourceType: 'video_job',
+      sourceId: item.source_id,
+      mediaType: 'video',
+      defaultTitle: item.title || '视频作品',
+      defaultChannel: 'video',
+    }
+    return
+  }
+  if (item.source_kind === 'batch_image') {
+    const sourceId = item.source_item_id ? `${item.source_id}:${item.source_item_id}:0` : item.source_id
+    galleryPublishSource.value = {
+      sourceType: 'image_job',
+      sourceId,
+      mediaType: 'image',
+      defaultTitle: item.title || '生图作品',
+      defaultChannel: 'image',
+    }
+  }
+}
+
 const loading = ref(true)
 const activeType = ref<DigitalAssetType | ''>('')
 const searchQuery = ref('')

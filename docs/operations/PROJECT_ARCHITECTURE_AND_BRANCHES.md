@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 本地前向迁移（2026-12-30，待发布）为 `backend/migrations/fork_202612292200_public_gallery.sql`，新增公开画廊 5 张表（`gallery_items`、`gallery_likes`、`gallery_reports`、`gallery_guideline_acceptances`、`gallery_user_bans`）及防重/筛选/举报索引，用于支撑 `/gallery` 公开画廊、官方案例种子、四大工作台与 CLI 2.4.0 一键公开发布（独立 R2 桶 `ttapi-gallery` 动态双层水印副本，不修改历史迁移或私有媒体表）。
+
 Core 本地前向迁移（2026-12-29，未发布）为 `backend/migrations/fork_202612291430_library_community_and_collections.sql`，新增灵感库云端收藏夹、可分享合集及社区 Skill 审核托管 5 张表（`library_user_favorites`、`library_collections`、`library_collection_items`、`library_community_skills`、`library_community_skill_files`），含 GitHub 双库去重部分唯一索引 `uq_library_community_skills_active_github_repo` 与原创 5 MiB 字节上限检查约束；不修改历史迁移或官方静态目录。
 
 Core 本地前向迁移（2026-12-28，未发布）为 `backend/migrations/fork_202612281330_trim_usage_logs_indexes_notx.sql`，逐条并发删除 6 个用量日志索引。[恢复 SQL 和上游分叉清单](USAGE_LOGS_INDEX_TRIM_20261228.md)单独保存在运维文档中。

@@ -117,6 +117,7 @@ export default {
         pipeline: '全流程',
         models: '模型系列',
         cases: '作品案例',
+        gallery: '画廊',
         library: '灵感实测库',
         cli: 'AI CLI',
         team: '团队协作',
@@ -211,6 +212,34 @@ export default {
           cat: '工业产品广告',
           title: '拉丝钛金属耳机 · 逆光玻璃中庭'
         }
+      },
+      caseLibrary: {
+        eyebrow: 'GALLERY · 精选作品画廊',
+        title: '真实生成案例',
+        desc: '覆盖 AI 漫剧、真人短剧、商业电商与自媒体创意，均由平台模型原生直出并附带音轨，点击任意作品即可播放并复刻同款脚本。',
+        filterAria: '按题材筛选首页真实生成案例',
+        tabs: {
+          all: '全部',
+          story: '漫剧 · 短剧',
+          commerce: '商业 · 电商',
+          social: '自媒体'
+        },
+        enterGallery: '进入画廊，探索更多',
+        previewing: '预览中',
+        closeModal: '关闭案例预览',
+        specResolution: '分辨率',
+        specAudio: '原生音轨',
+        specAudioYes: '含原声',
+        specSize: '体积',
+        promptLabel: '完整时间轴分镜脚本',
+        copyPrompt: '复制脚本',
+        copied: '已复制',
+        tryInStudio: '前往工坊制作同款',
+        prevCase: '上一个',
+        nextCase: '下一个',
+        videoUnavailableTitle: '视频暂时无法加载',
+        videoUnavailableDesc: '当前网络加载受阻，可点击下方重试，或直接复制完整分镜脚本前往工坊复刻。',
+        retryVideo: '重新加载视频'
       },
       library: {
         eyebrow: 'INSPIRATION LIBRARY',
