@@ -48,7 +48,7 @@ export interface DuplicateCheck {
   canonical_repo: string
   canonical_skill_key: string
   install_cmd: string
-  source?: 'official' | 'community'
+  source?: 'official' | 'official_excluded' | 'community'
   existing_id?: string
   message?: string
 }

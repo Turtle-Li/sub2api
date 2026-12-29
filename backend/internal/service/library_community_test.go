@@ -133,7 +133,23 @@ func TestLibraryCommunityOfficialAndUniqueRace(t *testing.T) {
 	})
 	d, err = s.CheckDuplicate(t.Context(), "other/Repo", "", "")
 	require.NoError(t, err)
+	require.Equal(t, "official_excluded", d.Source)
 	require.Equal(t, "skill:excluded", d.ExistingID)
+
+	// Built-in official catalog_skills_excluded.json integration check.
+	exRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(exRoot, "_curated"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(exRoot, "_curated", "catalog_skills.json"), []byte(`{"items":[]}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(exRoot, "_curated", "catalog_skills_excluded.json"), []byte(`{"items":[{"slug":"superdesign","name":"superdesign","repo":"superdesigndev/superdesign","exclude_reason":"仓库已归档不再维护","alternative_guidance":"改用 impeccable"}]}`), 0600))
+	officialWithEx := NewLibraryService(&config.Config{Library: config.LibraryConfig{Enabled: true, LocalDir: exRoot}})
+	sEx := NewLibraryCommunityService(libraryCheckRepo{}, officialWithEx)
+	d, err = sEx.CheckDuplicate(t.Context(), "https://github.com/superdesigndev/superdesign.git", "", "")
+	require.NoError(t, err)
+	require.True(t, d.Duplicate)
+	require.Equal(t, "official_excluded", d.Source)
+	require.Equal(t, "excluded:superdesign", d.ExistingID)
+	require.Contains(t, d.Message, "仓库已归档不再维护")
+	require.Contains(t, d.Message, "改用 impeccable")
 	for _, repo := range []libraryCheckRepo{{duplicate: "cskill:gh-1234567890"}, {conflict: true}} {
 		s = NewLibraryCommunityService(repo, nil)
 		_, err = s.SaveSkill(t.Context(), 1, "", LibraryCommunityInput{SourceType: "github", Repo: "org/new", Title: "New"})

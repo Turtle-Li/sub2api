@@ -255,47 +255,74 @@ func addOfficialSkill(index map[string]string, item LibraryItem) {
 	}
 }
 
-func (s *LibraryCommunityService) officialMatch(ctx context.Context, check LibraryCommunityCheck) (string, error) {
+func (s *LibraryCommunityService) officialMatch(ctx context.Context, check LibraryCommunityCheck) (id, source, message string, err error) {
 	s.mu.Lock()
-	if s.official != nil && time.Now().After(s.expires) {
-		index := make(map[string]string)
-		for page := 1; ; page++ {
-			p, err := s.official.ListItems(ctx, LibraryQuery{Tab: "skills", Page: page, PageSize: 100})
-			if err != nil {
-				s.mu.Unlock()
-				return "", err
-			}
-			for _, item := range p.Items {
-				addOfficialSkill(index, item)
-			}
-			if !p.HasMore {
-				break
-			}
+	needRefresh := s.official != nil && s.official.Enabled() && time.Now().After(s.expires)
+	cachedIndex := s.index
+	lookup := s.excluded
+	s.mu.Unlock()
+
+	if needRefresh {
+		items, catErr := s.official.catalog(ctx, "skills")
+		if catErr != nil {
+			return "", "", "", catErr
 		}
+		index := make(map[string]string, len(items)*2)
+		for _, item := range items {
+			addOfficialSkill(index, item)
+		}
+		s.mu.Lock()
 		s.index = index
 		s.expires = time.Now().Add(time.Minute)
+		cachedIndex = index
+		s.mu.Unlock()
 	}
-	id, lookup := s.index[check.InstallCmd], s.excluded
-	s.mu.Unlock()
-	if id == "" && lookup != nil {
-		return lookup(ctx, check.Repo, check.SkillKey)
+
+	if existing := cachedIndex[check.InstallCmd]; existing != "" {
+		return existing, "official", "官方实测库已收录该 Skill，请直接查看官方条目", nil
 	}
-	return id, nil
+	if lookup != nil {
+		exID, exErr := lookup(ctx, check.Repo, check.SkillKey)
+		if exErr != nil {
+			return "", "", "", exErr
+		}
+		if exID != "" {
+			return exID, "official_excluded", "官方实测排除清单已标记该 Skill，暂不接受社区重复投稿", nil
+		}
+	}
+	if s.official != nil && s.official.Enabled() {
+		ex, exErr := s.official.LookupExcludedSkill(ctx, check.Repo)
+		if exErr == nil && ex == nil && check.SkillKey != "" {
+			if candidate, candErr := s.official.LookupExcludedSkill(ctx, check.SkillKey); candErr == nil && candidate != nil {
+				if candidate.Repo == "" || librarySkillKey(candidate.Repo) == check.Repo {
+					ex = candidate
+				}
+			}
+		}
+		if ex != nil {
+			msg := "官方实测已排除该仓库（" + ex.Slug + "）：" + ex.ExcludeReason
+			if ex.AlternativeGuidance != "" {
+				msg += "；替代建议：" + ex.AlternativeGuidance
+			}
+			return "excluded:" + ex.Slug, "official_excluded", msg, nil
+		}
+	}
+	return "", "", "", nil
 }
 func (s *LibraryCommunityService) CheckDuplicate(ctx context.Context, raw, key, exclude string) (*LibraryCommunityCheck, error) {
 	d, err := NormalizeLibraryGitHub(raw, key)
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.officialMatch(ctx, d)
+	id, source, message, err := s.officialMatch(ctx, d)
 	if err != nil {
 		return nil, err
 	}
 	if id != "" {
 		d.Duplicate = true
-		d.Source = "official"
+		d.Source = source
 		d.ExistingID = id
-		d.Message = "官方实测库已收录该 Skill，请直接查看官方条目"
+		d.Message = message
 		return &d, nil
 	}
 	id, err = s.repo.Duplicate(ctx, d.Repo, d.SkillKey, exclude)

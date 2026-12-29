@@ -26,16 +26,40 @@
           </button>
         </nav>
 
-        <button
-          type="button"
-          class="lib-cli-trigger"
-          :class="{ 'is-open': cliBarOpen }"
-          title="查看或复制 ttapi library CLI 命令"
-          @click="cliBarOpen = !cliBarOpen"
-        >
-          <span class="lib-cli-prompt">&gt;_</span>
-          <span>CLI</span>
-        </button>
+        <div class="lib-topbar-actions">
+          <button
+            type="button"
+            class="lib-cli-trigger"
+            :class="{ 'is-open': collectionsOpen }"
+            data-test="library-collections-toggle"
+            title="管理我的云端收藏夹与灵感合集分享"
+            @click="collectionsOpen = true"
+          >
+            <span>我的合集</span>
+            <b v-if="pendingLocalMigrationCount > 0" class="lib-migrate-dot">{{ pendingLocalMigrationCount }}</b>
+          </button>
+          <button
+            type="button"
+            class="lib-cli-trigger"
+            :class="{ 'is-open': communityOpen }"
+            :aria-pressed="communityOpen"
+            data-test="library-community-toggle"
+            title="浏览社区审核通过的 Skill 或提交原创/GitHub Skill"
+            @click="communityOpen = !communityOpen"
+          >
+            <span>社区 Skill</span>
+          </button>
+          <button
+            type="button"
+            class="lib-cli-trigger"
+            :class="{ 'is-open': cliBarOpen }"
+            title="查看或复制 ttapi library CLI 命令"
+            @click="cliBarOpen = !cliBarOpen"
+          >
+            <span class="lib-cli-prompt">&gt;_</span>
+            <span>CLI</span>
+          </button>
+        </div>
       </div>
 
       <!-- Collapsible CLI Quick Command Strip -->
@@ -53,8 +77,11 @@
         </div>
       </section>
 
+      <!-- Community Skills Section (strictly isolated from official curated catalog) -->
+      <LibraryCommunitySection v-if="communityOpen" data-test="library-community-section" />
+
       <!-- Disabled / Unconfigured Graceful State -->
-      <section v-if="!metaLoading && meta && !meta.enabled" class="lib-empty-panel">
+      <section v-else-if="!metaLoading && meta && !meta.enabled" class="lib-empty-panel">
         <h2>灵感与实测库尚未开启</h2>
         <p>
           当前环境未启用素材库服务。请在服务端配置 <code>LIBRARY_ENABLED=true</code> 及目录/媒体存储地址后刷新页面。
@@ -1251,6 +1278,11 @@
         </button>
         <button type="button" @click="clearCompare">清空对比</button>
       </div>
+      <LibraryCollectionsDrawer
+        :open="collectionsOpen"
+        :item-id="detailOpen ? activeDetailId : undefined"
+        @close="collectionsOpen = false"
+      />
       <LibraryCompareBoard
         v-if="boardOpen && picked.length && !detailOpen"
         :items="picked"
@@ -1313,6 +1345,8 @@ import LibraryLiveTile from '@/features/library/LibraryLiveTile.vue'
 import LibraryDetailModal from '@/features/library/LibraryDetailModal.vue'
 import LibraryCompareBoard from '@/features/library/LibraryCompareBoard.vue'
 import LibraryExcludedBanner from '@/features/library/LibraryExcludedBanner.vue'
+import LibraryCollectionsDrawer from '@/features/library/LibraryCollectionsDrawer.vue'
+import LibraryCommunitySection from '@/features/library/LibraryCommunitySection.vue'
 import { stageLibraryWorkbenchHandoff } from '@/features/library/handoff'
 import {
   adPreviewVideo,
@@ -1621,8 +1655,19 @@ function ensureMediaPreconnect(candidateUrl?: string) {
   }
 }
 
-// Personal favorites shelf (localStorage scoped per user + cross-page hydration)
-const { favoriteIds, isFavorite, toggleFavorite } = useLibraryFavorites()
+// Personal favorites shelf (cloud-synced with localStorage migration + cross-page hydration)
+const { favoriteIds, isFavorite, toggleFavorite, pendingLocalMigrationCount } = useLibraryFavorites()
+const collectionsOpen = ref(false)
+const communityOpen = ref(false)
+watch(
+  () => route.query.community,
+  (id) => {
+    if (typeof id === 'string' && id.startsWith('cskill:')) {
+      communityOpen.value = true
+    }
+  },
+  { immediate: true },
+)
 const favoritesOnly = ref(false)
 const favoritesHydrating = ref(false)
 const hydratedFavoriteMap = ref<Record<string, LibraryItem>>({})
@@ -2150,7 +2195,15 @@ function resetChannelFilters() {
 }
 
 function switchTab(nextTab: LibraryTab) {
-  if (activeTab.value === nextTab) return
+  const wasCommunity = communityOpen.value
+  communityOpen.value = false
+  if (activeTab.value === nextTab && !wasCommunity) return
+  if (activeTab.value === nextTab && wasCommunity) {
+    if (route.query.community) {
+      syncUrl()
+    }
+    return
+  }
   exitAISearchResults()
   filterOpen.value = false
   favoritesOnly.value = false
@@ -2385,7 +2438,7 @@ function handleGlobalKeydown(event: KeyboardEvent) {
       return
     }
   }
-  if (event.key === '/' && !detailOpen.value && !boardOpen.value) {
+  if (event.key === '/' && !detailOpen.value && !boardOpen.value && !collectionsOpen.value && !communityOpen.value) {
     const target = event.target as HTMLElement | null
     const tag = target?.tagName?.toLowerCase()
     if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return
@@ -2718,6 +2771,28 @@ onBeforeUnmount(() => {
 .lib-channel-count.is-empty {
   visibility: hidden;
   opacity: 0;
+}
+
+.lib-topbar-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lib-migrate-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e88d16;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .lib-cli-trigger {

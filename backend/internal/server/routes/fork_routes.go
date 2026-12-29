@@ -155,7 +155,11 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 			return
 		}
 		h := s.Handlers.LibraryCommunity
-		group := s.V1.Group("/library", s.PanelRateLimiter.PublicIP(), middleware.BackendModeUserGuard(s.SettingService))
+		group := s.V1.Group("/library")
+		if s.PanelRateLimiter != nil {
+			group.Use(s.PanelRateLimiter.PublicIP())
+		}
+		group.Use(middleware.BackendModeUserGuard(s.SettingService))
 		group.GET("/collections/share/:code", h.Share)
 		group.GET("/community-skills/preview/:token", h.Preview)
 		group.GET("/community-skills/preview/:token/files/:fileId", h.PreviewFile)

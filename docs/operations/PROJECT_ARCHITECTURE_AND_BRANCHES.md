@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 本地前向迁移（2026-12-29，未发布）为 `backend/migrations/fork_202612291430_library_community_and_collections.sql`，新增灵感库云端收藏夹、可分享合集及社区 Skill 审核托管 5 张表（`library_user_favorites`、`library_collections`、`library_collection_items`、`library_community_skills`、`library_community_skill_files`），含 GitHub 双库去重部分唯一索引 `uq_library_community_skills_active_github_repo` 与原创 5 MiB 字节上限检查约束；不修改历史迁移或官方静态目录。
+
 Core 本地前向迁移（2026-12-28，未发布）为 `backend/migrations/fork_202612281330_trim_usage_logs_indexes_notx.sql`，逐条并发删除 6 个用量日志索引。[恢复 SQL 和上游分叉清单](USAGE_LOGS_INDEX_TRIM_20261228.md)单独保存在运维文档中。
 
 Core 本地前向迁移（2026-12-28，未发布）`backend/migrations/fork_202612281400_wallet_hold_components.sql` 新增个人冻结构成、默认关闭的单行开关和单语句钱包版本标记，不回填历史冻结，不修改迁移 245。

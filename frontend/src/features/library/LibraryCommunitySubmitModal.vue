@@ -37,7 +37,7 @@
               <code class="block rounded-lg bg-gray-100 p-3 dark:bg-dark-800">{{ check.install_cmd }}</code>
               <p v-if="check.duplicate" class="text-amber-800 dark:text-amber-300">
                 {{ check.message }}
-                <RouterLink v-if="check.existing_id" :to="libraryItemLocation(check.existing_id)" class="underline" @click="close">查看已有条目</RouterLink>
+                <RouterLink v-if="check.existing_id && check.source !== 'official_excluded'" :to="libraryItemLocation(check.existing_id)" class="underline" @click="close">查看已有条目</RouterLink>
               </p>
               <p v-else class="text-green-700 dark:text-green-300">未发现重复条目</p>
             </template>
