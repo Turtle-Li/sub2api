@@ -145,6 +145,7 @@ type Proposal struct {
 	BatchID, Diff, Reason              string            `json:",omitempty"`
 	RetailTiers                        []string          `json:",omitempty"`
 	LadderTiers                        []string          `json:",omitempty"`
+	RequiredLadderCuts                 []string          `json:",omitempty"` // model:tier#group, proven against a newly available higher tier
 	PureArchive                        bool              `json:",omitempty"`
 	Remediated                         bool              `json:",omitempty"`
 	Deferred                           bool              `json:",omitempty"`

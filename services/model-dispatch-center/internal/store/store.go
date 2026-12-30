@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -166,6 +167,31 @@ func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
 	return err
 }
 
+// The SQLite clock is per tier, while a reprice reason is per group. A
+// discretionary edit in even one group keeps the entire tier on cooldown.
+func exemptRetailTier(p plugin.Proposal, tier string) bool {
+	if p.Domain != "video.cc" || p.Risk != plugin.L2 || p.Mode == "l1" {
+		return false
+	}
+	found := false
+	for key, reason := range p.RepriceReasons {
+		if !strings.HasPrefix(key, tier+"#") {
+			continue
+		}
+		found = true
+		switch reason {
+		case "degraded_to_request", "floor_guard":
+		case "per_sec_recovered", "ladder":
+			if !slices.Contains(p.RequiredLadderCuts, key) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return found
+}
+
 // retailCooldown reads every affected tier, including ladder edits without a
 // matching observation. Core may identify a decrease not marked locally.
 func retailCooldown(tx *sql.Tx, p plugin.Proposal, now time.Time, coreDecrease bool) (drop, change time.Duration, err error) {
@@ -180,6 +206,11 @@ func retailCooldown(tx *sql.Tx, p plugin.Proposal, now time.Time, coreDecrease b
 	}
 	for _, tier := range p.LadderTiers {
 		tiers[tier] = true
+	}
+	for tier := range tiers {
+		if exemptRetailTier(p, tier) {
+			delete(tiers, tier)
+		}
 	}
 	if len(tiers) == 0 {
 		return 0, 0, nil
@@ -392,17 +423,23 @@ func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time, delistedA
 				return e
 			}
 		}
-		for _, tier := range p.LadderTiers {
-			res, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=? WHERE source=? AND tier=?", now.Unix(), now.Unix(), p.Domain, tier)
+		// A linked high tier can have no observation of its own. Start
+		// its change clock without recording a fictitious price cut.
+		linked := slices.Clone(p.LadderTiers)
+		for key, reason := range p.RepriceReasons {
+			if tier, _, ok := strings.Cut(key, "#"); ok && reason == "ladder_lift" && !slices.Contains(linked, tier) {
+				linked = append(linked, tier)
+			}
+		}
+		for _, tier := range linked {
+			lower := slices.Contains(p.LadderTiers, tier)
+			res, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), lower, now.Unix(), p.Domain, tier)
 			if e != nil {
 				return e
 			}
 			if n, _ := res.RowsAffected(); n == 0 {
-				if _, e := tx.Exec(`INSERT OR IGNORE INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,last_change,last_drop) VALUES(?,?,?,?,0,0,0,?,?)`,
-					p.Domain, "tier:"+tier, tier, "", now.Unix(), now.Unix()); e != nil {
-					return e
-				}
-				if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=? WHERE source=? AND tier=?", now.Unix(), now.Unix(), p.Domain, tier); e != nil {
+				if _, e := tx.Exec(`INSERT OR IGNORE INTO sku_stability_state(source,sku,tier,fingerprint,streak,first_stable,last_seen,last_change,last_drop) VALUES(?,?,?,?,0,0,0,?,CASE WHEN ? THEN ? ELSE 0 END)`,
+					p.Domain, "tier:"+tier, tier, "", now.Unix(), lower, now.Unix()); e != nil {
 					return e
 				}
 			}

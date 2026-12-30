@@ -27,7 +27,7 @@ func (v *Plugin) StripOptionalDecreases(p plugin.Proposal, cur plugin.MainCatalo
 	for i := range alt.Observations {
 		alt.Observations[i].Lower = false
 	}
-	alt.RetailTiers, alt.LadderTiers, alt.RepriceReasons = nil, nil, nil
+	alt.RetailTiers, alt.LadderTiers, alt.RepriceReasons, alt.RequiredLadderCuts = nil, nil, nil, nil
 	stripped := false
 	for i := range z.Updates {
 		u := &z.Updates[i]
@@ -40,7 +40,7 @@ func (v *Plugin) StripOptionalDecreases(p plugin.Proposal, cur plugin.MainCatalo
 		for _, res := range z.Model.Res {
 			reason := p.RepriceReasons[reasonKey(u.ID, z.Model.ID+":"+res)]
 			reasons[res] = reason
-			if !optionalDecrease(reason) || len(u.Tiers) == 0 {
+			if !optionalDecrease(reason) || len(u.Tiers) == 0 || slices.Contains(p.RequiredLadderCuts, reasonKey(u.ID, z.Model.ID+":"+res)) {
 				continue
 			}
 			prev, next := priceAt(old, b.Model, res), priceAt(u.Tiers, z.Model, res)

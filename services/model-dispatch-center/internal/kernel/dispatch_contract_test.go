@@ -90,7 +90,7 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
-		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"480p", "720p", "1080p", "4k"}, "ratios": []string{"16:9"}}}
+		data = map[string]any{"video_cc": map[string]any{"origins": []string{"https://api.meaicc.com"}, "protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1"}, "materials": []string{"all", "nv"}, "min_seconds_bound": 1, "max_seconds_bound": 120, "resolutions": []string{"480p", "720p", "1080p", "4k"}, "ratios": []string{"16:9"}}}
 	case "/v1/chat/completions":
 		s.ai++
 		if s.mode == "preserve-ramp" {

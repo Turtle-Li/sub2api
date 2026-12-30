@@ -128,42 +128,81 @@ func tierRank(res string) int {
 	}
 }
 
-// Allow an L2-approved expansion to step down an existing lower-resolution tier
-// when keeping its old price would tie or invert a newly added higher tier.
-func isTierLadderCorrection(action string, old, next ccModelSpec, before, after map[string]float64, key string) bool {
-	if action != "upsert_model" || old.ID == "" || old.ID != next.ID || before[key] <= 0 || after[key] <= 0 || after[key] >= before[key] {
-		return false
+// Evaluate both cards against the same live supply. A missing target route
+// cannot be repaired by changing the retail price. Only previously saleable
+// durations count as a loss, but the replacement must cover the entire spec.
+func dispatchTierFloor(current *registrySnapshot, before, after ccTariff, res string, skus []ccSKU, factor float64) (covered, recovery bool) {
+	old, next := before.spec, after.spec
+	before.factor, after.factor = factor, factor
+	ratios := next.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
 	}
-	hasNewTier := false
-	for _, r := range next.Resolutions {
-		if !slices.Contains(old.Resolutions, r) {
-			hasNewTier = true
-			break
-		}
-	}
-	if !hasNewTier {
-		return false
-	}
-	res, suffix := key, ""
-	if base, ok := strings.CutSuffix(key, ":base"); ok {
-		res, suffix = base, ":base"
-	} else if base, ok := strings.CutSuffix(key, ":step"); ok {
-		res, suffix = base, ":step"
-	}
-	lowRank := tierRank(res)
-	if lowRank == 0 || !slices.Contains(old.Resolutions, res) {
-		return false
-	}
-	for _, hi := range next.Resolutions {
-		if tierRank(hi) <= lowRank {
+	for _, video := range []bool{false, true} {
+		if video && (next.MaxReferenceVideos == 0 || legacyNVOnlyTier(current, next.ID, res)) {
 			continue
 		}
-		hiVal := after[hi+suffix]
-		if hiVal > 0 && before[key] >= hiVal && after[key] < hiVal {
-			return true
+		for sec := next.MinSeconds; sec <= next.MaxSeconds; sec++ {
+			_, _, _, _, sale, valid := after.resolveUserCharge(res, sec, next.MinSeconds, video)
+			if !valid {
+				return false, false
+			}
+			for _, ratio := range ratios {
+				best := dispatchBestCost(skus, res, ratio, video, sec)
+				if best <= 0 || !meetsCCMarginFloor(best, sale, CCVideoMinMarkupFloor) {
+					return false, false
+				}
+				if !recovery && sec >= old.MinSeconds && sec <= old.MaxSeconds && (!video || old.MaxReferenceVideos > 0) && (len(old.Ratios) == 0 || slices.Contains(old.Ratios, ratio)) {
+					_, _, _, _, prev, ok := before.resolveUserCharge(res, sec, old.MinSeconds, video)
+					recovery = !ok || !meetsCCMarginFloor(best, prev, CCVideoMinMarkupFloor)
+				}
+			}
 		}
 	}
-	return false
+	return true, recovery
+}
+
+func dispatchBestCost(skus []ccSKU, res, ratio string, video bool, sec int) int64 {
+	var best int64
+	for _, x := range skus {
+		if (x.Status == "active" || x.Status == "canary") && x.matchesCanvas(res, ratio, video) {
+			if cost := x.costUnits(sec); cost > 0 && (best == 0 || cost < best) {
+				best = cost
+			}
+		}
+	}
+	return best
+}
+
+// Compare complete curves, including shape changes. A tie on a brand new
+// tier still requires L2 but retains the ordinary expansion cooldown.
+func isTierLadderCorrection(action string, before, after ccTariff, res string) (correction, required bool) {
+	old, next := before.spec, after.spec
+	if action != "upsert_model" || old.ID == "" || old.ID != next.ID || !slices.Contains(old.Resolutions, res) || tierRank(res) == 0 {
+		return false, false
+	}
+	for _, hi := range next.Resolutions {
+		if tierRank(hi) <= tierRank(res) || slices.Contains(old.Resolutions, hi) {
+			continue
+		}
+		_, restored := old.ArchivedResolutions[hi]
+		for sec := next.MinSeconds; sec <= next.MaxSeconds; sec++ {
+			_, _, _, _, high, okH := after.resolveUserCharge(hi, sec, next.MinSeconds, false)
+			_, _, _, _, low, okL := after.resolveUserCharge(res, sec, next.MinSeconds, false)
+			if !okH || !okL || low >= high {
+				return false, false
+			}
+			if sec < old.MinSeconds || sec > old.MaxSeconds {
+				continue
+			}
+			_, _, _, _, prev, ok := before.resolveUserCharge(res, sec, old.MinSeconds, false)
+			if ok && prev >= high {
+				correction = true
+				required = required || restored || prev > high
+			}
+		}
+	}
+	return correction, required
 }
 
 // Write transactions lock the pointer before the lease. A missing token is

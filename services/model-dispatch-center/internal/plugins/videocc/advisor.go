@@ -33,7 +33,15 @@ type pricingSKUDetail struct {
 	Material string `json:"material"`
 }
 
+type pricingSiblingTier struct {
+	Resolution    string            `json:"resolution"`
+	CurrentTariff pricingTierOutput `json:"current_tariff"`
+	CurrentMin    int               `json:"current_min_seconds"`
+	SamplePrices  map[string]string `json:"sample_prices"`
+}
+
 type pricingAdvisorRequest struct {
+	SiblingTiers     []pricingSiblingTier      `json:"sibling_tiers"`
 	ModelID          string                    `json:"model_id"`
 	MinSeconds       int                       `json:"min_seconds"`
 	MaxSeconds       int                       `json:"max_seconds"`
@@ -103,6 +111,7 @@ func normalizeMoneyN(raw string) (N, bool) {
 }
 
 type pricingGroup struct {
+	lifts   map[string]Price
 	current map[string]Price
 	reasons map[string]string
 }
@@ -127,6 +136,19 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 	samples := sampleSeconds(m.Min, m.Max)
 	for _, res := range orderedAll {
 		if !slices.Contains(targetRes, res) {
+			seen := map[Price]bool{}
+			for _, g := range groups {
+				cur := g.current[res]
+				if !cur.Valid() || seen[cur] {
+					continue
+				}
+				seen[cur] = true
+				sibling := pricingSiblingTier{Resolution: res, CurrentTariff: priceToOutput(res, cur), CurrentMin: cur.Min, SamplePrices: map[string]string{}}
+				for _, sec := range samples {
+					sibling.SamplePrices[fmt.Sprintf("%ds", sec)] = cur.atRat(sec).FloatString(2)
+				}
+				req.SiblingTiers = append(req.SiblingTiers, sibling)
+			}
 			continue
 		}
 		tier := tierPayload(z, res, b)
@@ -149,6 +171,9 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		for _, g := range groups {
 			if reason := g.reasons[res]; reason != "" {
 				tIn.RepriceReason = reason
+				if lift, ok := g.lifts[res]; ok {
+					tIn.BaselineTariff = priceToOutput(res, lift)
+				}
 				if cur := g.current[res]; cur.Valid() {
 					co := priceToOutput(res, cur)
 					tIn.CurrentTariff, tIn.CurrentMin = &co, cur.Min
@@ -212,7 +237,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		"   - base_plus_second: set per_sec=\"\", base (>0), step (>0). User pays base + (s - min_seconds) * step.",
 		"   - hybrid_ramp: set per_sec (>0), base (>0), step (>0) with step < per_sec. User pays min(per_sec * s, base + (s - min_seconds) * step) — linear per-second for short clips, gentle monotonic ramp after crossover, never flat-capped.",
 		"Require a true hybrid crossover in (min_seconds,max_seconds]: 0 < step < per_sec, base > per_sec * min_seconds and base + (max_seconds-min_seconds)*step < per_sec * max_seconds.",
-		"4. Higher resolution must stay strictly more expensive than lower resolution at every second.",
+		"4. Use all read-only sibling_tiers and their sample_prices. Keep 480p < 720p < 1080p < 4k strictly increasing at EVERY second across all groups. Return only requested tiers, never sibling_tiers.",
 		"5. Round all prices to 2 decimal places (CNY). Keep summary concise in Simplified Chinese (<= 100 chars).",
 	}, "\n")
 
@@ -278,6 +303,9 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 				return pricingAdvice{}, fmt.Errorf("tier %s exceeds ceiling at %ds", res, s)
 			}
 			for _, g := range groups {
+				if g.reasons[res] == "ladder_lift" && sale.Cmp(g.current[res].atRat(s)) < 0 {
+					return pricingAdvice{}, fmt.Errorf("tier %s ladder lift decreased price at %ds", res, s)
+				}
 				if optionalDecrease(g.reasons[res]) && s >= b.Model.Min && s <= b.Model.Max && sale.Cmp(g.current[res].atRat(s)) > 0 {
 					return pricingAdvice{}, fmt.Errorf("tier %s optimization increased price at %ds", res, s)
 				}
