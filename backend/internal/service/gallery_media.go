@@ -364,9 +364,9 @@ func galleryDownloadFilename(item GalleryItem) string {
 			break
 		}
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || (r >= 0x4e00 && r <= 0x9fa5) {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		} else {
-			b.WriteByte('_')
+			_ = b.WriteByte('_')
 		}
 		count++
 	}
@@ -413,7 +413,8 @@ func (s *GalleryService) OpenDownload(ctx context.Context, publicID string, view
 	if err != nil || target.Host == "" || target.User != nil || !strings.EqualFold(target.Host, base.Host) || target.Scheme != base.Scheme {
 		return nil, "", "", 0, ErrGalleryUnavailable
 	}
-	if target.Scheme != "https" && !(target.Scheme == "http" && (target.Hostname() == "127.0.0.1" || target.Hostname() == "localhost")) {
+	isLocalHTTP := target.Scheme == "http" && (target.Hostname() == "127.0.0.1" || target.Hostname() == "localhost")
+	if target.Scheme != "https" && !isLocalHTTP {
 		return nil, "", "", 0, ErrGalleryUnavailable
 	}
 	basePrefix := strings.TrimRight(base.Path, "/") + "/"
