@@ -48,8 +48,8 @@ sub2api-src/
 │   ├── 2a. 账号池、代理固定出口、加权随机调度、定时测试与 Paid Fallback
 │   │     ├── 后端：backend/internal/handler/admin/{account_*,account_pool,group,channel,proxy_*,paid_fallback,scheduled_test}_handler.go, service/{account_*,scheduler_*,paid_fallback*,proxy_*,token_refresh*}.go, repository/fixed_egress_proxy_guard.go
 │   │     └── 前端：frontend/src/views/admin/{AccountsView,GroupsView,ChannelsView,ProxiesView}.vue
-│   ├── 2b. ModelTrace（LM Detector 指纹检测、严重偏移自动暂停与冷却二次复核恢复）
-│   │     ├── 后端：backend/internal/pkg/{lmdetector/,modeltrace/}, handler/admin/modeltrace_handler.go, service/modeltrace_*.go
+│   ├── 2b. ModelTrace（LM Detector 指纹检测、外部/本地探针、严重偏移自动暂停与冷却二次复核恢复）
+│   │     ├── 后端：backend/internal/pkg/{lmdetector/,modeltrace/}, handler/admin/modeltrace_handler.go, service/modeltrace_*.go（外部探针四路由受 `modeltrace.external_probe` 全局 scoped key 权限保护，持久化键 `modeltrace_external_monitors`，上限 100 target / target 内 10 model / 每模型 5 条历史）
 │   │     └── 前端：frontend/src/views/admin/ModelTraceView.vue
 │   └── 2c. 模型调度中心 & 独立公开模型广场（/api/v1/catalog & /api/v1/model-plaza & /model-plaza/series/:slug）
 │         ├── Core 侧：backend/internal/server/routes/fork_routes.go, middleware/dispatch.go, handler/{dispatch,media_publish_fork,fork_model_catalog,model_plaza*,admin/ops_dispatch_handler}.go, service/{dispatch_*,ops_dispatch_service,model_plaza_*}.go

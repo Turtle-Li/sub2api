@@ -108,3 +108,56 @@ func (h *ModelTraceHandler) ProbeModel(c *gin.Context) {
 	}
 	c.JSON(http.StatusAccepted, task)
 }
+
+// GetExternalChallenges GET /admin/modeltrace/external/challenges
+func (h *ModelTraceHandler) GetExternalChallenges(c *gin.Context) {
+	count := 0
+	if raw := c.Query("count"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 3 {
+			response.BadRequest(c, "count must be between 1 and 3")
+			return
+		}
+		count = parsed
+	}
+	result, err := h.modelTraceSvc.GenerateExternalChallenges(c.Request.Context(), count)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// AnalyzeExternalProbe POST /admin/modeltrace/external/analyze
+func (h *ModelTraceHandler) AnalyzeExternalProbe(c *gin.Context) {
+	var req service.ModelTraceExternalAnalyzeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	result, err := h.modelTraceSvc.AnalyzeExternalProbe(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// ListExternalMonitors GET /admin/modeltrace/external/monitors
+func (h *ModelTraceHandler) ListExternalMonitors(c *gin.Context) {
+	monitors, err := h.modelTraceSvc.ListExternalMonitors(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"monitors": monitors})
+}
+
+// DeleteExternalMonitor DELETE /admin/modeltrace/external/monitors/:target_key
+func (h *ModelTraceHandler) DeleteExternalMonitor(c *gin.Context) {
+	if err := h.modelTraceSvc.DeleteExternalMonitor(c.Request.Context(), c.Param("target_key")); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
+}

@@ -62,3 +62,35 @@ func TestGalleryAutoLikePermissionIsExact(t *testing.T) {
 		t.Fatal("empty policy must not grant gallery auto-like access")
 	}
 }
+
+func TestModelTraceExternalProbePermissionIsExact(t *testing.T) {
+	p := Policy{GlobalPermissions: []string{"modeltrace.external_probe"}}
+	for _, route := range []struct {
+		method string
+		path   string
+	}{
+		{method: "GET", path: "/api/v1/admin/modeltrace/external/challenges"},
+		{method: "POST", path: "/api/v1/admin/modeltrace/external/analyze"},
+		{method: "GET", path: "/api/v1/admin/modeltrace/external/monitors"},
+		{method: "DELETE", path: "/api/v1/admin/modeltrace/external/monitors/:target_key"},
+	} {
+		if !RouteAllowed(p, route.method, route.path) {
+			t.Fatalf("external probe permission must grant %s %s", route.method, route.path)
+		}
+	}
+	for _, route := range []struct {
+		method string
+		path   string
+	}{
+		{method: "GET", path: "/api/v1/admin/modeltrace/monitors"},
+		{method: "GET", path: "/api/v1/admin/modeltrace/global-config"},
+		{method: "POST", path: "/api/v1/admin/modeltrace/accounts/1/models/run"},
+	} {
+		if RouteAllowed(p, route.method, route.path) {
+			t.Fatalf("external probe permission must not grant unrelated %s %s", route.method, route.path)
+		}
+	}
+	if RouteAllowed(Policy{}, "GET", "/api/v1/admin/modeltrace/external/challenges") {
+		t.Fatal("empty policy must not grant external probe access")
+	}
+}

@@ -74,3 +74,52 @@ func TestModelTracePolicyHTTPConfiguration(t *testing.T) {
 	require.NoError(t, response.Body.Close())
 	require.True(t, svc.GetGlobalConfig(context.Background()).PauseOnMismatch)
 }
+
+func TestModelTraceExternalHTTPEndpoints(t *testing.T) {
+	svc := service.NewModelTraceService(nil, &modelTraceHTTPSettings{}, nil, nil)
+	t.Cleanup(svc.Stop)
+	handler := NewModelTraceHandler(svc)
+	router := gin.New()
+	router.GET("/external/challenges", handler.GetExternalChallenges)
+	router.POST("/external/analyze", handler.AnalyzeExternalProbe)
+	router.GET("/external/monitors", handler.ListExternalMonitors)
+	router.DELETE("/external/monitors/:target_key", handler.DeleteExternalMonitor)
+
+	request := httptest.NewRequest(http.MethodGet, "/external/challenges?count=0", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+
+	request = httptest.NewRequest(http.MethodGet, "/external/challenges?count=1", nil)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	request = httptest.NewRequest(http.MethodPost, "/external/analyze", strings.NewReader(`{"target_id":"mac-1","account_label":"local","expected_model":"gpt-6-astra","notify":false,"outputs":[{"expected_count":0,"text":""}]}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	request = httptest.NewRequest(http.MethodPost, "/external/analyze", strings.NewReader(`{"target_id":"mac-1","account_label":"local","expected_model":"gpt-6-astra","notify":true,"outputs":[{"expected_count":0,"text":""}]}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	request = httptest.NewRequest(http.MethodGet, "/external/monitors", nil)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Contains(t, recorder.Body.String(), `"mac-1"`)
+
+	request = httptest.NewRequest(http.MethodDelete, "/external/monitors/mac-1", nil)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	request = httptest.NewRequest(http.MethodDelete, "/external/monitors/missing", nil)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+}

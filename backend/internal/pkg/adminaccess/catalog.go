@@ -88,6 +88,7 @@ var definitions = []permissionDefinition{
 	{Permission{"ops.alerts.read", "读取全站告警规则与事件", "监控", "global"}, []string{"GET /ops/alert-rules", "GET /ops/alert-events", "GET /ops/alert-events/:id"}},
 	{Permission{"ops.alerts.write", "修改告警规则、状态与静默", "监控", "global"}, []string{"POST /ops/alert-rules", "PUT /ops/alert-rules/:id", "DELETE /ops/alert-rules/:id", "PUT /ops/alert-events/:id/status", "POST /ops/alert-silences"}},
 	{Permission{"gallery.auto_like", "画廊内部机器人自动点赞（候选读取、受控加赞与单品回滚）", "内容", "global"}, []string{"GET /gallery/auto-like/candidates", "GET /gallery/auto-like/summary", "POST /gallery/items/:public_id/seed-like", "DELETE /gallery/items/:public_id/seed-like"}},
+	{Permission{"modeltrace.external_probe", "外部/本地账号模型指纹挑战获取与分析上报", "监控", "global"}, []string{"GET /modeltrace/external/challenges", "POST /modeltrace/external/analyze", "GET /modeltrace/external/monitors", "DELETE /modeltrace/external/monitors/:target_key"}},
 	{Permission{"system.read", "读取系统版本与可更新版本", "系统", "global"}, []string{"GET /system/version", "GET /system/check-updates", "GET /system/rollback-versions"}},
 }
 

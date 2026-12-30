@@ -145,5 +145,27 @@ suspected uncalibrated degradation (`partial` unexpected model). Switching
 detectors does not resume accounts already paused. See
 `MODELTRACE_ALERTS_20261021.md` for the policy and cooldown details.
 
+## External / local probe API
+
+Administrators may use the external probe endpoints to fetch up to three LM
+Detector challenges, submit sanitized completion outputs, and inspect or delete
+bounded per-target history.
+
+- `GET /api/v1/admin/modeltrace/external/challenges`
+- `POST /api/v1/admin/modeltrace/external/analyze`
+- `GET /api/v1/admin/modeltrace/external/monitors`
+- `DELETE /api/v1/admin/modeltrace/external/monitors/:target_key`
+
+Analysis never stores raw completion text. Persistent submissions use the existing Feishu transport
+and the same calibrated mismatch, unhealthy-streak, cooldown, and recovery
+policy as local ModelTrace probes. `notify: false` is a dry run and does not
+write monitor state or send notifications. Storage is capped at 100 targets,
+10 expected models per target, and five historical records per model.
+
+Scoped administrator API keys require the global permission
+`modeltrace.external_probe` (`外部/本地账号模型指纹挑战获取与分析上报`) for
+these four routes. The permission does not grant the existing account-based
+ModelTrace monitor or global-config routes.
+
 Submission and deployment are separate from implementation. No live account
 probe or production deployment is part of local validation.

@@ -226,6 +226,10 @@ func registerModelTraceRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		// Model IDs may contain slashes (for example vendor/gpt-4o); keep them
 		// in the query string so Gin does not split the route path.
 		mt.POST("/accounts/:id/models/run", h.Admin.ModelTrace.ProbeModel)
+		mt.GET("/external/challenges", h.Admin.ModelTrace.GetExternalChallenges)
+		mt.POST("/external/analyze", h.Admin.ModelTrace.AnalyzeExternalProbe)
+		mt.GET("/external/monitors", h.Admin.ModelTrace.ListExternalMonitors)
+		mt.DELETE("/external/monitors/:target_key", h.Admin.ModelTrace.DeleteExternalMonitor)
 	}
 }
 

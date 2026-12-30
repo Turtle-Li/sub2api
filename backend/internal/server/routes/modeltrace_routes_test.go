@@ -39,6 +39,10 @@ func TestModelTraceRoutesRequireAdminAuthentication(t *testing.T) {
 		{http.MethodPut, "/api/v1/admin/modeltrace/accounts/123"},
 		{http.MethodDelete, "/api/v1/admin/modeltrace/accounts/123"},
 		{http.MethodPost, "/api/v1/admin/modeltrace/accounts/123/models/gpt-5.4/run"},
+		{http.MethodGet, "/api/v1/admin/modeltrace/external/challenges"},
+		{http.MethodPost, "/api/v1/admin/modeltrace/external/analyze"},
+		{http.MethodGet, "/api/v1/admin/modeltrace/external/monitors"},
+		{http.MethodDelete, "/api/v1/admin/modeltrace/external/monitors/demo"},
 	} {
 		for _, tc := range []struct {
 			name       string

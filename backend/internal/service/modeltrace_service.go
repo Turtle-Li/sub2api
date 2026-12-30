@@ -144,7 +144,8 @@ type ModelTraceService struct {
 	stopOnce     sync.Once
 	accountLocks sync.Map // accountID -> chan struct{}, cancellation-aware probe serialization
 	slots        chan struct{}
-	configLocks  sync.Map // serializes short config/result writes, not upstream requests
+	configLocks  sync.Map   // serializes short config/result writes, not upstream requests
+	externalMu   sync.Mutex // serializes external monitor state transitions
 	runMu        sync.Mutex
 	location     *time.Location
 	nowFunc      func() time.Time
