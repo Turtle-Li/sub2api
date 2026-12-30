@@ -148,6 +148,10 @@ describe('VideoStudioView live QA regressions', () => {
     expect(wrapper.get('.mp-trigger-price-main').text()).toContain('0.29')
     expect(wrapper.get('.vs-price strong').text()).not.toContain('报价不可用')
     expect(wrapper.get('.vs-price strong').text()).toContain('6.09')
+    const slider = wrapper.get('input[aria-label="请求时长"]').element as HTMLInputElement
+    expect(slider.min).toBe('21')
+    expect(slider.max).toBe('22')
+    expect(wrapper.get('[data-test="vs-duration-narrowed-hint"]').text()).toContain('21–22 秒')
     wrapper.unmount()
   })
 

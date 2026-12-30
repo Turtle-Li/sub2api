@@ -246,6 +246,9 @@
                 >{{ mark.value }}s</button>
               </div>
             </div>
+            <p v-if="durationNarrowedHint" class="vs-hint" role="note" data-test="vs-duration-narrowed-hint">
+              {{ durationNarrowedHint }}
+            </p>
           </div>
           <div v-if="model?.sizes?.length" class="vs-size-row" :class="{ 'is-single': isAspectOnlyModel }">
             <div v-if="!isAspectOnlyModel" class="vs-field wb-field">
@@ -723,7 +726,38 @@ function secondsOptions(m: VideoModel) {
   return Array.from({ length: bounds.max - bounds.min + 1 }, (_, i) => bounds.min + i)
 }
 
-const activeBounds = computed(() => model.value ? durationBounds(model.value) : null)
+const rawBounds = computed(() => model.value ? durationBounds(model.value) : null)
+const pricedBounds = computed(() => {
+  const m = model.value
+  const raw = rawBounds.value
+  if (!m || !raw || !catalogVerified.value || !isCCVideoModel(m)) return null
+  const priced = pricedSecondsForSize(m, size.value, hasReferenceVideo.value)
+    .filter(s => s >= raw.min && s <= raw.max)
+  if (!priced.length) return null
+  const min = priced[0]
+  const max = priced[priced.length - 1]
+  return { min, max, narrowed: min > raw.min || max < raw.max, priced }
+})
+const activeBounds = computed(() => {
+  if (pricedBounds.value) return { min: pricedBounds.value.min, max: pricedBounds.value.max }
+  return rawBounds.value
+})
+const durationNarrowedHint = computed(() => {
+  const pb = pricedBounds.value
+  if (!pb || !pb.narrowed) return ''
+  return pb.min === pb.max
+    ? `当前清晰度受上游通道限制，暂仅支持 ${pb.min} 秒。`
+    : `当前清晰度受上游通道限制，暂仅支持 ${pb.min}–${pb.max} 秒。`
+})
+watch(pricedBounds, (pb) => {
+  if (!pb || !pb.priced.length) return
+  if (!pb.priced.includes(seconds.value)) {
+    seconds.value = pb.priced.reduce(
+      (best, cur) => (Math.abs(cur - seconds.value) < Math.abs(best - seconds.value) ? cur : best),
+      pb.priced[0],
+    )
+  }
+})
 const eligible = computed(() => models.value.some(m => m.id === model.value?.id))
 const availability = computed(() =>
   catalogAuthError.value === 401
