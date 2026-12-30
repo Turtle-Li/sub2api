@@ -23,11 +23,11 @@ const (
 	modelTraceSeverityMinor  = "minor"
 	modelTraceSeveritySevere = "severe"
 
-	modelTraceRecoveryFollowUpChecks         = 2
-	modelTraceRecoveryConfirmTarget          = 1 + modelTraceRecoveryFollowUpChecks
-	modelTraceRecoveryConfirmInterval        = 15 * time.Minute
-	modelTraceInconclusiveRecoveryRetryDelay = time.Hour
-	modelTraceMaxDisplayAccountNameRunes     = 80
+	modelTraceRecoveryFollowUpChecks     = 2
+	modelTraceRecoveryConfirmTarget      = 1 + modelTraceRecoveryFollowUpChecks
+	modelTraceRecoveryConfirmInterval    = 15 * time.Minute
+	modelTraceResumeWriteRetryDelay      = time.Hour
+	modelTraceMaxDisplayAccountNameRunes = 80
 )
 
 type ModelTraceAlertState struct {
@@ -326,6 +326,54 @@ func modelTraceSampleCounts(record *ModelTraceRecord) (valid int, total int) {
 	return valid, total
 }
 
+func modelTraceIsSevereSuspectedDegradation(record *ModelTraceRecord, kind string) bool {
+	if record == nil || kind != modelTraceAlertKindSuspectedDegradation {
+		return false
+	}
+	return modelTraceMismatchSeverity(record.ExpectedModel, record.DetectedModel) == modelTraceSeveritySevere
+}
+
+func modelTraceHasIncompleteProbeSamples(record *ModelTraceRecord) bool {
+	if record == nil {
+		return false
+	}
+	if strings.TrimSpace(record.Error) != "" {
+		return true
+	}
+	for _, req := range record.Requests {
+		if strings.TrimSpace(req.Error) != "" || !req.ValidSample {
+			return true
+		}
+	}
+	return false
+}
+
+func modelTraceUnhealthyShouldPause(record *ModelTraceRecord, kind string, streak int) bool {
+	if record == nil || kind == "" {
+		return false
+	}
+	if modelTraceIsSevereSuspectedDegradation(record, kind) {
+		return true
+	}
+	if streak < modelTraceConsecutiveFailureThreshold {
+		return false
+	}
+	if kind == modelTraceAlertKindProbeError {
+		return true
+	}
+	// Minor adjacent-version uncalibrated drift pauses after consecutive rounds only
+	// when requests are actually failing/incomplete (e.g. stream_incomplete), not when
+	// probe_count was intentionally configured below 3 with all samples healthy.
+	return modelTraceHasIncompleteProbeSamples(record)
+}
+
+func modelTraceUnhealthyShouldAct(record *ModelTraceRecord, kind string, streak int) bool {
+	if kind == "" {
+		return false
+	}
+	return modelTraceIsSevereSuspectedDegradation(record, kind) || streak >= modelTraceConsecutiveFailureThreshold
+}
+
 func modelTracePrimaryError(record *ModelTraceRecord) string {
 	if record == nil {
 		return ""
@@ -360,9 +408,14 @@ func (s *ModelTraceService) hasOtherSevereModel(accountCfg *ModelTraceAccountCon
 		if modelID == currentModelID || model == nil || model.Latest == nil {
 			continue
 		}
+		if model.Latest.TestedAt.Before(pausedAt) {
+			continue
+		}
 		if model.Latest.MatchStatus == "mismatch" &&
-			model.Latest.MismatchSeverity == modelTraceSeveritySevere &&
-			!model.Latest.TestedAt.Before(pausedAt) {
+			model.Latest.MismatchSeverity == modelTraceSeveritySevere {
+			return true
+		}
+		if model.Latest.MatchStatus == "inconclusive" && model.Latest.AccountPaused {
 			return true
 		}
 	}
@@ -431,7 +484,7 @@ func (s *ModelTraceService) applyAutoRecoveryIfEligible(
 		record.ActionError = "Could not resume account scheduling"
 		ap.RecoveryConfirmations = target - 1
 		ap.RecoveryConfirmTarget = target
-		ap.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
+		ap.NextProbeAt = probeAt.Add(modelTraceResumeWriteRetryDelay)
 		return true
 	}
 	account.Schedulable = true
@@ -470,6 +523,71 @@ func (s *ModelTraceService) applyAutoRecoveryIfEligible(
 		}
 	}
 	return true
+}
+
+func (s *ModelTraceService) applySevereAutoPauseState(
+	ctx context.Context,
+	account *Account,
+	accountCfg *ModelTraceAccountConfig,
+	modelID string,
+	record *ModelTraceRecord,
+	detectedLabel string,
+	cfg ModelTraceGlobalConfig,
+) (wasAutoPaused bool, wasConfirming bool) {
+	wasAutoPaused = accountCfg != nil && accountCfg.AutoPause.isActive()
+	wasConfirming = wasAutoPaused && accountCfg.AutoPause.isConfirmingRecovery()
+	baseTime := record.TestedAt
+	if baseTime.IsZero() {
+		baseTime = s.now()
+	}
+	cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
+	nextProbeAt := baseTime.Add(time.Duration(cooldownHours) * time.Hour)
+
+	if cfg.PauseOnMismatch {
+		if !account.Schedulable {
+			record.AccountPaused = true
+		} else if err := s.accountRepo.SetSchedulable(ctx, account.ID, false); err != nil {
+			record.ActionError = "Could not pause account scheduling"
+		} else {
+			account.Schedulable = false
+			record.AccountPaused = true
+		}
+		if record.AccountPaused && accountCfg != nil {
+			if wasAutoPaused {
+				accountCfg.AutoPause.Active = true
+				accountCfg.AutoPause.NextProbeAt = nextProbeAt
+				accountCfg.AutoPause.TriggerModel = modelID
+				accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
+				accountCfg.AutoPause.DetectedModel = detectedLabel
+				accountCfg.AutoPause.Severity = modelTraceSeveritySevere
+				accountCfg.AutoPause.RetryCount++
+				accountCfg.AutoPause.resetRecoveryConfirmation()
+			} else {
+				accountCfg.AutoPause = &ModelTraceAutoPauseState{
+					Active:        true,
+					PausedAt:      baseTime,
+					NextProbeAt:   nextProbeAt,
+					TriggerModel:  modelID,
+					ExpectedModel: record.ExpectedModel,
+					DetectedModel: detectedLabel,
+					Severity:      modelTraceSeveritySevere,
+				}
+			}
+		}
+		return wasAutoPaused, wasConfirming
+	}
+
+	if wasAutoPaused && !account.Schedulable {
+		record.AccountPaused = true
+		accountCfg.AutoPause.NextProbeAt = nextProbeAt
+		accountCfg.AutoPause.TriggerModel = modelID
+		accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
+		accountCfg.AutoPause.DetectedModel = detectedLabel
+		accountCfg.AutoPause.Severity = modelTraceSeveritySevere
+		accountCfg.AutoPause.RetryCount++
+		accountCfg.AutoPause.resetRecoveryConfirmation()
+	}
+	return wasAutoPaused, wasConfirming
 }
 
 func (s *ModelTraceService) applyMismatchPolicy(
@@ -528,59 +646,7 @@ func (s *ModelTraceService) applyMismatchPolicy(
 	}
 
 	// Severe mismatch (e.g. gpt-6.3-astra -> gpt-5.6-luna).
-	wasAutoPaused := accountCfg != nil && accountCfg.AutoPause.isActive()
-	wasConfirming := wasAutoPaused && accountCfg.AutoPause.isConfirmingRecovery()
-	if cfg.PauseOnMismatch {
-		if !account.Schedulable {
-			record.AccountPaused = true
-		} else if err := s.accountRepo.SetSchedulable(ctx, account.ID, false); err != nil {
-			record.ActionError = "Could not pause account scheduling"
-		} else {
-			account.Schedulable = false
-			record.AccountPaused = true
-		}
-		if record.AccountPaused && accountCfg != nil {
-			baseTime := record.TestedAt
-			if baseTime.IsZero() {
-				baseTime = s.now()
-			}
-			cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
-			nextProbeAt := baseTime.Add(time.Duration(cooldownHours) * time.Hour)
-			if wasAutoPaused {
-				accountCfg.AutoPause.Active = true
-				accountCfg.AutoPause.NextProbeAt = nextProbeAt
-				accountCfg.AutoPause.TriggerModel = modelID
-				accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
-				accountCfg.AutoPause.DetectedModel = record.DetectedModel
-				accountCfg.AutoPause.Severity = modelTraceSeveritySevere
-				accountCfg.AutoPause.RetryCount++
-				accountCfg.AutoPause.resetRecoveryConfirmation()
-			} else {
-				accountCfg.AutoPause = &ModelTraceAutoPauseState{
-					Active:        true,
-					PausedAt:      baseTime,
-					NextProbeAt:   nextProbeAt,
-					TriggerModel:  modelID,
-					ExpectedModel: record.ExpectedModel,
-					DetectedModel: record.DetectedModel,
-					Severity:      modelTraceSeveritySevere,
-				}
-			}
-		}
-	} else if wasAutoPaused && !account.Schedulable {
-		baseTime := record.TestedAt
-		if baseTime.IsZero() {
-			baseTime = s.now()
-		}
-		cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
-		accountCfg.AutoPause.NextProbeAt = baseTime.Add(time.Duration(cooldownHours) * time.Hour)
-		accountCfg.AutoPause.TriggerModel = modelID
-		accountCfg.AutoPause.ExpectedModel = record.ExpectedModel
-		accountCfg.AutoPause.DetectedModel = record.DetectedModel
-		accountCfg.AutoPause.Severity = modelTraceSeveritySevere
-		accountCfg.AutoPause.RetryCount++
-		accountCfg.AutoPause.resetRecoveryConfirmation()
-	}
+	wasAutoPaused, wasConfirming := s.applySevereAutoPauseState(ctx, account, accountCfg, modelID, record, record.DetectedModel, cfg)
 	if !cfg.NotifyOnMismatch {
 		return
 	}
@@ -640,15 +706,37 @@ func (s *ModelTraceService) applyMismatchPolicy(
 func (s *ModelTraceService) applyUnhealthyPolicy(
 	ctx context.Context,
 	account *Account,
+	accountCfg *ModelTraceAccountConfig,
+	modelID string,
 	model *ModelTraceModelConfig,
 	cfg ModelTraceGlobalConfig,
 	kind string,
 	streak int,
-) {
-	if !cfg.NotifyOnMismatch {
-		return
-	}
+	extendExistingPause bool,
+) bool {
 	record := model.Latest
+	if record == nil {
+		return false
+	}
+
+	shouldPause := extendExistingPause || modelTraceUnhealthyShouldPause(record, kind, streak)
+	wasAutoPaused := accountCfg != nil && accountCfg.AutoPause.isActive()
+	wasConfirming := wasAutoPaused && accountCfg.AutoPause.isConfirmingRecovery()
+	actionExecuted := false
+
+	if shouldPause && (cfg.PauseOnMismatch || (wasAutoPaused && !account.Schedulable)) {
+		detectedLabel := strings.TrimSpace(record.DetectedModel)
+		if detectedLabel == "" {
+			detectedLabel = "Unknown"
+		}
+		wasAutoPaused, wasConfirming = s.applySevereAutoPauseState(ctx, account, accountCfg, modelID, record, detectedLabel, cfg)
+		actionExecuted = true
+	}
+
+	if !cfg.NotifyOnMismatch {
+		return actionExecuted
+	}
+
 	alertDetected := strings.ToLower(strings.TrimSpace(record.DetectedModel))
 	if alert := model.Alert; alert != nil &&
 		alert.effectiveKind() == kind &&
@@ -656,26 +744,63 @@ func (s *ModelTraceService) applyUnhealthyPolicy(
 		alert.DetectedModel == alertDetected &&
 		record.TestedAt.Before(alert.NotifiedAt.Add(time.Duration(cfg.NotificationCooldownMinutes)*time.Minute)) {
 		record.NotificationStatus = "cooldown"
-		return
+		return true
 	}
+
+	action := "仅提醒未自动暂停调度，请人工排查"
+	if record.AccountPaused {
+		if cfg.AutoRecoverPausedAccount && accountCfg != nil && accountCfg.AutoPause.isActive() {
+			cooldownHours := cfg.effectiveAutoRecoveryCooldownHours()
+			if wasConfirming {
+				action = fmt.Sprintf(
+					"复检确认期探测异常，已终止放开并继续暂停账号调用与常规监控，预计 %d 小时后（%s）再次复检",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+				)
+			} else if wasAutoPaused {
+				action = fmt.Sprintf(
+					"复检仍探测异常，继续暂停账号调用与常规监控，预计 %d 小时后（%s）再次复检",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+				)
+			} else {
+				action = fmt.Sprintf(
+					"账号业务调度与常规指纹监控已暂停，预计 %d 小时后（%s）自动复检，首次正常后再按 15 分钟间隔连续复核 %d 次通过后自动放开",
+					cooldownHours,
+					s.formatAlertTime(accountCfg.AutoPause.NextProbeAt),
+					modelTraceRecoveryFollowUpChecks,
+				)
+			}
+		} else {
+			action = "账号业务调度与常规指纹监控已暂停，需管理员手动恢复"
+		}
+	} else if record.ActionError != "" {
+		action = "暂停账号失败，请人工处理"
+	}
+
 	validSamples, totalSamples := modelTraceSampleCounts(record)
 	reason := modelTracePrimaryError(record)
 	accountLabel := modelTraceFormatAccountLabel(account)
 	var message string
 	if kind == modelTraceAlertKindSuspectedDegradation {
 		message = fmt.Sprintf(
-			"【Sub2】ModelTrace 疑似降质/探测异常\n账号：%s\n预期模型：%q\n疑似指纹：%q（未校准，有效样本 %d/%d）\n连续异常：%d 轮\n本轮报错：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
-			accountLabel, record.ExpectedModel, record.DetectedModel, validSamples, totalSamples, streak, reason, s.formatAlertTime(record.TestedAt),
+			"【Sub2】ModelTrace 疑似降质/探测异常\n账号：%s\n预期模型：%q\n疑似指纹：%q（未校准，有效样本 %d/%d）\n连续异常：%d 轮\n本轮报错：%s\n处理：%s\n检测时间：%s",
+			accountLabel, record.ExpectedModel, record.DetectedModel, validSamples, totalSamples, streak, reason, action, s.formatAlertTime(record.TestedAt),
+		)
+	} else if streak < modelTraceConsecutiveFailureThreshold && wasAutoPaused {
+		message = fmt.Sprintf(
+			"【Sub2】ModelTrace 复检探测异常\n账号：%s\n预期模型：%q\n本轮有效样本：%d/%d\n失败原因：%s\n处理：%s\n检测时间：%s",
+			accountLabel, record.ExpectedModel, validSamples, totalSamples, reason, action, s.formatAlertTime(record.TestedAt),
 		)
 	} else {
 		message = fmt.Sprintf(
-			"【Sub2】ModelTrace 探测连续失败\n账号：%s\n预期模型：%q\n连续异常：%d 轮（本轮有效样本 %d/%d）\n失败原因：%s\n处理：仅提醒未自动暂停调度，请人工排查\n检测时间：%s",
-			accountLabel, record.ExpectedModel, streak, validSamples, totalSamples, reason, s.formatAlertTime(record.TestedAt),
+			"【Sub2】ModelTrace 探测连续失败\n账号：%s\n预期模型：%q\n连续异常：%d 轮（本轮有效样本 %d/%d）\n失败原因：%s\n处理：%s\n检测时间：%s",
+			accountLabel, record.ExpectedModel, streak, validSamples, totalSamples, reason, action, s.formatAlertTime(record.TestedAt),
 		)
 	}
 	if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {
 		record.NotificationStatus = "failed"
-		return
+		return true
 	}
 	record.NotificationStatus = "sent"
 	model.Alert = &ModelTraceAlertState{
@@ -684,4 +809,5 @@ func (s *ModelTraceService) applyUnhealthyPolicy(
 		DetectedModel: alertDetected,
 		NotifiedAt:    record.TestedAt,
 	}
+	return true
 }

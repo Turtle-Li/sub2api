@@ -24,6 +24,13 @@ Since 2026-12-22, per owner requirement (multi-check recovery confirmation):
 - Only after both 15-minute follow-up checks also pass (3 consecutive healthy checks spanning 30 minutes) does ModelTrace call `SetSchedulable(true)`, clear `auto_pause`, restore regular 30-minute monitoring, and send the Feishu recovery notice.
 - Rapid manual probes submitted before the 15-minute interval elapses do not advance confirmation progress. Any `severe` mismatch during confirmation immediately resets confirmation progress, restarts the full cooldown, and sends a Feishu relapse alert; any non-canceled `inconclusive` probe resets confirmation progress and retries after 1 hour.
 
+Since 2026-12-31, per owner requirement (treat probe/uncalibrated failures as abnormal, Option A):
+- **Auto-paused accounts (`extra.modeltrace.auto_pause.active`)**: any non-canceled `inconclusive` result during cooldown-expiry reprobe or the 15-minute confirmation stage (e.g. `stream_incomplete`, upstream error, or uncalibrated partial samples) is treated as an abnormal recovery attempt: it resets confirmation progress, increments `retry_count`, keeps scheduling paused, sends a Feishu alert when `notify_on_mismatch` is enabled, and restarts the full `auto_recovery_cooldown_hours` cooldown (default `24h`) instead of retrying every hour. Process-shutdown `context.Canceled` still preserves confirmation progress. Database write errors on the final `SetSchedulable(true)` after 3/3 healthy checks retain a 1-hour write-retry delay.
+- **Active accounts (`pause_on_mismatch` enabled)**:
+  - Single-round uncalibrated **severe** suspected degradation (partial valid samples already identify a cross-generation/cross-tier degraded model, e.g. `gpt-6.3-astra → gpt-5.6-luna`) immediately pauses scheduling (`SetSchedulable(false)`), activates `auto_pause` for the full cooldown, and alerts when `notify_on_mismatch` is enabled.
+  - Pure probe failures (`probe_error`) or uncalibrated minor drift accompanied by failed/incomplete samples pause scheduling and enter the full cooldown after **2 consecutive rounds** (excluding `context.Canceled`), protecting healthy accounts from one-off network blips. Uncalibrated adjacent minor-version drift with complete samples remains notify-only without pausing.
+  - Pausing works independently of `notify_on_mismatch`, and `hasOtherSevereModel` also prevents an unrelated healthy model from auto-resuming an account while another model remains paused by probe failure.
+
 ## Legacy Behavior
 
 Legacy probes record their mapped expected model, verdict and action outcomes

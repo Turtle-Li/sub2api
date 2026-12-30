@@ -74,6 +74,7 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 			actionCancel()
 			actionExecuted = true
 		default:
+			extendExistingPause := false
 			if cfg.AutoPause.isActive() {
 				if account.Schedulable {
 					cfg.AutoPause = nil
@@ -84,24 +85,36 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 						probeAt = now
 					}
 					if cfg.AutoPause.isConfirmingRecovery() && cfg.AutoPause.isConfirmationModel(cfg, modelID) {
-						cfg.AutoPause.resetRecoveryConfirmation()
-						cfg.AutoPause.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
-						actionExecuted = true
+						extendExistingPause = true
 					} else if !cfg.AutoPause.isConfirmingRecovery() && !probeAt.Before(cfg.AutoPause.NextProbeAt) {
-						cfg.AutoPause.NextProbeAt = probeAt.Add(modelTraceInconclusiveRecoveryRetryDelay)
-						actionExecuted = true
+						extendExistingPause = true
 					}
 				}
 			}
-			if policy.NotifyOnMismatch {
-				if kind := modelTraceUnhealthyKind(record, policy); kind != "" {
-					if streak := modelTraceUnhealthyStreak(record, model.History, policy); streak >= modelTraceConsecutiveFailureThreshold {
-						actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
-						s.applyUnhealthyPolicy(actionCtx, account, model, policy, kind, streak)
-						actionCancel()
-						actionExecuted = true
-					}
+			kind := modelTraceUnhealthyKind(record, policy)
+			streak := 0
+			if kind != "" {
+				streak = modelTraceUnhealthyStreak(record, model.History, policy)
+			}
+			if extendExistingPause {
+				// Recovery reprobe or confirmation returned inconclusive (not canceled):
+				// treat it as an abnormal recovery attempt and restart the full cooldown
+				// (e.g. 24h) instead of retrying hourly.
+				if kind == "" {
+					kind = modelTraceAlertKindProbeError
+					streak = 1
 				}
+				actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+				if s.applyUnhealthyPolicy(actionCtx, account, cfg, modelID, model, policy, kind, streak, true) {
+					actionExecuted = true
+				}
+				actionCancel()
+			} else if (policy.NotifyOnMismatch || policy.PauseOnMismatch || cfg.AutoPause.isActive()) && modelTraceUnhealthyShouldAct(record, kind, streak) {
+				actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+				if s.applyUnhealthyPolicy(actionCtx, account, cfg, modelID, model, policy, kind, streak, false) {
+					actionExecuted = true
+				}
+				actionCancel()
 			}
 		}
 		if actionExecuted {
