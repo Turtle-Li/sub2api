@@ -28,6 +28,18 @@
           aria-label="Public navigation"
         >
           <RouterLink
+            to="/gallery"
+            data-test="catalog-nav-gallery"
+            class="rounded-full px-3.5 py-1.5 transition-colors"
+            :class="
+              isGalleryRoute
+                ? 'bg-gray-900 text-white shadow-sm dark:bg-white dark:text-zinc-950'
+                : 'text-gray-600 hover:text-gray-950 dark:text-zinc-400 dark:hover:text-white'
+            "
+          >
+            {{ t('gallery.title') }}
+          </RouterLink>
+          <RouterLink
             v-if="showModelPlaza"
             to="/model-plaza"
             class="rounded-full px-3.5 py-1.5 transition-colors"
@@ -106,6 +118,7 @@ const showModelPlaza = computed(() => settings.value?.model_plaza_enabled !== fa
 const docUrl = computed(() => sanitizeUrl(settings.value?.doc_url || appStore.docUrl || ''))
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/dashboard'))
+const isGalleryRoute = computed(() => route.path.startsWith('/gallery'))
 const isPlazaRoute = computed(() => route.path.startsWith('/model-plaza'))
 const isStatusRoute = computed(() => route.path.startsWith('/status'))
 </script>

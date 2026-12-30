@@ -22,7 +22,7 @@
           <Icon name="x" size="sm" aria-hidden="true" />
         </button>
 
-        <!-- Left Cinema Stage (Media loads strictly inside modal) -->
+        <!-- Left Cinema Stage (Zero-flash seamless playback: reveals strictly on target frame ready) -->
         <div class="tt-gal-detail-stage">
           <img
             v-if="item.poster_url"
@@ -32,19 +32,32 @@
             class="tt-gal-detail-ambient"
           />
 
-          <div class="tt-gal-detail-media-box">
+          <div class="tt-gal-detail-media-box" :class="{ 'is-video': item.media_type === 'video' }">
             <template v-if="item.media_type === 'video'">
+              <div
+                v-if="!videoFailed && !videoReady && videoSlowLoading"
+                class="tt-gal-detail-buffering"
+                aria-hidden="true"
+              >
+                <span class="tt-gal-spinner" />
+              </div>
+
               <video
                 v-if="!videoFailed"
+                ref="videoRef"
                 :key="`${item.public_id}-${retryTick}`"
                 data-test="gallery-detail-video"
+                class="tt-gal-detail-video"
+                :class="{ 'is-ready': videoReady }"
                 :src="item.media_url"
-                :poster="item.poster_url || undefined"
                 controls
-                autoplay
                 playsinline
-                preload="metadata"
-                @error="videoFailed = true"
+                preload="auto"
+                @loadedmetadata="onVideoLoadedMetadata"
+                @loadeddata="onVideoLoadedData"
+                @seeked="onVideoSeeked"
+                @playing="onVideoPlaying"
+                @error="onVideoError"
               ></video>
               <div
                 v-else
@@ -148,14 +161,14 @@
             </div>
           </div>
 
-          <!-- Prompt Block -->
-          <div class="flex flex-1 flex-col">
+          <!-- Auto-Formatted Storyboard Prompt Block -->
+          <div class="flex min-h-0 flex-1 flex-col">
             <div class="mb-1.5 flex items-center justify-between gap-2">
               <span class="text-[12px] font-semibold" style="color: var(--gal-ink-secondary)">
                 {{ t('gallery.detail.promptTitle') }}
               </span>
               <button
-                v-if="item.prompt_public && item.prompt"
+                v-if="item.prompt_public && formattedPrompt"
                 type="button"
                 data-test="gallery-copy-prompt"
                 class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors"
@@ -168,11 +181,20 @@
             </div>
 
             <div
-              v-if="item.prompt_public && item.prompt"
-              class="max-h-40 overflow-y-auto rounded-xl p-3 text-[12.5px] leading-relaxed"
+              v-if="item.prompt_public && storyboardLines.length"
+              data-test="gallery-detail-prompt"
+              class="tt-gal-prompt-box max-h-52 overflow-y-auto rounded-xl p-3 text-[12.5px] leading-relaxed"
               style="background: var(--gal-surface-subtle); color: var(--gal-ink-secondary); border: 1px solid var(--gal-border)"
             >
-              {{ item.prompt }}
+              <div
+                v-for="(line, idx) in storyboardLines"
+                :key="idx"
+                class="tt-gal-prompt-line"
+                :class="{ 'is-shot': Boolean(line.timecode) }"
+              >
+                <span v-if="line.timecode" class="tt-gal-prompt-timecode">{{ line.timecode }}</span>
+                <span class="tt-gal-prompt-text">{{ line.text }}</span>
+              </div>
             </div>
             <div
               v-else
@@ -204,10 +226,38 @@
               :disabled="remixing"
               @click="handleRemix"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg
+                v-if="isCanvasOrigin"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3.5" width="7" height="6" rx="1.5" />
+                <rect x="14" y="3.5" width="7" height="6" rx="1.5" />
+                <rect x="8.5" y="14.5" width="7" height="6" rx="1.5" />
+                <path d="M6.5 9.5v2.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3V9.5M12 13v1.5" />
+              </svg>
+              <svg
+                v-else
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
               </svg>
-              <span>{{ t('gallery.detail.remix') }}</span>
+              <span>{{ isCanvasOrigin ? t('gallery.detail.remixInCanvas') : t('gallery.detail.remix') }}</span>
             </button>
 
             <div class="grid grid-cols-2 gap-2">
@@ -236,24 +286,21 @@
                 <span class="font-mono text-[11.5px] opacity-75 tabular-nums">{{ item.like_count }}</span>
               </button>
 
-              <a
-                :href="item.media_url"
-                :download="downloadFilename"
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 data-test="gallery-download-btn"
-                class="tt-gal-btn no-underline"
+                class="tt-gal-btn"
+                :disabled="downloading"
+                @click="handleDownload"
               >
-                <Icon name="download" size="xs" aria-hidden="true" />
-                <span>{{ t('gallery.detail.download') }}</span>
-              </a>
+                <span v-if="downloading" class="tt-gal-spinner !h-3.5 !w-3.5" aria-hidden="true" />
+                <Icon v-else name="download" size="xs" aria-hidden="true" />
+                <span>{{ downloading ? t('gallery.detail.downloading') : t('gallery.detail.download') }}</span>
+              </button>
             </div>
 
             <!-- Owner Withdraw (Two-step inline confirm) -->
-            <div
-              v-if="canWithdraw"
-              class="pt-1"
-            >
+            <div v-if="canWithdraw" class="pt-1">
               <div
                 v-if="confirmingWithdraw"
                 class="flex flex-col gap-2 rounded-xl p-3"
@@ -294,7 +341,7 @@
             </div>
 
             <!-- Subtle Inline Report Panel (Non-owner authenticated users) -->
-            <div v-if="canReport" class="pt-1">
+            <div v-if="canReport" class="pt-0.5">
               <div
                 v-if="reportOpen"
                 data-test="gallery-report-panel"
@@ -344,10 +391,7 @@
                 </div>
               </div>
 
-              <div v-else class="flex items-center justify-between gap-2 pt-1">
-                <p class="text-[11px] leading-snug" style="color: var(--gal-ink-muted)">
-                  {{ t('gallery.detail.watermarkNote') }}
-                </p>
+              <div v-else class="flex justify-end pt-0.5">
                 <button
                   type="button"
                   data-test="gallery-report-trigger"
@@ -359,14 +403,6 @@
                 </button>
               </div>
             </div>
-
-            <p
-              v-else
-              class="pt-1 text-[11px] leading-snug"
-              style="color: var(--gal-ink-muted)"
-            >
-              {{ t('gallery.detail.watermarkNote') }}
-            </p>
           </div>
         </aside>
       </div>
@@ -382,6 +418,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useUserShellTheme } from '@/composables/useUserShellTheme'
 import { LIBRARY_HANDOFF_STORAGE_KEY } from '@/features/library/handoff'
+import { formatStoryboardPrompt, parseStoryboardLines } from './promptFormat'
 import {
   formatGalleryDuration,
   GALLERY_REPORT_REASONS,
@@ -391,9 +428,12 @@ import {
   type GalleryItemStatus,
 } from '@/api/gallery'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   item: GalleryItem | null
-}>()
+  initialTime?: number
+}>(), {
+  initialTime: 0,
+})
 
 const emit = defineEmits<{
   close: []
@@ -407,11 +447,15 @@ const router = useRouter()
 const authStore = useAuthStore()
 const { userTheme } = useUserShellTheme()
 
+const videoRef = ref<HTMLVideoElement | null>(null)
 const videoFailed = ref(false)
+const videoReady = ref(false)
+const videoSlowLoading = ref(false)
 const retryTick = ref(0)
 const copied = ref(false)
 const liking = ref(false)
 const remixing = ref(false)
+const downloading = ref(false)
 const confirmingWithdraw = ref(false)
 const withdrawing = ref(false)
 const reportOpen = ref(false)
@@ -422,22 +466,125 @@ const feedbackMsg = ref('')
 const feedbackTone = ref<'info' | 'error'>('info')
 
 let copyTimer: ReturnType<typeof setTimeout> | undefined
+let slowLoadTimer: ReturnType<typeof setTimeout> | undefined
+let seekFallbackTimer: ReturnType<typeof setTimeout> | undefined
+let pendingSeekTarget = 0
+
+function clearVideoTimers() {
+  if (slowLoadTimer) {
+    clearTimeout(slowLoadTimer)
+    slowLoadTimer = undefined
+  }
+  if (seekFallbackTimer) {
+    clearTimeout(seekFallbackTimer)
+    seekFallbackTimer = undefined
+  }
+}
+
+function resetVideoPlaybackState() {
+  clearVideoTimers()
+  videoFailed.value = false
+  videoReady.value = false
+  videoSlowLoading.value = false
+  pendingSeekTarget = props.initialTime > 0.25 ? props.initialTime : 0
+  if (props.item?.media_type === 'video') {
+    slowLoadTimer = setTimeout(() => {
+      slowLoadTimer = undefined
+      if (!videoReady.value && !videoFailed.value) {
+        videoSlowLoading.value = true
+      }
+    }, 240)
+  }
+}
+
+function revealAndPlayVideo(el: HTMLVideoElement | null) {
+  if (!el) return
+  clearVideoTimers()
+  videoReady.value = true
+  videoSlowLoading.value = false
+  const playPromise = el.play?.()
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch(() => {
+      // Autoplay may be blocked by browser policy; user can click play manually
+    })
+  }
+}
+
+function onVideoLoadedMetadata() {
+  const el = videoRef.value
+  if (!el) return
+  if (pendingSeekTarget > 0.25) {
+    const duration = el.duration
+    const canSeek = !Number.isFinite(duration) || duration <= 0 || pendingSeekTarget < duration - 0.6
+    if (canSeek) {
+      const target = pendingSeekTarget
+      pendingSeekTarget = 0
+      try {
+        el.currentTime = target
+      } catch {
+        revealAndPlayVideo(el)
+        return
+      }
+      seekFallbackTimer = setTimeout(() => {
+        seekFallbackTimer = undefined
+        if (!videoReady.value && !videoFailed.value) {
+          revealAndPlayVideo(videoRef.value)
+        }
+      }, 650)
+      return
+    }
+    pendingSeekTarget = 0
+  }
+  if (el.readyState >= 2) {
+    revealAndPlayVideo(el)
+  }
+}
+
+function onVideoLoadedData() {
+  if (pendingSeekTarget > 0.25) return
+  if (!videoReady.value) {
+    revealAndPlayVideo(videoRef.value)
+  }
+}
+
+function onVideoSeeked() {
+  if (!videoReady.value) {
+    revealAndPlayVideo(videoRef.value)
+  }
+}
+
+function onVideoPlaying() {
+  clearVideoTimers()
+  videoReady.value = true
+  videoSlowLoading.value = false
+}
+
+function onVideoError() {
+  clearVideoTimers()
+  videoFailed.value = true
+  videoReady.value = false
+  videoSlowLoading.value = false
+}
 
 watch(
   () => props.item?.public_id,
   () => {
-    videoFailed.value = false
     retryTick.value = 0
     copied.value = false
+    downloading.value = false
     confirmingWithdraw.value = false
     reportOpen.value = false
     reportDetail.value = ''
     reportReason.value = GALLERY_REPORT_REASONS[0].id
     feedbackMsg.value = ''
-  }
+    resetVideoPlaybackState()
+  },
+  { immediate: true }
 )
 
 const durationText = computed(() => formatGalleryDuration(props.item?.duration_ms))
+const formattedPrompt = computed(() => formatStoryboardPrompt(props.item?.prompt))
+const storyboardLines = computed(() => parseStoryboardLines(props.item?.prompt))
 
 const downloadFilename = computed(() => {
   const item = props.item
@@ -478,12 +625,52 @@ function statusLabel(status: GalleryItemStatus): string {
 }
 
 function retryVideo() {
-  videoFailed.value = false
   retryTick.value += 1
+  resetVideoPlaybackState()
+}
+
+function triggerAnchorDownload(href: string, filename: string) {
+  if (typeof document === 'undefined') return
+  const link = document.createElement('a')
+  link.href = href
+  link.download = filename
+  link.rel = 'noopener'
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+async function handleDownload() {
+  const item = props.item
+  if (!item || downloading.value) return
+  downloading.value = true
+  feedbackMsg.value = ''
+  const filename = downloadFilename.value
+  try {
+    // Prefer direct CORS blob download to save origin egress; fall back cleanly to same-origin
+    // attachment endpoint (Content-Disposition: attachment) so the browser saves immediately without opening a new tab.
+    if (typeof fetch === 'function' && item.media_url) {
+      const resp = await fetch(item.media_url, { mode: 'cors', credentials: 'omit' }).catch(() => null)
+      if (resp && resp.ok) {
+        const blob = await resp.blob()
+        const objectUrl = URL.createObjectURL(blob)
+        triggerAnchorDownload(objectUrl, filename)
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500)
+        return
+      }
+    }
+    triggerAnchorDownload(galleryAPI.downloadUrl(item.public_id), filename)
+  } catch {
+    feedbackTone.value = 'error'
+    feedbackMsg.value = t('gallery.detail.downloadFailed')
+  } finally {
+    downloading.value = false
+  }
 }
 
 async function copyPrompt() {
-  const text = props.item?.prompt?.trim()
+  const text = formattedPrompt.value
   if (!text) return
   try {
     await navigator.clipboard?.writeText(text)
@@ -497,6 +684,10 @@ async function copyPrompt() {
   }
 }
 
+const isCanvasOrigin = computed(() =>
+  Boolean(props.item && (props.item.source_type === 'canvas_export' || props.item.channel === 'canvas'))
+)
+
 function resolveStudioTarget(item: GalleryItem): { path: string; query?: Record<string, string> } {
   if (item.channel === 'image' || item.media_type === 'image') {
     return { path: '/image-studio' }
@@ -504,7 +695,7 @@ function resolveStudioTarget(item: GalleryItem): { path: string; query?: Record<
   if (item.channel === 'digital_human') {
     return { path: '/video-studio', query: { mode: 'digital_human' } }
   }
-  if (item.channel === 'canvas') {
+  if (item.source_type === 'canvas_export' || item.channel === 'canvas') {
     return { path: '/creative-canvas' }
   }
   return { path: '/video-studio' }
@@ -519,7 +710,7 @@ async function handleRemix() {
     if (res) {
       emit('updated', { ...item, remix_count: res.remix_count })
     }
-    if (item.prompt_public && item.prompt?.trim()) {
+    if (item.prompt_public && formattedPrompt.value) {
       try {
         sessionStorage.setItem(
           LIBRARY_HANDOFF_STORAGE_KEY,
@@ -527,7 +718,8 @@ async function handleRemix() {
             ref_id: item.public_id,
             title: item.title,
             tab: 'skills',
-            prompt: item.prompt.trim().slice(0, 16_000),
+            source: 'gallery',
+            prompt: formattedPrompt.value.slice(0, 16_000),
             reference_image_urls: [],
             created_at: new Date().toISOString(),
           })
@@ -627,6 +819,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  clearVideoTimers()
   if (copyTimer) clearTimeout(copyTimer)
 })
 </script>

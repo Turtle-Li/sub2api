@@ -16,7 +16,7 @@
           <p class="tt-gal-subtitle">{{ t('gallery.subtitle') }}</p>
         </div>
 
-        <!-- Compact Search, Ratio & Sort Controls -->
+        <!-- Compact Search, Unified Liquid Glass Ratio Select & Sort Controls -->
         <div class="tt-gal-controls">
           <div class="tt-gal-search">
             <Icon name="search" size="xs" class="tt-gal-search-icon" aria-hidden="true" />
@@ -39,15 +39,14 @@
             </button>
           </div>
 
-          <select
+          <LiquidSelect
             v-model="activeRatio"
             data-test="gallery-ratio-select"
-            class="tt-gal-select"
-            :aria-label="t('gallery.filters.ratioAll')"
-          >
-            <option value="">{{ t('gallery.filters.ratioAll') }}</option>
-            <option v-for="r in GALLERY_RATIOS" :key="r" :value="r">{{ r }}</option>
-          </select>
+            wrapper-class="tt-gal-ratio-select"
+            :options="ratioSelectOptions"
+            :ariaLabel="t('gallery.filters.ratioAll')"
+            :min-menu-width="164"
+          />
 
           <div
             v-if="activeChannel !== 'mine'"
@@ -130,166 +129,186 @@
       </div>
     </header>
 
-    <!-- Initial / Filter-Switch Isomorphic Skeleton State (Exact column & mixed-ratio parity) -->
-    <div
-      v-if="loading && !items.length"
-      class="tt-gal-masonry"
-      data-test="gallery-skeleton"
-      aria-busy="true"
-      aria-label="Loading gallery"
-    >
+    <!-- Measured Masonry Stage Container (shared width across skeleton & live adaptive grid) -->
+    <div ref="masonryHostRef" class="tt-gal-masonry-host">
+      <!-- Initial / Filter-Switch Isomorphic Adaptive Skeleton State (Exact widescreen spans & zero CLS) -->
       <div
-        v-for="(col, colIdx) in skeletonColumns"
-        :key="`skel-col-${colIdx}`"
-        class="tt-gal-masonry-col"
+        v-if="loading && !items.length"
+        class="tt-gal-masonry-adaptive"
+        :style="{ height: `${skeletonLayout.totalHeight}px` }"
+        data-test="gallery-skeleton"
+        aria-busy="true"
+        aria-label="Loading gallery"
       >
         <div
-          v-for="entry in col"
-          :key="`skel-${entry.index}`"
-          class="tt-gal-skeleton"
-          data-test="gallery-skeleton-card"
+          v-for="slot in skeletonLayout.placements"
+          :key="`skel-${slot.index}`"
+          class="tt-gal-masonry-slot"
+          :data-row="slot.row"
+          :data-col="slot.col"
+          :data-col-span="slot.colSpan"
+          :data-justified="slot.rowJustified ? '1' : '0'"
+          :style="slotStyle(slot)"
         >
-          <div class="tt-gal-stage" :class="ratioClass(entry.item)">
-            <div class="tt-gal-skeleton-shimmer" aria-hidden="true" />
-            <div class="tt-gal-skeleton-top" aria-hidden="true">
-              <span class="tt-gal-skeleton-pill" style="width: 68px" />
-              <span class="tt-gal-skeleton-pill" style="width: 34px" />
-            </div>
-            <div class="tt-gal-skeleton-bottom" aria-hidden="true">
-              <span class="tt-gal-skeleton-line" style="width: 74%" />
-              <span class="tt-gal-skeleton-line" style="width: 42%; height: 9px; opacity: 0.7" />
+          <div class="tt-gal-skeleton is-adaptive" data-test="gallery-skeleton-card">
+            <div class="tt-gal-stage is-fill">
+              <div class="tt-gal-skeleton-shimmer" aria-hidden="true" />
+              <div class="tt-gal-skeleton-top" aria-hidden="true">
+                <span class="tt-gal-skeleton-pill" style="width: 68px" />
+                <span class="tt-gal-skeleton-pill" style="width: 34px" />
+              </div>
+              <div class="tt-gal-skeleton-bottom" aria-hidden="true">
+                <span class="tt-gal-skeleton-line" style="width: 74%" />
+                <span class="tt-gal-skeleton-line" style="width: 42%; height: 9px; opacity: 0.7" />
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- Error State -->
-    <div v-else-if="loadError && !items.length" class="tt-gal-empty" role="alert">
-      <h3>{{ t('gallery.loadError') }}</h3>
-      <button type="button" class="tt-gal-btn is-primary" @click="loadItems(true)">
-        {{ t('gallery.retry') }}
-      </button>
-    </div>
-
-    <!-- Empty State -->
-    <div v-else-if="!items.length" class="tt-gal-empty" data-test="gallery-empty">
-      <h3>
-        {{ activeChannel === 'mine' ? t('gallery.empty.mineTitle') : t('gallery.empty.title') }}
-      </h3>
-      <p>
-        {{ activeChannel === 'mine' ? t('gallery.empty.mineDesc') : t('gallery.empty.desc') }}
-      </p>
-      <div class="mt-2 flex flex-wrap justify-center gap-2.5">
-        <button
-          v-if="hasActiveFilters"
-          type="button"
-          class="tt-gal-btn is-primary"
-          @click="resetFilters"
-        >
-          {{ t('gallery.empty.resetBtn') }}
+      <!-- Error State -->
+      <div v-else-if="loadError && !items.length" class="tt-gal-empty" role="alert">
+        <h3>{{ t('gallery.loadError') }}</h3>
+        <button type="button" class="tt-gal-btn is-primary" @click="loadItems(true)">
+          {{ t('gallery.retry') }}
         </button>
-        <router-link
-          v-if="activeChannel === 'mine'"
-          to="/video-studio"
-          class="tt-gal-btn is-primary no-underline"
-        >
-          {{ t('gallery.empty.goStudioBtn') }}
-        </router-link>
       </div>
-    </div>
 
-    <!-- Stable Multi-Column Progressive Masonry (Zero reshuffle on append, 1.2s hover muted preview) -->
-    <section v-else class="tt-gal-masonry" data-test="gallery-grid" :aria-label="t('gallery.title')">
-      <div
-        v-for="(col, colIdx) in masonryColumns"
-        :key="`col-${colIdx}`"
-        class="tt-gal-masonry-col"
-        :data-col="colIdx"
+      <!-- Empty State -->
+      <div v-else-if="!items.length" class="tt-gal-empty" data-test="gallery-empty">
+        <h3>
+          {{ activeChannel === 'mine' ? t('gallery.empty.mineTitle') : t('gallery.empty.title') }}
+        </h3>
+        <p>
+          {{ activeChannel === 'mine' ? t('gallery.empty.mineDesc') : t('gallery.empty.desc') }}
+        </p>
+        <div class="mt-2 flex flex-wrap justify-center gap-2.5">
+          <button
+            v-if="hasActiveFilters"
+            type="button"
+            class="tt-gal-btn is-primary"
+            @click="resetFilters"
+          >
+            {{ t('gallery.empty.resetBtn') }}
+          </button>
+          <router-link
+            v-if="activeChannel === 'mine'"
+            to="/video-studio"
+            class="tt-gal-btn is-primary no-underline"
+          >
+            {{ t('gallery.empty.goStudioBtn') }}
+          </router-link>
+        </div>
+      </div>
+
+      <!-- Zero-Gap Justified Row Gallery (Edge-to-edge uniform-height rows, widescreen cinema plates, 0px pagination drift) -->
+      <section
+        v-else
+        class="tt-gal-masonry-adaptive"
+        :style="{ height: `${masonryLayout.totalHeight}px` }"
+        data-test="gallery-grid"
+        :aria-label="t('gallery.title')"
       >
-        <button
-          v-for="entry in col"
-          :key="entry.item.public_id"
-          type="button"
-          :data-test="`gallery-card-${entry.item.public_id}`"
-          :aria-label="t('gallery.card.openDetail', { title: entry.item.title })"
-          class="tt-gal-card"
-          :class="{ 'is-previewing': previewingId === entry.item.public_id }"
-          @mouseenter="onCardHoverStart(entry.item.public_id)"
-          @mouseleave="onCardHoverEnd(entry.item.public_id)"
-          @click="openDetail(entry.item)"
+        <div
+          v-for="slot in masonryLayout.placements"
+          :key="slot.item.public_id"
+          class="tt-gal-masonry-slot"
+          :data-row="slot.row"
+          :data-col="slot.col"
+          :data-col-span="slot.colSpan"
+          :data-justified="slot.rowJustified ? '1' : '0'"
+          :style="slotStyle(slot)"
         >
-          <div class="tt-gal-stage" :class="ratioClass(entry.item.ratio)">
-            <GalleryMediaTile
-              :poster-src="entry.item.poster_url || entry.item.media_url"
-              :video-src="entry.item.media_type === 'video' ? entry.item.media_url : ''"
-              :alt="entry.item.title"
-              :eager="entry.index < 6"
-              :hovered="hoveredId === entry.item.public_id"
-              :disabled="Boolean(activeItem)"
-              :preview-label="t('gallery.card.previewing')"
-              @preview-state="onTilePreviewState(entry.item.public_id, $event)"
-            />
-            <div class="tt-gal-scrim" aria-hidden="true"></div>
+          <button
+            type="button"
+            :data-test="`gallery-card-${slot.item.public_id}`"
+            :aria-label="t('gallery.card.openDetail', { title: slot.item.title })"
+            class="tt-gal-card is-adaptive"
+            :class="{
+              'is-wide': slot.isWide,
+              'is-hero': slot.isHero,
+              'is-compact': slot.isCompact,
+              'is-previewing': previewingId === slot.item.public_id,
+            }"
+            @mouseenter="onCardHoverStart(slot.item.public_id)"
+            @mouseleave="onCardHoverEnd(slot.item.public_id)"
+            @click="openDetail(slot.item)"
+          >
+            <div class="tt-gal-stage is-fill">
+              <GalleryMediaTile
+                :poster-src="slot.item.poster_url || slot.item.media_url"
+                :video-src="slot.item.media_type === 'video' ? slot.item.media_url : ''"
+                :alt="slot.item.title"
+                :eager="slot.index < 6"
+                :hovered="hoveredId === slot.item.public_id"
+                :disabled="Boolean(activeItem)"
+                :preview-label="t('gallery.card.previewing')"
+                @preview-state="onTilePreviewState(slot.item.public_id, $event)"
+              />
+              <div class="tt-gal-scrim" aria-hidden="true"></div>
 
-            <!-- Top Micro Pills -->
-            <div class="tt-gal-card-top">
-              <span
-                v-if="activeChannel === 'mine'"
-                class="tt-gal-badge"
-                :class="`is-status-${entry.item.status}`"
-              >
-                {{ t(`gallery.status.${entry.item.status}`) }}
-              </span>
-              <span v-else-if="entry.item.model" class="tt-gal-badge">
-                {{ entry.item.model }}
-              </span>
-              <span v-else class="tt-gal-badge">
-                {{ t(`gallery.channels.${entry.item.channel}`) }}
-              </span>
+              <!-- Top Micro Pills -->
+              <div class="tt-gal-card-top">
+                <span
+                  v-if="activeChannel === 'mine'"
+                  class="tt-gal-badge"
+                  :class="`is-status-${slot.item.status}`"
+                >
+                  {{ t(`gallery.status.${slot.item.status}`) }}
+                </span>
+                <span v-else-if="slot.item.model" class="tt-gal-badge">
+                  {{ slot.item.model }}
+                </span>
+                <span v-else class="tt-gal-badge">
+                  {{ t(`gallery.channels.${slot.item.channel}`) }}
+                </span>
 
-              <span
-                v-if="entry.item.media_type === 'video' && formatGalleryDuration(entry.item.duration_ms)"
-                class="tt-gal-badge is-duration"
-              >
-                {{ formatGalleryDuration(entry.item.duration_ms) }}
-              </span>
-            </div>
-
-            <!-- Clean Centered Play Ring (Video Only, Fades Away During Hover Preview) -->
-            <span
-              v-if="entry.item.media_type === 'video'"
-              class="tt-gal-play-ring"
-              aria-hidden="true"
-            >
-              <Icon name="play" size="md" class="translate-x-[1px]" />
-            </span>
-
-            <!-- Bottom Editorial Caption -->
-            <div class="tt-gal-card-bottom">
-              <h2 class="tt-gal-card-title">{{ entry.item.title }}</h2>
-              <div class="tt-gal-card-meta">
-                <span class="tt-gal-card-author">{{ entry.item.author_name }}</span>
-                <span class="tt-gal-card-likes">
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    :fill="entry.item.liked ? '#fb7185' : 'none'"
-                    :stroke="entry.item.liked ? '#fb7185' : 'currentColor'"
-                    stroke-width="2"
-                    aria-hidden="true"
-                  >
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-                  </svg>
-                  <span>{{ entry.item.like_count }}</span>
+                <span
+                  v-if="slot.item.media_type === 'video' && formatGalleryDuration(slot.item.duration_ms)"
+                  class="tt-gal-badge is-duration"
+                >
+                  {{ formatGalleryDuration(slot.item.duration_ms) }}
                 </span>
               </div>
+
+              <!-- Clean Centered Play Ring (Video Only, Fades Away During Hover Preview) -->
+              <span
+                v-if="slot.item.media_type === 'video'"
+                class="tt-gal-play-ring"
+                aria-hidden="true"
+              >
+                <Icon name="play" size="md" class="translate-x-[1px]" />
+              </span>
+
+              <!-- Bottom Editorial Caption -->
+              <div class="tt-gal-card-bottom">
+                <h2 class="tt-gal-card-title">{{ slot.item.title }}</h2>
+                <p v-if="slot.isWide && slot.item.subtitle" class="tt-gal-card-subtitle">
+                  {{ slot.item.subtitle }}
+                </p>
+                <div class="tt-gal-card-meta">
+                  <span class="tt-gal-card-author">{{ slot.item.author_name }}</span>
+                  <span class="tt-gal-card-likes">
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      :fill="slot.item.liked ? '#fb7185' : 'none'"
+                      :stroke="slot.item.liked ? '#fb7185' : 'currentColor'"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                    </svg>
+                    <span>{{ slot.item.like_count }}</span>
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-        </button>
-      </div>
-    </section>
+          </button>
+        </div>
+      </section>
+    </div>
 
     <!-- Infinite Scroll Auto-Load Sentinel + Append Skeletons / Fallback Button -->
     <div
@@ -326,6 +345,7 @@
     <!-- On-Demand Cinema Detail Modal -->
     <GalleryDetailModal
       :item="activeItem"
+      :initial-time="activeInitialTime"
       @close="closeDetail"
       @updated="handleItemUpdated"
       @withdrawn="handleItemWithdrawn"
@@ -340,13 +360,17 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
+import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import GalleryDetailModal from './GalleryDetailModal.vue'
-import GalleryMediaTile, { stopAllGalleryHoverPreviews } from './GalleryMediaTile.vue'
+import GalleryMediaTile, {
+  captureGalleryHoverPreviewTime,
+  stopAllGalleryHoverPreviews,
+} from './GalleryMediaTile.vue'
 import {
   ensureGalleryMediaPreconnect,
-  ratioHeightWeight,
-  useStableMasonry,
+  useJustifiedGallery,
+  type AdaptiveMasonryPlacement,
 } from './useStableMasonry'
 import {
   formatGalleryDuration,
@@ -363,17 +387,25 @@ const PAGE_SIZE = 16
 const SKELETON_RATIOS = ref<readonly string[]>([
   '16:9',
   '9:16',
+  '9:16',
+  '16:9',
+  '16:9',
+  '9:16',
+  '9:16',
+  '16:9',
   '3:4',
   '16:9',
   '9:16',
-  '16:9',
-  '9:16',
-  '3:4',
-  '16:9',
-  '9:16',
-  '16:9',
   '3:4',
 ])
+
+const RATIO_META_HINTS: Readonly<Record<string, string>> = {
+  '16:9': '横屏宽画幅',
+  '9:16': '竖屏短剧',
+  '3:4': '竖版海报',
+  '4:3': '经典横幅',
+  '1:1': '方形构图',
+}
 
 const publicChannelTabs: ReadonlyArray<{ id: Exclude<GalleryFilterChannel, 'mine' | 'all'>; labelKey: string }> = [
   { id: 'featured', labelKey: 'gallery.channels.featured' },
@@ -406,17 +438,48 @@ const loadingMore = ref(false)
 const loadError = ref(false)
 const loadMoreError = ref(false)
 const activeItem = ref<GalleryItem | null>(null)
+const activeInitialTime = ref(0)
 const hoveredId = ref<string | null>(null)
 const previewingId = ref<string | null>(null)
 const sentinelRef = ref<HTMLElement | null>(null)
+const masonryHostRef = ref<HTMLElement | null>(null)
 
-const { columns: masonryColumns } = useStableMasonry(items, {
-  getWeight: (item) => ratioHeightWeight(item.ratio, false),
+const ratioSelectOptions = computed<LiquidSelectOption[]>(() => [
+  { value: '', label: t('gallery.filters.ratioAll') },
+  ...GALLERY_RATIOS.map((r) => ({
+    value: r,
+    label: r,
+    meta: RATIO_META_HINTS[r],
+  })),
+])
+
+function isHeroGalleryItem(item: GalleryItem, index: number): boolean {
+  if (index !== 0) return false
+  return Boolean(
+    item.is_featured ||
+      item.source_type === 'official' ||
+      item.like_count >= 5 ||
+      (item.duration_ms && item.duration_ms >= 15_000),
+  )
+}
+
+const { layout: masonryLayout } = useJustifiedGallery(items, masonryHostRef, {
+  getRatio: (item) => item.ratio,
+  isHeroCandidate: isHeroGalleryItem,
 })
 
-const { columns: skeletonColumns } = useStableMasonry(SKELETON_RATIOS, {
-  getWeight: (ratio) => ratioHeightWeight(ratio, false),
+const { layout: skeletonLayout } = useJustifiedGallery(SKELETON_RATIOS, masonryHostRef, {
+  getRatio: (ratio) => (activeRatio.value ? activeRatio.value : ratio),
+  isHeroCandidate: (_ratio, index) => index === 0 && !activeRatio.value,
 })
+
+function slotStyle<T>(slot: AdaptiveMasonryPlacement<T>) {
+  return {
+    width: `${slot.width}px`,
+    height: `${slot.height}px`,
+    transform: `translate3d(${slot.x}px, ${slot.y}px, 0)`,
+  }
+}
 
 let listAbort: AbortController | null = null
 let deepLinkAbort: AbortController | null = null
@@ -474,23 +537,6 @@ const hasActiveFilters = computed(
     activeRatio.value !== '' ||
     searchQuery.value !== ''
 )
-
-function ratioClass(ratio?: string): string {
-  switch (ratio) {
-    case '9:16':
-      return 'ratio-9-16'
-    case '16:9':
-      return 'ratio-16-9'
-    case '3:4':
-      return 'ratio-3-4'
-    case '4:3':
-      return 'ratio-4-3'
-    case '1:1':
-      return 'ratio-1-1'
-    default:
-      return 'ratio-3-4'
-  }
-}
 
 function selectChannel(ch: GalleryFilterChannel) {
   if (activeChannel.value === ch) return
@@ -607,9 +653,11 @@ watch(
 )
 
 function openDetail(item: GalleryItem) {
+  const resumedAt = item.media_type === 'video' ? captureGalleryHoverPreviewTime(item.media_url) : 0
   stopAllGalleryHoverPreviews()
   hoveredId.value = null
   previewingId.value = null
+  activeInitialTime.value = resumedAt
   activeItem.value = item
   if (route.query.item !== item.public_id) {
     void router.replace({ query: { ...route.query, item: item.public_id } })
@@ -618,6 +666,7 @@ function openDetail(item: GalleryItem) {
 
 function closeDetail() {
   activeItem.value = null
+  activeInitialTime.value = 0
   if (route.query.item) {
     const next = { ...route.query }
     delete next.item
@@ -658,6 +707,7 @@ async function openDeepLinkItem(publicId: string) {
   const id = publicId.trim()
   if (!id) return
   if (activeItem.value?.public_id === id) return
+  activeInitialTime.value = 0
   const existing = items.value.find(i => i.public_id === id)
   if (existing) {
     activeItem.value = existing

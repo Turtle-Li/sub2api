@@ -40,6 +40,7 @@
   - Response `{ code: 0, data: { items: GalleryItemDTO[], total: number, has_more: boolean, guideline_version: "v1" } }`
   - 注：内置 14 条官方精选种子案例（指向 `https://gallery-cdn.ttapi.cloud/case-library/...`），与数据库社区作品合并呈现（数据库已有同 `public_id` 时以数据库记录为准），确保开箱即有丰富画廊内容。
 - `GET /api/v1/gallery/items/:public_id`
+- `GET /api/v1/gallery/items/:public_id/download`（同源附件直下，校验 `PublicBaseURL` 或本地托管来源、禁重定向，返回 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`）
 - `POST /api/v1/gallery/items/:public_id/remix`（递增 `remix_count`）
 
 ### 用户鉴权接口（`/api/v1/gallery`，需用户 JWT）

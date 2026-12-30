@@ -342,3 +342,110 @@ func (s *GalleryService) remoteGallery(ctx context.Context, dir, path, kind, dig
 	}
 	return result, nil
 }
+
+type galleryBoundedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func galleryDownloadFilename(item GalleryItem) string {
+	ext := "mp4"
+	if item.MediaType == "image" {
+		ext = "webp"
+	}
+	raw := strings.TrimSpace(item.Title)
+	if raw == "" {
+		raw = item.PublicID
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range raw {
+		if count >= 48 {
+			break
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || (r >= 0x4e00 && r <= 0x9fa5) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+		count++
+	}
+	name := strings.Trim(b.String(), "_")
+	if name == "" {
+		name = "ttapi-gallery"
+	}
+	return name + "." + ext
+}
+
+// OpenDownload opens a published/authorized gallery item's public watermarked asset
+// for same-origin attachment download. Strictly validates origin against configured
+// GalleryConfig.PublicBaseURL (or local gallery storage) and never follows redirects.
+func (s *GalleryService) OpenDownload(ctx context.Context, publicID string, viewer int64) (io.ReadCloser, string, string, int64, error) {
+	item, err := s.Detail(ctx, publicID, viewer)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	filename := galleryDownloadFilename(item)
+	fallbackMIME := "video/mp4"
+	if item.MediaType == "image" {
+		fallbackMIME = "image/webp"
+	}
+	if strings.HasPrefix(item.MediaURL, galleryLocalURL) {
+		fileName := filepath.Base(item.MediaURL)
+		f, mediaMIME, err := s.LocalMedia(ctx, item.PublicID, fileName)
+		if err != nil {
+			return nil, "", "", 0, ErrGalleryNotFound
+		}
+		var size int64
+		if fi, statErr := f.Stat(); statErr == nil && fi.Size() > 0 {
+			size = fi.Size()
+		}
+		if mediaMIME == "" {
+			mediaMIME = fallbackMIME
+		}
+		return f, mediaMIME, filename, size, nil
+	}
+	base, err := url.Parse(strings.TrimSpace(s.cfg.PublicBaseURL))
+	if err != nil || base.Host == "" || base.User != nil {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	target, err := url.Parse(strings.TrimSpace(item.MediaURL))
+	if err != nil || target.Host == "" || target.User != nil || !strings.EqualFold(target.Host, base.Host) || target.Scheme != base.Scheme {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	if target.Scheme != "https" && !(target.Scheme == "http" && (target.Hostname() == "127.0.0.1" || target.Hostname() == "localhost")) {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	basePrefix := strings.TrimRight(base.Path, "/") + "/"
+	if !strings.HasPrefix(target.Path, basePrefix) {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	client := http.Client{
+		Timeout: 90 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > canvasrender.GalleryMaxBytes {
+		_ = resp.Body.Close()
+		return nil, "", "", 0, ErrGalleryUnavailable
+	}
+	contentType := fallbackMIME
+	if ct, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type")); parseErr == nil {
+		if strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "image/") {
+			contentType = ct
+		}
+	}
+	return galleryBoundedReadCloser{
+		Reader: io.LimitReader(resp.Body, canvasrender.GalleryMaxBytes),
+		Closer: resp.Body,
+	}, contentType, filename, resp.ContentLength, nil
+}

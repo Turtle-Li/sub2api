@@ -85,6 +85,8 @@
  */
 type PreviewStopHandle = {
   id: number
+  videoSrc: string
+  getCurrentTime: () => number
   stop: () => void
 }
 
@@ -101,6 +103,14 @@ function bindVisibilityStop() {
       activePreviewHandle = null
     }
   })
+}
+
+export function captureGalleryHoverPreviewTime(videoSrc?: string): number {
+  if (!videoSrc || !activePreviewHandle || activePreviewHandle.videoSrc !== videoSrc) {
+    return 0
+  }
+  const t = activePreviewHandle.getCurrentTime()
+  return Number.isFinite(t) && t > 0.25 ? t : 0
 }
 
 export function stopAllGalleryHoverPreviews(): void {
@@ -244,7 +254,19 @@ function startHoverArming() {
   dwellTimer = setTimeout(() => {
     dwellTimer = undefined
     if (!hoverArmed.value || !canHoverPreview.value) return
-    claimGlobalPreviewSlot({ id: tileId, stop: stopPreview })
+    claimGlobalPreviewSlot({
+      id: tileId,
+      videoSrc: props.videoSrc,
+      getCurrentTime: () => {
+        if (!previewPlaying.value || !videoRef.value) return 0
+        const current = videoRef.value.currentTime
+        const duration = videoRef.value.duration
+        if (!Number.isFinite(current) || current <= 0.25) return 0
+        if (Number.isFinite(duration) && duration > 0 && current >= duration - 0.5) return 0
+        return current
+      },
+      stop: stopPreview,
+    })
     previewMounted.value = true
   }, Math.max(0, props.hoverDelayMs))
 }

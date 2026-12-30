@@ -44,7 +44,138 @@ import type {
   CreativeCanvas,
 } from './types'
 import type { CharacterCardBundle } from '@/types/digitalAsset'
+import { formatStoryboardPrompt, parseStoryboardLines } from '@/features/gallery/promptFormat'
 import { isUsableTake, placeNewCanvasNode, resolveContinuationTake, resolveDraftTakes } from './upstreamAdapter'
+
+export function buildStoryboardDocumentFromPrompt(
+  input: {
+    readonly title?: string
+    readonly prompt: string
+  },
+  existingNodes: readonly CanvasNodeDoc[] = [],
+  existingEdges: readonly CanvasEdgeDoc[] = [],
+): {
+  readonly nodes: CanvasNodeDoc[]
+  readonly edges: CanvasEdgeDoc[]
+  readonly groupId?: string
+  readonly nodeIds: string[]
+  readonly shotCount: number
+} | null {
+  const formatted = formatStoryboardPrompt(input.prompt).trim()
+  if (!formatted) return null
+
+  const lines = parseStoryboardLines(formatted)
+  const timedShots = lines.filter((l): l is { readonly timecode: string; readonly text: string } => Boolean(l.timecode))
+  const prefixLines = lines.filter(l => !l.timecode).map(l => l.text).filter(Boolean)
+  const prefixText = prefixLines.join('\n').trim()
+
+  let anchorX = 96
+  let anchorY = 112
+  if (existingNodes.length > 0) {
+    let maxBottom = -Infinity
+    let minLeft = Infinity
+    for (const node of existingNodes) {
+      const dims = getNodeDimensions(node)
+      if (node.y + dims.height > maxBottom) maxBottom = node.y + dims.height
+      if (node.x < minLeft) minLeft = node.x
+    }
+    anchorX = Number.isFinite(minLeft) ? Math.max(48, Math.round(minLeft)) : 96
+    anchorY = Number.isFinite(maxBottom) ? Math.round(maxBottom + 96) : 112
+  }
+
+  const baseTitle = (input.title || '同款分镜草稿').trim().slice(0, MAX_NODE_TITLE_LENGTH) || '同款分镜草稿'
+
+  if (timedShots.length >= 2) {
+    const maxShotNodes = Math.max(0, MAX_CANVAS_NODES - existingNodes.length - 2)
+    const shotsToCreate = timedShots.slice(0, Math.min(timedShots.length, Math.max(2, maxShotNodes)))
+    if (existingNodes.length + shotsToCreate.length > MAX_CANVAS_NODES) return null
+
+    const addedNodes: CanvasNodeDoc[] = []
+    const addedEdges: CanvasEdgeDoc[] = []
+    const shotNodeIds: string[] = []
+    const colStep = 360
+    const innerPadX = 28
+    const innerPadTop = 64
+    const innerPadBottom = 36
+
+    const includePrefixNote = Boolean(prefixText) && existingNodes.length + shotsToCreate.length + 2 <= MAX_CANVAS_NODES
+    const totalCols = shotsToCreate.length + (includePrefixNote ? 1 : 0)
+    const groupId = existingNodes.length + shotsToCreate.length + (includePrefixNote ? 2 : 1) <= MAX_CANVAS_NODES
+      ? createCanvasUuid()
+      : undefined
+
+    if (groupId) {
+      const groupWidth = Math.max(DEFAULT_GROUP_WIDTH, innerPadX * 2 + totalCols * colStep - 44)
+      const groupHeight = Math.max(DEFAULT_NODE_HEIGHT.group, innerPadTop + DEFAULT_NODE_HEIGHT['video-draft'] + innerPadBottom)
+      addedNodes.push({
+        id: groupId,
+        kind: 'group',
+        x: anchorX,
+        y: anchorY,
+        title: `${baseTitle} · 分镜拆解`.slice(0, MAX_NODE_TITLE_LENGTH),
+        width: groupWidth,
+        height: groupHeight,
+        color: 'teal',
+      })
+    }
+
+    let cursorX = anchorX + (groupId ? innerPadX : 0)
+    const nodeY = anchorY + (groupId ? innerPadTop : 0)
+
+    if (includePrefixNote) {
+      addedNodes.push({
+        id: createCanvasUuid(),
+        kind: 'note',
+        x: cursorX,
+        y: nodeY,
+        title: '全局画风与基调',
+        prompt: sliceUnicodeCodePoints(prefixText, MAX_PROMPT_LENGTH),
+        color: 'blue',
+      })
+      cursorX += colStep
+    }
+
+    let prevShotId = ''
+    for (let i = 0; i < shotsToCreate.length; i += 1) {
+      const shot = shotsToCreate[i]
+      const shotId = createCanvasUuid()
+      const cleanMarker = shot.timecode.replace(/[:：]\s*$/, '').trim()
+      const sep = /[\u4e00-\u9fa5]/.test(cleanMarker) ? '：' : ': '
+      const shotTitle = `镜 ${i + 1}${cleanMarker ? ` · ${cleanMarker}` : ''}`.slice(0, MAX_NODE_TITLE_LENGTH)
+      const shotPrompt = prefixText
+        ? `${prefixText}\n${cleanMarker}${sep}${shot.text}`
+        : `${cleanMarker}${sep}${shot.text}`
+      addedNodes.push({
+        id: shotId,
+        kind: 'video-draft',
+        x: cursorX,
+        y: nodeY,
+        title: shotTitle,
+        prompt: sliceUnicodeCodePoints(shotPrompt.trim(), MAX_PROMPT_LENGTH),
+      })
+      shotNodeIds.push(shotId)
+      if (prevShotId && existingEdges.length + addedEdges.length < MAX_CANVAS_EDGES) {
+        addedEdges.push({ source: prevShotId, target: shotId })
+      }
+      prevShotId = shotId
+      cursorX += colStep
+    }
+
+    return { nodes: addedNodes, edges: addedEdges, groupId, nodeIds: shotNodeIds, shotCount: shotNodeIds.length }
+  }
+
+  if (existingNodes.length >= MAX_CANVAS_NODES) return null
+  const id = createCanvasUuid()
+  const draftNode: CanvasNodeDoc = {
+    id,
+    kind: 'video-draft',
+    x: anchorX,
+    y: anchorY,
+    title: baseTitle,
+    prompt: sliceUnicodeCodePoints(formatted, MAX_PROMPT_LENGTH),
+  }
+  return { nodes: [draftNode], edges: [], nodeIds: [id], shotCount: 1 }
+}
 
 export function isCanvasDirty(
   board: CreativeCanvas | null,
@@ -734,10 +865,28 @@ export function useCanvasDocOps(
     commit()
   }
 
+  function addStoryboardFromPrompt(input: {
+    readonly title?: string
+    readonly prompt: string
+  }): { readonly groupId?: string; readonly nodeIds: string[]; readonly shotCount: number } | null {
+    if (!board.value) return null
+    const current = doc.value
+    const built = buildStoryboardDocumentFromPrompt(input, current.nodes, current.edges)
+    if (!built) return null
+    doc.value = sanitizeDocument({
+      ...current,
+      nodes: [...current.nodes, ...built.nodes],
+      edges: [...current.edges, ...built.edges],
+    })
+    commit()
+    return { groupId: built.groupId, nodeIds: built.nodeIds, shotCount: built.shotCount }
+  }
+
   return {
     newDraft,
     branchFromNode: newDraft,
     addRootDraft,
+    addStoryboardFromPrompt,
     addNote,
     addCharacterAnchorNote,
     updateNodeCharacters,

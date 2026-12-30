@@ -151,10 +151,27 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
     try { return localStorage.getItem('sub2:image-studio:rail-collapsed') === '1' } catch { return false }
   })
   const [railTransition, setRailTransition] = useState<'idle' | 'collapsing' | 'expanding'>('idle')
+  const syncRailPocketTop = useCallback(() => {
+    const root = workspaceRef.current
+    if (!root || mobile) return
+    const stageEl = root.querySelector<HTMLElement>('.studio-gallery')
+    if (stageEl) {
+      root.style.setProperty('--wb-pocket-top', `${Math.max(0, stageEl.offsetTop)}px`)
+    }
+  }, [mobile])
+  useEffect(() => {
+    syncRailPocketTop()
+    const root = workspaceRef.current
+    if (!root || mobile || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => syncRailPocketTop())
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [syncRailPocketTop, mobile, railCollapsed])
   useEffect(() => () => { if (railAnimTimer.current !== null) clearTimeout(railAnimTimer.current) }, [])
   const updateRailCollapsed = useCallback((next: boolean) => {
     if (next === railCollapsed) return
     if (!mobile && workspaceRef.current) {
+      syncRailPocketTop()
       const snapshot = new Map<string, DOMRect>()
       workspaceRef.current.querySelectorAll<HTMLElement>('.studio-source-grid [data-task-id]').forEach(el => {
         const id = el.getAttribute('data-task-id')

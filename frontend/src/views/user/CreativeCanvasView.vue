@@ -62,7 +62,15 @@
         </template>
       </BoardTopbar>
 
-      <LibraryHandoffBanner v-if="libraryHandoff" :handoff="libraryHandoff" @close="libraryHandoff = null" />
+      <LibraryHandoffBanner
+        v-if="libraryHandoff"
+        :handoff="libraryHandoff"
+        :auto-filled="libraryAutoFilled"
+        :summary="canvasHandoffSummary"
+        can-apply
+        @apply-prompt="applyCanvasHandoffPrompt"
+        @close="libraryHandoff = null"
+      />
 
       <div v-if="editor.conflict.value" class="cc-banner" role="alert">
         <span>此画布在另一处更新 · 本次修改已保留，未覆盖服务端新版本。</span>
@@ -682,6 +690,7 @@ import {
   type BatchRenderStartInput,
 } from '@/features/creative-canvas/useCanvasBatchRender'
 import { useCanvasEditor } from '@/features/creative-canvas/useCanvasEditor'
+import { buildStoryboardDocumentFromPrompt } from '@/features/creative-canvas/useCanvasDocOps'
 import LibraryHandoffBanner from '@/features/library/LibraryHandoffBanner.vue'
 import { consumeLibraryWorkbenchHandoff, type LibraryWorkbenchHandoff } from '@/features/library/handoff'
 
@@ -691,6 +700,9 @@ const authStore = useAuthStore()
 const editor = useCanvasEditor()
 const initialLoading = computed(() => !editor.board.value && editor.busy.value && !editor.error.value)
 const libraryHandoff = ref<LibraryWorkbenchHandoff | null>(null)
+const libraryAutoFilled = ref(false)
+const canvasHandoffSummary = ref('')
+let canvasHandoffApplied = false
 
 const posterCache = shallowRef(createVideoPosterCache())
 const durations = createWorkspaceDurationStore()
@@ -1463,6 +1475,64 @@ async function confirmDiscardIfDirty(
   return askConfirm({ title, message, confirmText: '继续', danger: false })
 }
 
+async function applyCanvasHandoffPrompt(promptText: string, customTitle?: string) {
+  const cleanPrompt = promptText.trim()
+  if (!cleanPrompt || editor.conflict.value || editor.busy.value) return false
+  const handoffTitle = (customTitle || libraryHandoff.value?.title || '画廊同款分镜').trim()
+
+  // When no board is open yet, create the board WITH the storyboard nodes already embedded so
+  // route query synchronization (`?board=...`) loads the persisted nodes instead of an empty board.
+  if (!editor.board.value) {
+    const built = buildStoryboardDocumentFromPrompt({ title: handoffTitle, prompt: cleanPrompt })
+    if (!built || !built.nodeIds.length) return false
+    const initialDoc = sanitizeDocument({
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: built.nodes,
+      edges: built.edges,
+    })
+    const created = await editor.create(handoffTitle || '画廊同款分镜', initialDoc)
+    if (!created) return false
+    const createdId = created.id
+    pendingFitBoardId = createdId
+    libraryAutoFilled.value = true
+    canvasHandoffSummary.value =
+      built.shotCount >= 2
+        ? `已在画布中自动生成 ${built.shotCount} 个串联分镜草稿节点`
+        : '已在画布中自动生成视频草稿节点'
+    await router.replace({ path: '/creative-canvas', query: { board: createdId, node: built.nodeIds[0] } })
+    handleSelectNode(built.nodeIds[0])
+    await nextTick()
+    fitStageAll()
+    return true
+  }
+
+  const result = editor.addStoryboardFromPrompt({
+    title: handoffTitle,
+    prompt: cleanPrompt,
+  })
+  if (!result || !result.nodeIds.length) return false
+  libraryAutoFilled.value = true
+  canvasHandoffSummary.value =
+    result.shotCount >= 2
+      ? `已在画布中自动生成 ${result.shotCount} 个串联分镜草稿节点`
+      : '已在画布中自动生成视频草稿节点'
+  handleSelectNode(result.nodeIds[0])
+  await nextTick()
+  fitStageAll()
+  void editor.save()
+  return true
+}
+
+async function maybeAutoApplyCanvasHandoff() {
+  if (canvasHandoffApplied || !libraryHandoff.value?.prompt?.trim()) return
+  if (editor.busy.value || editor.conflict.value || editor.error.value) return
+  canvasHandoffApplied = true
+  const applied = await applyCanvasHandoffPrompt(libraryHandoff.value.prompt, libraryHandoff.value.title)
+  if (!applied) {
+    canvasHandoffApplied = false
+  }
+}
+
 async function openAndRestoreSelection(boardId?: string, requestedNodeId?: string) {
   await editor.open(boardId)
   if (requestedNodeId && editor.doc.value.nodes.some(n => n.id === requestedNodeId)) {
@@ -1476,6 +1546,7 @@ async function openAndRestoreSelection(boardId?: string, requestedNodeId?: strin
     await nextTick()
     fitStageAll()
   }
+  await maybeAutoApplyCanvasHandoff()
 }
 
 watch(
@@ -2376,6 +2447,7 @@ onBeforeRouteLeave(async () => await confirmDiscardIfDirty())
 
 onMounted(() => {
   libraryHandoff.value = consumeLibraryWorkbenchHandoff()
+  void maybeAutoApplyCanvasHandoff()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
   window.addEventListener('beforeunload', onBeforeUnload)

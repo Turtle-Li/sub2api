@@ -161,15 +161,19 @@
             >
               <video
                 v-if="!videoLoadFailed"
+                ref="modalVideoRef"
                 :key="`${activeItem.id}-${videoRetryTick}`"
                 data-test="case-library-modal-video"
                 :src="activeItem.videoUrl"
-                :poster="activeItem.poster"
                 controls
-                autoplay
                 playsinline
-                preload="metadata"
-                class="h-full w-full object-contain"
+                preload="auto"
+                class="h-full w-full object-contain transition-opacity duration-150"
+                :class="modalVideoReady ? 'opacity-100' : 'opacity-0'"
+                @loadedmetadata="onModalVideoMetadata"
+                @loadeddata="onModalVideoReady"
+                @seeked="onModalVideoReady"
+                @playing="modalVideoReady = true"
                 @error="videoLoadFailed = true"
               ></video>
               <div
@@ -249,14 +253,14 @@
                     type="button"
                     data-test="case-library-copy-prompt"
                     class="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-0.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-white/15"
-                    @click="copyPrompt(activeItem.prompt)"
+                    @click="copyPrompt(formattedActivePrompt)"
                   >
                     <Icon v-if="promptCopied" name="check" size="xs" class="text-emerald-300" />
                     <span>{{ promptCopied ? t('home.ttai.caseLibrary.copied') : t('home.ttai.caseLibrary.copyPrompt') }}</span>
                   </button>
                 </div>
                 <p class="mt-2 max-h-40 overflow-y-auto whitespace-pre-line text-[12px] leading-relaxed text-white/82">
-                  {{ activeItem.prompt }}
+                  {{ formattedActivePrompt }}
                 </p>
               </div>
             </div>
@@ -305,7 +309,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import GalleryMediaTile, { stopAllGalleryHoverPreviews } from '@/features/gallery/GalleryMediaTile.vue'
+import GalleryMediaTile, {
+  captureGalleryHoverPreviewTime,
+  stopAllGalleryHoverPreviews,
+} from '@/features/gallery/GalleryMediaTile.vue'
+import { formatStoryboardPrompt } from '@/features/gallery/promptFormat'
 import {
   ensureGalleryMediaPreconnect,
   ratioHeightWeight,
@@ -339,10 +347,15 @@ const activeCategory = ref<CaseFilterGroupId>('all')
 const activeItem = ref<HomeCaseItem | null>(null)
 const hoveredId = ref<string | null>(null)
 const previewingId = ref<string | null>(null)
+const modalVideoRef = ref<HTMLVideoElement | null>(null)
+const modalVideoReady = ref(false)
 const videoLoadFailed = ref(false)
 const videoRetryTick = ref(0)
 const promptCopied = ref(false)
 let copyTimer: number | undefined
+let pendingModalSeekTime = 0
+
+const formattedActivePrompt = computed(() => formatStoryboardPrompt(activeItem.value?.prompt))
 
 const isEnglish = computed(() => String(locale?.value || 'zh').toLowerCase().startsWith('en'))
 
@@ -406,17 +419,54 @@ function resolveEntryTarget(routePath: string) {
   return { path: '/login', query: { redirect: routePath } }
 }
 
+function onModalVideoMetadata() {
+  const el = modalVideoRef.value
+  if (!el) return
+  if (pendingModalSeekTime > 0.25) {
+    const duration = el.duration
+    const canSeek = !Number.isFinite(duration) || duration <= 0 || pendingModalSeekTime < duration - 0.6
+    if (canSeek) {
+      const target = pendingModalSeekTime
+      pendingModalSeekTime = 0
+      try {
+        el.currentTime = target
+        return
+      } catch {
+        // Fall through to normal reveal & play
+      }
+    }
+    pendingModalSeekTime = 0
+  }
+  if (el.readyState >= 2) {
+    onModalVideoReady()
+  }
+}
+
+function onModalVideoReady() {
+  const el = modalVideoRef.value
+  if (!el || pendingModalSeekTime > 0.25) return
+  modalVideoReady.value = true
+  const p = el.play?.()
+  if (p && typeof p.catch === 'function') {
+    p.catch(() => {})
+  }
+}
+
 function openCaseModal(item: HomeCaseItem) {
+  pendingModalSeekTime = captureGalleryHoverPreviewTime(item.videoUrl)
   stopAllGalleryHoverPreviews()
   hoveredId.value = null
   previewingId.value = null
   activeItem.value = item
+  modalVideoReady.value = false
   videoLoadFailed.value = false
   videoRetryTick.value = 0
   promptCopied.value = false
 }
 
 function closeModal() {
+  pendingModalSeekTime = 0
+  modalVideoReady.value = false
   activeItem.value = null
   videoLoadFailed.value = false
 }

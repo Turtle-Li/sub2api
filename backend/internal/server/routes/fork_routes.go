@@ -249,6 +249,7 @@ func registerGalleryPublicRoutes(s RootScope) {
 	}
 	g.GET("/items", h.List)
 	g.GET("/items/:public_id", h.Detail)
+	g.GET("/items/:public_id/download", h.Download)
 	g.GET("/media/:public_id/:file", h.Media)
 	g.POST("/items/:public_id/remix", h.Remix)
 }

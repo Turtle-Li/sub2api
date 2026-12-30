@@ -750,12 +750,15 @@ describe('AppHeader dropdown quick check-in', () => {
       ])
 
       const libraryTab = wrapper.get('[data-test="top-nav-library"]')
-      expect(libraryTab.get('.us-top-nav-item').text()).toContain('灵感库')
+      expect(libraryTab.get('.us-top-nav-item').text()).toContain('灵感广场')
       expect(libraryTab.get('.us-top-nav-item').text()).toContain('NEW')
+      expect(libraryTab.getComponent(RouterLinkStub).props('to')).toBe('/gallery')
       await libraryTab.trigger('mouseenter')
-      expect(libraryTab.getComponent(RouterLinkStub).props('to')).toBe('/library')
-      expect(libraryTab.find('svg').exists()).toBe(false)
-      expect(topNav.find('.us-top-submenu').exists()).toBe(false)
+      expect(
+        libraryTab.findAllComponents(RouterLinkStub).map((link) => link.props('to')),
+      ).toEqual(['/gallery', '/gallery', '/library'])
+      expect(libraryTab.text()).toContain('作品画廊')
+      expect(libraryTab.text()).toContain('实测与 Skill 库')
 
       const modelsTab = wrapper.get('[data-test="top-nav-models"]')
       await modelsTab.trigger('focusin')

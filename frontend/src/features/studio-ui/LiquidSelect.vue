@@ -43,6 +43,7 @@
         :id="listboxId"
         ref="menuRef"
         class="lg-select-menu"
+        :class="{ 'is-dark': isDarkMenu, dark: isDarkMenu }"
         role="listbox"
         :aria-label="ariaLabel"
         :data-placement="coords.placement"
@@ -138,6 +139,7 @@ const emit = defineEmits<{
 
 const listboxId = `lg-select-${useId()}`
 const open = ref(false)
+const isDarkMenu = ref(false)
 const highlightedIndex = ref(0)
 const coords = ref<MenuCoords | null>(null)
 const triggerRef = ref<HTMLButtonElement>()
@@ -180,8 +182,20 @@ function close(restoreFocus = false) {
   }
 }
 
+function detectDarkTheme(): boolean {
+  if (typeof document === 'undefined') return false
+  const trigger = triggerEl()
+  const themedAncestor = trigger?.closest?.('[data-user-theme]')
+  if (themedAncestor) {
+    return themedAncestor.getAttribute('data-user-theme') === 'dark'
+  }
+  if (trigger?.closest?.('.dark')) return true
+  return document.documentElement.classList.contains('dark')
+}
+
 function openMenu() {
   if (props.disabled || !props.options.length) return
+  isDarkMenu.value = detectDarkTheme()
   const idx = props.options.findIndex(opt => opt.value === props.modelValue)
   highlightedIndex.value = idx >= 0 ? idx : 0
   open.value = true

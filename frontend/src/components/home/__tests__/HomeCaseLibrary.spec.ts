@@ -62,7 +62,8 @@ describe('HomeCaseLibrary', () => {
     const video = modal.get('[data-test="case-library-modal-video"]')
     expect(video.attributes('src')).toBe(first.videoUrl)
     expect(video.attributes('src')).toMatch(/^https:\/\/gallery-cdn\.ttapi\.cloud\/case-library\/videos\//)
-    expect(video.attributes('poster')).toBe(first.poster)
+    expect(video.attributes('poster')).toBeUndefined()
+    expect(video.attributes('preload')).toBe('auto')
 
     // Guest CTA routes through login redirect
     const cta = modal.getComponent(RouterLinkStub)

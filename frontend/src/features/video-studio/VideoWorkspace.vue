@@ -1,5 +1,5 @@
 <template>
-  <div class="video-studio vs-workspace wb-root" :class="{ 'is-rail-collapsed': !mobile && railCollapsed, 'is-dh-theme': activeComposerMode === 'digital_human' }">
+  <div ref="workspaceRoot" class="video-studio vs-workspace wb-root" :class="{ 'is-rail-collapsed': !mobile && railCollapsed, 'is-dh-theme': activeComposerMode === 'digital_human' }" :style="pocketOffsetStyle">
     <!-- Frameless Studio V2 Topbar (Aligned with Audio Studio & Video Breakdown) -->
     <header class="wb-studio-header">
       <div class="wb-studio-brand">
@@ -256,6 +256,20 @@ function openPublishVideoGallery(job: VideoJob) {
     promptPreview: rawPrompt || undefined,
   }
 }
+const workspaceRoot = ref<HTMLElement | null>(null)
+const railPocketTop = ref(0)
+const pocketOffsetStyle = computed(() => ({
+  '--wb-pocket-top': `${railPocketTop.value}px`,
+}))
+let pocketResizeObserver: ResizeObserver | null = null
+function syncRailPocketTop() {
+  const root = workspaceRoot.value
+  if (!root || mobile.value) return
+  const stageEl = root.querySelector<HTMLElement>('.vs-gallery')
+  if (stageEl) {
+    railPocketTop.value = Math.max(0, stageEl.offsetTop)
+  }
+}
 const railStorageKey = 'sub2:video-studio:rail-collapsed'
 const railCollapsed = ref(false)
 const railTransition = ref<'idle' | 'collapsing' | 'expanding'>('idle')
@@ -266,6 +280,7 @@ try {
 function setRailCollapsed(next: boolean) {
   if (next === railCollapsed.value) return
   if (!mobile.value) {
+    syncRailPocketTop()
     gallery.value?.captureFlipRects()
     if (railAnimTimer !== undefined) clearTimeout(railAnimTimer)
     railTransition.value = next ? 'collapsing' : 'expanding'
@@ -656,11 +671,26 @@ watch(
   },
   { immediate: true },
 )
+watch(
+  [digitalHumanModelCount, reserveModeTabs, canReturnCanvas, mobile],
+  () => {
+    void nextTick(syncRailPocketTop)
+  },
+)
 onMounted(() => {
+  void nextTick(syncRailPocketTop)
+  if (typeof ResizeObserver !== 'undefined' && workspaceRoot.value) {
+    pocketResizeObserver = new ResizeObserver(() => {
+      syncRailPocketTop()
+    })
+    pocketResizeObserver.observe(workspaceRoot.value)
+  }
   if (mobile.value && source.value && !heldId.value) composer.value?.open(launcher.value)
   else if (!mobile.value && source.value && railCollapsed.value) setRailCollapsed(false)
 })
 onBeforeUnmount(() => {
+  pocketResizeObserver?.disconnect()
+  pocketResizeObserver = null
   if (railAnimTimer !== undefined) clearTimeout(railAnimTimer)
   verifyController?.abort()
   verifyController = undefined

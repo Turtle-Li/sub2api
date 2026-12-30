@@ -64,7 +64,9 @@
   --lg-radius-sm: 7px;
 }
 
-.dark {
+.dark,
+[data-user-theme='dark'],
+.lg-select-menu.is-dark {
   --lg-accent: #2dd4bf;
   --lg-accent-hover: #5eead4;
   --lg-accent-strong: #99f6e4;

@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -57,6 +60,35 @@ func (h *GalleryHandler) Detail(c *gin.Context) {
 	user, _ := middleware.GetAuthSubjectFromContext(c)
 	data, err := h.svc.Detail(c.Request.Context(), c.Param("public_id"), user.UserID)
 	galleryAnswer(c, data, err)
+}
+
+func (h *GalleryHandler) Download(c *gin.Context) {
+	user, _ := middleware.GetAuthSubjectFromContext(c)
+	body, contentType, filename, size, err := h.svc.OpenDownload(c.Request.Context(), c.Param("public_id"), user.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	defer func() { _ = body.Close() }()
+	asciiName := "ttapi-gallery"
+	if idx := len(filename) - 5; idx >= 0 && filename[idx:] == ".webp" {
+		asciiName += ".webp"
+	} else {
+		asciiName += ".mp4"
+	}
+	c.Header("Content-Type", contentType)
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	if user.UserID > 0 {
+		c.Header("Cache-Control", "private, max-age=300")
+	} else {
+		c.Header("Cache-Control", "public, max-age=3600")
+	}
+	if size > 0 {
+		c.Header("Content-Length", strconv.FormatInt(size, 10))
+	}
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, body)
 }
 
 func (h *GalleryHandler) Media(c *gin.Context) {

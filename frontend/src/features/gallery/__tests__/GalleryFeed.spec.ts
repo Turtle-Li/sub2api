@@ -150,6 +150,13 @@ describe('GalleryFeed', () => {
 
     const video = wrapper.get('[data-test="gallery-detail-video"]')
     expect(video.attributes('src')).toBe('https://gallery-cdn.ttapi.cloud/case-library/videos/a1_kling_xianxia_45s.mp4')
+    expect(video.attributes('poster')).toBeUndefined()
+    expect(video.attributes('preload')).toBe('auto')
+    expect(wrapper.text()).not.toContain('工作台个人原片始终无水印')
+
+    const dlBtn = wrapper.get('[data-test="gallery-download-btn"]')
+    expect(dlBtn.element.tagName).toBe('BUTTON')
+    expect(dlBtn.attributes('target')).toBeUndefined()
 
     await wrapper.get('[data-test="gallery-report-trigger"]').trigger('click')
     await wrapper.get('[data-test="gallery-report-submit"]').trigger('click')
@@ -173,6 +180,28 @@ describe('GalleryFeed', () => {
 
     expect(remixSpy).toHaveBeenCalledWith('gal_demo_1')
     expect(mockPush).toHaveBeenCalledWith({ path: '/video-studio' })
+
+    // Verify canvas-origin items automatically route to Infinite Canvas via the single remix button
+    mockPush.mockClear()
+    vi.spyOn(galleryAPI, 'listItems').mockResolvedValueOnce({
+      items: [makeItem({ public_id: 'gal_canvas_1', source_type: 'canvas_export', channel: 'drama' })],
+      total: 1,
+      has_more: false,
+      guideline_version: 'v1',
+    })
+    const wrapper3 = mount(GalleryFeed, {
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: true, Teleport: true, Icon: true },
+      },
+    })
+    await flushPromises()
+    await wrapper3.get('[data-test="gallery-card-gal_canvas_1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper3.find('[data-test="gallery-remix-canvas-btn"]').exists()).toBe(false)
+    await wrapper3.get('[data-test="gallery-remix-btn"]').trigger('click')
+    await flushPromises()
+    expect(mockPush).toHaveBeenCalledWith({ path: '/creative-canvas' })
   })
 
   it('shows isomorphic masonry skeletons immediately on mount and appends pagination without reshuffling existing columns', async () => {
@@ -210,7 +239,7 @@ describe('GalleryFeed', () => {
       items: [
         makeItem({ public_id: 'gal_1', ratio: '16:9' }),
         makeItem({ public_id: 'gal_2', ratio: '9:16' }),
-        makeItem({ public_id: 'gal_3', ratio: '3:4' }),
+        makeItem({ public_id: 'gal_3', ratio: '9:16' }),
         makeItem({ public_id: 'gal_4', ratio: '16:9' }),
       ],
       total: 6,
@@ -221,10 +250,24 @@ describe('GalleryFeed', () => {
 
     expect(wrapper.find('[data-test="gallery-skeleton"]').exists()).toBe(false)
 
-    // Record initial column index for every page-1 card
-    const colOf = (id: string) =>
-      wrapper.get(`[data-test="gallery-card-${id}"]`).element.closest('[data-col]')?.getAttribute('data-col')
-    const beforeCols = ['gal_1', 'gal_2', 'gal_3', 'gal_4'].map(colOf)
+    // Sealed row 0 (gal_1 16:9 + gal_2 9:16 + gal_3 9:16) must stay completely locked (0px drift) on pagination append
+    const slotRectOf = (id: string) => {
+      const slot = wrapper.get(`[data-test="gallery-card-${id}"]`).element.closest('[data-row]') as HTMLElement
+      return {
+        row: slot.getAttribute('data-row'),
+        col: slot.getAttribute('data-col'),
+        justified: slot.getAttribute('data-justified'),
+        width: parseFloat(slot.style.width),
+        height: parseFloat(slot.style.height),
+        transform: slot.style.transform,
+      }
+    }
+    const beforeRow0 = ['gal_1', 'gal_2', 'gal_3'].map(slotRectOf)
+    expect(beforeRow0.every((r) => r.row === '0' && r.justified === '1')).toBe(true)
+    // Uniform row height & zero gap: all items in row 0 share exact height, and 16:9 is >2.5x wider than 9:16
+    expect(beforeRow0[0].height).toBe(beforeRow0[1].height)
+    expect(beforeRow0[1].height).toBe(beforeRow0[2].height)
+    expect(beforeRow0[0].width).toBeGreaterThan(beforeRow0[1].width * 2.5)
 
     await wrapper.get('[data-test="gallery-load-more"]').trigger('click')
     await flushPromises()
@@ -232,8 +275,47 @@ describe('GalleryFeed', () => {
     expect(listSpy).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-test="gallery-card-gal_5"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="gallery-card-gal_6"]').exists()).toBe(true)
-    // Existing cards never reshuffle columns after pagination append
-    expect(['gal_1', 'gal_2', 'gal_3', 'gal_4'].map(colOf)).toEqual(beforeCols)
+    // Already-sealed row 0 never shifts or resizes after pagination append
+    expect(['gal_1', 'gal_2', 'gal_3'].map(slotRectOf)).toEqual(beforeRow0)
+    // Landscape 16:9 items get hero/wide span styling while portrait stays compact single unit
+    const spanOf = (id: string) =>
+      Number(wrapper.get(`[data-test="gallery-card-${id}"]`).element.closest('[data-col-span]')?.getAttribute('data-col-span'))
+    expect(spanOf('gal_1')).toBeGreaterThanOrEqual(2)
+    expect(spanOf('gal_2')).toBe(1)
+  })
+
+  it('uses unified LiquidSelect for ratio filtering and auto-formats storyboard prompts into separate lines', async () => {
+    const storyboardPrompt =
+      '史诗怪兽动画大片。0到6秒：深海巨鲸掀起百米巨浪。6到13秒：天空巨龙俯冲。13到20秒：三道光柱对撞。'
+    vi.spyOn(galleryAPI, 'listItems').mockResolvedValue({
+      items: [makeItem({ public_id: 'gal_story', ratio: '16:9', prompt: storyboardPrompt })],
+      total: 1,
+      has_more: false,
+      guideline_version: 'v1',
+    })
+
+    const wrapper = mount(GalleryFeed, {
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: true, Teleport: true, Icon: true },
+      },
+    })
+    await flushPromises()
+
+    // Uses LiquidSelect custom glass button trigger rather than a bare OS native <select>
+    const ratioSelect = wrapper.get('[data-test="gallery-ratio-select"]')
+    expect(ratioSelect.find('button.lg-select-trigger').exists()).toBe(true)
+
+    await wrapper.get('[data-test="gallery-card-gal_story"]').trigger('click')
+    await flushPromises()
+
+    const promptLines = wrapper.findAll('[data-test="gallery-detail-prompt"] .tt-gal-prompt-line')
+    expect(promptLines).toHaveLength(4)
+    expect(wrapper.findAll('[data-test="gallery-detail-prompt"] .tt-gal-prompt-timecode').map((el) => el.text())).toEqual([
+      '0到6秒',
+      '6到13秒',
+      '13到20秒',
+    ])
   })
 
   it('starts muted hover preview strictly after 1200ms dwell, enforces single active preview, and cleans up on leave', async () => {

@@ -209,6 +209,7 @@ import {
   type VideoReferenceKind,
 } from './api'
 import {
+  firstPricedSizeForModel,
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
   isCCVideoModel,
@@ -485,6 +486,8 @@ function optionDefaultSize(model: VideoModel): string {
   const sizes = model.sizes || []
   if (!sizes.length) return ''
   if (isCCVideoModel(model)) {
+    const priced = firstPricedSizeForModel(model, optionHasRefVideo(model))
+    if (priced) return priced
     return sizes.includes('1280x720') ? '1280x720' : sizes[0] || ''
   }
   if (isWanVideoModel(model)) return sizes[0] || ''

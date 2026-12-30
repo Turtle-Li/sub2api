@@ -15,7 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type galleryRouteStore struct{ service.GalleryStore }
+type galleryRouteStore struct {
+	service.GalleryStore
+	mediaURL string
+}
 
 func (galleryRouteStore) Seed(context.Context, []service.GalleryItem) error { return nil }
 
@@ -23,11 +26,21 @@ func (galleryRouteStore) Status(context.Context, int64) (service.GalleryStatus, 
 	return service.GalleryStatus{}, nil
 }
 
-func (galleryRouteStore) List(_ context.Context, q service.GalleryQuery) ([]service.GalleryItem, int, error) {
+func (s galleryRouteStore) List(_ context.Context, q service.GalleryQuery) ([]service.GalleryItem, int, error) {
 	if q.Status != "published" {
 		return nil, 0, service.ErrGalleryInvalid
 	}
-	return []service.GalleryItem{{PublicID: "one", SourceID: "secret-key", UserID: 42, Status: "published", Liked: q.Viewer == 22, Prompt: "secret-prompt"}}, 1, nil
+	return []service.GalleryItem{{
+		PublicID:  "one",
+		Title:     "神兽混战",
+		SourceID:  "secret-key",
+		UserID:    42,
+		Status:    "published",
+		MediaType: "video",
+		MediaURL:  s.mediaURL,
+		Liked:     q.Viewer == 22,
+		Prompt:    "secret-prompt",
+	}}, 1, nil
 }
 
 func (galleryRouteStore) Mutate(_ context.Context, id string, m service.GalleryMutation) (service.GalleryItem, error) {
@@ -38,8 +51,14 @@ func (galleryRouteStore) Mutate(_ context.Context, id string, m service.GalleryM
 }
 
 func TestGalleryPublicScopeAndPublishGate(t *testing.T) {
-	cfg := &config.Config{Gallery: config.GalleryConfig{Enabled: true, GuidelineVersion: "v1"}}
-	h := handler.NewGalleryHandler(service.NewGalleryService(cfg, galleryRouteStore{}, nil, nil, nil, nil))
+	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("mp4-demo-bytes"))
+	}))
+	defer mediaServer.Close()
+
+	cfg := &config.Config{Gallery: config.GalleryConfig{Enabled: true, GuidelineVersion: "v1", PublicBaseURL: mediaServer.URL}}
+	h := handler.NewGalleryHandler(service.NewGalleryService(cfg, galleryRouteStore{mediaURL: mediaServer.URL + "/case-library/videos/one.mp4"}, nil, nil, nil, nil))
 	engine := gin.New()
 	optional := func(c *gin.Context) {
 		if c.GetHeader("Authorization") != "" {
@@ -67,6 +86,11 @@ func TestGalleryPublicScopeAndPublishGate(t *testing.T) {
 	w = call("GET", "/api/v1/gallery/items/one", true)
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), `"liked":true`)
+	w = call("GET", "/api/v1/gallery/items/one/download", false)
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment;")
+	require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, "mp4-demo-bytes", w.Body.String())
 	w = call("POST", "/api/v1/gallery/items/one/remix", false)
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), `"remix_count":3`)

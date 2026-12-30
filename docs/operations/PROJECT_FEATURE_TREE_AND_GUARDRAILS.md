@@ -117,8 +117,8 @@ sub2api-src/
 │   │     ├── Core：backend/internal/{config/video_breakdown.go,service/video_breakdown_*.go,handler/video_breakdown.go,server/routes/{video_breakdown,cli}.go}；独立计算 Worker，不新增 DB 迁移
 │   │     └── CLI 2.2.14：cli/internal/commands/breakdown.go，ttapi guide --topic breakdown（在线/离线 Skill revision 13）
 │   ├── 4k. 公开画廊（Gallery，/gallery），契约见 docs/features/PUBLIC_GALLERY_V1.md
-│   │     ├── Core 入口在 backend/internal/server/routes/{fork_routes,user,admin,cli}.go，业务实现见 backend/internal/{handler,service,repository}/gallery*.go，迁移见 backend/migrations/fork_202612292200_public_gallery.sql
-│   │     ├── 公开副本由 backend/internal/canvasrender/gallery.go 和 backend/cmd/media-render/gallery.go 处理
+│   │     ├── Core 入口在 backend/internal/server/routes/{fork_routes,user,admin,cli}.go（含 `GET /api/v1/gallery/items/:public_id/download` 同源附件直下，校验 `PublicBaseURL` 且禁跟随重定向），业务实现见 backend/internal/{handler,service,repository}/gallery*.go，迁移见 backend/migrations/fork_202612292200_public_gallery.sql
+│   │     ├── 公开副本由 backend/internal/canvasrender/gallery.go 和 backend/cmd/media-render/gallery.go 处理；Web 顶栏一级「画廊 NEW」与「灵感库」并列，支持宽屏自适应跨列瀑布流、无闪跳续播、分镜提示词自动换行与一键直下
 │   │     └── CLI 2.4.0 在 cli/internal/commands/gallery.go 提供 ttapi gallery list / publish / withdraw，在线与内置 Skill 同步到 revision 16
 │   └── 4f. Digital Assets 资产库（`asset://`）与统一 IP 角色卡（`character_card`，`da_cc_`）、MediaCloud 留存清理与媒体活动观测；全站三大创作工作台（生图/视频/数字人）统一升级 Studio V2 视觉规范（见 `DESIGN.md` 与 `frontend/src/styles/studio-workbench.css`）
 │         ├── Core：backend/internal/server/routes/{team_workspace,cli,gateway,image_studio,video_studio,audio_studio,creative_canvas}.go（三端统一 `/characters`、`/characters/resolve`、`/:public_id/character-bundle`、`ExpandCharacters` 服务端角色展开 + 1 跳透明 `asset://` 穿透二次鉴权 + 稳定逻辑指纹）, handler/{digital_asset*,character_generation,character_media,media_activity_handler,cli_activity_middleware,studio_agent_*}.go, service/{digital_asset,digital_asset_character_card,character_resolve,creative_canvas_character,media_cloud,media_activity,media_contract}.go, repository/{digital_asset*,creative_canvas,media_cloud,media_activity_repo}.go（画布版本升至 `CanvasCharacterVersion = 5`，兼容 v1–v4）

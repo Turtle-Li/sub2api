@@ -171,6 +171,10 @@ export const galleryAPI = {
     return data
   },
 
+  downloadUrl(publicId: string): string {
+    return `/api/v1/gallery/items/${encodeURIComponent(publicId)}/download`
+  },
+
   async remixItem(publicId: string): Promise<{ remix_count: number }> {
     const { data } = await apiClient.post<{ remix_count: number }>(
       `/gallery/items/${encodeURIComponent(publicId)}/remix`

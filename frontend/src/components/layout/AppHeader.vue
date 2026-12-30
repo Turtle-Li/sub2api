@@ -191,6 +191,16 @@
                         </div>
                         <div class="us-top-submenu-foot-links">
                           <router-link
+                            to="/gallery"
+                            class="us-top-submenu-chip"
+                            @mouseenter="scheduleTopNavPrefetch('/gallery')"
+                            @focus="scheduleTopNavPrefetch('/gallery')"
+                            @mouseleave="cancelTopNavPrefetch"
+                            @blur="cancelTopNavPrefetch"
+                          >
+                            {{ isEnLocale ? 'Gallery' : '逛画廊' }}
+                          </router-link>
+                          <router-link
                             to="/library"
                             class="us-top-submenu-chip"
                             @mouseenter="scheduleTopNavPrefetch('/library')"
@@ -1602,10 +1612,22 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     },
     {
       key: 'library',
-      label: isEn ? 'Library' : '灵感库',
+      label: isEn ? 'Inspiration' : '灵感广场',
       badge: 'NEW',
-      to: '/library',
-      active: p.startsWith('/library'),
+      to: '/gallery',
+      active: p.startsWith('/gallery') || p.startsWith('/library'),
+      children: [
+        {
+          label: isEn ? 'Gallery' : '作品画廊',
+          desc: isEn ? 'AI video & image showcase · One-click remix' : '社区与官方 AI 作品 · 一键拍同款',
+          to: '/gallery',
+        },
+        {
+          label: isEn ? 'Skills & Ads Library' : '实测与 Skill 库',
+          desc: isEn ? 'Skills · Viral Ads · ASO · Playbooks' : 'Skills · 爆款广告 · ASO · 创作配方',
+          to: '/library',
+        },
+      ],
     },
   ]
 

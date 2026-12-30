@@ -6,6 +6,7 @@ export interface LibraryWorkbenchHandoff {
   ref_id: string
   title: string
   tab: LibraryTab
+  source?: 'gallery' | 'library'
   prompt: string
   reference_image_urls: string[]
   created_at: string
@@ -80,6 +81,7 @@ export function readLibraryWorkbenchHandoff(): LibraryWorkbenchHandoff | null {
       ref_id: parsed.ref_id,
       title: parsed.title,
       tab: parsed.tab as LibraryTab,
+      source: parsed.source === 'gallery' ? 'gallery' : 'library',
       prompt: parsed.prompt,
       reference_image_urls: parsed.reference_image_urls.filter((url): url is string => typeof url === 'string'),
       created_at: typeof parsed.created_at === 'string' ? parsed.created_at : new Date().toISOString(),

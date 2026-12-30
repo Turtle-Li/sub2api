@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { supportsCombinedVideoMaterials, type VideoModel } from '../api'
 import {
+  firstPricedSizeForModel,
   isBasePlusSecondVideoModel,
   isPerRequestVideoModel,
+  pricedSecondsForSize,
   videoQuoteAmount,
   videoQuoteBaseAndStep,
   videoQuoteComparison,
@@ -290,5 +292,38 @@ describe('video quotes for the exact request', () => {
     expect(isPerRequestVideoModel(musePerSecond)).toBe(false)
     expect(videoQuoteAmount(musePerSecond, '21:9', 30)).toBe(3.0)
     expect(videoQuoteUnitRate(musePerSecond, '21:9', 30)).toBe(0.1)
+  })
+
+  it('picks a genuinely priced default size and fallback base second for CC models like seedance-2.6', () => {
+    const sd26: VideoModel = {
+      ...model,
+      id: 'seedance-2.6',
+      label: 'Seedance 2.6',
+      provider: 'cc',
+      billing_strategy: 'base_plus_second',
+      min_seconds: 4,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['1280x720', '1920x1080'],
+      quote_id: 's'.repeat(64),
+      reference_video_quote_id: 'r'.repeat(64),
+      quotes: { 5: 3.2, 6: 3.5 },
+      // 1280x720 only priced for reference-video mode; standard mode priced at 1920x1080 starting at 5s
+      size_quotes: {
+        '1920x1080': { 5: 3.2, 6: 3.5, 10: 4.7 },
+      },
+      reference_video_size_quotes: {
+        '1280x720': { 5: 2.5, 6: 2.8 },
+      },
+    }
+
+    expect(firstPricedSizeForModel(sd26, false)).toBe('1920x1080')
+    expect(firstPricedSizeForModel(sd26, true)).toBe('1280x720')
+    expect(pricedSecondsForSize(sd26, '1920x1080', false)).toEqual([5, 6, 10])
+    expect(videoQuoteBaseAndStep(sd26, '1920x1080', false)).toEqual({
+      minSeconds: 5,
+      baseAmount: 3.2,
+      stepAmount: 0.3,
+    })
   })
 })

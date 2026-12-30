@@ -276,14 +276,46 @@
           <p v-if="activeSizeTier === '4k'" class="vs-hint" role="note" data-testid="video-4k-risk-hint">
             4K 分辨率目前生成失败概率相对较高；若生成失败将自动全额退还预扣额度，不产生任何费用。
           </p>
-          <div class="wb-canvas-box is-elastic vs-prompt-canvas">
+          <div class="wb-canvas-box is-elastic vs-prompt-canvas" :class="{ 'is-expanded': promptExpanded }">
             <div class="wb-canvas-head">
               <label for="vs-prompt-textarea" class="wb-label">画面与运镜描述</label>
-              <small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small>
+              <div class="wb-canvas-head-meta">
+                <small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small>
+                <button
+                  type="button"
+                  class="wb-canvas-expand-btn"
+                  data-test="vs-prompt-expand-btn"
+                  :aria-expanded="promptExpanded"
+                  :title="promptExpanded ? '收起描述框高度' : '展开描述框高度'"
+                  @click="togglePromptExpanded"
+                >
+                  {{ promptExpanded ? '收起' : '展开' }}
+                </button>
+              </div>
             </div>
             <div class="wb-canvas-body">
-              <textarea id="vs-prompt-textarea" ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
-                placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
+              <InlineStoryboardEditor
+                v-if="useInlineTimecodeEditor"
+                ref="inlinePromptEditor"
+                v-model="prompt"
+                input-id="vs-prompt-textarea"
+                aria-label="画面与运动"
+                placeholder="描述画面主体、镜头运动、光影节奏与氛围…"
+                :disabled="busy || !!heldId"
+                :invalid="tooLong"
+              />
+              <textarea
+                v-else
+                id="vs-prompt-textarea"
+                ref="promptInput"
+                v-model="prompt"
+                :rows="promptExpanded ? 11 : 5"
+                aria-label="画面与运动"
+                :aria-invalid="tooLong"
+                placeholder="描述画面主体、镜头运动、光影节奏与氛围…"
+                @focus="plainTextareaFocused = true"
+                @blur="plainTextareaFocused = false"
+              />
             </div>
             <div class="wb-canvas-toolbar vs-prompt-toolbar">
               <CharacterMentionPicker
@@ -447,8 +479,10 @@
 </template>
 
 <script setup lang="ts">
+import { formatStoryboardPrompt, hasInlineTimecodes } from '@/features/gallery/promptFormat'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import InlineStoryboardEditor from './InlineStoryboardEditor.vue'
 import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
@@ -461,10 +495,12 @@ import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
 import { canonicalDigitalHumanId, digitalHumanPricing, isNativeLongClipModel } from './digitalHumanPolicy'
 import { digitalHumanDefaultSize, resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
+  firstPricedSizeForModel,
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
   isCCVideoModel,
   isPerRequestVideoModel,
+  pricedSecondsForSize,
   videoQuoteAmount,
   videoQuoteBaseAndStep,
   videoQuoteId,
@@ -999,14 +1035,28 @@ function choose(m: VideoModel) {
   } else if (!m.muse_options.video_modes?.length) {
     museVideoMode.value = ''
   }
-  const defaultSizeForModel = (target: VideoModel) =>
-    isCCVideoModel(target) && target.sizes?.includes('1280x720') ? '1280x720' : target.sizes?.[0] || ''
+  const defaultSizeForModel = (target: VideoModel) => {
+    if (isCCVideoModel(target)) {
+      const priced = firstPricedSizeForModel(target, hasReferenceVideo.value)
+      if (priced) return priced
+      if (target.sizes?.includes('1280x720')) return '1280x720'
+    }
+    return target.sizes?.[0] || ''
+  }
   if (!previous || different) {
-    if (!m.sizes?.includes(size.value)) {
+    if (!m.sizes?.includes(size.value) || (isCCVideoModel(m) && !pricedSecondsForSize(m, size.value, hasReferenceVideo.value).length)) {
       size.value = defaultSizeForModel(m)
     }
   } else if (size.value && !m.sizes?.includes(size.value)) {
     size.value = defaultSizeForModel(m)
+  }
+  if ((!previous || different) && isCCVideoModel(m) && !isAutomatic(m)) {
+    const pricedSecs = pricedSecondsForSize(m, size.value, hasReferenceVideo.value)
+    if (pricedSecs.length && !pricedSecs.includes(seconds.value)) {
+      seconds.value = pricedSecs.includes(m.default_seconds)
+        ? m.default_seconds
+        : pricedSecs.reduce((best, cur) => (Math.abs(cur - seconds.value) < Math.abs(best - seconds.value) ? cur : best), pricedSecs[0])
+    }
   }
   if (!m.supports_seed) seed.value = ''
   if (m.supports_audio !== true) audioChoice.value = ''
@@ -1437,12 +1487,35 @@ function useExample(trigger: HTMLElement) {
   if (!props.heldId && !busy.value && !prompt.value.includes(props.example)) prompt.value = [prompt.value.trimEnd(), props.example].filter(Boolean).join('\n')
   open(trigger)
 }
+const promptExpanded = ref(false)
+const plainTextareaFocused = ref(false)
+const inlinePromptEditor = ref<InstanceType<typeof InlineStoryboardEditor> | null>(null)
+const useInlineTimecodeEditor = computed(
+  () => !plainTextareaFocused.value && hasInlineTimecodes(prompt.value),
+)
+
+function focusPromptField() {
+  if (useInlineTimecodeEditor.value) {
+    inlinePromptEditor.value?.focus()
+  } else {
+    promptInput.value?.focus()
+  }
+}
+
+function togglePromptExpanded() {
+  promptExpanded.value = !promptExpanded.value
+  if (promptInput.value) {
+    promptInput.value.style.height = ''
+  }
+}
+
 function applyLibraryPrompt(text: string, force = false): boolean {
-  const clean = text.trim()
+  const clean = formatStoryboardPrompt(text)
   if (!clean || props.heldId || busy.value || canvasActive.value) return false
   if (!force && prompt.value.trim()) return false
+  plainTextareaFocused.value = false
   prompt.value = clean
-  void nextTick(() => promptInput.value?.focus())
+  void nextTick(() => focusPromptField())
   return true
 }
 function clearDraft() {

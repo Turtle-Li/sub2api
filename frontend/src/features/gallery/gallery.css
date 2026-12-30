@@ -180,22 +180,36 @@
   color: var(--gal-ink);
 }
 
-.tt-gal-select {
+/* Unified Liquid Glass Ratio Selector (Replaces bare OS native <select>) */
+.tt-gal-ratio-select {
+  width: auto !important;
+  min-width: 118px;
+  flex-shrink: 0;
+}
+
+.tt-gal-ratio-select button.lg-select-trigger {
   height: 36px;
-  padding: 0 28px 0 11px;
+  min-height: 36px;
+  padding: 0 10px 0 12px;
   border-radius: 10px;
-  border: 1px solid var(--gal-border);
+  border-color: var(--gal-border);
   background: var(--gal-surface-subtle);
   color: var(--gal-ink);
   font-size: 12.5px;
   font-weight: 500;
-  outline: none;
-  cursor: pointer;
-  transition: border-color 160ms ease;
+  box-shadow: none;
 }
 
-.tt-gal-select:focus {
+.tt-gal-ratio-select button.lg-select-trigger:hover:not(:disabled) {
+  border-color: var(--gal-border-strong);
+  background: var(--gal-surface-hover);
+  box-shadow: none;
+}
+
+.tt-gal-ratio-select button.lg-select-trigger[aria-expanded='true'] {
   border-color: var(--gal-accent-border);
+  background: var(--gal-surface-solid);
+  box-shadow: 0 0 0 3px var(--gal-accent-soft);
 }
 
 .tt-gal-sort-group {
@@ -315,7 +329,94 @@
   font-weight: 600;
 }
 
-/* Deterministic Multi-Column Flex Masonry (Zero reshuffle on pagination append) */
+/* Zero-Gap Justified Row Gallery (Edge-to-edge uniform-height rows, natural aspect ratios, 0px pagination drift) */
+.tt-gal-masonry-host {
+  width: 100%;
+  min-width: 0;
+}
+
+.tt-gal-masonry-adaptive {
+  position: relative;
+  width: 100%;
+  margin-top: 20px;
+}
+
+.tt-gal-masonry-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+.tt-gal-card.is-adaptive,
+.tt-gal-skeleton.is-adaptive {
+  width: 100%;
+  height: 100%;
+}
+
+.tt-gal-stage.is-fill {
+  width: 100%;
+  height: 100%;
+}
+
+.tt-gal-card.is-wide .tt-gal-play-ring {
+  width: 50px;
+  height: 50px;
+}
+
+.tt-gal-card.is-hero .tt-gal-play-ring {
+  width: 56px;
+  height: 56px;
+}
+
+.tt-gal-card.is-wide .tt-gal-card-bottom {
+  padding: 15px 16px;
+}
+
+.tt-gal-card.is-wide .tt-gal-card-title {
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.tt-gal-card.is-hero .tt-gal-card-title {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+
+.tt-gal-card.is-compact .tt-gal-card-top {
+  inset: 8px 8px auto 8px;
+}
+
+.tt-gal-card.is-compact .tt-gal-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+}
+
+.tt-gal-card.is-compact .tt-gal-card-bottom {
+  padding: 10px 10px 11px;
+}
+
+.tt-gal-card.is-compact .tt-gal-card-title {
+  font-size: 12.5px;
+  line-height: 1.32;
+}
+
+.tt-gal-card.is-compact .tt-gal-card-meta {
+  font-size: 11px;
+}
+
+.tt-gal-card-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.38;
+  color: rgba(255, 255, 255, 0.78);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Deterministic Multi-Column Flex Masonry (Preserved for legacy callers) */
 .tt-gal-masonry {
   margin-top: 20px;
   display: flex;
@@ -815,6 +916,76 @@
   width: auto;
   height: auto;
   object-fit: contain;
+}
+
+.tt-gal-detail-media-box.is-video {
+  min-width: min(100%, 320px);
+  min-height: 220px;
+}
+
+.tt-gal-detail-buffering {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 16, 0.55);
+  pointer-events: none;
+}
+
+.tt-gal-detail-video {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.tt-gal-detail-video.is-ready {
+  opacity: 1;
+}
+
+/* Structured Storyboard Prompt Lines */
+.tt-gal-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tt-gal-prompt-line {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tt-gal-prompt-line.is-shot {
+  padding-top: 7px;
+  border-top: 1px dashed var(--gal-border);
+}
+
+.tt-gal-prompt-line.is-shot:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.tt-gal-prompt-timecode {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--gal-accent-border);
+  background: var(--gal-accent-soft);
+  color: var(--gal-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-gal-prompt-text {
+  color: var(--gal-ink-secondary);
 }
 
 .tt-gal-detail-panel {
