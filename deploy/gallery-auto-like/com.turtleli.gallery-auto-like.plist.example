@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.turtleli.gallery-auto-like</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/hc/Services/gallery-auto-like/.venv/bin/python</string>
+    <string>/Users/hc/Services/gallery-auto-like/app/gallery_auto_like.py</string>
+    <string>--config</string>
+    <string>/Users/hc/Services/gallery-auto-like/config.json</string>
+    <string>--once</string>
+    <string>--jitter-seconds</string>
+    <string>360</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/hc/Services/gallery-auto-like/app</string>
+  <key>StartInterval</key>
+  <integer>900</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/hc/Services/gallery-auto-like/logs/stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/hc/Services/gallery-auto-like/logs/stderr.log</string>
+</dict>
+</plist>

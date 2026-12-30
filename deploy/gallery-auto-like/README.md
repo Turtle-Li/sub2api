@@ -102,3 +102,15 @@ sudo -u sub2gallerybot python3 /opt/sub2api/gallery-auto-like/gallery_auto_like.
 sudo systemctl disable --now gallery-auto-like.timer
 # 或服务端环境变量设 GALLERY_SEED_LIKE_ENABLED=false 实现服务端硬熔断
 ```
+
+---
+
+## Apple Silicon Mac Mini 本地按需 VLM 模式（零线上 API 消耗）
+
+除远端 OpenAI/Gemini 接口外，`evaluator.py` 原生支持 `provider_format: "local_mlx"`，可通过 `mlx_vlm_score.py` 在 Apple Silicon（如 Office Mini）上按需拉起独立子进程运行本地 4-bit 量化视觉模型（如 `mlx-community/Qwen2.5-VL-3B-Instruct-4bit`）：
+
+- **闲时 0 MB 显存/内存**：仅当有未评分新作品时加载模型，评完立即退出释放全部统一内存；
+- **生产超分自动让路**：配置 `vlm.comfyui_queue_url`（如 `http://127.0.0.1:8188/queue`）后，若 ComfyUI 有运行中或排队任务，自动顺延到下个周期；
+- **视频 3 帧拼图**：可通过 `vlm.ffmpeg_bin` 指定本机 `ffmpeg` 路径，离线提取视频前/中/后三帧与封面同评；
+- **LaunchAgent 定时调度**：模板见 `com.turtleli.gallery-auto-like.plist.example`（每 900 秒运行 + `--jitter-seconds 360` 随机抖动，仅需 1 枚 `gallery.auto_like` 权限的 `adm_sc_` 密钥，无需任何站内 VLM API Key）。
+

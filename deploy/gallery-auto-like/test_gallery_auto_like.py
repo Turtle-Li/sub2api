@@ -93,6 +93,48 @@ class TestEvaluator(unittest.TestCase):
         self.assertGreaterEqual(clean.score, 90)
         self.assertEqual(score_to_tier(clean.score), "S")
 
+    def test_local_mlx_defers_when_comfyui_busy(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        class _BusyHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"queue_running": [["job-1"]], "queue_pending": []}')
+
+            def log_message(self, *_: object) -> None:
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), _BusyHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            ev = GalleryEvaluator(
+                {
+                    "vlm": {
+                        "enabled": True,
+                        "provider_format": "local_mlx",
+                        "comfyui_queue_url": f"http://127.0.0.1:{srv.server_port}/queue",
+                        "fallback_to_heuristic_on_error": False,
+                    }
+                },
+                vlm_api_key="",
+            )
+            with self.assertRaisesRegex(RuntimeError, "ComfyUI upscale busy"):
+                ev.evaluate(
+                    {
+                        "public_id": "gal_test",
+                        "title": "雪山日出",
+                        "poster_url": "https://cdn.example.test/p.webp",
+                        "is_official": False,
+                    }
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class TestPlannerRealism(unittest.TestCase):
     def test_power_law_distribution_leaves_zeros_and_scales_by_tier(self) -> None:

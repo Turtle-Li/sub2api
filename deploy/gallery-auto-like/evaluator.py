@@ -32,15 +32,16 @@ DEFAULT_VLM_SYSTEM_PROMPT = """你是 AI 创意作品画廊的资深视觉艺术
 - 55-69 (C)：普通、略显平庸或有轻微瑕疵。
 - 0-54 (D)：明显低质、敷衍测试、严重 AI 畸变/崩坏、画面混乱或疑似低俗违规。
 
-你必须只输出严格 JSON（不要 markdown 代码块，不要额外解释）：
+你必须只输出严格 JSON（不要 markdown 代码块，不要额外解释；请严格根据当前实际画面独立打分，不同作品分数必须拉开真实差距，严禁套用固定模板分数或空洞套话）：
 {
-  "score": 82,
-  "composition": 85,
-  "defect_free": 84,
-  "appeal": 78,
-  "metadata_fit": 75,
-  "defects": [],
-  "reason": "不超过40字的简明中文评价"
+  "subject": "<15字以内概括你实际看到的画面主体与场景>",
+  "score": <0-100整数>,
+  "composition": <0-100整数>,
+  "defect_free": <0-100整数>,
+  "appeal": <0-100整数>,
+  "metadata_fit": <0-100整数>,
+  "defects": ["<具体瑕疵，无瑕疵则为空数组>"],
+  "reason": "<结合具体画面细节的简明中文评价，不超过40字>"
 }"""
 
 _LOW_EFFORT_EXACT = {
@@ -245,9 +246,10 @@ def _build_video_contact_sheet(
     *,
     timeout_sec: float,
     max_video_bytes: int,
+    ffmpeg_bin: str = "",
 ) -> Optional[tuple[bytes, str]]:
     """Use ffmpeg (if installed) to create a lightweight 3-frame horizontal JPEG strip."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_bin.strip() if ffmpeg_bin and os.path.exists(ffmpeg_bin.strip()) else shutil.which("ffmpeg")
     if not ffmpeg or not media_url:
         return None
     parsed = urllib.parse.urlparse(media_url)
@@ -382,12 +384,15 @@ class GalleryEvaluator:
         if not self.vlm_cfg.get("enabled", True):
             return heuristic_evaluate(candidate)
 
-        if not self.vlm_api_key:
+        provider_format = str(self.vlm_cfg.get("provider_format", "openai")).strip().lower()
+        if provider_format != "local_mlx" and not self.vlm_api_key:
             if self.vlm_cfg.get("fallback_to_heuristic_on_error", False):
                 return heuristic_evaluate(candidate)
             raise RuntimeError("VLM is enabled but API key is missing")
 
         try:
+            if provider_format == "local_mlx":
+                self._check_local_busy_guard()
             images = self._collect_visual_inputs(candidate)
             if not images:
                 raise RuntimeError("no downloadable image/poster available for visual review")
@@ -397,6 +402,24 @@ class GalleryEvaluator:
             if self.vlm_cfg.get("fallback_to_heuristic_on_error", False):
                 return heuristic_evaluate(candidate)
             raise
+
+    def _check_local_busy_guard(self) -> None:
+        queue_url = str(self.vlm_cfg.get("comfyui_queue_url") or "").strip()
+        if not queue_url:
+            return
+        try:
+            req = urllib.request.Request(queue_url, headers={"User-Agent": "ttapi-gallery-auto-like/1.0"})
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return
+        if isinstance(data, dict):
+            running = data.get("queue_running") or []
+            pending = data.get("queue_pending") or []
+            if len(running) > 0 or len(pending) > 0:
+                raise RuntimeError(
+                    f"local_mlx deferred: ComfyUI upscale busy (running={len(running)}, pending={len(pending)})"
+                )
 
     def _collect_visual_inputs(self, candidate: dict[str, Any]) -> list[tuple[bytes, str, str]]:
         timeout = float(self.vlm_cfg.get("media_download_timeout_sec", 20))
@@ -424,6 +447,7 @@ class GalleryEvaluator:
                 int(candidate.get("duration_ms") or 0),
                 timeout_sec=timeout,
                 max_video_bytes=max_vid_bytes,
+                ffmpeg_bin=str(self.vlm_cfg.get("ffmpeg_bin") or ""),
             )
             if strip is not None:
                 images.append((strip[0], strip[1], "视频前/中/后三帧拼图"))
@@ -453,9 +477,76 @@ class GalleryEvaluator:
         user_text = self._build_user_text(candidate, [lbl for _, _, lbl in images])
         timeout = float(self.vlm_cfg.get("request_timeout_sec", 45))
 
+        if provider_format == "local_mlx":
+            return self._call_local_mlx(system_prompt, user_text, images, timeout)
         if provider_format == "gemini":
             return self._call_gemini_native(system_prompt, user_text, images, timeout)
         return self._call_openai_compat(system_prompt, user_text, images, timeout)
+
+    def _call_local_mlx(
+        self,
+        system_prompt: str,
+        user_text: str,
+        images: list[tuple[bytes, str, str]],
+        timeout: float,
+    ) -> str:
+        mlx_python = str(self.vlm_cfg.get("mlx_python") or "").strip()
+        model = str(self.vlm_cfg.get("model") or "mlx-community/Qwen2.5-VL-3B-Instruct-4bit").strip()
+        if not mlx_python:
+            raise ValueError("vlm.mlx_python is required for local_mlx provider_format")
+        helper = str(
+            self.vlm_cfg.get("mlx_helper_script")
+            or os.path.join(os.path.dirname(os.path.abspath(__file__)), "mlx_vlm_score.py")
+        )
+        with tempfile.TemporaryDirectory(prefix="gal_mlx_") as tmpdir:
+            sys_file = os.path.join(tmpdir, "system.txt")
+            usr_file = os.path.join(tmpdir, "user.txt")
+            with open(sys_file, "w", encoding="utf-8") as f:
+                f.write(system_prompt)
+            with open(usr_file, "w", encoding="utf-8") as f:
+                f.write(user_text)
+
+            cmd = [
+                mlx_python,
+                helper,
+                "--model",
+                model,
+                "--system-prompt-file",
+                sys_file,
+                "--user-text-file",
+                usr_file,
+                "--max-tokens",
+                str(int(self.vlm_cfg.get("max_tokens", 260))),
+                "--max-side",
+                str(int(self.vlm_cfg.get("max_image_side", 768))),
+            ]
+            hf_home = str(self.vlm_cfg.get("hf_home") or "").strip()
+            if hf_home:
+                cmd.extend(["--hf-home", hf_home])
+            hf_endpoint = str(self.vlm_cfg.get("hf_endpoint") or "").strip()
+            if hf_endpoint:
+                cmd.extend(["--hf-endpoint", hf_endpoint])
+            if self.vlm_cfg.get("offline", True):
+                cmd.append("--offline")
+
+            for idx, (raw, mime, _) in enumerate(images):
+                ext = ".webp" if "webp" in mime else (".png" if "png" in mime else ".jpg")
+                img_path = os.path.join(tmpdir, f"input_{idx}{ext}")
+                with open(img_path, "wb") as f:
+                    f.write(raw)
+                cmd.extend(["--image", img_path])
+
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(30.0, timeout),
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+                raise RuntimeError(f"local_mlx scorer exited {proc.returncode}: {err_tail}")
+            return (proc.stdout or "").strip()
 
     def _call_openai_compat(
         self,
