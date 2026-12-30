@@ -523,7 +523,8 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 					continue
 				}
 				tmap := tiers(card)
-				for _, res := range m.Res {
+				orderedRes := tierOrder(nil, m.Res)
+				for idx, res := range orderedRes {
 					tierKey := id + ":" + res
 					curPrice := priceAt(tmap, m, res)
 					tp := tierPayload(livePayload, res, base)
@@ -532,6 +533,20 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 						continue
 					}
 					if card.Owner == "dispatch" && isTierOverpriced(tp, res, curPrice, v.Rules) {
+						// Do not re-trigger overprice on a higher tier held above an
+						// adjacent lower tier (e.g. post ladder_lift) when dropping to
+						// its deterministic target would re-introduce ladder inversion.
+						if idx > 0 {
+							lowPrice := priceAt(tmap, m, orderedRes[idx-1])
+							if lowPrice.Valid() && !priceNotBelow(lowPrice, curPrice, m) {
+								if target, err := deterministicTierTarget(v.Rules, tp, res, g.Factor); err == nil {
+									target = recoveryTarget(m, curPrice, target)
+									if priceNotBelow(lowPrice, target, m) {
+										continue
+									}
+								}
+							}
+						}
 						needsRepriceTier[tierKey] = true
 					}
 				}

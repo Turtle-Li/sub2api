@@ -91,3 +91,44 @@ func TestRestoringTierCorrectsExistingPerSecondLadder(t *testing.T) {
 		t.Fatalf("ladder correction: %v %v %v", err, p.RepriceReasons, z.Updates)
 	}
 }
+
+func TestNormalizeSkipsOverpriceWhileTierHeldByLadderLift(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.29", "4k": "0.72"}, "720p", "4k")
+	b.Model.Min = 5
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	channel(&b, "cc-sd2.6-4k", "4k", "all", "second", "0.40")
+	lowP := Price{Min: 5, Base: "8.10", Step: "0.13"}
+	highBase, err := (Rules{}).PriceTier("0.40", "", "", b.Groups[0].Factor, "4k", 5, 30)
+	if err != nil {
+		t.Fatalf("highBase: %v", err)
+	}
+	highLift := liftedTierTarget(b.Model, lowP, priceAt(b.Groups[0].Cards[0].Tiers, b.Model, "4k"), highBase)
+	b.Groups[0].Cards[0].Tiers = map[string]N{
+		"720p:base": lowP.Base, "720p:step": lowP.Step,
+		"4k:base": highLift.Base, "4k:step": highLift.Step,
+	}
+	feed := map[string]any{
+		"success": true,
+		"data": []map[string]any{
+			{"model_name": "cc-sd2.6-t-720", "model_price": 4.5, "enable_groups": []string{"default"}, "description": "Seedance 2.6 720p 按次"},
+			{"model_name": "cc-sd2.6-4k", "model_price": 0.4, "enable_groups": []string{"default"}, "description": "Seedance 2.6 4k 按秒"},
+		},
+	}
+	snap := plugin.UpstreamSnapshot{
+		Raw: plugin.JSON(feed),
+		Catalog: plugin.MainCatalog{
+			CatalogState: "fresh",
+			Registry:     plugin.JSON(Registry{Models: []Spec{b.Model}, SKUs: b.SKUs}),
+			Groups:       plugin.JSON(b.Groups),
+		},
+	}
+	obs, err := (&Plugin{}).Normalize(snap)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	for _, o := range obs {
+		if o.SKU == "cc-sd2.6-4k" && (o.Structural || o.Risk >= plugin.L2) {
+			t.Fatalf("ladder-lifted 4k tier should not re-trigger overprice loop: %+v", o)
+		}
+	}
+}
