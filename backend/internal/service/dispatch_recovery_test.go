@@ -96,7 +96,7 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 			req := dispatchProposal{Domain: "video.cc", Site: "site", Proposal: "recovery-" + tc, Action: "upsert_model", Requested: "l2", Required: 4, Video: &dispatchVideo{Model: m, SKUs: next, Dry: true, Updates: []dispatchUpdate{{Group: g.ID, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: after}}}}
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			d := NewDispatchRuntime(db, nil, nil, &MediaPublishService{accountRepo: tierPolicyAccounts{}})
 			raw := func(v any) string { b, e := json.Marshal(v); require.NoError(t, e); return string(b) }
 			mock.ExpectQuery("SELECT g.id,g.name").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "managed", "canary", "rev", "rate", "independent", "video", "factor", "allow", "cards", "video_model_prices", "at"}).AddRow(g.ID, g.Name, g.Managed, g.Canary, g.Revision, g.Rate, g.Independent, g.VideoRate, g.Factor, raw(g.Allow), raw(g.Cards), raw(g.HybridVideoPrices), g.Updated))
@@ -111,7 +111,8 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 			mock.ExpectExec("INSERT INTO dispatch_idempotency").WillReturnResult(sqlmock.NewResult(0, 1))
 			result, err := d.plan(t.Context(), dispatchIdentity{Site: "site", Writes: true, L1: true, Revision: old.id, Version: 1}, []byte(raw(req)))
 			require.NoError(t, err)
-			p := result.(dispatchPlan)
+			p, ok := result.(dispatchPlan)
+			require.True(t, ok)
 			require.NoError(t, mock.ExpectationsWereMet())
 			require.False(t, p.Eligible)
 			if restore || tc == "kling-4.5" {
