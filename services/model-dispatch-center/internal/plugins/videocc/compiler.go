@@ -107,6 +107,12 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				caps = &a
 			}
 			p, err = v.compile(ctx, list, reg.Models, base, *caps)
+			if dailyAudit(list) && err == nil {
+				if len(p.RetailTiers) == 0 && p.Risk < plugin.L3 {
+					continue
+				}
+				p.Mode, p.Risk = "l2", max(p.Risk, plugin.L2)
+			}
 		}
 		if err == nil && !list[0].Missing && p.Action != "archive_model" {
 			var z Payload
@@ -135,7 +141,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 			}
 			err = policyReason("%s", msg)
 		}
-		canRemediate := !hasRawL3 && !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && id != wanID && base.Model.ID != "" && base.Model.HybridTargetModel == ""
+		canRemediate := !dailyAudit(list) && !hasRawL3 && !list[0].NewModel && !list[0].Missing && list[0].CleanupKey == "" && id != wanID && base.Model.ID != "" && base.Model.HybridTargetModel == ""
 		if errors.Is(err, errPolicy) && canRemediate {
 			if v.AI.Base != "" && v.AI.Model != "" && v.AI.HTTP != nil {
 				if caps == nil {
@@ -507,7 +513,7 @@ func (v *Plugin) compileWith(ctx context.Context, list []plugin.Observation, mod
 			}
 		}
 	}
-	repair := !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res)
+	repair := !dailyAudit(list) && !fresh && needsRepair(b.Model) && slices.Equal(m.Res, b.Model.Res)
 	if repair {
 		if e := enforceFamily(&m); e != nil {
 			return p, e

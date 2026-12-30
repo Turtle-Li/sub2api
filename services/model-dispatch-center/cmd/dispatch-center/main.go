@@ -83,7 +83,7 @@ func run(c config.Config) error {
 	if c.MediaPriceDispatchEnabled {
 		sources["media.price"] = &mediaprice.Plugin{Watcher: pw, DefaultMarkup: c.Rules.DefaultMarkup}
 	}
-	k := &kernel.Kernel{RequireRecovery: true, DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
+	k := &kernel.Kernel{RequireRecovery: true, DailyAuditEnabled: c.DailyAuditEnabled, DailyAuditHour: c.DailyAuditHour, DB: db, Main: mc, Sources: sources, Notify: fs, Mode: c.Mode, Samples: c.Samples, DelistConfirmWindow: window}
 	var workers sync.WaitGroup
 	k.Workers = &workers
 	fs.Decide = k.Decide

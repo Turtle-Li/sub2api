@@ -9,6 +9,8 @@ import (
 )
 
 func TestConfig(t *testing.T) {
+	t.Setenv("VIDEO_DAILY_AUDIT_ENABLED", "")
+	t.Setenv("VIDEO_DAILY_AUDIT_HOUR", "")
 	t.Setenv("VIDEO_ARCHIVE_RETENTION_DAYS", "")
 	t.Setenv("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS", "")
 	t.Setenv("DISPATCH_VIDEO_DELIST_NOTICE_DAYS", "")
@@ -23,6 +25,24 @@ func TestConfig(t *testing.T) {
 	if e != nil || c.Mode != "l2" || c.TTL != 180*time.Second || c.TTL/3 != time.Minute || c.Rules.Lambda != "0.7" || c.VideoDelistConfirmHours != 6 || c.VideoDelistNoticeDays != 14 || c.VideoArchiveRetentionDays != 7 {
 		t.Fatal(e)
 	}
+	if !c.DailyAuditEnabled || c.DailyAuditHour != 9 {
+		t.Fatal("daily audit default")
+	}
+	t.Run("daily audit", func(t *testing.T) {
+		t.Setenv("VIDEO_DAILY_AUDIT_ENABLED", "false")
+		for _, v := range []string{"0", "23", "24", "-1", "noon"} {
+			t.Setenv("VIDEO_DAILY_AUDIT_HOUR", v)
+			got, err := Load(f)
+			if (err == nil) != (v == "0" || v == "23") || got.DailyAuditEnabled {
+				t.Fatal(v, err)
+			}
+		}
+		t.Setenv("VIDEO_DAILY_AUDIT_HOUR", "9")
+		t.Setenv("VIDEO_DAILY_AUDIT_ENABLED", "invalid")
+		if _, err := Load(f); err == nil {
+			t.Fatal("bad audit switch")
+		}
+	})
 	t.Run("lease bounds", func(t *testing.T) {
 		for _, ttl := range []string{"30", "180", "600", "601", "5"} {
 			t.Setenv("LEASE_TTL_SECONDS", ttl)

@@ -658,6 +658,10 @@ func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i 
 					p.deny("emergency_floor_recovery_requires_l2")
 				}
 				exempt = covered && (recovery || requiredCorrection)
+				if covered && dispatchTierSevereAnomaly(current, oldTariff, newTariff, res, skus, g.Factor) {
+					p.deny("audit_anomaly_remediation_requires_l2")
+					exempt = true
+				}
 			}
 			if !exempt {
 				p.checkCooldown(recentChange, recentCut, anyLower)

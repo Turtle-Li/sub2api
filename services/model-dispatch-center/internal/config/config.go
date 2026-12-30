@@ -28,6 +28,8 @@ type Config struct {
 	SQLite, Listen, Ref, Samples string
 	Allowed                      map[string]bool
 	TTL, Poll                    time.Duration
+	DailyAuditEnabled            bool
+	DailyAuditHour               int
 	VideoDelistConfirmHours      int
 	VideoArchiveRetentionDays    int
 	VideoDelistNoticeDays        int
@@ -233,6 +235,19 @@ func Load(path string) (c Config, err error) {
 			return c, errors.New("bad lease TTL")
 		}
 		c.TTL = time.Duration(n) * time.Second
+	}
+	c.DailyAuditEnabled, c.DailyAuditHour = true, 9
+	if v := get("VIDEO_DAILY_AUDIT_ENABLED"); v != "" {
+		c.DailyAuditEnabled, e = strconv.ParseBool(v)
+		if e != nil {
+			return c, errors.New("invalid VIDEO_DAILY_AUDIT_ENABLED")
+		}
+	}
+	if v := get("VIDEO_DAILY_AUDIT_HOUR"); v != "" {
+		c.DailyAuditHour, e = strconv.Atoi(v)
+		if e != nil || c.DailyAuditHour < 0 || c.DailyAuditHour > 23 {
+			return c, errors.New("VIDEO_DAILY_AUDIT_HOUR must be 0..23")
+		}
 	}
 	c.VideoDelistConfirmHours, c.VideoDelistNoticeDays = 6, 14
 	if v := get("DISPATCH_VIDEO_DELIST_CONFIRM_HOURS"); v != "" {

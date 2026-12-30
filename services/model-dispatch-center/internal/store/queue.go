@@ -43,24 +43,51 @@ func backoffKey(source, model string) string { return "ai-backoff:" + source + "
 
 // Reconcile the entire set, including disappearances. Keep terminal evidence
 // until it changes; an uncertain write can only be advanced by reconciliation.
-func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time.Time) error {
+type IntentSyncOptions struct {
+	AuditOnly bool
+	Current   []plugin.Observation
+}
+
+func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time.Time, opts ...IntentSyncOptions) error {
+	var opt IntentSyncOptions
+	if len(opts) > 0 && source == "video.cc" {
+		opt = opts[0]
+	}
 	by := map[string][]plugin.Observation{}
 	for _, o := range ready {
 		by[o.Model] = append(by[o.Model], o)
 	}
+	if len(opt.Current) > 0 {
+		if err := retainAuditIntents(tx, by, opt.Current); err != nil {
+			return err
+		}
+	}
 	ids := slices.Sorted(maps.Keys(by))
-	rawIDs := string(plugin.JSON(ids))
-	if len(ids) == 0 {
-		rawIDs = "[]"
+	if !opt.AuditOnly {
+		rawIDs := string(plugin.JSON(ids))
+		if len(ids) == 0 {
+			rawIDs = "[]"
+		}
+		if _, e := tx.Exec(`UPDATE proposals SET status='stale' WHERE source=? AND intent_id IS NOT NULL AND status IN ('draft','planned','pending_approval') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND (state IN ('queued','stale','expired','retry_wait','withdrawn') OR (state='deferred' AND due>0 AND due<=?)) AND model NOT IN (SELECT value FROM json_each(?))`, source, now.Unix(), rawIDs); e != nil {
+			return e
+		}
 	}
-	if _, e := tx.Exec(`UPDATE proposals SET status='stale' WHERE source=? AND intent_id IS NOT NULL AND status IN ('draft','planned','pending_approval') AND model NOT IN (SELECT value FROM json_each(?))`, source, rawIDs); e != nil {
-		return e
-	}
-	if _, e := tx.Exec(`UPDATE change_intents SET state='inactive' WHERE source=? AND (state IN ('queued','stale','expired','retry_wait','withdrawn') OR (state='deferred' AND due>0 AND due<=?)) AND model NOT IN (SELECT value FROM json_each(?))`, source, now.Unix(), rawIDs); e != nil {
-		return e
-	}
+
 	for _, id := range ids {
 		list := by[id]
+		if opt.AuditOnly {
+			// Never replace an approval already sent for this model.
+			var pending bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM proposals WHERE source=? AND model=? AND status IN ('draft','planned','pending_approval','approved','applying','apply_unknown','applied'))", source, id).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				continue
+			}
+		}
 		slices.SortFunc(list, func(a, b plugin.Observation) int { return strings.Compare(a.SKU, b.SKU) })
 		raw := plugin.JSON(list)
 		fp := intentFingerprint(list)
@@ -84,6 +111,37 @@ func SyncIntents(tx *sql.Tx, source string, ready []plugin.Observation, now time
 		}
 	}
 	return nil
+}
+
+// A routine poll only selects stable *changes*. Keep daily price approvals
+// and cooldown deferrals while the full model evidence is unchanged.
+func retainAuditIntents(tx *sql.Tx, by map[string][]plugin.Observation, current []plugin.Observation) error {
+	hashes := map[string]string{}
+	for _, o := range current {
+		hashes[o.Model] = o.SnapshotHash
+	}
+	rows, err := tx.Query(`SELECT model,observations FROM change_intents WHERE source='video.cc'
+ AND state IN ('queued','deferred','retry_wait','planned','pending_approval')
+ AND instr(json_extract(CAST(observations AS TEXT),'$[0].Policy'),?)=1`, plugin.DailyPriceAuditPolicy)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var model string
+		var raw []byte
+		if err := rows.Scan(&model, &raw); err != nil {
+			return err
+		}
+		var list []plugin.Observation
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return err
+		}
+		if len(list) > 0 && hashes[model] != "" && hashes[model] == list[0].SnapshotHash {
+			by[model] = list
+		}
+	}
+	return rows.Err()
 }
 
 // backoffAI runs after publication_transition has set the default one-hour due.

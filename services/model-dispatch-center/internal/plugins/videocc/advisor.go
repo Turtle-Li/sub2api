@@ -233,7 +233,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		"Hard business & mathematical rules (all verified deterministically after your response):",
 		"1. NEVER lose money or drop below the hard markup floor: at min_effective_factor, for EVERY duration s in [min_seconds, max_seconds], sale(s) * min_effective_factor >= (1 + floor_markup_rate) * worst_best_upstream_cost(s).",
 		"2. Total sale(s) must strictly increase, but both sale(s)/s and marginal increases must never rise. Require step * min_seconds <= base. Never exceed per_second_ceiling * s when supplied. Only use target_max_duration_markup_rate where provided.",
-		"For per_sec_recovered or overprice_or_drop, sale(s) <= current(s) at EVERY shared duration, using current_min_seconds for the old ramp. No short discount with a long increase.",
+		"For per_sec_recovered, severe_overprice or overprice_or_drop, sale(s) <= current(s) at EVERY shared duration, using current_min_seconds for the old ramp. No short discount with a long increase.",
 		"3. Use ONLY the tier's allowed_modes, with unused prices empty or zero:",
 		"   - per_second: set per_sec (>0), base=\"\", step=\"\". User pays per_sec * s.",
 		"   - base_plus_second: set per_sec=\"\", base (>0), step (>0). User pays base + (s - min_seconds) * step.",
@@ -296,11 +296,10 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 			return pricingAdvice{}, fmt.Errorf("tier %s invalid or overpriced curve", res)
 		}
 		if len(input.AllowedModes) == 1 && input.AllowedModes[0] == "base_plus_second" && m.Max > m.Min && !optionalDecrease(input.RepriceReason) && input.RepriceReason != "ladder_lift" {
-			minStep := floorCents(mul(rat(baseP.Step), rat("0.70")))
-			if rat(minStep).Cmp(rat("0.05")) < 0 {
-				minStep = "0.05"
+			minStep := minimumRampStep(p, baseP)
+			if input.RepriceReason == "ramp_imbalance" && rat(p.Base).Cmp(mul(rat(baseP.Base), rat("1.15"))) > 0 {
+				return pricingAdvice{}, fmt.Errorf("%s base still too high", res)
 			}
-			_, minStep = boundRamp(p.Base, minStep, m.Min)
 			if rat(p.Step).Cmp(rat(minStep)) < 0 {
 				return pricingAdvice{}, fmt.Errorf("%s step below minimum %s", res, minStep)
 			}

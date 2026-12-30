@@ -31,6 +31,8 @@ type Kernel struct {
 	wake                chan struct{}
 	DelistConfirmWindow time.Duration
 	PollRetryDelays     []time.Duration
+	DailyAuditEnabled   bool
+	DailyAuditHour      int
 	Workers             *sync.WaitGroup
 	publishing          sync.Mutex
 	DB                  *store.Store

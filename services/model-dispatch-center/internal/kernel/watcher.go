@@ -161,13 +161,29 @@ func (k *Kernel) retryPoll(ctx context.Context, read func() error) error {
 	}
 }
 
-func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
+func (k *Kernel) pollCatalog(ctx context.Context) (plugin.MainCatalog, error) {
 	var c plugin.MainCatalog
 	e := k.retryPoll(ctx, func() error {
 		var err error
 		c, err = k.Main.GetCatalog(ctx, "")
 		return err
 	})
+	return c, e
+}
+
+func (k *Kernel) pollSnapshot(ctx context.Context, src plugin.Source, c plugin.MainCatalog) (plugin.UpstreamSnapshot, error) {
+	var s plugin.UpstreamSnapshot
+	fetchCtx := plugin.WithSingleFetchAttempt(ctx)
+	err := k.retryPoll(ctx, func() error {
+		var err error
+		s, err = src.Fetch(fetchCtx, c)
+		return err
+	})
+	return s, err
+}
+
+func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
+	c, e := k.pollCatalog(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -184,13 +200,7 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 	if e = k.DB.Set("last_registry_revision", c.Revision); e != nil {
 		return e
 	}
-	var s plugin.UpstreamSnapshot
-	fetchCtx := plugin.WithSingleFetchAttempt(ctx)
-	e = k.retryPoll(ctx, func() error {
-		var err error
-		s, err = src.Fetch(fetchCtx, c)
-		return err
-	})
+	s, e := k.pollSnapshot(ctx, src, c)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -498,6 +508,9 @@ func (k *Kernel) Run(ctx context.Context, interval time.Duration) {
 					if err := k.drain(roundCtx, src); err != nil {
 						log.Printf("%s 发布队列等待处理", domain)
 					}
+				}
+				if err := k.runDailyAudit(ctx, now); err != nil && ctx.Err() == nil {
+					log.Print("每日价格审核未完成，等待重试")
 				}
 				if err := k.flush(ctx); err != nil {
 					log.Print("审批消息待重试")

@@ -78,6 +78,8 @@ type Evidence struct {
 	Official                   bool
 }
 
+const DailyPriceAuditPolicy = "daily_price_audit:"
+
 type Observation struct {
 	ReenableSKU, PriceSpike            bool     `json:",omitempty"`
 	RestoreRes, CleanupKey, CleanupRes string   `json:",omitempty"`

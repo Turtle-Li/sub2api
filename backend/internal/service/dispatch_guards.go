@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,6 +161,78 @@ func dispatchTierFloor(current *registrySnapshot, before, after ccTariff, res st
 		}
 	}
 	return true, recovery
+}
+
+// A pricing audit cannot obtain an exemption by narrowing the sale window,
+// dropping an expensive tier, or substituting a cheaper new upstream SKU.
+func dispatchTierSevereAnomaly(current *registrySnapshot, oldTariff, newTariff ccTariff, res string, skus []ccSKU, factor float64) bool {
+	old, next := oldTariff.spec, newTariff.spec
+	if current == nil || old.ID == "" || old.ID != next.ID || !slices.Contains(old.Resolutions, res) ||
+		old.MinSeconds != next.MinSeconds || old.MaxSeconds != next.MaxSeconds ||
+		!slices.Equal(old.Resolutions, next.Resolutions) || !slices.Equal(old.Ratios, next.Ratios) || old.MaxReferenceVideos != next.MaxReferenceVideos {
+		return false
+	}
+	ordered := slices.Clone(next.Resolutions)
+	slices.SortFunc(ordered, func(a, b string) int { return tierRank(a) - tierRank(b) })
+	for _, r := range ordered {
+		if covered, _ := dispatchTierFloor(current, oldTariff, newTariff, r, skus, factor); !covered {
+			return false
+		}
+	}
+	// Compare sticker prices at factor one. Only the floor uses the group's
+	// minimum effective factor. Use the worst of the cheapest covered cells.
+	oldTariff.factor, newTariff.factor = 1, 1
+	prior := current.available(old.ID, false)
+	ratios := next.Ratios
+	if len(ratios) == 0 {
+		ratios = []string{""}
+	}
+	limit := big.NewRat(18, 5)
+	severe := false
+	for sec := next.MinSeconds; sec <= next.MaxSeconds; sec++ {
+		var prevOld, prevNew [2]int64
+		var prevRes [2]string
+		for _, r := range ordered {
+			var best, previousBest int64
+			materials := []bool{false}
+			if next.MaxReferenceVideos > 0 && !legacyNVOnlyTier(current, next.ID, r) {
+				materials = append(materials, true)
+			}
+			for _, video := range materials {
+				for _, ratio := range ratios {
+					if cost := dispatchBestCost(skus, r, ratio, video, sec); cost > best {
+						best = cost
+					}
+					if r == res {
+						cost := dispatchBestCost(prior, r, ratio, video, sec)
+						if cost <= 0 {
+							return false
+						}
+						if cost > previousBest {
+							previousBest = cost
+						}
+					}
+				}
+			}
+			// Legacy cards can quote different prices with and without a video.
+			for i, video := range materials {
+				_, _, _, _, sale, ok := newTariff.resolveUserCharge(r, sec, next.MinSeconds, video)
+				if !ok || best <= 0 || sale <= prevNew[i] || big.NewRat(sale, best).Cmp(limit) > 0 {
+					return false
+				}
+				_, _, _, _, before, ok := oldTariff.resolveUserCharge(r, sec, old.MinSeconds, video)
+				if !ok {
+					return false
+				}
+				if r == res && big.NewRat(before, previousBest).Cmp(limit) > 0 ||
+					prevRes[i] != "" && (r == res || prevRes[i] == res) && prevOld[i] >= before {
+					severe = true
+				}
+				prevOld[i], prevNew[i], prevRes[i] = before, sale, r
+			}
+		}
+	}
+	return severe
 }
 
 func dispatchBestCost(skus []ccSKU, res, ratio string, video bool, sec int) int64 {

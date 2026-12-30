@@ -13,7 +13,7 @@ import (
 // Exercise the real Plan path with the public catalog and the database
 // boundary stubbed. Every modified tier has both cooldown clocks running.
 func TestDispatchVideoRecoveryPlan(t *testing.T) {
-	for _, tc := range []string{"kling-4.5", "seedance-2.5", "ordinary", "manual", "locked", "unsafe"} {
+	for _, tc := range []string{"kling-4.5", "seedance-2.5", "ordinary", "happywan-1.0-prime", "seedance-2.0", "manual", "locked", "unsafe"} {
 		t.Run(tc, func(t *testing.T) {
 			resetCCVideoCatalogForTest(t)
 			original := currentRegistry()
@@ -35,7 +35,27 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 				prior = append(prior, x)
 			}
 			restore := tc == "seedance-2.5"
-			if restore {
+			audit := tc == "happywan-1.0-prime" || tc == "seedance-2.0"
+			required := 4
+			if tc == "happywan-1.0-prime" {
+				m.ID, m.Family, m.ProtocolAdapter = tc, "happywan", "cc_happywan_v1"
+				m.MinSeconds, m.DefaultSeconds, m.Resolutions = 4, 5, []string{"1080p"}
+				m.MaxReferenceImages = 3
+				required = 5
+				add("happywan-prime-1080", "1080p", "second", 0.54)
+				add("cc-happywan-prime-t-1080", "1080p", "request", 4)
+				before = map[string]float64{"1080p": 0.98}
+				after = map[string]float64{"1080p": 0.98, "1080p:base": 7.20, "1080p:step": 0.10}
+			} else if tc == "seedance-2.0" {
+				m.ID, m.Family, m.ProtocolAdapter = tc, "seedance", "cc_seedance_v1"
+				m.PricingMode = "base_plus_second"
+				m.MinSeconds, m.DefaultSeconds, m.MaxSeconds, m.Resolutions = 4, 5, 15, []string{"480p", "720p"}
+				m.MaxReferenceImages = 3
+				add("cc-sd2-480", "480p", "request", 1.50)
+				add("cc-sd2-720", "720p", "request", 2.80)
+				before = map[string]float64{"480p:base": 4.30, "480p:step": 0.08, "720p:base": 4.20, "720p:step": 0.15}
+				after = map[string]float64{"480p:base": 2.30, "480p:step": 0.18, "720p:base": 4.20, "720p:step": 0.34}
+			} else if restore {
 				m.ID, m.Label, m.Family, m.ProtocolAdapter = "seedance-2.5", "Seedance 2.5", "seedance", "cc_seedance_v1"
 				m.MinSeconds, m.DefaultSeconds, m.MaxSeconds, m.MaxReferenceImages = 5, 5, 30, 10
 				at := time.Now().UTC().Add(-48 * time.Hour)
@@ -53,13 +73,19 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 				add("cc-kling-4.5-1080", "1080p", "second", 0.20)
 				add("cc-kling-4.5-t-1080", "1080p", "request", 4.60)
 				if tc == "ordinary" {
-					before["480p"], before["1080p"] = 0.40, 0.65
+					// Both long-clip prices stay below the severe 3.60x threshold.
+					before["480p"], before["1080p"] = 0.23, 0.365
+					m.MinSeconds = 18
+					m.DefaultSeconds = 18
+					for j := range prior {
+						prior[j].MinSeconds = 18
+					}
 				}
 				if tc == "unsafe" {
 					after["480p:base"], after["1080p:base"] = 3, 5
 				}
 			}
-			old, err := compileRegistry("recovery-"+tc, 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: 4, Models: []ccModelSpec{m}, SKUs: prior})
+			old, err := compileRegistry("recovery-"+tc, 1, VideoModelRegistryPayload{SchemaVersion: 1, RequiredCapability: required, Models: []ccModelSpec{m}, SKUs: prior})
 			require.NoError(t, err)
 			installRegistry(old)
 			g := dispatchGroup{ID: 50, Name: "cc", Factor: 1, Rate: 1, Managed: true, Allow: GroupModelAllowlist{Enabled: true, Models: []string{m.ID}}, Updated: time.Now().UTC()}
@@ -81,19 +107,30 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 			snap.ActiveSKUs = map[string][]ccSKU{}
 			snap.Models = map[string]ccCatalogEntry{}
 			for j, x := range next {
-				if !restore && x.UpstreamUnit == "second" {
+				if !audit && !restore && x.UpstreamUnit == "second" {
 					next[j].Status = "disabled"
 					continue
 				}
 				x.Status, x.ArchivedAt = "active", nil
 				next[j] = x
 				snap.ActiveSKUs[m.ID] = append(snap.ActiveSKUs[m.ID], x)
-				snap.Models[x.ID] = ccCatalogEntry{ModelPrice: x.UpstreamCost, SupportsReferenceVideo: true}
+				snap.Models[x.ID] = ccCatalogEntry{ModelPrice: x.UpstreamCost, UpstreamUnit: x.UpstreamUnit, SupportsReferenceVideo: true}
 			}
 			ccVideoCatalog.Lock()
 			ccVideoCatalog.snapshot = snap
 			ccVideoCatalog.Unlock()
-			req := dispatchProposal{Domain: "video.cc", Site: "site", Proposal: "recovery-" + tc, Action: "upsert_model", Requested: "l2", Required: 4, Video: &dispatchVideo{Model: m, SKUs: next, Dry: true, Updates: []dispatchUpdate{{Group: g.ID, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: after}}}}
+			if tc == "happywan-1.0-prime" {
+				legacy := m
+				legacy.MaxReferenceVideos, legacy.MinSeconds = 1, 20
+				original := ccTariff{spec: legacy, userPrices: before}
+				fixed := ccTariff{spec: legacy, userPrices: map[string]float64{"1080p:nv:second": 0.30, "1080p:av:second": 0.30}}
+				require.False(t, dispatchTierSevereAnomaly(nil, original, fixed, "1080p", next, 1))
+				require.True(t, dispatchTierSevereAnomaly(old, original, fixed, "1080p", next, 1))
+				// The no-video curve is safe, but reference clips still exceed 3.60x.
+				fixed.userPrices["1080p:av:second"] = 0.98
+				require.False(t, dispatchTierSevereAnomaly(old, original, fixed, "1080p", next, 1))
+			}
+			req := dispatchProposal{Domain: "video.cc", Site: "site", Proposal: "recovery-" + tc, Action: "upsert_model", Requested: "l2", Required: required, Video: &dispatchVideo{Model: m, SKUs: next, Dry: true, Updates: []dispatchUpdate{{Group: g.ID, Expected: g.Revision, Owner: "dispatch", Action: "keep", Tiers: after}}}}
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
@@ -115,6 +152,13 @@ func TestDispatchVideoRecoveryPlan(t *testing.T) {
 			require.True(t, ok)
 			require.NoError(t, mock.ExpectationsWereMet())
 			require.False(t, p.Eligible)
+			if audit {
+				require.True(t, p.Dry, "blockers=%v errors=%v", p.Blockers, p.Errors)
+				require.Equal(t, "L2", p.Risk)
+				require.Contains(t, p.Denials, "audit_anomaly_remediation_requires_l2")
+				require.NotContains(t, p.Denials, "emergency_floor_recovery_requires_l2")
+				return
+			}
 			if restore || tc == "kling-4.5" {
 				require.True(t, p.Dry, "blockers=%v errors=%v", p.Blockers, p.Errors)
 				require.Equal(t, "L2", p.Risk)

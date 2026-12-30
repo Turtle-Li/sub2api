@@ -142,7 +142,7 @@ func allowedPricingModes(sup tierSupply, baseline Price) []string {
 }
 
 func optionalDecrease(reason string) bool {
-	return reason == "per_sec_recovered" || reason == "overprice_or_drop"
+	return reason == "per_sec_recovered" || reason == "overprice_or_drop" || reason == "severe_overprice"
 }
 
 func reasonKey(group int64, tier string) string {
@@ -271,6 +271,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		oldSpec = m
 	}
 	structural := !fresh && !slices.Equal(b.Model.Res, m.Res)
+	audit := dailyAudit(p.Observations)
 	old := Payload{Model: b.Model, SKUs: b.SKUs}
 	floor := v.Rules.Floor()
 	for i := range p.Observations {
@@ -278,6 +279,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 	}
 	for _, g := range b.Groups {
 		if !appliesTo(g, m, fresh) {
+			continue
+		}
+		if audit && (len(g.Cards) != 1 || g.Cards[0].Owner != "dispatch" || g.Cards[0].Lock != nil && time.Now().Before(*g.Cards[0].Lock)) {
 			continue
 		}
 		if len(g.Cards) > 1 || !fresh && len(g.Cards) != 1 {
@@ -324,7 +328,8 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 		groups = append(groups, pricingGroup{current: curMap, reasons: map[string]string{}})
 	}
 
-	for _, res := range m.Res {
+	ordered := tierOrder(nil, m.Res)
+	for idx, res := range ordered {
 		tier := tierPayload(*z, res, b)
 		sup := analyzeTierSupply(tier, res)
 		if !sup.AnyFull {
@@ -382,6 +387,10 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				resNeedsAdvisor[res] = true
 				continue
 			}
+			if audit && !validateRetailCurve(cur, m.Min, m.Max) {
+				reasons[res], resNeedsAdvisor[res] = "invalid_curve", true
+				continue
+			}
 			if !cur.Valid() {
 				return "", policyReason("分组 #%d 的 %s 档位原售价无效，无法安全改价。", u.ID, res)
 			}
@@ -408,6 +417,25 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				continue
 			}
 			canOptimize := card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock))
+			if audit {
+				if idx > 0 && heldByLadder(m, groups[i].current[ordered[idx-1]], cur, target) {
+					continue
+				}
+				switch {
+				case overpriced && exceedsAuditCap(tier, res, cur):
+					reasons[res] = "severe_overprice"
+				case cur.Shape() == "base_plus_second" && sup.SecFull:
+					reasons[res] = "per_sec_recovered"
+				case imbalancedRamp(cur, target, m):
+					reasons[res] = "ramp_imbalance"
+				case overpriced:
+					reasons[res] = "overprice_or_drop"
+				default:
+					continue
+				}
+				resNeedsAdvisor[res] = true
+				continue
+			}
 			// A retained tier may still be on a fallback ramp even when its
 			// per-second SKU is already active. A safe archived tier returning
 			// with its original supply retains its approved price.
@@ -443,6 +471,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 			// existing or post-drop tariff exceeds overprice guardrails or requires hybrid ramp shift.
 			if canOptimize && !structural && (needHybridShift || overpriced) {
 				reasons[res] = "overprice_or_drop"
+				if exceedsAuditCap(tier, res, cur) {
+					reasons[res] = "severe_overprice"
+				}
 				resNeedsAdvisor[res] = true
 			}
 		}
@@ -450,13 +481,24 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 
 	// Propagate mandatory increases upwards before consulting the advisor.
 	// Baselines are shared across groups, but only the affected cards may move.
-	ordered := tierOrder(nil, m.Res)
 	for i, u := range z.Updates {
 		g := &groups[i]
 		card := cards[u.ID]
+		if !fresh && !structural && card.Owner == "dispatch" && (card.Lock == nil || !time.Now().Before(*card.Lock)) {
+			for idx := 1; idx < len(ordered); idx++ {
+				low, high := ordered[idx-1], ordered[idx]
+				if !priceNotBelow(g.current[low], g.current[high], oldSpec) {
+					continue
+				}
+				for _, r := range []string{low, high} {
+					g.reasons[r], resNeedsAdvisor[r] = "ladder_inversion", true
+				}
+				p.Risk = max(p.Risk, plugin.L2)
+			}
+		}
 		for idx, low := range ordered {
 			switch g.reasons[low] {
-			case "degraded_to_request", "floor_guard", "cost_rise", "ladder_lift":
+			case "degraded_to_request", "floor_guard", "cost_rise", "ladder_lift", "ladder_inversion", "ramp_imbalance":
 			default:
 				continue
 			}
@@ -471,7 +513,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				// degraded) may already solve the inversion. Preserve its
 				// independent recovery reason and cooldown evidence.
 				planned := cur
-				mandatory := g.reasons[high] == "degraded_to_request" || g.reasons[high] == "floor_guard" || g.reasons[high] == "cost_rise"
+				mandatory := g.reasons[high] == "degraded_to_request" || g.reasons[high] == "floor_guard" || g.reasons[high] == "cost_rise" || g.reasons[high] == "ladder_inversion" || g.reasons[high] == "ramp_imbalance"
 				if mandatory {
 					planned = baselines[high]
 				}
@@ -562,7 +604,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				if _, ok := advised[res]; !ok {
 					if lift, ok := groups[i].lifts[res]; ok {
 						gTarget = lift
-					} else if reasonTag == "per_sec_recovered" {
+					} else if reasonTag == "per_sec_recovered" || reasonTag == "severe_overprice" {
 						gTarget = recoveryTarget(m, cur, target)
 					}
 				}
@@ -654,7 +696,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				}
 				writeTierPrice(u.Tiers, lowRes, targetLow)
 				cur = u.Tiers
-				groups[i].reasons[lowRes] = "ladder"
+				if groups[i].reasons[lowRes] != "ladder_inversion" {
+					groups[i].reasons[lowRes] = "ladder"
+				}
 				p.Risk = max(p.Risk, plugin.L2)
 			}
 		}
@@ -683,7 +727,7 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 					continue
 				}
 				lowP, highP := priceAt(t, m, lowRes), priceAt(t, m, highRes)
-				inverted := (fresh && priceNotBelow(lowP, highP, m)) || (!fresh && priceStrictlyAbove(lowP, highP, m))
+				inverted := priceStrictlyAbove(lowP, highP, m) || (fresh || audit || groups[i].reasons[lowRes] == "ladder_inversion") && priceNotBelow(lowP, highP, m)
 				if lowP.Valid() && highP.Valid() && inverted {
 					p.Reason = fmt.Sprintf("分组 #%d 的 %s 与 %s 档位在 %d–%d 秒区间存在分辨率倒挂（低档售价高于高档），已隔离待人工核价。", u.ID, lowRes, highRes, m.Min, m.Max)
 					p.Kind = "阶梯倒挂隔离"
@@ -692,6 +736,9 @@ func (v *Plugin) tariffs(ctx context.Context, p *plugin.Proposal, z *Payload, b 
 				}
 			}
 		}
+	}
+	if audit && p.Action == "update_price" {
+		z.Updates = slices.DeleteFunc(z.Updates, func(u Update) bool { return len(u.Tiers) == 0 })
 	}
 	if p.Action == "update_price" && slices.ContainsFunc(z.Updates, func(u Update) bool { return len(u.Tiers) == 0 }) {
 		p.Action = "upsert_model"

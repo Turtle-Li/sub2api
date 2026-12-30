@@ -180,7 +180,7 @@ func exemptRetailTier(p plugin.Proposal, tier string) bool {
 		}
 		found = true
 		switch reason {
-		case "degraded_to_request", "floor_guard":
+		case "degraded_to_request", "floor_guard", "severe_overprice", "ladder_inversion":
 		case "per_sec_recovered", "ladder":
 			if !slices.Contains(p.RequiredLadderCuts, key) {
 				return false

@@ -26,6 +26,10 @@ func TestRetailRecoveryCooldownIsScopedToTierAndGroup(t *testing.T) {
 		want              string
 	}{
 		{"floor", "floor_guard", "", false, false, ""},
+		{"expensive", "severe_overprice", "", true, false, ""},
+		{"inversion", "ladder_inversion", "", true, false, ""},
+		{"imbalance", "ramp_imbalance", "", true, false, "price_decrease_cooldown"},
+		{"mixed_audit", "ladder_inversion", "ramp_imbalance", true, false, "price_decrease_cooldown"},
 		{"degraded", "degraded_to_request", "floor_guard", true, false, ""},
 		{"restored", "per_sec_recovered", "", true, true, ""},
 		{"ladder", "ladder", "", true, true, ""},

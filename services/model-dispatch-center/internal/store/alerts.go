@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
 )
@@ -39,6 +40,27 @@ func QueueSampleAlert(tx *sql.Tx, body string) error {
 func insertAlert(tx *sql.Tx, id, key, body string, graceSeconds int) error {
 	_, err := tx.Exec(`INSERT OR REPLACE INTO pending_alerts(id,incident_key,body,due) VALUES(?,NULLIF(?,''),?,unixepoch()+?)`, id, key, body, graceSeconds)
 	return err
+}
+
+// Record the report, outbox entry and repair intents in a single commit.
+// A failed audit can retry without consuming its date or manual trigger.
+func (s *Store) RecordDailyAudit(date, summary string, forced bool, obs []plugin.Observation, now time.Time) (string, error) {
+	id := plugin.ID()
+	err := s.Transaction(func(tx *sql.Tx) error {
+		if err := SyncIntents(tx, "video.cc", obs, now, IntentSyncOptions{AuditOnly: true}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta VALUES('daily_price_audit:last_date',?),('daily_price_audit:last_summary',?)", date, summary); err != nil {
+			return err
+		}
+		if forced {
+			if _, err := tx.Exec("DELETE FROM meta WHERE key='daily_price_audit:force' AND value='1'"); err != nil {
+				return err
+			}
+		}
+		return insertAlert(tx, id, "", summary, 30)
+	})
+	return id, err
 }
 
 func (s *Store) OpenIncidentsByPrefix(prefix string) ([]string, error) {

@@ -350,7 +350,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 		slices.SortFunc(ready, func(a, b plugin.Observation) int { return strings.Compare(a.Model+"|"+a.SKU, b.Model+"|"+b.SKU) })
-		if e = store.SyncIntents(tx, source, ready, now); e != nil {
+		if e = store.SyncIntents(tx, source, ready, now, store.IntentSyncOptions{Current: obs}); e != nil {
 			return e
 		}
 		_, e = tx.Exec("DELETE FROM upstream_snapshots WHERE source=? AND id<? AND fetched_at<?", source, poll, now.Add(-30*24*time.Hour).Unix())
