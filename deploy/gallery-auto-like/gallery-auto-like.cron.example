@@ -1,0 +1,9 @@
+# Alternative crontab entry if systemd timers are not used.
+# Uses built-in flock locking and random startup jitter (0..420s) to avoid
+# synchronized likes on exact clock boundaries.
+#
+# Install with: crontab -e (under dedicated non-root user)
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+
+*/15 * * * * /usr/bin/python3 /opt/sub2api/gallery-auto-like/gallery_auto_like.py --config /etc/sub2api-gallery-auto-like/config.json --once --jitter-seconds 420 >> /var/log/sub2api-gallery-auto-like.log 2>&1

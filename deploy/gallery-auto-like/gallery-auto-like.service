@@ -1,0 +1,25 @@
+[Unit]
+Description=TTAPI Public Gallery aesthetic auto-like scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sub2gallerybot
+Group=sub2gallerybot
+WorkingDirectory=/opt/sub2api/gallery-auto-like
+EnvironmentFile=-/etc/sub2api-gallery-auto-like/env
+ExecStart=/usr/bin/python3 /opt/sub2api/gallery-auto-like/gallery_auto_like.py --config /etc/sub2api-gallery-auto-like/config.json --once
+
+# Hardening & isolation (zero access to Sub2API Vault/Docker/DB sockets)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sub2api-gallery-auto-like /run/sub2api-gallery-auto-like
+RuntimeDirectory=sub2api-gallery-auto-like
+StateDirectory=sub2api-gallery-auto-like
+MemoryMax=256M
+TimeoutStartSec=240
+StandardOutput=journal
+StandardError=journal

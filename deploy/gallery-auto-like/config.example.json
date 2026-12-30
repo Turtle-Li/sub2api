@@ -1,0 +1,59 @@
+{
+  "ttapi_base_url": "https://api.example.com",
+  "admin_key_env": "GALLERY_AUTO_LIKE_ADMIN_KEY",
+  "admin_key_file": "/etc/sub2api-gallery-auto-like/admin_key",
+  "bot_actor": "gallery-auto-like",
+  "state_db": "/var/lib/sub2api-gallery-auto-like/state.db",
+  "lock_file": "/run/sub2api-gallery-auto-like/run.lock",
+  "api_timeout_sec": 20,
+  "max_evals_per_run": 8,
+  "inter_action_delay_min_sec": 2,
+  "inter_action_delay_max_sec": 8,
+  "rules": {
+    "min_title_chars": 2,
+    "blocked_title_keywords": [
+      "测试用",
+      "随便测",
+      "刷屏"
+    ]
+  },
+  "vlm": {
+    "enabled": true,
+    "provider_format": "openai",
+    "base_url": "https://api.example.com/v1",
+    "model": "gemini-2.5-flash",
+    "api_key_env": "GALLERY_AUTO_LIKE_VLM_API_KEY",
+    "api_key_file": "/etc/sub2api-gallery-auto-like/vlm_api_key",
+    "video_storyboard_enabled": true,
+    "media_download_timeout_sec": 20,
+    "request_timeout_sec": 45,
+    "max_image_bytes": 12582912,
+    "max_video_bytes": 36700160,
+    "fallback_to_heuristic_on_error": false
+  },
+  "strategy": {
+    "seed_salt": "replace-with-random-private-salt",
+    "scale_multiplier": 1.0,
+    "daily_cap": 60,
+    "max_likes_per_run": 3,
+    "max_target_per_item": 28,
+    "candidate_limit": 120,
+    "candidate_max_age_days": 14,
+    "max_active_age_days": 7,
+    "warmup_delay_min_minutes": 12,
+    "warmup_delay_max_minutes": 28,
+    "horizon_min_hours": 48,
+    "horizon_max_hours": 120,
+    "min_item_interval_minutes": 35,
+    "log_curve_alpha": 30.0,
+    "tier_c_like_prob": 0.26,
+    "tier_b_zero_prob": 0.12,
+    "official_stagger_max_hours": 36,
+    "official_low_tail_prob": 0.14,
+    "real_like_discount": 0.7,
+    "real_like_takeover_threshold": 8,
+    "organic_fade_start_daily_real_likes": 30,
+    "organic_fade_full_daily_real_likes": 120,
+    "organic_min_budget_factor": 0.15
+  }
+}

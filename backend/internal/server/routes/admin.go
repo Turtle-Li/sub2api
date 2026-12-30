@@ -40,6 +40,10 @@ func RegisterAdminRoutes(
 		g.POST("/items/:public_id/status", h.Gallery.Moderate)
 		g.POST("/users/:user_id/ban", h.Gallery.Ban)
 		g.DELETE("/users/:user_id/ban", h.Gallery.Ban)
+		g.GET("/auto-like/candidates", h.Gallery.SeedLikeCandidates)
+		g.GET("/auto-like/summary", h.Gallery.SeedLikeSummary)
+		g.POST("/items/:public_id/seed-like", h.Gallery.ApplySeedLike)
+		g.DELETE("/items/:public_id/seed-like", h.Gallery.ResetSeedLike)
 	}
 	registerForkAdminRoutes(AdminScope{Admin: admin, Handlers: h, StepUpAuth: stepUpAuth, ExtBridge: firstExtBridge(bridges)})
 	{

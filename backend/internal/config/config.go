@@ -439,6 +439,9 @@ type GalleryConfig struct {
 	ReportHideThreshold int    `mapstructure:"report_hide_threshold"`
 	GuidelineVersion    string `mapstructure:"guideline_version"`
 	WatermarkMode       string `mapstructure:"watermark_mode"`
+	SeedLikeEnabled     bool   `mapstructure:"seed_like_enabled"`
+	SeedLikeDailyCap    int    `mapstructure:"seed_like_daily_cap"`
+	SeedLikePerItemCap  int    `mapstructure:"seed_like_per_item_cap"`
 }
 
 type LibraryConfig struct {
@@ -2950,6 +2953,9 @@ func setDefaults() {
 	viper.SetDefault("gallery.report_hide_threshold", 3)
 	viper.SetDefault("gallery.guideline_version", "v1")
 	viper.SetDefault("gallery.watermark_mode", "dynamic_dual")
+	viper.SetDefault("gallery.seed_like_enabled", true)
+	viper.SetDefault("gallery.seed_like_daily_cap", 120)
+	viper.SetDefault("gallery.seed_like_per_item_cap", 45)
 
 	viper.SetDefault("library.enabled", false)
 	viper.SetDefault("library.catalog_base_url", "")

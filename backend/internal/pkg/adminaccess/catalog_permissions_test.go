@@ -29,3 +29,36 @@ func TestScopedPermissionCatalogRequiresExplicitGrant(t *testing.T) {
 		t.Fatal("旧策略不得继承新增权限")
 	}
 }
+
+func TestGalleryAutoLikePermissionIsExact(t *testing.T) {
+	p := Policy{GlobalPermissions: []string{"gallery.auto_like"}}
+	for _, route := range []struct {
+		method string
+		path   string
+	}{
+		{method: "GET", path: "/api/v1/admin/gallery/auto-like/candidates"},
+		{method: "GET", path: "/api/v1/admin/gallery/auto-like/summary"},
+		{method: "POST", path: "/api/v1/admin/gallery/items/:public_id/seed-like"},
+		{method: "DELETE", path: "/api/v1/admin/gallery/items/:public_id/seed-like"},
+	} {
+		if !RouteAllowed(p, route.method, route.path) {
+			t.Fatalf("gallery.auto_like permission must grant %s %s", route.method, route.path)
+		}
+	}
+	for _, route := range []struct {
+		method string
+		path   string
+	}{
+		{method: "GET", path: "/api/v1/admin/gallery/items"},
+		{method: "POST", path: "/api/v1/admin/gallery/items/:public_id/status"},
+		{method: "POST", path: "/api/v1/admin/gallery/users/:user_id/ban"},
+		{method: "DELETE", path: "/api/v1/admin/gallery/users/:user_id/ban"},
+	} {
+		if RouteAllowed(p, route.method, route.path) {
+			t.Fatalf("gallery.auto_like permission must not grant unrelated %s %s", route.method, route.path)
+		}
+	}
+	if RouteAllowed(Policy{}, "GET", "/api/v1/admin/gallery/auto-like/candidates") {
+		t.Fatal("empty policy must not grant gallery auto-like access")
+	}
+}

@@ -33,6 +33,10 @@
 - `gallery_reports`：记录 `(id, item_id, reporter_user_id, reason, detail, created_at)`，唯一约束 `(item_id, reporter_user_id)`。
 - `gallery_user_bans`：记录 `(user_id PRIMARY KEY, reason, banned_by, created_at)`。
 
+补充迁移：`backend/migrations/fork_202612301630_gallery_seed_likes.sql`
+- `gallery_items.seed_like_count`（`BIGINT NOT NULL DEFAULT 0 CHECK (seed_like_count >= 0)`）：独立记录内部冷启动种子点赞，与真实用户点赞表 `gallery_likes` 隔离；真实用户切换点赞时重算为 `like_count = seed_like_count + (SELECT count(*) FROM gallery_likes WHERE item_id=$1)`，公开接口绝不返回 `seed_like_count`。
+- `gallery_bot_like_events`：记录每笔机器人加赞/单品回滚审计流水（唯一 `idempotency_key`、`delta`、`quality_tier`、`quality_score`、`reason`、`bot_actor`、`created_at`）。
+
 ## 4. HTTP & CLI 接口契约
 ### 公开接口（`/api/v1/gallery`，游客可读，可选识别登录态）
 - `GET /api/v1/gallery/items`
@@ -57,6 +61,12 @@
 - `GET /api/v1/admin/gallery/items`（支持 `status` 筛选）
 - `POST /api/v1/admin/gallery/items/:public_id/status`（`{ status?: "published"|"removed", is_featured?: bool }`）
 - `POST /api/v1/admin/gallery/users/:user_id/ban` & `DELETE /api/v1/admin/gallery/users/:user_id/ban`
+- **内部自动点赞窄接口（最小细粒度权限 `gallery.auto_like`，不授予上下架或封禁权限）**：
+  - `GET /api/v1/admin/gallery/auto-like/candidates`（仅返回 `status='published' AND report_count=0` 的脱敏候选、不可逆 `author_key`、今日种子/真实点赞计数与硬顶配置，非公开 Prompt 始终隐藏）
+  - `POST /api/v1/admin/gallery/items/:public_id/seed-like`（幂等增量加赞：`delta ∈ [1, 3]`，事务内校验 `GALLERY_SEED_LIKE_ENABLED`、单作品硬顶与北京时间每日全局硬顶）
+  - `DELETE /api/v1/admin/gallery/items/:public_id/seed-like`（单作品一键清零种子赞并写负值审计事件，完整保留真实用户点赞）
+  - `GET /api/v1/admin/gallery/auto-like/summary`（今日/7日种子赞与真实赞汇总及最近事件）
+  - 独立定时调度脚本与 `systemd timer`/`cron` 模板位于 `deploy/gallery-auto-like/`。
 
 ### CLI 路由与命令（`/api/v1/cli/v1/gallery` & `ttapi gallery`）
 - `GET /api/v1/cli/v1/gallery/items`（`AccountRead`）

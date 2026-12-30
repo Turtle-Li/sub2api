@@ -109,6 +109,10 @@ type GalleryStore interface {
 	Insert(context.Context, *GalleryItem, string, bool) error
 	Mutate(context.Context, string, GalleryMutation) (GalleryItem, error)
 	Ban(context.Context, int64, int64, string, bool) error
+	ListSeedLikeCandidates(context.Context, GallerySeedLikeCandidateQuery) (GallerySeedLikeCandidatePage, error)
+	ApplySeedLike(context.Context, string, GallerySeedLikeInput, GallerySeedLikeLimits) (GallerySeedLikeResult, error)
+	ResetSeedLike(context.Context, string, string, string) (GallerySeedLikeResetResult, error)
+	SeedLikeSummary(context.Context, int) (GallerySeedLikeSummary, error)
 }
 
 type GalleryService struct {

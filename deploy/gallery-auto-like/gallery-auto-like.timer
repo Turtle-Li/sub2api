@@ -1,0 +1,13 @@
+[Unit]
+Description=Run TTAPI Public Gallery auto-like scheduler with natural jitter
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=8min
+AccuracySec=30sec
+Persistent=true
+Unit=gallery-auto-like.service
+
+[Install]
+WantedBy=timers.target

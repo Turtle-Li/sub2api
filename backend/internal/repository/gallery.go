@@ -262,7 +262,7 @@ func (r *galleryRepository) Mutate(ctx context.Context, publicID string, m servi
 			}
 			item.Liked = true
 		}
-		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET like_count=(SELECT count(*) FROM gallery_likes WHERE item_id=$1) WHERE id=$1 RETURNING like_count`, id).Scan(&item.Likes)
+		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET like_count=seed_like_count+(SELECT count(*) FROM gallery_likes WHERE item_id=$1) WHERE id=$1 RETURNING like_count`, id).Scan(&item.Likes)
 	case "report":
 		res, e := tx.ExecContext(ctx, `INSERT INTO gallery_reports(item_id,reporter_user_id,reason,detail) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, id, m.Actor, m.Reason, m.Detail)
 		if e != nil {
