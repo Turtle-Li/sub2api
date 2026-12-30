@@ -12,9 +12,10 @@ import (
 const (
 	DefaultFloorMarkup            N = "0.30"
 	DefaultBaseMarkup             N = "0.80"
-	DefaultMaxDurMarkup           N = "1.50"
+	DefaultRequestBaseMarkup      N = "0.50"
+	DefaultMaxDurMarkup           N = "1.80"
 	DefaultOverpricePerSecMarkup  N = "1.50"
-	DefaultOverpriceRequestMarkup N = "2.20"
+	DefaultOverpriceRequestMarkup N = "2.60"
 )
 
 type N = json.Number
@@ -32,6 +33,7 @@ type Rules struct {
 	Lambda                 N
 	FloorMarkup            N
 	DefaultMarkup          N
+	RequestBaseMarkup      N
 	MaxDurationMarkup      N
 	OverpricePerSecMarkup  N
 	OverpriceRequestMarkup N
@@ -89,6 +91,13 @@ func (r Rules) Default() N {
 	return DefaultBaseMarkup
 }
 
+func (r Rules) RequestBase() N {
+	if r.RequestBaseMarkup != "" {
+		return r.RequestBaseMarkup
+	}
+	return DefaultRequestBaseMarkup
+}
+
 func (r Rules) MaxDur() N {
 	if r.MaxDurationMarkup != "" {
 		return r.MaxDurationMarkup
@@ -126,6 +135,10 @@ func (r Rules) Validate() error {
 	if !plugin.Positive(maxDur) || rat(maxDur).Cmp(rat(def)) < 0 || rat(maxDur).Cmp(rat("5.00")) > 0 {
 		return errors.New("max duration markup outside valid range")
 	}
+	requestBase := r.RequestBase()
+	if !plugin.Positive(requestBase) || rat(requestBase).Cmp(rat(floor)) < 0 || rat(requestBase).Cmp(rat(maxDur)) > 0 || rat(requestBase).Cmp(rat("3.00")) > 0 {
+		return errors.New("request base markup outside valid range")
+	}
 	overSec := r.OverpricePerSec()
 	if !plugin.Positive(overSec) || rat(overSec).Cmp(rat(def)) < 0 || rat(overSec).Cmp(rat("5.00")) > 0 {
 		return errors.New("overprice per-second markup outside valid range")
@@ -153,10 +166,18 @@ func ledgerPrecision(cost N) bool {
 }
 
 func (r Rules) resolvedMarkup(cost N, res string, minSec, maxSec int) *big.Rat {
+	return r.bandMarkup(cost, res, minSec, maxSec, r.Default())
+}
+
+func (r Rules) resolvedRequestBaseMarkup(cost N, res string, minSec, maxSec int) *big.Rat {
+	return r.bandMarkup(cost, res, minSec, maxSec, r.RequestBase())
+}
+
+func (r Rules) bandMarkup(cost N, res string, minSec, maxSec int, fallback N) *big.Rat {
 	floor := rat(r.Floor())
 	m := new(big.Rat).Set(floor)
 	for s := minSec; s <= maxSec; s++ {
-		rate := r.Default()
+		rate := fallback
 		for _, b := range r.Bands {
 			if b.Resolution != "" && b.Resolution != res ||
 				s < b.Min ||
@@ -218,8 +239,7 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 	floorMult := addRat(rat("1"), rat(r.Floor()))
 	floorDivFactor := divRat(floorMult, rat(factor))
 
-	calcRamp := func(c, worstC N) (N, N) {
-		baseM := r.resolvedMarkup(c, res, minSec, maxSec)
+	calcRamp := func(c, worstC N, baseM *big.Rat) (N, N) {
 		maxM := maxRat(rat(r.MaxDur()), baseM)
 		baseRaw := maxRat(mul(rat(c), addRat(rat("1"), baseM)), mul(rat(worstC), floorDivFactor))
 		base := ceil(baseRaw, 10)
@@ -244,12 +264,12 @@ func (r Rules) PriceTier(secCost, reqCost, worstReqCost, factor N, res string, m
 		return Price{PerSec: r.calcPerSec(secCost, factor, res, minSec, maxSec), Min: minSec}, nil
 	}
 	if !hasSec && hasReq {
-		base, step := calcRamp(reqCost, worstReqCost)
+		base, step := calcRamp(reqCost, worstReqCost, r.resolvedRequestBaseMarkup(reqCost, res, minSec, maxSec))
 		return Price{Base: base, Step: step, Min: minSec}, nil
 	}
 	// Hybrid: both full-range per-second and per-request SKUs exist.
 	perSec := r.calcPerSec(secCost, factor, res, minSec, maxSec)
-	base, step := calcRamp(reqCost, worstReqCost)
+	base, step := calcRamp(reqCost, worstReqCost, r.resolvedMarkup(reqCost, res, minSec, maxSec))
 	// Ensure ramp slope is strictly gentler than per-second rate so crossover is unique and monotonic.
 	if rat(step).Cmp(rat(perSec)) >= 0 {
 		adjusted := subRat(rat(perSec), rat("0.01"))
@@ -279,12 +299,17 @@ func boundRamp(base, step N, minSec int) (N, N) {
 	if mul(rat(step), seconds).Cmp(rat(base)) <= 0 {
 		return base, step
 	}
-	cents := divRat(mul(rat(base), rat("100")), seconds)
-	whole := new(big.Int).Quo(cents.Num(), cents.Denom())
-	if whole.Sign() == 0 {
+	capStep := floorCents(divRat(rat(base), seconds))
+	if !plugin.Positive(capStep) {
 		return ceil(mul(rat("0.01"), seconds), 10), "0.01"
 	}
-	return base, N(new(big.Rat).SetFrac(whole, big.NewInt(100)).FloatString(2))
+	return base, capStep
+}
+
+func floorCents(v *big.Rat) N {
+	cents := mul(v, rat("100"))
+	whole := new(big.Int).Quo(cents.Num(), cents.Denom())
+	return N(new(big.Rat).SetFrac(whole, big.NewInt(100)).FloatString(2))
 }
 
 // Price preserves backwards compatibility for single-mode callers.

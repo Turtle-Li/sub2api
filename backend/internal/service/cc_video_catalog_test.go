@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const ccPricingFixture = `{"success":true,"pricing_version":"v1","group_ratio":{"default":1},
@@ -257,6 +259,42 @@ func TestCCVideoCatalogPartialSnapshotAndAvailability(t *testing.T) {
 	require.False(t, d)
 	require.True(t, c)
 	require.Equal(t, []string{MuseVideoModel}, CCVideoSuggestedAlternatives(CCVideoKling45Model, []VideoStudioModel{{ID: CCVideoModel}, {ID: CCVideoFlashModel}, {ID: MuseVideoModel}}))
+}
+
+func TestCCVideoCatalogDiffTierTransitions(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	log := zap.New(core)
+	reg := &registrySnapshot{models: map[string]ccModelSpec{
+		"wan-3.0": {Status: "active", Resolutions: []string{"480p", "720p"}},
+		"old":     {Status: "delisted", Resolutions: []string{"720p"}},
+		"retired": {Status: "archived", Resolutions: []string{"720p"}},
+	}}
+	partial := &ccCatalogSnapshot{ActiveSKUs: map[string][]ccSKU{"wan-3.0": {{Resolution: "480p"}}}}
+	full := &ccCatalogSnapshot{ActiveSKUs: map[string][]ccSKU{
+		"wan-3.0": {{Resolution: "480p"}, {Resolution: "720p"}},
+		"old":     {{Resolution: "720p"}}, "retired": {{Resolution: "720p"}},
+	}}
+	logCatalogDiff(nil, full, reg, log)
+	require.Empty(t, logs.All())
+	logCatalogDiff(nil, partial, reg, log)
+	logCatalogDiff(partial, partial, reg, log)
+	logCatalogDiff(partial, full, reg, log)
+	logCatalogDiff(full, full, reg, log)
+	logCatalogDiff(full, partial, reg, log)
+	logCatalogDiff(partial, partial, reg, log)
+	entries := logs.All()
+	require.Len(t, entries, 3)
+	for i, entry := range entries {
+		require.Equal(t, "wan-3.0", entry.ContextMap()["logical_model"])
+		require.Equal(t, "720p", entry.ContextMap()["resolution"])
+		if i == 1 {
+			require.Equal(t, zap.InfoLevel, entry.Level)
+			require.Equal(t, "cc_video.upstream_tier_recovered", entry.Message)
+		} else {
+			require.Equal(t, zap.WarnLevel, entry.Level)
+			require.Equal(t, "cc_video.upstream_tier_unavailable", entry.Message)
+		}
+	}
 }
 
 func TestCCVideoCatalogTimers(t *testing.T) {

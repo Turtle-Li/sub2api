@@ -18,16 +18,16 @@ func TestPriceTierHybridRampAndNoFlatCap(t *testing.T) {
 	rules := Rules{}
 
 	// Case 1: Kling 4.5 1080p hybrid (0.45/s + 4.60/req, 5-45s)
-	// Expected: 0.81/s up to crossover, then gentle monotonic ramp 8.30 + 0.09/s (never flat-capped).
+	// Expected: 0.81/s up to crossover, then gentle monotonic ramp 8.30 + 0.12/s (never flat-capped).
 	p, err := rules.PriceTier("0.45", "4.60", "4.60", "1", "1080p", 5, 45)
 	if err != nil {
 		t.Fatalf("PriceTier hybrid: %v", err)
 	}
-	if p.Shape() != "hybrid_ramp" || p.PerSec != "0.81" || p.Base != "8.30" || p.Step != "0.09" {
+	if p.Shape() != "hybrid_ramp" || p.PerSec != "0.81" || p.Base != "8.30" || p.Step != "0.12" {
 		t.Fatalf("unexpected hybrid price: %+v", p)
 	}
-	// Verify key durations: 5s=4.05, 10s=8.10, 11s=8.84 (ramp), 20s=9.65 (vs old 16.20!), 45s=11.90 (monotonic!)
-	wantAt := map[int]string{5: "4.05", 10: "8.10", 11: "8.84", 20: "9.65", 45: "11.90"}
+	// Verify key durations: 5s=4.05, 10s=8.10, 11s=8.91 (linear), 20s=10.10 (vs old 16.20!), 45s=13.10 (monotonic!)
+	wantAt := map[int]string{5: "4.05", 10: "8.10", 11: "8.91", 20: "10.10", 45: "13.10"}
 	for sec, want := range wantAt {
 		got := rat(p.At(sec)).FloatString(2)
 		if got != want {
@@ -49,12 +49,12 @@ func TestPriceTierHybridRampAndNoFlatCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PriceTier per-request: %v", err)
 	}
-	if pSD.Shape() != "base_plus_second" || pSD.Base != "7.60" || pSD.Step != "0.27" {
+	if pSD.Shape() != "base_plus_second" || pSD.Base != "6.30" || pSD.Step != "0.50" {
 		t.Fatalf("unexpected sd2.5 ramp: %+v", pSD)
 	}
-	// 15s = 7.60 + 11 * 0.27 = 10.57 (vs old ¥6.00!)
-	if got := rat(pSD.At(15)).FloatString(2); got != "10.57" {
-		t.Fatalf("sd2.5 15s want 10.57 got %s", got)
+	// 15s = 6.30 + 11 * 0.50 = 11.80 (vs old ¥6.00!)
+	if got := rat(pSD.At(15)).FloatString(2); got != "11.80" {
+		t.Fatalf("sd2.5 15s want 11.80 got %s", got)
 	}
 
 	// Case 3: Kling 4.5 480p per-request only (2.90/req, 5-45s) — span normalized step prevents ¥53 explosion.
@@ -62,11 +62,11 @@ func TestPriceTierHybridRampAndNoFlatCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PriceTier kling 480p: %v", err)
 	}
-	if pK480.Shape() != "base_plus_second" || pK480.Base != "5.30" || pK480.Step != "0.06" {
+	if pK480.Shape() != "base_plus_second" || pK480.Base != "4.40" || pK480.Step != "0.10" {
 		t.Fatalf("unexpected kling 480p ramp: %+v", pK480)
 	}
-	if got := rat(pK480.At(45)).FloatString(2); got != "7.70" {
-		t.Fatalf("kling 480p 45s want 7.70 got %s", got)
+	if got := rat(pK480.At(45)).FloatString(2); got != "8.40" {
+		t.Fatalf("kling 480p 45s want 8.40 got %s", got)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestPerSecondDegradationToPerRequest(t *testing.T) {
 	if p.Risk != plugin.L2 || p.Action != "upsert_model" {
 		t.Fatalf("expected L2 upsert_model, got risk=%v action=%s reason=%s", p.Risk, p.Action, p.Reason)
 	}
-	// Missing per-second SKU must be marked disabled; tier tariff switched cleanly to base+step (7.60 + 0.27/s).
+	// Missing per-second SKU must be marked disabled; tier tariff switched cleanly to base+step (6.30 + 0.50/s).
 	var disabledFound bool
 	for _, s := range z.SKUs {
 		if s.ID == "cc-sd2.5-720" && s.Status == "disabled" {
@@ -104,8 +104,8 @@ func TestPerSecondDegradationToPerRequest(t *testing.T) {
 		t.Fatalf("expected cc-sd2.5-720 to be disabled, got SKUs=%+v", z.SKUs)
 	}
 	gotTiers := z.Updates[0].Tiers
-	if gotTiers["720p"] != "" || gotTiers["720p:base"] != "7.60" || gotTiers["720p:step"] != "0.27" {
-		t.Fatalf("expected 720p degraded to base=7.60 step=0.27, got %v", gotTiers)
+	if gotTiers["720p"] != "" || gotTiers["720p:base"] != "6.30" || gotTiers["720p:step"] != "0.50" {
+		t.Fatalf("expected 720p degraded to base=6.30 step=0.50, got %v", gotTiers)
 	}
 	if err := (&Plugin{}).CheckPlan(p, "1"); err != nil {
 		t.Fatalf("CheckPlan failed: %v", err)
@@ -152,10 +152,10 @@ func TestLargePriceDropRefreshesBaselineAndBreaksRaiseOnly(t *testing.T) {
 	if secSKU.Low != "0.10" || secSKU.High != "0.40" {
 		t.Fatalf("expected refreshed baseline [0.10, 0.40], got [%s, %s]", secSKU.Low, secSKU.High)
 	}
-	// Retail price drops to hybrid ramp: 0.36/s + 8.30 + 0.09/s.
+	// Retail price drops to hybrid ramp: 0.36/s + 8.30 + 0.12/s.
 	gotTiers := z.Updates[0].Tiers
-	if gotTiers["1080p"] != "0.36" || gotTiers["1080p:base"] != "8.30" || gotTiers["1080p:step"] != "0.09" {
-		t.Fatalf("expected hybrid ramp 0.36 / 8.30+0.09, got %v", gotTiers)
+	if gotTiers["1080p"] != "0.36" || gotTiers["1080p:base"] != "8.30" || gotTiers["1080p:step"] != "0.12" {
+		t.Fatalf("expected hybrid ramp 0.36 / 8.30+0.12, got %v", gotTiers)
 	}
 	if !slices.ContainsFunc(p.Observations, func(o plugin.Observation) bool { return o.Lower }) {
 		t.Fatalf("expected Lower=true on price drop for 7-day drop cooldown")
@@ -334,7 +334,7 @@ func TestGPT63AstraPricingAdvisorAcceptAndGuardrailFallback(t *testing.T) {
 
 	t.Run("rejects former 0.48 hybrid above 0.45 per-second ceiling", func(t *testing.T) {
 		_, z, _, _ := runCase(t, pricingAdvisorResponse{Tiers: []pricingTierOutput{{Resolution: "1080p", Mode: "hybrid_ramp", PerSec: "0.48", Base: "8.50", Step: "0.10"}}})
-		if got := z.Updates[0].Tiers; got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.09" {
+		if got := z.Updates[0].Tiers; got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.12" {
 			t.Fatalf("above-ceiling hybrid accepted: %v", got)
 		}
 	})
@@ -351,10 +351,10 @@ func TestGPT63AstraPricingAdvisorAcceptAndGuardrailFallback(t *testing.T) {
 				Rationale:  "20% markup",
 			}},
 		})
-		// Must fall back to deterministic baseline: 0.25*1.8=0.45/s + 8.30 + 0.09/s.
+		// Must fall back to deterministic baseline: 0.25*1.8=0.45/s + 8.30 + 0.12/s.
 		got := z.Updates[0].Tiers
-		if got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.09" {
-			t.Fatalf("expected deterministic fallback 0.45 / 8.30+0.09, got %v", got)
+		if got["1080p"] != "0.45" || got["1080p:base"] != "8.30" || got["1080p:step"] != "0.12" {
+			t.Fatalf("expected deterministic fallback 0.45 / 8.30+0.12, got %v", got)
 		}
 		if p.View == nil || !slices.ContainsFunc(p.View.Notes, func(s string) bool {
 			return strings.Contains(s, "定价回退提示")

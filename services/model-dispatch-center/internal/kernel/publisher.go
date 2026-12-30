@@ -30,6 +30,7 @@ type Kernel struct {
 	once                sync.Once
 	wake                chan struct{}
 	DelistConfirmWindow time.Duration
+	PollRetryDelays     []time.Duration
 	Workers             *sync.WaitGroup
 	publishing          sync.Mutex
 	DB                  *store.Store

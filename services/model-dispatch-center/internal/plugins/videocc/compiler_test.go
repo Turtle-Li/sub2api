@@ -206,7 +206,7 @@ func TestT06T10InternalAndManual(t *testing.T) {
 		} else {
 			// Dispatch-managed card was 0.6789/s (¥20.37 at 30s vs ¥4.00 backup -> +409% overpriced):
 			// upgrades under L2 to a compliant hybrid ramp without flat cap.
-			if p.Risk != plugin.L2 || z.Updates[0].Tiers["720p"] != "0.54" || z.Updates[0].Tiers["720p:base"] != "7.20" || z.Updates[0].Tiers["720p:step"] != "0.11" {
+			if p.Risk != plugin.L2 || z.Updates[0].Tiers["720p"] != "0.54" || z.Updates[0].Tiers["720p:base"] != "7.20" || z.Updates[0].Tiers["720p:step"] != "0.16" {
 				t.Fatalf("expected L2 hybrid ramp repricing on overpriced dispatch card, got risk=%v tiers=%v", p.Risk, z.Updates[0].Tiers)
 			}
 		}

@@ -41,6 +41,23 @@ func insertAlert(tx *sql.Tx, id, key, body string, graceSeconds int) error {
 	return err
 }
 
+func (s *Store) OpenIncidentsByPrefix(prefix string) ([]string, error) {
+	rows, err := s.Query("SELECT incident_key FROM incidents WHERE resolved_at IS NULL AND instr(incident_key, ?) = 1 ORDER BY incident_key", prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
 func (s *Store) ResolveIncident(key string) (bool, error) {
 	var changed bool
 	err := s.Transaction(func(tx *sql.Tx) error {

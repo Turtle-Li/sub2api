@@ -135,8 +135,42 @@ func (k *Kernel) samples(ctx context.Context) error {
 	return nil
 }
 
+func (k *Kernel) retryPoll(ctx context.Context, read func() error) error {
+	delays := k.PollRetryDelays
+	if delays == nil {
+		delays = []time.Duration{2 * time.Second, 4 * time.Second}
+	}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := read()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var refusal *mainclient.Refusal
+		if err == nil || attempt >= len(delays) || !k.Main.Ready() || errors.Is(err, mainclient.ErrPaused) || errors.Is(err, plugin.ErrPublicRejected) ||
+			errors.As(err, &refusal) && refusal.HTTP < 500 && refusal.HTTP != 408 && refusal.HTTP != 429 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delays[attempt]):
+		}
+	}
+}
+
 func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
-	c, e := k.Main.GetCatalog(ctx, "")
+	var c plugin.MainCatalog
+	e := k.retryPoll(ctx, func() error {
+		var err error
+		c, err = k.Main.GetCatalog(ctx, "")
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if e != nil {
 		if k.Main.Ready() || src.Domain() == "video.cc" {
 			_, _, reset := Observe(k.DB, src.Domain(), plugin.UpstreamSnapshot{}, nil, time.Now())
@@ -150,7 +184,16 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 	if e = k.DB.Set("last_registry_revision", c.Revision); e != nil {
 		return e
 	}
-	s, e := src.Fetch(ctx, c)
+	var s plugin.UpstreamSnapshot
+	fetchCtx := plugin.WithSingleFetchAttempt(ctx)
+	e = k.retryPoll(ctx, func() error {
+		var err error
+		s, err = src.Fetch(fetchCtx, c)
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	var obs []plugin.Observation
 	if e == nil {
 		obs, e = src.Normalize(s)
@@ -176,7 +219,7 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 	if v, ok := src.(interface{ PolicyHash() string }); ok {
 		policy = v.PolicyHash()
 	}
-	_, alerts, e := Observe(k.DB, src.Domain(), s, obs, time.Now(), ObserveOptions{DelistConfirmWindow: k.DelistConfirmWindow, Policy: policy})
+	ready, alerts, e := Observe(k.DB, src.Domain(), s, obs, time.Now(), ObserveOptions{DelistConfirmWindow: k.DelistConfirmWindow, Policy: policy})
 	if e != nil {
 		if src.Domain() != "video.cc" {
 			return e
@@ -191,6 +234,11 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 		}
 	}
 	slices.Sort(missing)
+	if src.Domain() == "video.cc" {
+		if err := k.missingModelAlerts(ctx, missing, obs, ready); err != nil {
+			return err
+		}
+	}
 	if len(missing) < 2 {
 		changed, err := k.DB.ResolveIncident(src.Domain() + ":missing")
 		if err != nil {
@@ -213,6 +261,46 @@ func (k *Kernel) poll(ctx context.Context, src plugin.Source) error {
 		}
 	}
 	return nil
+}
+
+func (k *Kernel) missingModelAlerts(ctx context.Context, missing []string, obs, ready []plugin.Observation) error {
+	const prefix = "video.cc:missing_model:"
+	keys, err := k.DB.OpenIncidentsByPrefix(prefix)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		model := strings.TrimPrefix(key, prefix)
+		if slices.Contains(missing, model) {
+			continue
+		}
+		changed, err := k.DB.ResolveIncident(key)
+		if err != nil {
+			return err
+		}
+		if changed && slices.ContainsFunc(obs, func(o plugin.Observation) bool {
+			return o.Model == model && len(o.Costs) > 0 && !o.Restore && !o.ReenableSKU && o.RestoreRes == "" && !o.NewModel && o.Risk < plugin.L3
+		}) {
+			k.alert(ctx, model+" 上游通道已恢复，已解除全通道缺失预警。")
+		}
+	}
+	// Multiple missing models use the existing L3 fuse. A confirmed delisting
+	// already has its own handling in the proposal queue.
+	if len(missing) != 1 || slices.ContainsFunc(ready, func(o plugin.Observation) bool { return o.Missing }) {
+		return nil
+	}
+	model := missing[0]
+	var streak int
+	err = k.DB.QueryRowContext(ctx, "SELECT coalesce(max(streak),0) FROM sku_stability_state WHERE source='video.cc' AND sku=?", "missing:"+model).Scan(&streak)
+	if err != nil || streak < 3 {
+		return err
+	}
+	window := k.DelistConfirmWindow
+	if window <= 0 {
+		window = 6 * time.Hour
+	}
+	msg := fmt.Sprintf("%s 上游通道已全部消失，主站已拦截，当前不可接单。持续缺失满 %g 小时且至少 6 次采样后将推送下架审批（符合自动停售条件时由系统审批），期间恢复会自动解除预警。", model, window.Hours())
+	return k.incident(ctx, prefix+model, model, msg)
 }
 
 func (k *Kernel) incident(ctx context.Context, key, proof, msg string) error {

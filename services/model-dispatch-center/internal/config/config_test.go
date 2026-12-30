@@ -82,9 +82,10 @@ func TestConfig(t *testing.T) {
 		t.Setenv("AI_PRICING_ADVISOR_ENABLED", "true")
 		t.Setenv("VIDEO_FLOOR_MARKUP", "0.30")
 		t.Setenv("VIDEO_DEFAULT_MARKUP", "0.80")
+		t.Setenv("VIDEO_REQUEST_BASE_MARKUP", "0.60")
 		t.Setenv("VIDEO_MAX_DURATION_MARKUP", "1.50")
 		c, err := Load(f)
-		if err != nil || c.Analyzer.ReasoningEffort != "medium" || !c.Analyzer.PricingAdvisorEnabled || c.Rules.Floor() != "0.30" {
+		if err != nil || c.Analyzer.ReasoningEffort != "medium" || !c.Analyzer.PricingAdvisorEnabled || c.Rules.Floor() != "0.30" || c.Rules.RequestBase() != "0.60" {
 			t.Fatalf("expected valid astra/floor config, got err=%v cfg=%+v", err, c)
 		}
 		t.Setenv("VIDEO_FLOOR_MARKUP", "0.20")

@@ -461,19 +461,19 @@ type DomainPlugin interface {
 ### 4.2 视频定价策略引擎（确定性基线 + GPT-6.3-Astra 策略顾问 + 30% 硬地板护栏）
 - **单分辨率三态定价（零新增 SQL 迁移，复用 `res` / `res:base` / `res:step` 三键）**：
   - **纯按秒（`{res}`）**：`per_sec = ceil_0.01(max(1.80, 1.30 / f_min) * c_s)`，用户按 `per_sec * t` 线性计费（常规加价约 `+80%`）。
-  - **纯按次缓坡（`{res:base, res:step}`）**：`base = ceil_0.10(max(1.80 * C_req, 1.30 / f_min * C_max))`，初始 `step = max(0.05, ceil_0.01(0.70 * C_req / (Smax - Smin)))`（单一时长取 0.05）。含混合退化按次在内，步长最高取 `floor_0.01(base / Smin)`；不足 0.01 时取 0.01 并将起步价抬至 `ceil_0.10(0.01 * Smin)`。
-  - **混合缓坡（`{res, res:base, res:step}`，强制 `step < per_sec`）**：用户价取 `min(per_sec * t, base + (t - Smin) * step)`。短/中时长按秒计费（+80%），过拐点后无缝切入单调缓坡递增（**不设硬封顶**，时长越长利润越高，同时杜绝长片极端虚高）。
+  - **纯按次缓坡（`{res:base, res:step}`）**：默认起步加价 `VIDEO_REQUEST_BASE_MARKUP=0.50`，须处于地板至满时长加价之间且不超过 3.00。满时长目标 `VIDEO_MAX_DURATION_MARKUP=1.80`。默认 `base = ceil_0.10(max(1.50 * C_req, 1.30 / f_min * C_max))`，初始 `step = max(0.05, ceil_0.01(1.30 * C_req / (Smax - Smin)))`（单一时长取 0.05）。含混合退化按次在内，步长最高取 `floor_0.01(base / Smin)`；不足 0.01 时取 0.01 并将起步价抬至 `ceil_0.10(0.01 * Smin)`。
+  - **混合缓坡（`{res, res:base, res:step}`，强制 `step < per_sec`）**：用户价取 `min(per_sec * t, base + (t - Smin) * step)`。按秒和混合缓坡起步均沿用 `VIDEO_DEFAULT_MARKUP=0.80`，双覆盖退化为按次时也沿用该起点。两类缓坡均优先使用命中的 `VIDEO_PRICE_BANDS`，按最大时长目标与起步加价率之差（至少 0.30）计算步长。短/中时长按秒计费（+80%），过拐点后无缝切入单调缓坡递增（**不设硬封顶**，时长越长利润越高，同时杜绝长片极端虚高）。
 - **高推理模型策略顾问 + 数学护栏**：
   - 调度中心默认支持接入主站 `gpt-6.3-astra`（`AI_ANALYZER_REASONING_EFFORT=medium`、`AI_PRICING_ADVISOR_ENABLED=true`）结合各秒成本曲线优化报价并输出中文策略说明；
-  - 按档下发 `reprice_reason` 和严格模式白名单。仅按秒全覆盖只允 `per_second`；仅按次全覆盖或双覆盖但按次从最短时长即占优，只允 `base_plus_second`，仅此时给出 `target_max_duration_markup_rate`；其余双覆盖只允 `per_second` / `hybrid_ramp`。混合分段覆盖不送顾问。空白名单、未选模式夹带非零价格均拒绝。
+  - 按档下发 `reprice_reason` 和严格模式白名单。仅按秒全覆盖只允 `per_second`；仅按次全覆盖或双覆盖但按次从最短时长即占优，只允 `base_plus_second`，仅此时给出 `target_request_base_markup_rate` 与 `target_max_duration_markup_rate`。多时长按次档的顾问步长至少为 `max(0.05, floor_0.01(基线步长 × 0.70))`，受起步价除以最短时长的上限约束。可选降价与 `ladder_lift` 免除此下限；其余双覆盖只允 `per_second` / `hybrid_ramp`。混合分段覆盖不送顾问。空白名单、未选模式夹带非零价格均拒绝。
   - 顾问与新增、改动的托管档位（含缓坡起算点变化）用 `big.Rat` 逐秒验证：总价严格递增、平均单秒价及相邻秒差价不升；单一时长仍须 `step × Smin ≤ base`。混合须 `0 < step < per_sec`，且起点 `base > per_sec × Smin`、终点 `base + step × (Smax−Smin) < per_sec × Smax`。同卡未改动旧档不追溯曲线新规；保留全画幅、素材、时长最低倍率 ≥30% 地板与分辨率阶梯校验。
-  - AI 逐秒报价不得触发 `isTierOverpriced`，也不得超过最优覆盖成本的 3.2 倍、确定性基线的 1.5 倍；按秒全覆盖时还须 `sale(s) ≤ per_second_ceiling × s`（纯按秒基线单价）。任一护栏失败或顾问不可用即回退确定性基线；可选优化不得在任一共同时长涨价。
+  - AI 逐秒报价不得触发 `isTierOverpriced`，也不得超过最优覆盖成本的 `1 + VIDEO_OVERPRICE_REQUEST_MARKUP` 倍（默认 `1 + 2.60 = 3.60`）、确定性基线的 1.5 倍；按秒全覆盖时还须 `sale(s) ≤ per_second_ceiling × s`（纯按秒基线单价）。任一护栏失败或顾问不可用即回退确定性基线；可选优化不得在任一共同时长涨价。
 - **底线校验**：在 `min_effective_factor` 下，逐秒最优覆盖 SKU 必须满足运行时硬地板 **`+30% markup`**（`gross_margin >= 23.08%`），否则不允许提交发布。
 - **按秒退化、大降价解封与打破只涨不降**：
   - 某活跃档位所有按秒 SKU 缺失、仅剩按次 SKU 时，稳定确认（≥6 次且 ≥1h）后标记缺失按秒 SKU 为 `disabled` 并将该档位走 L2 切为纯按次 `base+step`；
   - 活跃档位的已注册 `disabled` SKU 回归（`ReenableSKU`）按结构变更稳定观察 ≥6 次且 ≥1h，走 L2 恢复为模型对应的 `active` / `canary`，同步成本、必要的基线、素材与时长。原无可售按秒通道的档位重新获得按秒供给时，若纯按次价虚高或按秒/混合缓坡更优，未锁定的 `dispatch` 卡按 `per_sec_recovered` 重新核价。人工卡仍满足地板且无需改价时只恢复路由；阻断地板或最短时长调整的人工卡须先单独经 L2 `adopt_manual_card`，下一轮再提规格与定价方案；
   - 既有 SKU 经 1h 稳定确认发生大幅降价越出原 `[baseline_cost_min, baseline_cost_max]` 时，在 L2 提案中同步刷新基线窗口并解析描述中的 SKU 时长下限（如「最低10秒」），解除 Core `price_anomaly` 隔离；
-  - 当成本明显下降或现行售价相对最优成本超过虚高线（按秒 `>150%`、按次/混合任意时长 `>220%`）时，允许托管价卡走 L2 降价/切混合缓坡审批（仍受 7 天降价冷却保护，绝不触碰人工价卡）。
+  - 当成本明显下降或现行售价相对最优成本超过虚高线（按秒 `>150%`、按次/混合任意时长 `>260%`）时，允许托管价卡走 L2 降价/切混合缓坡审批（仍受 7 天降价冷却保护，绝不触碰人工价卡）。
 - **防震荡与防污染**：
   - 批量熔断：单次 Diff 新增 `>3 SKU` 或 `>1 逻辑模型` → 整上游冻结 L2
   - 稳定窗口：新增 SKU、通道能力变更及规格修复须 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
@@ -487,7 +487,7 @@ type DomainPlugin interface {
 
 ### 4.3 既有档位的采购成本、结构和审批（双端一致）
 
-**成本与售价分开决策，兼顾 30% 硬地板与防虚高。** `video.cc` 的成本变动不直接等同于零售变动。每个分组按最低有效倍率、可售时长和画幅检查原价：若原价跌破 30% 硬地板、按秒通道下架退化为纯按次，或因成本大幅下降/混合按次选项出现导致现价超过虚高阈值（按秒 `>150%`、按次/混合任意时长 `>220%`），受管 `dispatch` 价卡走 L2 审批核价（普通降价与形态切换仍受 7 天降价冷却与人工卡只读保护）；否则在原价已处于合理盈利走廊时只同步采购成本，不频繁震荡零售价。若修正后仍不满足地板，禁止发布。
+**成本与售价分开决策，兼顾 30% 硬地板与防虚高。** `video.cc` 的成本变动不直接等同于零售变动。每个分组按最低有效倍率、可售时长和画幅检查原价：若原价跌破 30% 硬地板、按秒通道下架退化为纯按次，或因成本大幅下降/混合按次选项出现导致现价超过虚高阈值（按秒 `>150%`、按次/混合任意时长 `>260%`），受管 `dispatch` 价卡走 L2 审批核价（普通降价与形态切换仍受 7 天降价冷却与人工卡只读保护）；否则在原价已处于合理盈利走廊时只同步采购成本，不频繁震荡零售价。若修正后仍不满足地板，禁止发布。
 
 - 紧急修复只进 L2。调度中心按档聚合全部分组的 `RepriceReasons`，仅当各组均属 `degraded_to_request`、`floor_guard` 或有逐组 `RequiredLadderCuts` 证据的 `per_sec_recovered` / `ladder` 时，才跳过本地 24 小时调价和 7 天降价冷却。Core 不采信本地原因，在 Plan 和 Apply 中独立按组、档、最低倍率、合法素材、画幅、秒数核算目标 active/canary SKU 的最低可用成本。原在售档在共有区间无报价或不足成本 × 1.30，且新价全区间达标时豁免两项冷却并记录 `emergency_floor_recovery_requires_l2`。仅退化但原价安全仍由 Core 执行冷却。人工卡、锁定卡、已归档档位自身的改价无此豁免。
 - 分辨率恢复时，即便按秒 SKU 一直处于活跃状态，受管未锁定的在售旧按次缓坡也可按 `per_sec_recovered` 回落。按秒目标在长片超过原价时，可保留旧缓坡作为混合上限。原低档与新开放高档实际倒挂，或与归档恢复高档持平，且新低档全程低于新高档、共有时长无涨价并通过地板时，允许 L2 必要阶梯降价免冷却，Core 记录 `tier_ladder_reprice_requires_l2`。普通新增高档仅持平时保留冷却。
@@ -560,7 +560,9 @@ type DomainPlugin interface {
 7. **缓存一致性**：`ModelPlazaMediaService.loadBaseCatalog` 的 `revInputs` 纳入 `currentRegistry().id` 与 `currentRegistry().version`（以及当前已下架模型的可见性窗口状态），保证多进程下注册表状态变更及时生效。
 
 ### 5.3 独立调度中心 `videocc` 自动下架判定时机与 L2 审批规则
-- **防抖动窗口**：仅当 `videocc.Fetch` 拉回**非空有效目录且存在其它有效 CC SKU**，而注册表中某 `active`/`canary` 视频模型的**全部有效 SKU 均缺失**时，才记一次模型缺失观测（`Missing: true`，`SKU: "missing:<model_id>"`）。任何一次拉取失败或该模型重新出现任意有效 SKU 均会重置连续计数。
+- **防抖动窗口**：仅当 `videocc.Fetch` 拉回**非空有效目录且存在其它有效 CC SKU**，而注册表中某 `active`/`canary` 视频模型的**全部有效 SKU 均缺失**时，才记一次模型缺失观测（`Missing: true`，`SKU: "missing:<model_id>"`）。巡检分别对主站目录和上游抓取的瞬时错误最多尝试 3 次，退避 2 秒、4 秒，可随上下文取消。重试成功只记一次采样。重试耗尽或归一化失败写入空快照，打断连续计数。
+- **单模型预警**：连续 3 次缺失且未到下架门槛时，按 `video.cc:missing_model:<model_id>` 去重发送飞书预警。多模型异常沿用 L3 熔断。模型离开缺失列表后解除告警，仅观察到在售通道回归时发恢复通知，已下架不报恢复。预警不改变既有下架执行和审批规则。
+- **主站目录日志**：只检查 active/canary 模型。首次快照缺档或档位由有到无记录 `cc_video.upstream_tier_unavailable`（WARN），由无到有记录 `cc_video.upstream_tier_recovered`（INFO），连续同状态刷新不重复记录。
 - **自动发起下架门槛**：连续缺失 **≥ 6 次**完整采样 **且** 持续时长 **≥ 6 小时**（环境变量 `DISPATCH_VIDEO_DELIST_CONFIRM_HOURS`，默认 `6`，最小 `1`），才会生成 `action="delist_model"` 的 L2 风险提案，纯停售可按 §2 的 `auto_unavailable` 规则执行，不走 L1。
 - **批量缺失熔断**：单次轮询若同时检测到 `> 1` 个活跃视频模型同时缺失，判定为异常波动，升级 `L3` 告警人工介入，禁止批量发起下架。
 - **自动推演替代模型**：优先选取同 `family` 中状态为 `active` 且版本号高于当前模型的最新模型（如 `seedance-2.5` → `seedance-2.6`），默认 `plaza_notice_days = 14`（环境变量 `DISPATCH_VIDEO_DELIST_NOTICE_DAYS`，默认 `14`，范围 `0..90`）。

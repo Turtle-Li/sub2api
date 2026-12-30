@@ -218,8 +218,8 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 	if p26.Updates[0].Tiers["720p"] != "0.54" || p26.Updates[0].Revision != 1 {
 		t.Fatalf("seedance-2.6 720p want 0.54 rev=1, got %s rev=%d", p26.Updates[0].Tiers["720p"], p26.Updates[0].Revision)
 	}
-	if p26f.Updates[0].Tiers["720p"] != "0.29" || p26f.Updates[0].Tiers["720p:base"] != "5.30" || p26f.Updates[0].Tiers["720p:step"] != "0.08" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
-		t.Fatalf("seedance-2.6-flash want hybrid ramp 0.29 / 5.30+0.08 with 2 SKUs rev=1, got tiers=%v skus=%d rev=%d", p26f.Updates[0].Tiers, len(p26f.SKUs), p26f.Updates[0].Revision)
+	if p26f.Updates[0].Tiers["720p"] != "0.29" || p26f.Updates[0].Tiers["720p:base"] != "5.30" || p26f.Updates[0].Tiers["720p:step"] != "0.12" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
+		t.Fatalf("seedance-2.6-flash want hybrid ramp 0.29 / 5.30+0.12 with 2 SKUs rev=1, got tiers=%v skus=%d rev=%d", p26f.Updates[0].Tiers, len(p26f.SKUs), p26f.Updates[0].Revision)
 	}
 	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "cc-sd2.6-flash-t-720 采购成本：¥2.90/次") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "13–30s 内均满足毛利地板") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "19–30s 更省钱") || !strings.Contains(byModel["seedance-2.6-flash"].Diff, "长片缓坡") {
 		t.Fatalf("unexpected flash summary: %s", byModel["seedance-2.6-flash"].Summary)

@@ -81,6 +81,11 @@ func (s *siteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "identity":
 		data = mainclient.Identity{Site: "site", Writes: true, Revision: rev, Pointer: s.pointer}
 	case "catalog":
+		if s.mode == "catalog-transient" {
+			s.mode = ""
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		data = plugin.MainCatalog{Site: "site", Revision: rev, Pointer: s.pointer, Registry: plugin.JSON(s.reg), Groups: plugin.JSON([]videocc.Group{s.group}), Defaults: s.defaults}
 	case "lease":
 		s.holder = req["holder_id"].(string)

@@ -139,7 +139,7 @@ func TestSeedanceAdvisorRecovery(t *testing.T) {
 	} {
 		v := &Plugin{AI: testPricingAdvisor(t, reply, func(req pricingAdvisorRequest) {
 			x := req.Tiers[0]
-			if !slices.Equal(x.AllowedModes, []string{"per_second", "hybrid_ramp"}) || x.RepriceReason != "per_sec_recovered" || x.TargetMaxMarkup != "" || x.PerSecondCeiling != "0.29" {
+			if !slices.Equal(x.AllowedModes, []string{"per_second", "hybrid_ramp"}) || x.RepriceReason != "per_sec_recovered" || x.TargetRequestBaseMarkup != "" || x.TargetMaxMarkup != "" || x.PerSecondCeiling != "0.29" {
 				t.Errorf("bad input %+v", x)
 			}
 		})}
@@ -220,6 +220,29 @@ func TestStripOptionalDecreasesHybridPastCrossover(t *testing.T) {
 	}
 }
 
+func TestAdvisorRejectsTokenStepAndFallsBack(t *testing.T) {
+	b := legacy("seedance-2.6", "per_second", 0, map[string]N{"720p": "0.54"}, "720p")
+	b.Model.Min = 5
+	channel(&b, "cc-sd2.6-720", "720p", "all", "second", "0.30")
+	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
+	z := Payload{Model: b.Model, SKUs: slices.Clone(b.SKUs)}
+	z.SKUs[0].Status = "disabled"
+	v := &Plugin{AI: testPricingAdvisor(t, pricingTierOutput{Resolution: "720p", Mode: "base_plus_second", Base: "8.10", Step: "0.06"}, func(req pricingAdvisorRequest) {
+		x := req.Tiers[0]
+		if x.TargetRequestBaseMarkup != "0.50" || x.TargetMaxMarkup != "1.80" {
+			t.Errorf("wrong markup targets %+v", x)
+		}
+	})}
+	p := plugin.Proposal{Observations: []plugin.Observation{{Tier: "seedance-2.6:720p"}}}
+	note, err := v.tariffs(t.Context(), &p, &z, b)
+	if err != nil || !strings.Contains(note, "step below minimum") || len(z.Updates) != 1 {
+		t.Fatalf("expected step guard fallback, %s %v", note, err)
+	}
+	if got := priceAt(z.Updates[0].Tiers, z.Model, "720p"); got != (Price{Base: "6.80", Step: "0.24", Min: 5}) {
+		t.Fatalf("wrong fallback %+v", got)
+	}
+}
+
 func TestAdvisorRequestGuards(t *testing.T) {
 	b := legacy("seedance-2.6", "base_plus_second", 0, map[string]N{"720p:base": "9", "720p:step": "0.05"}, "720p")
 	channel(&b, "cc-sd2.6-t-720", "720p", "all", "request", "4.50")
@@ -231,14 +254,18 @@ func TestAdvisorRequestGuards(t *testing.T) {
 	}
 	for _, tc := range []struct{ reason, perSec, step, want string }{
 		{"new_tier", "0.20", "0.10", "invalid tariff shape"},
-		{"new_tier", "", "0.26", "overpriced"},
+		{"new_tier", "", "0.33", "overpriced"},
+		{"new_tier", "", "0.26", ""}, // above the old 3.20x cap
+		{"new_tier", "", "0.15", "step below minimum"},
+		{"new_tier", "", "0.16", ""},
+		{"ladder_lift", "", "0.09", "ladder lift decreased"},
 		{"per_sec_recovered", "", "0.10", "optimization increased"},
 		{"overprice_or_drop", "", "0.10", "optimization increased"},
 		{"overprice_or_drop", "", "0.09", ""}, // 10.30 = old 9 + (30-4)*0.05
 	} {
 		a := testPricingAdvisor(t, pricingTierOutput{Resolution: "720p", Mode: "base_plus_second", PerSec: tc.perSec, Base: "8.05", Step: tc.step}, func(req pricingAdvisorRequest) {
 			x := req.Tiers[0]
-			if x.TargetMaxMarkup == "" || x.PerSecondCeiling != "" || x.CurrentMin != 4 {
+			if x.TargetRequestBaseMarkup != "0.50" || x.TargetMaxMarkup != "1.80" || x.PerSecondCeiling != "" || x.CurrentMin != 4 {
 				t.Errorf("bad request-only input %+v", x)
 			}
 		})

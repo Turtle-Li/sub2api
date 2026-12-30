@@ -8,9 +8,22 @@ import (
 	"time"
 )
 
+type singleFetchAttempt struct{}
+
+// WithSingleFetchAttempt lets the poller own backoff without multiplying HTTP attempts.
+func WithSingleFetchAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleFetchAttempt{}, true)
+}
+
+var ErrPublicRejected = errors.New("public directory rejected request")
+
 // Only trusted, configured public sources may call this helper. No credentials or redirects.
 func Fetch(ctx context.Context, c *http.Client, endpoint string) ([]byte, error) {
-	for i := 0; i < 3; i++ {
+	attempts := 3
+	if ctx.Value(singleFetchAttempt{}) == true {
+		attempts = 1
+	}
+	for i := range attempts {
 		if i != 0 {
 			select {
 			case <-ctx.Done():
@@ -31,8 +44,8 @@ func Fetch(ctx context.Context, c *http.Client, endpoint string) ([]byte, error)
 		if e == nil && resp.StatusCode == 200 && len(b) <= 32<<20 {
 			return b, nil
 		}
-		if resp.StatusCode < 500 && resp.StatusCode != 429 {
-			break
+		if resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 && e == nil {
+			return nil, ErrPublicRejected
 		}
 	}
 	return nil, errors.New("public directory unavailable")

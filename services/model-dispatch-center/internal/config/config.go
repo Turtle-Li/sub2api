@@ -274,6 +274,7 @@ func Load(path string) (c Config, err error) {
 	c.Rules.Lambda = videocc.N(get("VIDEO_STEP_LAMBDA"))
 	c.Rules.FloorMarkup = videocc.N(get("VIDEO_FLOOR_MARKUP"))
 	c.Rules.DefaultMarkup = videocc.N(get("VIDEO_DEFAULT_MARKUP"))
+	c.Rules.RequestBaseMarkup = videocc.N(get("VIDEO_REQUEST_BASE_MARKUP"))
 	c.Rules.MaxDurationMarkup = videocc.N(get("VIDEO_MAX_DURATION_MARKUP"))
 	c.Rules.OverpricePerSecMarkup = videocc.N(get("VIDEO_OVERPRICE_PER_SECOND_MARKUP"))
 	c.Rules.OverpriceRequestMarkup = videocc.N(get("VIDEO_OVERPRICE_REQUEST_MARKUP"))

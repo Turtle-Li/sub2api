@@ -117,7 +117,7 @@ func TestVideoRecoveryApproval(t *testing.T) {
 					t.Fatal(z.Model.Res, tiers, p.RequiredLadderCuts)
 				}
 			case "seedance-2.6":
-				if len(z.Model.Res) != 2 || tiers["720p:base"] != "8.10" || tiers["720p:step"] != "0.13" || !price("4k").HasRamp() {
+				if len(z.Model.Res) != 2 || tiers["720p:base"] != "6.80" || tiers["720p:step"] != "0.24" || !price("4k").HasRamp() {
 					t.Fatal(z.Model.Res, tiers)
 				}
 			case "kling-4.5":

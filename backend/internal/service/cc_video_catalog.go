@@ -1036,6 +1036,10 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 	ccVideoCatalog.snapshot = next
 	ccVideoCatalog.Unlock()
 
+	logCatalogDiff(prev, next, currentRegistry(), logger.L())
+}
+
+func logCatalogDiff(prev, next *ccCatalogSnapshot, reg *registrySnapshot, log *zap.Logger) {
 	prevCosts := map[string]float64{}
 	prevRemoved := map[string]bool{}
 	if prev != nil {
@@ -1050,14 +1054,17 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 			}
 		}
 	} else {
-		for _, list := range currentRegistry().skus {
+		for _, list := range reg.skus {
 			for _, sku := range list {
 				prevCosts[sku.ID] = sku.UpstreamCost
 			}
 		}
 	}
 
-	for model, spec := range currentRegistry().models {
+	for model, spec := range reg.models {
+		if !spec.orderable() {
+			continue
+		}
 		removed := next.RemovedSKUs[model]
 		newlyRemoved := make([]string, 0, len(removed))
 		for _, id := range removed {
@@ -1066,7 +1073,7 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 			}
 		}
 		if len(newlyRemoved) > 0 {
-			logger.L().Warn("cc_video.upstream_sku_removed",
+			log.Warn("cc_video.upstream_sku_removed",
 				zap.String("logical_model", model),
 				zap.Strings("removed_skus", newlyRemoved),
 				zap.Int("remaining_skus", len(next.ActiveSKUs[model])),
@@ -1083,26 +1090,28 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 				}
 				anomaly := ccPriceAnomaly(sku, oldPrice)
 				if anomaly {
-					logger.L().Warn("cc_video.upstream_sku_price_anomaly", fields...)
+					log.Warn("cc_video.upstream_sku_price_anomaly", fields...)
 				} else {
-					logger.L().Info("cc_video.upstream_sku_price_changed", fields...)
+					log.Info("cc_video.upstream_sku_price_changed", fields...)
 				}
 			}
 		}
 		for _, res := range spec.Resolutions {
-			hasActive := slices.ContainsFunc(next.ActiveSKUs[model], func(s ccSKU) bool {
-				return s.Resolution == res
-			})
-			if !hasActive {
-				logger.L().Warn("cc_video.upstream_tier_unavailable",
-					zap.String("logical_model", model),
-					zap.String("resolution", res),
-				)
+			matches := func(s ccSKU) bool { return s.Resolution == res }
+			active := slices.ContainsFunc(next.ActiveSKUs[model], matches)
+			if prev == nil && active || prev != nil && active == slices.ContainsFunc(prev.ActiveSKUs[model], matches) {
+				continue
+			}
+			fields := []zap.Field{zap.String("logical_model", model), zap.String("resolution", res)}
+			if active {
+				log.Info("cc_video.upstream_tier_recovered", fields...)
+			} else {
+				log.Warn("cc_video.upstream_tier_unavailable", fields...)
 			}
 		}
 	}
 	if len(next.NewSeedance) > 0 && (prev == nil || !slices.Equal(prev.NewSeedance, next.NewSeedance)) {
-		logger.L().Info("cc_video.upstream_new_sku_discovered",
+		log.Info("cc_video.upstream_new_sku_discovered",
 			zap.Strings("discovered_skus", next.NewSeedance),
 		)
 	}

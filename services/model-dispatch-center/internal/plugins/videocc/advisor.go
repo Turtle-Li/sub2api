@@ -12,16 +12,17 @@ import (
 )
 
 type pricingAdvisorTierInput struct {
-	RepriceReason    string             `json:"reprice_reason"`
-	TargetMaxMarkup  string             `json:"target_max_duration_markup_rate,omitempty"`
-	PerSecondCeiling N                  `json:"per_second_ceiling,omitempty"`
-	CurrentMin       int                `json:"current_min_seconds,omitempty"`
-	Resolution       string             `json:"resolution"`
-	AllowedModes     []string           `json:"allowed_modes"`
-	AvailableSKUs    []pricingSKUDetail `json:"available_skus"`
-	CurrentTariff    *pricingTierOutput `json:"current_tariff,omitempty"`
-	BaselineTariff   pricingTierOutput  `json:"baseline_tariff"`
-	CostCurve        map[string]string  `json:"best_cost_by_seconds"`
+	RepriceReason           string             `json:"reprice_reason"`
+	TargetRequestBaseMarkup string             `json:"target_request_base_markup_rate,omitempty"`
+	TargetMaxMarkup         string             `json:"target_max_duration_markup_rate,omitempty"`
+	PerSecondCeiling        N                  `json:"per_second_ceiling,omitempty"`
+	CurrentMin              int                `json:"current_min_seconds,omitempty"`
+	Resolution              string             `json:"resolution"`
+	AllowedModes            []string           `json:"allowed_modes"`
+	AvailableSKUs           []pricingSKUDetail `json:"available_skus"`
+	CurrentTariff           *pricingTierOutput `json:"current_tariff,omitempty"`
+	BaselineTariff          pricingTierOutput  `json:"baseline_tariff"`
+	CostCurve               map[string]string  `json:"best_cost_by_seconds"`
 }
 
 type pricingSKUDetail struct {
@@ -163,6 +164,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 			CostCurve:      map[string]string{},
 		}
 		if len(modes) == 1 && modes[0] == "base_plus_second" {
+			tIn.TargetRequestBaseMarkup = string(rules.RequestBase())
 			tIn.TargetMaxMarkup = string(rules.MaxDur())
 		}
 		if sup := analyzeTierSupply(tier, res); sup.SecFull {
@@ -235,6 +237,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		"3. Use ONLY the tier's allowed_modes, with unused prices empty or zero:",
 		"   - per_second: set per_sec (>0), base=\"\", step=\"\". User pays per_sec * s.",
 		"   - base_plus_second: set per_sec=\"\", base (>0), step (>0). User pays base + (s - min_seconds) * step.",
+		"     When base_plus_second is the only mode, anchor the base at target_request_base_markup_rate (normally +50%). Allocate the remaining increase to the per-second step, rising smoothly to target_max_duration_markup_rate (normally +180%). Never front-load +80% into the base with a token few-cent step.",
 		"   - hybrid_ramp: set per_sec (>0), base (>0), step (>0) with step < per_sec. User pays min(per_sec * s, base + (s - min_seconds) * step) — linear per-second for short clips, gentle monotonic ramp after crossover, never flat-capped.",
 		"Require a true hybrid crossover in (min_seconds,max_seconds]: 0 < step < per_sec, base > per_sec * min_seconds and base + (max_seconds-min_seconds)*step < per_sec * max_seconds.",
 		"4. Use all read-only sibling_tiers and their sample_prices. Keep 480p < 720p < 1080p < 4k strictly increasing at EVERY second across all groups. Return only requested tiers, never sibling_tiers.",
@@ -280,6 +283,7 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 
 	// Deterministic big.Rat financial guardrails: zero trust in AI math.
 	floor := rules.Floor()
+	costCap := addRat(rat("1"), rat(rules.OverpriceRequest()))
 	for _, input := range req.Tiers {
 		res := input.Resolution
 		p := proposed[res]
@@ -291,15 +295,24 @@ func (a Analyzer) advisePricing(ctx context.Context, z Payload, b baseline, fact
 		if !validateRetailCurve(p, m.Min, m.Max) || isTierOverpriced(tier, res, p, rules) {
 			return pricingAdvice{}, fmt.Errorf("tier %s invalid or overpriced curve", res)
 		}
+		if len(input.AllowedModes) == 1 && input.AllowedModes[0] == "base_plus_second" && m.Max > m.Min && !optionalDecrease(input.RepriceReason) && input.RepriceReason != "ladder_lift" {
+			minStep := floorCents(mul(rat(baseP.Step), rat("0.70")))
+			if rat(minStep).Cmp(rat("0.05")) < 0 {
+				minStep = "0.05"
+			}
+			_, minStep = boundRamp(p.Base, minStep, m.Min)
+			if rat(p.Step).Cmp(rat(minStep)) < 0 {
+				return pricingAdvice{}, fmt.Errorf("%s step below minimum %s", res, minStep)
+			}
+		}
 		ceiling := Price{PerSec: input.PerSecondCeiling, Min: m.Min}
-		// Both caps apply at each duration: 3.2x best cost and 1.5x baseline.
 		for s := m.Min; s <= m.Max; s++ {
 			sale := p.atRat(s)
 			cost, ok := worstCellCheapestCost(tier, res, s)
 			if !ok {
 				return pricingAdvice{}, fmt.Errorf("tier %s missing cost at %ds", res, s)
 			}
-			if sale.Cmp(mul(cost, rat("3.20"))) > 0 || sale.Cmp(mul(baseP.atRat(s), rat("1.50"))) > 0 || ceiling.HasPerSec() && sale.Cmp(ceiling.atRat(s)) > 0 {
+			if sale.Cmp(mul(cost, costCap)) > 0 || sale.Cmp(mul(baseP.atRat(s), rat("1.50"))) > 0 || ceiling.HasPerSec() && sale.Cmp(ceiling.atRat(s)) > 0 {
 				return pricingAdvice{}, fmt.Errorf("tier %s exceeds ceiling at %ds", res, s)
 			}
 			for _, g := range groups {
