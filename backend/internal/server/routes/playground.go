@@ -38,7 +38,8 @@ func RegisterPlaygroundRoutes(v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth 
 	}
 	gate := httputil.NewLargeRequestBodyGate(max(threshold, 1), max(maxActive, 1), maxWaiters, wait)
 	// Keyless platform-level API-key direct invocation channels (OpenAI GPT +
-	// Google Gemini; permanent-balance-only, Codex headers stripped for OpenAI).
+	// Google Gemini + isolated web-chat-only Anthropic Claude; permanent-balance-only,
+	// CLI/Agent headers stripped and tools forbidden for Claude web pool).
 	walletInvoke := playground.Group("/wallet",
 		middleware.PlaygroundExposeHeaders(),
 		middleware.PlaygroundBodyLimit(cfg, httputil.NewBodyMemoryBudget(budgetBytes), gate),
@@ -49,6 +50,7 @@ func RegisterPlaygroundRoutes(v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth 
 		handler.InboundEndpointMiddleware(),
 	)
 	walletInvoke.POST("/v1/responses", h.OpenAIGateway.PlaygroundDirectResponses(settings, h.ModelPlaza))
+	walletInvoke.POST("/v1/messages", h.Gateway.PlaygroundWalletAnthropic(h.ModelPlaza))
 	walletInvoke.POST("/v1beta/models/*modelAction", middleware.PlaygroundGeminiActionAndAntigravityGuard(), h.Gateway.PlaygroundWalletGemini(h.ModelPlaza))
 	// This group never inherits user-route audit logging or the panel Global
 	// limit. Its prompt bodies go only through the ordinary gateway pipeline.

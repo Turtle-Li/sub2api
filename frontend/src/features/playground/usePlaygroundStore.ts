@@ -142,8 +142,8 @@ export const usePlaygroundStore = defineStore('playground', () => {
           : 'Gemini API Key 网页直连 · 仅扣永久余额'
         : platformKey === 'anthropic'
           ? isEn
-            ? 'Claude Web direct (Sonnet) · Permanent balance only'
-            : 'Claude 网页直连（Sonnet）· 仅扣永久余额'
+            ? 'Claude Web chat-only · No tools/agents · Permanent balance only'
+            : 'Claude 网页纯对话直连 · 禁工具防封 · 仅扣永久余额'
           : isEn
             ? 'OpenAI API Key web direct · Permanent balance only'
             : 'OpenAI API Key 网页直连 · 仅扣永久余额'

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import {
+  PLAYGROUND_DIRECT_ANTHROPIC_ID,
   PLAYGROUND_DIRECT_GEMINI_ID,
   PLAYGROUND_DIRECT_OPENAI_ID,
   PLAYGROUND_WALLET_GROUP_ID,
@@ -510,6 +511,34 @@ describe('usePlaygroundStore regression guards', () => {
             },
           ],
         },
+        {
+          channel_id: 'anthropic',
+          platform: 'anthropic',
+          name: 'Anthropic Claude',
+          default_model: 'claude-sonnet-5-6',
+          rate_multiplier: 0.5,
+          display_currency: 'USD',
+          display_usd_rate: 1,
+          funding_source: 'permanent_balance_only',
+          bonus_balance_allowed: false,
+          healthy_account_count: 1,
+          models: [
+            {
+              ...modelBase,
+              name: 'claude-haiku-5-5',
+              platform: 'anthropic',
+              supported_protocols: ['anthropic_messages'],
+              default_protocol: 'anthropic_messages',
+            },
+            {
+              ...modelBase,
+              name: 'claude-sonnet-5-6',
+              platform: 'anthropic',
+              supported_protocols: ['anthropic_messages'],
+              default_protocol: 'anthropic_messages',
+            },
+          ],
+        },
       ],
     })
     apiMocks.streamPlaygroundInvocation.mockImplementation(
@@ -523,11 +552,12 @@ describe('usePlaygroundStore regression guards', () => {
     const store = usePlaygroundStore()
     await store.initializeForUser(23)
 
-    // Only the 2 clean platform direct channels are visible — internal "按量" groups are hidden.
+    // Only the clean platform direct channels are visible — internal "按量" groups are hidden.
     expect(store.isPlatformDirectMode).toBe(true)
     expect(store.groups.map((g) => ({ id: g.id, name: g.name }))).toEqual([
       { id: PLAYGROUND_DIRECT_OPENAI_ID, name: 'OpenAI GPT' },
       { id: PLAYGROUND_DIRECT_GEMINI_ID, name: 'Google Gemini' },
+      { id: PLAYGROUND_DIRECT_ANTHROPIC_ID, name: 'Anthropic Claude' },
     ])
 
     // Slot A defaults to OpenAI GPT (gpt-6.3-astra), Slot B defaults to Google Gemini (gemini-4-neon).
@@ -546,6 +576,20 @@ describe('usePlaygroundStore regression guards', () => {
       expect.objectContaining({
         path: '/playground/wallet/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
         protocol: 'gemini_native',
+      })
+    )
+
+    // Switching Slot A to Anthropic Claude selects claude-sonnet-5-6 and streams tool-free via /playground/wallet/v1/messages.
+    store.updateSlotGroup('A', PLAYGROUND_DIRECT_ANTHROPIC_ID)
+    expect(store.activeSession?.slotA.modelName).toBe('claude-sonnet-5-6')
+    expect(store.activeSession?.slotA.protocol).toBe('anthropic_messages')
+
+    await store.sendPrompt('Test Claude web-only direct')
+    expect(apiMocks.streamPlaygroundInvocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/playground/wallet/v1/messages',
+        protocol: 'anthropic_messages',
+        body: expect.not.objectContaining({ tools: expect.anything() }),
       })
     )
 

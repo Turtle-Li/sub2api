@@ -148,6 +148,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
 	}
+	if account != nil && account.IsPlaygroundWebChatOnly() {
+		if !IsPlaygroundWebChatOnlyContext(ctx) {
+			return nil, ErrPlaygroundWebChatOnly
+		}
+		if parsed != nil {
+			if err := ValidateWebChatOnlyAnthropicBody(parsed.Body.Bytes()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")
 	}

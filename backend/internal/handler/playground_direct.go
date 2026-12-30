@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -18,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type playgroundDirectChannelDTO struct {
@@ -175,7 +177,7 @@ func (h *OpenAIGatewayHandler) PlaygroundDirectCatalog(
 		}
 
 		plazaSvc := resolvePlazaService(plazaHandler)
-		channels := make([]playgroundDirectChannelDTO, 0, 2)
+		channels := make([]playgroundDirectChannelDTO, 0, 3)
 		var openAIDTO *playgroundDirectChannelDTO
 
 		// 1. OpenAI GPT direct channel (API-key accounts only, never Codex OAuth).
@@ -197,6 +199,13 @@ func (h *OpenAIGatewayHandler) PlaygroundDirectCatalog(
 		if gatewayHandler != nil && gatewayHandler.gatewayService != nil {
 			if geminiCh, rErr := gatewayHandler.gatewayService.ResolvePlaygroundGeminiDirectChannel(ctx, apiKeySvc, plazaSvc, user); rErr == nil && geminiCh != nil && len(geminiCh.Models) > 0 {
 				channels = append(channels, buildPlaygroundDirectChannelDTO(geminiCh, "gemini_native"))
+			}
+		}
+
+		// 3. Anthropic Claude web-chat-only direct channel (isolated ClewdR pool, strictly no tools/agents).
+		if gatewayHandler != nil && gatewayHandler.gatewayService != nil {
+			if anthropicCh, rErr := gatewayHandler.gatewayService.ResolvePlaygroundAnthropicDirectChannel(ctx, apiKeySvc, plazaSvc, user); rErr == nil && anthropicCh != nil && len(anthropicCh.Models) > 0 {
+				channels = append(channels, buildPlaygroundDirectChannelDTO(anthropicCh, "anthropic_messages"))
 			}
 		}
 
@@ -475,6 +484,242 @@ func (h *GatewayHandler) PlaygroundWalletGemini(plazaHandler *ModelPlazaHandler)
 				msg = lastErr.Error()
 			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"status": "UNAVAILABLE", "code": "WALLET_UNAVAILABLE", "message": msg}})
+		}
+	}
+}
+
+// stripAnthropicWebChatHeaders removes CLI/Agent/SDK identifying headers before
+// dispatching to web-chat-only Claude accounts (e.g. ClewdR), while preserving
+// X-Client-Request-ID for authoritative billing lookup.
+func stripAnthropicWebChatHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	for k := range h {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "anthropic-beta" ||
+			lk == "x-app" ||
+			strings.HasPrefix(lk, "x-claude-") ||
+			strings.HasPrefix(lk, "x-stainless-") ||
+			strings.HasPrefix(lk, "x-anthropic-") {
+			h.Del(k)
+		}
+	}
+	h.Set("User-Agent", "sub2-playground-web/1.0")
+}
+
+// PlaygroundWalletAnthropic forwards a keyless, strictly chat-only Anthropic
+// /v1/messages request through isolated playground_web_chat_only accounts
+// (e.g. ClewdR web accounts). Rejects any payload containing tools, tool_choice,
+// MCP servers, containers, or tool_use/tool_result blocks to protect web
+// accounts from agent/CLI ban risk.
+func (h *GatewayHandler) PlaygroundWalletAnthropic(plazaHandler *ModelPlazaHandler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			c.JSON(http.StatusUnauthorized, gin.H{"type": "error", "error": gin.H{"type": "authentication_error", "message": "Login required"}})
+			return
+		}
+		if h == nil || h.cfg == nil || !h.cfg.Gateway.PlaygroundEnabled || h.gatewayService == nil || h.apiKeyService == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": "WALLET_UNAVAILABLE", "message": "Claude web direct channel is unavailable"}})
+			return
+		}
+
+		body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+		if err != nil || len(bytes.TrimSpace(body)) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": "Invalid request body"}})
+			return
+		}
+
+		// Hard anti-ban guard: reject any tool declarations or agent tool blocks before touching accounts.
+		if vErr := service.ValidateWebChatOnlyAnthropicBody(body); vErr != nil {
+			c.JSON(http.StatusForbidden, gin.H{
+				"type": "error",
+				"error": gin.H{
+					"type":    "permission_error",
+					"code":    "WEB_CHAT_ONLY_NO_TOOLS",
+					"message": "该 Claude 网页通道仅支持纯对话，禁止携带工具或在 Agent/CLI 中调用",
+				},
+			})
+			return
+		}
+
+		ctx := c.Request.Context()
+		user, err := h.apiKeyService.GetActiveUserByID(ctx, subject.UserID)
+		if err != nil || user == nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"type": "error", "error": gin.H{"type": "authentication_error", "message": "Account is unavailable"}})
+			return
+		}
+
+		channel, err := h.gatewayService.ResolvePlaygroundAnthropicDirectChannel(ctx, h.apiKeyService, resolvePlazaService(plazaHandler), user)
+		if err != nil || channel == nil || len(channel.Models) == 0 {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": "WALLET_UNAVAILABLE", "message": "Claude web direct channel has no available models"}})
+			return
+		}
+
+		requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		if requestedModel == "" {
+			requestedModel = channel.DefaultModel
+		}
+		modelEntry, found := channel.FindModel(requestedModel)
+		if !found {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"type": "error",
+				"error": gin.H{
+					"type":    "invalid_request_error",
+					"code":    "MODEL_NOT_SUPPORTED",
+					"message": fmt.Sprintf("Model %q is not enabled for Claude web direct channel", requestedModel),
+				},
+			})
+			return
+		}
+		candidates := channel.AccountsForModel(modelEntry.ID)
+		if len(candidates) == 0 {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": "WALLET_UNAVAILABLE", "message": "No healthy Claude web account available for model"}})
+			return
+		}
+
+		// Canonicalize model ID and strip any CLI metadata field before forwarding.
+		payloadBody, err := sjson.SetBytes(body, "model", modelEntry.ID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": "Invalid JSON payload"}})
+			return
+		}
+		if cleaned, dErr := sjson.DeleteBytes(payloadBody, "metadata"); dErr == nil {
+			payloadBody = cleaned
+		}
+
+		parsedReq, err := service.ParseGatewayRequest(service.NewRequestBodyRef(payloadBody), domain.PlatformAnthropic)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": "Invalid Anthropic Messages request payload"}})
+			return
+		}
+
+		reqCtx := service.WithPlaygroundWebChatOnly(service.WithPermanentMediaFunding(ctx))
+		ledgerKey, err := h.apiKeyService.DirectorWalletIdentity(reqCtx, user, channel.PricingGroup)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": "WALLET_UNAVAILABLE", "message": "Failed to resolve direct wallet ledger"}})
+			return
+		}
+
+		if h.billingCacheService != nil {
+			if err := h.billingCacheService.CheckBillingEligibility(reqCtx, user, ledgerKey, channel.PricingGroup, nil, service.PlatformAnthropic); err != nil {
+				if errors.Is(err, service.ErrInsufficientBalance) {
+					c.JSON(http.StatusPaymentRequired, gin.H{"type": "error", "error": gin.H{"type": "billing_error", "code": "INSUFFICIENT_BALANCE", "message": "永久余额不足（网页直连仅支持永久余额扣费，不支持赠金/体验金）"}})
+					return
+				}
+				ae := infraerrors.FromError(err)
+				status := int(ae.Code)
+				if status < 400 || status >= 600 {
+					status = http.StatusBadGateway
+				}
+				c.JSON(status, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": ae.Reason, "message": ae.Message}})
+				return
+			}
+		}
+
+		stream := parsedReq.Stream
+		if h.concurrencyHelper != nil {
+			maxConc := user.Concurrency
+			if maxConc <= 0 {
+				maxConc = 5
+			}
+			releaseUser, cErr := h.concurrencyHelper.AcquireUserSlotWithWait(c, user.ID, maxConc, stream, nil)
+			if cErr != nil {
+				c.JSON(http.StatusTooManyRequests, gin.H{"type": "error", "error": gin.H{"type": "rate_limit_error", "code": "CONCURRENCY_LIMIT", "message": "并发请求已达上限，请稍后重试"}})
+				return
+			}
+			if releaseUser != nil {
+				defer releaseUser()
+			}
+		}
+
+		origUA := c.GetHeader("User-Agent")
+		clientIP := ip.GetClientIP(c)
+		pricingAt := time.Now()
+		requestPayloadHash := service.HashUsageRequestPayload(payloadBody)
+
+		c.Request = c.Request.WithContext(reqCtx)
+		stripAnthropicWebChatHeaders(c.Request.Header)
+		c.Set(string(middleware.ContextKeyAPIKey), ledgerKey)
+
+		var lastErr error
+		for _, account := range candidates {
+			if account == nil || !account.IsSchedulable() || !account.IsPlaygroundWebChatOnly() {
+				continue
+			}
+			var acctRelease func()
+			if h.concurrencyHelper != nil {
+				releaseAcct, aErr := h.concurrencyHelper.AcquireAccountSlotWithWait(c, account.ID, account.Concurrency, stream, nil)
+				if aErr != nil {
+					lastErr = aErr
+					continue
+				}
+				acctRelease = releaseAcct
+			}
+
+			attemptParsed, pErr := service.ParseGatewayRequest(service.NewRequestBodyRef(payloadBody), domain.PlatformAnthropic)
+			if pErr != nil {
+				if acctRelease != nil {
+					acctRelease()
+				}
+				lastErr = pErr
+				break
+			}
+			attemptParsed.GroupID = &channel.PricingGroup.ID
+
+			forwardRes, fwdErr := h.gatewayService.Forward(reqCtx, c, account, attemptParsed)
+			if acctRelease != nil {
+				acctRelease()
+			}
+
+			if fwdErr != nil {
+				lastErr = fwdErr
+				var failoverErr *service.UpstreamFailoverError
+				if errors.As(fwdErr, &failoverErr) && !c.Writer.Written() {
+					continue
+				}
+				if !c.Writer.Written() {
+					ae := infraerrors.FromError(fwdErr)
+					status := int(ae.Code)
+					if status < 400 || status >= 600 {
+						status = http.StatusBadGateway
+					}
+					c.JSON(status, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": ae.Reason, "message": ae.Message}})
+				}
+				return
+			}
+
+			if forwardRes != nil {
+				billCtx, cancel := context.WithTimeout(usageRecordContext(reqCtx, context.Background()), 20*time.Second)
+				billCtx = service.WithPermanentMediaFunding(billCtx)
+				if recErr := h.gatewayService.RecordUsage(billCtx, &service.RecordUsageInput{
+					Result:             forwardRes,
+					APIKey:             ledgerKey,
+					User:               user,
+					Account:            account,
+					PricingAt:          pricingAt,
+					InboundEndpoint:    "/api/v1/playground/wallet/v1/messages",
+					UpstreamEndpoint:   "/v1/messages",
+					UserAgent:          origUA,
+					IPAddress:          clientIP,
+					RequestPayloadHash: requestPayloadHash,
+					APIKeyService:      h.apiKeyService,
+					QuotaPlatform:      service.PlatformAnthropic,
+				}); recErr != nil {
+					slog.Warn("playground_wallet_anthropic_record_usage_failed", "user_id", user.ID, "account_id", account.ID, "model", modelEntry.ID, "error", recErr)
+				}
+				cancel()
+			}
+			return
+		}
+
+		if !c.Writer.Written() {
+			msg := "Claude web direct channel is temporarily unavailable"
+			if lastErr != nil {
+				msg = lastErr.Error()
+			}
+			c.JSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{"type": "api_error", "code": "WALLET_UNAVAILABLE", "message": msg}})
 		}
 	}
 }

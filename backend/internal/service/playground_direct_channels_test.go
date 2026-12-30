@@ -204,4 +204,103 @@ func TestResolvePlaygroundGeminiDirectChannel_EmptyMappingFallsBackToAllowlistAn
 	require.Len(t, ch.Models, 2)
 	require.Equal(t, "gemini-4-neon", ch.Models[0].ID)
 	require.Equal(t, "gemini-3.1-pro", ch.Models[1].ID)
+	require.False(t, IsPlaygroundTextModel(PlazaModel{Name: "lyria-4", Platform: PlatformGemini}))
+}
+
+func TestValidateWebChatOnlyAnthropicBody_BlocksToolsAndAgents(t *testing.T) {
+	// Clean pure chat requests pass
+	require.NoError(t, ValidateWebChatOnlyAnthropicBody([]byte(`{"model":"claude-sonnet-5-6","stream":true,"max_tokens":1024,"messages":[{"role":"user","content":"你好"}]}`)))
+	require.NoError(t, ValidateWebChatOnlyAnthropicBody([]byte(`{"model":"claude-sonnet-5-6","tools":[],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)))
+
+	// Any tool declaration, tool_choice, MCP, container, or tool_use/tool_result block is strictly rejected
+	blocked := []string{
+		`{"model":"claude-sonnet-5-6","tools":[{"name":"bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-sonnet-5-6","tool_choice":{"type":"auto"},"messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-sonnet-5-6","mcp_servers":[{"name":"fs","url":"https://example.test"}],"messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-sonnet-5-6","container":"cnt_123","messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-sonnet-5-6","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"bash","input":{}}]}]}`,
+		`{"model":"claude-sonnet-5-6","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`,
+	}
+	for _, payload := range blocked {
+		require.ErrorIs(t, ValidateWebChatOnlyAnthropicBody([]byte(payload)), ErrPlaygroundWebChatOnly, payload)
+	}
+}
+
+func TestResolvePlaygroundAnthropicDirectChannel_IsolatedWebChatOnlyAndSonnetDefault(t *testing.T) {
+	cfg := &config.Config{}
+	acctRepo := &directChannelAccountRepoStub{
+		byPlatform: map[string][]Account{
+			PlatformAnthropic: {
+				{
+					ID: 248, Name: "AIAPI CLI Relay", Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+					Status: StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{10},
+					Credentials: map[string]any{
+						"api_key": "sk-cli",
+						"model_mapping": map[string]any{
+							"claude-opus-5-6":   "claude-opus-5-6",
+							"claude-sonnet-5-6": "claude-sonnet-5-6",
+						},
+					},
+				},
+				{
+					ID: 234, Name: "Claude 网页直连 (ClewdR)", Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+					Status: StatusActive, Schedulable: true, Priority: 5, GroupIDs: []int64{56},
+					Extra: map[string]any{AccountExtraPlaygroundWebChatOnlyKey: true},
+					Credentials: map[string]any{
+						"api_key":  "clewdr-secret",
+						"base_url": "http://172.26.0.217:8484",
+						"model_mapping": map[string]any{
+							"claude-haiku-5-5":  "claude-haiku-5-5",
+							"claude-sonnet-5-6": "claude-sonnet-5-6",
+						},
+					},
+				},
+			},
+		},
+	}
+	groupRepo := &directChannelGroupRepoStub{
+		active: []Group{
+			{ID: 10, Name: "Claude MAX", Platform: PlatformAnthropic, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.5, ClaudeCodeOnly: true},
+			{
+				ID: 56, Name: "Claude 网页对话", Platform: PlatformAnthropic, Status: StatusActive,
+				SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.5, IsExclusive: true,
+				ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-sonnet-5-6", "claude-haiku-5-5"}},
+			},
+		},
+	}
+
+	keys := NewAPIKeyService(nil, nil, groupRepo, nil, nil, nil, cfg)
+	gwSvc := &GatewayService{
+		accountRepo:    acctRepo,
+		billingService: NewBillingService(cfg, nil),
+		cfg:            cfg,
+	}
+
+	ch, err := gwSvc.ResolvePlaygroundAnthropicDirectChannel(t.Context(), keys, nil, &User{ID: 7})
+	require.NoError(t, err)
+	require.Equal(t, PlaygroundDirectChannelAnthropic, ch.ChannelID)
+	require.Equal(t, "Anthropic Claude", ch.Name)
+	require.Equal(t, int64(56), ch.PricingGroup.ID)
+	require.Equal(t, 0.5, ch.EffectiveRateMultiplier)
+	require.Len(t, ch.Accounts, 1)
+	require.Equal(t, int64(234), ch.Accounts[0].ID)
+	require.Equal(t, "claude-sonnet-5-6", ch.DefaultModel)
+	require.Len(t, ch.Models, 2)
+	require.Equal(t, "claude-sonnet-5-6", ch.Models[0].ID)
+	require.Equal(t, "claude-haiku-5-5", ch.Models[1].ID)
+
+	// Guard: ordinary scheduling and GatewayService.Forward reject playground_web_chat_only accounts outside web-chat context.
+	webAcct := ch.Accounts[0]
+	require.False(t, gwSvc.isAccountAllowedForPlatform(t.Context(), webAcct, PlatformAnthropic, false))
+	require.True(t, gwSvc.isAccountAllowedForPlatform(WithPlaygroundWebChatOnly(t.Context()), webAcct, PlatformAnthropic, false))
+
+	cleanParsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-sonnet-5-6","messages":[{"role":"user","content":"hi"}]}`)), PlatformAnthropic)
+	require.NoError(t, err)
+	_, err = gwSvc.Forward(t.Context(), nil, webAcct, cleanParsed)
+	require.ErrorIs(t, err, ErrPlaygroundWebChatOnly)
+
+	toolParsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-sonnet-5-6","tools":[{"name":"bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`)), PlatformAnthropic)
+	require.NoError(t, err)
+	_, err = gwSvc.Forward(WithPlaygroundWebChatOnly(t.Context()), nil, webAcct, toolParsed)
+	require.ErrorIs(t, err, ErrPlaygroundWebChatOnly)
 }

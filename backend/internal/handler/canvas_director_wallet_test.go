@@ -257,12 +257,28 @@ func TestPlaygroundDirectCatalogReturnsOpenAIAndGeminiPlatformChannels(t *testin
 					},
 				},
 			},
+			service.PlatformAnthropic: {
+				{
+					ID: 234, Name: "Claude 网页直连 (ClewdR)", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{56},
+					Extra: map[string]any{service.AccountExtraPlaygroundWebChatOnlyKey: true},
+					Credentials: map[string]any{
+						"api_key":  "clewdr-test",
+						"base_url": "http://172.26.0.217:8484",
+						"model_mapping": map[string]any{
+							"claude-haiku-5-5":  "claude-haiku-5-5",
+							"claude-sonnet-5-6": "claude-sonnet-5-6",
+						},
+					},
+				},
+			},
 		},
 	}
 	groupRepo := &playgroundDirectGroupRepoStub{
 		active: []service.Group{
 			{ID: 6, Name: "按量", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.3},
 			{ID: 9, Name: "按量", Platform: service.PlatformGemini, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.4},
+			{ID: 56, Name: "Claude 网页对话", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.5, IsExclusive: true},
 		},
 	}
 	userRepo := &playgroundDirectUserRepoStub{
@@ -311,7 +327,7 @@ func TestPlaygroundDirectCatalogReturnsOpenAIAndGeminiPlatformChannels(t *testin
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.True(t, body.Data.Enabled)
-	require.Len(t, body.Data.Channels, 2)
+	require.Len(t, body.Data.Channels, 3)
 
 	require.Equal(t, "openai", body.Data.Channels[0].ChannelID)
 	require.Equal(t, "OpenAI GPT", body.Data.Channels[0].Name)
@@ -324,6 +340,93 @@ func TestPlaygroundDirectCatalogReturnsOpenAIAndGeminiPlatformChannels(t *testin
 	require.Equal(t, "gemini-4-neon", body.Data.Channels[1].DefaultModel)
 	require.Equal(t, "gemini_native", body.Data.Channels[1].Models[0].DefaultProtocol)
 	require.False(t, body.Data.Channels[1].BonusBalanceAllowed)
+
+	require.Equal(t, "anthropic", body.Data.Channels[2].ChannelID)
+	require.Equal(t, "Anthropic Claude", body.Data.Channels[2].Name)
+	require.Equal(t, "claude-sonnet-5-6", body.Data.Channels[2].DefaultModel)
+	require.Equal(t, 0.5, body.Data.Channels[2].RateMultiplier)
+	require.Equal(t, "anthropic_messages", body.Data.Channels[2].Models[0].DefaultProtocol)
+	require.Len(t, body.Data.Channels[2].Models, 2)
+	require.False(t, body.Data.Channels[2].BonusBalanceAllowed)
+}
+
+func TestPlaygroundWalletAnthropicRejectsToolsAndStripsAgentHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Gateway.PlaygroundEnabled = true
+
+	acctRepo := &playgroundDirectAccountRepoStub{
+		byPlatform: map[string][]service.Account{
+			service.PlatformAnthropic: {
+				{
+					ID: 234, Name: "Claude 网页直连 (ClewdR)", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{56},
+					Extra: map[string]any{service.AccountExtraPlaygroundWebChatOnlyKey: true},
+					Credentials: map[string]any{
+						"api_key":  "clewdr-test",
+						"base_url": "http://172.26.0.217:8484",
+						"model_mapping": map[string]any{
+							"claude-sonnet-5-6": "claude-sonnet-5-6",
+							"claude-haiku-5-5":  "claude-haiku-5-5",
+						},
+					},
+				},
+			},
+		},
+	}
+	groupRepo := &playgroundDirectGroupRepoStub{
+		active: []service.Group{
+			{ID: 56, Name: "Claude 网页对话", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 0.5, IsExclusive: true},
+		},
+	}
+	userRepo := &playgroundDirectUserRepoStub{
+		user: &service.User{ID: 7, Status: service.StatusActive, Balance: 50},
+	}
+
+	keys := service.NewAPIKeyService(directorLedgerKeys{}, userRepo, groupRepo, nil, nil, nil, cfg)
+	gwSvc := service.NewGatewayService(acctRepo, groupRepo, &openAIWSUsageHandlerUsageLogRepoStub{}, nil, nil,
+		nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	gwHandler := &GatewayHandler{
+		cfg:            cfg,
+		gatewayService: gwSvc,
+		apiKeyService:  keys,
+	}
+
+	r := gin.New()
+	r.POST("/playground/wallet/v1/messages", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	}, gwHandler.PlaygroundWalletAnthropic(nil))
+
+	// Tool declaration must be rejected with 403 WEB_CHAT_ONLY_NO_TOOLS
+	reqTools := httptest.NewRequest(http.MethodPost, "/playground/wallet/v1/messages", strings.NewReader(`{"model":"claude-sonnet-5-6","tools":[{"name":"bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`))
+	recTools := httptest.NewRecorder()
+	r.ServeHTTP(recTools, reqTools)
+	require.Equal(t, http.StatusForbidden, recTools.Code)
+	require.Contains(t, recTools.Body.String(), "WEB_CHAT_ONLY_NO_TOOLS")
+
+	// Unsupported model (e.g. Opus) must be rejected with 400 MODEL_NOT_SUPPORTED
+	reqOpus := httptest.NewRequest(http.MethodPost, "/playground/wallet/v1/messages", strings.NewReader(`{"model":"claude-opus-5-6","messages":[{"role":"user","content":"hi"}]}`))
+	recOpus := httptest.NewRecorder()
+	r.ServeHTTP(recOpus, reqOpus)
+	require.Equal(t, http.StatusBadRequest, recOpus.Code)
+	require.Contains(t, recOpus.Body.String(), "MODEL_NOT_SUPPORTED")
+
+	// Header stripping removes agent/SDK identifiers while keeping X-Client-Request-ID
+	hdr := http.Header{}
+	hdr.Set("User-Agent", "claude-cli/2.1.193")
+	hdr.Set("Anthropic-Beta", "claude-code-20250219,interleaved-thinking-2025-05-14")
+	hdr.Set("X-Claude-Code", "1")
+	hdr.Set("X-Stainless-Lang", "js")
+	hdr.Set("X-App", "cli")
+	hdr.Set("X-Client-Request-ID", "11111111-1111-4111-8111-111111111111")
+	stripAnthropicWebChatHeaders(hdr)
+	require.Equal(t, "sub2-playground-web/1.0", hdr.Get("User-Agent"))
+	require.Empty(t, hdr.Get("Anthropic-Beta"))
+	require.Empty(t, hdr.Get("X-Claude-Code"))
+	require.Empty(t, hdr.Get("X-Stainless-Lang"))
+	require.Empty(t, hdr.Get("X-App"))
+	require.Equal(t, "11111111-1111-4111-8111-111111111111", hdr.Get("X-Client-Request-ID"))
 }
 
 func TestPlaygroundWalletGeminiRejectsUnsupportedActionAndModel(t *testing.T) {

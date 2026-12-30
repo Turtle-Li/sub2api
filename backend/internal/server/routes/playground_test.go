@@ -113,6 +113,7 @@ func TestPlaygroundRegisteredIsolationAndGroupAdmission(t *testing.T) {
 		{"GET", "/catalog"},
 		{"GET", "/wallet/catalog"},
 		{"POST", "/wallet/v1/responses"},
+		{"POST", "/wallet/v1/messages"},
 		{"POST", "/wallet/v1beta/models/gemini-4-neon:streamGenerateContent"},
 		{"POST", "/keys"},
 		{"GET", "/usage/invalid"},
@@ -125,6 +126,7 @@ func TestPlaygroundRegisteredIsolationAndGroupAdmission(t *testing.T) {
 	require.Equal(t, 401, playgroundRouteRequest(g, "GET", base+"/catalog", "", false).Code)
 	require.Equal(t, 401, playgroundRouteRequest(g, "GET", base+"/wallet/catalog", "", false).Code)
 	require.Equal(t, 401, playgroundRouteRequest(g, "POST", base+"/wallet/v1/responses", `{}`, false).Code)
+	require.Equal(t, 401, playgroundRouteRequest(g, "POST", base+"/wallet/v1/messages", `{}`, false).Code)
 	require.Equal(t, 401, playgroundRouteRequest(g, "POST", base+"/wallet/v1beta/models/gemini-4-neon:streamGenerateContent", `{}`, false).Code)
 	walletCatalogResp := playgroundRouteRequest(g, "GET", base+"/wallet/catalog", "", true)
 	require.Equal(t, 200, walletCatalogResp.Code)
@@ -132,6 +134,9 @@ func TestPlaygroundRegisteredIsolationAndGroupAdmission(t *testing.T) {
 	walletInvokeResp := playgroundRouteRequest(g, "POST", base+"/wallet/v1/responses", `{"model":"gpt-5.4","input":"hi"}`, true)
 	require.Equal(t, 503, walletInvokeResp.Code)
 	require.NotEmpty(t, walletInvokeResp.Header().Get("X-Client-Request-ID"))
+	walletAnthropicResp := playgroundRouteRequest(g, "POST", base+"/wallet/v1/messages", `{"model":"claude-sonnet-5-6","messages":[{"role":"user","content":"hi"}]}`, true)
+	require.Equal(t, 503, walletAnthropicResp.Code)
+	require.NotEmpty(t, walletAnthropicResp.Header().Get("X-Client-Request-ID"))
 	walletGeminiResp := playgroundRouteRequest(g, "POST", base+"/wallet/v1beta/models/gemini-4-neon:streamGenerateContent", `{"contents":[]}`, true)
 	require.Equal(t, 503, walletGeminiResp.Code)
 	require.NotEmpty(t, walletGeminiResp.Header().Get("X-Client-Request-ID"))

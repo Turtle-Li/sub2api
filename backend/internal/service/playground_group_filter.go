@@ -75,7 +75,7 @@ func IsPlaygroundTextModel(m PlazaModel) bool {
 		switch token {
 		case "image", "images", "imagen", "dall", "ideogram", "flux", "recraft", "seedream", "banana", "midjourney", "sdxl",
 			"video", "veo", "sora", "seedance", "kling", "pixverse",
-			"audio", "speech", "tts", "stt", "transcribe", "transcription", "whisper", "realtime", "live", "music",
+			"audio", "speech", "tts", "stt", "transcribe", "transcription", "whisper", "realtime", "live", "music", "lyria",
 			"embed", "embedding", "embeddings", "rerank", "reranker", "bge", "e5", "moderation":
 			return false
 		}

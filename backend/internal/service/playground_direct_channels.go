@@ -7,19 +7,117 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/tidwall/gjson"
 )
 
 // Platform-level keyless Web Playground direct channel identifiers.
-// Today only OpenAI GPT (API key) and Google Gemini (API key) are exposed;
-// PlaygroundDirectChannelAnthropic is reserved for a future Claude Web
-// (Sonnet-only) channel without changing frontend/backend contracts.
+// Supports OpenAI GPT (API key), Google Gemini (API key), and Anthropic Claude
+// Web Chat-Only (ClewdR pool, strictly forbidding tools/agents).
 const (
 	PlaygroundDirectChannelOpenAI    = "openai"
 	PlaygroundDirectChannelGemini    = "gemini"
 	PlaygroundDirectChannelAnthropic = "anthropic"
+
+	// AccountExtraPlaygroundWebChatOnlyKey marks accounts restricted strictly to
+	// Web Playground chat-only traffic (never external API keys, CLI, or tool-calling agents).
+	AccountExtraPlaygroundWebChatOnlyKey = "playground_web_chat_only"
 )
+
+var ErrPlaygroundWebChatOnly = infraerrors.Forbidden(
+	"WEB_CHAT_ONLY_NO_TOOLS",
+	"该 Claude 网页通道仅支持纯对话，禁止携带工具或在 Agent/CLI 中调用",
+)
+
+type playgroundWebChatOnlyCtxKey struct{}
+
+// WithPlaygroundWebChatOnly authorizes a request context to dispatch against
+// playground_web_chat_only accounts after tool-payload validation has passed.
+func WithPlaygroundWebChatOnly(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, playgroundWebChatOnlyCtxKey{}, true)
+}
+
+// IsPlaygroundWebChatOnlyContext reports whether ctx originates from the
+// guarded Web Playground chat-only handler.
+func IsPlaygroundWebChatOnlyContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(playgroundWebChatOnlyCtxKey{}).(bool)
+	return v
+}
+
+// IsPlaygroundWebChatOnly reports whether this account is locked to Web
+// Playground chat-only traffic (anti-ban isolation against external agents/tools).
+func (a *Account) IsPlaygroundWebChatOnly() bool {
+	if a == nil || a.Extra == nil {
+		return false
+	}
+	raw, ok := a.Extra[AccountExtraPlaygroundWebChatOnlyKey]
+	if !ok || raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
+	default:
+		return false
+	}
+}
+
+// ValidateWebChatOnlyAnthropicBody rejects any Anthropic /v1/messages payload
+// that carries tool declarations, tool choices, MCP servers, code-execution
+// containers, or tool_use/tool_result message blocks.
+func ValidateWebChatOnlyAnthropicBody(body []byte) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.Type != gjson.Null {
+		if !tools.IsArray() || len(tools.Array()) > 0 {
+			return ErrPlaygroundWebChatOnly
+		}
+	}
+	if tc := gjson.GetBytes(body, "tool_choice"); tc.Exists() && tc.Type != gjson.Null {
+		return ErrPlaygroundWebChatOnly
+	}
+	if mcp := gjson.GetBytes(body, "mcp_servers"); mcp.Exists() && mcp.Type != gjson.Null {
+		if !mcp.IsArray() || len(mcp.Array()) > 0 {
+			return ErrPlaygroundWebChatOnly
+		}
+	}
+	if container := gjson.GetBytes(body, "container"); container.Exists() && container.Type != gjson.Null {
+		return ErrPlaygroundWebChatOnly
+	}
+	if msgs := gjson.GetBytes(body, "messages"); msgs.IsArray() {
+		var blocked error
+		msgs.ForEach(func(_, msg gjson.Result) bool {
+			content := msg.Get("content")
+			if !content.IsArray() {
+				return true
+			}
+			content.ForEach(func(_, block gjson.Result) bool {
+				t := strings.ToLower(strings.TrimSpace(block.Get("type").String()))
+				if strings.Contains(t, "tool") || t == "mcp_tool_use" || t == "mcp_tool_result" {
+					blocked = ErrPlaygroundWebChatOnly
+					return false
+				}
+				return true
+			})
+			return blocked == nil
+		})
+		if blocked != nil {
+			return blocked
+		}
+	}
+	return nil
+}
 
 // PlaygroundDirectChannelModelFilter optionally restricts which models are
 // exposed by a platform direct channel (for example, a future Claude Web
@@ -256,6 +354,24 @@ func geminiDirectModelProfile(id string) (label, bestFor string, tags []string, 
 	return label, bestFor, tags, supportsThinking
 }
 
+func anthropicDirectModelProfile(id string) (label, bestFor string, tags []string, supportsThinking bool) {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	label = id
+	supportsThinking = !strings.Contains(norm, "haiku")
+	switch {
+	case strings.Contains(norm, "sonnet"):
+		bestFor = "Claude 网页端主力模型 · 高质量前端原型、长文写作与深度思考"
+		tags = []string{"主力推荐", "网页纯对话"}
+	case strings.Contains(norm, "haiku"):
+		bestFor = "轻快低成本响应 · 日常润色与快速问答"
+		tags = []string{"轻快", "低成本"}
+	default:
+		bestFor = "Claude 网页端纯对话模型"
+		tags = []string{"Claude"}
+	}
+	return label, bestFor, tags, supportsThinking
+}
+
 func buildDirectWalletModels(
 	platform string,
 	orderedNames []string,
@@ -272,9 +388,12 @@ func buildDirectWalletModels(
 		var label, bestFor string
 		var tags []string
 		var supportsThinking bool
-		if platform == PlatformGemini {
+		switch platform {
+		case PlatformGemini:
 			label, bestFor, tags, supportsThinking = geminiDirectModelProfile(id)
-		} else {
+		case PlatformAnthropic:
+			label, bestFor, tags, supportsThinking = anthropicDirectModelProfile(id)
+		default:
 			label, bestFor, tags, supportsThinking = directorModelProfile(id)
 		}
 
@@ -625,6 +744,218 @@ func (s *GatewayService) ResolvePlaygroundGeminiDirectChannel(
 		Platform:                PlatformGemini,
 		Name:                    "Google Gemini",
 		Description:             "Gemini API Key 网页直连 · 仅扣永久余额",
+		PricingGroup:            pricingGroup,
+		EffectiveRateMultiplier: effectiveRate,
+		Currency:                currency,
+		DisplayUSDRate:          usdRate,
+		Accounts:                healthy,
+		DefaultModel:            defaultModel,
+		Models:                  models,
+		PlazaModelsByLower:      plazaByLower,
+	}, nil
+}
+
+func selectAnthropicWebChatPricingGroup(
+	ctx context.Context,
+	cfg *config.Config,
+	keys *APIKeyService,
+	accounts []*Account,
+) (*Group, error) {
+	if keys == nil {
+		return nil, ErrDirectorWalletUnavailable
+	}
+	groups, err := keys.ListDirectorPricingGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	boundIDs := make(map[int64]struct{})
+	for _, a := range accounts {
+		if a == nil {
+			continue
+		}
+		for _, gid := range a.GroupIDs {
+			if gid > 0 {
+				boundIDs[gid] = struct{}{}
+			}
+		}
+	}
+
+	candidates := make([]Group, 0, len(groups))
+	for _, g := range groups {
+		if !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard {
+			continue
+		}
+		if g.Platform != PlatformAnthropic || g.ClaudeCodeOnly {
+			continue
+		}
+		if IsPlaygroundGroupBlocked(cfg, &g) {
+			continue
+		}
+		candidates = append(candidates, g)
+	}
+	if len(candidates) == 0 {
+		return nil, ErrDirectorWalletUnavailable
+	}
+	slices.SortFunc(candidates, func(a, b Group) int {
+		_, aBound := boundIDs[a.ID]
+		_, bBound := boundIDs[b.ID]
+		if aBound != bBound {
+			if aBound {
+				return -1
+			}
+			return 1
+		}
+		// Prefer exclusive isolated web-chat groups first (never public CLI groups).
+		if a.IsExclusive != b.IsExclusive {
+			if a.IsExclusive {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(a.SortOrder, b.SortOrder); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	picked := candidates[0]
+	return &picked, nil
+}
+
+// ResolvePlaygroundAnthropicDirectChannel resolves the isolated Web-Chat-Only
+// Anthropic Claude direct channel (e.g. ClewdR web accounts).
+//
+// Strictly selects schedulable PlatformAnthropic + AccountTypeAPIKey accounts
+// explicitly tagged with extra.playground_web_chat_only=true, never touching
+// CLI-only/ordinary Claude relay pools, and pairs them with their dedicated
+// exclusive non-CLI pricing group.
+func (s *GatewayService) ResolvePlaygroundAnthropicDirectChannel(
+	ctx context.Context,
+	keys *APIKeyService,
+	plaza *ModelPlazaService,
+	user *User,
+) (*PlaygroundDirectChannelResolved, error) {
+	if s == nil || s.accountRepo == nil || keys == nil {
+		return nil, ErrDirectorWalletUnavailable
+	}
+	allAccounts, err := s.accountRepo.ListSchedulableByPlatform(ctx, PlatformAnthropic)
+	if err != nil {
+		return nil, err
+	}
+	healthy := make([]*Account, 0, len(allAccounts))
+	for i := range allAccounts {
+		a := allAccounts[i]
+		if a.Type != AccountTypeAPIKey || a.IsPaidFallback() || !a.IsSchedulable() || !a.IsPlaygroundWebChatOnly() {
+			continue
+		}
+		acc := a
+		healthy = append(healthy, &acc)
+	}
+	if len(healthy) == 0 {
+		return nil, ErrDirectorWalletUnavailable
+	}
+	slices.SortFunc(healthy, func(a, b *Account) int {
+		if c := cmp.Compare(a.Priority, b.Priority); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	pricingGroup, err := selectAnthropicWebChatPricingGroup(ctx, s.cfg, keys, healthy)
+	if err != nil {
+		return nil, err
+	}
+
+	_, plazaByLower := lookupPlazaModelsForGroup(ctx, plaza, pricingGroup.ID, PlatformAnthropic)
+	discovered := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	addCandidate := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" || strings.Contains(name, "*") {
+			return
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		pm, hasPlaza := plazaByLower[key]
+		if !hasPlaza {
+			pm = PlazaModel{
+				Name:     name,
+				Platform: PlatformAnthropic,
+				Pricing:  matchGroupModelPricing(pricingGroup, name),
+			}
+		}
+		if !IsPlaygroundTextModel(pm) || !pricingGroup.ModelAllowlist.Allows(name) {
+			return
+		}
+		supported := false
+		for _, a := range healthy {
+			if a.IsModelSupported(name) {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			return
+		}
+		seen[key] = struct{}{}
+		discovered = append(discovered, name)
+	}
+
+	for _, a := range healthy {
+		for k := range a.GetModelMapping() {
+			addCandidate(k)
+		}
+	}
+	if len(discovered) == 0 && pricingGroup.ModelAllowlistEnabled() {
+		for _, m := range pricingGroup.ModelAllowlist.Models {
+			addCandidate(m)
+		}
+	}
+	if len(discovered) == 0 {
+		return nil, ErrDirectorWalletUnavailable
+	}
+
+	ordered := foldAndRankDirectModels(PlatformAnthropic, discovered)
+	// Prefer Sonnet as the web-chat default when present.
+	defaultModel := ordered[0]
+	for _, id := range ordered {
+		if strings.Contains(strings.ToLower(id), "sonnet") {
+			defaultModel = id
+			break
+		}
+	}
+	// Move defaultModel to index 0 so UI dropdowns highlight it first.
+	if ordered[0] != defaultModel {
+		reordered := make([]string, 0, len(ordered))
+		reordered = append(reordered, defaultModel)
+		for _, id := range ordered {
+			if id != defaultModel {
+				reordered = append(reordered, id)
+			}
+		}
+		ordered = reordered
+	}
+
+	effectiveRate := resolveDirectEffectiveRate(ctx, keys, pricingGroup, user)
+	currency, usdRate := resolveDirectDisplayCurrency(s.billingService, pricingGroup)
+	models := buildDirectWalletModels(
+		PlatformAnthropic,
+		ordered,
+		defaultModel,
+		effectiveRate,
+		currency,
+		usdRate,
+		s.billingService,
+		pricingGroup,
+		plazaByLower,
+	)
+
+	return &PlaygroundDirectChannelResolved{
+		ChannelID:               PlaygroundDirectChannelAnthropic,
+		Platform:                PlatformAnthropic,
+		Name:                    "Anthropic Claude",
+		Description:             "Claude 网页纯对话直连 · 禁工具防封 · 仅扣永久余额",
 		PricingGroup:            pricingGroup,
 		EffectiveRateMultiplier: effectiveRate,
 		Currency:                currency,

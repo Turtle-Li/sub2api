@@ -1335,6 +1335,9 @@ func (s *GatewayService) isAccountAllowedForPlatform(ctx context.Context, accoun
 	if account == nil {
 		return false
 	}
+	if account.IsPlaygroundWebChatOnly() && !IsPlaygroundWebChatOnlyContext(ctx) {
+		return false
+	}
 	if GenericCompositePoolActive(ctx) {
 		return s.gatewayCompositePoolAllowsAccount(ctx, account)
 	}
