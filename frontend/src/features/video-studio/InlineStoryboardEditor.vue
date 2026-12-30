@@ -19,6 +19,7 @@
       @paste="onEditorPaste"
       @compositionstart="isComposing = true"
       @compositionend="onCompositionEnd"
+      @focus="emit('focus')"
       @blur="onEditorBlur"
     />
 
@@ -174,6 +175,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  focus: []
   blur: []
 }>()
 

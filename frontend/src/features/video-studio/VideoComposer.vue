@@ -303,6 +303,8 @@
                 placeholder="描述画面主体、镜头运动、光影节奏与氛围…"
                 :disabled="busy || !!heldId"
                 :invalid="tooLong"
+                @focus="inlineEditorFocused = true"
+                @blur="inlineEditorFocused = false"
               />
               <textarea
                 v-else
@@ -1018,9 +1020,19 @@ function onSelectAspectSize(value: string) {
   else pickSize(value)
 }
 
+function hasQuoteTable(target: VideoModel | null | undefined): boolean {
+  if (!target) return false
+  return (
+    Object.keys(target.quotes || {}).length > 0 ||
+    Object.keys(target.size_quotes || {}).length > 0 ||
+    Object.keys(target.reference_video_size_quotes || {}).length > 0
+  )
+}
+
 function choose(m: VideoModel) {
   const previous = model.value
   const different = previous?.id !== m.id
+  const needsInitialHeal = !previous || different || !hasQuoteTable(previous)
   model.value = m
   if (isAutomatic(m)) {
     seconds.value = 0
@@ -1043,14 +1055,14 @@ function choose(m: VideoModel) {
     }
     return target.sizes?.[0] || ''
   }
-  if (!previous || different) {
+  if (needsInitialHeal) {
     if (!m.sizes?.includes(size.value) || (isCCVideoModel(m) && !pricedSecondsForSize(m, size.value, hasReferenceVideo.value).length)) {
       size.value = defaultSizeForModel(m)
     }
   } else if (size.value && !m.sizes?.includes(size.value)) {
     size.value = defaultSizeForModel(m)
   }
-  if ((!previous || different) && isCCVideoModel(m) && !isAutomatic(m)) {
+  if (needsInitialHeal && isCCVideoModel(m) && !isAutomatic(m)) {
     const pricedSecs = pricedSecondsForSize(m, size.value, hasReferenceVideo.value)
     if (pricedSecs.length && !pricedSecs.includes(seconds.value)) {
       seconds.value = pricedSecs.includes(m.default_seconds)
@@ -1115,7 +1127,19 @@ function requestModel(target: VideoModel) {
 }
 function openModelPicker(event: MouseEvent) { if (model.value) picker.value?.open(model.value, event.currentTarget as HTMLElement) }
 function pickAutoSize() { size.value = ''; nativeSize.value = '' }
-function pickSize(value: string) { size.value = value; if (value) nativeSize.value = '' }
+function pickSize(value: string) {
+  size.value = value
+  if (value) nativeSize.value = ''
+  if (model.value && isCCVideoModel(model.value) && !isAutomatic(model.value)) {
+    const pricedSecs = pricedSecondsForSize(model.value, value, hasReferenceVideo.value)
+    if (pricedSecs.length && !pricedSecs.includes(seconds.value)) {
+      seconds.value = pricedSecs.reduce(
+        (best, cur) => (Math.abs(cur - seconds.value) < Math.abs(best - seconds.value) ? cur : best),
+        pricedSecs[0],
+      )
+    }
+  }
+}
 function onNativeSizeInput() { if (nativeSize.value.trim()) size.value = '' }
 function randomSeed() {
   const values = new Uint32Array(1); crypto.getRandomValues(values)
@@ -1489,9 +1513,10 @@ function useExample(trigger: HTMLElement) {
 }
 const promptExpanded = ref(false)
 const plainTextareaFocused = ref(false)
+const inlineEditorFocused = ref(false)
 const inlinePromptEditor = ref<InstanceType<typeof InlineStoryboardEditor> | null>(null)
 const useInlineTimecodeEditor = computed(
-  () => !plainTextareaFocused.value && hasInlineTimecodes(prompt.value),
+  () => inlineEditorFocused.value || (!plainTextareaFocused.value && hasInlineTimecodes(prompt.value)),
 )
 
 function focusPromptField() {
