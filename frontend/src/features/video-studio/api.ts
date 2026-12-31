@@ -241,6 +241,7 @@ export interface VideoSubmission {
 }
 
 export interface VideoJobParameters {
+  readonly title?: string
   readonly material_mode: 'text' | 'references' | 'first_frame' | 'first_last_frame'
   readonly reference_count: number
   readonly duration_mode?: VideoDurationMode

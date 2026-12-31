@@ -189,7 +189,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	mediaCloudService := service.ProvideMediaCloudService(mediaCloudStore, batchImageDeliveryObjectStore, batchImageCleanupService, openAIGatewayService, leaderLockCache, db, cfg)
 	canvasExportBlobStore := repository.ProvideCanvasExportBlobStore(batchImageDeliveryObjectStore, cfg)
 	backupObjectStoreFactory := repository.NewS3BackupStoreFactory()
-	galleryService := service.NewGalleryService(cfg, galleryStore, batchImageDownloadService, mediaCloudService, canvasExportBlobStore, backupObjectStoreFactory)
+	galleryService := service.ProvideGalleryService(cfg, galleryStore, batchImageDownloadService, mediaCloudService, canvasExportBlobStore, backupObjectStoreFactory)
 	galleryHandler := handler.NewGalleryHandler(galleryService)
 	libraryService := service.NewLibraryService(cfg)
 	libraryHandler := handler.NewLibraryHandler(libraryService)
@@ -476,7 +476,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher, leaderLockCache, db)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(cfg, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	appLifecycle := provideAppLifecycle(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService)
+	appLifecycle := provideAppLifecycle(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService, galleryService)
 	v := provideCleanupFromLifecycle(appLifecycle)
 	application := &Application{
 		DB:            db,
@@ -645,6 +645,7 @@ func provideAppLifecycle(
 	deferredSvc *service.DeferredService,
 	timingWheel *service.TimingWheelService,
 	audioStudio *service.AudioStudioService,
+	gallerySvc *service.GalleryService,
 ) *AppLifecycle {
 	return newPhasedLifecycle(func(ctx context.Context) []cleanupStep {
 		backgroundSteps := []cleanupStep{
@@ -655,6 +656,7 @@ func provideAppLifecycle(
 				return nil
 			}},
 			{"CanvasBGM", func() error { return audioStudio.StopBGMWorker(ctx) }},
+			{"GalleryPublishWorker", func() error { return gallerySvc.StopPublishWorker(ctx) }},
 			{"ConcurrencySlotCleanup", func() error {
 				if concurrencySvc != nil {
 					concurrencySvc.StopSlotCleanupWorker()

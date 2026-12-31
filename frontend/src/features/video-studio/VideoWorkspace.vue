@@ -231,29 +231,46 @@ const desktop = useMediaQuery('(min-width: 821px)')
 const mobile = computed(() => !desktop.value)
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
 const galleryPublishSource = shallowRef<GalleryPublishSource | null>(null)
+function resolveVideoJobTitle(job: VideoJob): string {
+  const shortTitle = typeof job.parameters?.title === 'string' ? job.parameters.title.trim() : ''
+  if (shortTitle) return shortTitle
+  return `${videoModelDisplayName(job.model, modelLabels.value)} 视频作品`
+}
+function formatVideoRatioHint(size?: string): string | undefined {
+  if (!size) return undefined
+  const m = /^(\d+)x(\d+)$/i.exec(size.trim())
+  if (!m) return size.trim() || undefined
+  const w = Number(m[1])
+  const h = Number(m[2])
+  if (!w || !h) return undefined
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+  const d = gcd(w, h)
+  return `${w / d}:${h / d}`
+}
 function openSaveVideoAsset(job: VideoJob) {
   if (job.status !== 'completed') return
   saveAssetSource.value = {
     source_kind: 'video_studio',
     source_id: job.id,
-    title: `${videoModelDisplayName(job.model, modelLabels.value)} 视频作品`,
+    title: resolveVideoJobTitle(job),
   }
 }
 function openPublishVideoGallery(job: VideoJob) {
   if (job.status !== 'completed') return
   const modelLabel = videoModelDisplayName(job.model, modelLabels.value)
-  const isDigitalHuman = isDigitalHumanVideoId(job.id)
+  const isDigitalHuman = isDigitalHumanVideoId(job.model)
   const rawParams = job.parameters as Record<string, unknown> | undefined
   const rawPrompt = typeof rawParams?.prompt === 'string' ? rawParams.prompt : ''
   galleryPublishSource.value = {
     sourceType: 'video_job',
     sourceId: job.id,
     mediaType: 'video',
-    defaultTitle: `${modelLabel} 视频作品`,
+    defaultTitle: resolveVideoJobTitle(job),
     defaultChannel: isDigitalHuman ? 'digital_human' : 'video',
     model: modelLabel,
+    ratio: formatVideoRatioHint(job.size),
     durationMs: job.actual_duration_ms || (job.seconds ? job.seconds * 1000 : undefined),
-    promptPreview: rawPrompt || undefined,
+    promptPreview: rawPrompt || (typeof job.parameters?.title === 'string' && job.parameters.title.trim() ? job.parameters.title.trim() : undefined),
   }
 }
 const workspaceRoot = ref<HTMLElement | null>(null)
@@ -445,7 +462,7 @@ function openAddToCanvas(job: VideoJob) {
   canvasPayload.value = {
     kind: 'video',
     videoId: job.id,
-    title: `${videoModelDisplayName(job.model, modelLabels.value)} 视频作品`,
+    title: resolveVideoJobTitle(job),
   }
   canvasDialogOpen.value = true
 }

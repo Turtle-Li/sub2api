@@ -99,7 +99,7 @@ func (h *GalleryHandler) Media(c *gin.Context) {
 	}
 	defer func() { _ = f.Close() }()
 	c.Header("Content-Type", mime)
-	c.Header("Cache-Control", "no-store")
+	c.Header("Cache-Control", "public, max-age=3600")
 	http.ServeContent(c.Writer, c.Request, c.Param("file"), time.Time{}, f)
 }
 
@@ -147,14 +147,16 @@ func (h *GalleryHandler) mutation(c *gin.Context, action string) {
 		m.Reason, m.Detail = body.Reason, body.Detail
 	case "moderate":
 		var body struct {
-			Status   string `json:"status"`
-			Featured *bool  `json:"is_featured"`
+			Status   string    `json:"status"`
+			Featured *bool     `json:"is_featured"`
+			Channel  string    `json:"channel"`
+			Tags     *[]string `json:"tags"`
 		}
 		if c.ShouldBindJSON(&body) != nil {
 			response.ErrorFrom(c, service.ErrGalleryInvalid)
 			return
 		}
-		m.Status, m.Featured = body.Status, body.Featured
+		m.Status, m.Featured, m.Channel, m.Tags = body.Status, body.Featured, body.Channel, body.Tags
 	}
 	item, err := h.svc.Mutate(c.Request.Context(), c.Param("public_id"), m)
 	if response.ErrorFrom(c, err) {
@@ -170,7 +172,7 @@ func (h *GalleryHandler) mutation(c *gin.Context, action string) {
 	case "withdraw":
 		response.Success(c, gin.H{"status": item.Status})
 	case "moderate":
-		response.Success(c, gin.H{"status": item.Status, "is_featured": item.Featured})
+		response.Success(c, gin.H{"status": item.Status, "is_featured": item.Featured, "channel": item.Channel, "tags": item.Tags})
 	}
 }
 

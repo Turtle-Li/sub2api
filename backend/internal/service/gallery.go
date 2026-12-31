@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -50,7 +49,15 @@ type GalleryItem struct {
 	Reports      int64     `json:"report_count,omitempty"`
 	Liked        bool      `json:"liked"`
 	IsOwner      bool      `json:"is_owner"`
+	PublishError string    `json:"publish_error,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// GalleryPublishJob represents a claimed queued gallery publish task for the background worker.
+type GalleryPublishJob struct {
+	Item        GalleryItem
+	Attempts    int
+	MaxAttempts int
 }
 
 type GalleryPublish struct {
@@ -95,10 +102,11 @@ type GallerySource struct {
 }
 
 type GalleryMutation struct {
-	Action, Status, Reason, Detail string
-	Featured                       *bool
-	Actor                          int64
-	Threshold                      int
+	Action, Status, Reason, Detail, Channel string
+	Featured                                *bool
+	Tags                                    *[]string
+	Actor                                   int64
+	Threshold                               int
 }
 
 type GalleryStore interface {
@@ -106,7 +114,12 @@ type GalleryStore interface {
 	List(context.Context, GalleryQuery) ([]GalleryItem, int, error)
 	Status(context.Context, int64) (GalleryStatus, error)
 	Source(context.Context, int64, string, string) (GallerySource, error)
+	SourceForProcessing(context.Context, int64, string, string, string) (GallerySource, error)
 	Insert(context.Context, *GalleryItem, string, bool) error
+	ClaimNextProcessing(context.Context, time.Duration) (*GalleryPublishJob, error)
+	CompletePublish(context.Context, *GalleryItem) (bool, error)
+	ReschedulePublish(context.Context, string, time.Time, string) error
+	MarkPublishFailed(context.Context, string, string) error
 	Mutate(context.Context, string, GalleryMutation) (GalleryItem, error)
 	Ban(context.Context, int64, int64, string, bool) error
 	ListSeedLikeCandidates(context.Context, GallerySeedLikeCandidateQuery) (GallerySeedLikeCandidatePage, error)
@@ -116,23 +129,28 @@ type GalleryStore interface {
 }
 
 type GalleryService struct {
-	cfg     config.GalleryConfig
-	render  config.CanvasExportConfig
-	repo    GalleryStore
-	images  *BatchImageDownloadService
-	media   *MediaCloudService
-	exports CanvasExportBlobStore
-	factory BackupObjectStoreFactory
-	slots   chan struct{}
-	seedMu  sync.Mutex
-	seeded  bool
+	cfg        config.GalleryConfig
+	render     config.CanvasExportConfig
+	repo       GalleryStore
+	images     *BatchImageDownloadService
+	media      *MediaCloudService
+	exports    CanvasExportBlobStore
+	factory    BackupObjectStoreFactory
+	slots      chan struct{}
+	wakeCh     chan struct{}
+	workerMu   sync.Mutex
+	workerStop context.CancelFunc
+	workerDone chan struct{}
+	seedMu     sync.Mutex
+	seeded     bool
 }
 
 func NewGalleryService(cfg *config.Config, repo GalleryStore, images *BatchImageDownloadService, media *MediaCloudService, exports CanvasExportBlobStore, factory BackupObjectStoreFactory) *GalleryService {
 	return &GalleryService{
 		cfg: cfg.Gallery, render: cfg.Gateway.CanvasExport, repo: repo,
 		images: images, media: media, exports: exports, factory: factory,
-		slots: make(chan struct{}, max(1, cfg.Gateway.CanvasExport.MaxConcurrency)),
+		slots:  make(chan struct{}, max(1, cfg.Gateway.CanvasExport.MaxConcurrency)),
+		wakeCh: make(chan struct{}, 1),
 	}
 }
 
@@ -199,7 +217,11 @@ func (s *GalleryService) List(ctx context.Context, q GalleryQuery) (GalleryPage,
 			items[i].Reports = 0
 			if q.Owner == 0 {
 				items[i].SourceID = ""
+				items[i].PublishError = ""
 			}
+		}
+		if items[i].Status != "failed" {
+			items[i].PublishError = ""
 		}
 	}
 	return GalleryPage{items, total, q.Offset+len(items) < total, s.cfg.GuidelineVersion}, nil
@@ -213,10 +235,20 @@ func (s *GalleryService) Detail(ctx context.Context, id string, viewer int64) (G
 	if err != nil {
 		return GalleryItem{}, err
 	}
-	if len(p.Items) == 0 {
-		return GalleryItem{}, ErrGalleryNotFound
+	if len(p.Items) > 0 {
+		return p.Items[0], nil
 	}
-	return p.Items[0], nil
+	// Allow the author to inspect their own queued/failed submission before it becomes public.
+	if viewer > 0 {
+		mine, err := s.List(ctx, GalleryQuery{PublicID: id, Owner: viewer, Viewer: viewer, Limit: 1})
+		if err != nil {
+			return GalleryItem{}, err
+		}
+		if len(mine.Items) > 0 && (mine.Items[0].Status == "processing" || mine.Items[0].Status == "failed") {
+			return mine.Items[0], nil
+		}
+	}
+	return GalleryItem{}, ErrGalleryNotFound
 }
 
 func (s *GalleryService) Status(ctx context.Context, user int64) (GalleryStatus, error) {
@@ -262,6 +294,44 @@ func (p *GalleryPublish) validate() error {
 	return nil
 }
 
+func normalizeGalleryChannelForMedia(requested, mediaType string) string {
+	if mediaType == "image" {
+		return "image"
+	}
+	if mediaType == "video" && requested == "image" {
+		return "video"
+	}
+	return requested
+}
+
+func normalizeGalleryRatioHint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, ":") {
+		return raw
+	}
+	parts := strings.Split(strings.ToLower(raw), "x")
+	if len(parts) != 2 {
+		return ""
+	}
+	var w, h int
+	for _, r := range parts[0] {
+		if r < '0' || r > '9' {
+			return ""
+		}
+		w = w*10 + int(r-'0')
+	}
+	for _, r := range parts[1] {
+		if r < '0' || r > '9' {
+			return ""
+		}
+		h = h*10 + int(r-'0')
+	}
+	return galleryRatio(w, h)
+}
+
 func (s *GalleryService) Publish(ctx context.Context, user int64, p GalleryPublish) (GalleryItem, error) {
 	var empty GalleryItem
 	if err := p.validate(); err != nil {
@@ -281,32 +351,37 @@ func (s *GalleryService) Publish(ctx context.Context, user int64, p GalleryPubli
 	if err != nil {
 		return empty, err
 	}
+	if s.cfg.WatermarkMode != "dynamic_dual" {
+		return empty, ErrGalleryUnavailable
+	}
+	channel := normalizeGalleryChannelForMedia(p.Channel, src.Kind)
+	autoTags := ClassifyGalleryTags(GalleryClassifyInput{
+		Title:      p.Title,
+		Subtitle:   p.Subtitle,
+		Prompt:     src.Prompt,
+		Channel:    channel,
+		MediaType:  src.Kind,
+		DurationMS: src.DurationMS,
+	})
+	watermark := "dynamic_dual"
+	if src.Kind == "image" {
+		watermark = "main"
+	}
 	item := GalleryItem{
-		PublicID: "gal_" + uuid.NewString(), UserID: user, Status: "published",
+		PublicID: "gal_" + uuid.NewString(), UserID: user, Status: "processing",
 		SourceType: p.SourceType, SourceID: p.SourceID, MediaType: src.Kind,
-		Title: p.Title, Subtitle: p.Subtitle, Channel: p.Channel, Tags: p.Tags,
+		Title: p.Title, Subtitle: p.Subtitle, Channel: channel, Tags: autoTags,
 		PromptPublic: p.PromptPublic, Author: galleryAuthor(src.Author),
-		Model: src.Model, Ratio: src.Ratio, DurationMS: src.DurationMS,
+		Model: src.Model, Ratio: normalizeGalleryRatioHint(src.Ratio), DurationMS: src.DurationMS,
+		Watermark: watermark,
 	}
 	if p.PromptPublic {
 		item.Prompt = src.Prompt
 	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
-		return empty, ctx.Err()
-	}
-	if err = s.prepareMedia(ctx, &item, src); err != nil {
-		if errors.Is(err, ErrGallerySource) {
-			return empty, err
-		}
-		return empty, ErrGalleryUnavailable
-	}
 	if err = s.repo.Insert(ctx, &item, status.Current, p.Accept); err != nil {
-		_ = s.removeMedia(context.WithoutCancel(ctx), item)
 		return empty, err
 	}
+	s.notifyPublishWorker()
 	item.IsOwner = true
 	item.UserID = 0
 	return item, nil
@@ -327,8 +402,34 @@ func (s *GalleryService) Mutate(ctx context.Context, id string, m GalleryMutatio
 			m.Threshold = 3
 		}
 	case "moderate":
-		if m.Status == "" && m.Featured == nil || m.Status != "" && m.Status != "published" && m.Status != "removed" {
+		m.Channel = strings.TrimSpace(m.Channel)
+		if m.Status == "" && m.Featured == nil && m.Tags == nil && m.Channel == "" {
 			return GalleryItem{}, ErrGalleryInvalid
+		}
+		if m.Status != "" && m.Status != "published" && m.Status != "removed" {
+			return GalleryItem{}, ErrGalleryInvalid
+		}
+		if m.Channel != "" && !galleryChannel(m.Channel) {
+			return GalleryItem{}, ErrGalleryInvalid
+		}
+		if m.Tags != nil {
+			if len(*m.Tags) > 3 {
+				return GalleryItem{}, ErrGalleryInvalid
+			}
+			clean := make([]string, 0, len(*m.Tags))
+			seen := make(map[string]struct{}, len(*m.Tags))
+			for _, raw := range *m.Tags {
+				tag := strings.TrimSpace(raw)
+				if !IsGalleryPresetTag(tag) {
+					return GalleryItem{}, ErrGalleryInvalid
+				}
+				if _, dup := seen[tag]; dup {
+					continue
+				}
+				seen[tag] = struct{}{}
+				clean = append(clean, tag)
+			}
+			m.Tags = &clean
 		}
 	case "like", "withdraw", "remix":
 	default:
@@ -341,7 +442,7 @@ func (s *GalleryService) Mutate(ctx context.Context, id string, m GalleryMutatio
 	if err != nil {
 		return GalleryItem{}, err
 	}
-	if m.Action == "withdraw" || m.Status == "removed" {
+	if (m.Action == "withdraw" || m.Status == "removed") && strings.TrimSpace(item.MediaURL) != "" {
 		if err = s.removeMedia(context.WithoutCancel(ctx), item); err != nil {
 			return GalleryItem{}, ErrGalleryUnavailable
 		}

@@ -47,7 +47,7 @@
             {{ t('gallery.publish.successTitle') }}
           </h3>
           <p class="max-w-sm text-[13px] leading-relaxed" style="color: var(--gal-ink-muted)">
-            {{ t('gallery.publish.successDesc') }}
+            {{ publishedItem.status === 'processing' ? t('gallery.publish.successQueuedDesc') : t('gallery.publish.successDesc') }}
           </p>
           <div class="mt-3 flex items-center gap-2.5">
             <button
@@ -63,7 +63,7 @@
               class="tt-gal-btn is-primary"
               @click="openInGallery"
             >
-              <span>{{ t('gallery.publish.viewInGallery') }}</span>
+              <span>{{ publishedItem.status === 'processing' ? t('gallery.publish.viewInMine') : t('gallery.publish.viewInGallery') }}</span>
               <Icon name="arrowRight" size="xs" aria-hidden="true" />
             </button>
           </div>
@@ -154,19 +154,20 @@
             />
           </div>
 
-          <!-- Level 1 Channel -->
+          <!-- Level 1 Channel (Scoped by source type to prevent cross-channel mismatch) -->
           <div>
             <div class="tt-gal-field-label">
               <span>{{ t('gallery.publish.channelLabel') }}</span>
             </div>
             <div class="flex flex-wrap gap-1.5">
               <button
-                v-for="ch in GALLERY_CHANNELS"
+                v-for="ch in availableChannels"
                 :key="ch.id"
                 type="button"
                 :data-test="`gallery-publish-channel-${ch.id}`"
                 class="tt-gal-tag-chip !h-8 !px-3.5 !text-[12.5px]"
                 :class="{ 'is-active': channel === ch.id }"
+                :disabled="availableChannels.length === 1"
                 @click="channel = ch.id"
               >
                 {{ t(ch.labelKey) }}
@@ -174,26 +175,32 @@
             </div>
           </div>
 
-          <!-- Level 2 Topic Tags -->
-          <div>
-            <div class="tt-gal-field-label">
-              <span>{{ t('gallery.publish.tagsLabel') }}</span>
-              <span class="text-[11px] font-normal" style="color: var(--gal-ink-muted)">
-                {{ selectedTags.length }}/3 · {{ t('gallery.publish.tagsHint') }}
-              </span>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <button
-                v-for="tag in GALLERY_PRESET_TAGS"
-                :key="tag"
-                type="button"
-                class="tt-gal-tag-chip"
-                :class="{ 'is-active': selectedTags.includes(tag) }"
-                :disabled="!selectedTags.includes(tag) && selectedTags.length >= 3"
-                @click="toggleTag(tag)"
-              >
-                {{ tag }}
-              </button>
+          <!-- Level 2 Topic Tags (Automatically classified on server to prevent random tagging) -->
+          <div
+            data-test="gallery-auto-tags-notice"
+            class="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5"
+            style="background: var(--gal-surface-subtle); border: 1px solid var(--gal-border)"
+          >
+            <svg
+              class="mt-0.5 h-4 w-4 shrink-0"
+              style="color: var(--gal-accent)"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3l1.9 5.3L19.2 10.2l-5.3 1.9L12 17.4l-1.9-5.3-5.3-1.9 5.3-1.9L12 3z" />
+            </svg>
+            <div class="min-w-0">
+              <div class="text-[12.5px] font-semibold" style="color: var(--gal-ink)">
+                {{ t('gallery.publish.autoTagsTitle') }}
+              </div>
+              <div class="mt-0.5 text-[11.5px] leading-relaxed" style="color: var(--gal-ink-muted)">
+                {{ t('gallery.publish.autoTagsDesc') }}
+              </div>
             </div>
           </div>
 
@@ -274,7 +281,7 @@
             </ol>
           </div>
 
-          <!-- Error / Progress Banner -->
+          <!-- Error Banner -->
           <p
             v-if="errorMsg"
             data-test="gallery-publish-error"
@@ -283,15 +290,6 @@
             style="background: rgba(239, 68, 68, 0.12); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.28)"
           >
             {{ errorMsg }}
-          </p>
-
-          <p
-            v-if="submitting"
-            role="status"
-            class="rounded-xl px-3.5 py-2.5 text-[12.5px]"
-            style="background: var(--gal-accent-soft); color: var(--gal-accent); border: 1px solid var(--gal-accent-border)"
-          >
-            {{ t('gallery.publish.submitting') }}
           </p>
 
           <!-- Footer Actions -->
@@ -310,7 +308,7 @@
               class="tt-gal-btn is-primary"
               :disabled="!canSubmit"
             >
-              {{ t('gallery.publish.submit') }}
+              {{ submitting ? t('gallery.publish.submitting') : t('gallery.publish.submit') }}
             </button>
           </div>
         </form>
@@ -330,7 +328,6 @@ import {
   extractGalleryErrorCode,
   formatGalleryDuration,
   GALLERY_CHANNELS,
-  GALLERY_PRESET_TAGS,
   galleryAPI,
   type GalleryChannel,
   type GalleryItem,
@@ -355,7 +352,6 @@ const { userTheme } = useUserShellTheme()
 const title = ref('')
 const subtitle = ref('')
 const channel = ref<GalleryChannel>('video')
-const selectedTags = ref<string[]>([])
 const promptPublic = ref(false)
 const meStatus = ref<GalleryMeStatus | null>(null)
 const statusLoading = ref(false)
@@ -368,6 +364,21 @@ const publishedItem = ref<GalleryItem | null>(null)
 let statusAbort: AbortController | null = null
 
 const durationLabel = computed(() => formatGalleryDuration(props.source?.durationMs))
+
+const availableChannels = computed(() => {
+  const src = props.source
+  if (!src) return GALLERY_CHANNELS
+  if (src.mediaType === 'image') {
+    return GALLERY_CHANNELS.filter(c => c.id === 'image')
+  }
+  if (src.defaultChannel === 'digital_human') {
+    return GALLERY_CHANNELS.filter(c => c.id === 'digital_human')
+  }
+  if (src.sourceType === 'canvas_export') {
+    return GALLERY_CHANNELS.filter(c => c.id === 'canvas' || c.id === 'drama' || c.id === 'video')
+  }
+  return GALLERY_CHANNELS.filter(c => c.id === 'video' || c.id === 'drama')
+})
 
 const guidelineRules = computed<string[]>(() => [
   t('gallery.publish.guidelinesRules.r1'),
@@ -394,10 +405,11 @@ function resetFormForSource(src: GalleryPublishSource | null) {
   errorMsg.value = ''
   guidelinesExpanded.value = false
   acceptedInForm.value = false
-  selectedTags.value = []
   title.value = (src?.defaultTitle || '').trim().slice(0, 160)
   subtitle.value = (src?.defaultSubtitle || '').trim().slice(0, 240)
-  channel.value = src?.defaultChannel || (src?.mediaType === 'image' ? 'image' : 'video')
+  const preferred = src?.defaultChannel || (src?.mediaType === 'image' ? 'image' : 'video')
+  const allowed = availableChannels.value.map(c => c.id)
+  channel.value = allowed.includes(preferred) ? preferred : (allowed[0] || 'video')
   promptPublic.value = Boolean(src?.promptPreview?.trim())
 }
 
@@ -427,17 +439,6 @@ watch(
   },
   { immediate: true }
 )
-
-function toggleTag(tag: string) {
-  const idx = selectedTags.value.indexOf(tag)
-  if (idx >= 0) {
-    selectedTags.value.splice(idx, 1)
-    return
-  }
-  if (selectedTags.value.length < 3) {
-    selectedTags.value.push(tag)
-  }
-}
 
 function mapPublishError(error: unknown): string {
   const code = extractGalleryErrorCode(error)
@@ -477,7 +478,7 @@ async function handleSubmit() {
       title: title.value.trim(),
       subtitle: subtitle.value.trim() || undefined,
       channel: channel.value,
-      tags: [...selectedTags.value],
+      tags: [],
       prompt_public: promptPublic.value,
       accept_guidelines: needsGuidelineConsent.value ? acceptedInForm.value : false,
     })
@@ -486,7 +487,10 @@ async function handleSubmit() {
       meStatus.value = {
         ...meStatus.value,
         guideline_accepted: true,
-        published_count: meStatus.value.published_count + 1,
+        published_count:
+          item.status === 'published'
+            ? meStatus.value.published_count + 1
+            : meStatus.value.published_count,
       }
     }
     emit('published', item)
@@ -503,8 +507,13 @@ function handleClose() {
 }
 
 async function openInGallery() {
-  const id = publishedItem.value?.public_id
+  const item = publishedItem.value
   emit('close')
+  if (item?.status === 'processing') {
+    await router.push({ path: '/gallery', query: { channel: 'mine' } })
+    return
+  }
+  const id = item?.public_id
   await router.push(id ? { path: '/gallery', query: { item: id } } : { path: '/gallery' })
 }
 

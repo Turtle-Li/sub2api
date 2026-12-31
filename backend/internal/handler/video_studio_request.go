@@ -112,6 +112,7 @@ func (q studioSubmission) parametersForContext(ctx context.Context) *service.Vid
 		mode = "references"
 	}
 	p := &service.VideoStudioParameters{
+		Title:          service.GeneratePromptShortTitle(q.Prompt, service.DefaultPromptTitleMaxRunes),
 		MaterialMode:   mode,
 		ReferenceCount: len(kinds),
 		ReferenceKinds: kinds,

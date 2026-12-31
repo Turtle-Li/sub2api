@@ -359,6 +359,48 @@
   height: 100%;
 }
 
+.tt-gal-stage-state {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  color: rgba(248, 250, 252, 0.9);
+  background: radial-gradient(circle at 30% 25%, rgba(45, 212, 191, 0.16), transparent 62%),
+    linear-gradient(160deg, #0f172a 0%, #111827 55%, #090d16 100%);
+}
+
+.tt-gal-stage-state.is-failed {
+  color: rgba(254, 205, 211, 0.92);
+  background: radial-gradient(circle at 30% 25%, rgba(244, 63, 94, 0.16), transparent 62%),
+    linear-gradient(160deg, #1b1116 0%, #13121a 60%, #0b0d14 100%);
+}
+
+.tt-gal-stage-state-copy {
+  margin: 0;
+  max-width: 240px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(226, 232, 240, 0.82);
+}
+
+.tt-gal-badge.is-status-processing {
+  background: rgba(13, 148, 136, 0.78);
+  border-color: rgba(94, 234, 212, 0.45);
+  color: #f0fdfa;
+}
+
+.tt-gal-badge.is-status-failed {
+  background: rgba(225, 29, 72, 0.78);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fff1f2;
+}
+
 .tt-gal-card.is-wide .tt-gal-play-ring {
   width: 50px;
   height: 50px;

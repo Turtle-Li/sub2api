@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -69,7 +70,7 @@ func (r *galleryRepository) List(ctx context.Context, q service.GalleryQuery) ([
 	}
 	// Keep the total even when the requested offset is past the last row.
 	query := `WITH filtered AS NOT MATERIALIZED (SELECT * FROM gallery_items g WHERE ` + strings.Join(where, " AND ") + `),
- page AS (SELECT g.*,EXISTS(SELECT 1 FROM gallery_likes WHERE item_id=g.id AND user_id=$1) AS liked
+ page AS (SELECT g.*,g.publish_last_error AS publish_error,EXISTS(SELECT 1 FROM gallery_likes WHERE item_id=g.id AND user_id=$1) AS liked
  FROM filtered g ORDER BY ` + order + fmt.Sprintf(" LIMIT $%d OFFSET $%d)", len(args)+1, len(args)+2) + `
  SELECT COALESCE(json_agg(page),'[]'::json),(SELECT count(*) FROM filtered) FROM page`
 	var data []byte
@@ -91,13 +92,21 @@ func (r *galleryRepository) Status(ctx context.Context, user int64) (service.Gal
 }
 
 func (r *galleryRepository) Source(ctx context.Context, user int64, kind, id string) (service.GallerySource, error) {
+	return r.loadSource(ctx, user, kind, id, "")
+}
+
+func (r *galleryRepository) SourceForProcessing(ctx context.Context, user int64, kind, id, publicID string) (service.GallerySource, error) {
+	return r.loadSource(ctx, user, kind, id, publicID)
+}
+
+func (r *galleryRepository) loadSource(ctx context.Context, user int64, kind, id, allowPublicID string) (service.GallerySource, error) {
 	var out service.GallerySource
 	var err error
 	switch kind {
 	case "video_job":
 		out.Kind = "video"
-		// The studio receipt has no guaranteed prompt field. Never read audit logs.
-		err = r.db.QueryRowContext(ctx, `SELECT model,size,COALESCE(NULLIF(actual_duration_ms,0),seconds*1000),COALESCE(parameters->>'prompt',''),media_object_key
+		// Read only the private prompt_summary (or legacy parameters) on the studio job, never audit logs.
+		err = r.db.QueryRowContext(ctx, `SELECT model,size,COALESCE(NULLIF(actual_duration_ms,0),seconds*1000),COALESCE(NULLIF(prompt_summary,''),parameters->>'prompt',parameters->>'title',''),media_object_key
  FROM video_studio_jobs WHERE user_id=$1 AND id::text=$2 AND state='completed' AND media_object_key<>'' AND media_deleted_at IS NULL
  AND (media_expires_at IS NULL OR media_expires_at>now())`, user, id).Scan(&out.Model, &out.Ratio, &out.DurationMS, &out.Prompt, &out.Key)
 	case "image_job":
@@ -130,7 +139,7 @@ func (r *galleryRepository) Source(ctx context.Context, user int64, kind, id str
 		// insufficient. Compare the actual bytes with the generation in the service.
 		err = r.db.QueryRowContext(ctx, `SELECT split_part(i.mime_type,'/',1),i.storage_key,a.spec->>'promoted_item_id',
  COALESCE(v.media_sha256,''),COALESCE(v.model,j.model),COALESCE(v.actual_duration_ms,i.duration_ms,0),
- COALESCE(b.prompt_preview,''),COALESCE(b.custom_id,''),COALESCE(j.api_key_id,0)
+ COALESCE(NULLIF(v.prompt_summary,''),b.prompt_preview,''),COALESCE(b.custom_id,''),COALESCE(j.api_key_id,0)
  FROM digital_assets a JOIN digital_asset_items i ON i.asset_id=a.id
  LEFT JOIN video_studio_jobs v ON a.spec->>'promoted_from'='video_studio' AND v.user_id=a.owner_user_id AND v.id::text=a.spec->>'promoted_item_id' AND v.state='completed'
  LEFT JOIN batch_image_jobs j ON a.spec->>'promoted_from'='batch_image' AND j.user_id=a.owner_user_id AND j.batch_id=a.spec->>'promoted_item_id' AND j.status='completed' AND j.user_deleted_at IS NULL
@@ -146,6 +155,18 @@ func (r *galleryRepository) Source(ctx context.Context, user int64, kind, id str
 	}
 	if err != nil {
 		return out, err
+	}
+	if allowPublicID != "" {
+		var banned bool
+		err = r.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(u.username,''),u.email,''),EXISTS(SELECT 1 FROM gallery_user_bans b WHERE b.user_id=u.id)
+ FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL`, user).Scan(&out.Author, &banned)
+		if err != nil {
+			return out, err
+		}
+		if banned {
+			return out, service.ErrGalleryBanned
+		}
+		return out, nil
 	}
 	// Reject repeat requests before opening private media or consuming a render slot.
 	var duplicate bool
@@ -164,7 +185,7 @@ func (r *galleryRepository) Insert(ctx context.Context, item *service.GalleryIte
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Serialize against ban/unban, including a ban during a long transcode.
+	// Serialize against ban/unban, including a ban during queueing or transcode.
 	var id int64
 	if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", item.UserID).Scan(&id); err != nil {
 		return err
@@ -184,14 +205,26 @@ func (r *galleryRepository) Insert(ctx context.Context, item *service.GalleryIte
 			return err
 		}
 	}
-	tags, err := json.Marshal(item.Tags)
+	tagsSlice := item.Tags
+	if tagsSlice == nil {
+		tagsSlice = []string{}
+	}
+	tags, err := json.Marshal(tagsSlice)
 	if err != nil {
 		return err
 	}
+	status := strings.TrimSpace(item.Status)
+	if status == "" {
+		status = "published"
+	}
+	var nextAttempt any
+	if status == "processing" {
+		nextAttempt = time.Now().UTC()
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO gallery_items
- (public_id,user_id,source_type,source_id,title,subtitle,channel,tags,author_name,model,ratio,duration_ms,prompt_public,prompt,media_type,media_url,poster_url,watermark_mode)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT DO NOTHING RETURNING created_at`,
-		item.PublicID, id, item.SourceType, item.SourceID, item.Title, item.Subtitle, item.Channel, string(tags), item.Author, item.Model, item.Ratio, item.DurationMS, item.PromptPublic, item.Prompt, item.MediaType, item.MediaURL, item.PosterURL, item.Watermark).Scan(&item.CreatedAt)
+ (public_id,user_id,source_type,source_id,status,title,subtitle,channel,tags,author_name,model,ratio,duration_ms,prompt_public,prompt,media_type,media_url,poster_url,watermark_mode,publish_next_attempt_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT DO NOTHING RETURNING created_at`,
+		item.PublicID, id, item.SourceType, item.SourceID, status, item.Title, item.Subtitle, item.Channel, string(tags), item.Author, item.Model, item.Ratio, item.DurationMS, item.PromptPublic, item.Prompt, item.MediaType, item.MediaURL, item.PosterURL, item.Watermark, nextAttempt).Scan(&item.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGalleryDuplicate
 	}
@@ -199,6 +232,138 @@ func (r *galleryRepository) Insert(ctx context.Context, item *service.GalleryIte
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *galleryRepository) ClaimNextProcessing(ctx context.Context, lease time.Duration) (*service.GalleryPublishJob, error) {
+	if lease <= 0 {
+		lease = 5 * time.Minute
+	}
+	leaseUntil := time.Now().UTC().Add(lease)
+	var job service.GalleryPublishJob
+	var tagsRaw []byte
+	err := r.db.QueryRowContext(ctx, `WITH next_job AS (
+ SELECT id FROM gallery_items
+ WHERE status='processing'
+   AND (publish_next_attempt_at IS NULL OR publish_next_attempt_at <= now())
+   AND (publish_lease_until IS NULL OR publish_lease_until <= now())
+ ORDER BY COALESCE(publish_next_attempt_at, created_at) ASC, id ASC
+ FOR UPDATE SKIP LOCKED
+ LIMIT 1
+)
+UPDATE gallery_items g
+SET publish_attempts = g.publish_attempts + 1,
+    publish_lease_until = $1,
+    updated_at = now()
+FROM next_job
+WHERE g.id = next_job.id
+RETURNING g.public_id, COALESCE(g.user_id,0), g.source_type, g.source_id, g.status, g.title, g.subtitle,
+ g.channel, g.tags, g.author_name, g.model, g.ratio, g.duration_ms, g.prompt_public, g.prompt,
+ g.media_type, g.media_url, g.poster_url, g.watermark_mode, g.created_at, g.publish_attempts, g.publish_max_attempts`,
+		leaseUntil).Scan(
+		&job.Item.PublicID, &job.Item.UserID, &job.Item.SourceType, &job.Item.SourceID, &job.Item.Status,
+		&job.Item.Title, &job.Item.Subtitle, &job.Item.Channel, &tagsRaw, &job.Item.Author, &job.Item.Model,
+		&job.Item.Ratio, &job.Item.DurationMS, &job.Item.PromptPublic, &job.Item.Prompt, &job.Item.MediaType,
+		&job.Item.MediaURL, &job.Item.PosterURL, &job.Item.Watermark, &job.Item.CreatedAt,
+		&job.Attempts, &job.MaxAttempts,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(tagsRaw) > 0 {
+		_ = json.Unmarshal(tagsRaw, &job.Item.Tags)
+	}
+	if job.Item.Tags == nil {
+		job.Item.Tags = []string{}
+	}
+	return &job, nil
+}
+
+func (r *galleryRepository) CompletePublish(ctx context.Context, item *service.GalleryItem) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Lock the author row so a concurrent ban cannot race with publication.
+	var uid int64
+	if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", item.UserID).Scan(&uid); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	var banned bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM gallery_user_bans WHERE user_id=$1)", uid).Scan(&banned); err != nil {
+		return false, err
+	}
+	if banned {
+		_, _ = tx.ExecContext(ctx, `UPDATE gallery_items SET status='failed',publish_lease_until=NULL,publish_last_error='当前账号已被限制发布作品',updated_at=now() WHERE public_id=$1 AND status='processing'`, item.PublicID)
+		_ = tx.Commit()
+		return false, nil
+	}
+	tagsSlice := item.Tags
+	if tagsSlice == nil {
+		tagsSlice = []string{}
+	}
+	tags, err := json.Marshal(tagsSlice)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE gallery_items
+ SET status='published',
+     channel=$2,
+     tags=$3::jsonb,
+     model=$4,
+     ratio=$5,
+     duration_ms=$6,
+     prompt=$7,
+     media_type=$8,
+     media_url=$9,
+     poster_url=$10,
+     watermark_mode=$11,
+     publish_lease_until=NULL,
+     publish_next_attempt_at=NULL,
+     publish_last_error='',
+     publish_completed_at=now(),
+     updated_at=now()
+ WHERE public_id=$1 AND status='processing'`,
+		item.PublicID, item.Channel, string(tags), item.Model, item.Ratio, item.DurationMS,
+		item.Prompt, item.MediaType, item.MediaURL, item.PosterURL, item.Watermark)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+func (r *galleryRepository) ReschedulePublish(ctx context.Context, publicID string, nextAt time.Time, lastErr string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE gallery_items
+ SET publish_next_attempt_at=$2,
+     publish_lease_until=NULL,
+     publish_last_error=$3,
+     updated_at=now()
+ WHERE public_id=$1 AND status='processing'`, publicID, nextAt.UTC(), lastErr)
+	return err
+}
+
+func (r *galleryRepository) MarkPublishFailed(ctx context.Context, publicID string, lastErr string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE gallery_items
+ SET status='failed',
+     publish_lease_until=NULL,
+     publish_next_attempt_at=NULL,
+     publish_last_error=$2,
+     updated_at=now()
+ WHERE public_id=$1 AND status='processing'`, publicID, lastErr)
+	return err
 }
 
 func (r *galleryRepository) Ban(ctx context.Context, user, admin int64, reason string, ban bool) error {
@@ -280,12 +445,34 @@ func (r *galleryRepository) Mutate(ctx context.Context, publicID string, m servi
 			return item, service.ErrGalleryNotFound
 		}
 		item.Status = "withdrawn"
-		_, err = tx.ExecContext(ctx, "UPDATE gallery_items SET status='withdrawn',updated_at=now() WHERE id=$1", id)
+		_, err = tx.ExecContext(ctx, "UPDATE gallery_items SET status='withdrawn',publish_lease_until=NULL,publish_next_attempt_at=NULL,updated_at=now() WHERE id=$1", id)
 	case "moderate":
 		if item.Status == "withdrawn" || item.Status == "removed" && item.SourceType != "official" && m.Status == "published" {
 			return item, service.ErrGalleryInvalid
 		}
-		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET status=COALESCE(NULLIF($2,''),status),is_featured=COALESCE($3,is_featured),updated_at=now() WHERE id=$1 RETURNING status,is_featured`, id, m.Status, m.Featured).Scan(&item.Status, &item.Featured)
+		if item.Status == "processing" && m.Status == "published" {
+			return item, service.ErrGalleryInvalid
+		}
+		var tagsParam any
+		if m.Tags != nil {
+			b, marshalErr := json.Marshal(*m.Tags)
+			if marshalErr != nil {
+				return item, marshalErr
+			}
+			tagsParam = string(b)
+		}
+		var tagsRaw []byte
+		err = tx.QueryRowContext(ctx, `UPDATE gallery_items
+ SET status=COALESCE(NULLIF($2,''),status),
+     is_featured=COALESCE($3,is_featured),
+     channel=COALESCE(NULLIF($4,''),channel),
+     tags=COALESCE($5::jsonb,tags),
+     publish_lease_until=CASE WHEN $2='removed' THEN NULL ELSE publish_lease_until END,
+     updated_at=now()
+ WHERE id=$1 RETURNING status,is_featured,channel,tags`, id, m.Status, m.Featured, m.Channel, tagsParam).Scan(&item.Status, &item.Featured, &item.Channel, &tagsRaw)
+		if err == nil && len(tagsRaw) > 0 {
+			_ = json.Unmarshal(tagsRaw, &item.Tags)
+		}
 	default:
 		return item, service.ErrGalleryInvalid
 	}

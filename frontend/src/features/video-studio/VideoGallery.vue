@@ -72,7 +72,10 @@
         </button>
         <div class="vs-card-body" @click="delivery?.open(job, 'details', ($event.currentTarget as HTMLElement).querySelector('.vs-details-button') as HTMLElement)">
           <div class="vs-card-head">
-            <h3><span class="vs-model-mark" aria-hidden="true">{{ modelLabel(job.model).slice(0, 1) }}</span>{{ modelLabel(job.model) }}</h3>
+            <h3 :title="jobHeadingTitle(job)">
+              <span class="vs-model-mark" aria-hidden="true">{{ modelLabel(job.model).slice(0, 1) }}</span>
+              <span class="vs-card-title-text">{{ jobHeadingTitle(job) }}</span>
+            </h3>
             <time :datetime="String(job.created_at)">{{ shortDate(job.created_at) }}</time>
             <div class="vs-card-actions">
               <button v-if="canvasEnabled && job.status === 'completed'" type="button" class="vs-icon vs-canvas-button" aria-label="加入画布" title="加入画布" @click.stop="emit('canvas', job)"><Icon name="grid" size="xs" aria-hidden="true" /></button>
@@ -223,8 +226,17 @@ const filters: { value: Filter; label: string }[] = [
 ]
 const filter = ref<Filter>('all')
 const listScope = computed<'current' | 'expired'>(() => (filter.value === 'expired' ? 'expired' : 'current'))
+function jobShortTitle(job: VideoJob): string {
+  return typeof job.parameters?.title === 'string' ? job.parameters.title.trim() : ''
+}
+function jobHeadingTitle(job: VideoJob): string {
+  return jobShortTitle(job) || modelLabel(job.model)
+}
 function jobCardSummary(job: VideoJob): string {
   const parts: string[] = []
+  if (jobShortTitle(job)) {
+    parts.push(modelLabel(job.model))
+  }
   if (isDigitalHumanVideoId(job.model)) {
     parts.push(job.parameters?.input_kind === 'image' ? '数字人单图口播' : '数字人底片口播')
   } else if (job.parameters?.material_mode === 'first_last_frame') {

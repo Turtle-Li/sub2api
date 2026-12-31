@@ -25,6 +25,7 @@ import './studio.css'
 import '@/styles/studio-workbench.css'
 
 type OriginalAction = (original: StudioOriginal) => Promise<void>
+type PublishGalleryAction = (original: StudioOriginal, meta?: { readonly prompt?: string; readonly model?: string }) => Promise<void>
 interface StudioProps {
   readonly userId: number
   readonly initialPrompt?: { readonly text: string; readonly key: number; readonly force?: boolean }
@@ -37,7 +38,7 @@ interface StudioProps {
   readonly onCanvas?: OriginalAction
   readonly onToolsTarget?: ToolsTarget
   readonly onSaveAsset?: OriginalAction
-  readonly onPublishGallery?: OriginalAction
+  readonly onPublishGallery?: PublishGalleryAction
 }
 const galleryFilters = [['all', '全部'], ['pending', '生成中'], ['completed', '可查看'], ['failed', '失败'], ['expired', '已过期']] as const
 const starterImageRecipes = [

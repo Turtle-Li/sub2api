@@ -314,6 +314,7 @@
 .vs-card-body { display: grid; gap: 6px; padding: 9px 10px 10px; cursor: pointer; }
 .vs-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0; gap: 4px 6px; }
 .vs-card-head h3 { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; min-width: 0; white-space: normal; }
+.vs-card-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vs-card-head time { grid-column: 1; grid-row: 2; align-self: center; color: var(--vs-muted); font-size: .6875rem; white-space: nowrap; }
 .vs-model-mark { display: grid; place-items: center; flex: 0 0 auto; width: 21px; height: 21px; border-radius: 6px; background: var(--vs-soft); color: var(--vs-accent); font-size: .6875rem; font-weight: 800; }
 .vs-status, .vs-billing-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--vs-line); border-radius: 999px; background: var(--vs-field); color: var(--vs-muted); font-size: .6875rem; font-weight: 700; white-space: nowrap; }

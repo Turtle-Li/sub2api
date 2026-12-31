@@ -21,7 +21,14 @@ import (
 	"github.com/google/uuid"
 )
 
-const galleryLocalURL = "/api/v1/gallery/media/"
+const (
+	galleryLocalURL              = "/api/v1/gallery/media/"
+	galleryImmutableCacheControl = "public, max-age=31536000, immutable"
+)
+
+type galleryCacheControlStore interface {
+	UploadFileWithCacheControl(ctx context.Context, key, filePath, contentType, cacheControl string) (int64, error)
+}
 
 func (s *GalleryService) galleryBucket(ctx context.Context) (BackupObjectStore, error) {
 	c := s.cfg
@@ -89,7 +96,7 @@ func galleryMoveFile(src, dst string) error {
 
 func (s *GalleryService) LocalMedia(ctx context.Context, id, name string) (*os.File, string, error) {
 	item, err := s.Detail(ctx, id, 0)
-	if err != nil || !strings.HasPrefix(item.MediaURL, galleryLocalURL) {
+	if err != nil || item.Status != "published" || !strings.HasPrefix(item.MediaURL, galleryLocalURL) {
 		return nil, "", ErrGalleryNotFound
 	}
 	for _, obj := range galleryObjects(id, item.MediaType) {
@@ -264,6 +271,8 @@ func (s *GalleryService) prepareMedia(ctx context.Context, item *GalleryItem, sr
 			if err == nil {
 				err = galleryMoveFile(files[i], dst)
 			}
+		} else if ccBucket, ok := bucket.(galleryCacheControlStore); ok {
+			_, err = ccBucket.UploadFileWithCacheControl(ctx, obj.key, files[i], obj.mime, galleryImmutableCacheControl)
 		} else {
 			_, err = bucket.UploadFile(ctx, obj.key, files[i], obj.mime)
 		}
@@ -382,8 +391,11 @@ func galleryDownloadFilename(item GalleryItem) string {
 // GalleryConfig.PublicBaseURL (or local gallery storage) and never follows redirects.
 func (s *GalleryService) OpenDownload(ctx context.Context, publicID string, viewer int64) (io.ReadCloser, string, string, int64, error) {
 	item, err := s.Detail(ctx, publicID, viewer)
-	if err != nil {
-		return nil, "", "", 0, err
+	if err != nil || item.Status != "published" || strings.TrimSpace(item.MediaURL) == "" {
+		if err != nil {
+			return nil, "", "", 0, err
+		}
+		return nil, "", "", 0, ErrGalleryNotFound
 	}
 	filename := galleryDownloadFilename(item)
 	fallbackMIME := "video/mp4"

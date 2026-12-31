@@ -24,7 +24,7 @@ func TestVideoStudioBooleanParametersJSONBRoundTrip(t *testing.T) {
 		Parameters: &service.VideoStudioParameters{MaterialMode: "text", Audio: &audio, Watermark: &watermark, PromptExtend: &promptExtend}}
 	const stored = `{"material_mode":"text","reference_count":0,"audio":false,"watermark":true,"prompt_extend":false}`
 	mock.ExpectExec(`INSERT INTO video_studio_jobs`).
-		WithArgs(j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, stored, j.Lane).
+		WithArgs(j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, stored, j.Lane, j.PromptSummary).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	won, err := store.ClaimVideoStudioJob(t.Context(), j)
 	require.NoError(t, err)

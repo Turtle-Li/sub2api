@@ -235,11 +235,25 @@
             @click="openDetail(slot.item)"
           >
             <div class="tt-gal-stage is-fill">
+              <div
+                v-if="!slot.item.poster_url && !slot.item.media_url && (slot.item.status === 'processing' || slot.item.status === 'failed')"
+                class="tt-gal-stage-state"
+                :class="`is-${slot.item.status}`"
+                :data-test="`gallery-card-state-${slot.item.status}`"
+              >
+                <span v-if="slot.item.status === 'processing'" class="tt-gal-spinner" aria-hidden="true" />
+                <Icon v-else name="exclamationCircle" size="md" aria-hidden="true" />
+                <p class="tt-gal-stage-state-copy">
+                  {{ slot.item.status === 'processing' ? t('gallery.card.processingHint') : (slot.item.publish_error || t('gallery.card.failedHint')) }}
+                </p>
+              </div>
               <GalleryMediaTile
+                v-else
                 :poster-src="slot.item.poster_url || slot.item.media_url"
                 :video-src="slot.item.media_type === 'video' ? slot.item.media_url : ''"
                 :alt="slot.item.title"
-                :eager="slot.index < 6"
+                :eager="slot.index < 16"
+                :priority="slot.index < 8 ? 'high' : 'auto'"
                 :hovered="hoveredId === slot.item.public_id"
                 :disabled="Boolean(activeItem)"
                 :preview-label="t('gallery.card.previewing')"
@@ -273,7 +287,7 @@
 
               <!-- Clean Centered Play Ring (Video Only, Fades Away During Hover Preview) -->
               <span
-                v-if="slot.item.media_type === 'video'"
+                v-if="slot.item.media_type === 'video' && Boolean(slot.item.media_url)"
                 class="tt-gal-play-ring"
                 aria-hidden="true"
               >
@@ -423,7 +437,17 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
-const activeChannel = ref<GalleryFilterChannel>('featured')
+function resolveInitialChannel(): GalleryFilterChannel {
+  const raw = Array.isArray(route.query.channel) ? route.query.channel[0] : route.query.channel
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (value === 'mine' && authStore.isAuthenticated) return 'mine'
+  if (value === 'featured' || GALLERY_CHANNELS.some(c => c.id === value)) {
+    return value as GalleryFilterChannel
+  }
+  return 'featured'
+}
+
+const activeChannel = ref<GalleryFilterChannel>(resolveInitialChannel())
 const activeTag = ref('')
 const activeRatio = ref('')
 const activeSort = ref<GallerySort>('featured')
@@ -482,9 +506,68 @@ function slotStyle<T>(slot: AdaptiveMasonryPlacement<T>) {
 }
 
 let listAbort: AbortController | null = null
+let pollAbort: AbortController | null = null
 let deepLinkAbort: AbortController | null = null
 let sentinelObserver: IntersectionObserver | null = null
 let searchDebounce: ReturnType<typeof setTimeout> | undefined
+let minePollTimer: ReturnType<typeof setTimeout> | undefined
+
+const PROCESSING_POLL_MS = 4000
+
+function stopMineProcessingPoll() {
+  if (minePollTimer !== undefined) {
+    clearTimeout(minePollTimer)
+    minePollTimer = undefined
+  }
+  pollAbort?.abort()
+  pollAbort = null
+}
+
+function scheduleMineProcessingPoll() {
+  stopMineProcessingPoll()
+  if (activeChannel.value !== 'mine' || !authStore.isAuthenticated) return
+  const hasProcessing = items.value.some(item => item.status === 'processing')
+  if (!hasProcessing) return
+  minePollTimer = setTimeout(() => {
+    minePollTimer = undefined
+    void pollMineProcessingItems()
+  }, PROCESSING_POLL_MS)
+}
+
+async function pollMineProcessingItems() {
+  if (activeChannel.value !== 'mine' || !authStore.isAuthenticated) return
+  pollAbort?.abort()
+  pollAbort = new AbortController()
+  try {
+    const page = await galleryAPI.listMyItems(
+      {
+        tag: activeTag.value || undefined,
+        ratio: activeRatio.value || undefined,
+        q: searchQuery.value || undefined,
+        sort: 'latest',
+        limit: Math.max(PAGE_SIZE, items.value.length),
+        offset: 0,
+      },
+      pollAbort.signal,
+    )
+    if (activeChannel.value !== 'mine') return
+    const freshById = new Map<string, GalleryItem>()
+    for (const item of page.items ?? []) {
+      freshById.set(item.public_id, item)
+    }
+    items.value = items.value.map(existing => freshById.get(existing.public_id) ?? existing)
+    if (activeItem.value) {
+      const updatedActive = freshById.get(activeItem.value.public_id)
+      if (updatedActive) {
+        activeItem.value = updatedActive
+      }
+    }
+  } catch {
+    // Silent background poll; keep existing state untouched.
+  } finally {
+    scheduleMineProcessingPoll()
+  }
+}
 
 function onCardHoverStart(publicId: string) {
   if (activeItem.value) return
@@ -633,6 +716,7 @@ async function loadItems(reset: boolean) {
   } finally {
     loading.value = false
     loadingMore.value = false
+    scheduleMineProcessingPoll()
   }
 }
 
@@ -731,6 +815,18 @@ watch(
   }
 )
 
+watch(
+  () => route.query.channel,
+  val => {
+    const next = typeof val === 'string' ? val.trim() : ''
+    if (next === 'mine' && authStore.isAuthenticated && activeChannel.value !== 'mine') {
+      activeChannel.value = 'mine'
+    } else if ((next === 'featured' || GALLERY_CHANNELS.some(c => c.id === next)) && activeChannel.value !== next) {
+      activeChannel.value = next as GalleryFilterChannel
+    }
+  },
+)
+
 onMounted(async () => {
   await loadItems(true)
   if (typeof route.query.item === 'string' && route.query.item.trim()) {
@@ -739,6 +835,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopMineProcessingPoll()
   listAbort?.abort()
   deepLinkAbort?.abort()
   sentinelObserver?.disconnect()

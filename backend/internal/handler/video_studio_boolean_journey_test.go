@@ -27,7 +27,7 @@ func studioBooleanJourneyModel(t *testing.T, run studioJourneyRun, id string) se
 }
 
 func TestVideoStudioWanBooleanOptionsReachGoodPut(t *testing.T) {
-	const model, size, prompt = service.GoodPutWanVideoModel, "480x832", "private Wan prompt"
+	const model, size, prompt = service.GoodPutWanVideoModel, "480x832", "Golden sunset over snow mountain. private Wan prompt tail should never leak"
 	h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, model)
 	key, store, _, run := studioJourney(t, h, model)
 	h.cfg.Gateway.GoodPutVideoPublicGroupID = 0
@@ -71,7 +71,7 @@ func TestVideoStudioWanBooleanOptionsReachGoodPut(t *testing.T) {
 			id := uuid.NewString()
 			q := map[string]any{"request_id": id, "model": model, "quote_id": m.QuoteID, "prompt": prompt,
 				"seconds": 5, "size": size, "seed": 0, "first_frame": testStudioPNG, "last_frame": testStudioPNG}
-			params := map[string]any{"duration_mode": "selectable", "material_mode": "first_last_frame", "reference_count": float64(0), "seed": float64(0)}
+			params := map[string]any{"title": service.GeneratePromptShortTitle(prompt, service.DefaultPromptTitleMaxRunes), "duration_mode": "selectable", "material_mode": "first_last_frame", "reference_count": float64(0), "seed": float64(0)}
 			wire := map[string]any{"model": model, "prompt": prompt, "seconds": float64(5), "size": size, "seed": float64(0),
 				"media": []any{map[string]any{"type": "first_frame", "url": testStudioPNG}, map[string]any{"type": "last_frame", "url": testStudioPNG}}}
 			for flag, value := range tc.flags {

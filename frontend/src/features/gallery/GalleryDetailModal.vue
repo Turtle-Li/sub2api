@@ -33,7 +33,21 @@
           />
 
           <div class="tt-gal-detail-media-box" :class="{ 'is-video': item.media_type === 'video' }">
-            <template v-if="item.media_type === 'video'">
+            <div
+              v-if="!item.media_url && (item.status === 'processing' || item.status === 'failed')"
+              data-test="gallery-detail-status-stage"
+              class="flex max-w-sm flex-col items-center gap-3 px-6 py-10 text-center text-white"
+            >
+              <span v-if="item.status === 'processing'" class="tt-gal-spinner !h-6 !w-6" aria-hidden="true" />
+              <Icon v-else name="exclamationCircle" size="lg" class="text-rose-400" aria-hidden="true" />
+              <p class="text-sm font-semibold">
+                {{ item.status === 'processing' ? t('gallery.detail.processingTitle') : t('gallery.detail.failedTitle') }}
+              </p>
+              <p class="text-xs leading-relaxed text-slate-300">
+                {{ item.status === 'processing' ? t('gallery.detail.processingDesc') : (item.publish_error || t('gallery.detail.failedDesc')) }}
+              </p>
+            </div>
+            <template v-else-if="item.media_type === 'video'">
               <div
                 v-if="!videoFailed && !videoReady && videoSlowLoading"
                 class="tt-gal-detail-buffering"
@@ -290,7 +304,7 @@
                 type="button"
                 data-test="gallery-download-btn"
                 class="tt-gal-btn"
-                :disabled="downloading"
+                :disabled="downloading || item.status !== 'published' || !item.media_url"
                 @click="handleDownload"
               >
                 <span v-if="downloading" class="tt-gal-spinner !h-3.5 !w-3.5" aria-hidden="true" />

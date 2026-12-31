@@ -5,7 +5,7 @@ export type GalleryFilterChannel = 'featured' | 'all' | GalleryChannel | 'mine'
 export type GallerySort = 'featured' | 'latest' | 'popular'
 export type GallerySourceType = 'video_job' | 'image_job' | 'canvas_export' | 'digital_asset' | 'official'
 export type GalleryPublishSourceType = Exclude<GallerySourceType, 'official'>
-export type GalleryItemStatus = 'processing' | 'published' | 'hidden_reported' | 'withdrawn' | 'removed'
+export type GalleryItemStatus = 'processing' | 'published' | 'failed' | 'hidden_reported' | 'withdrawn' | 'removed'
 
 export interface GalleryItem {
   public_id: string
@@ -33,6 +33,7 @@ export interface GalleryItem {
   report_count?: number
   liked: boolean
   is_owner: boolean
+  publish_error?: string
   created_at: string
 }
 
@@ -197,7 +198,7 @@ export const galleryAPI = {
 
   async publish(payload: GalleryPublishPayload): Promise<GalleryItem> {
     const { data } = await apiClient.post<GalleryItem>('/gallery/publish', payload, {
-      timeout: 180_000,
+      timeout: 30_000,
     })
     return data
   },

@@ -112,6 +112,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // deferredSvc
 		nil, // timingWheel
 		nil, // audioStudio
+		nil, // gallerySvc
 	)
 
 	require.NotPanics(t, func() {

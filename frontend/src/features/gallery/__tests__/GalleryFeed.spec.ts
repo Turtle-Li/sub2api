@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { reactive } from 'vue'
 import galleryZh from '@/i18n/locales/zh/fork/gallery'
@@ -59,6 +59,18 @@ function makeItem(overrides: Partial<GalleryItem> = {}): GalleryItem {
   }
 }
 
+const mountedWrappers: VueWrapper[] = []
+function mountFeed() {
+  const wrapper = mount(GalleryFeed, {
+    global: {
+      plugins: [i18n],
+      stubs: { RouterLink: true, Teleport: true, Icon: true },
+    },
+  })
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
+
 describe('GalleryFeed', () => {
   beforeEach(() => {
     mockRoute.query = {}
@@ -69,6 +81,9 @@ describe('GalleryFeed', () => {
   })
 
   afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop()?.unmount()
+    }
     vi.restoreAllMocks()
   })
 
@@ -80,12 +95,7 @@ describe('GalleryFeed', () => {
       guideline_version: 'v1',
     })
 
-    const wrapper = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper = mountFeed()
     await flushPromises()
 
     expect(listSpy).toHaveBeenCalledWith(
@@ -108,12 +118,7 @@ describe('GalleryFeed', () => {
       guideline_version: 'v1',
     })
 
-    const wrapper = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper = mountFeed()
     await flushPromises()
 
     await wrapper.get('[data-test="gallery-channel-drama"]').trigger('click')
@@ -137,12 +142,7 @@ describe('GalleryFeed', () => {
     const remixSpy = vi.spyOn(galleryAPI, 'remixItem').mockResolvedValue({ remix_count: 6 })
     const reportSpy = vi.spyOn(galleryAPI, 'reportItem').mockResolvedValue({ reported: true, hidden: true })
 
-    const wrapper = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper = mountFeed()
     await flushPromises()
 
     await wrapper.get('[data-test="gallery-card-gal_demo_1"]').trigger('click')
@@ -166,12 +166,7 @@ describe('GalleryFeed', () => {
     expect(wrapper.find('[data-test="gallery-card-gal_demo_1"]').exists()).toBe(false)
 
     // Verify remix handoff on a fresh mount
-    const wrapper2 = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper2 = mountFeed()
     await flushPromises()
     await wrapper2.get('[data-test="gallery-card-gal_demo_1"]').trigger('click')
     await flushPromises()
@@ -189,12 +184,7 @@ describe('GalleryFeed', () => {
       has_more: false,
       guideline_version: 'v1',
     })
-    const wrapper3 = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper3 = mountFeed()
     await flushPromises()
     await wrapper3.get('[data-test="gallery-card-gal_canvas_1"]').trigger('click')
     await flushPromises()
@@ -224,12 +214,7 @@ describe('GalleryFeed', () => {
         guideline_version: 'v1',
       })
 
-    const wrapper = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper = mountFeed()
 
     // Skeletons appear immediately before API resolves
     expect(wrapper.find('[data-test="gallery-skeleton"]').exists()).toBe(true)
@@ -294,12 +279,7 @@ describe('GalleryFeed', () => {
       guideline_version: 'v1',
     })
 
-    const wrapper = mount(GalleryFeed, {
-      global: {
-        plugins: [i18n],
-        stubs: { RouterLink: true, Teleport: true, Icon: true },
-      },
-    })
+    const wrapper = mountFeed()
     await flushPromises()
 
     // Uses LiquidSelect custom glass button trigger rather than a bare OS native <select>
@@ -341,12 +321,7 @@ describe('GalleryFeed', () => {
         guideline_version: 'v1',
       })
 
-      const wrapper = mount(GalleryFeed, {
-        global: {
-          plugins: [i18n],
-          stubs: { RouterLink: true, Teleport: true, Icon: true },
-        },
-      })
+      const wrapper = mountFeed()
       await flushPromises()
 
       const cardA = wrapper.get('[data-test="gallery-card-gal_a"]')
@@ -379,6 +354,56 @@ describe('GalleryFeed', () => {
       expect(wrapper.findAll('[data-test="gallery-hover-preview-video"]')).toHaveLength(0)
     } finally {
       matchMediaSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders processing items gracefully under My Works and polls silently until published', async () => {
+    vi.useFakeTimers()
+    try {
+      mockRoute.query = { channel: 'mine' }
+      const listMySpy = vi
+        .spyOn(galleryAPI, 'listMyItems')
+        .mockResolvedValueOnce({
+          items: [
+            makeItem({
+              public_id: 'gal_async_1',
+              status: 'processing',
+              media_url: '',
+              poster_url: '',
+              is_owner: true,
+            }),
+          ],
+          total: 1,
+          has_more: false,
+          guideline_version: 'v1',
+        })
+        .mockResolvedValueOnce({
+          items: [
+            makeItem({
+              public_id: 'gal_async_1',
+              status: 'published',
+              is_owner: true,
+            }),
+          ],
+          total: 1,
+          has_more: false,
+          guideline_version: 'v1',
+        })
+
+      const wrapper = mountFeed()
+      await flushPromises()
+
+      expect(listMySpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-test="gallery-card-state-processing"]').exists()).toBe(true)
+
+      vi.advanceTimersByTime(4100)
+      await flushPromises()
+
+      expect(listMySpy).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[data-test="gallery-card-state-processing"]').exists()).toBe(false)
+      expect(wrapper.find('img.tt-media-tile-poster').attributes('loading')).toBe('eager')
+    } finally {
       vi.useRealTimers()
     }
   })

@@ -24,6 +24,8 @@ type ImageAssetProps = {
   readonly onReadable?: (index: number | null) => void
   readonly onFailed?: (index: number | null) => void
 }
+type PublishGalleryMeta = { readonly prompt?: string; readonly model?: string }
+type PublishGalleryAction = (original: StudioOriginal, meta?: PublishGalleryMeta) => Promise<void>
 type DetailProps = {
   readonly task: StudioTask
   readonly api: API
@@ -34,7 +36,7 @@ type DetailProps = {
   readonly onCanvas?: OriginalAction
   readonly onToolsTarget?: ToolsTarget
   readonly onSaveAsset?: OriginalAction
-  readonly onPublishGallery?: OriginalAction
+  readonly onPublishGallery?: PublishGalleryAction
 }
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -201,7 +203,10 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas,
     setError('')
     try {
       dismiss()
-      await onPublishGallery(original)
+      await onPublishGallery(original, {
+        prompt: task.item.prompt_preview?.trim() || undefined,
+        model: task.job.model?.trim() || undefined,
+      })
     } catch (error) {
       if (!closed.current && dialog.current?.isConnected) setError(errorMessage(error))
     } finally {

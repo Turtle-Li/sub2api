@@ -466,7 +466,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				}
 			})
 		}
-		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parametersForContext(ctx)}
+		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, PromptSummary: service.TrimVideoPromptSummary(q.Prompt), Parameters: q.parametersForContext(ctx)}
 		if service.IsCCVideoModel(q.Model) {
 			j.Lane = service.VideoLaneCC
 		} else if service.IsDigitalHumanVideoModel(q.Model) {

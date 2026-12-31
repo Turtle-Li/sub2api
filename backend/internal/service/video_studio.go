@@ -13,8 +13,10 @@ import (
 	"unicode/utf8"
 )
 
-// VideoStudioParameters contains submitted options, never prompt or media data.
+// VideoStudioParameters contains submitted options and an optional short display title.
+// Raw prompts and media payloads are never stored in parameters.
 type VideoStudioParameters struct {
+	Title          string                  `json:"title,omitempty"`
 	DurationMode   VideoStudioDurationMode `json:"duration_mode,omitempty"`
 	ReferenceKinds []string                `json:"reference_kinds,omitempty"`
 	Resolution     string                  `json:"resolution,omitempty"`
@@ -59,6 +61,7 @@ type VideoStudioJob struct {
 	KeyID             int64                  `json:"-"`
 	GroupID           int64                  `json:"-"`
 	Fingerprint       string                 `json:"-"`
+	PromptSummary     string                 `json:"-"`
 	Parameters        *VideoStudioParameters `json:"parameters,omitempty"`
 	HasPoster         bool                   `json:"has_poster,omitempty"`
 	PosterExpiresAt   *time.Time             `json:"poster_expires_at,omitempty"`

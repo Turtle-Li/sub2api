@@ -4,7 +4,8 @@
     aria-labelledby="vs-player-title" @close="closed" @keydown.esc.capture="escapeInline" @keydown="onDialogKeydown">
     <header class="vs-player-head">
       <div class="vs-inspector-title-group">
-        <h2 id="vs-player-title" tabindex="-1">{{ displayModelName }}</h2>
+        <h2 id="vs-player-title" tabindex="-1">{{ displayHeadingTitle }}</h2>
+        <span v-if="displayJobTitle" class="vs-status">{{ displayModelName }}</span>
         <span class="vs-status" :data-state="jobBadgeState(job)"><i aria-hidden="true"></i>{{ jobBadgeLabel(job) }}</span>
       </div>
       <div class="vs-inspector-nav">
@@ -510,6 +511,8 @@ let releasePoster: () => void = () => {}
 
 const posterUrl = computed(() => job.value ? props.cache.url(job.value.id) : '')
 const displayModelName = computed(() => job.value ? videoModelDisplayName(job.value.model, props.modelLabels) : '')
+const displayJobTitle = computed(() => typeof job.value?.parameters?.title === 'string' ? job.value.parameters.title.trim() : '')
+const displayHeadingTitle = computed(() => displayJobTitle.value || displayModelName.value)
 const canAddToCanvas = computed(() => Boolean(props.canvasEnabled && job.value?.status === 'completed'))
 const canSaveAsset = computed(() => Boolean(props.saveAssetEnabled && job.value?.status === 'completed'))
 const canPublishGallery = computed(() => Boolean(props.publishGalleryEnabled && job.value?.status === 'completed'))

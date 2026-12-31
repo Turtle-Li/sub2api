@@ -493,6 +493,7 @@ import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
 import { isDigitalHumanVideoModel, isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoReferenceLimit, videoStudio, type DigitalHumanCropMode, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import { generatePromptShortTitle } from '@/utils/promptTitle'
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
@@ -1374,6 +1375,7 @@ async function submit() {
         size: prepared.size,
         created_at: new Date().toISOString(),
         parameters: {
+          ...(generatePromptShortTitle(body.prompt) ? { title: generatePromptShortTitle(body.prompt) } : {}),
           material_mode: 'references',
           reference_count: prepared.media.length,
           reference_kinds: [prepared.inputKind, 'audio'],
@@ -1484,6 +1486,7 @@ async function submit() {
       size: body.size ?? '',
       created_at: new Date().toISOString(),
       parameters: {
+        ...(generatePromptShortTitle(body.prompt) ? { title: generatePromptShortTitle(body.prompt) } : {}),
         material_mode: images.last_frame ? 'first_last_frame' : images.first_frame ? 'first_frame' : images.references?.length ? 'references' : 'text',
         reference_count: images.references?.length ?? 0,
         ...(referenceKinds?.length ? { reference_kinds: referenceKinds } : {}),

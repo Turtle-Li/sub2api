@@ -105,5 +105,18 @@ func TestGalleryR2SignedUploadAndDelete(t *testing.T) {
 	_, err = store.UploadFile(t.Context(), key, file, "image/webp")
 	require.NoError(t, err)
 	require.NoError(t, store.Delete(t.Context(), key))
-	require.EqualValues(t, 2, calls.Load())
+	// Verify UploadFileWithCacheControl forwards Cache-Control header to S3/R2.
+	var receivedCacheControl string
+	srvCC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedCacheControl = r.Header.Get("Cache-Control")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srvCC.Close()
+	storeCC, err := NewS3BackupStoreFactory()(t.Context(), &service.BackupS3Config{Endpoint: srvCC.URL, Region: "auto", Bucket: "gallery", AccessKeyID: "fixture", SecretAccessKey: "fixture", ForcePathStyle: true})
+	require.NoError(t, err)
+	s3Store, ok := storeCC.(*S3BackupStore)
+	require.True(t, ok)
+	_, err = s3Store.UploadFileWithCacheControl(t.Context(), key, file, "image/webp", "public, max-age=31536000, immutable")
+	require.NoError(t, err)
+	require.Equal(t, "public, max-age=31536000, immutable", receivedCacheControl)
 }

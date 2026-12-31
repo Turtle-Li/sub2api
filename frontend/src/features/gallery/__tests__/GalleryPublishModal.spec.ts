@@ -85,8 +85,11 @@ describe('GalleryPublishModal', () => {
     })
     await flushPromises()
 
-    // No local file upload, no CLI promo, no R2 jargon
+    // No local file upload, no manual tag picker, no CLI promo, no R2 jargon
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="gallery-auto-tags-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="gallery-publish-channel-image"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="gallery-publish-channel-video"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('CLI')
     expect(wrapper.text()).not.toContain('R2')
 
@@ -147,6 +150,37 @@ describe('GalleryPublishModal', () => {
         accept_guidelines: false,
       })
     )
+  })
+
+  it('handles async queued processing response and routes user to My Works', async () => {
+    vi.spyOn(galleryAPI, 'getMyStatus').mockResolvedValue({
+      guideline_accepted: true,
+      accepted_version: 'v1',
+      current_version: 'v1',
+      banned: false,
+      published_count: 1,
+    })
+    vi.spyOn(galleryAPI, 'publish').mockResolvedValue({
+      ...samplePublished,
+      status: 'processing',
+      media_url: '',
+      poster_url: '',
+    })
+
+    const wrapper = mount(GalleryPublishModal, {
+      props: { open: true, source: sampleSource },
+      global: { plugins: [i18n], stubs: { Teleport: true, Icon: true } },
+    })
+    await flushPromises()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="gallery-publish-success"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('后台自动完成')
+
+    await wrapper.get('[data-test="gallery-publish-view-btn"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith({ path: '/gallery', query: { channel: 'mine' } })
   })
 
   it('blocks submission for banned accounts', async () => {

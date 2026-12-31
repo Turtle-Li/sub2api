@@ -59,7 +59,7 @@ func (r *apiKeyRepository) ClaimVideoStudioJob(ctx context.Context, j service.Vi
 		}
 		params = string(data)
 	}
-	res, err := r.sql.ExecContext(ctx, `INSERT INTO video_studio_jobs(user_id,id,api_key_id,group_id,model,seconds,size,fingerprint,parameters,lane) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10) ON CONFLICT(user_id,id) DO NOTHING`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, params, j.Lane)
+	res, err := r.sql.ExecContext(ctx, `INSERT INTO video_studio_jobs(user_id,id,api_key_id,group_id,model,seconds,size,fingerprint,parameters,lane,prompt_summary) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) ON CONFLICT(user_id,id) DO NOTHING`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, params, j.Lane, j.PromptSummary)
 	if err != nil {
 		return false, err
 	}

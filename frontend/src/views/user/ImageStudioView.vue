@@ -41,6 +41,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import StudioAgentGuide from '@/features/studio-ui/StudioAgentGuide.vue'
 import { useAuthStore } from '@/stores/auth'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { generatePromptShortTitle } from '@/utils/promptTitle'
 import { Studio } from '@/features/image-studio/Studio'
 import MediaToolsMenu from '@/features/media-tools/MediaToolsMenu.vue'
 import MediaToolsQuickModal from '@/features/media-tools/MediaToolsQuickModal.vue'
@@ -139,15 +140,22 @@ async function openSaveAsset(userId: number, original: StudioOriginal) {
   await nextTick()
 }
 
-async function openPublishGallery(userId: number, original: StudioOriginal) {
+async function openPublishGallery(
+  userId: number,
+  original: StudioOriginal,
+  meta?: { readonly prompt?: string; readonly model?: string },
+) {
   if (auth.user?.id !== userId) throw new Error('当前不能发布该作品到画廊。')
   if (!isSafeStudioOriginal(original)) throw new Error('原图定位无效或已过期，无法发布到画廊。')
+  const autoTitle = generatePromptShortTitle(meta?.prompt)
   galleryPublishSource.value = {
     sourceType: 'image_job',
     sourceId: `${original.batchId}:${original.itemId}:${original.index}`,
     mediaType: 'image',
-    defaultTitle: `生图作品 · 第 ${original.index + 1} 张`,
+    defaultTitle: autoTitle || `生图作品 · 第 ${original.index + 1} 张`,
     defaultChannel: 'image',
+    model: meta?.model,
+    promptPreview: meta?.prompt,
   }
   await nextTick()
 }
@@ -169,7 +177,7 @@ function render() {
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
     onSaveAsset: (original: StudioOriginal) => openSaveAsset(userId, original),
-    onPublishGallery: (original: StudioOriginal) => openPublishGallery(userId, original),
+    onPublishGallery: (original: StudioOriginal, meta?: { readonly prompt?: string; readonly model?: string }) => openPublishGallery(userId, original, meta),
   }) : null)
 }
 onMounted(() => {

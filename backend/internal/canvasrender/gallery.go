@@ -115,7 +115,9 @@ func RenderGalleryMedia(ctx context.Context, dir, src, kind string, opts Execute
 	if err := exec.CommandContext(ctx, opts.FFmpegBin, append(args, result.Media)...).Run(); err != nil {
 		return GalleryResult{}, fmt.Errorf("gallery render: %w", err)
 	}
-	err = galleryWebP(ctx, opts.FFmpegBin, []string{"-nostdin", "-v", "error", "-y", "-i", result.Media, "-vf", "scale='min(800,iw)':-2"}, result.Poster, 78)
+	// Bound posters to 720x960 (e.g. 720x404 landscape, 540x960 portrait) so vertical
+	// videos stay crisp yet lightweight (~15–45 KB) for instant gallery first-paint.
+	err = galleryWebP(ctx, opts.FFmpegBin, []string{"-nostdin", "-v", "error", "-y", "-i", result.Media, "-vf", "scale=w='min(720,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"}, result.Poster, 75)
 	return result, err
 }
 

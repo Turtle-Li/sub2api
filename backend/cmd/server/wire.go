@@ -157,6 +157,7 @@ func provideAppLifecycle(
 	deferredSvc *service.DeferredService,
 	timingWheel *service.TimingWheelService,
 	audioStudio *service.AudioStudioService,
+	gallerySvc *service.GalleryService,
 ) *AppLifecycle {
 	return newPhasedLifecycle(func(ctx context.Context) []cleanupStep {
 		backgroundSteps := []cleanupStep{
@@ -167,6 +168,7 @@ func provideAppLifecycle(
 				return nil
 			}},
 			{"CanvasBGM", func() error { return audioStudio.StopBGMWorker(ctx) }},
+			{"GalleryPublishWorker", func() error { return gallerySvc.StopPublishWorker(ctx) }},
 			{"ConcurrencySlotCleanup", func() error {
 				if concurrencySvc != nil {
 					concurrencySvc.StopSlotCleanupWorker()

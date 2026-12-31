@@ -137,6 +137,12 @@ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo Acco
 	return svc
 }
 
+func ProvideGalleryService(cfg *config.Config, repo GalleryStore, images *BatchImageDownloadService, media *MediaCloudService, exports CanvasExportBlobStore, factory BackupObjectStoreFactory) *GalleryService {
+	svc := NewGalleryService(cfg, repo, images, media, exports, factory)
+	svc.StartPublishWorker()
+	return svc
+}
+
 func ProvideAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore, accounts AccountRepository, users UserRepository, groups GroupRepository, rates UserGroupRateRepository, channels *ChannelService, billing *BillingService, balance *BillingCacheService, cfg *config.Config) *AudioStudioService {
 	bgmStore, _ := store.(CanvasBGMStore)
 	kie := NewKieSunoBGMProvider(accounts, bgmStore)
@@ -1080,7 +1086,7 @@ var ProviderSet = wire.NewSet(
 	NewMCPOAuthService,
 	NewCLIOAuthService,
 	NewMediaToolsService,
-	NewGalleryService,
+	ProvideGalleryService,
 	NewLibraryService,
 	NewLibraryCommunityService,
 	NewMediaActivityRecorder,

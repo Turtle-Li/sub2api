@@ -18,12 +18,12 @@
 
     <!-- Crisp Poster Image (Progressive per-card reveal, instant if cached) -->
     <img
-      v-if="posterSrc && !posterFailed"
+      v-if="effectivePosterSrc && !posterFailed"
       ref="posterImgRef"
-      :src="posterSrc"
+      :src="effectivePosterSrc"
       :alt="alt"
       :loading="eager ? 'eager' : 'lazy'"
-      :fetchpriority="eager ? 'high' : 'auto'"
+      :fetchpriority="resolvedFetchPriority"
       decoding="async"
       class="tt-media-tile-poster"
       :class="{
@@ -138,13 +138,14 @@ function releaseGlobalPreviewSlot(id: number): void {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
   posterSrc: string
   videoSrc?: string
   alt: string
   eager?: boolean
+  priority?: 'high' | 'auto'
   hovered?: boolean | null
   enableHoverPreview?: boolean
   hoverDelayMs?: number
@@ -153,6 +154,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   videoSrc: '',
   eager: false,
+  priority: undefined,
   hovered: null,
   enableHoverPreview: true,
   hoverDelayMs: 1200,
@@ -172,6 +174,7 @@ const videoRef = ref<HTMLVideoElement | null>(null)
 const posterLoaded = ref(false)
 const posterInstant = ref(false)
 const posterFailed = ref(false)
+const posterRetryCount = ref(0)
 
 const hoverArmed = ref(false)
 const previewMounted = ref(false)
@@ -179,7 +182,21 @@ const previewPlaying = ref(false)
 const previewFailed = ref(false)
 
 let dwellTimer: ReturnType<typeof setTimeout> | undefined
+let posterRetryTimer: ReturnType<typeof setTimeout> | undefined
 let viewportObserver: IntersectionObserver | null = null
+
+const resolvedFetchPriority = computed<'high' | 'auto'>(() => {
+  if (props.priority) return props.priority
+  return props.eager ? 'high' : 'auto'
+})
+
+const effectivePosterSrc = computed(() => {
+  const base = (props.posterSrc || '').trim()
+  if (!base) return ''
+  if (posterRetryCount.value <= 0) return base
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}_r=${posterRetryCount.value}`
+})
 
 function supportsHoverPreviewEnvironment(): boolean {
   if (typeof window === 'undefined') return false
@@ -326,12 +343,28 @@ function syncCachedPoster() {
   }
 }
 
+function clearPosterRetryTimer() {
+  if (posterRetryTimer !== undefined) {
+    clearTimeout(posterRetryTimer)
+    posterRetryTimer = undefined
+  }
+}
+
 function onPosterLoad() {
+  clearPosterRetryTimer()
   posterLoaded.value = true
   posterFailed.value = false
 }
 
 function onPosterError() {
+  clearPosterRetryTimer()
+  if (posterRetryCount.value < 1 && props.posterSrc) {
+    posterRetryTimer = setTimeout(() => {
+      posterRetryTimer = undefined
+      posterRetryCount.value += 1
+    }, 1200)
+    return
+  }
   posterFailed.value = true
   posterLoaded.value = false
 }
@@ -339,9 +372,12 @@ function onPosterError() {
 watch(
   () => props.posterSrc,
   () => {
+    clearPosterRetryTimer()
     posterLoaded.value = false
     posterInstant.value = false
     posterFailed.value = false
+    posterRetryCount.value = 0
+    void nextTick(() => syncCachedPoster())
   },
 )
 
@@ -378,6 +414,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearPosterRetryTimer()
   viewportObserver?.disconnect()
   viewportObserver = null
   stopPreview()
