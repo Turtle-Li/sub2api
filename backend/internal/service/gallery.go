@@ -131,24 +131,24 @@ type GalleryStore interface {
 }
 
 type GalleryService struct {
-	cfg        config.GalleryConfig
-	render     config.CanvasExportConfig
-	repo       GalleryStore
-	images     *BatchImageDownloadService
-	media      *MediaCloudService
-	exports    CanvasExportBlobStore
-	factory    BackupObjectStoreFactory
-	slots      chan struct{}
-	wakeCh     chan struct{}
-	workerMu   sync.Mutex
-	workerStop context.CancelFunc
-	workerDone   chan struct{}
-	seedMu       sync.Mutex
-	seeded       bool
-	cooldownMu   sync.Mutex
-	cooldowns    map[string]time.Time
-	cooldownNow  func() time.Time
-	cooldownTTL  time.Duration
+	cfg         config.GalleryConfig
+	render      config.CanvasExportConfig
+	repo        GalleryStore
+	images      *BatchImageDownloadService
+	media       *MediaCloudService
+	exports     CanvasExportBlobStore
+	factory     BackupObjectStoreFactory
+	slots       chan struct{}
+	wakeCh      chan struct{}
+	workerMu    sync.Mutex
+	workerStop  context.CancelFunc
+	workerDone  chan struct{}
+	seedMu      sync.Mutex
+	seeded      bool
+	cooldownMu  sync.Mutex
+	cooldowns   map[string]time.Time
+	cooldownNow func() time.Time
+	cooldownTTL time.Duration
 }
 
 const (

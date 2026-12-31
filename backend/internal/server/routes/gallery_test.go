@@ -17,10 +17,10 @@ import (
 
 type galleryRouteStore struct {
 	service.GalleryStore
-	mediaURL       string
-	viewCalls      int64
-	downloadCalls  int64
-	remixCalls     int64
+	mediaURL      string
+	viewCalls     int64
+	downloadCalls int64
+	remixCalls    int64
 }
 
 func (*galleryRouteStore) Seed(context.Context, []service.GalleryItem) error { return nil }
