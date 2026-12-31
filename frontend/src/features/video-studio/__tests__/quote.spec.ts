@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { supportsCombinedVideoMaterials, type VideoModel } from '../api'
+import { normalizeVideoModelLabel, supportsCombinedVideoMaterials, videoModelDisplayName, type VideoModel } from '../api'
 import {
+  analyzeVideoQuoteCurve,
   firstPricedSizeForModel,
   isBasePlusSecondVideoModel,
   isPerRequestVideoModel,
@@ -9,9 +10,11 @@ import {
   videoQuoteBaseAndStep,
   videoQuoteComparison,
   videoQuoteId,
+  videoQuoteSampleMilestones,
   videoQuoteUnitRate,
   type VideoOfficialPrice,
 } from '../quote'
+import { hybridRampSwitchSeconds } from '@/features/model-catalog/vendors'
 
 const lowReference: VideoOfficialPrice = {
   amount: .3, currency: 'CNY', unit: 'second', source_name: '官方参考',
@@ -325,5 +328,89 @@ describe('video quotes for the exact request', () => {
       baseAmount: 3.2,
       stepAmount: 0.3,
     })
+  })
+
+  it('analyzes base_plus_second and hybrid_ramp tiered curves with exact switch-over milestones', () => {
+    // Seedance 2.6 Pro: base_plus_second 5s base 6.8 + 0.24/s
+    const sd26Pro: VideoModel = {
+      ...model,
+      id: 'seedance-2.6',
+      label: 'Seedance 2.6 Pro',
+      provider: 'cc',
+      billing_strategy: 'base_plus_second',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['1280x720'],
+      quote_id: 'p'.repeat(64),
+      quotes: { 5: 6.8, 6: 7.04, 15: 9.2, 30: 12.8 },
+      size_quotes: {
+        '1280x720': { 5: 6.8, 6: 7.04, 10: 8.0, 15: 9.2, 30: 12.8 },
+      },
+    }
+    expect(analyzeVideoQuoteCurve(sd26Pro, '1280x720', false)).toEqual({
+      kind: 'base_plus_second',
+      minSeconds: 5,
+      maxSeconds: 30,
+      baseAmount: 6.8,
+      stepAmount: 0.24,
+    })
+
+    // Seedance 2.6 Flash 720p: hybrid_ramp min(0.29 * s, 5.3 + (s - 4) * 0.08) -> switches at 24s
+    const flashQuotes: Record<number, number> = {}
+    for (let s = 4; s <= 30; s++) {
+      flashQuotes[s] = Number(Math.min(s * 0.29, 5.3 + (s - 4) * 0.08).toFixed(4))
+    }
+    const sd26Flash: VideoModel = {
+      ...model,
+      id: 'seedance-2.6-flash',
+      label: 'Seedance 2.6 Flash',
+      provider: 'cc',
+      billing_strategy: 'per_second',
+      min_seconds: 4,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['1280x720'],
+      quote_id: 'h'.repeat(64),
+      quotes: flashQuotes,
+      size_quotes: { '1280x720': flashQuotes },
+    }
+    const curve = analyzeVideoQuoteCurve(sd26Flash, '1280x720', false)
+    expect(curve).toEqual({
+      kind: 'hybrid_ramp',
+      minSeconds: 4,
+      maxSeconds: 30,
+      shortPerSecond: 0.29,
+      switchAtSeconds: 24,
+      switchAmount: 6.9,
+      longStepAmount: 0.08,
+    })
+    const samples = videoQuoteSampleMilestones(sd26Flash, '1280x720', false)
+    expect(samples).toContainEqual({ seconds: 24, amount: 6.9, isSwitch: true })
+    expect(samples[0]).toEqual({ seconds: 4, amount: 1.16 })
+    expect(samples[samples.length - 1]).toEqual({ seconds: 30, amount: 7.38 })
+
+    // Model catalog helper resolves identical switch threshold
+    expect(hybridRampSwitchSeconds({
+      price_per_second: 0.29,
+      base_seconds: 4,
+      base_price: 5.3,
+      step_price: 0.08,
+    }, 4, 30)).toBe(24)
+    expect(hybridRampSwitchSeconds({
+      price_per_second: 0.98,
+      base_seconds: 4,
+      base_price: 7.2,
+      step_price: 0.1,
+    }, 4, 15)).toBe(8)
+  })
+
+  it('normalizes official Seedance family names while preserving custom labels', () => {
+    expect(normalizeVideoModelLabel('seedance-2.6', 'Seedance 2.6')).toBe('Seedance 2.6 Pro')
+    expect(normalizeVideoModelLabel('seedance-2.6-jm', 'Seedance 2.6 即梦版')).toBe('Seedance 2.6')
+    expect(normalizeVideoModelLabel('seedance-2.5-flash-nv', 'Seedance 2.5 flash-nv')).toBe('Seedance 2.5 Flash Lite')
+    expect(normalizeVideoModelLabel('seedance-2.5-portrait', 'Seedance 2.5（真人人脸免审）')).toBe('Seedance 2.5 Portrait（人像免审）')
+    expect(normalizeVideoModelLabel('seedance-2.6', '团队专属电影版')).toBe('团队专属电影版')
+    expect(videoModelDisplayName('seedance-2.6-jm', { 'seedance-2.6-jm': 'Seedance 2.6 即梦版' })).toBe('Seedance 2.6')
   })
 })

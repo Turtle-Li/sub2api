@@ -99,17 +99,28 @@ export function studioAPI(route: number, signal: AbortSignal) {
     },
     async refreshPending(tasks: StudioTask[]) {
       const pending = [...new Set(tasks.filter(taskPending).map(task => task.job.id))]
+      if (!pending.length) return tasks
       const updated = new Map<string, StudioTask>()
+      let succeeded = 0
+      let lastError: unknown = null
       for (const id of pending) {
-        const job = (await apiClient.get<BatchImageJob>(`${base}/batches/${encodeURIComponent(id)}`, config)).data
-        const loaded = tasks.filter(task => task.job.id === id).map(task => task.item.custom_id)
-        for (let offset = 0; offset < loaded.length; offset += 100) {
-          const params = new URLSearchParams({ limit: '100' })
-          for (const customId of loaded.slice(offset, offset + 100)) params.append('custom_id', customId)
-          const page = (await apiClient.get<{ data: BatchImageItem[]; has_more: boolean }>(`${base}/batches/${encodeURIComponent(id)}/items`, { ...config, params })).data
-          for (const item of page.data) updated.set(taskId(job, item), { id: taskId(job, item), job, item })
+        if (signal.aborted) break
+        try {
+          const job = (await apiClient.get<BatchImageJob>(`${base}/batches/${encodeURIComponent(id)}`, config)).data
+          const loaded = tasks.filter(task => task.job.id === id).map(task => task.item.custom_id)
+          for (let offset = 0; offset < loaded.length; offset += 100) {
+            const params = new URLSearchParams({ limit: '100' })
+            for (const customId of loaded.slice(offset, offset + 100)) params.append('custom_id', customId)
+            const page = (await apiClient.get<{ data: BatchImageItem[]; has_more: boolean }>(`${base}/batches/${encodeURIComponent(id)}/items`, { ...config, params })).data
+            for (const item of page.data) updated.set(taskId(job, item), { id: taskId(job, item), job, item })
+          }
+          succeeded++
+        } catch (error) {
+          if (signal.aborted) throw error
+          lastError = error
         }
       }
+      if (!succeeded && lastError !== null) throw lastError
       return tasks.map(task => updated.get(task.id) || task)
     },
     async submit(body: BatchImageSubmitRequest, idempotencyKey: string, sessionUserId?: number) {

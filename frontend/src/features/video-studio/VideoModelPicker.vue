@@ -109,6 +109,14 @@
                       <strong>{{ optionPriceValue(item) }}</strong>
                       <small v-if="optionUnitRate(item) !== null">{{ optionUnitLabel(item) }}</small>
                     </span>
+                    <span
+                      v-if="optionPriceTierLine(item)"
+                      class="mp-card-price-tier"
+                      :class="{ 'is-ramp': optionQuoteCurve(item)?.kind === 'hybrid_ramp' }"
+                      data-test="vs-option-price-tier"
+                    >
+                      {{ optionPriceTierLine(item) }}
+                    </span>
                     <span v-if="optionComparison(item)" class="mp-card-price-sub">
                       <span :class="optionDiscount(item) ? 'mp-card-strike' : ''">{{ optionOfficialPriceText(item) }}</span>
                       <span v-if="optionDiscount(item)" class="mp-discount-pill">{{ optionDiscount(item) }}</span>
@@ -173,6 +181,21 @@
             <dt>本站报价</dt>
             <dd>{{ priceCapability(infoModel) }}</dd>
           </div>
+          <div v-if="infoMilestones.length" class="mp-spec-row">
+            <dt>档位速览</dt>
+            <dd class="mp-tier-milestones" data-test="vs-detail-milestones">
+              <span
+                v-for="m in infoMilestones"
+                :key="m.seconds"
+                class="mp-tier-chip"
+                :class="{ 'is-switch': m.isSwitch }"
+              >
+                <span>{{ m.seconds }}s</span>
+                <strong>{{ pointsFormat.format(m.amount) }}点</strong>
+                <em v-if="m.isSwitch">省</em>
+              </span>
+            </dd>
+          </div>
           <div v-if="infoComparison" class="mp-spec-row">
             <dt>官网参考</dt>
             <dd class="mp-spec-compare">
@@ -209,6 +232,7 @@ import {
   type VideoReferenceKind,
 } from './api'
 import {
+  analyzeVideoQuoteCurve,
   firstPricedSizeForModel,
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
@@ -217,7 +241,9 @@ import {
   isWanVideoModel,
   videoQuoteBaseAndStep,
   videoQuoteComparison,
+  videoQuoteSampleMilestones,
   videoQuoteUnitRate,
+  type VideoQuoteCurve,
 } from './quote'
 
 const props = defineProps<{
@@ -257,12 +283,12 @@ function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider' | 'family'>):
   if (model.family?.trim()) {
     const family = model.family.trim()
     const lower = family.toLowerCase()
-    return lower === 'seedance' ? '豆包 Seedance' : lower === 'kling' ? '可灵 Kling' : lower === 'happywan' ? '通义万相' : family
+    return lower === 'seedance' ? '即梦 Seedance' : lower === 'kling' ? '可灵 Kling' : lower === 'happywan' ? '通义万相' : family
   }
   const p = model.provider.trim().toLowerCase()
   const m = model.id.trim().toLowerCase()
   if (m.includes('kling') || p === 'kling') return '可灵 Kling'
-  if (m.includes('seedance') || m.includes('seedream') || p === 'cc') return '豆包 Seedance'
+  if (m.includes('seedance') || m.includes('seedream') || p === 'cc') return '即梦 Seedance'
   if (m.includes('wan') || p === 'wan') return '通义万相'
   if (m.includes('muse') || p === 'muse') return 'Muse'
   if (m.includes('minimax') || m.includes('h3') || p === 'h3' || p === 'goodput') return 'MiniMax'
@@ -306,6 +332,13 @@ const infoModel = computed(() => {
   return pool.find(i => i.id === infoId.value) ?? null
 })
 const infoComparison = computed(() => (infoModel.value ? optionComparison(infoModel.value) : null))
+const infoMilestones = computed(() => {
+  const m = infoModel.value
+  if (!m) return []
+  const curve = optionQuoteCurve(m)
+  if (!curve || (curve.kind !== 'base_plus_second' && curve.kind !== 'hybrid_ramp')) return []
+  return videoQuoteSampleMilestones(m, optionEffectiveSize(m), optionHasRefVideo(m), curve)
+})
 
 function setInfoBtnRef(id: string, el: unknown) {
   if (el instanceof HTMLElement) infoBtns.set(id, el)
@@ -517,12 +550,20 @@ function optionHasRefVideo(model: VideoModel): boolean {
   return Boolean(effectiveActiveModelId.value === model.id && props.hasReferenceVideo)
 }
 
+function optionQuoteCurve(model: VideoModel): VideoQuoteCurve | null {
+  if (resolvedQuoteState.value !== 'verified') return null
+  return analyzeVideoQuoteCurve(model, optionEffectiveSize(model), optionHasRefVideo(model))
+}
 function optionBaseAndStep(model: VideoModel) {
   if (resolvedQuoteState.value !== 'verified' || !isBasePlusSecondVideoModel(model)) return null
   return videoQuoteBaseAndStep(model, optionEffectiveSize(model), optionHasRefVideo(model))
 }
 function optionUnitRate(model: VideoModel): number | null {
   if (resolvedQuoteState.value !== 'verified') return null
+  const curve = optionQuoteCurve(model)
+  if (curve?.kind === 'base_plus_second') return curve.baseAmount
+  if (curve?.kind === 'hybrid_ramp') return curve.shortPerSecond
+  if (curve?.kind === 'per_request') return curve.amount
   const pair = optionBaseAndStep(model)
   if (pair) return pair.baseAmount
   const size = optionEffectiveSize(model)
@@ -531,8 +572,24 @@ function optionUnitRate(model: VideoModel): number | null {
 }
 function optionUnitLabel(model: VideoModel) {
   if (isAutomatic(model) || isPerRequestVideoModel(model)) return '点/次'
-  if (optionBaseAndStep(model)) return '点起'
+  const curve = optionQuoteCurve(model)
+  if (curve?.kind === 'base_plus_second' || optionBaseAndStep(model)) return '点起'
   return '点/秒'
+}
+function optionPriceTierLine(model: VideoModel): string {
+  const curve = optionQuoteCurve(model)
+  if (!curve) return ''
+  const tier = optionTierLabel(model)
+  const prefix = tier ? `${tier} · ` : ''
+  if (curve.kind === 'base_plus_second') {
+    return curve.stepAmount !== null
+      ? `${prefix}含${curve.minSeconds}s · +${pointsFormat.format(curve.stepAmount)}/s`
+      : `${prefix}含${curve.minSeconds}s起步`
+  }
+  if (curve.kind === 'hybrid_ramp') {
+    return `${prefix}≥${curve.switchAtSeconds}s起 +${pointsFormat.format(curve.longStepAmount)}/s`
+  }
+  return ''
 }
 function optionComparison(model: VideoModel) {
   if (resolvedQuoteState.value !== 'verified' || isWanVideoModel(model)) return null
@@ -567,11 +624,14 @@ function optionPriceValue(model: VideoModel) {
 function optionPriceMeta(model: VideoModel) {
   if (isAutomatic(model)) return '按次计费'
   if (isPerRequestVideoModel(model)) return '按次计费（4–30s 同价）'
-  const pair = optionBaseAndStep(model)
-  if (pair) {
-    return pair.stepAmount !== null
-      ? `含${pair.minSeconds}秒 · 续秒+${pointsFormat.format(pair.stepAmount)}点`
-      : `含${pair.minSeconds}秒起步`
+  const curve = optionQuoteCurve(model)
+  if (curve?.kind === 'base_plus_second') {
+    return curve.stepAmount !== null
+      ? `含${curve.minSeconds}秒 · 续秒+${pointsFormat.format(curve.stepAmount)}点`
+      : `含${curve.minSeconds}秒起步`
+  }
+  if (curve?.kind === 'hybrid_ramp') {
+    return `前段${pointsFormat.format(curve.shortPerSecond)}点/秒 · ≥${curve.switchAtSeconds}秒起续秒+${pointsFormat.format(curve.longStepAmount)}点/秒`
   }
   if (isAutoOptimalVideoModel(model)) return '自动择优'
   return '按秒计费'
@@ -585,12 +645,20 @@ function optionCapabilitySummary(model: VideoModel) {
     return parts.filter(Boolean).join(' · ')
   }
   switch (model.id) {
+    case 'seedance-2.6':
+      return `${durationBadge(model)} · 长片阶梯旗舰 · 越长越省`
+    case 'seedance-2.6-jm':
+      return `${durationBadge(model)} · 标准按秒 · 短片灵活`
+    case 'seedance-2.6-flash':
+      return `${durationBadge(model)} · 2.6 极速版 · 长片自动阶梯优惠`
     case 'seedance-2.5':
       return `${durationBadge(model)} · 旗舰满血 · 最高 1080P`
     case 'seedance-2.5-portrait':
-      return `${durationBadge(model)} · 真人照片/人脸不卡脸`
+      return `${durationBadge(model)} · 真人照片/人脸免审`
     case 'seedance-2.5-flash':
       return `${durationBadge(model)} · 极速高性价比 · 真人不卡脸`
+    case 'seedance-2.5-flash-nv':
+      return `${durationBadge(model)} · 轻量高速 · 不含参考视频`
     case 'seedance-2.0':
       return `${durationBadge(model)} · 经典 2.0 满血 · 真人不卡脸`
     case 'seedance-2.0-fast':
@@ -733,12 +801,15 @@ function priceCapability(model: VideoModel) {
     if (resolvedQuoteState.value === 'unavailable') return '暂时无法核对报价，请刷新后确认'
     return '未下发有效报价'
   }
-  const pair = optionBaseAndStep(model)
+  const curve = optionQuoteCurve(model)
   const tier = optionTierLabel(model)
-  if (pair) {
-    const stepText = pair.stepAmount !== null ? `，超出每秒 +${pointsFormat.format(pair.stepAmount)} 点` : ''
-    const scope = tier ? `${tier}，` : ''
-    return `起步 ${pointsFormat.format(pair.baseAmount)} 点（含 ${pair.minSeconds} 秒）${stepText}（${scope}越长单秒越划算，按确认总价结算）`
+  const scope = tier ? `${tier}，` : ''
+  if (curve?.kind === 'base_plus_second') {
+    const stepText = curve.stepAmount !== null ? `，超出每秒 +${pointsFormat.format(curve.stepAmount)} 点` : ''
+    return `起步 ${pointsFormat.format(curve.baseAmount)} 点（含 ${curve.minSeconds} 秒）${stepText}（${scope}越长单秒越划算，按确认总价结算）`
+  }
+  if (curve?.kind === 'hybrid_ramp') {
+    return `${scope}≤${curve.switchAtSeconds - 1} 秒按 ${pointsFormat.format(curve.shortPerSecond)} 点/秒，≥${curve.switchAtSeconds} 秒起享长片阶梯（${curve.switchAtSeconds} 秒 ${pointsFormat.format(curve.switchAmount)} 点，后续每秒仅 +${pointsFormat.format(curve.longStepAmount)} 点）`
   }
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`

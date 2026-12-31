@@ -130,10 +130,15 @@
                 }}<span class="font-sans text-[11px] font-normal text-gray-400 dark:text-zinc-500">{{ t('modelCatalog.video.perSecond') }}</span>
                 <span class="ml-1.5 font-sans text-[10.5px] font-normal text-emerald-700 dark:text-emerald-300">
                   ({{
-                    t('modelCatalog.video.hybridRampHint', {
-                      base: formatCatalogMoney(tier.base_price, model.currency),
-                      step: formatCatalogMoney(tier.step_price, model.currency),
-                    })
+                    tierSwitchSeconds(model, tier) !== null
+                      ? t('modelCatalog.video.hybridRampSwitchHint', {
+                          seconds: tierSwitchSeconds(model, tier),
+                          step: formatCatalogMoney(tier.step_price, model.currency),
+                        })
+                      : t('modelCatalog.video.hybridRampHint', {
+                          base: formatCatalogMoney(tier.base_price, model.currency),
+                          step: formatCatalogMoney(tier.step_price, model.currency),
+                        })
                   }})
                 </span>
               </template>
@@ -290,6 +295,7 @@ import {
   estimateVideoTierCost,
   formatCatalogMoney,
   getVendorMeta,
+  hybridRampSwitchSeconds,
   isDigitalHumanCatalogModel,
   safeOfficialHref,
   vendorLabel,
@@ -326,6 +332,10 @@ const chosenSecByModel = reactive<Record<string, number>>({})
 
 function selectTier(modelId: string, label: string) {
   chosenTierByModel[modelId] = label
+}
+
+function tierSwitchSeconds(model: PublicVideoModel, tier: PublicVideoPriceTier): number | null {
+  return hybridRampSwitchSeconds(tier, model.min_seconds, model.max_seconds)
 }
 
 function selectDuration(modelId: string, seconds: number) {

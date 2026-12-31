@@ -65,7 +65,14 @@ function withoutDenied(history: GalleryHistory, denied: ReadonlySet<string>) {
   return { ...history, tasks: history.tasks.filter(task => !denied.has(task.job.id)), continuations: history.continuations.filter(item => !denied.has(item.job.id)) }
 }
 
-export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters: GalleryFilters, refresh: number, onPollError: (error: unknown) => void) {
+export function useGalleryHistory(
+  api: HistoryAPI,
+  signal: AbortSignal,
+  filters: GalleryFilters,
+  refresh: number,
+  onPollError: (error: unknown) => void,
+  onPollSuccess?: () => void,
+) {
   const [state, setState] = useState(() => emptyHistory(filters))
   const latest = useRef(state)
   const request = useRef<symbol | null>(null)
@@ -210,25 +217,69 @@ export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters:
   const hasPending = tasks.some(taskPending)
   useEffect(() => {
     if (!hasPending) return
+    const BASE_POLL_MS = 6000
+    const MAX_BACKOFF_MS = 30000
     let active = true
-    let timer: ReturnType<typeof setTimeout>
+    let inFlight = false
+    let consecutiveErrors = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    function scheduleNext() {
+      clearTimeout(timer)
+      timer = undefined
+      if (!active || signal.aborted || document.visibilityState !== 'visible') return
+      const delay = consecutiveErrors > 0
+        ? Math.min(BASE_POLL_MS * 2 ** consecutiveErrors, MAX_BACKOFF_MS)
+        : BASE_POLL_MS
+      timer = setTimeout(() => void poll(), delay)
+    }
+
     async function poll() {
-      const version = revision.current
+      if (!active || signal.aborted || inFlight || document.visibilityState !== 'visible') return
+      const scopeFilters = latest.current.filters
+      const pendingTargets = visibleTasks(latest.current)
+      if (!pendingTargets.some(taskPending)) return
+      inFlight = true
       try {
-        const updates = await api.refreshPending(visibleTasks(latest.current))
-        if (active && !signal.aborted && version === revision.current && latest.current.phase !== 'reading') {
+        const updates = await api.refreshPending(pendingTargets)
+        if (active && !signal.aborted && latest.current.filters === scopeFilters && latest.current.phase !== 'reading') {
+          consecutiveErrors = 0
           const byId = new Map(updates.map(task => [task.id, task]))
           publish({ ...latest.current, tasks: latest.current.tasks.map(task => byId.get(task.id) ?? task) })
+          onPollSuccess?.()
         }
       } catch (error) {
-        if (active && !signal.aborted && version === revision.current) onPollError(error)
+        if (active && !signal.aborted && latest.current.filters === scopeFilters) {
+          consecutiveErrors = Math.min(consecutiveErrors + 1, 3)
+          onPollError(error)
+        }
       } finally {
-        if (active && !signal.aborted) timer = setTimeout(() => void poll(), 6000)
+        inFlight = false
+        scheduleNext()
       }
     }
-    timer = setTimeout(() => void poll(), 6000)
-    return () => { active = false; clearTimeout(timer) }
-  }, [api, hasPending, onPollError, publish, signal])
+
+    function handleVisibility() {
+      if (!active || signal.aborted) return
+      if (document.visibilityState !== 'visible') {
+        clearTimeout(timer)
+        timer = undefined
+      } else {
+        consecutiveErrors = 0
+        clearTimeout(timer)
+        timer = undefined
+        void poll()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility)
+    scheduleNext()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [api, hasPending, onPollError, onPollSuccess, publish, signal])
 
   const updateJob = (job: BatchImageJob) => {
     revision.current++

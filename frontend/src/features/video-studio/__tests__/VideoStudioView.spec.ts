@@ -808,20 +808,27 @@ describe('收费意图与恢复', () => {
 })
 
 describe('作品、跟踪、取片与移动端', () => {
-  it('卡片不显示编号，详情保留完整原任务 ID，查询仍使用原 ID', async () => {
+  it('卡片不显示编号，详情保留完整原任务 ID；进行中自动同步，待核实保留原 ID 手动核对', async () => {
+    vi.useFakeTimers()
     const ids = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002']
-    video.list.mockResolvedValue({ items: ids.map(taskId => job({ id: taskId })) })
+    video.list.mockResolvedValue({ items: [job({ id: ids[0], status: 'queued' }), job({ id: ids[1], status: 'uncertain' })] })
     mountPage(); await flushPromises()
     expect(current!.findAll('.vs-card-head code')).toHaveLength(0)
     expect(current!.findAll('.vs-card-stage')).toHaveLength(2)
+    expect(current!.findAll('.vs-card')[0].find('.vs-sync-tag').exists()).toBe(true)
+    expect(current!.findAll('.vs-card')[0].find('.vs-query-button').exists()).toBe(false)
     for (const [index, taskId] of ids.entries()) {
       expect(current!.findAll('.vs-card')[index].text()).not.toContain(taskId)
       await current!.findAll('.vs-card')[index].get('.vs-details-button').trigger('click')
       expect(get('.vs-job-id code').text()).toBe(taskId)
       await get('[aria-label="关闭详情"]').trigger('click'); await flushPromises()
     }
-    await current!.findAll('.vs-card')[0].get('.vs-query-button').trigger('click')
-    expect(video.get).toHaveBeenCalledWith(ids[0], expect.any(AbortSignal)); expect(video.create).not.toHaveBeenCalled()
+    // 队列中任务由后台自动按原 ID 轮询
+    await vi.advanceTimersByTimeAsync(5000); await flushPromises()
+    expect(video.get).toHaveBeenCalledWith(ids[0], expect.any(AbortSignal))
+    // 状态待核实任务保留手动「核对原任务」按钮并按原 ID 查询
+    await current!.findAll('.vs-card')[1].get('.vs-query-button').trigger('click'); await flushPromises()
+    expect(video.get).toHaveBeenCalledWith(ids[1], expect.any(AbortSignal)); expect(video.create).not.toHaveBeenCalled()
   })
   it('完成、运行、排队分别提供对勾、动态菱形和空心圆的状态图形挂载点', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed' }), job({ id: `${id}-running`, status: 'running' }), job({ id: `${id}-queued`, status: 'queued' })] })
@@ -868,16 +875,41 @@ describe('作品、跟踪、取片与移动端', () => {
     expect(current!.text()).not.toContain('管理生视频 Key')
     expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(video.list).toHaveBeenCalledTimes(3)
   })
-  it('只读当前选中的任务；隐藏时中止在途查询，恢复只查原任务，登出后全部停止', async () => {
-    vi.useFakeTimers(); video.list.mockResolvedValue({ items: [job(), job({ id: 'another' })] })
-    mountPage(); await flushPromises(); await vi.advanceTimersByTimeAsync(15_000); expect(video.get).not.toHaveBeenCalled()
-    await click('查询状态'); expect(video.get.mock.calls.map(c => c[0])).toEqual([id]); video.get.mockImplementationOnce(() => new Promise(() => {}))
-    await vi.advanceTimersByTimeAsync(6000); const signal = video.get.mock.calls[1][1] as AbortSignal
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); expect(signal.aborted).toBe(true)
-    await vi.advanceTimersByTimeAsync(24_000); expect(video.get).toHaveBeenCalledTimes(2)
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange')); await flushPromises()
-    expect(video.get.mock.calls.map(c => c[0])).toEqual([id, id, id]); auth.user = null; await nextTick(); await vi.advanceTimersByTimeAsync(24_000)
-    expect(video.get).toHaveBeenCalledTimes(3); expect(video.list.mock.calls[0][1].aborted).toBe(true); expect(video.content).not.toHaveBeenCalled()
+  it('自动后台同步全部进行中任务；单次波动退避重试，隐藏中止、恢复即刷、登出全停', async () => {
+    vi.useFakeTimers()
+    video.list.mockResolvedValue({ items: [job({ status: 'running' }), job({ id: 'another', status: 'queued' })] })
+    mountPage(); await flushPromises()
+    // 浮岛展示多任务自动同步总览（脱离文档流零位移）
+    expect(get('.vs-follow').text()).toContain('2 个视频生成中')
+    // 5 秒后自动并行同步两个活跃任务，无需手动点击
+    video.get.mockResolvedValueOnce(job({ status: 'running' })).mockResolvedValueOnce(job({ id: 'another', status: 'completed' }))
+    await vi.advanceTimersByTimeAsync(5000); await flushPromises()
+    expect(video.get.mock.calls.map(c => c[0])).toEqual([id, 'another'])
+    // 第二个已完成，后续仅继续同步未完成的第一个；即使单次 503 波动也会自动退避重试而不永久停摆
+    video.get.mockRejectedValueOnce({ status: 503 })
+    await vi.advanceTimersByTimeAsync(5000); await flushPromises()
+    expect(video.get).toHaveBeenCalledTimes(3)
+    expect(get('.vs-follow').text()).toContain('自动重试')
+    // 退避 10 秒后发起在途请求，隐藏页面时立即中止，期间不再继续轮询
+    video.get.mockImplementationOnce(() => new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(10_000)
+    const inflightSignal = video.get.mock.calls[3][1] as AbortSignal
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(inflightSignal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(video.get).toHaveBeenCalledTimes(4)
+    // 切回前台立即补刷一次，恢复成功后清除波动提示
+    video.get.mockResolvedValueOnce(job({ status: 'running' }))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange')); await flushPromises()
+    expect(video.get).toHaveBeenCalledTimes(5)
+    expect(get('.vs-follow').text()).not.toContain('自动重试')
+    // 登出后立刻停止全部轮询且绝不自动拉取视频 Blob
+    auth.user = null; await nextTick(); await vi.advanceTimersByTimeAsync(30_000)
+    expect(video.get).toHaveBeenCalledTimes(5)
+    expect(video.list.mock.calls[0][1].aborted).toBe(true)
+    expect(video.content).not.toHaveBeenCalled()
   })
   it('桌面只在明确打开后取一次 Blob；按需审片解码失败可下载，收起释放并还焦', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed', billing_review: true })] }); video.content.mockResolvedValue(new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0])], { type: 'video/mp4' }))

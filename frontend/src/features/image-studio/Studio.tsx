@@ -194,6 +194,13 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
   const [batchMode, setBatchMode] = useState(false)
   const [filter, setFilter] = useState<GalleryFilter>('all')
   const [notice, setNotice] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [syncDockDismissed, setSyncDockDismissed] = useState(false)
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 4500)
+    return () => clearTimeout(timer)
+  }, [notice])
   useEffect(() => {
     const query = window.matchMedia?.('(max-width: 760px)')
     if (!query) return
@@ -337,9 +344,14 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
   const expiredHistory = filter === 'expired'
   const filterOptions = parent ? galleryFilters.filter(([value]) => value !== 'expired') : galleryFilters
   const filters = useMemo<GalleryFilters>(() => ({ status: filter === 'all' && !rootBatch ? 'current' : filter, search: query, root: rootBatch }), [filter, query, rootBatch])
-  const onPollError = useCallback((error: unknown) => setError(errorMessage(error)), [])
-  const history = useGalleryHistory(api.client, api.controller.signal, filters, refresh, onPollError)
+  const onPollError = useCallback((error: unknown) => setPollError(errorMessage(error)), [])
+  const onPollSuccess = useCallback(() => setPollError(''), [])
+  const history = useGalleryHistory(api.client, api.controller.signal, filters, refresh, onPollError, onPollSuccess)
   const { tasks } = history
+  const pendingCount = useMemo(() => tasks.filter(taskPending).length, [tasks])
+  useEffect(() => {
+    if (pendingCount === 0) setSyncDockDismissed(false)
+  }, [pendingCount])
   const [busy, setBusy] = useState(false)
   const attempt = useRef<{ body: string; key: string } | null>(null)
   const continuation = useEditContinuation({
@@ -376,7 +388,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
     return () => { window.removeEventListener('focus', revalidate); document.removeEventListener('visibilitychange', revalidate) }
   }, [])
   useEffect(() => () => api.controller.abort(), [api])
-  const refreshGallery = () => { setError(''); setRefresh(value => value + 1) }
+  const refreshGallery = () => { setError(''); setPollError(''); setRefresh(value => value + 1) }
   async function cancel(task: StudioTask) {
     const job = await api.client.cancel(task)
     if (api.controller.signal.aborted) return
@@ -540,6 +552,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
         setPrompt(current => current === prompt ? '' : current)
       }
       if (mobile) composer.current?.close()
+      setSyncDockDismissed(false)
       setNotice(`已提交 ${submitted.item_count || preparedItems.length} 张图片任务，生成结果会自动更新。`)
       setRefresh(value => value + 1)
     }
@@ -764,8 +777,6 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
       </div>
       <input ref={searchInput} className={`studio-gallery-search${searchOpen ? ' is-open' : ''}`} type="search" aria-label="搜索图片任务" placeholder="搜索提示词或模型" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !search) { setSearchOpen(false); event.currentTarget.closest('.studio-toolbar')?.querySelector<HTMLButtonElement>('.studio-search-toggle')?.focus() } }} />
     </div>
-    {notice && <p className="studio-notice" role="status">{notice}</p>}
-    {error && <div className="studio-error" role="alert">{error}</div>}
     {showInitialLoading ? <div className="studio-gallery-start-loading" role="status"><span className="sr-only">正在读取作品…</span><GallerySkeleton /></div> : galleryCards || (searching
       ? <div className="studio-empty" role="status">正在搜索作品…</div>
       : galleryReadError || nextPageKey ? null
@@ -806,6 +817,34 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
     />}
     </section>
     <button className="studio-mobile-create" onClick={() => { composer.current?.showModal(); composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus() }}><span>{parent ? '继续修改这张图' : '描述想要的画面…'}</span><strong>展开 ↑</strong></button>
+    {(notice || error || pollError || (pendingCount > 0 && !syncDockDismissed)) && (
+      <div className="studio-toast-stack" aria-live="polite">
+        {(error || pollError) && (
+          <div className="studio-error studio-toast-item" role="alert">
+            <span className="studio-toast-dot is-error" aria-hidden="true" />
+            <div className="studio-toast-copy">{error || `${pollError} · 系统将自动重试`}</div>
+            <button type="button" className="studio-toast-close" aria-label="关闭提示" onClick={() => { setError(''); setPollError('') }}>×</button>
+          </div>
+        )}
+        {notice && (
+          <div className="studio-notice studio-toast-item" role="status">
+            <span className="studio-toast-dot" aria-hidden="true" />
+            <div className="studio-toast-copy">{notice}</div>
+            <button type="button" className="studio-toast-close" aria-label="关闭提示" onClick={() => setNotice('')}>×</button>
+          </div>
+        )}
+        {pendingCount > 0 && !syncDockDismissed && (
+          <div className="studio-sync-dock studio-toast-item" role="status">
+            <span className="studio-toast-dot is-live" aria-hidden="true" />
+            <div className="studio-toast-copy">
+              <strong>{pendingCount} 张图片生成中</strong>
+              <span> · 自动同步中，无需手动刷新</span>
+            </div>
+            <button type="button" className="studio-toast-close" aria-label="隐藏进度提示" onClick={() => setSyncDockDismissed(true)}>×</button>
+          </div>
+        )}
+      </div>
+    )}
     {selectedDetail && <DetailModal key={selectedDetail.id} task={selectedDetail} api={api.client} onVideo={directoryCurrent && currentDetail ? onVideo : undefined} onCanvas={directoryCurrent && currentDetail ? onCanvas : undefined} onToolsTarget={directoryCurrent && currentDetail ? onToolsTarget : undefined} onSaveAsset={directoryCurrent && currentDetail ? onSaveAsset : undefined} onPublishGallery={directoryCurrent && currentDetail ? onPublishGallery : undefined} cancel={cancel} close={() => setDetail(null)} edit={(index, image) => void edit(selectedDetail, index, image)} />}
   </div>
 }

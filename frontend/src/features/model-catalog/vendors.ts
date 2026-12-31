@@ -106,15 +106,48 @@ export function isDigitalHumanCatalogModel(model: Pick<PublicVideoModel, 'id' | 
   return digitalHumanOrderIndex(model.id || '') !== 999
 }
 
+export function hybridRampSwitchSeconds(
+  tier: Pick<PublicVideoPriceTier, 'price_per_second' | 'base_seconds' | 'base_price' | 'step_price'> | null | undefined,
+  minSeconds?: number,
+  maxSeconds?: number,
+): number | null {
+  if (!tier) return null
+  const perSec = tier.price_per_second
+  const basePrice = tier.base_price
+  const stepPrice = tier.step_price
+  if (
+    perSec == null || !Number.isFinite(perSec) || perSec <= 0 ||
+    basePrice == null || !Number.isFinite(basePrice) || basePrice <= 0 ||
+    stepPrice == null || !Number.isFinite(stepPrice) || stepPrice < 0 ||
+    perSec <= stepPrice + 1e-8
+  ) {
+    return null
+  }
+  const baseSec = tier.base_seconds ?? minSeconds ?? 4
+  const start = Math.max(1, minSeconds ?? baseSec)
+  const end = Math.max(start, maxSeconds ?? 180)
+  for (let s = start; s <= end; s++) {
+    const linear = perSec * s
+    const ramp = basePrice + Math.max(0, s - baseSec) * stepPrice
+    if (ramp < linear - 1e-6) return s
+  }
+  return null
+}
+
 export function videoDurationPresets(model: PublicVideoModel): number[] {
   const min = model.min_seconds || 5
   const max = model.max_seconds || min
   const def = model.default_seconds || min
   if (min >= max) return [min]
+  const switchSec = model.tiers
+    .map((t) => hybridRampSwitchSeconds(t, min, max))
+    .find((s): s is number => s !== null && s > min && s < max)
   const preferred =
     isDigitalHumanCatalogModel(model) || max >= 120
       ? [def, 30, 60, 120, min, max]
-      : [min, def, 5, 10, 15, max]
+      : switchSec !== undefined
+        ? [min, switchSec, max, def, 10, 15]
+        : [min, def, 5, 10, 15, max]
   const picked: number[] = []
   for (const sec of preferred) {
     if (sec >= min && sec <= max && !picked.includes(sec)) {

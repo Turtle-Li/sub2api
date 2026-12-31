@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -334,11 +335,51 @@ func isVideoStudioCatalogueModel(id string) bool {
 	return slices.Contains(studioCatalogue(), id)
 }
 
+var seedanceDisplayIdentity = regexp.MustCompile(`^seedance-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$`)
+
+// normalizeCCVideoDisplayLabel projects legacy auto-generated registry labels
+// (e.g. "Seedance 2.6 即梦版", "Seedance 2.5 flash-nv", "Seedance 2.6") onto the
+// unified official-style naming without mutating persisted specs or SpecSHA256.
+func normalizeCCVideoDisplayLabel(id, rawLabel string) string {
+	trimmedID := strings.ToLower(strings.TrimSpace(id))
+	label := strings.TrimSpace(rawLabel)
+	parts := seedanceDisplayIdentity.FindStringSubmatch(trimmedID)
+	if parts == nil {
+		return label
+	}
+	ver, variant := parts[1], parts[2]
+	switch {
+	case trimmedID == "seedance-2.6":
+		if label == "" || strings.EqualFold(label, trimmedID) || label == "Seedance 2.6" {
+			return "Seedance 2.6 Pro"
+		}
+	case variant == "jm":
+		if label == "" || strings.EqualFold(label, trimmedID) ||
+			label == fmt.Sprintf("Seedance %s 即梦版", ver) ||
+			label == fmt.Sprintf("Seedance %s（即梦版）", ver) ||
+			label == fmt.Sprintf("Seedance %s jm", ver) {
+			return fmt.Sprintf("Seedance %s", ver)
+		}
+	case variant == "flash-nv":
+		if label == "" || strings.EqualFold(label, trimmedID) ||
+			label == fmt.Sprintf("Seedance %s flash-nv", ver) {
+			return fmt.Sprintf("Seedance %s Flash Lite", ver)
+		}
+	case variant == "portrait":
+		if label == "" || strings.EqualFold(label, trimmedID) ||
+			label == fmt.Sprintf("Seedance %s（真人人脸免审）", ver) ||
+			label == fmt.Sprintf("Seedance %s 人像版", ver) {
+			return fmt.Sprintf("Seedance %s Portrait（人像免审）", ver)
+		}
+	}
+	return label
+}
+
 func studioModel(id string) VideoStudioModel { return currentRegistry().studioModel(id) }
 func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
 	if spec, ok := registry.models[id]; ok {
-		m.Label = spec.Label
+		m.Label = normalizeCCVideoDisplayLabel(id, spec.Label)
 		m.Provider = "cc"
 		m.Family, m.DisplayPriority = spec.Family, spec.DisplayPriority
 		// Project old and new priority ranges onto the same display scale.

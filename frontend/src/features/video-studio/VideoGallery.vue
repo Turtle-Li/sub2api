@@ -4,11 +4,34 @@
       <strong>尚未确认的提交 · 请勿重发</strong><p>原任务号已保留。查询只读取状态，不会再次生成。</p>
       <div v-for="id in outstanding" :key="id" class="vs-lookup-row"><code>{{ id }}</code><button type="button" class="vs-button" :disabled="checking && tracked === id" @click="lookup(id)">查询原任务</button></div>
     </div>
-    <div v-if="tracked" ref="trackingPanel" class="vs-follow" tabindex="-1" aria-live="polite">
-      <div role="status"><strong>{{ auto ? '正在跟踪' : '原任务' }}</strong><span> · {{ trackedJob ? jobStatusLabel(trackedJob) : '核对提交结果' }}</span>
-        <code>{{ tracked }}</code><p v-if="checkError" class="vs-error">{{ checkError }}</p><p v-else-if="trackedJob?.phase === 'delivery_delayed' && trackedJob.message" class="vs-billing">{{ trackedJob.message }}</p></div>
-      <button type="button" class="vs-text" :disabled="checking" @click="readTracked">{{ checking ? '查询中…' : '更新状态' }}</button>
-      <button type="button" class="vs-icon" aria-label="关闭任务跟踪" @click="stopTracking"><Icon name="x" size="xs" aria-hidden="true" /></button>
+    <div
+      v-if="showFollowDock"
+      ref="trackingPanel"
+      class="vs-follow"
+      :data-state="followState"
+      tabindex="-1"
+      aria-live="polite"
+    >
+      <span class="vs-follow-dot" aria-hidden="true" />
+      <div class="vs-follow-body" role="status" @click="scrollToTrackedCard">
+        <div class="vs-follow-head">
+          <strong>{{ followHeading }}</strong>
+          <span v-if="followSubtitle"> · {{ followSubtitle }}</span>
+        </div>
+        <p v-if="checkError" class="vs-error">{{ checkError }}</p>
+        <p v-else-if="followFocusJob?.phase === 'delivery_delayed' && followFocusJob.message" class="vs-billing">{{ followFocusJob.message }}</p>
+        <p v-else-if="followCaption" class="vs-follow-caption" :title="followFocusJob?.id || tracked">{{ followCaption }}</p>
+      </div>
+      <div class="vs-follow-actions">
+        <button
+          v-if="showFollowRetry"
+          type="button"
+          class="vs-text"
+          :disabled="checking"
+          @click="retryTrackingNow"
+        >{{ checking ? '同步中…' : '立即重试' }}</button>
+        <button type="button" class="vs-icon" aria-label="关闭任务跟踪" @click="dismissFollowDock"><Icon name="x" size="xs" aria-hidden="true" /></button>
+      </div>
     </div>
     <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" :save-asset-enabled="saveAssetEnabled" :publish-gallery-enabled="publishGalleryEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @extend-frame="(job, file, label, opener) => emit('extendFrame', job, file, label, opener)" @canvas="job => emit('canvas', job)" @save-asset="job => emit('saveAsset', job)" @publish-gallery="job => emit('publishGallery', job)" />
     <div class="vs-gallery-head wb-gallery-head">
@@ -86,7 +109,8 @@
               </button>
               <button v-if="job.status === 'completed'" type="button" class="vs-icon" aria-label="下载" title="下载" @click.stop="delivery?.open(job, 'download', $event.currentTarget as HTMLElement)"><Icon name="download" size="xs" aria-hidden="true" /></button>
               <button type="button" class="vs-icon vs-details-button" aria-label="详情" title="详情" @click.stop="delivery?.open(job, 'details', $event.currentTarget as HTMLElement)"><Icon name="infoCircle" size="xs" aria-hidden="true" /></button>
-              <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' || isDeliveryDelayedJob(job) ? '核对原任务' : '查询状态' }}</button>
+              <button v-if="(job.status === 'uncertain' || isDeliveryDelayedJob(job)) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">核对原任务</button>
+              <span v-else-if="['submitting', 'queued', 'running'].includes(job.status) && !isLocalInFlight(job.id)" class="vs-sync-tag" title="系统正在后台自动同步进度，无需手动刷新"><i aria-hidden="true" />自动同步</span>
               <span v-else-if="isLocalInFlight(job.id)" class="vs-inflight-tag">等待确认</span>
             </div>
           </div>
@@ -314,11 +338,19 @@ function playFlipLayout() {
     clearStyles()
   }
 }
+const POLL_BASE_MS = 5000
+const POLL_DELAYED_MS = 12000
+const POLL_MAX_BACKOFF_MS = 30000
+const POLL_BATCH_LIMIT = 6
+const POLL_CONCURRENCY = 2
+const FOLLOW_AUTOCLOSE_MS = 6000
+
 const tracked = ref('')
 const trackedJob = computed(() => jobs.value.find(j => j.id === tracked.value))
-const auto = ref(false)
+const followDismissed = ref(false)
 const checking = ref(false)
 const checkError = ref('')
+const checkErrorIsFatal = ref(false)
 const galleryHeading = ref<HTMLElement>()
 const trackingPanel = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof VideoDelivery>>()
@@ -327,7 +359,8 @@ let scopeController = new AbortController()
 let loadSeq = 0
 let lookupController: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
-const pending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status) && !isDeliveryDelayedJob(j)
+let autoCloseTimer: ReturnType<typeof setTimeout> | undefined
+let consecutivePollErrors = 0
 const localPendingIds = ref<string[]>([])
 const hasLocalPending = (id: string) => localPendingIds.value.includes(id)
 const addLocalPending = (id: string) => {
@@ -337,6 +370,37 @@ const removeLocalPending = (id: string) => {
   if (localPendingIds.value.includes(id)) localPendingIds.value = localPendingIds.value.filter(item => item !== id)
 }
 const isLocalInFlight = (id: string) => props.inFlightIds.includes(id) && hasLocalPending(id)
+const isRegularPending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status) && !isDeliveryDelayedJob(j)
+const shouldAutoPoll = (j: VideoJob) => !isLocalInFlight(j.id) && (isRegularPending(j) || isDeliveryDelayedJob(j))
+const activeJobs = computed(() => jobs.value.filter(shouldAutoPoll))
+const followFocusJob = computed(() => trackedJob.value || activeJobs.value[0])
+const showFollowDock = computed(() => !followDismissed.value && (Boolean(tracked.value) || activeJobs.value.length > 0))
+const followState = computed<VideoJob['status']>(() => {
+  if (activeJobs.value.length > 1) return 'running'
+  if (followFocusJob.value) return jobStatusState(followFocusJob.value)
+  return tracked.value ? 'uncertain' : 'running'
+})
+const followHeading = computed(() => {
+  if (activeJobs.value.length > 1) return `${activeJobs.value.length} 个视频生成中`
+  if (followFocusJob.value) return jobStatusLabel(followFocusJob.value)
+  return '原任务'
+})
+const followSubtitle = computed(() => {
+  if (activeJobs.value.length > 1) return '自动同步中'
+  const focus = followFocusJob.value
+  if (!focus) return '核对提交结果'
+  if (shouldAutoPoll(focus)) return '自动同步中'
+  return modelLabel(focus.model)
+})
+const followCaption = computed(() => {
+  const focus = followFocusJob.value
+  if (!focus) return tracked.value
+  if (activeJobs.value.length > 1) return `正在后台同步 ${modelLabel(focus.model)} 等任务，无需手动刷新`
+  if (shouldAutoPoll(focus)) return `${modelLabel(focus.model)} · 完成后将自动展示`
+  if (focus.status === 'completed') return '视频已生成，点击可定位至作品卡片'
+  return focus.id
+})
+const showFollowRetry = computed(() => Boolean(checkError.value) || (Boolean(tracked.value) && (!trackedJob.value || trackedJob.value.status === 'uncertain')))
 const changes = new Map<string, number>()
 let revision = 0
 function put(job: VideoJob) {
@@ -482,42 +546,157 @@ async function load(more = false) {
   }
 }
 function cancelRead() {
-  clearTimeout(timer); lookupController?.abort(); lookupController = undefined; checking.value = false
+  clearTimeout(timer); timer = undefined
+  lookupController?.abort(); lookupController = undefined
+  checking.value = false
 }
-function stopTracking() { cancelRead(); tracked.value = ''; auto.value = false; checkError.value = '' }
-function schedule() {
-  clearTimeout(timer)
-  if (auto.value && tracked.value && document.visibilityState === 'visible') timer = setTimeout(readTracked, 6000)
+function clearAutoClose() {
+  clearTimeout(autoCloseTimer); autoCloseTimer = undefined
 }
-async function readTracked() {
+function dismissFollowDock() {
+  clearAutoClose()
+  followDismissed.value = true
+  // Closing the toast never halts background status synchronization for active jobs.
+  if (!activeJobs.value.length) {
+    tracked.value = ''
+    checkError.value = ''
+    checkErrorIsFatal.value = false
+  }
+}
+function stopAllPolling() {
+  clearAutoClose()
   cancelRead()
-  const id = tracked.value
-  if (!id || document.visibilityState !== 'visible' || lifetime.signal.aborted) return
-  const controller = new AbortController(); lookupController = controller
-  checking.value = true; checkError.value = ''
-  try {
-    const job = await videoStudio.get(id, controller.signal)
-    if (controller.signal.aborted) return
-    if (job.id !== id) throw new Error('原任务号不匹配')
-    const existing = jobs.value.find(j => j.id === job.id)
-    const wasLocal = hasLocalPending(job.id)
-    const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal })
-    removeLocalPending(job.id)
-    put(merged); emit('resolved', merged); if (merged.status === 'completed') cloudRefreshKey.value += 1; auto.value = pending(merged); schedule()
-  } catch (e) {
-    if (!controller.signal.aborted) {
-      const error = e as { status?: number; response?: { status?: number } } | null
-      checkError.value = (error?.status || error?.response?.status) === 404 ? '暂未找到原任务，请保留任务号稍后核对，不要重复生成。' : '无法读取原任务，请稍后再查询。不会重新提交。'
-      auto.value = false
+  tracked.value = ''
+  checkError.value = ''
+  checkErrorIsFatal.value = false
+  consecutivePollErrors = 0
+}
+function collectPollIds(priorityId?: string): string[] {
+  const ids: string[] = []
+  const push = (id: string) => {
+    if (!id || ids.includes(id)) return
+    ids.push(id)
+  }
+  if (priorityId) push(priorityId)
+  if (tracked.value && !checkErrorIsFatal.value) {
+    const tj = trackedJob.value
+    if (!tj || shouldAutoPoll(tj)) push(tracked.value)
+  }
+  for (const job of activeJobs.value) {
+    push(job.id)
+    if (ids.length >= POLL_BATCH_LIMIT) break
+  }
+  return ids
+}
+function nextPollDelay(): number {
+  const hasRegular = activeJobs.value.some(isRegularPending)
+  const base = hasRegular ? POLL_BASE_MS : POLL_DELAYED_MS
+  if (consecutivePollErrors <= 0) return base
+  return Math.min(base * 2 ** consecutivePollErrors, POLL_MAX_BACKOFF_MS)
+}
+function schedulePoll(delay?: number) {
+  clearTimeout(timer); timer = undefined
+  if (lifetime.signal.aborted || document.visibilityState !== 'visible') return
+  const targets = collectPollIds()
+  if (!targets.length) return
+  timer = setTimeout(() => { void pollJobs() }, delay ?? nextPollDelay())
+}
+function scheduleFollowAutoCloseIfDone() {
+  clearAutoClose()
+  if (activeJobs.value.length > 0 || !tracked.value) return
+  if (trackedJob.value?.status === 'completed') {
+    autoCloseTimer = setTimeout(() => {
+      if (activeJobs.value.length === 0 && trackedJob.value?.status === 'completed') {
+        tracked.value = ''
+      }
+    }, FOLLOW_AUTOCLOSE_MS)
+  }
+}
+async function pollJobs(priorityId?: string) {
+  cancelRead()
+  if (document.visibilityState !== 'visible' || lifetime.signal.aborted) return
+  const targets = collectPollIds(priorityId)
+  if (!targets.length) {
+    scheduleFollowAutoCloseIfDone()
+    return
+  }
+  const controller = new AbortController()
+  lookupController = controller
+  checking.value = true
+  let anySuccess = false
+  let lastError: unknown = null
+  let nextIndex = 0
+  const worker = async () => {
+    while (nextIndex < targets.length) {
+      if (controller.signal.aborted || lifetime.signal.aborted) return
+      const id = targets[nextIndex++]
+      try {
+        const job = await videoStudio.get(id, controller.signal)
+        if (controller.signal.aborted || lifetime.signal.aborted) return
+        if (job.id !== id) throw new Error('原任务号不匹配')
+        const existing = jobs.value.find(j => j.id === job.id)
+        const wasCompleted = existing?.status === 'completed'
+        const wasLocal = hasLocalPending(job.id)
+        const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal })
+        removeLocalPending(job.id)
+        put(merged)
+        emit('resolved', merged)
+        if (!wasCompleted && merged.status === 'completed') cloudRefreshKey.value += 1
+        anySuccess = true
+      } catch (e) {
+        if (controller.signal.aborted || lifetime.signal.aborted) return
+        lastError = e
+      }
     }
-  } finally { if (lookupController === controller) { checking.value = false; lookupController = undefined } }
+  }
+  try {
+    const workerCount = Math.min(POLL_CONCURRENCY, targets.length)
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    if (controller.signal.aborted || lifetime.signal.aborted) return
+    if (anySuccess) {
+      consecutivePollErrors = 0
+      checkError.value = ''
+      checkErrorIsFatal.value = false
+    } else if (lastError) {
+      const error = lastError as { status?: number; response?: { status?: number } } | null
+      const status = error?.status || error?.response?.status
+      if (status === 404 && targets.length === 1 && targets[0] === tracked.value && !trackedJob.value) {
+        checkError.value = '暂未找到原任务，请保留任务号稍后核对，不要重复生成。'
+        checkErrorIsFatal.value = true
+        consecutivePollErrors = 0
+        return
+      }
+      consecutivePollErrors = Math.min(consecutivePollErrors + 1, 4)
+      checkError.value = '状态同步暂时波动，系统将自动重试。不会重新提交。'
+      checkErrorIsFatal.value = false
+    }
+  } finally {
+    if (lookupController === controller) {
+      checking.value = false
+      lookupController = undefined
+    }
+  }
+  scheduleFollowAutoCloseIfDone()
+  schedulePoll()
+}
+function retryTrackingNow() {
+  checkError.value = ''
+  checkErrorIsFatal.value = false
+  consecutivePollErrors = 0
+  void pollJobs(tracked.value || undefined)
 }
 function lookup(id: string) {
-  stopTracking(); tracked.value = id; auto.value = true; void readTracked()
+  clearAutoClose()
+  followDismissed.value = false
+  tracked.value = id
+  checkError.value = ''
+  checkErrorIsFatal.value = false
+  consecutivePollErrors = 0
+  void pollJobs(id)
   void nextTick(() => trackingPanel.value?.focus())
 }
 function adopt(job: VideoJob): VideoJob {
-  stopTracking()
+  clearAutoClose()
   const existing = jobs.value.find(j => j.id === job.id)
   const wasLocal = hasLocalPending(job.id)
   const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal, preferExistingOnTie: true })
@@ -529,18 +708,52 @@ function adopt(job: VideoJob): VideoJob {
   }
   put(merged)
   tracked.value = merged.id
-  auto.value = pending(merged)
-  schedule()
+  followDismissed.value = false
+  checkError.value = ''
+  checkErrorIsFatal.value = false
+  consecutivePollErrors = 0
+  if (shouldAutoPoll(merged) || activeJobs.value.length > 0) {
+    if (!checking.value && timer === undefined) schedulePoll(POLL_BASE_MS)
+  } else {
+    scheduleFollowAutoCloseIfDone()
+  }
   return merged
 }
+watch(
+  () => activeJobs.value.map(j => `${j.id}:${j.status}:${j.phase || ''}`).join(','),
+  (signature) => {
+    if (!signature) {
+      scheduleFollowAutoCloseIfDone()
+      return
+    }
+    if (!checking.value && timer === undefined && document.visibilityState === 'visible') {
+      schedulePoll(POLL_BASE_MS)
+    }
+  },
+)
 function focusCard(id: string) { (document.getElementById(`vs-job-${id}`) || galleryHeading.value)?.focus() }
+function scrollToTrackedCard() {
+  const targetId = followFocusJob.value?.id || tracked.value
+  if (!targetId) return
+  const el = document.getElementById(`vs-job-${targetId}`)
+  if (!el) return
+  el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  el.focus({ preventScroll: true })
+}
 function markExpired(id: string) {
-  if (tracked.value === id) { cancelRead(); auto.value = false }
   const job = jobs.value.find(j => j.id === id)
   if (job) put({ ...job, status: 'expired' })
+  if (tracked.value === id && activeJobs.value.length === 0) cancelRead()
 }
-function visibility() { if (document.visibilityState !== 'visible') cancelRead(); else if (auto.value) void readTracked() }
+function visibility() {
+  if (document.visibilityState !== 'visible') {
+    cancelRead()
+  } else if (collectPollIds().length > 0) {
+    consecutivePollErrors = 0
+    void pollJobs()
+  }
+}
 onMounted(() => { document.addEventListener('visibilitychange', visibility); void load() })
-onBeforeUnmount(() => { flipCleanup?.(); scopeController.abort(); lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
+onBeforeUnmount(() => { flipCleanup?.(); scopeController.abort(); lifetime.abort(); stopAllPolling(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
 defineExpose({ lookup, adopt, stageLocal, markLocalUncertain, discardLocal, captureFlipRects, playFlipLayout })
 </script>

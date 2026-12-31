@@ -171,7 +171,7 @@
     <VideoGallery ref="gallery" :user-id="userId" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :save-asset-enabled="true" :publish-gallery-enabled="true" :model-labels="modelLabels" :show-ai-guide="showAiGuide" :digital-human-mode="activeComposerMode === 'digital_human'" :external-top-actions="true"
       @resolved="settle" @example="useExample" @reuse="reuseJob" @extend-frame="extendFromFrame" @canvas="openAddToCanvas" @save-asset="openSaveVideoAsset" @publish-gallery="openPublishVideoGallery" @open-ai-guide="emit('openAiGuide')" @open-library="emit('openLibrary')" @cloud-refresh="cloudRefreshKey += 1" />
     <div v-if="mobile" class="vs-mobile-create">
-      <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
+      <span>{{ heldId ? '原任务已保留，系统正在自动同步状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
         @click="composer?.open(launcher)">{{ heldId ? '查看提交' : '展开 ↑' }}</button>
     </div>
