@@ -121,10 +121,10 @@ func splitPromptClauses(raw string) []string {
 			if !prevIsDigit && nextIsSpaceOrEnd {
 				flush()
 			} else {
-				cur.WriteRune(r)
+				_, _ = cur.WriteRune(r)
 			}
 		default:
-			cur.WriteRune(r)
+			_, _ = cur.WriteRune(r)
 		}
 	}
 	flush()
