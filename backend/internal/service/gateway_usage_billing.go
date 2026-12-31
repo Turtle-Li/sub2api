@@ -1861,6 +1861,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		UserID:                   ResolveUsageLogActorUserID(apiKey, user),
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,
+		PaidFallback:             account.IsPaidFallback(),
 		RequestID:                requestID,
 		UpstreamRequestID:        usageUpstreamRequestIDPtr(account, result.UpstreamHeaders, false),
 		Model:                    result.Model,

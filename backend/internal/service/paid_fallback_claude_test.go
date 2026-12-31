@@ -312,3 +312,40 @@ func TestPaidFallbackClaudeQuotaAndErrorTriggersAndBoundaries(t *testing.T) {
 	require.ErrorIs(t, svc.handleUpstreamTransportError(ctx, c, reserve, ErrPaidFallbackRestartRequired, OpsUpstreamErrorEvent{}), ErrPaidFallbackRestartRequired)
 	require.ErrorIs(t, svc.handleUpstreamTransportError(ctx, c, reserve, ErrPaidFallbackSendBlocked, OpsUpstreamErrorEvent{}), ErrPaidFallbackSendBlocked)
 }
+
+func TestGatewayBuildRecordUsageLogSetsPaidFallback(t *testing.T) {
+	t.Parallel()
+	groupID := int64(10)
+	svc := &GatewayService{}
+	apiKey := &APIKey{ID: 241, UserID: 1, GroupID: &groupID}
+	user := &User{ID: 1}
+	result := &ForwardResult{
+		RequestID: "req_upstream_1",
+		Model:     "claude-opus-5-6",
+		Usage:     ClaudeUsage{InputTokens: 100, OutputTokens: 50},
+		Duration:  1200 * time.Millisecond,
+	}
+	cost := &CostBreakdown{TotalCost: 0.08, ActualCost: 0.12}
+	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "511a1ec1-feae-4ad6-827e-653b4bb58522")
+
+	cases := []struct {
+		name     string
+		extra    map[string]any
+		wantPaid bool
+	}{
+		{name: "paid fallback reserve sets paid_fallback=true", extra: map[string]any{PaidFallbackExtraKey: true}, wantPaid: true},
+		{name: "malformed paid fallback marker fails closed to true", extra: map[string]any{PaidFallbackExtraKey: "false"}, wantPaid: true},
+		{name: "explicit false marker sets paid_fallback=false", extra: map[string]any{PaidFallbackExtraKey: false}, wantPaid: false},
+		{name: "ordinary account without marker sets paid_fallback=false", extra: nil, wantPaid: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := &Account{ID: 272, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Extra: tc.extra}
+			got := svc.buildRecordUsageLog(ctx, &recordUsageCoreInput{}, result, apiKey, user, acc, nil, "claude-opus-5-6", 1.5, 1.0, 1.0, BillingTypeBalance, false, cost)
+			require.NotNil(t, got)
+			require.Equal(t, tc.wantPaid, got.PaidFallback)
+			require.Equal(t, "client:511a1ec1-feae-4ad6-827e-653b4bb58522", got.RequestID)
+			require.EqualValues(t, 272, got.AccountID)
+		})
+	}
+}

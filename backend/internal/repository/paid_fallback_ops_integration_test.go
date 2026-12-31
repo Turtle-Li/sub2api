@@ -398,3 +398,63 @@ func TestPaidFallbackOpsSameGroupRecoveryAndWSBridgeCost(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolved_at FROM paid_fallback_incidents WHERE group_id=$1`, f.group).Scan(&resolved))
 	require.True(t, resolved.Valid, "ordinary account supporting the incident model serving another model in the same group should resolve recovery")
 }
+
+func TestPaidFallbackOpsIgnoresMislabelledReserveUsage(t *testing.T) {
+	f := newPaidOpsFixture(t)
+	ctx := context.Background()
+	client := testEntClient(t)
+	settings := paidOpsSettings()
+	recipients := []string{"ops@test.invalid"}
+
+	reserveAcc := mustCreateAccount(t, client, &service.Account{
+		Name:        "reserve-mislabelled-" + uuid.NewString(),
+		Platform:    service.PlatformAnthropic,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Extra:       map[string]any{service.PaidFallbackExtraKey: true},
+	})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM usage_logs WHERE account_id=$1`, reserveAcc.ID)
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, reserveAcc.ID)
+	})
+
+	id := f.attempt(t, uuid.NewString(), "http")
+	require.NoError(t, f.store.FinishAttempt(ctx, id, "http_headers", 200))
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+
+	_, err := integrationDB.ExecContext(ctx, `UPDATE paid_fallback_incidents SET last_attempt_at=clock_timestamp()-INTERVAL '2 minutes' WHERE group_id=$1`, f.group)
+	require.NoError(t, err)
+
+	// Even if a legacy or rolling-upgrade usage row from a paid-fallback reserve
+	// was written with paid_fallback=false, it must never close the incident as recovered.
+	repo := newUsageLogRepositoryWithSQL(client, integrationDB)
+	rate, cost := 1.0, 0.05
+	_, err = repo.Create(ctx, &service.UsageLog{
+		UserID:                f.user,
+		APIKeyID:              f.key,
+		AccountID:             reserveAcc.ID,
+		GroupID:               &f.group,
+		RequestID:             "client:" + uuid.NewString(),
+		Model:                 f.model,
+		RequestedModel:        f.model,
+		PaidFallback:          false,
+		InputTokens:           10,
+		OutputTokens:          5,
+		AccountStatsCost:      &cost,
+		AccountRateMultiplier: &rate,
+		CreatedAt:             time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+
+	var resolved sql.NullTime
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolved_at FROM paid_fallback_incidents WHERE group_id=$1`, f.group).Scan(&resolved))
+	require.False(t, resolved.Valid, "mislabelled usage from a paid-fallback account must not falsely mark ordinary recovery")
+
+	// Genuine ordinary account success for the same model still resolves the incident.
+	f.usage(t, uuid.NewString(), false, 0, time.Now().UTC())
+	require.NoError(t, f.store.Advance(ctx, settings, recipients))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT resolved_at FROM paid_fallback_incidents WHERE group_id=$1`, f.group).Scan(&resolved))
+	require.True(t, resolved.Valid, "genuine ordinary account success should resolve the incident")
+}

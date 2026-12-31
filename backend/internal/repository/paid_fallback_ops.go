@@ -139,7 +139,18 @@ func (s *paidFallbackOpsStore) advanceIncident(ctx context.Context, tx *sql.Tx, 
 	err := tx.QueryRowContext(ctx, `SELECT group_id,public_model,last_attempt_at,last_reminder_at,clock_timestamp(),
   last_attempt_at < clock_timestamp()-make_interval(secs => $2) AND
   NOT EXISTS(SELECT 1 FROM paid_fallback_attempts a WHERE a.group_id=i.group_id AND a.public_model=i.public_model AND a.incident_id IS NULL AND a.outcome<>'not_sent'),
-  EXISTS(SELECT 1 FROM usage_logs u WHERE u.group_id=i.group_id AND COALESCE(NULLIF(BTRIM(u.requested_model),''),u.model)=i.public_model AND u.paid_fallback=FALSE AND u.created_at>i.last_attempt_at)
+  EXISTS(
+    SELECT 1 FROM usage_logs u
+    JOIN accounts a ON a.id=u.account_id
+    WHERE u.group_id=i.group_id
+      AND COALESCE(NULLIF(BTRIM(u.requested_model),''),u.model)=i.public_model
+      AND u.paid_fallback=FALSE
+      AND u.created_at>i.last_attempt_at
+      AND a.deleted_at IS NULL
+      AND a.status='active'
+      AND a.schedulable=TRUE
+      AND (NOT (COALESCE(a.extra,'{}'::jsonb) ? 'paid_fallback') OR a.extra->'paid_fallback'='false'::jsonb)
+  )
   FROM paid_fallback_incidents i WHERE id=$1`, id, settings.RecoveryQuietSeconds).Scan(&group, &model, &last, &reminder, &now, &quietPassed, &sameModelOrdinaryOK)
 	if err != nil {
 		return err
