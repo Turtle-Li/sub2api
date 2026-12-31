@@ -68,6 +68,9 @@
             <div class="mt-0.5 text-xl font-bold text-gray-900 dark:text-white">
               {{ monitors.length }}
             </div>
+            <div v-if="externalMonitors.length > 0" class="mt-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+              {{ t('admin.modelTrace.externalAccountsSummary', { count: externalMonitors.length }) }}
+            </div>
           </div>
         </div>
 
@@ -321,7 +324,7 @@
                           type="button"
                           class="btn btn-secondary btn-sm"
                           :disabled="!cfg.latest && !cfg.history?.length"
-                          @click="openHistoryDialog(account, String(modelId), cfg.latest ? [cfg.latest, ...(cfg.history || [])] : (cfg.history || []))"
+                          @click="openHistoryDialog(account.account_name, String(modelId), cfg.latest ? [cfg.latest, ...(cfg.history || [])] : (cfg.history || []))"
                         >
                           <Icon name="clock" size="xs" class="mr-1" />
                           <span>{{ t('admin.modelTrace.history') }}</span>
@@ -338,6 +341,217 @@
           </div>
         </div>
       </div>
+
+      <!-- Local / External Direct Accounts Section -->
+      <section class="space-y-4 border-t border-gray-200 pt-6 dark:border-dark-700">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400">
+              <Icon name="server" size="sm" />
+            </div>
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                  {{ t('admin.modelTrace.externalTitle') }}
+                </h2>
+                <span class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300">
+                  {{ externalMonitors.length }}
+                </span>
+              </div>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.modelTrace.externalSubtitle') }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="externalMonitors.length === 0"
+          class="rounded-xl border border-dashed border-gray-200 bg-gray-50/40 px-4 py-5 text-center text-xs text-gray-500 dark:border-dark-700 dark:bg-dark-800/40 dark:text-gray-400"
+        >
+          {{ t('admin.modelTrace.externalEmpty') }}
+        </div>
+
+        <div v-else class="space-y-4">
+          <div
+            v-for="ext in externalMonitors"
+            :key="ext.target_id"
+            class="card overflow-hidden border border-gray-200 dark:border-dark-700 dark:bg-dark-800"
+          >
+            <!-- External Account Header -->
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 bg-indigo-50/30 p-4 dark:border-dark-700 dark:bg-dark-900">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span class="text-base font-semibold text-gray-900 dark:text-white">
+                  {{ ext.account_label || ext.target_id }}
+                </span>
+                <span class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-900/30 dark:text-indigo-300">
+                  {{ t('admin.modelTrace.externalBadge') }}
+                </span>
+                <span
+                  v-if="ext.source_host"
+                  class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ t('admin.modelTrace.externalSourceHost', { host: ext.source_host }) }}
+                </span>
+                <span
+                  class="font-mono text-xs text-gray-500 dark:text-gray-400"
+                  :title="t('admin.modelTrace.externalTargetId')"
+                >
+                  #{{ ext.target_id }}
+                </span>
+                <span
+                  v-if="ext.last_run_at"
+                  class="text-xs text-gray-400 dark:text-gray-500"
+                  :title="formatDateTime(ext.last_run_at)"
+                >
+                  {{ t('admin.modelTrace.externalLastReport', { time: formatRelativeTime(ext.last_run_at) }) }}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                @click="removingExternalMonitor = ext"
+              >
+                {{ t('admin.modelTrace.externalRemove') }}
+              </button>
+            </div>
+
+            <!-- External Account Models Table -->
+            <div class="p-0">
+              <div v-if="Object.keys(ext.models || {}).length === 0" class="p-6 text-center text-sm text-gray-500 dark:text-gray-400">
+                {{ t('admin.modelTrace.noModelsConfigured') }}
+              </div>
+
+              <div v-else class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+                  <thead class="bg-gray-50 dark:bg-dark-900">
+                    <tr>
+                      <th scope="col" class="px-4 py-2.5 text-left text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.configuredModel') }}
+                      </th>
+                      <th scope="col" class="px-4 py-2.5 text-left text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.detectedModel') }}
+                      </th>
+                      <th scope="col" class="px-4 py-2.5 text-left text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.probability') }}
+                      </th>
+                      <th scope="col" class="px-4 py-2.5 text-left text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.latency') }}
+                      </th>
+                      <th scope="col" class="px-4 py-2.5 text-left text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.testedAt') }}
+                      </th>
+                      <th scope="col" class="px-4 py-2.5 text-right text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        {{ t('admin.modelTrace.actions') }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100 bg-white dark:divide-dark-700 dark:bg-dark-800">
+                    <tr
+                      v-for="(modelState, modelId) in ext.models"
+                      :key="modelId"
+                      class="transition-colors hover:bg-gray-50/50 dark:hover:bg-dark-700/50"
+                    >
+                      <!-- Expected Model -->
+                      <td class="whitespace-nowrap px-4 py-3 text-sm">
+                        <div class="flex items-center gap-1.5">
+                          <span class="font-mono font-semibold text-gray-900 dark:text-gray-100">
+                            {{ modelId }}
+                          </span>
+                          <span
+                            v-if="modelState.reasoning_effort"
+                            class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                          >
+                            {{ modelState.reasoning_effort }}
+                          </span>
+                        </div>
+                      </td>
+
+                      <!-- Detected Model -->
+                      <td class="whitespace-nowrap px-4 py-3 text-sm">
+                        <template v-if="modelState.latest">
+                          <span
+                            v-if="modelState.latest.error"
+                            class="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 font-mono text-xs font-medium text-rose-700 ring-1 ring-inset ring-rose-600/20 dark:bg-rose-900/30 dark:text-rose-300"
+                            :title="modelState.latest.error"
+                          >
+                            {{ t('admin.modelTrace.probeErrorPrefix', { error: modelState.latest.error }) }}
+                          </span>
+                          <span
+                            v-else
+                            class="inline-flex items-center rounded-md bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-blue-700 ring-1 ring-inset ring-blue-700/10 dark:bg-blue-900/30 dark:text-blue-300"
+                          >
+                            {{ modelState.latest.detected_model }}
+                          </span>
+                          <ModelTraceResultStatus :record="modelState.latest" class="mt-1" />
+                        </template>
+                        <span v-else class="text-xs text-gray-400 dark:text-gray-500">
+                          {{ t('admin.modelTrace.untested') }}
+                        </span>
+                      </td>
+
+                      <!-- Probability -->
+                      <td class="whitespace-nowrap px-4 py-3 text-sm">
+                        <template v-if="modelState.latest && !modelState.latest.error && modelState.latest.probability_status !== 'unavailable'">
+                          <div
+                            class="flex items-center gap-2"
+                            :title="modelState.latest.probability_status === 'reference_calibrated' ? t('admin.modelTrace.referenceProbability') : undefined"
+                          >
+                            <span
+                              class="font-mono text-xs font-semibold"
+                              :class="probTextClass(modelState.latest.probability)"
+                            >
+                              {{ (modelState.latest.probability * 100).toFixed(1) }}%
+                            </span>
+                            <div class="h-1.5 w-16 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
+                              <div
+                                class="h-full rounded-full transition-all duration-300"
+                                :class="probBarClass(modelState.latest.probability)"
+                                :style="{ width: `${Math.min(100, Math.max(0, modelState.latest.probability * 100))}%` }"
+                              ></div>
+                            </div>
+                          </div>
+                        </template>
+                        <span v-else class="text-xs text-gray-400">-</span>
+                      </td>
+
+                      <!-- Latency -->
+                      <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300">
+                        {{ modelState.latest && !modelState.latest.error ? `${modelState.latest.latency_ms} ms` : '-' }}
+                      </td>
+
+                      <!-- Tested At -->
+                      <td class="whitespace-nowrap px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+                        <span v-if="modelState.latest" :title="formatDateTime(modelState.latest.tested_at)">
+                          {{ formatRelativeTime(modelState.latest.tested_at) }}
+                        </span>
+                        <span v-else>-</span>
+                      </td>
+
+                      <!-- Actions -->
+                      <td class="whitespace-nowrap px-4 py-3 text-right text-xs">
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="!modelState.latest && !modelState.history?.length"
+                          @click="openHistoryDialog(ext.account_label || ext.target_id, String(modelId), modelState.latest ? [modelState.latest, ...(modelState.history || [])] : (modelState.history || []))"
+                        >
+                          <Icon name="clock" size="xs" class="mr-1" />
+                          <span>{{ t('admin.modelTrace.history') }}</span>
+                          <span v-if="modelState.latest || modelState.history?.length" class="ml-0.5 text-[10px] text-gray-400">
+                            ({{ (modelState.history?.length || 0) + (modelState.latest ? 1 : 0) }})
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <BaseDialog :show="showAccountPicker" :title="t('admin.modelTrace.addAccount')" @close="closeAccountPicker">
@@ -378,6 +592,15 @@
       danger
       @cancel="removingAccount = null"
       @confirm="removeMonitor"
+    />
+
+    <ConfirmDialog
+      :show="removingExternalMonitor !== null"
+      :title="t('admin.modelTrace.externalRemove')"
+      :message="t('admin.modelTrace.externalRemoveConfirm', { name: removingExternalMonitor?.account_label || removingExternalMonitor?.target_id || '' })"
+      danger
+      @cancel="removingExternalMonitor = null"
+      @confirm="removeExternalMonitor"
     />
 
     <!-- Configure Models Dialog (Per-Account) -->
@@ -661,7 +884,7 @@
     <!-- History Dialog -->
     <BaseDialog
       :show="showHistoryDialog"
-      :title="t('admin.modelTrace.historyTitle', { name: historyAccount?.account_name || '', model: historyModelId })"
+      :title="t('admin.modelTrace.historyTitle', { name: historyTargetName, model: historyModelId })"
       width="extra-wide"
       @close="showHistoryDialog = false"
     >
@@ -812,6 +1035,7 @@ import { useAppStore } from '@/stores/app'
 import {
   modelTraceAPI,
   type ModelTraceMonitorItem,
+  type ModelTraceExternalMonitorItem,
   type ModelTraceModelConfig,
   type ModelTraceRecord,
   type ModelTraceGlobalConfig
@@ -835,6 +1059,7 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const monitors = ref<ModelTraceMonitorItem[]>([])
+const externalMonitors = ref<ModelTraceExternalMonitorItem[]>([])
 const probingMap = reactive<Record<string, boolean>>({})
 const togglingAccounts = reactive<Record<number, boolean>>({})
 
@@ -866,6 +1091,8 @@ let candidateRequest = 0
 const monitoredAccountIds = computed(() => new Set(monitors.value.map((account) => account.account_id)))
 const removingAccount = ref<ModelTraceMonitorItem | null>(null)
 const removing = ref(false)
+const removingExternalMonitor = ref<ModelTraceExternalMonitorItem | null>(null)
+const removingExternal = ref(false)
 
 function openAccountPicker() {
   accountSearch.value = ''
@@ -919,6 +1146,22 @@ async function removeMonitor() {
   }
 }
 
+async function removeExternalMonitor() {
+  if (!removingExternalMonitor.value || removingExternal.value) return
+  const targetId = removingExternalMonitor.value.target_id
+  removingExternal.value = true
+  try {
+    await modelTraceAPI.deleteExternalMonitor(targetId)
+    externalMonitors.value = externalMonitors.value.filter((item) => item.target_id !== targetId)
+    if (removingExternalMonitor.value?.target_id === targetId) removingExternalMonitor.value = null
+    appStore.showSuccess(t('admin.modelTrace.externalRemoved'))
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+  } finally {
+    removingExternal.value = false
+  }
+}
+
 // Global Config State
 const globalConfig = ref<ModelTraceGlobalConfig>({
   enabled: false,
@@ -965,6 +1208,13 @@ const lastCycleRunTimeFormatted = computed(() => {
       }
     }
   }
+  for (const ext of externalMonitors.value) {
+    if (ext.last_run_at) {
+      if (!latestTime || new Date(ext.last_run_at) > new Date(latestTime)) {
+        latestTime = ext.last_run_at
+      }
+    }
+  }
   return latestTime ? formatRelativeTime(latestTime) : t('admin.modelTrace.untested')
 })
 
@@ -1004,11 +1254,13 @@ function showTaskFailure(cfg: ModelTraceModelConfig): boolean {
 async function loadAll() {
   loading.value = true
   try {
-    const [monitorsData, cfgData] = await Promise.all([
+    const [monitorsData, cfgData, externalData] = await Promise.all([
       modelTraceAPI.listMonitors(),
-      modelTraceAPI.getGlobalConfig()
+      modelTraceAPI.getGlobalConfig(),
+      modelTraceAPI.listExternalMonitors().catch(() => externalMonitors.value)
     ])
     monitors.value = monitorsData
+    externalMonitors.value = externalData
     globalConfig.value = { ...globalConfig.value, ...cfgData }
     globalConfigLoaded.value = true
   } catch (err: unknown) {
@@ -1161,7 +1413,7 @@ async function saveConfig() {
 
 // History Dialog
 const showHistoryDialog = ref(false)
-const historyAccount = ref<ModelTraceMonitorItem | null>(null)
+const historyTargetName = ref('')
 const historyModelId = ref('')
 const historyRecords = ref<ModelTraceRecord[]>([])
 const expandedHistoryRecords = reactive(new Set<number>())
@@ -1172,11 +1424,11 @@ function toggleHistoryRequests(index: number) {
 }
 
 function openHistoryDialog(
-  account: ModelTraceMonitorItem,
+  targetName: string,
   modelId: string,
   history: ModelTraceRecord[]
 ) {
-  historyAccount.value = account
+  historyTargetName.value = targetName
   historyModelId.value = modelId
   historyRecords.value = history
   expandedHistoryRecords.clear()
@@ -1188,8 +1440,14 @@ let disposed = false
 
 async function pollMonitors() {
   try {
-    const data = await modelTraceAPI.listMonitors()
-    if (!disposed && !loading.value) monitors.value = data
+    const [data, externalData] = await Promise.all([
+      modelTraceAPI.listMonitors(),
+      modelTraceAPI.listExternalMonitors().catch(() => externalMonitors.value)
+    ])
+    if (!disposed && !loading.value) {
+      monitors.value = data
+      externalMonitors.value = externalData
+    }
   } catch {
     // Keep the last snapshot during temporary network failures; retry next tick.
   } finally {

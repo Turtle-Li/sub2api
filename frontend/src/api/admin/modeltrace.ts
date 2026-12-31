@@ -17,7 +17,7 @@ export interface ModelTraceRecord {
   account_resumed?: boolean
   recovery_confirmations?: number
   recovery_confirm_target?: number
-  notification_status?: 'sent' | 'failed' | 'cooldown'
+  notification_status?: 'sent' | 'failed' | 'cooldown' | 'disabled' | 'dry_run'
   action_error?: string
 }
 
@@ -74,6 +74,21 @@ export interface ModelTraceMonitorItem {
   models: Record<string, ModelTraceModelConfig>
 }
 
+export interface ModelTraceExternalModelState {
+  reasoning_effort?: string
+  latest?: ModelTraceRecord
+  history?: ModelTraceRecord[]
+  had_abnormal_alert?: boolean
+}
+
+export interface ModelTraceExternalMonitorItem {
+  target_id: string
+  account_label: string
+  source_host?: string
+  last_run_at?: string
+  models: Record<string, ModelTraceExternalModelState>
+}
+
 export interface UpdateModelTraceConfigRequest {
   models?: string[]
   enabled?: boolean
@@ -115,6 +130,13 @@ export const modelTraceAPI = {
   async probeModel(accountId: number, modelId: string): Promise<ModelTraceTask> {
     const { data } = await apiClient.post<ModelTraceTask>(`/admin/modeltrace/accounts/${accountId}/models/run`, null, { params: { model: modelId } })
     return data
+  },
+  async listExternalMonitors(): Promise<ModelTraceExternalMonitorItem[]> {
+    const { data } = await apiClient.get<{ monitors?: ModelTraceExternalMonitorItem[] }>('/admin/modeltrace/external/monitors')
+    return Array.isArray(data?.monitors) ? data.monitors : []
+  },
+  async deleteExternalMonitor(targetId: string): Promise<void> {
+    await apiClient.delete(`/admin/modeltrace/external/monitors/${encodeURIComponent(targetId)}`)
   },
 }
 

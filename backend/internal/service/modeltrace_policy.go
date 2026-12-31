@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,8 +19,9 @@ const (
 	modelTraceAlertKindProbeError           = "probe_error"
 	modelTraceConsecutiveFailureThreshold   = 2
 
-	modelTraceSeverityMinor  = "minor"
-	modelTraceSeveritySevere = "severe"
+	modelTraceSeverityMinor          = "minor"
+	modelTraceSeveritySevere         = "severe"
+	modelTraceSeverePauseFingerprint = "gpt-5.6-luna"
 
 	modelTraceRecoveryFollowUpChecks     = 2
 	modelTraceRecoveryConfirmTarget      = 1 + modelTraceRecoveryFollowUpChecks
@@ -126,85 +126,21 @@ func modelTraceFormatAccountLabel(account *Account) string {
 	return fmt.Sprintf("%s（ID：%d）", cleanName, account.ID)
 }
 
-type parsedModelTraceModel struct {
-	prefix string
-	major  int
-	minor  int
-	tier   string
+func isModelTraceSeverePauseModel(detected string) bool {
+	return strings.EqualFold(strings.TrimSpace(detected), modelTraceSeverePauseFingerprint)
 }
 
-func parseModelTraceVersionedModel(modelID string) (parsedModelTraceModel, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(modelID))
-	if normalized == "" {
-		return parsedModelTraceModel{}, false
-	}
-	parts := strings.Split(normalized, "-")
-	for i, part := range parts {
-		major, minor, ok := parseModelTraceVersionToken(part)
-		if !ok {
-			continue
-		}
-		prefix := strings.Join(parts[:i], "-")
-		if prefix == "" {
-			return parsedModelTraceModel{}, false
-		}
-		tier := strings.Join(parts[i+1:], "-")
-		return parsedModelTraceModel{
-			prefix: prefix,
-			major:  major,
-			minor:  minor,
-			tier:   tier,
-		}, true
-	}
-	return parsedModelTraceModel{}, false
-}
-
-func parseModelTraceVersionToken(token string) (int, int, bool) {
-	token = strings.TrimPrefix(token, "v")
-	if token == "" {
-		return 0, 0, false
-	}
-	dot := strings.IndexByte(token, '.')
-	if dot < 0 {
-		major, err := strconv.Atoi(token)
-		if err != nil || major < 0 {
-			return 0, 0, false
-		}
-		return major, 0, true
-	}
-	majorStr := token[:dot]
-	minorStr := token[dot+1:]
-	if majorStr == "" || minorStr == "" || strings.ContainsRune(minorStr, '.') {
-		return 0, 0, false
-	}
-	major, err1 := strconv.Atoi(majorStr)
-	minor, err2 := strconv.Atoi(minorStr)
-	if err1 != nil || err2 != nil || major < 0 || minor < 0 {
-		return 0, 0, false
-	}
-	return major, minor, true
-}
-
-// modelTraceMismatchSeverity distinguishes adjacent minor-version drift within
-// the same family and tier (e.g. gpt-6.3-astra -> gpt-6.2-astra) from severe
-// degradation or cross-tier/cross-generation mismatches (e.g. -> gpt-5.6-luna).
+// modelTraceMismatchSeverity treats only unexpected degradation to gpt-5.6-luna
+// as severe (eligible for auto-pause). All other mismatches (e.g. gpt-6-astra,
+// gpt-6.2-astra) are classified as minor (notify-only) so transient model
+// fluctuations never pause healthy accounts.
 func modelTraceMismatchSeverity(expected, detected string) string {
-	exp, expOK := parseModelTraceVersionedModel(expected)
-	det, detOK := parseModelTraceVersionedModel(detected)
-	if !expOK || !detOK {
+	exp := strings.ToLower(strings.TrimSpace(expected))
+	det := strings.ToLower(strings.TrimSpace(detected))
+	if det != "" && det != exp && isModelTraceSeverePauseModel(det) {
 		return modelTraceSeveritySevere
 	}
-	if exp.prefix != det.prefix || exp.tier != det.tier || exp.major != det.major {
-		return modelTraceSeveritySevere
-	}
-	diff := exp.minor - det.minor
-	if diff < 0 {
-		diff = -diff
-	}
-	if diff <= 1 {
-		return modelTraceSeverityMinor
-	}
-	return modelTraceSeveritySevere
+	return modelTraceSeverityMinor
 }
 
 func modelTraceLegacyBankHasModel(id string) bool {
@@ -333,38 +269,14 @@ func modelTraceIsSevereSuspectedDegradation(record *ModelTraceRecord, kind strin
 	return modelTraceMismatchSeverity(record.ExpectedModel, record.DetectedModel) == modelTraceSeveritySevere
 }
 
-func modelTraceHasIncompleteProbeSamples(record *ModelTraceRecord) bool {
-	if record == nil {
-		return false
-	}
-	if strings.TrimSpace(record.Error) != "" {
-		return true
-	}
-	for _, req := range record.Requests {
-		if strings.TrimSpace(req.Error) != "" || !req.ValidSample {
-			return true
-		}
-	}
-	return false
-}
-
-func modelTraceUnhealthyShouldPause(record *ModelTraceRecord, kind string, streak int) bool {
+// modelTraceUnhealthyShouldPause pauses active accounts only on suspected
+// degradation to gpt-5.6-luna. Probe errors and non-gpt-5.6-luna partial drift
+// notify without pausing so transient upstream fluctuations do not halt traffic.
+func modelTraceUnhealthyShouldPause(record *ModelTraceRecord, kind string) bool {
 	if record == nil || kind == "" {
 		return false
 	}
-	if modelTraceIsSevereSuspectedDegradation(record, kind) {
-		return true
-	}
-	if streak < modelTraceConsecutiveFailureThreshold {
-		return false
-	}
-	if kind == modelTraceAlertKindProbeError {
-		return true
-	}
-	// Minor adjacent-version uncalibrated drift pauses after consecutive rounds only
-	// when requests are actually failing/incomplete (e.g. stream_incomplete), not when
-	// probe_count was intentionally configured below 3 with all samples healthy.
-	return modelTraceHasIncompleteProbeSamples(record)
+	return modelTraceIsSevereSuspectedDegradation(record, kind)
 }
 
 func modelTraceUnhealthyShouldAct(record *ModelTraceRecord, kind string, streak int) bool {
@@ -502,9 +414,10 @@ func (s *ModelTraceService) applyAutoRecoveryIfEligible(
 		)
 		if record.MatchStatus == "mismatch" && record.MismatchSeverity == modelTraceSeverityMinor {
 			detail = fmt.Sprintf(
-				"连续 %d 次复检通过（含 %d 次间隔 15 分钟复核，最近一次为轻度同系列版本漂移、无严重降质），已自动恢复账号业务调度与常规指纹监控",
+				"连续 %d 次复检通过（含 %d 次间隔 15 分钟复核，最近一次为非 %s 指纹波动、无严重降智），已自动恢复账号业务调度与常规指纹监控",
 				target,
 				modelTraceRecoveryFollowUpChecks,
+				modelTraceSeverePauseFingerprint,
 			)
 		}
 		message := fmt.Sprintf(
@@ -605,7 +518,7 @@ func (s *ModelTraceService) applyMismatchPolicy(
 		record.MismatchSeverity = severity
 	}
 
-	// Minor adjacent-version drift (e.g. gpt-6.3-astra -> gpt-6.2-astra) never pauses the account.
+	// Non-gpt-5.6-luna drift (e.g. gpt-6.3-astra -> gpt-6-astra or gpt-6.2-astra) never pauses the account.
 	if severity == modelTraceSeverityMinor {
 		if accountCfg.AutoPause.isActive() {
 			if s.applyAutoRecoveryIfEligible(ctx, account, accountCfg, modelID, model, cfg) {
@@ -624,11 +537,12 @@ func (s *ModelTraceService) applyMismatchPolicy(
 			return
 		}
 		message := fmt.Sprintf(
-			"【Sub2】ModelTrace 轻度指纹漂移\n账号：%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：同系列邻近版本漂移，仅提醒未暂停账号与监控\n检测时间：%s",
+			"【Sub2】ModelTrace 轻度指纹漂移\n账号：%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：非 %s 指纹波动，仅提醒未暂停账号与监控\n检测时间：%s",
 			modelTraceFormatAccountLabel(account),
 			record.ExpectedModel,
 			record.DetectedModel,
 			record.Probability*100,
+			modelTraceSeverePauseFingerprint,
 			s.formatAlertTime(record.TestedAt),
 		)
 		if s.notificationSender == nil || s.notificationSender.SendText(ctx, message) != nil {
@@ -719,7 +633,7 @@ func (s *ModelTraceService) applyUnhealthyPolicy(
 		return false
 	}
 
-	shouldPause := extendExistingPause || modelTraceUnhealthyShouldPause(record, kind, streak)
+	shouldPause := extendExistingPause || modelTraceUnhealthyShouldPause(record, kind)
 	wasAutoPaused := accountCfg != nil && accountCfg.AutoPause.isActive()
 	wasConfirming := wasAutoPaused && accountCfg.AutoPause.isConfirmingRecovery()
 	actionExecuted := false

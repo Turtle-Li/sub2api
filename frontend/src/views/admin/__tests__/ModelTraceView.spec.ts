@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ModelTraceView from '../ModelTraceView.vue'
 
 const mocks = vi.hoisted(() => ({
-  listMonitors: vi.fn(), getGlobalConfig: vi.fn(), updateGlobalConfig: vi.fn(),
+  listMonitors: vi.fn(), listExternalMonitors: vi.fn(), deleteExternalMonitor: vi.fn(),
+  getGlobalConfig: vi.fn(), updateGlobalConfig: vi.fn(),
   updateAccountConfig: vi.fn(), removeAccountMonitor: vi.fn(), listAccounts: vi.fn(), probeModel: vi.fn(),
   showError: vi.fn(), showSuccess: vi.fn(),
 }))
@@ -81,6 +82,8 @@ describe('ModelTrace explicit monitoring setup', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.listMonitors.mockResolvedValue([])
+    mocks.listExternalMonitors.mockResolvedValue([])
+    mocks.deleteExternalMonitor.mockResolvedValue(undefined)
     mocks.getGlobalConfig.mockResolvedValue({ ...globalConfig })
     mocks.updateGlobalConfig.mockResolvedValue({ success: true, config: { ...globalConfig } })
     mocks.updateAccountConfig.mockResolvedValue(undefined)
@@ -474,5 +477,91 @@ describe('ModelTrace explicit monitoring setup', () => {
       wrapper.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('renders local/external direct accounts with account names, history dialog, and record removal', async () => {
+    mocks.listExternalMonitors.mockResolvedValue([{
+      target_id: 'macbook-codex-main',
+      account_label: '本地Mac-Codex直连号',
+      source_host: 'MacBook-Pro.local',
+      last_run_at: '2026-12-31T15:34:37Z',
+      models: {
+        'gpt-6.3-astra': {
+          reasoning_effort: 'low',
+          latest: {
+            detected_model: 'gpt-6.3-astra',
+            detector: 'lm-detector',
+            expected_model: 'gpt-6.3-astra',
+            probability: 0.998,
+            probability_status: 'reference_calibrated',
+            latency_ms: 61634,
+            tested_at: '2026-12-31T15:34:37Z',
+            match_status: 'match',
+            requests: [
+              {
+                id: 'probe-1',
+                started_at: '2026-12-31T15:33:26Z',
+                latency_ms: 19891,
+                input_tokens: 0,
+                output_tokens: 0,
+                usage_reported: false,
+                valid_sample: true,
+              },
+            ],
+          },
+          history: [
+            {
+              detected_model: 'gpt-6-astra',
+              detector: 'lm-detector',
+              expected_model: 'gpt-6.3-astra',
+              probability: 0.912,
+              probability_status: 'reference_calibrated',
+              latency_ms: 58000,
+              tested_at: '2026-12-31T15:03:24Z',
+              match_status: 'mismatch',
+              mismatch_severity: 'minor',
+              notification_status: 'sent',
+            },
+          ],
+        },
+      },
+    }])
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('admin.modelTrace.externalTitle')
+    expect(wrapper.text()).toContain('本地Mac-Codex直连号')
+    expect(wrapper.text()).toContain('#macbook-codex-main')
+    expect(wrapper.text()).toContain('gpt-6.3-astra')
+    expect(wrapper.text()).toContain('99.8%')
+    expect(wrapper.text()).toContain('61634 ms')
+    expect(wrapper.text()).toContain('admin.modelTrace.externalAccountsSummary')
+
+    const historyButton = wrapper.findAll('button').find((button) => (
+      button.text().includes('admin.modelTrace.history') && button.text().includes('(2)')
+    ))
+    expect(historyButton).toBeDefined()
+    await historyButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('gpt-6-astra')
+    expect(wrapper.text()).toContain('admin.modelTrace.verdict.minorMismatch')
+    expect(wrapper.text()).toContain('admin.modelTrace.notification.sent')
+
+    const closeBtn = wrapper.findAll('button').find((button) => button.text() === 'close-dialog')
+    await closeBtn!.trigger('click')
+    await flushPromises()
+
+    const removeBtn = wrapper.findAll('button').find((button) => button.text() === 'admin.modelTrace.externalRemove')
+    expect(removeBtn).toBeDefined()
+    await removeBtn!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === 'confirm-remove')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.deleteExternalMonitor).toHaveBeenCalledWith('macbook-codex-main')
+    expect(mocks.showSuccess).toHaveBeenCalledWith('admin.modelTrace.externalRemoved')
+    expect(wrapper.text()).toContain('admin.modelTrace.externalEmpty')
+    wrapper.unmount()
   })
 })

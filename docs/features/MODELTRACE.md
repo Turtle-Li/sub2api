@@ -139,17 +139,22 @@ different detectors are not directly comparable.
 
 When `notify_on_mismatch` / `pause_on_mismatch` are enabled in global settings,
 LM Detector probes evaluate the shared mismatch policy (using the 89-model
-bundled bank plus `allowed_detections`) for calibrated `mismatch` verdicts, and
-send Feishu alerts (without auto-pausing) after 2 consecutive probe failures or
-suspected uncalibrated degradation (`partial` unexpected model). Switching
-detectors does not resume accounts already paused. See
-`MODELTRACE_ALERTS_20261021.md` for the policy and cooldown details.
+bundled bank plus `allowed_detections`). Only unexpected `gpt-5.6-luna`
+detections (calibrated 3/3 `mismatch` or single-round partial suspected
+degradation) trigger `pause_on_mismatch`; all other non-`gpt-5.6-luna` drifts
+(e.g. `gpt-6-astra`, `gpt-6.2-astra`) and consecutive probe failures send
+notify-only Feishu alerts without pausing active accounts. Switching detectors
+does not resume accounts already paused. See `MODELTRACE_ALERTS_20261021.md`
+for the policy and cooldown details.
 
 ## External / local probe API
 
 Administrators may use the external probe endpoints to fetch up to three LM
 Detector challenges, submit sanitized completion outputs, and inspect or delete
-bounded per-target history.
+bounded per-target history. The admin ModelTrace page (`ModelTraceView.vue`)
+also displays persisted external / local direct monitor records (including
+`account_label`, `source_host`, `target_id`, latest verdict, bounded history,
+and record removal) alongside site-managed accounts.
 
 - `GET /api/v1/admin/modeltrace/external/challenges`
 - `POST /api/v1/admin/modeltrace/external/analyze`

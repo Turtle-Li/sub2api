@@ -226,14 +226,17 @@ func TestModelTraceExternalAlertStateMachine(t *testing.T) {
 	require.False(t, res.AlertTriggered)
 	require.Equal(t, 3, sender.calls)
 
-	// 6. Minor drift alerts once and does NOT trigger severe recovery notice when returning to match.
+	// 6. Non-gpt-5.6-luna drift (e.g. gpt-6.2-astra or gpt-6-astra) classifies as minor,
+	// alerts once, and does NOT trigger severe recovery notice when returning to match.
 	now = now.Add(30 * time.Minute)
-	res, err = svc.finishExternalProbe(context.Background(), true, cfg, "low", makeResp("gpt-6.3-astra", "gpt-6.2-astra", "mismatch", modelTraceSeverityMinor, 0.91, ""))
+	require.Equal(t, modelTraceSeverityMinor, modelTraceMismatchSeverity("gpt-6.3-astra", "gpt-6-astra"))
+	res, err = svc.finishExternalProbe(context.Background(), true, cfg, "low", makeResp("gpt-6.3-astra", "gpt-6-astra", "mismatch", modelTraceSeverityMinor, 0.91, ""))
 	require.NoError(t, err)
 	require.True(t, res.AlertTriggered)
 	require.Equal(t, modelTraceAlertKindMinorMismatch, res.AlertKind)
 	require.Equal(t, 4, sender.calls)
 	require.Contains(t, sender.messages[3], "本地账号轻度指纹漂移")
+	require.Contains(t, sender.messages[3], "非 gpt-5.6-luna 指纹波动")
 
 	now = now.Add(30 * time.Minute)
 	res, err = svc.finishExternalProbe(context.Background(), true, cfg, "low", makeResp("gpt-6.3-astra", "gpt-6.3-astra", "match", "", 0.99, ""))

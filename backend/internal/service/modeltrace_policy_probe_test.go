@@ -41,7 +41,13 @@ func TestModelTraceProbeAppliesPolicyAfterRealAttribution(t *testing.T) {
 		} else {
 			require.Equal(t, "mismatch", record.MatchStatus)
 			require.Equal(t, "sent", record.NotificationStatus)
-			require.False(t, f.repo.account.IsSchedulable())
+			if isModelTraceSeverePauseModel(prediction.Prediction) {
+				require.Equal(t, modelTraceSeveritySevere, record.MismatchSeverity)
+				require.False(t, f.repo.account.IsSchedulable())
+			} else {
+				require.Equal(t, modelTraceSeverityMinor, record.MismatchSeverity)
+				require.True(t, f.repo.account.IsSchedulable())
+			}
 		}
 	}
 }

@@ -483,11 +483,11 @@ func modelTraceExternalSevereMessage(monitor *ModelTraceExternalMonitor, modelSt
 	if modelState != nil {
 		reasoning = modelState.ReasoningEffort
 	}
-	return fmt.Sprintf("【Sub2】ModelTrace 本地账号严重指纹异常\n%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n%s\n处理：本地直连账号检出严重降智/跨代偏移，请立即暂停使用或切换代理/账号\n检测时间：%s", modelTraceExternalAccountLine(monitor), record.ExpectedModel, record.DetectedModel, record.Probability*100, modelTraceExternalReasoningLine(reasoning), at)
+	return fmt.Sprintf("【Sub2】ModelTrace 本地账号严重指纹异常\n%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n%s\n处理：本地直连账号检出 %s 严重降智，请立即暂停使用或切换代理/账号\n检测时间：%s", modelTraceExternalAccountLine(monitor), record.ExpectedModel, record.DetectedModel, record.Probability*100, modelTraceExternalReasoningLine(reasoning), modelTraceSeverePauseFingerprint, at)
 }
 
 func modelTraceExternalMinorMessage(monitor *ModelTraceExternalMonitor, record *ModelTraceRecord, at string) string {
-	return fmt.Sprintf("【Sub2】ModelTrace 本地账号轻度指纹漂移\n%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：同系列邻近版本漂移，仅提醒请留意\n检测时间：%s", modelTraceExternalAccountLine(monitor), record.ExpectedModel, record.DetectedModel, record.Probability*100, at)
+	return fmt.Sprintf("【Sub2】ModelTrace 本地账号轻度指纹漂移\n%s\n预期模型：%q\n检测指纹：%q\n归因概率：%.1f%%\n处理：非 %s 指纹波动，仅提醒请留意\n检测时间：%s", modelTraceExternalAccountLine(monitor), record.ExpectedModel, record.DetectedModel, record.Probability*100, modelTraceSeverePauseFingerprint, at)
 }
 
 func modelTraceExternalUnhealthyMessage(monitor *ModelTraceExternalMonitor, record *ModelTraceRecord, kind string, streak int, at string) string {
