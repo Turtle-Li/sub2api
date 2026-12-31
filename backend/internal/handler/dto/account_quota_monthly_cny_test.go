@@ -9,8 +9,10 @@ import (
 )
 
 func TestAccountFromServiceShallow_MonthlyQuotaAndCurrency(t *testing.T) {
-	activeStart := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
-	expiredStart := time.Now().Add(-35 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Truncate(time.Second)
+	activeStart := now.Format(time.RFC3339)
+	nextResetAt := now.AddDate(0, 1, 0).Format(time.RFC3339)
+	expiredStart := now.Add(-35 * 24 * time.Hour).Format(time.RFC3339)
 
 	acc := &service.Account{
 		ID:       259,
@@ -25,7 +27,7 @@ func TestAccountFromServiceShallow_MonthlyQuotaAndCurrency(t *testing.T) {
 			"quota_monthly_reset_mode":       "fixed",
 			"quota_monthly_reset_day":        1,
 			"quota_monthly_reset_hour":       0,
-			"quota_monthly_reset_at":         "2027-01-01T00:00:00Z",
+			"quota_monthly_reset_at":         nextResetAt,
 			"quota_reset_timezone":           "Asia/Shanghai",
 			"quota_notify_monthly_enabled":   true,
 			"quota_notify_monthly_threshold": 100.0,
@@ -48,7 +50,7 @@ func TestAccountFromServiceShallow_MonthlyQuotaAndCurrency(t *testing.T) {
 	require.NotNil(t, out.QuotaResetTimezone)
 	require.Equal(t, "Asia/Shanghai", *out.QuotaResetTimezone)
 	require.NotNil(t, out.QuotaMonthlyResetAt)
-	require.Equal(t, "2027-01-01T00:00:00Z", *out.QuotaMonthlyResetAt)
+	require.Equal(t, nextResetAt, *out.QuotaMonthlyResetAt)
 	require.NotNil(t, out.QuotaNotifyMonthlyEnabled)
 	require.True(t, *out.QuotaNotifyMonthlyEnabled)
 	require.NotNil(t, out.QuotaNotifyMonthlyThreshold)
