@@ -75,8 +75,8 @@ func (h *PaymentWebhookHandler) AirwallexWebhook(c *gin.Context) {
 func (h *PaymentWebhookHandler) UnifiedPaymentWebhook(c *gin.Context) {
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUnifiedWebhookBodySize+1))
 	if err != nil || len(body) > maxUnifiedWebhookBodySize {
-		c.String(http.StatusBadRequest, "invalid webhook")
-		return
+		// Let a disabled or unavailable verifier signal retry before classifying the body.
+		body = nil
 	}
 	err = h.paymentService.HandleUnifiedPaymentWebhook(c.Request.Context(), c.Request.Header.Clone(), body)
 	switch {

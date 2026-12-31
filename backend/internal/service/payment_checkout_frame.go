@@ -44,7 +44,7 @@ func (s *PaymentService) hydrateCheckoutFrameURL(ctx context.Context, order *dbe
 		response.CheckoutFrameURL = frameURL
 		return
 	}
-	if order == nil || s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() ||
+	if order == nil || s == nil || !s.unifiedPayment.PublicReady() ||
 		order.Status != OrderStatusPending || !order.ExpiresAt.After(time.Now()) ||
 		!paymentOrderUsesUnifiedPay(order) || payment.GetBasePaymentType(order.PaymentType) != payment.TypeAlipay {
 		return

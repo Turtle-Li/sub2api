@@ -110,7 +110,10 @@ func (s *PaymentService) resumeShopCheckout(ctx context.Context, o *dbent.Paymen
 	}
 	// The central gateway deduplicates creation by the deterministic product
 	// order number. Repeating after a lost response cannot create a second charge.
-	if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() || !missingUnifiedPaymentOrderScopeMatchesGateway(psOrderProviderSnapshot(o), s.unifiedPayment) {
+	if err := s.requireUnifiedRemote(ctx, false); err != nil {
+		return nil, err
+	}
+	if !missingUnifiedPaymentOrderScopeMatchesGateway(psOrderProviderSnapshot(o), s.unifiedPayment) {
 		return nil, infraerrors.ServiceUnavailable("SHOP_PAYMENT_BINDING_CHANGED", "原支付通道暂不可用，请稍后重试")
 	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)

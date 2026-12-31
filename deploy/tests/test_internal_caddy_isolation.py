@@ -57,7 +57,8 @@ def caddy_adapt_command():
     image = re.search(r"(?m)^\s*image:\s+(caddy@sha256:[0-9a-f]{64})$", (AWS / "compose.proxy.yml").read_text())[1]
     if shutil.which("docker"):
         probe = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=15)
-        if probe.returncode == 0:
+        # Some Docker clients exit 0 with an empty version for a stopped daemon.
+        if probe.returncode == 0 and probe.stdout.strip():
             return ["docker", "run", "--rm", "--network=none", "-i", "--entrypoint", "caddy", image,
                     "adapt", "--config", "/dev/stdin", "--adapter", "caddyfile"]
     if shutil.which("caddy"):
@@ -109,7 +110,10 @@ class InternalCaddyIsolationTest(unittest.TestCase):
             patterns = paths_for_matcher(body, "@internal_v1_denied")
             for path in ("/internal", "/internal/v1", "/internal/v1/auth/introspect"):
                 self.assertTrue(any(check_path_match(path, pattern) for pattern in patterns))
-            for path in ("/internal/livez", "/internal/readyz", "/internal/refund-rollback-readiness", "/internal/reviewed-refunds-rollout"):
+            for path in (
+                "/internal/livez", "/internal/readyz", "/internal/refund-rollback-readiness",
+                "/internal/reviewed-refunds-rollout", "/internal/unified-payment-readiness",
+            ):
                 self.assertFalse(any(check_path_match(path, pattern) for pattern in patterns))
 
     def test_external_allowlist_and_bootstrap(self):

@@ -79,6 +79,15 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		if s.subscriptionSvc == nil {
 			return nil, infraerrors.ServiceUnavailable("RESET_CARD_UNAVAILABLE", "reset card purchase is unavailable")
 		}
+		// Existing checkout replays above are local. A new reset-card order
+		// must have a usable route before resolving a fresh purchase quote.
+		if unified, err := s.usesUnifiedPayment(ctx, req.PaymentType); err != nil {
+			return nil, err
+		} else if unified {
+			if err := s.requireUnifiedRemote(ctx, false); err != nil {
+				return nil, err
+			}
+		}
 		quote, quoteErr := s.subscriptionSvc.GetResetCardQuote(ctx, req.UserID, req.SubscriptionID)
 		if quoteErr != nil {
 			return nil, quoteErr
@@ -223,6 +232,9 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 	}
 	var sel *payment.InstanceSelection
 	if opts != nil && opts.ownerTest != nil {
+		if err := s.requireUnifiedRemote(ctx, true); err != nil {
+			return nil, err
+		}
 		sel = opts.ownerTest.selection
 	} else {
 		sel, err = s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
@@ -2061,7 +2073,14 @@ func (s *PaymentService) selectCreateOrderInstance(ctx context.Context, req Crea
 		return nil, err
 	}
 	if providerKey == payment.TypeUnifiedPay {
-		return s.unifiedPayment.Selection(req.PaymentType), nil
+		if err := s.requireUnifiedRemote(ctx, false); err != nil {
+			return nil, err
+		}
+		sel := s.unifiedPayment.Selection(req.PaymentType)
+		if sel == nil || !paymentTypeInSelection(payment.GetBasePaymentType(req.PaymentType), sel.SupportedTypes) {
+			return nil, ErrUnifiedPaymentUnavailable
+		}
+		return sel, nil
 	}
 	selectCtx, err := s.prepareCreateOrderSelectionContext(ctx, req)
 	if err != nil {
@@ -2117,8 +2136,8 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 	var prov payment.Provider
 	var err error
 	if sel != nil && sel.ProviderKey == payment.TypeUnifiedPay {
-		if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-			return nil, unifiedpay.ErrDisabled
+		if err := s.requireUnifiedRemote(ctx, false); err != nil {
+			return nil, err
 		}
 		prov = s.unifiedPayment
 	} else {
@@ -2192,6 +2211,9 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 	finishProviderCall()
 	if err != nil {
 		slog.Error("[PaymentService] CreatePayment failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
+		if sel.ProviderKey == payment.TypeUnifiedPay && errors.Is(err, unifiedpay.ErrUnavailable) {
+			return nil, ErrUnifiedPaymentUnavailable
+		}
 		if sel.ProviderKey == payment.TypeUnifiedPay && errors.Is(err, unifiedpay.ErrCreateStateUnconfirmed) {
 			return nil, err
 		}

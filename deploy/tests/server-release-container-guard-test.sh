@@ -128,10 +128,10 @@ if [ -n "${FAKE_BLUE_GREEN_ENV_LOG:-}" ]; then
     "${SUB2API_RELEASE_REQUEST_BODY_CONTRACT_ENFORCED:-}" \
     "${SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY:-false}" \
     "${SUB2API_CADDY_SWITCH_RECOVERY_ACTION:-normal}" >>"$FAKE_BLUE_GREEN_ENV_LOG"
-  printf 'process=%s preserve_process_source=%s require_worker=%s worker=%s old=%s new=%s\n' \
+  printf 'process=%s preserve_process_source=%s require_worker=%s worker=%s old=%s new=%s payment_readiness=%s\n' \
     "${SUB2API_RELEASE_PROCESS_MODE:-}" "${SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER:-}" \
     "${SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER:-}" "${SUB2API_WORKER_CONTAINER:-}" \
-    "$OLD_CONTAINER" "$NEW_CONTAINER" >>"$FAKE_BLUE_GREEN_ENV_LOG"
+    "$OLD_CONTAINER" "$NEW_CONTAINER" "${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS:-missing}" >>"$FAKE_BLUE_GREEN_ENV_LOG"
 fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
   printf 'helper old=%s new=%s action=%s\n' "${OLD_CONTAINER:-}" "${NEW_CONTAINER:-}" \
@@ -851,6 +851,8 @@ assert_contains "$BLUE_GREEN_ENV_LOG" \
   'route_contract_warn_only=true fixed_egress_compatibility=preserve preserve_source=sub2api-green'
 assert_contains "$BLUE_GREEN_ENV_LOG" \
   'preserve_source=sub2api-green request_body_contract=false'
+assert_contains "$BLUE_GREEN_ENV_LOG" 'old=sub2api-green new=sub2api-blue payment_readiness=enforce'
+assert_contains "$BLUE_GREEN_ENV_LOG" 'old=sub2api-blue new=sub2api-green payment_readiness=warn'
 
 # If the failed new generation is still running, rollback must retain the
 # normal blue-green source contract rather than forcing isolated-old mode.
@@ -865,11 +867,12 @@ assert_contains "$BLUE_GREEN_ENV_LOG" \
   'mode=local old=sub2api-blue new=sub2api-green backup=false isolated_old=false route_contract_warn_only=true fixed_egress_compatibility=preserve preserve_source=sub2api-green'
 assert_contains "$BLUE_GREEN_ENV_LOG" \
   'isolated_old=false route_contract_warn_only=true fixed_egress_compatibility=preserve preserve_source=sub2api-green'
+assert_contains "$BLUE_GREEN_ENV_LOG" 'old=sub2api-blue new=sub2api-green payment_readiness=warn'
 
 reset_release_case
 successful_release_output="${TEST_ROOT}/successful-release.log"
 if ! ALLOW_DRAINING=true FAKE_CURL_SUCCESS=1 FAKE_UPDATE_CADDY=1 \
-  RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=true \
+  RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=true SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn \
   run_github_prebuilt_release >"$successful_release_output" 2>&1; then
   sed -n '1,200p' "$successful_release_output" >&2
   fail 'fake verified release did not complete'
@@ -880,6 +883,7 @@ assert_contains "$CURL_CALLS" '--resolve example.invalid:443:192.0.2.10'
 assert_contains "$CURL_CALLS" '--noproxy *'
 assert_contains "$BLUE_GREEN_ENV_LOG" 'fixed_egress_compatibility=true'
 assert_contains "$BLUE_GREEN_ENV_LOG" 'request_body_contract=true'
+assert_contains "$BLUE_GREEN_ENV_LOG" 'old=sub2api-green new=sub2api-blue payment_readiness=warn'
 if grep -Fq -- 'abort-local' "$NODE_STATE_CALLS"; then
   fail 'successful release invoked node-state abort'
 fi
@@ -1143,6 +1147,7 @@ if ! FAKE_REFUND_ROLLBACK_READINESS_STATUS=200 \
   fail 'canonical retained-Caddy recovery was rejected after readiness passed'
 fi
 assert_contains "${TEST_ROOT}/retained-canonical-recovery.log" 'Guarded retained-Caddy recovery completed'
+assert_contains "$BLUE_GREEN_ENV_LOG" 'old=sub2api-green new=sub2api-blue payment_readiness=warn'
 assert_event_order 'refund-rollback-readiness status=200' \
   'helper old=sub2api-green new=sub2api-blue action=restore-after-refund-gate'
 assert_contains "$NODE_STATE_CALLS" 'abort-local'

@@ -145,8 +145,8 @@ type PaymentConfig struct {
 // UnifiedPaymentCapability lets payment settings resolve a visible method to
 // the runtime adapter without pretending it is a database provider instance.
 type UnifiedPaymentCapability interface {
-	Enabled() bool
-	SupportedTypes() []payment.PaymentType
+	Configured() bool
+	OwnedPaymentTypes() []payment.PaymentType
 }
 
 // UpdatePaymentConfigRequest contains fields to update payment configuration.
@@ -339,9 +339,9 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 // avoiding an extra settings table round-trip when the caller has loaded GetAll.
 func (s *PaymentConfigService) GetPaymentConfigFromMap(ctx context.Context, vals map[string]string) *PaymentConfig {
 	cfg := s.parsePaymentConfig(vals)
-	if s.unifiedPayment != nil && s.unifiedPayment.Enabled() {
+	if s.unifiedPayment != nil && s.unifiedPayment.Configured() {
 		cfg.UnifiedPaymentEnabled = true
-		cfg.UnifiedPaymentMethods = append([]string(nil), s.unifiedPayment.SupportedTypes()...)
+		cfg.UnifiedPaymentMethods = append([]string(nil), s.unifiedPayment.OwnedPaymentTypes()...)
 	}
 	// Load Stripe publishable key from the first enabled Stripe provider instance
 	cfg.StripePublishableKey = s.getStripePublishableKey(ctx)

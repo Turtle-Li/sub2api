@@ -6,6 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +26,8 @@ func bindingServiceFixture(t *testing.T) (*SettingService, *panelRateLimitSettin
 	public, ok := key.Public().(ed25519.PublicKey)
 	require.True(t, ok)
 	stored := unifiedpay.StoredIntegration{Version: 1, BaseURL: raw.BaseURL, SavedAt: time.Now().UTC(), Config: unifiedpay.IntegrationConfig{SchemaVersion: "payment-integration.v1", Environment: unifiedpay.EnvironmentSandbox, OrganizationID: raw.OrganizationID, ProductID: raw.ProductID, AppID: raw.AppID, RequestKeyID: raw.RequestKeyID, PaymentMethods: []string{"alipay", "wechat_pay"}, ReturnURLs: []string{raw.ReturnURL}, WebhookEndpoints: []unifiedpay.IntegrationWebhookEndpoint{{URL: "https://sub2.example.com/api/v1/payment/webhook/unified", SigningKeyID: "webhook.test.key"}}, WebhookSigningKeys: []unifiedpay.IntegrationWebhookKey{{KeyID: "webhook.test.key", Algorithm: "Ed25519", PublicKey: base64.StdEncoding.EncodeToString(public), Status: "active"}}}}
+	raw.PaymentMethods = "alipay,wechat_pay"
+	raw.WebhookPublicKeysJSON = `{"webhook.test.key":"` + base64.StdEncoding.EncodeToString(public) + `"}`
 	repo := &panelRateLimitSettingRepo{values: map[string]string{}}
 	return &SettingService{settingRepo: repo, cfg: &config.Config{UnifiedPayment: raw}}, repo, stored
 }
@@ -63,9 +69,11 @@ func TestUnifiedPaymentBindingRestartAndManualFallback(t *testing.T) {
 	require.True(t, saved.PendingRestart)
 	require.Equal(t, uint64(0), saved.Revision)
 
-	gateway, err := s.loadUnifiedPaymentGateway(s.cfg)
-	require.NoError(t, err)
-	require.False(t, gateway.Enabled(), "import must preserve explicit disabled runtime switch")
+	gateway := s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+	require.False(t, gateway.Configured(), "import must preserve explicit disabled runtime switch")
+	s.cfg.UnifiedPayment.Enabled = true
+	gateway = s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+	require.True(t, gateway.PublicReady())
 	loaded, err := s.GetUnifiedPaymentBindingStatus(ctx)
 	require.NoError(t, err)
 	require.False(t, loaded.PendingRestart)
@@ -87,12 +95,12 @@ func TestUnifiedPaymentBindingRestartAndManualFallback(t *testing.T) {
 	require.Equal(t, uint64(1), revision.Revision)
 	require.Empty(t, revision.BindingSHA256)
 	manual := manualMutation.Status()
-	require.True(t, manual.PendingRestart)
+	require.False(t, manual.PendingRestart)
+	require.Equal(t, uint64(1), gateway.RuntimeStatus().AppliedRevision)
 	require.False(t, manual.Configured)
 	require.Equal(t, uint64(1), manual.Revision)
 
-	_, err = s.loadUnifiedPaymentGateway(s.cfg)
-	require.NoError(t, err)
+	require.Equal(t, "manual", gateway.RuntimeStatus().Source)
 	final, err := s.GetUnifiedPaymentBindingStatus(ctx)
 	require.NoError(t, err)
 	require.False(t, final.PendingRestart)
@@ -176,16 +184,20 @@ func TestUnifiedPaymentBindingRejectsPoisonedStoredIdentityAndStoreFailure(t *te
 			}
 			encoded, _ := json.Marshal(stored)
 			require.NoError(t, repo.Set(context.Background(), unifiedPaymentBindingSetting, string(encoded)))
-			gateway, err := s.loadUnifiedPaymentGateway(s.cfg)
-			require.Error(t, err)
-			require.Nil(t, gateway)
+			s.cfg.UnifiedPayment.Enabled = true
+			gateway := s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+			require.False(t, gateway.PublicReady())
+			require.Equal(t, unifiedpay.RuntimeStateUnavailableConfig, gateway.RuntimeStatus().State)
 		})
 	}
 	s, repo, _ := bindingServiceFixture(t)
 	repo.getValueErr = errors.New("synthetic storage outage")
-	gateway, err := s.loadUnifiedPaymentGateway(s.cfg)
-	require.Error(t, err)
-	require.Nil(t, gateway)
+	require.False(t, s.loadUnifiedPaymentGatewayRuntime(s.cfg).Configured())
+	require.Zero(t, repo.getValueCalls)
+	s.cfg.UnifiedPayment.Enabled = true
+	gateway := s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+	require.False(t, gateway.PublicReady())
+	require.Equal(t, unifiedpay.ReasonBindingUnreadable, gateway.RuntimeStatus().Reason)
 }
 
 func TestUnifiedPaymentBindingDelayedManualCannotEraseLaterSave(t *testing.T) {
@@ -283,4 +295,195 @@ func TestUnifiedPaymentBindingStatusExposesMultipleReturnURLs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, syncedStatus.Configured)
 	require.Equal(t, stored.Config.ReturnURLs, syncedStatus.ReturnURLs)
+}
+
+func TestUnifiedPaymentBindingCommitAndReplayConverge(t *testing.T) {
+	s, repo, stored := bindingServiceFixture(t)
+	s.cfg.UnifiedPayment.Enabled = true
+	ctx := context.Background()
+	g := s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+	require.True(t, g.PublicReady())
+	stored.Config.ReturnURLs = append(stored.Config.ReturnURLs, "https://second.example.com/payment/result")
+	stored.Config.PaymentMethods = []string{"wechat_pay"}
+	m, err := s.prepareUnifiedPaymentBindingMutation(ctx, 0, &stored)
+	require.NoError(t, err)
+	require.False(t, g.AllowsReturnURL(stored.Config.ReturnURLs[1]))
+	stale, err := s.prepareUnifiedPaymentBindingMutation(ctx, 0, nil)
+	require.NoError(t, err)
+	require.NoError(t, finalizeBindingMutation(t, m))
+	require.False(t, m.Status().PendingRestart)
+	require.Equal(t, stored.Config.ReturnURLs, m.Status().ReturnURLs)
+	require.True(t, g.AllowsReturnURL(stored.Config.ReturnURLs[1]))
+	require.Equal(t, []string{"wxpay"}, g.OwnedPaymentTypes())
+	require.ErrorIs(t, finalizeBindingMutation(t, stale), ErrUnifiedPaymentBindingVersionConflict)
+	require.Equal(t, uint64(1), g.RuntimeStatus().AppliedRevision)
+
+	// Simulate commit followed by a failed DB reread, then a replay status GET.
+	changed := stored
+	changed.Config.PaymentMethods = []string{"alipay"}
+	m, err = s.prepareUnifiedPaymentBindingMutation(ctx, 1, &changed)
+	require.NoError(t, err)
+	repo.getValueErr = errors.New("read unavailable")
+	require.NoError(t, finalizeBindingMutation(t, m))
+	require.True(t, m.Status().PendingRestart)
+	require.Equal(t, unifiedpay.ReasonBindingUnreadable, m.Status().RuntimeReason)
+	require.Equal(t, []string{"wxpay"}, g.OwnedPaymentTypes())
+	repo.getValueErr = nil
+	status, err := s.GetUnifiedPaymentBindingStatus(ctx)
+	require.NoError(t, err)
+	require.False(t, status.PendingRestart)
+	require.Equal(t, uint64(2), g.RuntimeStatus().AppliedRevision)
+	require.Equal(t, []string{"alipay"}, g.OwnedPaymentTypes())
+	require.Equal(t, []string{"webhook.test.key"}, status.WebhookKeyIDs)
+
+	require.NoError(t, repo.Set(ctx, unifiedPaymentBindingRevisionSetting, "{}"))
+	_, err = s.GetUnifiedPaymentBindingStatus(ctx)
+	require.ErrorIs(t, err, ErrUnifiedPaymentBindingMetadataMismatch)
+	enabled, probe := s.UnifiedPaymentReadiness(ctx)
+	require.True(t, enabled)
+	require.Equal(t, unifiedpay.RuntimeStateBindingMetadataMismatch, probe.State)
+	require.True(t, g.PublicReady())
+	require.True(t, g.AllowsReturnURL(stored.Config.ReturnURLs[1]))
+	g = s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+	require.False(t, g.PublicReady(), "no environment fallback during startup")
+	require.Equal(t, unifiedpay.RuntimeStateBindingMetadataMismatch, g.RuntimeStatus().State)
+}
+
+func TestUnifiedPaymentBindingRejectsInvalidManualBeforeCommit(t *testing.T) {
+	for _, invalid := range []func(*config.UnifiedPaymentConfig){
+		func(c *config.UnifiedPaymentConfig) { c.PaymentMethods = "other" },
+		func(c *config.UnifiedPaymentConfig) {
+			c.AllowedReturnURLs = "https://ok.example.com/payment/result,invalid"
+		},
+		func(c *config.UnifiedPaymentConfig) { c.WebhookPublicKeysJSON = `{}` },
+	} {
+		s, repo, stored := bindingServiceFixture(t)
+		s.cfg.UnifiedPayment.Enabled = true
+		invalid(&s.cfg.UnifiedPayment)
+		raw, err := json.Marshal(stored)
+		require.NoError(t, err)
+		require.NoError(t, repo.Set(t.Context(), unifiedPaymentBindingSetting, string(raw)))
+		g := s.loadUnifiedPaymentGatewayRuntime(s.cfg)
+		require.True(t, g.PublicReady())
+		_, err = s.UseManualUnifiedPayment(t.Context(), 0)
+		require.ErrorIs(t, err, unifiedpay.ErrInvalidConfiguration)
+		require.Equal(t, string(raw), repo.values[unifiedPaymentBindingSetting])
+		require.Equal(t, "binding", g.RuntimeStatus().Source)
+	}
+}
+
+type unifiedTestRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f unifiedTestRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type unifiedCountingInbox struct {
+	UnifiedWebhookInboxStore
+	claims atomic.Int32
+}
+
+func (i *unifiedCountingInbox) Claim(context.Context, UnifiedWebhookInboxRecord, time.Duration) (string, error) {
+	i.claims.Add(1)
+	return UnifiedWebhookClaimDuplicate, nil
+}
+
+func TestUnifiedWebhookRefreshDBOnlyRateLimitAndClockWindow(t *testing.T) {
+	s, repo, stored := bindingServiceFixture(t)
+	s.cfg.UnifiedPayment.Enabled = true
+	s.unifiedPaymentBase = s.cfg.UnifiedPayment
+	var requests, loads atomic.Int32
+	now := time.Now().Truncate(time.Second)
+	g := unifiedpay.NewRuntime(s.cfg, unifiedpay.RuntimeOptions{Clock: func() time.Time { return now }, Loader: func(context.Context) (ed25519.PrivateKey, error) {
+		loads.Add(1)
+		return nil, errors.New("synthetic")
+	}, HTTPClient: &http.Client{Transport: unifiedTestRoundTrip(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, errors.New("unexpected request")
+	})}})
+	s.unifiedPaymentRuntime = g
+	inbox := &unifiedCountingInbox{}
+	svc := &PaymentService{refreshUnifiedPaymentKeys: s.RefreshUnifiedPaymentKeysFromDB}
+	svc.SetUnifiedPayment(g, inbox)
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	body := []byte("{}")
+	eventID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	h := http.Header{"Content-Type": {"application/json"}}
+	h.Set(unifiedpay.HeaderWebhookEventID, eventID)
+	sign := func(id string, ts int64) {
+		h.Set(unifiedpay.HeaderWebhookKeyID, id)
+		h.Set(unifiedpay.HeaderWebhookTimestamp, strconv.FormatInt(ts, 10))
+		h.Set(unifiedpay.HeaderWebhookSignature, base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(unifiedpay.WebhookSignaturePayload(id, ts, eventID, body)))))
+	}
+	sign("webhook.test.key", now.Unix()-301)
+	err := svc.HandleUnifiedPaymentWebhook(t.Context(), h, body)
+	require.ErrorIs(t, err, ErrUnifiedWebhookRetryable)
+	require.ErrorIs(t, err, unifiedpay.ErrWebhookTimestampWindow)
+	require.Zero(t, repo.getValueCalls)
+	require.ErrorIs(t, svc.HandleUnifiedPaymentWebhook(t.Context(), h, []byte("bad")), ErrUnifiedWebhookInvalid)
+	require.Zero(t, repo.getValueCalls)
+	rotated := stored.Config.WebhookSigningKeys[0]
+	rotated.KeyID = "webhook.rotated"
+	stored.Config.WebhookSigningKeys = append(stored.Config.WebhookSigningKeys, rotated)
+	encoded, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(t.Context(), unifiedPaymentBindingSetting, string(encoded)))
+	sign("webhook.unknown", now.Unix())
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Go(func() {
+			err := svc.HandleUnifiedPaymentWebhook(t.Context(), h, body)
+			if !errors.Is(err, ErrUnifiedWebhookRetryable) || !errors.Is(err, unifiedpay.ErrWebhookUnknownKeyID) {
+				t.Errorf("unknown key: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, 2, repo.getValueCalls, "one DB binding and metadata pair")
+	require.Contains(t, g.RuntimeStatus().WebhookKeyIDs, "webhook.rotated")
+	require.Zero(t, inbox.claims.Load())
+	require.Zero(t, loads.Load())
+	require.Zero(t, requests.Load())
+}
+
+func TestUnifiedPaymentReadinessReconcilesBeforeLoadingSigner(t *testing.T) {
+	s, repo, stored := bindingServiceFixture(t)
+	s.cfg.UnifiedPayment.Enabled = true
+	s.unifiedPaymentBase = s.cfg.UnifiedPayment
+	var loads atomic.Int32
+	g := unifiedpay.NewRuntime(s.cfg, unifiedpay.RuntimeOptions{DeferPublicConfig: true, Loader: func(context.Context) (ed25519.PrivateKey, error) {
+		loads.Add(1)
+		return ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), nil
+	}})
+	s.unifiedPaymentRuntime = g
+	repo.getValueErr = errors.New("temporarily down")
+	enabled, status := s.UnifiedPaymentReadiness(t.Context())
+	require.True(t, enabled)
+	require.Equal(t, unifiedpay.ReasonBindingUnreadable, status.Reason)
+	require.Zero(t, loads.Load())
+	require.False(t, g.PublicReady())
+
+	// Recovery via a cold webhook only reloads the verifier. The original
+	// attempt must still be retried, since it was never verified.
+	repo.getValueErr = nil
+	svc := &PaymentService{refreshUnifiedPaymentKeys: s.RefreshUnifiedPaymentKeysFromDB}
+	inbox := &unifiedCountingInbox{}
+	svc.SetUnifiedPayment(g, inbox)
+	require.ErrorIs(t, svc.HandleUnifiedPaymentWebhook(t.Context(), nil, nil), ErrUnifiedWebhookRetryable)
+	require.True(t, g.PublicReady())
+	require.Zero(t, loads.Load())
+	require.Zero(t, inbox.claims.Load())
+
+	stored.Config.PaymentMethods = []string{"wechat_pay"}
+	next, err := nextUnifiedPaymentBindingRecord(unifiedPaymentBindingRecord{}, &stored)
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(t.Context(), unifiedPaymentBindingSetting, next.Raw))
+	require.NoError(t, repo.Set(t.Context(), unifiedPaymentBindingRevisionSetting, next.RevisionRaw))
+	for range 2 {
+		enabled, status = s.UnifiedPaymentReadiness(t.Context())
+		require.True(t, enabled)
+		require.Equal(t, unifiedpay.RuntimeStateReady, status.State)
+		require.True(t, status.RequestClientReady)
+		require.Equal(t, []string{"wxpay"}, status.PaymentMethods)
+		require.Equal(t, next.Digest, status.AppliedDigest)
+	}
+	require.Equal(t, int32(1), loads.Load())
 }

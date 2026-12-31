@@ -2,7 +2,6 @@ package unifiedpay
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -63,11 +62,14 @@ func (c IntegrationConfig) Validate(app, key, org, product string, env Environme
 		}
 		methods[m] = true
 	}
+	if len(c.WebhookSigningKeys) == 0 || len(c.WebhookSigningKeys) > MaximumWebhookPublicKeys {
+		return ErrInvalidResponse
+	}
 	keys := map[string]IntegrationWebhookKey{}
 	for _, k := range c.WebhookSigningKeys {
 		raw, err := base64.StdEncoding.Strict().DecodeString(k.PublicKey)
 		_, duplicate := keys[k.KeyID]
-		if duplicate || !validIdentifier(k.KeyID, 8, 80) || err != nil || len(raw) != 32 || k.Algorithm != "Ed25519" || (k.Status != "active" && k.Status != "retiring") {
+		if duplicate || !validIdentifier(k.KeyID, 8, 80) || err != nil || len(raw) != 32 || len(k.PublicKey) != base64.StdEncoding.EncodedLen(32) || k.Algorithm != "Ed25519" || (k.Status != "active" && k.Status != "retiring") {
 			return ErrInvalidResponse
 		}
 		keys[k.KeyID] = k
@@ -189,15 +191,39 @@ func (s StoredIntegration) Apply(raw config.UnifiedPaymentConfig) (config.Unifie
 // SynchronizeIntegration operates even before the gateway is enabled. The
 // signing key still must have been generated and injected by the product owner.
 func SynchronizeIntegration(ctx context.Context, raw config.UnifiedPaymentConfig, baseURL, code, idem string) (StoredIntegration, error) {
+	return (*Gateway)(nil).SynchronizeIntegration(ctx, raw, baseURL, code, idem)
+}
+
+// Bootstrap can install the first public binding. It still requires the same
+// deployment scope and signer, but not an existing verifier. Retain the
+// binding-only transport restrictions when reusing the runtime's key.
+func (g *Gateway) SynchronizeIntegration(ctx context.Context, raw config.UnifiedPaymentConfig, baseURL, code, idem string) (StoredIntegration, error) {
 	if validateBindingOrigin(baseURL, raw) != nil {
 		return StoredIntegration{}, ErrInvalidConfiguration
 	}
-	private, err := loadVaultEd25519PrivateKey(ctx, raw.VaultAgentSocket, raw.RequestPrivateKeyVaultRef, nil)
-	if err != nil {
+	if !g.Configured() {
+		raw.Enabled = true
+		raw.BaseURL = baseURL
+		g = NewRuntime(&config.Config{UnifiedPayment: raw}, RuntimeOptions{DeferPublicConfig: true})
+		defer g.Close()
+	}
+	cfg := deploymentConfig(raw)
+	cfg.BaseURL = baseURL
+	if !g.matchesScope(cfg) {
 		return StoredIntegration{}, ErrInvalidConfiguration
 	}
-	defer clear(private)
-	c, err := newClient(Config{BaseURL: baseURL, Environment: Environment(raw.Environment), AppID: raw.AppID, RequestKeyID: raw.RequestKeyID, OrganizationID: raw.OrganizationID, ProductID: raw.ProductID, RequestPrivateKey: ed25519.PrivateKey(private), HTTPClient: bindingHTTPClient(raw)})
+	if err := g.signer(ctx); err != nil {
+		return StoredIntegration{}, err
+	}
+	cfg.HTTPClient = bindingHTTPClient(raw)
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return StoredIntegration{}, ErrUnavailable
+	}
+	cfg.RequestPrivateKey = g.client.privateKey
+	c, err := newClient(cfg)
+	g.mu.Unlock()
 	if err != nil {
 		return StoredIntegration{}, err
 	}

@@ -75,6 +75,11 @@ func CORSWithDynamicOrigins(cfg config.CORSConfig, dynamicOrigins func() []strin
 	allowHeadersValue := strings.Join(allowHeaders, ", ")
 
 	return func(c *gin.Context) {
+		// Keep the loopback-only payment probe invisible to browser preflights.
+		if c.Request.URL.Path == "/internal/unified-payment-readiness" {
+			c.Next()
+			return
+		}
 		// OAuth discovery and public-client protocol endpoints use no browser
 		// session credentials. Keep this exception exact so consent and account
 		// management APIs retain the configured origin policy.

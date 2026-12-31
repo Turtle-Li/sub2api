@@ -466,9 +466,9 @@ type unifiedPaymentCapabilityStub struct {
 	types   []payment.PaymentType
 }
 
-func (c unifiedPaymentCapabilityStub) Enabled() bool { return c.enabled }
+func (c unifiedPaymentCapabilityStub) Configured() bool { return c.enabled }
 
-func (c unifiedPaymentCapabilityStub) SupportedTypes() []payment.PaymentType {
+func (c unifiedPaymentCapabilityStub) OwnedPaymentTypes() []payment.PaymentType {
 	return append([]payment.PaymentType(nil), c.types...)
 }
 

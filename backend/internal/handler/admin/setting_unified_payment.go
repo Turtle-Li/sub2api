@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -67,6 +68,10 @@ func executeUnifiedPaymentBindingMutation(
 func (h *SettingHandler) GetUnifiedPaymentBinding(c *gin.Context) {
 	status, err := h.settingService.GetUnifiedPaymentBindingStatus(c.Request.Context())
 	if err != nil {
+		if errors.Is(err, service.ErrUnifiedPaymentBindingMetadataMismatch) {
+			response.ErrorFrom(c, err)
+			return
+		}
 		response.Error(c, 503, "Unable to read unified payment binding")
 		return
 	}

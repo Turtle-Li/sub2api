@@ -2,6 +2,7 @@ package unifiedpay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,11 +18,8 @@ const maximumRefundAmountFen int64 = 100_000_000
 // this method never turns an uncertain transport or validation outcome into a
 // local FAILED result.
 func (g *Gateway) CreateUnifiedRefund(ctx context.Context, request payment.UnifiedRefundRequest) (*payment.UnifiedRefundResource, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
-	}
-	if g.client == nil {
-		return nil, ErrInvalidConfiguration
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
 	input, err := newCreateRefundRequest(request)
 	if err != nil {
@@ -42,11 +40,8 @@ func (g *Gateway) CreateUnifiedRefund(ctx context.Context, request payment.Unifi
 // GetUnifiedRefund returns a remote refund resource only after binding it to
 // the locally persisted refund-request id and immutable request semantics.
 func (g *Gateway) GetUnifiedRefund(ctx context.Context, refundRequestID string, expected payment.UnifiedRefundExpectation) (*payment.UnifiedRefundResource, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
-	}
-	if g.client == nil {
-		return nil, ErrInvalidConfiguration
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
 	if !validUUID(refundRequestID) || !validUnifiedRefundExpectation(expected) {
 		return nil, ErrInvalidRequest
@@ -65,10 +60,10 @@ func (g *Gateway) GetUnifiedRefund(ctx context.Context, refundRequestID string, 
 // refund request. The central Worker keeps the original provider number and
 // queries before its guarded same-number WeChat resubmission path.
 func (g *Gateway) ResumeUnifiedRefund(ctx context.Context, request payment.UnifiedRefundResumeRequest) (*payment.UnifiedRefundResource, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
-	if g.client == nil || !validUUID(request.RefundRequestID) ||
+	if !validUUID(request.RefundRequestID) ||
 		!validIdentifier(request.IdempotencyKey, 16, 128) || !validOperatorRef(request.OperatorRef) ||
 		!validUnifiedRefundExpectation(request.Expected) {
 		return nil, ErrInvalidRequest
@@ -89,15 +84,15 @@ func (g *Gateway) ResumeUnifiedRefund(ctx context.Context, request payment.Unifi
 // operator-completed external refund and emit the ordinary signed success
 // event. It never invokes a payment provider.
 func (g *Gateway) ConfirmExternalUnifiedRefund(ctx context.Context, request payment.UnifiedExternalRefundConfirmation) (*payment.UnifiedRefundResource, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
 	input := confirmExternalRefundRequest{
 		OperatorRef: request.OperatorRef, MethodCode: request.MethodCode,
 		ExternalReference: request.ExternalReference, RefundedAt: request.RefundedAt,
 		EvidenceDetail: request.EvidenceDetail,
 	}
-	if g.client == nil || !validUUID(request.RefundRequestID) ||
+	if !validUUID(request.RefundRequestID) ||
 		!validIdentifier(request.IdempotencyKey, 16, 128) || !validUnifiedRefundExpectation(request.Expected) ||
 		!validConfirmExternalRefundRequest(input) {
 		return nil, ErrInvalidRequest
@@ -274,6 +269,9 @@ func cloneRefundTime(value *time.Time) *time.Time {
 }
 
 func refundStateUnconfirmed(err error) error {
+	if errors.Is(err, ErrUnavailable) {
+		return err
+	}
 	return fmt.Errorf("%w: %v", ErrRefundStateUnconfirmed, err)
 }
 

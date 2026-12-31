@@ -30,7 +30,7 @@ func (s *PaymentService) reconcileMissingUnifiedPaymentOrder(ctx context.Context
 	if !missingUnifiedPaymentOrderCandidate(order) {
 		return missingUnifiedPaymentOrderNotHandled
 	}
-	if s == nil || s.entClient == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
+	if s == nil || s.entClient == nil || !s.unifiedPayment.PublicReady() {
 		return missingUnifiedPaymentOrderRetry
 	}
 

@@ -110,6 +110,7 @@ func TestGatewayCreatesScopedAlipayOrderAndRejectsRedirects(t *testing.T) {
 		OrderType: "balance", Subject: "Sub2API 12.34 CNY", ReturnURL: gateway.ReturnURL(), ExpiresInSeconds: 1800,
 	})
 	require.ErrorIs(t, err, ErrInvalidResponse)
+	require.ErrorIs(t, err, ErrCreateStateUnconfirmed, "the remote order may already exist")
 }
 
 func TestGatewayMobileAlipayPreservesHostedCheckoutPresentation(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,7 @@ type client struct {
 	productID      string
 	environment    Environment
 	audience       string
+	keyMu          sync.RWMutex
 	privateKey     ed25519.PrivateKey
 	httpClient     *http.Client
 	nonceSource    func() (string, error)
@@ -38,6 +40,18 @@ type client struct {
 }
 
 func newClient(config Config) (*client, error) {
+	if len(config.RequestPrivateKey) != ed25519.PrivateKeySize {
+		return nil, ErrInvalidConfiguration
+	}
+	c, err := newUnsignedClient(config)
+	if err != nil {
+		return nil, err
+	}
+	c.privateKey = bytes.Clone(config.RequestPrivateKey)
+	return c, nil
+}
+
+func newUnsignedClient(config Config) (*client, error) {
 	audience := ""
 	switch config.Environment {
 	case EnvironmentSandbox:
@@ -48,7 +62,7 @@ func newClient(config Config) (*client, error) {
 		return nil, ErrInvalidConfiguration
 	}
 	if !validIdentifier(config.AppID, 8, 80) || !validIdentifier(config.RequestKeyID, 8, 80) ||
-		!validUUID(config.OrganizationID) || !validUUID(config.ProductID) || len(config.RequestPrivateKey) != ed25519.PrivateKeySize {
+		!validUUID(config.OrganizationID) || !validUUID(config.ProductID) {
 		return nil, ErrInvalidConfiguration
 	}
 	baseURL, err := parseBaseURL(config.BaseURL, config.Environment)
@@ -76,7 +90,7 @@ func newClient(config Config) (*client, error) {
 		baseURL: baseURL, appID: config.AppID, keyID: config.RequestKeyID,
 		organizationID: config.OrganizationID, productID: config.ProductID,
 		environment: config.Environment, audience: audience,
-		privateKey: bytes.Clone(config.RequestPrivateKey), httpClient: &httpClient,
+		httpClient:  &httpClient,
 		nonceSource: nonceSource, now: now,
 	}, nil
 }
@@ -386,8 +400,7 @@ func (c *client) do(ctx context.Context, method, rawTarget string, body []byte, 
 }
 
 func (c *client) newSignedRequest(ctx context.Context, method, rawTarget string, body []byte, idempotencyKey string) (*http.Request, error) {
-	if c == nil || ctx == nil || c.baseURL == nil || c.httpClient == nil || c.now == nil || c.nonceSource == nil ||
-		len(c.privateKey) != ed25519.PrivateKeySize {
+	if c == nil || ctx == nil || c.baseURL == nil || c.httpClient == nil || c.now == nil || c.nonceSource == nil {
 		return nil, ErrInvalidConfiguration
 	}
 	isWrite := method != http.MethodGet && method != http.MethodHead
@@ -409,7 +422,13 @@ func (c *client) newSignedRequest(ctx context.Context, method, rawTarget string,
 	timestamp := strconv.FormatInt(now.Unix(), 10)
 	bodyHash := sha256.Sum256(body)
 	payload := CanonicalPayload(method, c.audience, rawTarget, hex.EncodeToString(bodyHash[:]), c.appID, c.keyID, timestamp, nonce, idempotencyKey)
+	c.keyMu.RLock()
+	if len(c.privateKey) != ed25519.PrivateKeySize {
+		c.keyMu.RUnlock()
+		return nil, ErrUnavailable
+	}
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(c.privateKey, payload))
+	c.keyMu.RUnlock()
 	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(body))
 	if err != nil || request.URL.RequestURI() != rawTarget {
 		return nil, ErrInvalidRequest

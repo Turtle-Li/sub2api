@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -22,19 +24,22 @@ import (
 // seam. It exposes the configured native Alipay and WeChat methods without
 // creating local provider credential rows.
 type Gateway struct {
-	enabled              bool
-	client               *client
-	verifier             *webhookVerifier
-	returnURL            string
-	allowedReturnURLs    map[string]struct{}
-	allowedReturnURLList []string
-	environment          Environment
-	organizationID       string
-	productID            string
-	appID                string
-	baseURL              string
-	requestKeyID         string
-	supportedTypes       map[string]struct{}
+	enabled         bool
+	client          *client
+	snapshot        atomic.Pointer[publicSnapshot]
+	deploymentTypes []string
+	staticConfigErr error
+	clock           func() time.Time
+	loader          func(context.Context) (ed25519.PrivateKey, error)
+	backoff         func(int) time.Duration
+
+	mu           sync.Mutex
+	configState  RuntimeState
+	configReason string
+	inFlight     chan struct{}
+	nextTry      time.Time
+	failures     int
+	closed       bool
 }
 
 func NewFromAppConfig(appConfig *config.Config) (*Gateway, error) {
@@ -54,26 +59,12 @@ func NewFromAppConfig(appConfig *config.Config) (*Gateway, error) {
 		return nil, fmt.Errorf("unified payment request private key: %w", ErrInvalidConfiguration)
 	}
 	defer clear(privateKeyBytes)
-	publicKeys, err := decodePublicKeys(raw.WebhookPublicKeysJSON)
+	cfg, err := publicConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	supportedMethods, err := parseSupportedMethods(raw.PaymentMethods)
-	if err != nil {
-		return nil, err
-	}
-	allowedReturnURLs, err := parseAllowedReturnURLs(raw.AllowedReturnURLs)
-	if err != nil {
-		return nil, err
-	}
-	return New(Config{
-		Enabled: true, BaseURL: strings.TrimSpace(raw.BaseURL), Environment: Environment(strings.TrimSpace(raw.Environment)),
-		SupportedMethods: supportedMethods,
-		OrganizationID:   strings.TrimSpace(raw.OrganizationID), ProductID: strings.TrimSpace(raw.ProductID),
-		AppID: strings.TrimSpace(raw.AppID), RequestKeyID: strings.TrimSpace(raw.RequestKeyID),
-		RequestPrivateKey: ed25519.PrivateKey(privateKeyBytes), WebhookPublicKeys: publicKeys,
-		ReturnURL: strings.TrimSpace(raw.ReturnURL), AllowedReturnURLs: allowedReturnURLs,
-	})
+	cfg.RequestPrivateKey = privateKeyBytes
+	return New(cfg)
 }
 
 func parseAllowedReturnURLs(raw string) ([]string, error) {
@@ -117,13 +108,13 @@ func parseSupportedMethods(raw string) ([]string, error) {
 
 func decodePublicKeys(raw string) (map[string]ed25519.PublicKey, error) {
 	var encoded map[string]string
-	if err := strictUnmarshalObject([]byte(strings.TrimSpace(raw)), &encoded, false); err != nil || len(encoded) == 0 {
+	if err := strictUnmarshalObject([]byte(strings.TrimSpace(raw)), &encoded, false); err != nil || len(encoded) == 0 || len(encoded) > MaximumWebhookPublicKeys {
 		return nil, fmt.Errorf("unified payment webhook public keys: %w", ErrInvalidConfiguration)
 	}
 	result := make(map[string]ed25519.PublicKey, len(encoded))
 	for keyID, value := range encoded {
 		decoded, err := base64.StdEncoding.Strict().DecodeString(value)
-		if err != nil || len(decoded) != ed25519.PublicKeySize {
+		if err != nil || len(decoded) != ed25519.PublicKeySize || len(value) != base64.StdEncoding.EncodedLen(ed25519.PublicKeySize) {
 			return nil, fmt.Errorf("unified payment webhook public key %q: %w", keyID, ErrInvalidConfiguration)
 		}
 		result[keyID] = ed25519.PublicKey(decoded)
@@ -135,6 +126,21 @@ func New(gatewayConfig Config) (*Gateway, error) {
 	if !gatewayConfig.Enabled {
 		return &Gateway{}, nil
 	}
+	snap, err := buildSnapshot(gatewayConfig)
+	if err != nil {
+		return nil, err
+	}
+	apiClient, err := newClient(gatewayConfig)
+	if err != nil {
+		return nil, err
+	}
+	g := &Gateway{enabled: true, client: apiClient, clock: apiClient.now}
+	snap.appliedAt = g.clock()
+	g.snapshot.Store(snap)
+	return g, nil
+}
+
+func buildSnapshot(gatewayConfig Config) (*publicSnapshot, error) {
 	returnURL, err := validateReturnURL(gatewayConfig.ReturnURL, gatewayConfig.Environment)
 	if err != nil {
 		return nil, err
@@ -151,10 +157,6 @@ func New(gatewayConfig Config) (*Gateway, error) {
 		}
 		allowedReturnURLSet[validated] = struct{}{}
 		allowedReturnURLList = append(allowedReturnURLList, validated)
-	}
-	apiClient, err := newClient(gatewayConfig)
-	if err != nil {
-		return nil, err
 	}
 	verifier, err := newWebhookVerifier(gatewayConfig)
 	if err != nil {
@@ -173,13 +175,9 @@ func New(gatewayConfig Config) (*Gateway, error) {
 	if len(supported) == 0 {
 		return nil, ErrInvalidConfiguration
 	}
-	return &Gateway{
-		enabled: true, client: apiClient, verifier: verifier,
+	return &publicSnapshot{
+		verifier: verifier, supportedTypes: supported,
 		returnURL: returnURL, allowedReturnURLs: allowedReturnURLSet, allowedReturnURLList: allowedReturnURLList,
-		environment: gatewayConfig.Environment, organizationID: gatewayConfig.OrganizationID,
-		productID: gatewayConfig.ProductID, appID: gatewayConfig.AppID,
-		baseURL: apiClient.baseURL.String(), requestKeyID: gatewayConfig.RequestKeyID,
-		supportedTypes: supported,
 	}, nil
 }
 
@@ -203,52 +201,52 @@ func validateReturnURL(raw string, environment Environment) (string, error) {
 	return parsed.String(), nil
 }
 
-func (g *Gateway) Enabled() bool { return g != nil && g.enabled }
-
 func (g *Gateway) ReturnURL() string {
-	if g == nil {
-		return ""
+	if snap := g.loadSnapshot(); snap != nil {
+		return snap.returnURL
 	}
-	return g.returnURL
+	return ""
 }
 
 func (g *Gateway) AllowsReturnURL(raw string) bool {
-	if !g.Enabled() || raw == "" {
+	snap := g.loadSnapshot()
+	if snap == nil {
 		return false
 	}
-	_, ok := g.allowedReturnURLs[raw]
+	_, ok := snap.allowedReturnURLs[raw]
 	return ok
 }
 
 func (g *Gateway) AllowedReturnURLs() []string {
-	if !g.Enabled() || len(g.allowedReturnURLList) == 0 {
+	snap := g.loadSnapshot()
+	if snap == nil {
 		return nil
 	}
-	out := make([]string, len(g.allowedReturnURLList))
-	copy(out, g.allowedReturnURLList)
-	return out
+	return append([]string(nil), snap.allowedReturnURLList...)
 }
 
 func (g *Gateway) ScopeMetadata() map[string]string {
-	if !g.Enabled() {
+	if !g.Configured() || g.client == nil {
 		return nil
 	}
+	c := g.client
 	return map[string]string{
-		"environment": g.environment.String(), "organization_id": g.organizationID,
-		"product_id": g.productID, "app_id": g.appID,
-		"base_url": g.baseURL, "request_key_id": g.requestKeyID,
+		"environment": c.environment.String(), "organization_id": c.organizationID,
+		"product_id": c.productID, "app_id": c.appID,
+		"base_url": c.baseURL.String(), "request_key_id": c.keyID,
 	}
 }
 
 func (e Environment) String() string { return string(e) }
 
 func (g *Gateway) Selection(paymentType ...string) *payment.InstanceSelection {
-	if !g.Enabled() {
+	snap := g.loadSnapshot()
+	if snap == nil {
 		return nil
 	}
-	supportedTypes := g.SupportedTypes()
+	supportedTypes := snap.types()
 	if len(paymentType) > 0 {
-		if visible := payment.GetBasePaymentType(strings.TrimSpace(paymentType[0])); visible != "" && g.SupportsPaymentType(visible) {
+		if visible := payment.GetBasePaymentType(strings.TrimSpace(paymentType[0])); visible != "" && snap.supports(visible) {
 			supportedTypes = []string{visible}
 		}
 	}
@@ -271,6 +269,10 @@ func (g *Gateway) Selection(paymentType ...string) *payment.InstanceSelection {
 func (g *Gateway) Name() string        { return "Unified Payment" }
 func (g *Gateway) ProviderKey() string { return payment.TypeUnifiedPay }
 func (g *Gateway) SupportedTypes() []string {
+	return g.loadSnapshot().types()
+}
+
+func (g *publicSnapshot) types() []string {
 	if g == nil || len(g.supportedTypes) == 0 {
 		return nil
 	}
@@ -289,8 +291,12 @@ func (g *Gateway) SupportedTypes() []string {
 }
 
 func (g *Gateway) SupportsPaymentType(paymentType string) bool {
+	return g.loadSnapshot().supports(paymentType)
+}
+
+func (g *publicSnapshot) supports(paymentType string) bool {
 	method, ok := PaymentMethodForPaymentType(paymentType)
-	if !ok || g == nil || !g.Enabled() {
+	if !ok || g == nil {
 		return false
 	}
 	_, supported := g.supportedTypes[method]
@@ -298,11 +304,13 @@ func (g *Gateway) SupportsPaymentType(paymentType string) bool {
 }
 
 func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRequest) (*payment.CreatePaymentResponse, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
+	snap := g.loadSnapshot()
+	if err := g.publicError(snap); err != nil {
+		return nil, err
 	}
+	_, allowed := snap.allowedReturnURLs[req.ReturnURL]
 	paymentMethod, supported := PaymentMethodForPaymentType(req.PaymentType)
-	if !supported || !g.SupportsPaymentType(req.PaymentType) || !g.AllowsReturnURL(req.ReturnURL) ||
+	if !supported || !snap.supports(req.PaymentType) || !allowed ||
 		!validIdentifier(req.OrderID, 6, 64) || !validLowerIdentifier(strings.TrimSpace(req.OrderType), 3, 64) ||
 		req.ExpiresInSeconds < 300 || req.ExpiresInSeconds > 7200 {
 		return nil, ErrInvalidRequest
@@ -326,6 +334,9 @@ func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRe
 		return nil, ErrInvalidRequest
 	}
 	idempotencyKey := "sub2:create:" + req.OrderID
+	if err := g.signer(ctx); err != nil {
+		return nil, err
+	}
 	result, createErr := g.client.createPaymentOrder(ctx, idempotencyKey, input)
 	if createErr != nil && ambiguousCreateError(createErr) {
 		// A transport failure may happen after the server committed. Reconcile by
@@ -338,11 +349,10 @@ func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRe
 	} else if createErr != nil {
 		return nil, createErr
 	}
-	if err := validateCreatedOrder(result, input); err != nil || result.CheckoutURL == nil || !g.client.validCheckoutURL(strings.TrimSpace(*result.CheckoutURL)) {
-		if err != nil {
-			return nil, err
-		}
-		return nil, ErrInvalidResponse
+	// A successful POST may already have created the remote order even if
+	// its checkout material or correlation cannot be trusted.
+	if validateCreatedOrder(result, input) != nil || !g.client.validCheckoutURL(strings.TrimSpace(*result.CheckoutURL)) {
+		return nil, fmt.Errorf("%w: %w", ErrCreateStateUnconfirmed, ErrInvalidResponse)
 	}
 	response := &payment.CreatePaymentResponse{
 		TradeNo: result.PaymentOrderID, PayURL: strings.TrimSpace(*result.CheckoutURL),
@@ -351,7 +361,7 @@ func (g *Gateway) CreatePayment(ctx context.Context, req payment.CreatePaymentRe
 	}
 	if result.CheckoutCodeURL != nil {
 		if !validCheckoutCodeURLForMethod(*result.CheckoutCodeURL, paymentMethod) {
-			return nil, ErrInvalidResponse
+			return nil, fmt.Errorf("%w: %w", ErrCreateStateUnconfirmed, ErrInvalidResponse)
 		}
 		response.QRCode = strings.TrimSpace(*result.CheckoutCodeURL)
 	}
@@ -420,8 +430,8 @@ func (c *client) validCheckoutURL(raw string) bool {
 // or otherwise mutate a payment order. Empty means no currently valid frame is
 // available, including a terminal or manual-review order.
 func (g *Gateway) RecoverAlipayCheckoutFrameURL(ctx context.Context, paymentOrderID, productOrderNo string) (string, error) {
-	if !g.Enabled() {
-		return "", ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return "", err
 	}
 	if !validUUID(paymentOrderID) || !validIdentifier(productOrderNo, 6, 64) {
 		return "", ErrInvalidRequest
@@ -440,8 +450,8 @@ func (g *Gateway) RecoverAlipayCheckoutFrameURL(ctx context.Context, paymentOrde
 }
 
 func (g *Gateway) QueryOrder(ctx context.Context, paymentOrderID string) (*payment.QueryOrderResponse, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
 	result, err := g.client.getPaymentOrder(ctx, paymentOrderID)
 	if err != nil {
@@ -495,10 +505,13 @@ func (g *Gateway) QueryOrder(ctx context.Context, paymentOrderID string) (*payme
 }
 
 func (g *Gateway) CancelPayment(ctx context.Context, paymentOrderID string) error {
-	if !g.Enabled() {
-		return ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return err
 	}
 	result, err := g.client.closePaymentOrder(ctx, paymentOrderID, "sub2:close:"+paymentOrderID)
+	if errors.Is(err, ErrUnavailable) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", payment.ErrUpstreamStateUnconfirmed, err)
 	}
@@ -516,10 +529,11 @@ func (g *Gateway) CancelPayment(ctx context.Context, paymentOrderID string) erro
 }
 
 func (g *Gateway) VerifyWebhook(headers http.Header, rawBody []byte) (VerifiedWebhook, error) {
-	if !g.Enabled() {
-		return VerifiedWebhook{}, ErrDisabled
+	snap := g.loadSnapshot()
+	if err := g.publicError(snap); err != nil {
+		return VerifiedWebhook{}, err
 	}
-	return g.verifier.verify(headers, rawBody)
+	return snap.verifier.verify(headers, rawBody)
 }
 
 // VerifyNotification is deliberately unsupported: the unified Webhook needs

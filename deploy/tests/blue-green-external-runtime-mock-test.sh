@@ -110,6 +110,40 @@ cat >/dev/null
 EOF
 chmod +x "$ROUTE_VERIFIER"
 
+# Run the actual container shell command with only the selected client in PATH.
+for client in curl wget busybox; do
+  mkdir "$TEST_ROOT/$client"
+  cat >"$TEST_ROOT/$client/$client" <<'EOF'
+#!/bin/sh
+set -eu
+status="${FAKE_PAYMENT_STATUS:-200}"
+case "${0##*/}" in
+  curl)
+    case " $* " in *' --noproxy *'*' --max-time '*) ;; *) exit 80 ;; esac
+    case "$*" in *'%{stderr}HTTP %{http_code}'*) ;; *) exit 81 ;; esac
+    printf 'HTTP %s\n' "$status" >&2
+    ;;
+  wget|busybox)
+    [ "${0##*/}" != busybox ] || [ "$1" = wget ] || exit 82
+    case " $* " in *' -Y off'*' -S'*' -T '*) ;; *) exit 83 ;; esac
+    printf '  HTTP/1.1 %s mock response\r\n' "$status" >&2
+    ;;
+esac
+printf 'client %s\n' "${0##*/}" >>"$FAKE_DOCKER_CALLS"
+printf 'sensitive-diagnostic-must-not-leak\n' >&2
+if [ -f "$TEST_ROOT_MOCK/transient" ]; then
+  /bin/rm "$TEST_ROOT_MOCK/transient"
+  printf '%s\n' '{"enabled":true,"ready":false,"state":"unavailable_vault","reason":"vault_agent_not_loaded"}'
+elif [ -n "${FAKE_PAYMENT_BODY+x}" ]; then
+  printf '%s' "$FAKE_PAYMENT_BODY"
+else
+  printf '%s\n' '{"enabled":true,"ready":true,"state":"ready"}'
+fi
+exit "${FAKE_PAYMENT_EXIT:-0}"
+EOF
+  chmod +x "$TEST_ROOT/$client/$client"
+done
+
 cat >"$FAKE_BIN/docker" <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -262,6 +296,14 @@ case "$command_name" in
     name="$1"
     shift
     if [ "$name" != sub2api-caddy ]; then
+      if [[ "$*" == *'/internal/unified-payment-readiness'* ]]; then
+        [ "$1" = sh ] && [ "$2" = -c ] || exit 84
+        [[ "$*" == *'http://127.0.0.1:8080/internal/unified-payment-readiness'* ]] || exit 85
+        [[ "$*" != *'--header'* && "$*" != *' -H '* ]] || exit 86
+        printf 'probe %s\n' "$name" >>"$FAKE_DOCKER_CALLS"
+        shift
+        PATH="$TEST_ROOT_MOCK/${FAKE_PAYMENT_CLIENT:-curl}" exec /bin/sh "$@"
+      fi
       exit 0
     fi
     case "${1:-}" in
@@ -307,7 +349,7 @@ cat >"$FAKE_BIN/stat" <<'EOF'
 [ "$1" = -c ] || exit 1
 case "$2" in
   %u:%g:%a)
-    printf '0:0:750\n'
+    if [ "$3" = "$TEST_ROOT_MOCK/probe-key" ]; then printf '0:0:600\n'; else printf '0:0:750\n'; fi
     ;;
   %u:%a)
     printf '%s:600\n' "$(id -u)"
@@ -503,6 +545,24 @@ run_helper() {
     /bin/bash "$SCRIPT"
 }
 
+payment_profile() {
+  export SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME=sub2api_unified_payment_vault
+  export UNIFIED_PAYMENT_ENABLED=true
+  export UNIFIED_PAYMENT_PAYMENT_METHODS=alipay,wechat_pay
+  export UNIFIED_PAYMENT_BASE_URL=https://pay.totools.cn
+  export UNIFIED_PAYMENT_ENVIRONMENT=sandbox
+  export UNIFIED_PAYMENT_ORGANIZATION_ID=84fc3e66-e959-4bc8-8d78-6f8c3d3483fb
+  export UNIFIED_PAYMENT_PRODUCT_ID=00da03c5-bc5c-4edb-9d4c-c77da0e969d5
+  export UNIFIED_PAYMENT_APP_ID=app.sub2.sandbox
+  export UNIFIED_PAYMENT_REQUEST_KEY_ID=sub2.request.sandbox.v1
+  export UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF='vault://secret/data/sub2api/unified-payment/sandbox#request_private_key_base64'
+  export UNIFIED_PAYMENT_VAULT_AGENT_SOCKET=/run/sub2api-payment-vault/public.sock
+  export UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON='{"sub2.webhook.sandbox.v1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","sub2.webhook.sandbox.v999":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8="}'
+  export UNIFIED_PAYMENT_RETURN_URL=https://www.turtleligpt.com/payment/result
+  export SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_ATTEMPTS=1
+  export SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_INTERVAL_SECONDS=1
+}
+
 if [ "${1:-}" = --phase4-worker ]; then
   source_env="$(state_path sub2api)/env"
   target_env="$(state_path sub2api-green)/env"
@@ -574,7 +634,11 @@ if [ "${1:-}" = --phase4-worker ]; then
   cp "$old_env" "$worker_dir/env"
   printf 'SUB2API_PROCESS_MODE=worker\n' >>"$worker_dir/env"
   printf 'reverse_proxy sub2api:8080\n' | tee "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE" >"$CADDY_ACTIVE_FILE"
-  FAKE_DOCKER_CADDY_FLOW=true SUB2API_RELEASE_PROCESS_MODE=gateway run_helper >"$OUTPUT" 2>&1
+  rm -rf "$(state_path sub2api-green)"
+  : >"$CALLS"
+  ( payment_profile; FAKE_DOCKER_CADDY_FLOW=true SUB2API_RELEASE_PROCESS_MODE=gateway run_helper ) >"$OUTPUT" 2>&1
+  assert_contains "$CALLS" 'probe sub2api-green'
+  assert_not_contains "$CALLS" 'probe sub2api-worker'
   assert_contains "$APP_DIR/Caddyfile" 'reverse_proxy sub2api-green:8080'
   assert_contains "$target_env" 'SUB2API_PROCESS_MODE=gateway'
   for dual in true false; do
@@ -591,6 +655,130 @@ if [ "${1:-}" = --phase4-worker ]; then
   printf 'Phase4 blue-green process mode and healthy Worker gate passed.\n'
   exit 0
 fi
+
+# Run a real helper release through /health, payment readiness and the
+# authenticated probe. Keep failures ahead of every live routing mutation.
+(
+  payment_profile
+  export FAKE_DOCKER_CADDY_FLOW=true
+  export SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED=true
+  export SUB2API_RELEASE_REAL_REQUEST_PROBE_SCRIPT="$TEST_ROOT/request-probe"
+  export SUB2API_RELEASE_REAL_REQUEST_PROBE_KEY_FILE="$TEST_ROOT/probe-key"
+  : >"$TEST_ROOT/probe-key"
+  cat >"$TEST_ROOT/request-probe" <<'EOF'
+#!/bin/sh
+echo real-request >>"$FAKE_DOCKER_CALLS"
+EOF
+  chmod +x "$TEST_ROOT/request-probe"
+  for setting in SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=disabled \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS= \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_ATTEMPTS=0 \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_INTERVAL_SECONDS=1.5; do
+    : >"$CALLS"
+    if (export "${setting?}"; run_helper) >"$OUTPUT" 2>&1; then fail "accepted $setting"; fi
+    assert_contains "$OUTPUT" "${setting%%=*}"
+    [ ! -s "$CALLS" ] || fail 'invalid payment options reached Docker'
+  done
+  keys="$UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON"
+  for bad_keys in "${keys/v999/v1}" "${keys/v1/v0}" "${keys/v1/v01}" "${keys/v999/v1000}" \
+    "${keys/sandbox/live}" "${keys/8=/9=}" "${keys/,/, }" '{}'; do
+    if UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON="$bad_keys" VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+      fail 'blue-green accepted invalid webhook keys'
+    fi
+    assert_contains "$OUTPUT" 'UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid'
+  done
+  set_route() {
+    printf 'reverse_proxy %s:8080\n' "$1" | tee "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE" >"$CADDY_ACTIVE_FILE"
+  }
+  expect_blocked() {
+    : >"$CALLS"
+    if run_helper >"$OUTPUT" 2>&1; then fail 'payment readiness failure did not stop release'; fi
+    assert_contains "$OUTPUT" 'unified payment readiness'
+    assert_not_contains "$OUTPUT" 'must-not-leak'
+    assert_contains "$CALLS" 'probe sub2api-green'
+    assert_not_contains "$CALLS" 'real-request'
+    assert_not_contains "$CALLS" 'caddy reload'
+    assert_contains "$APP_DIR/Caddyfile" "reverse_proxy $1:8080"
+    cmp "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE"
+    cmp "$APP_DIR/Caddyfile" "$CADDY_ACTIVE_FILE"
+    [ ! -e "$APP_DIR/.sub2api-blue-green-caddy-transaction.env" ] || fail 'payment failure began Caddy mutation'
+  }
+  set_route sub2api
+  unavailable='{"enabled":true,"ready":false,"state":"unavailable_vault","reason":"vault_agent_unavailable"}'
+  FAKE_PAYMENT_BODY="$unavailable" SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_ATTEMPTS=2 expect_blocked sub2api
+  [ "$(grep -c '^probe sub2api-green$' "$CALLS")" = 2 ] || fail 'wrong payment attempt count'
+  assert_contains "$OUTPUT" 'state=unavailable_vault reason=vault_agent_unavailable'
+  for reply in '{"enabled":false,"ready":true,"state":"ready"}' \
+    '{"enabled":true,"ready":true,"state":"disabled"}' \
+    '{"enabled":true,"ready":false,"state":"ready"}' \
+    '{"enabled":true,"ready":"true","state":"ready"}' \
+    '{"enabled":1,"ready":true,"state":"ready"}' \
+    '{"enabled":false,"enabled":true,"ready":true,"state":"ready"}' \
+    '{"enabled":true,"ready":true,"state":"ready"} trailing-must-not-leak' \
+    '{"enabled":true,"ready":false,"state":"unavailable_config","reason":"reason-must-not-leak"}' \
+    '{"enabled":true,"ready":false,"state":"state-must-not-leak","reason":"reason-must-not-leak"}' \
+    'html-must-not-leak' ''; do
+    FAKE_PAYMENT_BODY="$reply" expect_blocked sub2api
+  done
+  FAKE_PAYMENT_STATUS=404 expect_blocked sub2api
+  assert_contains "$OUTPUT" 'http_404'
+  FAKE_PAYMENT_STATUS=204 expect_blocked sub2api
+  FAKE_PAYMENT_EXIT=28 expect_blocked sub2api
+  : >"$TEST_ROOT/transient"
+  : >"$CALLS"
+  FAKE_PAYMENT_CLIENT=wget SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_ATTEMPTS=2 run_helper >"$OUTPUT" 2>&1
+  [ "$(grep -c '^client wget$' "$CALLS")" = 2 ] || fail 'transient payment failure was not retried'
+  assert_contains "$APP_DIR/Caddyfile" 'reverse_proxy sub2api-green:8080'
+  grep -E '/health|^probe |^real-request$|caddy reload' "$CALLS" | \
+    awk '/\/health/ {health=NR} /^probe / {if (!health) exit 1; probe=NR} /^real-request$/ {request=NR} /caddy reload/ {reload=NR}
+         END {exit !(health && probe > health && request > probe && reload > request)}' \
+    || fail 'wrong health/payment/request/switch order'
+
+  for fault in vault old-image transport ready; do
+    set_route sub2api
+    : >"$CALLS"
+    export SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn
+    case "$fault" in
+      vault) FAKE_PAYMENT_BODY="$unavailable" run_helper >"$OUTPUT" 2>&1 ;;
+      old-image) FAKE_PAYMENT_STATUS=404 FAKE_PAYMENT_EXIT=1 run_helper >"$OUTPUT" 2>&1 ;;
+      transport) FAKE_PAYMENT_EXIT=28 run_helper >"$OUTPUT" 2>&1 ;;
+      ready) run_helper >"$OUTPUT" 2>&1 ;;
+    esac
+    assert_contains "$OUTPUT" 'WARNING: unified payment readiness'
+    assert_not_contains "$OUTPUT" 'must-not-leak'
+    if [ "$fault" = old-image ]; then assert_contains "$OUTPUT" 'http_404'; fi
+    assert_contains "$APP_DIR/Caddyfile" 'reverse_proxy sub2api-green:8080'
+    assert_contains "$CALLS" 'real-request'
+  done
+  unset SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS
+  set_route sub2api-release-proxy
+  export SUB2API_ROUTER_PREPARE_ONLY=true SERVER_WRAPPER_OWNS_CADDY_RECOVERY=true
+  FAKE_PAYMENT_BODY="$unavailable" expect_blocked sub2api-release-proxy
+  : >"$CALLS"
+  FAKE_PAYMENT_CLIENT=busybox run_helper >"$OUTPUT" 2>&1
+  assert_contains "$CALLS" 'client busybox'
+  assert_contains "$CALLS" 'real-request'
+  assert_contains "$OUTPUT" 'prepared healthy standby'
+  assert_not_contains "$CALLS" 'caddy reload'
+  unset SUB2API_ROUTER_PREPARE_ONLY SERVER_WRAPPER_OWNS_CADDY_RECOVERY
+  set_route sub2api
+  FAKE_PAYMENT_STATUS=404 ROUTE_CONTRACT_WARN_ONLY=true REMOVE_EXISTING_NEW_CONTAINER=false \
+    PRESERVE_SOURCE_CONTAINER=sub2api-green run_helper >"$OUTPUT" 2>&1
+  assert_contains "$OUTPUT" 'WARNING: unified payment readiness'
+  assert_contains "$OUTPUT" 'http_404'
+  set_route sub2api-blue
+  FAKE_PAYMENT_STATUS=404 ALLOW_ISOLATED_OLD_CONTAINER=true REMOVE_EXISTING_NEW_CONTAINER=false \
+    HELPER_OLD_CONTAINER=sub2api-blue PRESERVE_SOURCE_CONTAINER=sub2api-green \
+    run_helper >"$OUTPUT" 2>&1
+  assert_contains "$OUTPUT" 'WARNING: unified payment readiness'
+  assert_contains "$OUTPUT" 'http_404'
+  rm -rf "$(state_path sub2api-green)"
+  : >"$CALLS"
+  UNIFIED_PAYMENT_ENABLED=false run_helper >"$OUTPUT" 2>&1
+  assert_not_contains "$CALLS" '/internal/unified-payment-readiness'
+  rm -rf "$(state_path sub2api-green)"
+  : >"$CALLS"
+)
 
 # A minimal source must not acquire any implicit Gateway pool values.
 source_env="$(state_path sub2api)/env"
@@ -624,7 +812,7 @@ rm -rf "$(state_path sub2api-green)"
 for bad in DATABASE_MAX_OPEN_CONNS=0 DATABASE_MAX_OPEN_CONNS=257 DATABASE_MAX_IDLE_CONNS=-1 \
   DATABASE_MAX_IDLE_CONNS=31 DATABASE_CONN_MAX_LIFETIME_MINUTES=14 DATABASE_CONN_MAX_IDLE_TIME_MINUTES=1441 \
   REDIS_POOL_SIZE=4097 REDIS_POOL_SIZE=19 REDIS_MIN_IDLE_CONNS=1.2 REDIS_POOL_SIZE=18446744073709551616; do
-  if (export "$bad"; PRECREATE_ONLY=true run_helper) >"$OUTPUT" 2>&1; then fail "accepted invalid pool setting $bad"; fi
+  if (export "${bad?}"; PRECREATE_ONLY=true run_helper) >"$OUTPUT" 2>&1; then fail "accepted invalid pool setting $bad"; fi
   assert_contains "$OUTPUT" "${bad%%=*}"
 done
 printf 'DATABASE_MAX_OPEN_CONNS=30\n' >>"$source_env"
@@ -1308,24 +1496,13 @@ assert_not_contains "$CALLS" 'exec '
 rm -rf "$(state_path sub2api-green)"
 : >"$CALLS"
 (
-  export SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME=sub2api_unified_payment_vault
-  export UNIFIED_PAYMENT_ENABLED=true
-  export UNIFIED_PAYMENT_PAYMENT_METHODS=alipay,wechat_pay
-  export UNIFIED_PAYMENT_BASE_URL=https://pay.totools.cn
-  export UNIFIED_PAYMENT_ENVIRONMENT=sandbox
-  export UNIFIED_PAYMENT_ORGANIZATION_ID=84fc3e66-e959-4bc8-8d78-6f8c3d3483fb
-  export UNIFIED_PAYMENT_PRODUCT_ID=00da03c5-bc5c-4edb-9d4c-c77da0e969d5
-  export UNIFIED_PAYMENT_APP_ID=app.sub2.sandbox
-  export UNIFIED_PAYMENT_REQUEST_KEY_ID=sub2.request.sandbox.v1
-  export UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF='vault://secret/data/sub2api/unified-payment/sandbox#request_private_key_base64'
-  export UNIFIED_PAYMENT_VAULT_AGENT_SOCKET=/run/sub2api-payment-vault/public.sock
-  export UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON='{"sub2.webhook.sandbox.v1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}'
-  export UNIFIED_PAYMENT_RETURN_URL=https://www.turtleligpt.com/payment/result
+  payment_profile
   PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+  assert_contains "$(state_path sub2api-green)/env" "UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON=$UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON"
 )
+assert_not_contains "$CALLS" '/internal/unified-payment-readiness'
 assert_contains "$(state_path sub2api-green)/env" 'UNIFIED_PAYMENT_ENABLED=true'
 assert_contains "$(state_path sub2api-green)/env" 'UNIFIED_PAYMENT_PAYMENT_METHODS=alipay,wechat_pay'
-assert_contains "$(state_path sub2api-green)/env" 'UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON={"sub2.webhook.sandbox.v1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}'
 assert_contains "$(state_path sub2api-green)/env" 'UNIFIED_PAYMENT_WEBHOOK_URL=https://api.turtleligpt.com/api/v1/payment/webhook/unified'
 assert_not_contains "$(state_path sub2api-green)/env" 'UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64='
 assert_contains "$(state_path sub2api-green)/mounts" 'volume|sub2api_unified_payment_vault|/run/sub2api-payment-vault|false'

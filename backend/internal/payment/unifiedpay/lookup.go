@@ -7,8 +7,8 @@ import "context"
 // structurally valid, non-retryable scoped not-found response; callers must
 // still apply their own local state and expiry fences before any terminal move.
 func (g *Gateway) LookupPaymentOrderByProductOrderNo(ctx context.Context, productOrderNo string) (*PaymentOrderLookup, error) {
-	if !g.Enabled() {
-		return nil, ErrDisabled
+	if err := g.EnsureReady(ctx); err != nil {
+		return nil, err
 	}
 	result, found, err := g.client.lookupPaymentOrderByProductOrderNo(ctx, productOrderNo)
 	if err != nil {

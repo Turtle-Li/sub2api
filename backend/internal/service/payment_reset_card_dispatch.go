@@ -514,8 +514,8 @@ func (s *PaymentService) resetCardProviderForOrder(ctx context.Context, order *d
 		err  error
 	)
 	if snapshot.ProviderKey == payment.TypeUnifiedPay {
-		if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-			return nil, nil, unifiedpay.ErrDisabled
+		if err := s.requireUnifiedRemote(ctx, false); err != nil {
+			return nil, nil, err
 		}
 		prov = s.unifiedPayment
 		sel = s.unifiedPayment.Selection(order.PaymentType)
@@ -638,6 +638,12 @@ func (s *PaymentService) handleResetCardProviderCreateError(ctx context.Context,
 	// has been persisted, so preserve the local uncertain state for a safe
 	// idempotent replay.
 	if sel.ProviderKey == payment.TypeUnifiedPay {
+		if errors.Is(providerErr, unifiedpay.ErrUnavailable) {
+			if _, err := s.releaseResetCardDispatch(ctx, order, lease, lease.previouslyUncertain); err != nil {
+				return nil, err
+			}
+			return nil, ErrUnifiedPaymentUnavailable
+		}
 		// Only a first, provably unadmitted create can relinquish the fence.
 		// A rejection of a later replay says nothing about an earlier uncertain
 		// request; conflicts, transport errors and retryable responses stay fenced.

@@ -183,6 +183,7 @@ elif cmd in {"update", "stop", "rename", "start", "rm"}:
         event("rm", gen)
     save()
 elif cmd == "exec":
+    assert not any("/internal/unified-payment-readiness" in arg for arg in args)
     token = args[:2] == ["--user", "1000:1000"]
     if token:
         del args[:2]
@@ -407,6 +408,7 @@ for setting in ("DATABASE_MAX_OPEN_CONNS=12", "DATABASE_MAX_IDLE_CONNS=0",
                 "REDIS_POOL_SIZE=32", "REDIS_MIN_IDLE_CONNS=0"):
     assert [v for v in w["env"] if v.startswith(setting.split("=")[0] + "=")] == [setting]
 assert "SUB2API_WORKER_HEALTH_ADDR=[::1]:18089" in w["env"]
+assert not any(v.startswith("UNIFIED_PAYMENT_") for v in w["env"])
 assert w["health"]["Test"] == ["CMD-SHELL", "wget -Y off -q -T 5 -O /dev/null http://[::1]:18089/internal/readyz"]
 assert set(w["mounts"]) == {
     "volume|sub2api_sub2api_data|/app/data|true",

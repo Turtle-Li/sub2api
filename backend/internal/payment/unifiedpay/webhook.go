@@ -27,7 +27,7 @@ type webhookVerifier struct {
 func newWebhookVerifier(config Config) (*webhookVerifier, error) {
 	if !validUUID(config.OrganizationID) || !validUUID(config.ProductID) || !validIdentifier(config.AppID, 8, 80) ||
 		(config.Environment != EnvironmentSandbox && config.Environment != EnvironmentLive) ||
-		len(config.WebhookPublicKeys) == 0 || len(config.WebhookPublicKeys) > 5 {
+		len(config.WebhookPublicKeys) == 0 || len(config.WebhookPublicKeys) > MaximumWebhookPublicKeys {
 		return nil, ErrInvalidConfiguration
 	}
 	keys := make(map[string]ed25519.PublicKey, len(config.WebhookPublicKeys))
@@ -70,10 +70,6 @@ func (v *webhookVerifier) verify(header http.Header, rawBody []byte) (VerifiedWe
 		return VerifiedWebhook{}, ErrInvalidWebhookHeader
 	}
 	timestamp := time.Unix(timestampSeconds, 0).UTC()
-	delta := timestamp.Unix() - v.now().UTC().Unix()
-	if delta < -int64(MaximumClockSkew/time.Second) || delta > int64(MaximumClockSkew/time.Second) {
-		return VerifiedWebhook{}, ErrWebhookTimestampWindow
-	}
 	eventID, err := requiredWebhookHeader(header, HeaderWebhookEventID)
 	if err != nil || !validUUID(eventID) {
 		if err != nil {
@@ -85,14 +81,20 @@ func (v *webhookVerifier) verify(header http.Header, rawBody []byte) (VerifiedWe
 	if err != nil {
 		return VerifiedWebhook{}, err
 	}
-	publicKey, ok := v.publicKeys[keyID]
-	if !ok {
+	signature, err := base64.StdEncoding.Strict().DecodeString(signatureText)
+	if err != nil || len(signature) != ed25519.SignatureSize || len(signatureText) != base64.StdEncoding.EncodedLen(ed25519.SignatureSize) {
 		return VerifiedWebhook{}, ErrInvalidWebhookSignature
 	}
-	signature, err := base64.StdEncoding.Strict().DecodeString(signatureText)
-	if err != nil || len(signature) != ed25519.SignatureSize ||
-		!ed25519.Verify(publicKey, []byte(WebhookSignaturePayload(keyID, timestampSeconds, eventID, rawBody)), signature) {
+	publicKey, ok := v.publicKeys[keyID]
+	if !ok {
+		return VerifiedWebhook{}, ErrWebhookUnknownKeyID
+	}
+	if !ed25519.Verify(publicKey, []byte(WebhookSignaturePayload(keyID, timestampSeconds, eventID, rawBody)), signature) {
 		return VerifiedWebhook{}, ErrInvalidWebhookSignature
+	}
+	delta := timestamp.Unix() - v.now().UTC().Unix()
+	if delta < -int64(MaximumClockSkew/time.Second) || delta > int64(MaximumClockSkew/time.Second) {
+		return VerifiedWebhook{}, ErrWebhookTimestampWindow
 	}
 	var event WebhookEvent
 	if err := strictUnmarshalObject(rawBody, &event, true); err != nil {

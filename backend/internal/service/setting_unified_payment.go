@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -49,18 +50,21 @@ var (
 )
 
 type UnifiedPaymentBindingStatus struct {
-	BaseURL        string     `json:"base_url"`
-	AppID          string     `json:"app_id"`
-	Environment    string     `json:"environment"`
-	ReturnURL      string     `json:"return_url"`
-	ReturnURLs     []string   `json:"return_urls,omitempty"`
-	WebhookURL     string     `json:"webhook_url"`
-	Revision       uint64     `json:"revision"`
-	Configured     bool       `json:"configured"`
-	BootstrapReady bool       `json:"bootstrap_ready"`
-	RuntimeEnabled bool       `json:"runtime_enabled"`
-	PendingRestart bool       `json:"pending_restart"`
-	SavedAt        *time.Time `json:"saved_at,omitempty"`
+	RuntimeState   unifiedpay.RuntimeState `json:"runtime_state"`
+	RuntimeReason  string                  `json:"runtime_reason,omitempty"`
+	WebhookKeyIDs  []string                `json:"webhook_key_ids,omitempty"`
+	BaseURL        string                  `json:"base_url"`
+	AppID          string                  `json:"app_id"`
+	Environment    string                  `json:"environment"`
+	ReturnURL      string                  `json:"return_url"`
+	ReturnURLs     []string                `json:"return_urls,omitempty"`
+	WebhookURL     string                  `json:"webhook_url"`
+	Revision       uint64                  `json:"revision"`
+	Configured     bool                    `json:"configured"`
+	BootstrapReady bool                    `json:"bootstrap_ready"`
+	RuntimeEnabled bool                    `json:"runtime_enabled"`
+	PendingRestart bool                    `json:"pending_restart"`
+	SavedAt        *time.Time              `json:"saved_at,omitempty"`
 }
 
 // UnifiedPaymentBindingIdempotencyCommitOutcome explains why an atomic
@@ -131,16 +135,17 @@ type unifiedPaymentBindingRecord struct {
 // commits the local binding state and replay response together, avoiding a
 // crash gap between a successful setting mutation and MarkSucceeded.
 type UnifiedPaymentBindingMutation struct {
-	status     UnifiedPaymentBindingStatus
-	commit     UnifiedPaymentBindingIdempotencyCommit
-	repository unifiedPaymentBindingAtomicCommitRepository
+	status      UnifiedPaymentBindingStatus
+	commit      UnifiedPaymentBindingIdempotencyCommit
+	repository  unifiedPaymentBindingAtomicCommitRepository
+	onCommitted func(context.Context) UnifiedPaymentBindingStatus
 }
 
 func (m *UnifiedPaymentBindingMutation) IdempotencyResponseData() any {
 	if m == nil {
 		return UnifiedPaymentBindingStatus{}
 	}
-	return m.status
+	return &m.status
 }
 
 func (m *UnifiedPaymentBindingMutation) Status() UnifiedPaymentBindingStatus {
@@ -172,6 +177,9 @@ func (m *UnifiedPaymentBindingMutation) FinalizeIdempotencySuccess(
 	}
 	switch outcome {
 	case UnifiedPaymentBindingIdempotencyCommitSucceeded:
+		if m.onCommitted != nil {
+			m.status = m.onCommitted(ctx)
+		}
 		return nil
 	case UnifiedPaymentBindingIdempotencyCommitVersionConflict:
 		return ErrUnifiedPaymentBindingVersionConflict
@@ -250,29 +258,125 @@ func (s *SettingService) readUnifiedPaymentBinding(ctx context.Context) (unified
 	return record, nil
 }
 
-func (s *SettingService) loadUnifiedPaymentGateway(cfg *config.Config) (*unifiedpay.Gateway, error) {
-	if s == nil || cfg == nil {
-		return nil, unifiedpay.ErrInvalidConfiguration
+func (s *SettingService) loadUnifiedPaymentGatewayRuntime(cfg *config.Config) *unifiedpay.Gateway {
+	g := unifiedpay.NewRuntime(cfg, unifiedpay.RuntimeOptions{DeferPublicConfig: true})
+	if s == nil {
+		g.MarkBindingReadFailure(unifiedpay.ReasonBindingUnreadable, unifiedpay.RuntimeStateUnavailableConfig)
+		return g
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	record, err := s.readUnifiedPaymentBinding(ctx)
-	if err != nil {
-		return nil, err
+	s.unifiedPaymentRuntime = g
+	if cfg != nil {
+		s.unifiedPaymentBase = cfg.UnifiedPayment
 	}
-	copied := *cfg
-	if record.Integration != nil {
-		copied.UnifiedPayment, err = record.Integration.Apply(cfg.UnifiedPayment)
-		if err != nil {
-			return nil, err
+	if g.Configured() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.ReconcileUnifiedPaymentRuntime(ctx); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && !g.PublicReady() {
+				s.markUnifiedBindingError(err)
+			}
+			slog.Warn("unified payment started degraded", "reason", g.RuntimeStatus().Reason)
 		}
 	}
-	gateway, err := unifiedpay.NewFromAppConfig(&copied)
-	if err != nil {
-		return nil, err
+	return g
+}
+
+func (s *SettingService) markUnifiedBindingError(err error) {
+	if errors.Is(err, ErrUnifiedPaymentBindingMetadataMismatch) {
+		s.unifiedPaymentRuntime.MarkBindingReadFailure(unifiedpay.ReasonBindingMetadataMismatch, unifiedpay.RuntimeStateBindingMetadataMismatch)
+		slog.Error("unified payment binding metadata mismatch")
+		return
 	}
-	s.unifiedPaymentAppliedDigest.Store(record.Digest)
-	return gateway, nil
+	s.unifiedPaymentRuntime.MarkBindingReadFailure(unifiedpay.ReasonBindingUnreadable, unifiedpay.RuntimeStateUnavailableConfig)
+}
+
+func (r unifiedPaymentBindingRecord) publicConfig(base config.UnifiedPaymentConfig) (config.UnifiedPaymentConfig, error) {
+	if r.Integration == nil {
+		return base, nil
+	}
+	return r.Integration.Apply(base)
+}
+
+// ReconcileUnifiedPaymentRuntime is read-only. A failed binding read is never
+// equivalent to a successful read of the manual-mode tombstone.
+func (s *SettingService) ReconcileUnifiedPaymentRuntime(ctx context.Context) error {
+	if s == nil || !s.unifiedPaymentRuntime.Configured() {
+		return nil
+	}
+	result := s.unifiedPaymentSync.DoChan("binding", func() (any, error) {
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		record, err := s.readUnifiedPaymentBinding(readCtx)
+		if err != nil {
+			s.markUnifiedBindingError(err)
+			return nil, err
+		}
+		g := s.unifiedPaymentRuntime
+		current := g.RuntimeStatus()
+		if !current.AppliedAt.IsZero() && current.ConfigReason == "" && current.AppliedDigest == record.Digest && current.AppliedRevision == record.Revision {
+			return nil, nil
+		}
+		cfg, err := record.publicConfig(s.unifiedPaymentBase)
+		if err != nil {
+			reason := unifiedpay.ReasonPublicConfigInvalid
+			if g.PublicReady() {
+				reason = unifiedpay.ReasonPublicConfigUpdateRejected
+			}
+			g.MarkBindingReadFailure(reason, unifiedpay.RuntimeStateUnavailableConfig)
+			return nil, err
+		}
+		meta := unifiedpay.RuntimeConfigMeta{Digest: record.Digest, Revision: record.Revision, Source: "manual"}
+		if record.Integration != nil {
+			meta.Source = "binding"
+		}
+		return nil, g.ApplyPublicConfig(cfg, meta)
+	})
+	select {
+	case r := <-result:
+		return r.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *SettingService) RefreshUnifiedPaymentKeysFromDB(ctx context.Context) {
+	if s == nil || !s.unifiedPaymentRuntime.Configured() {
+		return
+	}
+	now := time.Now()
+	next := s.unifiedPaymentNextRefresh.Load()
+	if now.UnixNano() < next || !s.unifiedPaymentNextRefresh.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
+		return
+	}
+	wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if err := s.ReconcileUnifiedPaymentRuntime(wait); err != nil {
+		slog.Warn("unified payment webhook binding refresh pending", "reason", s.unifiedPaymentRuntime.RuntimeStatus().Reason)
+	}
+}
+
+// UnifiedPaymentReadiness checks the DB binding even on an already warm slot,
+// so readiness cannot bless a slot whose persisted revision has drifted.
+func (s *SettingService) UnifiedPaymentReadiness(ctx context.Context) (bool, unifiedpay.RuntimeStatus) {
+	if s == nil || !s.unifiedPaymentRuntime.Configured() {
+		return false, unifiedpay.RuntimeStatus{State: unifiedpay.RuntimeStateDisabled}
+	}
+	g := s.unifiedPaymentRuntime
+	if err := s.ReconcileUnifiedPaymentRuntime(ctx); err != nil {
+		status := g.RuntimeStatus()
+		if status.ConfigReason == "" {
+			status.State, status.Reason = unifiedpay.RuntimeStateUnavailableConfig, unifiedpay.ReasonBindingUnreadable
+		}
+		return true, status
+	}
+	if err := g.EnsureReady(ctx); err != nil {
+		status := g.RuntimeStatus()
+		if status.State == unifiedpay.RuntimeStateReady {
+			status.State, status.Reason = unifiedpay.RuntimeStateUnavailableVault, unifiedpay.ReasonVaultAgentUnavailable
+		}
+		return true, status
+	}
+	return true, g.RuntimeStatus()
 }
 
 func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingRecord) (UnifiedPaymentBindingStatus, error) {
@@ -285,7 +389,7 @@ func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingReco
 	if base == "" {
 		base = "https://pay.totools.cn"
 	}
-	applied, _ := s.unifiedPaymentAppliedDigest.Load().(string)
+	runtime := s.unifiedPaymentRuntime.RuntimeStatus()
 	result := UnifiedPaymentBindingStatus{
 		BaseURL:        base,
 		AppID:          raw.AppID,
@@ -295,11 +399,12 @@ func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingReco
 		WebhookURL:     webhook,
 		Revision:       record.Revision,
 		RuntimeEnabled: raw.Enabled,
-		PendingRestart: applied != record.Digest,
+		PendingRestart: runtime.AppliedDigest != record.Digest,
+		RuntimeState:   runtime.State, RuntimeReason: runtime.Reason, WebhookKeyIDs: runtime.WebhookKeyIDs,
 		BootstrapReady: raw.AppID != "" && raw.RequestKeyID != "" && raw.OrganizationID != "" && raw.ProductID != "" && raw.RequestPrivateKeyVaultRef != "" && raw.VaultAgentSocket != "" && webhook != "",
 	}
 	if record.Integration != nil {
-		if _, err := record.Integration.Apply(raw); err != nil {
+		if _, err := record.Integration.Apply(raw); err != nil && !s.unifiedPaymentRuntime.Configured() {
 			return UnifiedPaymentBindingStatus{}, err
 		}
 		result.Configured = true
@@ -309,6 +414,10 @@ func (s *SettingService) bindingStatusForRecord(record unifiedPaymentBindingReco
 			copy(synced, record.Integration.Config.ReturnURLs)
 			result.ReturnURLs = synced
 		}
+	}
+	if len(runtime.AllowedReturnURLs) > 0 {
+		result.ReturnURLs = runtime.AllowedReturnURLs
+		result.ReturnURL = runtime.AllowedReturnURLs[0]
 	}
 	return result, nil
 }
@@ -339,7 +448,18 @@ func configuredUnifiedReturnURLs(raw config.UnifiedPaymentConfig) []string {
 func (s *SettingService) GetUnifiedPaymentBindingStatus(ctx context.Context) (UnifiedPaymentBindingStatus, error) {
 	record, err := s.readUnifiedPaymentBinding(ctx)
 	if err != nil {
+		if s != nil {
+			s.markUnifiedBindingError(err)
+		}
 		return UnifiedPaymentBindingStatus{}, err
+	}
+	if g := s.unifiedPaymentRuntime; g.Configured() {
+		current := g.RuntimeStatus()
+		if current.AppliedDigest != record.Digest || current.AppliedRevision != record.Revision || current.ConfigReason != "" || current.AppliedAt.IsZero() {
+			if err := s.ReconcileUnifiedPaymentRuntime(ctx); errors.Is(err, ErrUnifiedPaymentBindingMetadataMismatch) {
+				return UnifiedPaymentBindingStatus{}, err
+			}
+		}
 	}
 	return s.bindingStatusForRecord(record)
 }
@@ -396,12 +516,50 @@ func (s *SettingService) newUnifiedPaymentBindingMutation(
 	if err != nil {
 		return nil, err
 	}
+	if s.cfg == nil {
+		return nil, unifiedpay.ErrInvalidConfiguration
+	}
+	base, g := s.cfg.UnifiedPayment, s.unifiedPaymentRuntime
+	if g.Configured() {
+		base = s.unifiedPaymentBase
+		if next.Revision <= g.RuntimeStatus().AppliedRevision {
+			return nil, ErrUnifiedPaymentBindingVersionConflict
+		}
+	} else {
+		// An operator may install a binding before enabling routing.
+		base.Enabled = true
+		g = unifiedpay.NewRuntime(&config.Config{UnifiedPayment: base}, unifiedpay.RuntimeOptions{DeferPublicConfig: true})
+	}
+	candidate, err := next.publicConfig(base)
+	if err != nil {
+		return nil, err
+	}
+	if err = g.ValidatePublicConfig(candidate); err != nil {
+		return nil, err
+	}
 	status, err := s.bindingStatusForRecord(next)
 	if err != nil {
 		return nil, err
 	}
 	return &UnifiedPaymentBindingMutation{
 		status: status,
+		onCommitted: func(ctx context.Context) UnifiedPaymentBindingStatus {
+			if s.unifiedPaymentRuntime.Configured() {
+				err := s.ReconcileUnifiedPaymentRuntime(ctx)
+				// A joined refresh may have read the previous revision before commit.
+				if err == nil && s.unifiedPaymentRuntime.RuntimeStatus().AppliedRevision < next.Revision {
+					err = s.ReconcileUnifiedPaymentRuntime(ctx)
+				}
+				if err != nil {
+					slog.Warn("unified payment binding committed but runtime update pending", "revision", next.Revision, "reason", s.unifiedPaymentRuntime.RuntimeStatus().Reason)
+				}
+			}
+			updated, err := s.bindingStatusForRecord(next)
+			if err != nil {
+				return status
+			}
+			return updated
+		},
 		commit: UnifiedPaymentBindingIdempotencyCommit{
 			BindingKey:            unifiedPaymentBindingSetting,
 			BindingExpectedValue:  current.Raw,
@@ -451,7 +609,10 @@ func (s *SettingService) BindUnifiedPayment(
 	if _, err := s.atomicUnifiedPaymentBindingRepository(); err != nil {
 		return nil, err
 	}
-	stored, err := unifiedpay.SynchronizeIntegration(ctx, s.cfg.UnifiedPayment, base, code, idempotencyKey)
+	stored, err := s.unifiedPaymentRuntime.SynchronizeIntegration(ctx, s.cfg.UnifiedPayment, base, code, idempotencyKey)
+	if errors.Is(err, unifiedpay.ErrUnavailable) {
+		return nil, ErrUnifiedPaymentUnavailable
+	}
 	if err != nil {
 		return nil, err
 	}

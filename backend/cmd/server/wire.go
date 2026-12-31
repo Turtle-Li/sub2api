@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/server"
@@ -142,6 +143,7 @@ func provideAppLifecycle(
 	scheduledTestRunner *service.ScheduledTestRunnerService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
+	unifiedGateway *unifiedpay.Gateway,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
@@ -526,6 +528,7 @@ func provideAppLifecycle(
 			infraSteps = append(infraSteps, cleanupStep{s.Name, func() error { return s.Fn(ctx) }})
 		}
 		infraSteps = append(infraSteps,
+			cleanupStep{"UnifiedPayment", func() error { unifiedGateway.Close(); return nil }},
 			cleanupStep{"Redis", func() error {
 				if rdb == nil {
 					return nil

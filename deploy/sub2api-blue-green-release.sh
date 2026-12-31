@@ -41,7 +41,7 @@ REMOVE_EXISTING_NEW_CONTAINER="${REMOVE_EXISTING_NEW_CONTAINER:-true}"
 ALLOW_ISOLATED_OLD_CONTAINER="${ALLOW_ISOLATED_OLD_CONTAINER:-false}"
 # Internal recovery selector used by the server coordinator when Caddy has
 # already been switched and must be restored. Hard upstream/Caddy-view checks
-# remain strict; only the optional image-route evidence is downgraded.
+# remain strict; image-route evidence and payment readiness become warnings.
 ROUTE_CONTRACT_WARN_ONLY="${SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY:-false}"
 DUAL_NODE_RUNTIME_ENABLED="${SUB2API_DUAL_NODE_RUNTIME_ENABLED:-false}"
 # A real authenticated request is an optional release gate. Production enables
@@ -410,7 +410,7 @@ require_docker_name() {
 }
 
 validate_unified_payment_runtime() {
-	local key value webhook_prefix webhook_key webhook_body profile
+	local key value profile
 	if [ "${UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64:-}" != "" ]; then
 		die "UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64 is forbidden; use the memory-only Vault agent"
 	fi
@@ -442,7 +442,6 @@ validate_unified_payment_runtime() {
 				|| die "UNIFIED_PAYMENT_REQUEST_KEY_ID does not match the approved Sub2 sandbox key"
 			[ "$UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF" = "vault://secret/data/sub2api/unified-payment/sandbox#request_private_key_base64" ] \
 				|| die "UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF does not match the approved sandbox Vault field"
-			webhook_prefix='{"sub2.webhook.sandbox.v1":"'
 			;;
 		live)
 			profile=live
@@ -452,7 +451,6 @@ validate_unified_payment_runtime() {
 				|| die "UNIFIED_PAYMENT_REQUEST_KEY_ID does not match the approved Sub2 live key"
 			[ "$UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF" = "vault://secret/data/sub2api/unified-payment/live#request_private_key_base64" ] \
 				|| die "UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF does not match the approved live Vault field"
-			webhook_prefix='{"sub2.webhook.live.v1":"'
 			;;
 		*) die "UNIFIED_PAYMENT_ENVIRONMENT must be sandbox or live" ;;
 	esac
@@ -469,18 +467,7 @@ validate_unified_payment_runtime() {
 	require_docker_name SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME "$UNIFIED_PAYMENT_VAULT_VOLUME"
 	[ "$UNIFIED_PAYMENT_VAULT_VOLUME" = "$APPROVED_UNIFIED_PAYMENT_VAULT_VOLUME" ] \
 		|| die "SUB2API_UNIFIED_PAYMENT_VAULT_VOLUME does not match the approved Sub2 volume"
-	case "$UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON" in
-		"$webhook_prefix"*'"}') ;;
-    *) die "UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid" ;;
-  esac
-  webhook_key="${UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON#"$webhook_prefix"}"
-  webhook_key="${webhook_key%\"\}}"
-  [ "${#webhook_key}" -eq 44 ] || die "UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid"
-  webhook_body="${webhook_key%?}"
-  case "$webhook_body" in
-    *[!A-Za-z0-9+/]*) die "UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid" ;;
-  esac
-  [ "${webhook_key#"$webhook_body"}" = = ] \
+  validate_unified_payment_webhook_keys "$UNIFIED_PAYMENT_ENVIRONMENT" "$UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON" \
     || die "UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid"
 	if [ "$UNIFIED_PAYMENT_ENABLED" = true ]; then
 		PAYMENT_VAULT_MOUNT_ARGS=(
@@ -2201,6 +2188,15 @@ require_bool SUB2API_ROUTER_PREPARE_ONLY "$ROUTER_PREPARE_ONLY"
 require_bool REMOVE_EXISTING_NEW_CONTAINER "$REMOVE_EXISTING_NEW_CONTAINER"
 require_bool ALLOW_ISOLATED_OLD_CONTAINER "$ALLOW_ISOLATED_OLD_CONTAINER"
 require_bool SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY "$ROUTE_CONTRACT_WARN_ONLY"
+payment_contract="$(dirname -- "${BASH_SOURCE[0]}")/sub2api-unified-payment-contract.sh"
+[ -f "$payment_contract" ] && [ -r "$payment_contract" ] && [ ! -L "$payment_contract" ] \
+  || die "unified payment contract helper is missing or unsafe"
+# shellcheck source=sub2api-unified-payment-contract.sh
+. "$payment_contract"
+validate_unified_payment_readiness_settings
+if [ "$ALLOW_ISOLATED_OLD_CONTAINER" = true ] || [ "$ROUTE_CONTRACT_WARN_ONLY" = true ]; then
+  SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn
+fi
 require_bool RUN_BACKUP "$RUN_BACKUP"
 require_bool PULL_IMAGE "$PULL_IMAGE"
 require_bool SUB2API_DUAL_NODE_RUNTIME_ENABLED "$DUAL_NODE_RUNTIME_ENABLED"
@@ -2586,6 +2582,9 @@ status="$(container_status "$NEW_CONTAINER")"
 }
 log "checking app health inside $NEW_CONTAINER"
 docker exec "$NEW_CONTAINER" sh -c "wget -Y off -qO- http://127.0.0.1:$APP_PORT/health >/dev/null || curl --noproxy '*' -fsS http://127.0.0.1:$APP_PORT/health >/dev/null"
+
+# Only gateway/all processes can occupy a validated traffic slot.
+check_unified_payment_readiness "$NEW_CONTAINER" "$APP_PORT"
 
 if [ "$REAL_REQUEST_PROBE_ENABLED" = true ]; then
   log "running authenticated real-request probe against $NEW_CONTAINER"

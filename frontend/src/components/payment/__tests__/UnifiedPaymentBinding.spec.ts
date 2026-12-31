@@ -60,4 +60,32 @@ describe('UnifiedPaymentBinding', () => {
   expect(w.get('[role="status"]').text()).toContain('重启服务后加载')
  })
  it('offers retry when status retrieval fails', async () => { mocks.get.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce(initial); const w = render(); await flushPromises(); expect(w.get('[role="alert"]').text()).toContain('无法读取'); await w.get('button').trigger('click'); await flushPromises(); expect(w.text()).toContain(initial.app_id) })
+ it('displays runtime state, reason code, and active webhook key IDs', async () => {
+  mocks.get.mockResolvedValue({
+   ...initial,
+   configured: true,
+   runtime_enabled: true,
+   runtime_state: 'unavailable_vault',
+   runtime_reason: 'vault_agent_unavailable',
+   webhook_key_ids: ['sub2.webhook.live.v1', 'sub2.webhook.live.v2'],
+  })
+  const w = render()
+  await flushPromises()
+  expect(w.text()).toContain('Vault 私钥暂不可用')
+  expect(w.text()).toContain('vault_agent_unavailable')
+  expect(w.text()).toContain('sub2.webhook.live.v1, sub2.webhook.live.v2')
+ })
+ it('shows immediate live-apply notice after save or manual switch when pending_restart is false', async () => {
+  mocks.get.mockResolvedValue({ ...initial, configured: true, runtime_enabled: true, runtime_state: 'ready', revision: 2 })
+  mocks.bind.mockResolvedValue({ ...initial, configured: true, runtime_enabled: true, runtime_state: 'ready', pending_restart: false, revision: 3 })
+  mocks.manual.mockResolvedValue({ ...initial, configured: false, runtime_enabled: true, runtime_state: 'ready', pending_restart: false, revision: 4 })
+  const w = render()
+  await flushPromises()
+  await w.findAll('button').find(b => b.text() === '验证并保存配置')!.trigger('click')
+  await flushPromises()
+  expect(w.get('[role="status"]').text()).toContain('即时生效')
+  await w.findAll('button').find(b => b.text() === '使用手工配置')!.trigger('click')
+  await flushPromises()
+  expect(w.get('[role="status"]').text()).toContain('手工配置')
+ })
 })

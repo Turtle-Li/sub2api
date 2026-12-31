@@ -383,6 +383,7 @@ run_router_release() {
   if ! run_blue_green \
     OLD_CONTAINER="$OLD_CONTAINER" NEW_CONTAINER="$NEW_CONTAINER" NEW_IMAGE="$ROUTER_IMAGE_ID" \
     PULL_IMAGE=false RUN_BACKUP=false SUB2API_ROUTER_PREPARE_ONLY=true \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS="${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-enforce}" \
     SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY=true SUB2API_DUAL_NODE_RUNTIME_ENABLED=true \
     bash "$BLUE_GREEN_SCRIPT" >"$SWITCH_LOG" 2>&1; then
     tail -80 "$SWITCH_LOG" >&2 || true
@@ -398,6 +399,8 @@ run_router_release() {
 
 recover_router_release() {
   local action="$1" expected_sha="${2:-}" current source_percent requested_incident="$CUTOVER_INCIDENT" candidate
+  # Recovery reuses a running slot without invoking blue-green preparation.
+  local SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn
   router_read_intent
   router_check_local_transaction
   log "router recovery action=${action} source=${OLD_CONTAINER} target=${NEW_CONTAINER} revision=${ROUTER_REVISION} incident=${CUTOVER_INCIDENT}"
@@ -413,6 +416,7 @@ recover_router_release() {
       || ! router_wait_target_ready; then
       die "unfinished release target is not prepared, healthy, or the exact approved image"
     fi
+    check_unified_payment_readiness "$NEW_CONTAINER" "${APP_PORT:-8080}"
     if [ "$ROUTER_LOCAL_PENDING" = false ]; then
       [ "$(sub2api_router selected)" = "$NEW_CONTAINER" ] \
         || die "missing local transaction and target is not the committed slot"
@@ -441,6 +445,7 @@ recover_router_release() {
     fi
     [ "$(docker inspect "$NEW_CONTAINER" --format '{{.Image}}')" = "$ROUTER_IMAGE_ID" ] \
       || die "cannot verify refund readiness against the exposed candidate"
+    check_unified_payment_readiness "$OLD_CONTAINER" "${APP_PORT:-8080}"
     # Reuse the existing shared-admission and refund readiness gate. It can
     # briefly reject new gateway work; it never kills an existing stream.
     # If router disk/live views diverged, a failed refund check must not

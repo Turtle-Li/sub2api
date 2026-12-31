@@ -50,12 +50,30 @@ type UnifiedWebhookInboxStore interface {
 }
 
 func (s *PaymentService) HandleUnifiedPaymentWebhook(ctx context.Context, headers http.Header, rawBody []byte) error {
-	if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() || s.unifiedWebhookInbox == nil {
-		return fmt.Errorf("%w: integration disabled", ErrUnifiedWebhookRetryable)
+	if s == nil || !s.unifiedPayment.Configured() {
+		return ErrUnifiedWebhookRetryable
+	}
+	if !s.unifiedPayment.PublicReady() {
+		if s.refreshUnifiedPaymentKeys != nil {
+			s.refreshUnifiedPaymentKeys(ctx)
+		}
+		return ErrUnifiedWebhookRetryable
 	}
 	verified, err := s.unifiedPayment.VerifyWebhook(headers, rawBody)
 	if err != nil {
+		if unifiedpay.ShouldRefreshWebhookKeys(err) && s.refreshUnifiedPaymentKeys != nil {
+			s.refreshUnifiedPaymentKeys(ctx)
+		}
+		if errors.Is(err, unifiedpay.ErrWebhookTimestampWindow) {
+			slog.Warn("signed unified payment webhook outside clock window")
+		}
+		if unifiedpay.IsRetryableWebhookError(err) {
+			return fmt.Errorf("%w: %w", ErrUnifiedWebhookRetryable, err)
+		}
 		return fmt.Errorf("%w: %v", ErrUnifiedWebhookInvalid, err)
+	}
+	if s.unifiedWebhookInbox == nil {
+		return ErrUnifiedWebhookRetryable
 	}
 	record := UnifiedWebhookInboxRecord{
 		EventID: verified.EventID, PaymentOrderID: verified.Event.Resource.PaymentOrderID,

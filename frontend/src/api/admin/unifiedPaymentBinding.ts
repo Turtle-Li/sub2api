@@ -1,6 +1,16 @@
 import { apiClient } from '../client'
 
+export type UnifiedPaymentRuntimeState =
+ | 'disabled'
+ | 'ready'
+ | 'unavailable_vault'
+ | 'unavailable_config'
+ | 'binding_metadata_mismatch'
+
 export interface UnifiedPaymentBindingStatus {
+ runtime_state?: UnifiedPaymentRuntimeState
+ runtime_reason?: string
+ webhook_key_ids?: string[]
  base_url: string
  app_id: string
  environment: string

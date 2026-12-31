@@ -5,7 +5,7 @@
 // tottools-pay/sdk/go/payclient. The copy is intentionally local until that
 // SDK is published as a versioned module. Production configuration contains
 // only a Vault reference; a colocated memory-only agent supplies the key
-// directly to this process at startup.
+// directly to this process on demand.
 package unifiedpay
 
 import (
@@ -68,9 +68,13 @@ const (
 	AudienceLive    = "totools-pay-live"
 )
 
+const MaximumWebhookPublicKeys = 5
+
 const MaximumClockSkew = 300 * time.Second
 
 var (
+	ErrUnavailable          = errors.New("unified payment is temporarily unavailable")
+	ErrWebhookUnknownKeyID  = errors.New("unknown unified payment webhook key id")
 	ErrDisabled             = errors.New("unified payment is disabled")
 	ErrInvalidConfiguration = errors.New("invalid unified payment configuration")
 	ErrInvalidRequest       = errors.New("invalid unified payment request")
@@ -99,6 +103,14 @@ var (
 	ErrTrailingJSON            = errors.New("trailing JSON data")
 )
 
+func IsRetryableWebhookError(err error) bool {
+	return ShouldRefreshWebhookKeys(err) || errors.Is(err, ErrWebhookTimestampWindow) || errors.Is(err, ErrUnavailable)
+}
+
+func ShouldRefreshWebhookKeys(err error) bool {
+	return errors.Is(err, ErrWebhookUnknownKeyID)
+}
+
 type Config struct {
 	Enabled           bool
 	BaseURL           string
@@ -107,7 +119,7 @@ type Config struct {
 	ProductID         string
 	AppID             string
 	RequestKeyID      string
-	RequestPrivateKey ed25519.PrivateKey
+	RequestPrivateKey ed25519.PrivateKey `json:"-"`
 	WebhookPublicKeys map[string]ed25519.PublicKey
 	ReturnURL         string
 	// AllowedReturnURLs optionally registers additional exact return URLs

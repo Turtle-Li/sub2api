@@ -241,9 +241,16 @@ load_retained_local_release_identity() {
 retained_transaction_value() { [ "$2" = final_background ] && printf 'active\n'; }
 run_blue_green() {
   [[ " $* " == *" NEW_IMAGE=$PLACEHOLDER_IMAGE "* && " $* " == *" SUB2API_ROUTER_PREPARE_ONLY=true "* ]] || return 1
+  [[ " $* " == *" SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-enforce} "* ]] || return 1
   printf 'true\n' >"$ROOT/candidate"
   note 'prepare exact candidate'
+  note "prepare payment readiness ${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-enforce}"
+  [ "$FAILURE" != payment ] || return 1
   [ "$FAILURE" != prepare ]
+}
+check_unified_payment_readiness() {
+  note "recover payment readiness $1 ${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-missing}"
+  [ "${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-missing}" = warn ] || die 'recovery must force warning mode'
 }
 gate_post_switch_rollback_on_refund_readiness() {
   note 'refund gate'
@@ -382,6 +389,7 @@ fi
 reset
 run_case 0 run_router_release
 expect_route 100
+has 'prepare payment readiness enforce'
 for step in '0->5' '5->25' '25->50' '50->100'; do has "route $step"; done
 has 'memory before-switch'
 has 'memory advance-switch'
@@ -428,7 +436,12 @@ lacks '0->5|monitor '
 test "$(grep -E '^(route|commit|disconnect|disable|stop|clear)' "$events")" = "$(printf '%s\n' \
   'route 0->100' 'commit ownership' 'disconnect old' 'disable old restart' 'stop old' 'clear-intent')"
 
-for failure in identity prepare unhealthy views memory; do
+reset
+SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn run_case 0 run_router_release
+expect_route 100
+has 'prepare payment readiness warn'
+
+for failure in identity prepare payment unhealthy views memory; do
   reset
   FAILURE="$failure"
   CUTOVER_INCIDENT=INC-fixture
@@ -438,7 +451,9 @@ for failure in identity prepare unhealthy views memory; do
   if [ "$FAILURE" = memory ]; then
     has 'discard candidate'
     [ ! -e "$ROOT/intent" ] || die 'unexposed refused candidate was not cleaned up'
-  elif [ "$FAILURE" = prepare ]; then
+  elif [ "$FAILURE" = prepare ] || [ "$FAILURE" = payment ]; then
+    has 'prepare payment readiness enforce'
+    [ "$(cat "$ROOT/prepared")" = false ] || die 'failed payment gate marked the target prepared'
     FAILURE=none
     run_case 0 recover_router_release abort
     has 'discard candidate'
@@ -549,13 +564,14 @@ run_case 1 run_router_release
 expect_route 5
 lacks '5->|disconnect|stop old'
 FAILURE=refund
-run_case 1 recover_router_release abort
+SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=enforce run_case 1 recover_router_release abort
 expect_route 5
 lacks '5->|disconnect|stop old'
 FAILURE=none
 run_case 0 recover_router_release abort
 expect_route 0
 has 'refund gate'
+has 'recover payment readiness sub2api-blue warn'
 has 'monitor sub2api-green'
 lacks 'disconnect|stop old'
 
@@ -568,8 +584,9 @@ CUTOVER_INCIDENT=INC-verified
 run_case 1 recover_router_release finish "$(printf '%040d' 1)"
 expect_route 5
 lacks 'escalate|5->|disconnect|stop old'
-run_case 0 recover_router_release finish "$PLACEHOLDER_REV"
+SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=enforce run_case 0 recover_router_release finish "$PLACEHOLDER_REV"
 expect_route 100
+has 'recover payment readiness sub2api-green warn'
 has 'escalate INC-verified'
 has 'route 5->100'
 has 'disconnect old'

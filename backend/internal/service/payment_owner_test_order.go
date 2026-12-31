@@ -260,8 +260,8 @@ func (s *PaymentService) requireActiveOwnerTestAdmin(ctx context.Context, userID
 }
 
 func (s *PaymentService) administrativeUnifiedSelection(paymentType string, strictOwnerTest bool) (*payment.InstanceSelection, ownerTestRuntimeScope, error) {
-	if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-		return nil, ownerTestRuntimeScope{}, infraerrors.ServiceUnavailable("OWNER_TEST_UNIFIED_PAYMENT_UNAVAILABLE", "live unified payment is not enabled")
+	if s == nil || !s.unifiedPayment.PublicReady() {
+		return nil, ownerTestRuntimeScope{}, s.adminUnifiedUnavailable()
 	}
 	if !s.unifiedPayment.SupportsPaymentType(paymentType) {
 		return nil, ownerTestRuntimeScope{}, infraerrors.ServiceUnavailable("OWNER_TEST_UNIFIED_METHOD_UNAVAILABLE", "selected unified payment method is not enabled")
@@ -544,6 +544,9 @@ func ownerTestOrderHasCheckout(order *dbent.PaymentOrder) bool {
 // network call. A reclaimer updates the persisted UpdatedAt version, so a
 // late executor can never turn a newer checkout into FAILED.
 func (s *PaymentService) invokeOwnerTestProvider(ctx context.Context, order *dbent.PaymentOrder, owner *ownerTestOrderContext) (*CreateOrderResponse, error) {
+	if err := s.requireUnifiedRemote(ctx, true); err != nil {
+		return nil, err
+	}
 	claimed, ledger, lease, dispatch, err := s.claimOwnerTestDispatch(ctx, order, owner)
 	if err != nil {
 		return nil, err
@@ -564,6 +567,12 @@ func (s *PaymentService) invokeOwnerTestProvider(ctx context.Context, order *dbe
 	providerResp, providerErr := s.unifiedPayment.CreatePayment(ctx, providerReq)
 	finishProviderCall()
 	if providerErr != nil {
+		if errors.Is(providerErr, unifiedpay.ErrUnavailable) {
+			if _, err := s.releaseOwnerTestDispatch(ctx, claimed, owner, lease); err != nil {
+				return nil, err
+			}
+			return nil, s.adminUnifiedUnavailable()
+		}
 		if ownerTestCreateMayHaveCommitted(providerErr) {
 			released, releaseErr := s.releaseOwnerTestDispatch(ctx, claimed, owner, lease)
 			if releaseErr != nil {

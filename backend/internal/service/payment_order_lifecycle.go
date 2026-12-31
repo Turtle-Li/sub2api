@@ -618,8 +618,8 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 // Falls back to registry lookup if instance ID is missing (legacy orders).
 func (s *PaymentService) getOrderProvider(ctx context.Context, o *dbent.PaymentOrder) (payment.Provider, error) {
 	if snapshot := psOrderProviderSnapshot(o); snapshot != nil && snapshot.ProviderKey == payment.TypeUnifiedPay {
-		if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-			return nil, fmt.Errorf("order %d unified payment gateway is disabled", o.ID)
+		if err := s.requireUnifiedRemote(ctx, false); err != nil {
+			return nil, err
 		}
 		return s.unifiedPayment, nil
 	}

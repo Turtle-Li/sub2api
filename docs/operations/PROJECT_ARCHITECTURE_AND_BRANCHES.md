@@ -115,6 +115,8 @@ sub2api-src/
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
+2027-01-01，`main` 本地工作树完成**统一支付精简加固（小步 1 + 小步 2 合并，Gemini + Codex + Claude Opus 5.5 三方会审版）**：实现 Vault 故障隔离降级启动（不阻塞 Gateway）、Webhook 400/503 分流与策略 A 仅 DB 限频刷新、兼容 H-08 多回跳域名的完整绑定原子热更新、全下单入口 fail-closed 与退款 `NOT_SENT`、直连回环 `/internal/unified-payment-readiness` 蓝绿/Router 门禁（`runtime-guard` 与 `worker` 不动）、部署脚本 1–5 把公钥单行轮换（新增 `deploy/sub2api-unified-payment-contract.sh` 并纳入 `install-autodeploy.sh`）以及 `UnifiedPaymentBinding.vue` 轻量运行状态展示。旧历史分支 `sub2-payment-hardening-20261009` 保持原样未合并。已提交本地 `main`，未推送、未发布。
+
 2026-12-28，`fix/frontend-ux-polish-v2` 基于 `cdc287af32` 在独立工作树实现前端导航/持久壳层（Batch 1）、灵感库零黑屏与生视频封面缓存修复（Batch 2）及全站工作台首屏零 CLS 骨架化与视觉精修（Batch 3），未提交、未推送、未上线。
 
 2026-12-28 的 `t3/usage-logs-trim-keyset-pagination` 从 `main` 的 `de6de12262` 隔离实现 Batch 6A-1，未推送、未上线。

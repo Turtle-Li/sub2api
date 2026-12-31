@@ -79,7 +79,11 @@ Webhook 仍显式携带并校验应用范围。
 
 - `UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_VAULT_REF`：Sub2 自有 Ed25519 私钥的 Vault 引用；不是密钥值。
 - `UNIFIED_PAYMENT_VAULT_AGENT_SOCKET`：固定指向共享只读卷中的内存代理 Unix socket。
-- `UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON`：统一支付服务 Webhook 公钥集合，不是私钥。
+- `UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON`：统一支付服务 Webhook 公钥集合，不是私钥。紧凑单行 JSON 对象，
+  1–5 个 `sub2.webhook.<环境>.v<1-999>`（无前导零）→ 规范 44 字符 Base64 Ed25519 公钥（当前 active 加轮换中的
+  retiring）。`sub2api-unified-payment-config.sh` 与 `sub2api-blue-green-release.sh` 共用
+  `deploy/sub2api-unified-payment-contract.sh` 严格校验；已有 managed block 一次只允许单独变更公钥行，禁止与
+  `UNIFIED_PAYMENT_ENABLED` 或其他字段同时修改。
 - `UNIFIED_PAYMENT_PAYMENT_METHODS`：允许 Sub2 暴露的统一支付方式，应用配置默认 `alipay,wechat_pay`。
   已有 Compose/蓝绿沙箱发布路径未显式指定时只保留 `alipay`，扩展方式必须显式配置并在中央
   服务中匹配相同环境的可用通道。公共配置脚本兼容原 12 行输入，并分别接受可选的方式和
@@ -128,6 +132,47 @@ revision 键或在旧写入者仍在线时修复。
 `UNIFIED_PAYMENT_ENABLED` 只是 Sub2 运行时 gateway 开关，可在 live 注册/绑定阶段显式保持 `false`，
 注册完成后以同一严格公共配置显式改为 `true`。它不修改 `PaymentConfig.Enabled`、购买页面开关或任何
 产品履约设置。
+
+### 运行时故障隔离、Webhook 密钥轮换与热生效（2027-01，本地待发布）
+
+- **三态运行时与 Vault 故障隔离**：统一支付拆分为部署开关（`Configured`）、公共配置就绪（`PublicReady`）与
+  出站签名就绪（`RemoteReady`）。当 `UNIFIED_PAYMENT_ENABLED=true` 但 Vault 代理不可用、绑定读取异常或配置
+  损坏时，Gateway **照常启动**（不拖垮 LLM 代理主链路），状态记为 `unavailable_vault`、`unavailable_config` 或
+  `binding_metadata_mismatch`；当 `UNIFIED_PAYMENT_ENABLED=false` 时，历史绑定读取异常也不阻塞启动。请求私钥
+  通过 Vault agent socket 按 5 秒起翻倍（上限 5 分钟）单飞懒加载，并发请求最多等待 3 秒复用结果，恢复免重启；
+  私钥仅驻留内存并在停机 `Close()` 时 `clear`。
+- **Webhook 400/503 分流与仅 DB 刷新（策略 A）**：验签顺序调整为「格式/头部/Base64 → 公钥查表 → Ed25519 验签 →
+  ±300 秒时间窗 → 严格 JSON 与 scope 校验 → inbox Claim」。格式错或已知公钥签名错继续返回 `400`；未知 `key_id`
+  返回 `503` 并触发单飞限频（≤1 次/分钟）仅重读 DB 绑定（零出站 HTTP、不制造内存双真相）；验签通过但超出时间窗返回
+  `503` 并记录时钟告警（不触发刷新）；公共配置未就绪亦返回 `503`。所有 `503` 均不写入 inbox。私钥不可用但公钥可用时，
+  Webhook 验签与纯 DB 订单/退款履约照常工作。
+- **完整绑定原子热更新（兼容 H-08 多回跳域名）**：`Gateway` 以 `atomic.Pointer` 整体替换验签公钥、支持方式、
+  `return_url`、`allowed_return_urls`（H-08）及已应用 `digest/revision`，单次调用仅读取同一快照；不可变部署 scope
+  变化一律拒绝。管理员保存绑定或切回手动模式在 DB 提交前均执行无私钥候选快照全量校验；事务提交后从 DB 重读收敛，
+  常规单活动槽即刻生效（`pending_restart=false`），同时经状态查询、未知 key 与 readiness 探针完成幂等重放或蓝绿双槽收敛。
+  DB 绑定读取失败或 `MetadataMismatch` 绝不静默回退环境变量，`GET` 接口保持 `409` 并记录 `ERROR` 日志。
+- **路由 fail-closed（不新增第二套开关）**：保持 `payment_visible_method_*_enabled` 不参与路由（兼容存量配置）。
+  部署启用统一支付且来源为自动选择时，归属方式在运行时不可用时于创建本地 `payment_orders` 之前返回
+  `503 UNIFIED_PAYMENT_UNAVAILABLE`（用户侧不暴露内部 `reason`），不静默回退旧服务商；显式旧渠道 source 保留为运维
+  逃生口。覆盖普通充值、订阅、团队充值、商城恢复、重置卡、管理员实测与查单路径。
+- **退款 `NOT_SENT` 细分与缺单保护**：新退款在预留用户权益（`reserve`）之前检查 `RemoteReady`，降级时不冻结权益；
+  `advance`、`ResumeUnifiedRefund`、`ConfirmExternalUnifiedRefund` 在发起 `httpClient.Do` 之前遇到
+  `ErrUnavailable` 记录去重后的 `*_NOT_SENT` 审计并返回 `503`，不改尝试状态、预留或幂等键，`Resume`/`Confirm` 跳过
+  恢复 GET；一旦进入网络 I/O 则严格维持既有 `UNCONFIRMED` 语义。`LookupPaymentOrderByProductOrderNo` 遇
+  `ErrUnavailable` 只重试，绝不映射为 `Found=false`。
+- **蓝绿发布 readiness 门禁**：新增 `GET /internal/unified-payment-readiness`，仅认直连回环 `RemoteAddr` 且无任何
+  转发头（`X-Forwarded-For`/`X-Forwarded-Host`/`X-Real-IP`/`Forwarded`/`CF-Connecting-IP`/`True-Client-IP`），
+  其余请求一律 `404`（含 CORS preflight 隐藏）；合法本地回环返回 HTTP `200` 与脱敏 JSON
+  `{"enabled":bool,"ready":bool,"state":"...","reason":"..."}`（`Cache-Control: no-store`）。接入
+  `deploy/sub2api-blue-green-release.sh`（覆盖常规蓝绿与 router prepare，正向默认 `enforce`，回滚/恢复与应急传 `warn`）；
+  不接入 `/health`、`/internal/readyz`、`sub2api-runtime-guard.sh` 或 `sub2api-worker-release.sh`。
+- **密钥轮换 SOP 与回滚约束**：
+  1. 正确轮换顺序：中央先新增 `v(N+1)` 为 `active`/保留 `vN` 为 `retiring`（暂不切 endpoint `signing_key_id`）→
+     在 Sub2 管理端点击「验证并保存配置」（绑定模式热生效）或按单行轮换更新受管多公钥块 → 确认当前在线槽及所有可回滚目标
+     镜像均已认识新 key → 中央切换 `signing_key_id` → 观察稳定后再下线旧 key。
+  2. 回滚约束：老版本二进制对未知 `key_id` 返回 `400`（中央将标为 `DEAD`），故中央切换为仅新 key 签名后不得直接回滚到
+     不认识新 key 的旧镜像；老版本部署脚本仅接受单个 `.v1` 公钥，若必须回退老脚本且中央仍保留 `v1`，须先将受管配置该行
+     恢复为单把 `v1` 公钥。
 
 ## 管理员余额退款
 

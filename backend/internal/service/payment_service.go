@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 // --- Order Status Constants ---
@@ -260,6 +261,9 @@ type PaymentService struct {
 	balanceAuthorizationCache     BalanceAuthorizationCacheInvalidator
 	concurrencyAuthorizationFence *ConcurrencyService
 	unifiedPayment                *unifiedpay.Gateway
+	refreshUnifiedPaymentKeys     func(context.Context)
+	refundNotSentMu               sync.Mutex
+	refundNotSent                 map[string]time.Time
 	unifiedWebhookInbox           UnifiedWebhookInboxStore
 	invoiceFeishuSender           FeishuPaymentTextSender
 	shopService                   *ShopService
@@ -346,6 +350,32 @@ func (s *PaymentService) SetUnifiedPayment(gateway *unifiedpay.Gateway, inbox Un
 	}
 }
 
+var ErrUnifiedPaymentUnavailable = infraerrors.ServiceUnavailable("UNIFIED_PAYMENT_UNAVAILABLE", "unified payment is temporarily unavailable; please try again later")
+
+func (s *PaymentService) unifiedUnavailableReason() string {
+	if s == nil || !s.unifiedPayment.Configured() {
+		return string(unifiedpay.RuntimeStateDisabled)
+	}
+	if reason := s.unifiedPayment.RuntimeStatus().Reason; reason != "" {
+		return reason
+	}
+	return unifiedpay.ReasonVaultAgentUnavailable
+}
+
+func (s *PaymentService) adminUnifiedUnavailable() error {
+	return ErrUnifiedPaymentUnavailable.WithMetadata(map[string]string{"reason": s.unifiedUnavailableReason()})
+}
+
+func (s *PaymentService) requireUnifiedRemote(ctx context.Context, admin bool) error {
+	if s != nil && s.unifiedPayment.RemoteReady(ctx) == nil {
+		return nil
+	}
+	if admin {
+		return s.adminUnifiedUnavailable()
+	}
+	return ErrUnifiedPaymentUnavailable
+}
+
 func (s *PaymentService) usesUnifiedPayment(ctx context.Context, paymentType string) (bool, error) {
 	key, err := s.createOrderProviderKey(ctx, paymentType)
 	return key == payment.TypeUnifiedPay, err
@@ -363,8 +393,12 @@ func (s *PaymentService) createOrderProviderKey(ctx context.Context, paymentType
 			return source, nil
 		}
 	}
-	if s != nil && s.unifiedPayment != nil && s.unifiedPayment.SupportsPaymentType(paymentType) {
-		return payment.TypeUnifiedPay, nil
+	if s != nil && s.unifiedPayment.Configured() {
+		for _, method := range s.unifiedPayment.OwnedPaymentTypes() {
+			if NormalizeVisibleMethod(method) == NormalizeVisibleMethod(paymentType) {
+				return payment.TypeUnifiedPay, nil
+			}
+		}
 	}
 	return "", nil
 }
@@ -373,11 +407,11 @@ func (s *PaymentService) createOrderProviderKey(ctx context.Context, paymentType
 // through the existing checkout contract without creating a fake provider row
 // in Sub2's provider-instance table.
 func (s *PaymentService) ApplyUnifiedPaymentPresentation(ctx context.Context, cfg *PaymentConfig, limits *MethodLimitsResponse) error {
-	if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() || cfg == nil || !cfg.Enabled {
+	if s == nil || !s.unifiedPayment.Configured() || cfg == nil || !cfg.Enabled {
 		return nil
 	}
 	var methods []string
-	for _, method := range s.unifiedPayment.SupportedTypes() {
+	for _, method := range s.unifiedPayment.OwnedPaymentTypes() {
 		useUnified, err := s.usesUnifiedPayment(ctx, method)
 		if err != nil {
 			return err

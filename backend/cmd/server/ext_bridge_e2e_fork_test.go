@@ -456,7 +456,7 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 	concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(rdb, 1, 60))
 	pay, err := service.ProvidePaymentService(client, reg, nil, nil, nil, payCfg, repo,
 		repository.NewGroupRepository(client, db), nil, nil, nil, nil, concurrency,
-		gateway, repository.NewUnifiedPaymentWebhookInboxStore(db), shop)
+		gateway, repository.NewUnifiedPaymentWebhookInboxStore(db), shop, settings)
 	require.NoError(t, err)
 	h.Shop = handler.NewShopHandler(shop, pay, totpSvc, users, settings)
 	webhook := handler.NewPaymentWebhookHandler(pay, reg)

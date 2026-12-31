@@ -355,6 +355,10 @@ done
   || fail 'shared external runtime contract was not installed'
 cmp -s "$DEPLOY_DIR/sub2api-pool-contract.sh" "${APP_DIR}/scripts/sub2api-pool-contract.sh" \
   || fail 'missing or stale shared pool contract'
+cmp -s "$DEPLOY_DIR/sub2api-unified-payment-contract.sh" "${APP_DIR}/scripts/sub2api-unified-payment-contract.sh" \
+  || fail 'missing or stale unified payment contract'
+cmp -s "$DEPLOY_DIR/sub2api-unified-payment-config.sh" "${APP_DIR}/scripts/sub2api-unified-payment-config.sh" \
+  || fail 'missing or stale unified payment config writer'
 [ -x "${APP_DIR}/scripts/sub2api-url-allowlist-config.sh" ] \
   || fail 'URL allowlist config helper was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-image-upscale-config.sh" ] \

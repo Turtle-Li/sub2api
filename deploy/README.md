@@ -1272,3 +1272,64 @@ Hermetic host-guard tests and
 `deploy/tests/reviewed-refunds-forward-pause-pg-test.sh` cover live requests,
 coordinator loss, pending reservations, replay refusal and the shared/exclusive
 advisory-lock race. Their fixtures are local and disposable, never production.
+
+### Unified payment webhook key rotation and readiness gate (2027-01)
+
+`UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON` in the root-owned managed block now
+accepts a compact single-line JSON object with **1–5** entries (active plus
+retiring keys during a rotation), e.g.
+`{"sub2.webhook.live.v2":"<base64>","sub2.webhook.live.v1":"<base64>"}`.
+Both `sub2api-unified-payment-config.sh` and `sub2api-blue-green-release.sh`
+source the shared helper `deploy/sub2api-unified-payment-contract.sh` (installed
+alongside them by `deploy/install-autodeploy.sh`; hosts running the new release
+scripts must also have this helper installed). Key IDs must match
+`sub2.webhook.<environment>.v<1-999>` with no leading zeros, duplicates,
+whitespace, or escapes, and values must be canonical 44-character Ed25519 Base64
+keys with valid trailing padding bits.
+
+An existing managed block may update **only** the
+`UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON` line in a single rotation run (the
+live `UNIFIED_PAYMENT_ENABLED` `false -> true` transition keeps its separate
+exact-match rule, and rotating keys in the same run as flipping the enable flag
+is rejected).
+
+#### Candidate readiness gate
+
+When `UNIFIED_PAYMENT_ENABLED=true`, `sub2api-blue-green-release.sh` probes the
+candidate container over direct loopback via `docker exec` at
+`http://127.0.0.1:<port>/internal/unified-payment-readiness` after `/health`
+passes and before the real-request probe or `ROUTER_PREPARE_ONLY` exit:
+
+- `SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS`: `enforce` (default for forward
+  releases) or `warn`. Forward releases abort before touching Caddy or
+  `route.map` unless JSON strictly reports `enabled=true`, `ready=true`, and
+  `state="ready"` within `SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_ATTEMPTS`
+  (default `20`) × `SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS_INTERVAL_SECONDS`
+  (default `3`).
+- Operators may explicitly pass `SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn`
+  for emergency non-payment (LLM) hotfixes during a payment Vault outage.
+- Rollback and recovery paths (`sub2api-server-release.sh` rollback,
+  `ALLOW_ISOLATED_OLD_CONTAINER=true`, `ROUTE_CONTRACT_WARN_ONLY=true`, and
+  `sub2api-router-release-lifecycle.sh` recovery) run in `warn` mode (one probe,
+  tolerating HTTP `404` on older generations).
+- The readiness probe is intentionally **not** wired into `/health`,
+  `/internal/readyz`, `sub2api-runtime-guard.sh`, or
+  `sub2api-worker-release.sh`, so a payment Vault outage never triggers
+  `runtime-guard` to restart or roll back a healthy LLM gateway.
+
+#### Key rotation order and rollback boundary
+
+1. Add the new webhook signing key (`v(N+1)`) in the payment center while
+   keeping the endpoint on `vN` (`vN` remains `retiring`/`active`).
+2. Sync the binding in Sub2 admin (applies live on the active slot without
+   restart) or rotate `UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON` in manual mode.
+3. Confirm every active slot and every rollback-candidate generation recognizes
+   the new key before switching the central endpoint `signing_key_id` to
+   `v(N+1)`, because older Sub2 binaries return HTTP `400` on unknown key IDs
+   (which the payment center treats as permanent `DEAD`).
+4. Older `sub2api-blue-green-release.sh` / `sub2api-unified-payment-config.sh`
+   accept only a single `.v1` key. If rolling back to old scripts while the
+   payment center still retains `v1`, restore only the
+   `UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON` line to the single `v1` entry
+   first; if the center signs exclusively with a newer key ID, roll forward
+   rather than rolling back.

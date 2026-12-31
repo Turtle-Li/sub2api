@@ -181,23 +181,18 @@ func (s *PaymentConfigService) resolveVisibleMethodSourceProviderKey(ctx context
 			fmt.Sprintf("%s source must be one of the supported payment providers", method),
 		)
 	}
-	if providerKey == payment.TypeUnifiedPay {
-		if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() || !s.unifiedPaymentSupportsMethod(method) {
-			return "", infraerrors.ServiceUnavailable(
-				"UNIFIED_PAYMENT_NOT_CONFIGURED",
-				"unified payment is not configured for this method",
-			)
-		}
+	if providerKey == payment.TypeUnifiedPay && !s.unifiedPaymentSupportsMethod(method) {
+		return "", ErrUnifiedPaymentUnavailable
 	}
 	return providerKey, nil
 }
 
 func (s *PaymentConfigService) unifiedPaymentSupportsMethod(method string) bool {
-	if s == nil || s.unifiedPayment == nil {
+	if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Configured() {
 		return false
 	}
 	method = NormalizeVisibleMethod(method)
-	for _, supported := range s.unifiedPayment.SupportedTypes() {
+	for _, supported := range s.unifiedPayment.OwnedPaymentTypes() {
 		if NormalizeVisibleMethod(supported) == method {
 			return true
 		}
@@ -214,8 +209,10 @@ func (s *PaymentConfigService) resolveVisibleMethodProviderKey(
 	if err != nil {
 		return "", err
 	}
-	if configuredSource == payment.TypeUnifiedPay {
-		return configuredSource, nil
+	// Resolve automatic currency, limits and official-provider flags using
+	// the same ownership as checkout, even while the signer is unavailable.
+	if configuredSource == payment.TypeUnifiedPay || (configuredSource == "" && s.unifiedPaymentSupportsMethod(method)) {
+		return payment.TypeUnifiedPay, nil
 	}
 	if configuredSource != "" {
 		if selectVisibleMethodInstanceByProviderKey(matching, configuredSource) == nil {

@@ -70,8 +70,8 @@ func (s *PaymentService) validateUnifiedRefundOrderWithBenefitExtras(o *dbent.Pa
 	if !refundStateValid(o) {
 		return infraerrors.BadRequest("INVALID_REFUND_STATE", "stored order refund amounts are invalid")
 	}
-	if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-		return infraerrors.BadRequest("REFUND_UNAVAILABLE", "unified payment runtime is unavailable")
+	if !s.unifiedPayment.PublicReady() {
+		return s.adminUnifiedUnavailable()
 	}
 	snapshot := psOrderProviderSnapshot(o)
 	if snapshot == nil || snapshot.ProviderKey != payment.TypeUnifiedPay || snapshot.PaymentOrderID == "" || o.PaymentTradeNo == "" {
@@ -153,6 +153,9 @@ func unifiedRefundAmountsAfterSettled(o *dbent.PaymentOrder, settled, amount flo
 }
 
 func (s *PaymentService) executeUnifiedRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
+	if err := s.requireUnifiedRemote(ctx, true); err != nil {
+		return nil, err
+	}
 	a, err := s.reserveUnifiedRefundAttempt(ctx, p)
 	if err != nil {
 		return nil, err
@@ -427,8 +430,8 @@ func (s *PaymentService) validateCancelledLateUnifiedRefundOrder(order *dbent.Pa
 	if order == nil || order.Status != OrderStatusCancelled || order.PaidAt == nil {
 		return infraerrors.Conflict("INVALID_STATUS", "late unified refund requires a cancelled paid order")
 	}
-	if s == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-		return infraerrors.BadRequest("REFUND_UNAVAILABLE", "unified payment runtime is unavailable")
+	if s == nil || !s.unifiedPayment.PublicReady() {
+		return s.adminUnifiedUnavailable()
 	}
 	snapshot := psOrderProviderSnapshot(order)
 	if snapshot == nil || snapshot.ProviderKey != payment.TypeUnifiedPay || snapshot.PaymentOrderID == "" {
@@ -570,6 +573,9 @@ func (s *PaymentService) ResumeUnifiedRefund(ctx context.Context, orderID, opera
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireUnifiedRemote(ctx, true); err != nil {
+		return nil, err
+	}
 	if err := writeUnifiedRefundAudit(ctx, s.entClient, orderID, "UNIFIED_REFUND_RETRY_REQUESTED", map[string]any{
 		"product_refund_no": a.ProductRefundNo,
 		"refund_request_id": a.RefundRequestID,
@@ -585,6 +591,9 @@ func (s *PaymentService) ResumeUnifiedRefund(ctx context.Context, orderID, opera
 		Expected:        unifiedRefundExpectation(a),
 	})
 	if err != nil {
+		if errors.Is(err, unifiedpay.ErrUnavailable) {
+			return nil, s.unifiedRefundNotSent(ctx, a, "UNIFIED_REFUND_RETRY_NOT_SENT")
+		}
 		if recovered, converged, recoveryErr := s.recoverBalancePausedUnifiedRefundAfterUnconfirmedCommand(ctx, a, "admin_resume_recovery_query"); recoveryErr != nil {
 			return nil, recoveryErr
 		} else if converged {
@@ -621,6 +630,9 @@ func (s *PaymentService) ConfirmExternalUnifiedRefund(ctx context.Context, order
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireUnifiedRemote(ctx, true); err != nil {
+		return nil, err
+	}
 	if err := writeUnifiedRefundAudit(ctx, s.entClient, orderID, "UNIFIED_REFUND_EXTERNAL_CONFIRMATION_REQUESTED", map[string]any{
 		"product_refund_no":  a.ProductRefundNo,
 		"refund_request_id":  a.RefundRequestID,
@@ -643,6 +655,9 @@ func (s *PaymentService) ConfirmExternalUnifiedRefund(ctx context.Context, order
 		Expected:          unifiedRefundExpectation(a),
 	})
 	if err != nil {
+		if errors.Is(err, unifiedpay.ErrUnavailable) {
+			return nil, s.unifiedRefundNotSent(ctx, a, "UNIFIED_REFUND_EXTERNAL_CONFIRMATION_NOT_SENT")
+		}
 		if recovered, converged, recoveryErr := s.recoverBalancePausedUnifiedRefundAfterUnconfirmedCommand(ctx, a, "admin_external_confirmation_recovery_query"); recoveryErr != nil {
 			return nil, recoveryErr
 		} else if converged {
@@ -671,9 +686,6 @@ func (s *PaymentService) loadBalancePausedRefund(ctx context.Context, orderID in
 	}
 	if err != nil {
 		return nil, err
-	}
-	if s.unifiedPayment == nil || !s.unifiedPayment.Enabled() {
-		return nil, infraerrors.ServiceUnavailable("REFUND_RECOVERY_UNAVAILABLE", "refund recovery is unavailable")
 	}
 	if o.Status != OrderStatusRefundPending {
 		return nil, infraerrors.Conflict("REFUND_RECOVERY_STATE_INVALID", "only a pending refund can be recovered")
@@ -721,7 +733,7 @@ func unifiedRefundBalanceRecoveryEligible(a *unifiedRefundAttempt) bool {
 // attempt and its central request ID before issuing one scoped GET, then let
 // the normal correlated observation/fence path decide whether it can settle.
 func (s *PaymentService) recoverBalancePausedUnifiedRefundAfterUnconfirmedCommand(ctx context.Context, original *unifiedRefundAttempt, source string) (*RefundResult, bool, error) {
-	if s == nil || s.entClient == nil || s.unifiedPayment == nil || !s.unifiedPayment.Enabled() ||
+	if s == nil || s.entClient == nil || !s.unifiedPayment.PublicReady() ||
 		original == nil || !unifiedRefundBalanceRecoveryEligible(original) {
 		return nil, false, nil
 	}
@@ -866,6 +878,39 @@ func validExternalRefundEvidenceDetail(value string) bool {
 		!externalRefundSensitiveDigitRunPattern.MatchString(value)
 }
 
+// A local readiness failure is safe to retry with the exact same attempt.
+func (s *PaymentService) unifiedRefundNotSent(ctx context.Context, a *unifiedRefundAttempt, action string) error {
+	reason := s.unifiedUnavailableReason()
+	key := a.ProductRefundNo + ":" + action + ":" + reason
+	now := time.Now()
+	s.refundNotSentMu.Lock()
+	if s.refundNotSent == nil {
+		s.refundNotSent = make(map[string]time.Time)
+	}
+	if until := s.refundNotSent[key]; now.Before(until) {
+		s.refundNotSentMu.Unlock()
+		return s.adminUnifiedUnavailable()
+	}
+	for k, until := range s.refundNotSent {
+		if !now.Before(until) {
+			delete(s.refundNotSent, k)
+		}
+	}
+	s.refundNotSent[key] = now.Add(time.Minute)
+	s.refundNotSentMu.Unlock()
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := writeUnifiedRefundAudit(auditCtx, s.entClient, a.OrderID, action, map[string]any{
+		"product_refund_no": a.ProductRefundNo, "refund_request_id": a.RefundRequestID, "reason": reason,
+	}); err != nil {
+		s.refundNotSentMu.Lock()
+		delete(s.refundNotSent, key)
+		s.refundNotSentMu.Unlock()
+		slog.Error("unified refund not-sent audit failed", "order_id", a.OrderID, "action", action)
+	}
+	return s.adminUnifiedUnavailable()
+}
+
 func (s *PaymentService) advanceUnifiedRefund(ctx context.Context, a *unifiedRefundAttempt) (*RefundResult, error) {
 	if a == nil {
 		return nil, errors.New("unified refund attempt is missing")
@@ -877,6 +922,9 @@ func (s *PaymentService) advanceUnifiedRefund(ctx context.Context, a *unifiedRef
 	}
 	if manual || a.NeedsManualReview {
 		return pendingUnifiedRefundResult(true), nil
+	}
+	if a.Status == unifiedRefundPending && !s.unifiedPayment.PublicReady() {
+		return nil, s.unifiedRefundNotSent(ctx, a, "UNIFIED_REFUND_NOT_SENT")
 	}
 	o, err := s.entClient.PaymentOrder.Get(ctx, a.OrderID)
 	if err != nil {
@@ -949,6 +997,9 @@ func (s *PaymentService) advanceUnifiedRefund(ctx context.Context, a *unifiedRef
 		})
 	}
 	if err != nil {
+		if errors.Is(err, unifiedpay.ErrUnavailable) {
+			return nil, s.unifiedRefundNotSent(ctx, a, "UNIFIED_REFUND_NOT_SENT")
+		}
 		// HTTP failure, including a lost create response, cannot prove that money
 		// was not refunded. A subsequent attempt reuses the exact persisted POST.
 		if auditErr := writeUnifiedRefundAudit(ctx, s.entClient, a.OrderID, "UNIFIED_REFUND_UNCONFIRMED", map[string]any{

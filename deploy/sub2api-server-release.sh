@@ -370,6 +370,12 @@ for command_name in docker curl flock grep awk perl python3 systemd-run id mkdir
   require_cmd "$command_name"
 done
 require_positive_integer SUB2API_RELEASE_MIN_FREE_BYTES "$MIN_FREE_BYTES"
+payment_contract="${SERVER_RELEASE_SCRIPT_DIR}/sub2api-unified-payment-contract.sh"
+[ -f "$payment_contract" ] && [ -r "$payment_contract" ] && [ ! -L "$payment_contract" ] \
+  || die "unified payment contract helper is missing or unsafe"
+# shellcheck source=sub2api-unified-payment-contract.sh
+. "$payment_contract"
+validate_unified_payment_readiness_settings
 if [ "$PREBUILT_MODE" != "true" ] && [ -z "$PREBUILT_IMAGE_PREFIX" ]; then
   require_cmd timeout
   require_positive_integer SUB2API_RELEASE_BUILD_TIMEOUT_SECONDS "$BUILD_TIMEOUT_SECONDS"
@@ -1044,6 +1050,7 @@ recover_retained_caddy_exposure() {
   if ! run_blue_green \
     SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY=true \
     SUB2API_CADDY_SWITCH_RECOVERY_ACTION=restore-after-refund-gate \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn \
     OLD_CONTAINER="$OLD_CONTAINER" \
     NEW_CONTAINER="$NEW_CONTAINER" \
     NEW_IMAGE='' \
@@ -1288,6 +1295,7 @@ rollback() {
     REMOVE_EXISTING_NEW_CONTAINER=false \
     ALLOW_ISOLATED_OLD_CONTAINER="$rollback_allow_isolated" \
     SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY=true \
+    SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS=warn \
     SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=preserve \
     SUB2API_RELEASE_FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER="$OLD_CONTAINER" \
     SUB2API_RELEASE_PROCESS_MODE=preserve \
@@ -1338,6 +1346,7 @@ if ! run_blue_green \
   CADDY_UPSTREAM_TO="$NEW_UPSTREAM" \
   PULL_IMAGE=false \
   RUN_BACKUP="$SWITCH_RUN_BACKUP" \
+  SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS="${SUB2API_RELEASE_UNIFIED_PAYMENT_READINESS-enforce}" \
   SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY=true \
   SUB2API_DUAL_NODE_RUNTIME_ENABLED="$DUAL_NODE_RUNTIME_ENABLED" \
   bash "$BLUE_GREEN_SCRIPT" >"$SWITCH_LOG" 2>&1; then

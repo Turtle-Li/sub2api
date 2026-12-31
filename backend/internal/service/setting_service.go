@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"golang.org/x/sync/singleflight"
@@ -123,7 +124,10 @@ type SettingService struct {
 	mediaCatalogueMu            sync.Mutex
 	mediaCatalogueDisplay       MediaStudioPolicySnapshot
 	mediaCatalogueUntil         time.Time
-	unifiedPaymentAppliedDigest atomic.Value // public configuration loaded at startup
+	unifiedPaymentRuntime       *unifiedpay.Gateway
+	unifiedPaymentBase          config.UnifiedPaymentConfig
+	unifiedPaymentSync          singleflight.Group
+	unifiedPaymentNextRefresh   atomic.Int64
 	scopedAdminKeyRepo          ScopedAdminKeyRepository
 	settingRepo                 SettingRepository
 	paidFallbackOpsStore        PaidFallbackOpsStore
