@@ -208,10 +208,7 @@ func (s *OpsAlertEvaluatorService) opsAlertDeliverySilenced(ctx context.Context,
 	if runtimeCfg != nil && isOpsAlertSilenced(now, rule, event, runtimeCfg.Silencing) {
 		return true, nil
 	}
-	platform, groupID, region := parseOpsAlertRuleScope(event.Dimensions)
-	if platform == "" {
-		return false, nil
-	}
+	platform, groupID, region := parseOpsAlertRuleScope(rule.Filters)
 	return s.opsRepo.IsAlertSilenced(ctx, rule.ID, platform, groupID, region, now)
 }
 

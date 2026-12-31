@@ -375,6 +375,12 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 					wallet.markConfirmedUpstreamRejection(last.StatusCode, last.ResponseBody)
 				}
 				h.handleFailoverExhausted(c, last, false)
+			} else if len(failed) == 0 {
+				if cls, ok := classifyChannelModelRestrictedError(c, selectErr, selectionModel); ok {
+					h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
+					return
+				}
+				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 			} else {
 				if wallet := cliSpeech(c); wallet != nil && wallet.dispatched {
 					wallet.markUncertain()

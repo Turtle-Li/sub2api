@@ -10,6 +10,7 @@ import OpsAlertDeliveryBadges from './OpsAlertDeliveryBadges.vue'
 import { opsAPI, type AlertEventsQuery } from '@/api/admin/ops'
 import type { AlertEvent } from '../types'
 import { formatDateTime } from '../utils/opsFormatters'
+import { emailSeverityOptions } from '../utils/emailSeverity'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -45,6 +46,10 @@ const silenceDurationOptions = computed(() => [
   { value: '24h', label: t('admin.ops.timeRange.24h') },
   { value: '7d', label: t('admin.ops.timeRange.7d') }
 ])
+
+const emailSeverityLegend = computed(() =>
+  emailSeverityOptions(t).filter(option => option.value).map(option => option.label).join(' · ')
+)
 
 // Filters
 const timeRange = ref('24h')
@@ -389,6 +394,7 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
       <div>
         <h3 class="text-sm font-bold text-gray-900 dark:text-white">{{ t('admin.ops.alertEvents.title') }}</h3>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.alertEvents.description') }}</p>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ emailSeverityLegend }}</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">

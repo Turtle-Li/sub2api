@@ -332,12 +332,8 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 			// Scoped silencing: if a matching silence exists, skip creating a firing event.
 			if s.opsService != nil {
-				platform := metric.eventPlatform(scopePlatform)
-				region := scopeRegion
-				if platform != "" {
-					if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, platform, scopeGroupID, region, now); err == nil && ok {
-						continue
-					}
+				if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, scopePlatform, scopeGroupID, scopeRegion, now); err == nil && ok {
+					continue
 				}
 			}
 
@@ -431,6 +427,12 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] %s incident scan failed: %v", rule.MetricType, err)
 		return 0
+	}
+	if s.opsService != nil {
+		scopePlatform, _, scopeRegion := parseOpsAlertRuleScope(rule.Filters)
+		if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, scopePlatform, groupID, scopeRegion, time.Now().UTC()); err == nil && ok {
+			return 0
+		}
 	}
 	queue, ok := s.opsRepo.(interface {
 		QueueCCVideoAlert(context.Context, *OpsAlertEvent) error

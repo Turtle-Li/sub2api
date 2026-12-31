@@ -91,7 +91,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, newChannelModelRestrictedError(requestedModel)
 	}
 
 	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
@@ -160,7 +160,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessInPool(ctx context.Contex
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, newChannelModelRestrictedError(requestedModel)
 	}
 
 	var stickyAccountID int64
@@ -761,13 +761,13 @@ func (s *GatewayService) selectAccountWithLoadAwarenessInPool(ctx context.Contex
 	}
 
 	if len(candidates) == 0 {
-		if channelRestrictedCount > 0 {
+		if channelRestrictedCount > 0 && !s.hasPersistentUnrestrictedModelCapableAccount(ctx, groupID, platform, useMixed, requestedModel, isChannelRestricted) {
 			slog.Warn("channel pricing restriction blocked request",
 				"group_id", derefGroupID(groupID),
 				"model", requestedModel,
 				"restricted_accounts", channelRestrictedCount,
 				"total_accounts", len(accounts))
-			return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+			return nil, newChannelModelRestrictedError(requestedModel)
 		}
 		return nil, ErrNoAvailableAccounts
 	}
@@ -2359,6 +2359,10 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	// needsUpstreamCheck 仅在主选择循环中使用；粘性会话命中时跳过此检查，
 	// 因为粘性会话优先保持连接一致性，且 upstream 计费基准极少使用。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
+	isChannelRestricted := func(acc *Account) bool {
+		return needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel)
+	}
+	channelRestrictedCount := 0
 	var selected *Account
 	for i := range accounts {
 		acc := &accounts[i]
@@ -2384,7 +2388,8 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 		if requestedModel != "" && !s.gatewaySchedulingModelSupported(ctx, acc, requestedModel) {
 			continue
 		}
-		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel) {
+		if isChannelRestricted(acc) {
+			channelRestrictedCount++
 			continue
 		}
 		if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
@@ -2424,6 +2429,14 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	}
 
 	if selected == nil {
+		if channelRestrictedCount > 0 && !s.hasPersistentUnrestrictedModelCapableAccount(ctx, groupID, platform, false, requestedModel, isChannelRestricted) {
+			slog.Warn("channel pricing restriction blocked request",
+				"group_id", derefGroupID(groupID),
+				"model", requestedModel,
+				"restricted_accounts", channelRestrictedCount,
+				"total_accounts", len(accounts))
+			return nil, newChannelModelRestrictedError(requestedModel)
+		}
 		stats := s.logDetailedSelectionFailure(ctx, groupID, sessionHash, requestedModel, platform, accounts, excludedIDs, false)
 		if requestedModel != "" {
 			return nil, fmt.Errorf("%w supporting model: %s (%s)", ErrNoAvailableAccounts, requestedModel, summarizeSelectionFailureStats(stats))
@@ -2632,6 +2645,10 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	// 3. 按优先级+最久未用选择（考虑模型支持和混合调度）
 	// needsUpstreamCheck 仅在主选择循环中使用；粘性会话命中时跳过此检查。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
+	isChannelRestricted := func(acc *Account) bool {
+		return needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel)
+	}
+	channelRestrictedCount := 0
 	var selected *Account
 	for i := range accounts {
 		acc := &accounts[i]
@@ -2661,7 +2678,8 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 		if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {
 			continue
 		}
-		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel) {
+		if isChannelRestricted(acc) {
+			channelRestrictedCount++
 			continue
 		}
 		if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
@@ -2701,6 +2719,14 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	}
 
 	if selected == nil {
+		if channelRestrictedCount > 0 && !s.hasPersistentUnrestrictedModelCapableAccount(ctx, groupID, nativePlatform, true, requestedModel, isChannelRestricted) {
+			slog.Warn("channel pricing restriction blocked request",
+				"group_id", derefGroupID(groupID),
+				"model", requestedModel,
+				"restricted_accounts", channelRestrictedCount,
+				"total_accounts", len(accounts))
+			return nil, newChannelModelRestrictedError(requestedModel)
+		}
 		stats := s.logDetailedSelectionFailure(ctx, groupID, sessionHash, requestedModel, nativePlatform, accounts, excludedIDs, true)
 		if requestedModel != "" {
 			return nil, fmt.Errorf("%w supporting model: %s (%s)", ErrNoAvailableAccounts, requestedModel, summarizeSelectionFailureStats(stats))
@@ -2716,6 +2742,104 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	}
 
 	return selected, nil
+}
+
+// hasPersistentUnrestrictedModelCapableAccount queries persistent account
+// eligibility (ignoring transient rate-limit / overload / temp-unschedulable /
+// threshold cooldowns) to confirm whether any persistently schedulable account
+// in the pool can serve requestedModel without hitting the channel's upstream
+// pricing restriction. Returns true conservatively when the repository is
+// unavailable or errors, so transient failures never flip into a false 404.
+func (s *GatewayService) hasPersistentUnrestrictedModelCapableAccount(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	useMixed bool,
+	requestedModel string,
+	isChannelRestricted func(*Account) bool,
+) bool {
+	if s == nil || s.accountRepo == nil || groupID == nil || isChannelRestricted == nil {
+		return true
+	}
+	poolActive := GenericCompositePoolActive(ctx)
+	var platforms []string
+	if poolActive {
+		platforms = activeCompositePoolPlatformsForDiagnosis(ctx)
+		if len(platforms) == 0 {
+			return true
+		}
+	} else {
+		if strings.TrimSpace(platform) == "" {
+			return true
+		}
+		forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
+		if hasForcePlatform && forcePlatform == "" {
+			hasForcePlatform = false
+		}
+		if hasForcePlatform || nativeGeminiAccountSelection(ctx) {
+			platforms = []string{platform}
+		} else {
+			platforms = domain.GroupAccountPlatforms(platform)
+		}
+		if useMixed {
+			hasAntigravity := false
+			for _, p := range platforms {
+				if p == PlatformAntigravity {
+					hasAntigravity = true
+					break
+				}
+			}
+			if !hasAntigravity {
+				platforms = append(platforms, PlatformAntigravity)
+			}
+		}
+	}
+	queryGroupID := groupID
+	includeGrouped := false
+	if !useMixed && s.cfg.UsesSharedSimpleModePool() {
+		queryGroupID = nil
+		includeGrouped = true
+	}
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
+	if err != nil {
+		return true
+	}
+	accounts = filterPaidFallbackPool(ctx, accounts)
+	platformSet := make(map[string]struct{}, len(platforms))
+	for _, p := range platforms {
+		platformSet[p] = struct{}{}
+	}
+	for i := range accounts {
+		acc := &accounts[i]
+		if acc.Status != StatusActive || !acc.Schedulable {
+			continue
+		}
+		if useMixed && acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+			continue
+		}
+		if poolActive {
+			if _, ok := platformSet[acc.Platform]; !ok || !genericCompositePoolAccountServable(acc) {
+				continue
+			}
+		} else if !s.isAccountAllowedForPlatform(ctx, acc, platform, useMixed, requestedModel) {
+			continue
+		}
+		if requestedModel != "" {
+			supported := false
+			if poolActive {
+				supported = s.gatewaySchedulingModelSupported(ctx, acc, requestedModel)
+			} else {
+				supported = s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel)
+			}
+			if !supported {
+				continue
+			}
+		}
+		if !isChannelRestricted(acc) {
+			return true
+		}
+	}
+	return false
 }
 
 type selectionFailureStats struct {

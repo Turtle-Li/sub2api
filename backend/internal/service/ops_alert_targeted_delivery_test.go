@@ -386,3 +386,63 @@ func TestVideoOpsAlertFeishuOnlyAndSkipsResolved(t *testing.T) {
 		})
 	}
 }
+
+type scopeMatchingAlertTestRepo struct {
+	*ccOpsTestRepo
+	silence      *OpsAlertSilence
+	videoSynced  int
+	lastPlatform string
+}
+
+func (r *scopeMatchingAlertTestRepo) IsAlertSilenced(_ context.Context, ruleID int64, platform string, groupID *int64, region *string, _ time.Time) (bool, error) {
+	r.lastPlatform = platform
+	if r.silence == nil || r.silence.RuleID != ruleID || r.silence.Platform != platform {
+		return false, nil
+	}
+	if (r.silence.GroupID == nil) != (groupID == nil) || (r.silence.GroupID != nil && *r.silence.GroupID != *groupID) {
+		return false, nil
+	}
+	if (r.silence.Region == nil) != (region == nil) || (r.silence.Region != nil && *r.silence.Region != *region) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (r *scopeMatchingAlertTestRepo) SyncCCVideoAlerts(ctx context.Context, rule *OpsAlertRule, group *int64) ([]*OpsAlertEvent, error) {
+	r.videoSynced++
+	return r.ccOpsTestRepo.SyncCCVideoAlerts(ctx, rule, group)
+}
+
+func TestOpsAlertOutboxAndVideoSilence_EmptyPlatformRuleScope(t *testing.T) {
+	t.Setenv(runtimegate.StateFileEnv, "")
+	now := time.Now().UTC()
+
+	// 1. Outbox delivery for a global (empty-platform) rule must honor the rule-level
+	// empty-platform silence even when the event carries an inferred account platform.
+	rule := &OpsAlertRule{ID: 7, Name: "global-error", Enabled: true, Severity: "P1", MetricType: OpsAlertMetricAccountUpstreamError, NotifyFeishu: true}
+	event := &OpsAlertEvent{ID: 20, RuleID: 7, Severity: "P1", Status: OpsAlertStatusFiring, FiredAt: now.Add(-time.Minute), Dimensions: map[string]any{"platform": PlatformOpenAI}}
+	delivery := &OpsAlertDelivery{ID: 21, EventID: 20, Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget, CreatedAt: now.Add(-time.Minute)}
+	baseRepo := &ccOpsTestRepo{targetedAlertTestRepo: &targetedAlertTestRepo{rule: rule, event: event, delivery: delivery}}
+	repo := &scopeMatchingAlertTestRepo{
+		ccOpsTestRepo: baseRepo,
+		silence:       &OpsAlertSilence{RuleID: 7, Platform: "", Until: now.Add(time.Hour)},
+	}
+	sender := &targetedAlertTestSender{}
+	ops := &OpsService{opsRepo: repo, settingRepo: targetedAlertPlanningSettingRepo{}}
+	evaluator := NewOpsAlertEvaluatorService(ops, repo, nil, nil, nil, nil, sender)
+
+	require.NoError(t, evaluator.dispatchAlertDelivery(t.Context(), delivery, now))
+	require.Equal(t, "", repo.lastPlatform, "outbox silence lookup must use the rule scope rather than event.Dimensions")
+	require.Len(t, repo.outcomes, 1)
+	require.Equal(t, OpsAlertDeliverySkipped, repo.outcomes[0].Status)
+	require.Equal(t, "silenced", repo.outcomes[0].ErrorCode)
+	require.Empty(t, sender.texts)
+
+	// 2. Silenced video incident rule still syncs alert lifecycle state without queueing new notifications.
+	videoRule := &OpsAlertRule{ID: 7, Name: "video-incident", Enabled: true, Severity: "P0", MetricType: OpsAlertMetricCCVideoIncident, NotifyFeishu: true, WindowMinutes: 15, SustainedMinutes: 1, Operator: ">"}
+	repo.rule = videoRule
+	repo.queued = nil
+	evaluator.evaluateOnce(time.Minute)
+	require.Equal(t, 1, repo.videoSynced, "silenced video rule must keep syncing lifecycle/resolution state")
+	require.Nil(t, repo.queued, "silenced video rule must not queue new notifications")
+}

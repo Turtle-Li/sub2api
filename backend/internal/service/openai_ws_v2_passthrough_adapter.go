@@ -766,9 +766,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if account == nil {
 		return errors.New("account is nil")
 	}
-	clientSession := hooks.ClientSession
-	admitCtx, stopAdmission := clientSession.AdmissionContext(ctx)
-	defer stopAdmission()
+	var clientSession *OpenAIWSClientSession
+	if hooks != nil {
+		clientSession = hooks.ClientSession
+	}
+	admitCtx := ctx
+	if clientSession != nil {
+		var stopAdmission func()
+		admitCtx, stopAdmission = clientSession.AdmissionContext(ctx)
+		defer stopAdmission()
+	}
 	if admitCtx.Err() != nil {
 		return context.Cause(admitCtx)
 	}
@@ -1005,10 +1012,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
-		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSDialRateLimitSignal(ctx, account, handshakeHeaders, responseBody, capturedSessionModel)
-			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, responseBody, err.Error())
+		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
+			return mappedErr
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}

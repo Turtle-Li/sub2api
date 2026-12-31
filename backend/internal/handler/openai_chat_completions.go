@@ -224,7 +224,11 @@ func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool
 		}
 		selectionCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 		if !ok {
-			respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, writePolicyFailure)
+			if lastFailoverErr != nil {
+				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+			} else {
+				respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, writePolicyFailure)
+			}
 			return
 		}
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
@@ -252,7 +256,7 @@ func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
 			if len(failedAccountIDs) == 0 {
-				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+				cls := classifyOpenAICompatibleNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, err)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
@@ -263,10 +267,18 @@ func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool
 			} else {
 				if lastFailoverErr != nil {
 					h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
-				} else if lastPolicyFailure.denied() {
+				} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 						h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 					})
+				} else if lastPolicyFailure.isChannelRestrictionOnly() {
+					cls := classifyNoAccountErrorWithContext(c, selectionCtx, h.gatewayService, apiKey, forwardModel, reqModel, openAICompatibleRequestPlatform(selectionCtx, apiKey))
+					cls = classifySelectionFailureError(err, cls)
+					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					if !cls.ModelNotFound {
+						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					}
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				} else {
 					h.handleStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 				}
@@ -274,7 +286,7 @@ func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool
 			}
 		}
 		if selection == nil || selection.Account == nil {
-			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -322,7 +334,7 @@ func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
-				lastPolicyFailure = attemptPolicy.Failure
+				lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicy.Failure)
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。

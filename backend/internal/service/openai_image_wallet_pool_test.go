@@ -4,7 +4,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -278,4 +280,112 @@ func TestAggregatedGroupGeminiRealtimeImageBillingMatchesGroupModelPricing(t *te
 	require.Equal(t, PricingSettlementCurrencyCNY, costCurrency(gptCost))
 	require.InDelta(t, 0.2, gptCost.ActualCost, 1e-9)
 	require.InDelta(t, 0.2/6.75, accountQuotaBasis(gptCost), 1e-9)
+}
+
+func TestOpenAIImageWalletDiagnosisDoesNotPolluteSharedSnapshotCache(t *testing.T) {
+	groupID := int64(45)
+	directAcc := Account{
+		ID:          251,
+		Name:        "rainflow",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":       "sk-direct",
+			"model_mapping": map[string]any{"gpt-image-2": "gpt-image-2"},
+		},
+	}
+	walletGPT := Account{
+		ID:          249,
+		Name:        "gpt-26",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":       "sk-249",
+			"model_mapping": map[string]any{"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst"},
+		},
+	}
+
+	repo := walletPoolTestAccountRepo{
+		schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{directAcc}},
+		byID:                           map[int64]*Account{249: &walletGPT},
+	}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig()}
+	svc.modelAvailabilityDiagCache.ttl = time.Minute
+
+	walletCtx := WithOpenAIImageWalletAccounts(context.Background(), groupID, []int64{249})
+
+	// 1. Wallet-scoped diagnosis succeeds and must not poison the shared cache.
+	walletDiag := svc.DiagnoseModelAvailabilityForPlatform(walletCtx, &groupID, "gpt-image-2.6-sunburst", PlatformOpenAI)
+	require.True(t, walletDiag.HasAccountsInPool)
+	require.True(t, walletDiag.HasModelSupport)
+
+	// 2. Non-wallet caller for the exact same group/model must still see no support.
+	baseDiag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "gpt-image-2.6-sunburst", PlatformOpenAI)
+	require.True(t, baseDiag.HasAccountsInPool)
+	require.False(t, baseDiag.HasModelSupport, "wallet-scoped diagnosis must not pollute shared snapshot cache")
+
+	// 3. Even after the non-wallet caller populated the shared cache, a wallet caller
+	// bypasses the shared cache and resolves live transient cooldowns accurately.
+	now := time.Now()
+	svc.recordOpenAIAccountModelTransientFailure(&walletGPT, "gpt-image-2.6-sunburst", now)
+	svc.recordOpenAIAccountModelTransientFailure(&walletGPT, "gpt-image-2.6-sunburst", now)
+	walletCooldownDiag := svc.DiagnoseModelAvailabilityForPlatform(walletCtx, &groupID, "gpt-image-2.6-sunburst", PlatformOpenAI)
+	require.True(t, walletCooldownDiag.HasModelSupport)
+	require.Greater(t, walletCooldownDiag.RetryAfterSeconds, 0, "wallet diagnosis must resolve live transient cooldowns")
+}
+
+type failingWalletLookupAccountRepo struct {
+	*mockAccountRepoForPlatform
+	getByIDsErr error
+}
+
+func (r failingWalletLookupAccountRepo) GetByIDs(_ context.Context, _ []int64) ([]*Account, error) {
+	return nil, r.getByIDsErr
+}
+
+func TestOpenAIImageWalletLookupErrorFailsConservativelyInDiagnostics(t *testing.T) {
+	groupID := int64(45)
+	channelSvc := newTestChannelService(makeStandardRepo(Channel{
+		ID:                 1,
+		Status:             StatusActive,
+		GroupIDs:           []int64{groupID},
+		RestrictModels:     true,
+		BillingModelSource: BillingModelSourceUpstream,
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformOpenAI, Models: []string{"allowed-image-model"}},
+		},
+	}, map[int64]string{groupID: PlatformOpenAI}))
+
+	repo := failingWalletLookupAccountRepo{
+		mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+			accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+					AccountGroups: []AccountGroup{{GroupID: groupID}},
+					Credentials:   map[string]any{"model_mapping": map[string]any{"gpt-image-2.6-sunburst": "blocked-image-model"}},
+				},
+			},
+			accountsByID: map[int64]*Account{},
+		},
+		getByIDsErr: errors.New("db temporarily unavailable"),
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo:    repo,
+		channelService: channelSvc,
+		cfg:            testConfig(),
+	}
+	walletCtx := WithOpenAIImageWalletAccounts(context.Background(), groupID, []int64{249})
+
+	require.True(t, svc.hasPersistentUnrestrictedOpenAIModelCapableAccount(
+		walletCtx, &groupID, PlatformOpenAI, "gpt-image-2.6-sunburst", false,
+		OpenAIEndpointCapabilityChatCompletions, "", OpenAIUpstreamTransportAny,
+	), "wallet lookup DB error must return true conservatively so callers never flip into a false 404")
+
+	diag := svc.DiagnoseModelAvailabilityForPlatform(walletCtx, &groupID, "gpt-image-2.6-sunburst", PlatformOpenAI)
+	require.True(t, diag.HasAccountsInPool)
+	require.True(t, diag.HasModelSupport, "wallet lookup DB error in availability diagnosis must fall back conservatively to 503")
 }

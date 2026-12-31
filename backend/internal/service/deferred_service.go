@@ -106,6 +106,5 @@ func (s *DeferredService) flushLastUsedLocked(requeueOnError bool) error {
 		}
 		return err
 	}
-	log.Printf("[DeferredService] BatchUpdateLastUsed flushed %d accounts", len(updates))
 	return nil
 }

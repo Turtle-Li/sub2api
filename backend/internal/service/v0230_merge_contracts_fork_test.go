@@ -63,8 +63,6 @@ func TestV0230Merge_WeightedRetryDoesNotRebindRejectedWSCandidate(t *testing.T) 
 	cfg.Gateway.OpenAIWS.Enabled = true
 	cfg.Gateway.OpenAIWS.APIKeyEnabled = false
 
-	// Deterministic call-order concurrency fake: first candidate always fails slot
-	// acquisition, second candidate always succeeds in the weighted retries loop.
 	cc := &sequentialAcquireConcurrencyCache{}
 	gwCache := &schedulerTestGatewayCache{}
 	svc := &OpenAIGatewayService{
@@ -77,7 +75,46 @@ func TestV0230Merge_WeightedRetryDoesNotRebindRejectedWSCandidate(t *testing.T) 
 	const sessionHash = "http-sticky-session"
 	require.NoError(t, svc.setStickySessionAccountID(ctx, nil, sessionHash, 999, time.Hour))
 
+	// Post-#9868: legacy selection filters transport-incompatible candidates before
+	// slot acquisition so incompatible accounts never consume slots or overwrite HTTP sticky.
 	selection, err := svc.selectAccountWithLoadAwareness(
+		ctx, nil, PlatformOpenAI, sessionHash, "gpt-5.4", nil, false, "", "", true, OpenAIUpstreamTransportResponsesWebsocketV2,
+	)
+	require.Error(t, err)
+	require.Nil(t, selection)
+	require.Contains(t, err.Error(), "transport_incompatible=2")
+
+	cc.mu.Lock()
+	rejectedAttempts := append([]int64(nil), cc.attempts...)
+	cc.mu.Unlock()
+	require.Empty(t, rejectedAttempts, "transport-incompatible candidates must be filtered before slot acquisition")
+
+	// Defense in depth: bindLegacyStickyCandidate also refuses to rebind an incompatible candidate.
+	svc.bindLegacyStickyCandidate(ctx, nil, sessionHash, acc1, OpenAIUpstreamTransportResponsesWebsocketV2, "", "")
+	gotSticky, err := svc.getStickySessionAccountID(ctx, nil, sessionHash)
+	require.NoError(t, err)
+	require.Equal(t, int64(999), gotSticky)
+
+	// With WS enabled on apikey accounts, weighted retry still exercises both candidates and acquires/releases cleanly.
+	wsCfg := newSchedulerTestOpenAIWSV2Config()
+	wsCfg.Gateway.Scheduling.LoadBatchEnabled = false
+	wsAcc1 := weightedTestAccount(1, 300)
+	wsAcc2 := weightedTestAccount(2, 100)
+	for _, acc := range []*Account{wsAcc1, wsAcc2} {
+		acc.Type = AccountTypeAPIKey
+		acc.Platform = PlatformOpenAI
+		if acc.Extra == nil {
+			acc.Extra = map[string]any{}
+		}
+		acc.Extra["openai_apikey_responses_websockets_v2_enabled"] = true
+	}
+	wsSvc := &OpenAIGatewayService{
+		cfg:                wsCfg,
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{*wsAcc1, *wsAcc2}},
+		cache:              gwCache,
+		concurrencyService: NewConcurrencyService(cc),
+	}
+	selection, err = wsSvc.selectAccountWithLoadAwareness(
 		ctx, nil, PlatformOpenAI, sessionHash, "gpt-5.4", nil, false, "", "", true, OpenAIUpstreamTransportResponsesWebsocketV2,
 	)
 	require.NoError(t, err)
@@ -95,10 +132,9 @@ func TestV0230Merge_WeightedRetryDoesNotRebindRejectedWSCandidate(t *testing.T) 
 	require.Equal(t, attempts[1], selection.Account.ID)
 	require.Equal(t, []int64{selection.Account.ID}, releases, "acquired retry slot must release cleanly")
 
-	// Rejected WS candidate from weighted retry must not overwrite the existing HTTP sticky session.
-	gotSticky, err := svc.getStickySessionAccountID(ctx, nil, sessionHash)
+	gotSticky, err = svc.getStickySessionAccountID(ctx, nil, sessionHash)
 	require.NoError(t, err)
-	require.Equal(t, int64(999), gotSticky)
+	require.Equal(t, selection.Account.ID, gotSticky)
 }
 
 func TestV0230Merge_LegacySchedulerDoesNotRebindStickyOnImageCapabilityMismatch(t *testing.T) {
