@@ -2,7 +2,7 @@ import { apiClient } from './client'
 
 export type GalleryChannel = 'video' | 'image' | 'drama' | 'digital_human' | 'canvas'
 export type GalleryFilterChannel = 'featured' | 'all' | GalleryChannel | 'mine'
-export type GallerySort = 'featured' | 'latest' | 'popular'
+export type GallerySort = 'recommended' | 'featured' | 'latest' | 'popular'
 export type GallerySourceType = 'video_job' | 'image_job' | 'canvas_export' | 'digital_asset' | 'official'
 export type GalleryPublishSourceType = Exclude<GallerySourceType, 'official'>
 export type GalleryItemStatus = 'processing' | 'published' | 'failed' | 'hidden_reported' | 'withdrawn' | 'removed'
@@ -30,6 +30,8 @@ export interface GalleryItem {
   watermark_mode: string
   like_count: number
   remix_count: number
+  view_count?: number
+  download_count?: number
   report_count?: number
   liked: boolean
   is_owner: boolean
@@ -174,6 +176,17 @@ export const galleryAPI = {
 
   downloadUrl(publicId: string): string {
     return `/api/v1/gallery/items/${encodeURIComponent(publicId)}/download`
+  },
+
+  async recordView(publicId: string): Promise<{ view_count: number; recorded: boolean } | null> {
+    try {
+      const { data } = await apiClient.post<{ view_count: number; recorded: boolean }>(
+        `/gallery/items/${encodeURIComponent(publicId)}/view`
+      )
+      return data
+    } catch {
+      return null
+    }
   },
 
   async remixItem(publicId: string): Promise<{ remix_count: number }> {

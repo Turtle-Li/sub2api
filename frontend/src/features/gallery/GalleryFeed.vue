@@ -1,9 +1,10 @@
 <template>
   <div class="tt-gallery-page" data-test="gallery-page">
-    <!-- Sticky Editorial Header & 2-Layer Jimeng-style Taxonomy -->
-    <header class="tt-gal-header">
-      <div class="tt-gal-header-top">
-        <div>
+    <!-- Compact 2-Track Unified Gallery Toolbar -->
+    <header class="tt-gal-header" :aria-label="t('gallery.title')">
+      <!-- Row 1: Compact Identity + Level 1 Channel Tabs | Global Search -->
+      <div class="tt-gal-primary-row">
+        <div class="tt-gal-brand-nav">
           <div class="tt-gal-title-row">
             <h1 class="tt-gal-title">{{ t('gallery.title') }}</h1>
             <span
@@ -13,46 +14,112 @@
               {{ t('gallery.filters.totalCount', { count: total }) }}
             </span>
           </div>
-          <p class="tt-gal-subtitle">{{ t('gallery.subtitle') }}</p>
+
+          <span class="tt-gal-brand-divider" aria-hidden="true"></span>
+
+          <nav
+            ref="channelBarRef"
+            class="tt-gal-channel-bar"
+            :class="channelFadeClass"
+            role="tablist"
+            :aria-label="t('gallery.title')"
+            @scroll="syncHeaderStripFades"
+          >
+            <button
+              v-for="tab in publicChannelTabs"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :data-test="`gallery-channel-${tab.id}`"
+              :aria-selected="activeChannel === tab.id"
+              class="tt-gal-channel-tab"
+              :class="{ 'is-active': activeChannel === tab.id }"
+              @click="selectChannel(tab.id)"
+            >
+              {{ t(tab.labelKey) }}
+            </button>
+
+            <template v-if="authStore.isAuthenticated">
+              <span class="tt-gal-channel-divider" aria-hidden="true"></span>
+              <button
+                type="button"
+                role="tab"
+                data-test="gallery-channel-mine"
+                :aria-selected="activeChannel === 'mine'"
+                class="tt-gal-channel-tab"
+                :class="{ 'is-active': activeChannel === 'mine' }"
+                @click="selectChannel('mine')"
+              >
+                {{ t('gallery.channels.mine') }}
+              </button>
+            </template>
+          </nav>
         </div>
 
-        <!-- Compact Search, Unified Liquid Glass Ratio Select & Sort Controls -->
-        <div class="tt-gal-controls">
-          <div class="tt-gal-search">
-            <Icon name="search" size="xs" class="tt-gal-search-icon" aria-hidden="true" />
-            <input
-              v-model="searchDraft"
-              data-test="gallery-search-input"
-              type="search"
-              class="tt-gal-search-input"
-              :placeholder="t('gallery.filters.searchPlaceholder')"
-              @keydown.enter.prevent="commitSearch"
-            />
-            <button
-              v-if="searchDraft"
-              type="button"
-              class="tt-gal-search-clear"
-              :aria-label="t('gallery.filters.clear')"
-              @click="clearSearch"
-            >
-              <Icon name="x" size="xs" aria-hidden="true" />
-            </button>
-          </div>
-
-          <LiquidSelect
-            v-model="activeRatio"
-            data-test="gallery-ratio-select"
-            wrapper-class="tt-gal-ratio-select"
-            :options="ratioSelectOptions"
-            :ariaLabel="t('gallery.filters.ratioAll')"
-            :min-menu-width="164"
+        <div class="tt-gal-search">
+          <Icon name="search" size="xs" class="tt-gal-search-icon" aria-hidden="true" />
+          <input
+            v-model="searchDraft"
+            data-test="gallery-search-input"
+            type="search"
+            class="tt-gal-search-input"
+            :placeholder="t('gallery.filters.searchPlaceholder')"
+            @keydown.enter.prevent="commitSearch"
           />
+          <button
+            v-if="searchDraft"
+            type="button"
+            class="tt-gal-search-clear"
+            :aria-label="t('gallery.filters.clear')"
+            @click="clearSearch"
+          >
+            <Icon name="x" size="xs" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
 
+      <!-- Row 2: Level 2 Topic Tag Chips | Ratio Selector & Sort Controls -->
+      <div class="tt-gal-secondary-row">
+        <div
+          ref="tagStripRef"
+          class="tt-gal-tag-strip"
+          :class="tagFadeClass"
+          role="group"
+          :aria-label="t('gallery.tags.all')"
+          @scroll="syncHeaderStripFades"
+        >
+          <button
+            type="button"
+            data-test="gallery-tag-all"
+            class="tt-gal-tag-chip"
+            :class="{ 'is-active': activeTag === '' }"
+            :aria-pressed="activeTag === ''"
+            @click="activeTag = ''"
+          >
+            {{ t('gallery.tags.all') }}
+          </button>
+          <button
+            v-for="tag in GALLERY_PRESET_TAGS"
+            :key="tag"
+            type="button"
+            :data-test="`gallery-tag-${tag}`"
+            class="tt-gal-tag-chip"
+            :class="{ 'is-active': activeTag === tag }"
+            :aria-pressed="activeTag === tag"
+            @click="activeTag = activeTag === tag ? '' : tag"
+          >
+            {{ tag }}
+          </button>
+        </div>
+
+        <div
+          v-if="activeChannel !== 'mine'"
+          class="tt-gal-filter-tools"
+        >
           <div
-            v-if="activeChannel !== 'mine'"
             class="tt-gal-sort-group"
             role="group"
-            :aria-label="t('gallery.filters.sortFeatured')"
+            :aria-label="t('gallery.filters.sortLabel')"
           >
             <button
               v-for="opt in sortOptions"
@@ -68,64 +135,6 @@
             </button>
           </div>
         </div>
-      </div>
-
-      <!-- Level 1 Channel Tabs -->
-      <nav class="tt-gal-channel-bar" role="tablist" :aria-label="t('gallery.title')">
-        <button
-          v-for="tab in publicChannelTabs"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          :data-test="`gallery-channel-${tab.id}`"
-          :aria-selected="activeChannel === tab.id"
-          class="tt-gal-channel-tab"
-          :class="{ 'is-active': activeChannel === tab.id }"
-          @click="selectChannel(tab.id)"
-        >
-          {{ t(tab.labelKey) }}
-        </button>
-
-        <template v-if="authStore.isAuthenticated">
-          <span class="tt-gal-channel-divider" aria-hidden="true"></span>
-          <button
-            type="button"
-            role="tab"
-            data-test="gallery-channel-mine"
-            :aria-selected="activeChannel === 'mine'"
-            class="tt-gal-channel-tab"
-            :class="{ 'is-active': activeChannel === 'mine' }"
-            @click="selectChannel('mine')"
-          >
-            {{ t('gallery.channels.mine') }}
-          </button>
-        </template>
-      </nav>
-
-      <!-- Level 2 Topic Tag Chips -->
-      <div class="tt-gal-tag-strip" role="group" :aria-label="t('gallery.tags.all')">
-        <button
-          type="button"
-          data-test="gallery-tag-all"
-          class="tt-gal-tag-chip"
-          :class="{ 'is-active': activeTag === '' }"
-          :aria-pressed="activeTag === ''"
-          @click="activeTag = ''"
-        >
-          {{ t('gallery.tags.all') }}
-        </button>
-        <button
-          v-for="tag in GALLERY_PRESET_TAGS"
-          :key="tag"
-          type="button"
-          :data-test="`gallery-tag-${tag}`"
-          class="tt-gal-tag-chip"
-          :class="{ 'is-active': activeTag === tag }"
-          :aria-pressed="activeTag === tag"
-          @click="activeTag = activeTag === tag ? '' : tag"
-        >
-          {{ tag }}
-        </button>
       </div>
     </header>
 
@@ -374,7 +383,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
-import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import GalleryDetailModal from './GalleryDetailModal.vue'
 import GalleryMediaTile, {
@@ -390,7 +398,6 @@ import {
   formatGalleryDuration,
   GALLERY_CHANNELS,
   GALLERY_PRESET_TAGS,
-  GALLERY_RATIOS,
   galleryAPI,
   type GalleryFilterChannel,
   type GalleryItem,
@@ -413,23 +420,15 @@ const SKELETON_RATIOS = ref<readonly string[]>([
   '3:4',
 ])
 
-const RATIO_META_HINTS: Readonly<Record<string, string>> = {
-  '16:9': '横屏宽画幅',
-  '9:16': '竖屏短剧',
-  '3:4': '竖版海报',
-  '4:3': '经典横幅',
-  '1:1': '方形构图',
-}
-
-const publicChannelTabs: ReadonlyArray<{ id: Exclude<GalleryFilterChannel, 'mine' | 'all'>; labelKey: string }> = [
-  { id: 'featured', labelKey: 'gallery.channels.featured' },
+const publicChannelTabs: ReadonlyArray<{ id: Exclude<GalleryFilterChannel, 'mine' | 'featured'>; labelKey: string }> = [
+  { id: 'all', labelKey: 'gallery.channels.all' },
   ...GALLERY_CHANNELS,
 ]
 
 const sortOptions: ReadonlyArray<{ id: GallerySort; labelKey: string }> = [
-  { id: 'featured', labelKey: 'gallery.filters.sortFeatured' },
-  { id: 'latest', labelKey: 'gallery.filters.sortLatest' },
+  { id: 'recommended', labelKey: 'gallery.filters.sortRecommended' },
   { id: 'popular', labelKey: 'gallery.filters.sortPopular' },
+  { id: 'latest', labelKey: 'gallery.filters.sortLatest' },
 ]
 
 const { t } = useI18n()
@@ -441,16 +440,16 @@ function resolveInitialChannel(): GalleryFilterChannel {
   const raw = Array.isArray(route.query.channel) ? route.query.channel[0] : route.query.channel
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (value === 'mine' && authStore.isAuthenticated) return 'mine'
-  if (value === 'featured' || GALLERY_CHANNELS.some(c => c.id === value)) {
+  if (value === 'all' || value === 'featured') return 'all'
+  if (GALLERY_CHANNELS.some(c => c.id === value)) {
     return value as GalleryFilterChannel
   }
-  return 'featured'
+  return 'all'
 }
 
 const activeChannel = ref<GalleryFilterChannel>(resolveInitialChannel())
 const activeTag = ref('')
-const activeRatio = ref('')
-const activeSort = ref<GallerySort>('featured')
+const activeSort = ref<GallerySort>('recommended')
 const searchDraft = ref('')
 const searchQuery = ref('')
 
@@ -467,15 +466,36 @@ const hoveredId = ref<string | null>(null)
 const previewingId = ref<string | null>(null)
 const sentinelRef = ref<HTMLElement | null>(null)
 const masonryHostRef = ref<HTMLElement | null>(null)
+const channelBarRef = ref<HTMLElement | null>(null)
+const tagStripRef = ref<HTMLElement | null>(null)
 
-const ratioSelectOptions = computed<LiquidSelectOption[]>(() => [
-  { value: '', label: t('gallery.filters.ratioAll') },
-  ...GALLERY_RATIOS.map((r) => ({
-    value: r,
-    label: r,
-    meta: RATIO_META_HINTS[r],
-  })),
-])
+type StripFadeState = 'none' | 'left' | 'right' | 'both'
+const channelFade = ref<StripFadeState>('none')
+const tagFade = ref<StripFadeState>('none')
+
+const channelFadeClass = computed(() =>
+  channelFade.value === 'none' ? '' : `is-fade-${channelFade.value}`
+)
+const tagFadeClass = computed(() =>
+  tagFade.value === 'none' ? '' : `is-fade-${tagFade.value}`
+)
+
+function computeStripFade(el: HTMLElement | null): StripFadeState {
+  if (!el) return 'none'
+  const maxScroll = el.scrollWidth - el.clientWidth
+  if (maxScroll <= 2) return 'none'
+  const hasLeft = el.scrollLeft > 2
+  const hasRight = el.scrollLeft < maxScroll - 2
+  if (hasLeft && hasRight) return 'both'
+  if (hasRight) return 'right'
+  if (hasLeft) return 'left'
+  return 'none'
+}
+
+function syncHeaderStripFades() {
+  channelFade.value = computeStripFade(channelBarRef.value)
+  tagFade.value = computeStripFade(tagStripRef.value)
+}
 
 function isHeroGalleryItem(item: GalleryItem, index: number): boolean {
   if (index !== 0) return false
@@ -493,8 +513,8 @@ const { layout: masonryLayout } = useJustifiedGallery(items, masonryHostRef, {
 })
 
 const { layout: skeletonLayout } = useJustifiedGallery(SKELETON_RATIOS, masonryHostRef, {
-  getRatio: (ratio) => (activeRatio.value ? activeRatio.value : ratio),
-  isHeroCandidate: (_ratio, index) => index === 0 && !activeRatio.value,
+  getRatio: (ratio) => ratio,
+  isHeroCandidate: (_ratio, index) => index === 0,
 })
 
 function slotStyle<T>(slot: AdaptiveMasonryPlacement<T>) {
@@ -509,6 +529,7 @@ let listAbort: AbortController | null = null
 let pollAbort: AbortController | null = null
 let deepLinkAbort: AbortController | null = null
 let sentinelObserver: IntersectionObserver | null = null
+let headerStripResizeObserver: ResizeObserver | null = null
 let searchDebounce: ReturnType<typeof setTimeout> | undefined
 let minePollTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -542,7 +563,6 @@ async function pollMineProcessingItems() {
     const page = await galleryAPI.listMyItems(
       {
         tag: activeTag.value || undefined,
-        ratio: activeRatio.value || undefined,
         q: searchQuery.value || undefined,
         sort: 'latest',
         limit: Math.max(PAGE_SIZE, items.value.length),
@@ -615,9 +635,8 @@ watch(sentinelRef, () => {
 
 const hasActiveFilters = computed(
   () =>
-    activeChannel.value !== 'featured' ||
+    activeChannel.value !== 'all' ||
     activeTag.value !== '' ||
-    activeRatio.value !== '' ||
     searchQuery.value !== ''
 )
 
@@ -637,10 +656,9 @@ function clearSearch() {
 }
 
 function resetFilters() {
-  activeChannel.value = 'featured'
+  activeChannel.value = 'all'
   activeTag.value = ''
-  activeRatio.value = ''
-  activeSort.value = 'featured'
+  activeSort.value = 'recommended'
   searchDraft.value = ''
   searchQuery.value = ''
 }
@@ -675,7 +693,6 @@ async function loadItems(reset: boolean) {
   try {
     const params = {
       tag: activeTag.value || undefined,
-      ratio: activeRatio.value || undefined,
       q: searchQuery.value || undefined,
       sort: activeChannel.value === 'mine' ? 'latest' as GallerySort : activeSort.value,
       limit: PAGE_SIZE,
@@ -721,7 +738,7 @@ async function loadItems(reset: boolean) {
 }
 
 watch(
-  [activeChannel, activeTag, activeRatio, activeSort, searchQuery],
+  [activeChannel, activeTag, activeSort, searchQuery],
   () => {
     void loadItems(true)
   }
@@ -731,10 +748,35 @@ watch(
   () => authStore.isAuthenticated,
   authed => {
     if (!authed && activeChannel.value === 'mine') {
-      activeChannel.value = 'featured'
+      activeChannel.value = 'all'
     }
   }
 )
+
+const VIEW_RECORDED_STORAGE_KEY = 'ttapi:gallery:viewed-session:v1'
+const viewedInMemory = new Set<string>()
+
+function trackGalleryViewOnce(item: GalleryItem) {
+  if (!item?.public_id || item.status !== 'published') return
+  const id = item.public_id
+  if (viewedInMemory.has(id)) return
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(VIEW_RECORDED_STORAGE_KEY) : null
+    const list: string[] = raw ? JSON.parse(raw) : []
+    if (Array.isArray(list) && list.includes(id)) {
+      viewedInMemory.add(id)
+      return
+    }
+    viewedInMemory.add(id)
+    if (typeof sessionStorage !== 'undefined') {
+      const next = Array.isArray(list) ? [...list.slice(-199), id] : [id]
+      sessionStorage.setItem(VIEW_RECORDED_STORAGE_KEY, JSON.stringify(next))
+    }
+  } catch {
+    viewedInMemory.add(id)
+  }
+  void galleryAPI.recordView(id)
+}
 
 function openDetail(item: GalleryItem) {
   const resumedAt = item.media_type === 'video' ? captureGalleryHoverPreviewTime(item.media_url) : 0
@@ -743,6 +785,7 @@ function openDetail(item: GalleryItem) {
   previewingId.value = null
   activeInitialTime.value = resumedAt
   activeItem.value = item
+  trackGalleryViewOnce(item)
   if (route.query.item !== item.public_id) {
     void router.replace({ query: { ...route.query, item: item.public_id } })
   }
@@ -795,12 +838,15 @@ async function openDeepLinkItem(publicId: string) {
   const existing = items.value.find(i => i.public_id === id)
   if (existing) {
     activeItem.value = existing
+    trackGalleryViewOnce(existing)
     return
   }
   deepLinkAbort?.abort()
   deepLinkAbort = new AbortController()
   try {
-    activeItem.value = await galleryAPI.getItem(id, deepLinkAbort.signal)
+    const fetched = await galleryAPI.getItem(id, deepLinkAbort.signal)
+    activeItem.value = fetched
+    trackGalleryViewOnce(fetched)
   } catch {
     // Ignore missing or withdrawn deep link target
   }
@@ -821,13 +867,23 @@ watch(
     const next = typeof val === 'string' ? val.trim() : ''
     if (next === 'mine' && authStore.isAuthenticated && activeChannel.value !== 'mine') {
       activeChannel.value = 'mine'
-    } else if ((next === 'featured' || GALLERY_CHANNELS.some(c => c.id === next)) && activeChannel.value !== next) {
+    } else if (next === 'all' || next === 'featured') {
+      if (activeChannel.value !== 'all') activeChannel.value = 'all'
+    } else if (GALLERY_CHANNELS.some(c => c.id === next) && activeChannel.value !== next) {
       activeChannel.value = next as GalleryFilterChannel
     }
   },
 )
 
 onMounted(async () => {
+  syncHeaderStripFades()
+  if (typeof ResizeObserver !== 'undefined') {
+    headerStripResizeObserver = new ResizeObserver(() => {
+      syncHeaderStripFades()
+    })
+    if (channelBarRef.value) headerStripResizeObserver.observe(channelBarRef.value)
+    if (tagStripRef.value) headerStripResizeObserver.observe(tagStripRef.value)
+  }
   await loadItems(true)
   if (typeof route.query.item === 'string' && route.query.item.trim()) {
     await openDeepLinkItem(route.query.item)
@@ -840,6 +896,8 @@ onBeforeUnmount(() => {
   deepLinkAbort?.abort()
   sentinelObserver?.disconnect()
   sentinelObserver = null
+  headerStripResizeObserver?.disconnect()
+  headerStripResizeObserver = null
   stopAllGalleryHoverPreviews()
   if (searchDebounce) clearTimeout(searchDebounce)
 })

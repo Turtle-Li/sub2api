@@ -32,6 +32,43 @@ func (r *galleryRepository) Seed(ctx context.Context, items []service.GalleryIte
 	return err
 }
 
+// Multi-dimensional engagement ranking weights (integer scale):
+// view (1) < like (6) < download (10) < remix (16).
+// Reflects creator productivity funnel cost so deep reuse/download actions outrank passive clicks.
+const (
+	galleryWeightView     = 1
+	galleryWeightLike     = 6
+	galleryWeightDownload = 10
+	galleryWeightRemix    = 16
+)
+
+func galleryHeatScoreSQL() string {
+	return fmt.Sprintf(
+		"(g.view_count*%d + g.like_count*%d + g.download_count*%d + g.remix_count*%d)",
+		galleryWeightView, galleryWeightLike, galleryWeightDownload, galleryWeightRemix,
+	)
+}
+
+func galleryOrderSQL(sort string) string {
+	tie := "g.created_at DESC,g.id DESC"
+	heat := galleryHeatScoreSQL()
+	switch sort {
+	case "latest":
+		return tie
+	case "popular":
+		return heat + " DESC,g.is_featured DESC,(g.source_type='official') DESC," + tie
+	default: // "recommended", "featured", ""
+		// Time-decayed recommendation score balances fresh quality uploads with sustained engagement
+		// and editorial/official quality signals:
+		// (12 + heat + featured*36 + official*18) / (age_days + 2)^1.15
+		recommend := "((12.0 + " + heat +
+			" + CASE WHEN g.is_featured THEN 36.0 ELSE 0.0 END" +
+			" + CASE WHEN g.source_type='official' THEN 18.0 ELSE 0.0 END)" +
+			" / POWER(GREATEST(0.0, EXTRACT(EPOCH FROM (now() - g.created_at)) / 86400.0) + 2.0, 1.15))"
+		return recommend + " DESC," + tie
+	}
+}
+
 func (r *galleryRepository) List(ctx context.Context, q service.GalleryQuery) ([]service.GalleryItem, int, error) {
 	args := []any{q.Viewer}
 	where := []string{"true"}
@@ -60,14 +97,7 @@ func (r *galleryRepository) List(ctx context.Context, q service.GalleryQuery) ([
 	if q.Search != "" {
 		filter("strpos(lower(concat_ws(' ',g.title,g.subtitle,g.model,g.tags::text,g.author_name)),lower($%d))>0", q.Search)
 	}
-	order := "g.created_at DESC,g.id DESC"
-	switch q.Sort {
-	case "latest":
-	case "popular":
-		order = "(g.like_count+g.remix_count) DESC," + order
-	default:
-		order = "g.is_featured DESC,(g.source_type='official') DESC,(g.like_count+g.remix_count) DESC," + order
-	}
+	order := galleryOrderSQL(q.Sort)
 	// Keep the total even when the requested offset is past the last row.
 	query := `WITH filtered AS NOT MATERIALIZED (SELECT * FROM gallery_items g WHERE ` + strings.Join(where, " AND ") + `),
  page AS (SELECT g.*,g.publish_last_error AS publish_error,EXISTS(SELECT 1 FROM gallery_likes WHERE item_id=g.id AND user_id=$1) AS liked
@@ -409,6 +439,10 @@ func (r *galleryRepository) Mutate(ctx context.Context, publicID string, m servi
 		return item, service.ErrGalleryNotFound
 	}
 	switch m.Action {
+	case "view":
+		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET view_count=view_count+1 WHERE id=$1 RETURNING view_count`, id).Scan(&item.Views)
+	case "download":
+		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET download_count=download_count+1 WHERE id=$1 RETURNING download_count`, id).Scan(&item.Downloads)
 	case "remix":
 		err = tx.QueryRowContext(ctx, `UPDATE gallery_items SET remix_count=remix_count+1 WHERE id=$1 RETURNING remix_count`, id).Scan(&item.Remixes)
 	case "like":

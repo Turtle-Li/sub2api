@@ -120,3 +120,48 @@ func TestGalleryR2SignedUploadAndDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "public, max-age=31536000, immutable", receivedCacheControl)
 }
+
+func TestGalleryRankingSQLAndEngagementMutations(t *testing.T) {
+	popularSQL := galleryOrderSQL("popular")
+	require.Contains(t, popularSQL, "g.view_count*1 + g.like_count*6 + g.download_count*10 + g.remix_count*16")
+	require.True(t, strings.HasPrefix(popularSQL, "(g.view_count*1 + g.like_count*6 + g.download_count*10 + g.remix_count*16) DESC"))
+
+	recommendedSQL := galleryOrderSQL("recommended")
+	require.Contains(t, recommendedSQL, "g.view_count*1 + g.like_count*6 + g.download_count*10 + g.remix_count*16")
+	require.Contains(t, recommendedSQL, "POWER(GREATEST(0.0, EXTRACT(EPOCH FROM (now() - g.created_at)) / 86400.0) + 2.0, 1.15)")
+	require.Equal(t, recommendedSQL, galleryOrderSQL(""))
+	require.Equal(t, recommendedSQL, galleryOrderSQL("featured"))
+
+	require.Equal(t, "g.created_at DESC,g.id DESC", galleryOrderSQL("latest"))
+
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewGalleryRepository(db)
+
+	m.ExpectBegin()
+	m.ExpectQuery("SELECT id,COALESCE.*FOR UPDATE").WithArgs("gal_1").WillReturnRows(
+		sqlmock.NewRows([]string{"id", "user", "status", "source", "type", "url"}).AddRow(9, 0, "published", "official", "video", "url"),
+	)
+	m.ExpectQuery(`UPDATE gallery_items SET view_count=view_count\+1 WHERE id=\$1 RETURNING view_count`).WithArgs(9).WillReturnRows(
+		sqlmock.NewRows([]string{"view_count"}).AddRow(12),
+	)
+	m.ExpectCommit()
+	viewed, err := repo.Mutate(t.Context(), "gal_1", service.GalleryMutation{Action: "view"})
+	require.NoError(t, err)
+	require.Equal(t, int64(12), viewed.Views)
+
+	m.ExpectBegin()
+	m.ExpectQuery("SELECT id,COALESCE.*FOR UPDATE").WithArgs("gal_1").WillReturnRows(
+		sqlmock.NewRows([]string{"id", "user", "status", "source", "type", "url"}).AddRow(9, 0, "published", "official", "video", "url"),
+	)
+	m.ExpectQuery(`UPDATE gallery_items SET download_count=download_count\+1 WHERE id=\$1 RETURNING download_count`).WithArgs(9).WillReturnRows(
+		sqlmock.NewRows([]string{"download_count"}).AddRow(4),
+	)
+	m.ExpectCommit()
+	downloaded, err := repo.Mutate(t.Context(), "gal_1", service.GalleryMutation{Action: "download"})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), downloaded.Downloads)
+
+	require.NoError(t, m.ExpectationsWereMet())
+}

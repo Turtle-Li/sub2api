@@ -99,7 +99,7 @@ describe('GalleryFeed', () => {
     await flushPromises()
 
     expect(listSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ channel: 'featured', sort: 'featured', limit: 16, offset: 0 }),
+      expect.objectContaining({ channel: 'all', sort: 'recommended', limit: 16, offset: 0 }),
       expect.any(AbortSignal)
     )
     expect(wrapper.findAll('video')).toHaveLength(0)
@@ -269,25 +269,46 @@ describe('GalleryFeed', () => {
     expect(spanOf('gal_2')).toBe(1)
   })
 
-  it('uses unified LiquidSelect for ratio filtering and auto-formats storyboard prompts into separate lines', async () => {
+  it('omits ratio dropdown, offers All channel + Recommended/Popular/Latest sorting, records detail view once, and auto-formats storyboard prompts', async () => {
     const storyboardPrompt =
       '史诗怪兽动画大片。0到6秒：深海巨鲸掀起百米巨浪。6到13秒：天空巨龙俯冲。13到20秒：三道光柱对撞。'
-    vi.spyOn(galleryAPI, 'listItems').mockResolvedValue({
+    const listSpy = vi.spyOn(galleryAPI, 'listItems').mockResolvedValue({
       items: [makeItem({ public_id: 'gal_story', ratio: '16:9', prompt: storyboardPrompt })],
       total: 1,
       has_more: false,
       guideline_version: 'v1',
     })
+    const viewSpy = vi.spyOn(galleryAPI, 'recordView').mockResolvedValue({ view_count: 1, recorded: true })
 
     const wrapper = mountFeed()
     await flushPromises()
 
-    // Uses LiquidSelect custom glass button trigger rather than a bare OS native <select>
-    const ratioSelect = wrapper.get('[data-test="gallery-ratio-select"]')
-    expect(ratioSelect.find('button.lg-select-trigger').exists()).toBe(true)
+    // Streamlined controls: All channel + Recommended/Popular/Latest sort, no ratio dropdown
+    expect(wrapper.find('[data-test="gallery-ratio-select"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="gallery-channel-all"]').text()).toBe('全部')
+    expect(wrapper.find('[data-test="gallery-sort-featured"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="gallery-sort-recommended"]').text()).toBe('推荐')
+    expect(wrapper.get('[data-test="gallery-sort-popular"]').text()).toBe('最热')
+    expect(wrapper.get('[data-test="gallery-sort-latest"]').text()).toBe('最新')
+
+    await wrapper.get('[data-test="gallery-sort-popular"]').trigger('click')
+    await flushPromises()
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channel: 'all', sort: 'popular' }),
+      expect.any(AbortSignal)
+    )
+
+    await wrapper.get('[data-test="gallery-sort-latest"]').trigger('click')
+    await flushPromises()
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channel: 'all', sort: 'latest' }),
+      expect.any(AbortSignal)
+    )
 
     await wrapper.get('[data-test="gallery-card-gal_story"]').trigger('click')
     await flushPromises()
+    expect(viewSpy).toHaveBeenCalledTimes(1)
+    expect(viewSpy).toHaveBeenCalledWith('gal_story')
 
     const promptLines = wrapper.findAll('[data-test="gallery-detail-prompt"] .tt-gal-prompt-line')
     expect(promptLines).toHaveLength(4)

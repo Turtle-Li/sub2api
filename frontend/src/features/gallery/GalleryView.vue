@@ -1,5 +1,5 @@
 <template>
-  <AppLayout v-if="authStore.isAuthenticated">
+  <AppLayout v-if="authStore.isAuthenticated" compact>
     <GalleryFeed />
   </AppLayout>
 
@@ -12,7 +12,7 @@
     <div class="user-shell-ambient pointer-events-none fixed inset-0"></div>
     <div class="relative z-10">
       <CatalogNavBar login-redirect="/gallery" />
-      <main class="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main class="mx-auto max-w-[1440px] px-3 pt-3 pb-6 sm:px-5 lg:px-6 lg:pt-3.5 lg:pb-8">
         <GalleryFeed />
       </main>
     </div>

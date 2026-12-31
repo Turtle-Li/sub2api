@@ -2,6 +2,7 @@ export default {
   title: '画廊',
   subtitle: '探索由 TTAPI 创作的视频、图片、漫剧短剧、数字人与画布成品，一键复刻同款提示词与流程。',
   channels: {
+    all: '全部',
     featured: '精选推荐',
     video: '视频',
     image: '图片',
@@ -16,6 +17,8 @@ export default {
   filters: {
     searchPlaceholder: '搜索标题、题材或模型…',
     ratioAll: '全部画幅',
+    sortLabel: '排序方式',
+    sortRecommended: '推荐',
     sortFeatured: '精选',
     sortLatest: '最新',
     sortPopular: '最热',
@@ -45,7 +48,7 @@ export default {
     desc: '试试切换频道或题材标签，或者前往工作台生成新作品并发布到画廊。',
     mineTitle: '你还没有发布过作品',
     mineDesc: '在视频工坊、生图工坊、无限画布或数字资产库中，点击「发布到画廊」即可展示你的成品。',
-    resetBtn: '查看精选推荐',
+    resetBtn: '查看全部作品',
     goStudioBtn: '前往视频工坊',
   },
   loadMore: '加载更多',

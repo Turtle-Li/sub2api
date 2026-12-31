@@ -117,7 +117,7 @@ sub2api-src/
 │   │     ├── Core：backend/internal/{config/video_breakdown.go,service/video_breakdown_*.go,handler/video_breakdown.go,server/routes/{video_breakdown,cli}.go}；独立计算 Worker，不新增 DB 迁移
 │   │     └── CLI 2.2.14：cli/internal/commands/breakdown.go，ttapi guide --topic breakdown（在线/离线 Skill revision 13）
 │   ├── 4k. 公开画廊（Gallery，/gallery），契约见 docs/features/PUBLIC_GALLERY_V1.md
-│   │     ├── Core 入口在 backend/internal/server/routes/{fork_routes,user,admin,cli}.go（含 `GET /api/v1/gallery/items/:public_id/download` 同源附件直下，校验 `PublicBaseURL` 且禁跟随重定向），业务实现见 backend/internal/{handler,service,repository}/gallery*.go（含异步发布调度 Worker `gallery_worker.go`、官方白名单自动题材分类器 `gallery_classifier.go` 与短标题提炼 `prompt_title.go`），迁移见 backend/migrations/fork_202612292200_public_gallery.sql、fork_202612301630_gallery_seed_likes.sql 与 fork_202612311730_gallery_async_publish.sql
+│   │     ├── Core 入口在 backend/internal/server/routes/{fork_routes,user,admin,cli}.go（含 `GET /api/v1/gallery/items/:public_id/download` 同源附件直下，校验 `PublicBaseURL` 且禁跟随重定向；含 `POST /api/v1/gallery/items/:public_id/view` 详情有效浏览上报），业务实现见 backend/internal/{handler,service,repository}/gallery*.go（含异步发布调度 Worker `gallery_worker.go`、官方白名单自动题材分类器 `gallery_classifier.go`、短标题提炼 `prompt_title.go` 与多维加权排序），迁移见 backend/migrations/fork_202612292200_public_gallery.sql、fork_202612301630_gallery_seed_likes.sql、fork_202612311730_gallery_async_publish.sql 与 fork_202701010150_gallery_engagement_metrics.sql
 │   │     ├── 内部自动点赞冷启动：最小细粒度权限 `gallery.auto_like`（`backend/internal/pkg/adminaccess/catalog.go`）+ 独立定时调度脚本 `deploy/gallery-auto-like/`（L1 过滤 + L2 VLM 视觉评分 + 幂律拟人滴灌）
 │   │     ├── 公开副本由 backend/internal/canvasrender/gallery.go（720×960 轻量 WebP 封面 + 动态双层水印）和 backend/cmd/media-render/gallery.go 异步处理并附 `Cache-Control: immutable` 上传 R2；Web 顶栏一级「画廊 NEW」与「灵感库」并列，支持宽屏自适应跨列瀑布流、首屏 16 张封面积极加载、无闪跳续播、分镜提示词自动换行、系统自动题材归类与一键直下
 │   │     └── CLI 2.4.0 在 cli/internal/commands/gallery.go 提供 ttapi gallery list / publish / withdraw，在线与内置 Skill 同步到 revision 16
@@ -191,7 +191,7 @@ sub2api-src/
 
 ### 4k. 公开画廊（`/gallery`）
 
-- `/api/v1/gallery` 的公开列表、详情、媒体和复刻计数使用 PublicIP 限流与可选 JWT。游客只能看到已发布作品。首次加载补齐 14 个官方案例，保留同一 public_id 的已有记录。用户登录后可查发布资格和本人作品，发布、撤回、点赞或举报。管理员通过 `/api/v1/admin/gallery` 管理作品状态与发布封禁。用户和管理员路由的请求体上限为 16 KiB。
+- `/api/v1/gallery` 的公开列表、详情、媒体、浏览（`POST /items/:public_id/view`）、下载与复刻计数使用 PublicIP 限流与可选 JWT，浏览/下载/复刻均按同用户或同 IP + 同作品实施 10 分钟内存冷却防刷；排序提供 `recommended`（默认推荐：`(12 + view*1 + like*6 + download*10 + remix*16 + featured*36 + official*18) / (age_days + 2)^1.15`）、`popular`（最热：`view*1 + like*6 + download*10 + remix*16`）与 `latest`（最新），相关字段由迁移 `fork_202701010150_gallery_engagement_metrics.sql` 新增。游客只能看到已发布作品。首次加载补齐 14 个官方案例，保留同一 public_id 的已有记录。用户登录后可查发布资格和本人作品，发布、撤回、点赞或举报。管理员通过 `/api/v1/admin/gallery` 管理作品状态与发布封禁。用户和管理员路由的请求体上限为 16 KiB。
 - CLI 在 `/api/v1/cli/v1/gallery` 下用 AccountRead 读取列表，用 CanvasWrite 发布和撤回，写请求体上限为 16 KiB。发布前须确认用户同意公开，默认公开提示词，`--hide-prompt` 可隐藏。首次接受当前版本准则后才能发布。不同用户的举报数达到阈值后自动隐藏作品。
 - 仅发布本人已生成的 `video_job`、`image_job`、`canvas_export` 和可追溯生成来源的个人 `digital_asset`。批量图片支持 `<batch_id>:<custom_id>:<index>` 精确选图，序号从 0 开始。撤回和下架只清理社区副本，保留私有原片与官方素材。
 - `GALLERY_ENABLED` 默认开启，准则版本为 `v1`，举报阈值为 3，水印模式为 `dynamic_dual`。默认公开地址为 `https://gallery-cdn.ttapi.cloud`，独立 R2 桶为 `ttapi-gallery`。通过运行环境配置 R2 账户或端点及访问凭据，两项凭据均禁止输出到 JSON。单机开发完全不配置 R2 时使用本机用户缓存目录下的 `ttapi/gallery`。配置不全或转码失败时拒绝发布。

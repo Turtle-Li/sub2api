@@ -21,6 +21,9 @@
   --gal-modal-bg: #ffffff;
   --gal-modal-panel: #f8fafc;
   --gal-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.18);
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
   color: var(--gal-ink);
 }
 
@@ -70,87 +73,95 @@
   --gal-modal-panel: #f8fafc;
 }
 
-/* Sticky Editorial Filter Bar */
+/* Compact 2-Track Integrated Gallery Header */
 .tt-gal-header {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-bottom: 18px;
+  gap: 10px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--gal-border);
 }
 
-.tt-gal-header-top {
+/* Row 1: Identity + Level 1 Channels | Search */
+.tt-gal-primary-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 14px;
+  min-height: 34px;
+}
+
+.tt-gal-brand-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .tt-gal-title-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .tt-gal-title {
   margin: 0;
-  font-size: clamp(1.45rem, 2.2vw, 1.85rem);
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.15;
+  white-space: nowrap;
   color: var(--gal-ink);
 }
 
 .tt-gal-count-pill {
-  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--gal-border);
+  background: var(--gal-surface-subtle);
+  font-size: 11px;
   font-weight: 500;
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--gal-ink-muted);
 }
 
-.tt-gal-subtitle {
-  margin: 4px 0 0;
-  max-width: 620px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--gal-ink-muted);
-}
-
-.tt-gal-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.tt-gal-brand-divider {
+  width: 1px;
+  height: 15px;
+  background: var(--gal-border-strong);
+  flex-shrink: 0;
 }
 
 .tt-gal-search {
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 210px;
-  flex: 1 1 220px;
-  max-width: 280px;
+  width: 248px;
+  flex: 0 0 248px;
 }
 
 .tt-gal-search-icon {
   position: absolute;
-  left: 11px;
+  left: 10px;
   color: var(--gal-ink-muted);
   pointer-events: none;
 }
 
 .tt-gal-search-input {
   width: 100%;
-  height: 36px;
-  padding: 0 30px 0 33px;
+  height: 32px;
+  padding: 0 28px 0 31px;
   border-radius: 10px;
   border: 1px solid var(--gal-border);
   background: var(--gal-surface-subtle);
   color: var(--gal-ink);
-  font-size: 13px;
+  font-size: 12.5px;
   outline: none;
-  transition: border-color 160ms ease, background-color 160ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
 .tt-gal-search-input::placeholder {
@@ -160,16 +171,17 @@
 .tt-gal-search-input:focus {
   border-color: var(--gal-accent-border);
   background: var(--gal-surface-solid);
+  box-shadow: 0 0 0 3px var(--gal-accent-soft);
 }
 
 .tt-gal-search-clear {
   position: absolute;
-  right: 7px;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 6px;
   color: var(--gal-ink-muted);
   transition: background-color 140ms ease, color 140ms ease;
@@ -180,53 +192,43 @@
   color: var(--gal-ink);
 }
 
-/* Unified Liquid Glass Ratio Selector (Replaces bare OS native <select>) */
-.tt-gal-ratio-select {
-  width: auto !important;
-  min-width: 118px;
+/* Row 2: Level 2 Topic Chips | Sort Segmented Group */
+.tt-gal-secondary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+}
+
+.tt-gal-filter-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
-}
-
-.tt-gal-ratio-select button.lg-select-trigger {
-  height: 36px;
-  min-height: 36px;
-  padding: 0 10px 0 12px;
-  border-radius: 10px;
-  border-color: var(--gal-border);
-  background: var(--gal-surface-subtle);
-  color: var(--gal-ink);
-  font-size: 12.5px;
-  font-weight: 500;
-  box-shadow: none;
-}
-
-.tt-gal-ratio-select button.lg-select-trigger:hover:not(:disabled) {
-  border-color: var(--gal-border-strong);
-  background: var(--gal-surface-hover);
-  box-shadow: none;
-}
-
-.tt-gal-ratio-select button.lg-select-trigger[aria-expanded='true'] {
-  border-color: var(--gal-accent-border);
-  background: var(--gal-surface-solid);
-  box-shadow: 0 0 0 3px var(--gal-accent-soft);
 }
 
 .tt-gal-sort-group {
   display: inline-flex;
   align-items: center;
-  padding: 3px;
-  border-radius: 10px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 9px;
   border: 1px solid var(--gal-border);
   background: var(--gal-surface-subtle);
+  flex-shrink: 0;
 }
 
 .tt-gal-sort-btn {
-  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
   padding: 0 11px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--gal-ink-muted);
   transition: background-color 150ms ease, color 150ms ease;
 }
@@ -245,10 +247,11 @@
 .tt-gal-channel-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-bottom: 2px;
 }
 
 .tt-gal-channel-bar::-webkit-scrollbar {
@@ -258,17 +261,18 @@
 .tt-gal-channel-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 15px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--gal-ink-secondary);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  flex-shrink: 0;
   transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
@@ -285,7 +289,7 @@
 
 .tt-gal-channel-divider {
   width: 1px;
-  height: 18px;
+  height: 14px;
   margin: 0 4px;
   background: var(--gal-border-strong);
   flex-shrink: 0;
@@ -294,7 +298,9 @@
 .tt-gal-tag-strip {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -304,8 +310,10 @@
 }
 
 .tt-gal-tag-chip {
-  height: 29px;
-  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--gal-border);
   background: transparent;
@@ -314,6 +322,7 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  flex-shrink: 0;
   transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
 
@@ -329,6 +338,72 @@
   font-weight: 600;
 }
 
+.tt-gal-channel-bar.is-fade-right,
+.tt-gal-tag-strip.is-fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.tt-gal-channel-bar.is-fade-left,
+.tt-gal-tag-strip.is-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+}
+
+.tt-gal-channel-bar.is-fade-both,
+.tt-gal-tag-strip.is-fade-both {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+@media (max-width: 840px) {
+  .tt-gal-header {
+    gap: 8px;
+    padding-bottom: 10px;
+  }
+
+  .tt-gal-primary-row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .tt-gal-brand-nav {
+    flex: 1 0 100%;
+    gap: 10px;
+  }
+
+  .tt-gal-search {
+    width: 100%;
+    flex: 1 0 100%;
+  }
+
+  .tt-gal-search-input {
+    height: 34px;
+  }
+
+  .tt-gal-secondary-row {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .tt-gal-sort-btn {
+    padding: 0 8px;
+  }
+}
+
 /* Zero-Gap Justified Row Gallery (Edge-to-edge uniform-height rows, natural aspect ratios, 0px pagination drift) */
 .tt-gal-masonry-host {
   width: 100%;
@@ -338,7 +413,7 @@
 .tt-gal-masonry-adaptive {
   position: relative;
   width: 100%;
-  margin-top: 20px;
+  margin-top: 14px;
 }
 
 .tt-gal-masonry-slot {

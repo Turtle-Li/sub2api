@@ -62,14 +62,26 @@ func (h *GalleryHandler) Detail(c *gin.Context) {
 	galleryAnswer(c, data, err)
 }
 
+func galleryEngagementDedupeKey(c *gin.Context) string {
+	if user, ok := middleware.GetAuthSubjectFromContext(c); ok && user.UserID > 0 {
+		return "u:" + strconv.FormatInt(user.UserID, 10)
+	}
+	if ip := c.ClientIP(); ip != "" {
+		return "ip:" + ip
+	}
+	return ""
+}
+
 func (h *GalleryHandler) Download(c *gin.Context) {
 	user, _ := middleware.GetAuthSubjectFromContext(c)
-	body, contentType, filename, size, err := h.svc.OpenDownload(c.Request.Context(), c.Param("public_id"), user.UserID)
+	publicID := c.Param("public_id")
+	body, contentType, filename, size, err := h.svc.OpenDownload(c.Request.Context(), publicID, user.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	defer func() { _ = body.Close() }()
+	_, _, _ = h.svc.RecordDownload(c.Request.Context(), publicID, galleryEngagementDedupeKey(c))
 	asciiName := "ttapi-gallery"
 	if idx := len(filename) - 5; idx >= 0 && filename[idx:] == ".webp" {
 		asciiName += ".webp"
@@ -128,7 +140,12 @@ func (h *GalleryHandler) Publish(c *gin.Context) {
 
 func (h *GalleryHandler) mutation(c *gin.Context, action string) {
 	m := service.GalleryMutation{Action: action}
-	if action != "remix" {
+	if action == "remix" {
+		m.DedupeKey = galleryEngagementDedupeKey(c)
+		if user, ok := middleware.GetAuthSubjectFromContext(c); ok && user.UserID > 0 {
+			m.Actor = user.UserID
+		}
+	} else {
 		m.Actor = galleryUser(c)
 		if m.Actor == 0 {
 			return
@@ -174,6 +191,14 @@ func (h *GalleryHandler) mutation(c *gin.Context, action string) {
 	case "moderate":
 		response.Success(c, gin.H{"status": item.Status, "is_featured": item.Featured, "channel": item.Channel, "tags": item.Tags})
 	}
+}
+
+func (h *GalleryHandler) View(c *gin.Context) {
+	views, recorded, err := h.svc.RecordView(c.Request.Context(), c.Param("public_id"), galleryEngagementDedupeKey(c))
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, gin.H{"view_count": views, "recorded": recorded})
 }
 
 func (h *GalleryHandler) Like(c *gin.Context) { h.mutation(c, "like") }

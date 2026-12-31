@@ -46,6 +46,8 @@ type GalleryItem struct {
 	Watermark    string    `json:"watermark_mode"`
 	Likes        int64     `json:"like_count"`
 	Remixes      int64     `json:"remix_count"`
+	Views        int64     `json:"view_count"`
+	Downloads    int64     `json:"download_count"`
 	Reports      int64     `json:"report_count,omitempty"`
 	Liked        bool      `json:"liked"`
 	IsOwner      bool      `json:"is_owner"`
@@ -102,11 +104,11 @@ type GallerySource struct {
 }
 
 type GalleryMutation struct {
-	Action, Status, Reason, Detail, Channel string
-	Featured                                *bool
-	Tags                                    *[]string
-	Actor                                   int64
-	Threshold                               int
+	Action, Status, Reason, Detail, Channel, DedupeKey string
+	Featured                                           *bool
+	Tags                                               *[]string
+	Actor                                              int64
+	Threshold                                          int
 }
 
 type GalleryStore interface {
@@ -140,18 +142,68 @@ type GalleryService struct {
 	wakeCh     chan struct{}
 	workerMu   sync.Mutex
 	workerStop context.CancelFunc
-	workerDone chan struct{}
-	seedMu     sync.Mutex
-	seeded     bool
+	workerDone   chan struct{}
+	seedMu       sync.Mutex
+	seeded       bool
+	cooldownMu   sync.Mutex
+	cooldowns    map[string]time.Time
+	cooldownNow  func() time.Time
+	cooldownTTL  time.Duration
 }
+
+const (
+	galleryEngagementCooldownTTL = 10 * time.Minute
+	galleryEngagementCooldownMax = 16384
+)
 
 func NewGalleryService(cfg *config.Config, repo GalleryStore, images *BatchImageDownloadService, media *MediaCloudService, exports CanvasExportBlobStore, factory BackupObjectStoreFactory) *GalleryService {
 	return &GalleryService{
 		cfg: cfg.Gallery, render: cfg.Gateway.CanvasExport, repo: repo,
 		images: images, media: media, exports: exports, factory: factory,
-		slots:  make(chan struct{}, max(1, cfg.Gateway.CanvasExport.MaxConcurrency)),
-		wakeCh: make(chan struct{}, 1),
+		slots:       make(chan struct{}, max(1, cfg.Gateway.CanvasExport.MaxConcurrency)),
+		wakeCh:      make(chan struct{}, 1),
+		cooldowns:   make(map[string]time.Time),
+		cooldownNow: time.Now,
+		cooldownTTL: galleryEngagementCooldownTTL,
 	}
+}
+
+func (s *GalleryService) allowEngagement(action, publicID, dedupeKey string) bool {
+	dedupeKey = strings.TrimSpace(dedupeKey)
+	if dedupeKey == "" {
+		return true
+	}
+	nowFn := s.cooldownNow
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ttl := s.cooldownTTL
+	if ttl <= 0 {
+		ttl = galleryEngagementCooldownTTL
+	}
+	now := nowFn()
+	key := action + "|" + publicID + "|" + dedupeKey
+
+	s.cooldownMu.Lock()
+	defer s.cooldownMu.Unlock()
+	if s.cooldowns == nil {
+		s.cooldowns = make(map[string]time.Time)
+	}
+	if exp, ok := s.cooldowns[key]; ok && now.Before(exp) {
+		return false
+	}
+	if len(s.cooldowns) >= galleryEngagementCooldownMax {
+		for k, exp := range s.cooldowns {
+			if !now.Before(exp) {
+				delete(s.cooldowns, k)
+			}
+		}
+		if len(s.cooldowns) >= galleryEngagementCooldownMax {
+			clear(s.cooldowns)
+		}
+	}
+	s.cooldowns[key] = now.Add(ttl)
+	return true
 }
 
 func (s *GalleryService) Enabled() bool { return s != nil && s.cfg.Enabled }
@@ -186,7 +238,7 @@ func (s *GalleryService) List(ctx context.Context, q GalleryQuery) (GalleryPage,
 		return p, ErrGalleryInvalid
 	}
 	switch q.Sort {
-	case "", "featured", "latest", "popular":
+	case "", "recommended", "featured", "latest", "popular":
 	default:
 		return p, ErrGalleryInvalid
 	}
@@ -387,8 +439,43 @@ func (s *GalleryService) Publish(ctx context.Context, user int64, p GalleryPubli
 	return item, nil
 }
 
+func (s *GalleryService) RecordView(ctx context.Context, publicID, dedupeKey string) (int64, bool, error) {
+	if !s.Enabled() || strings.TrimSpace(publicID) == "" {
+		return 0, false, ErrGalleryNotFound
+	}
+	if err := s.ensureSeeds(ctx); err != nil {
+		return 0, false, err
+	}
+	if !s.allowEngagement("view", publicID, dedupeKey) {
+		return 0, false, nil
+	}
+	item, err := s.repo.Mutate(ctx, publicID, GalleryMutation{Action: "view"})
+	if err != nil {
+		return 0, false, err
+	}
+	return item.Views, true, nil
+}
+
+func (s *GalleryService) RecordDownload(ctx context.Context, publicID, dedupeKey string) (int64, bool, error) {
+	if !s.Enabled() || strings.TrimSpace(publicID) == "" {
+		return 0, false, ErrGalleryNotFound
+	}
+	if err := s.ensureSeeds(ctx); err != nil {
+		return 0, false, err
+	}
+	if !s.allowEngagement("download", publicID, dedupeKey) {
+		return 0, false, nil
+	}
+	item, err := s.repo.Mutate(ctx, publicID, GalleryMutation{Action: "download"})
+	if err != nil {
+		return 0, false, err
+	}
+	return item.Downloads, true, nil
+}
+
 func (s *GalleryService) Mutate(ctx context.Context, id string, m GalleryMutation) (GalleryItem, error) {
-	if m.Action != "remix" && m.Actor <= 0 {
+	isPublicCounter := m.Action == "remix" || m.Action == "view" || m.Action == "download"
+	if !isPublicCounter && m.Actor <= 0 {
 		return GalleryItem{}, ErrGalleryInvalid
 	}
 	switch m.Action {
@@ -431,12 +518,19 @@ func (s *GalleryService) Mutate(ctx context.Context, id string, m GalleryMutatio
 			}
 			m.Tags = &clean
 		}
-	case "like", "withdraw", "remix":
+	case "like", "withdraw", "remix", "view", "download":
 	default:
 		return GalleryItem{}, ErrGalleryInvalid
 	}
 	if err := s.ensureSeeds(ctx); err != nil {
 		return GalleryItem{}, err
+	}
+	if m.Action == "remix" && !s.allowEngagement("remix", id, m.DedupeKey) {
+		existing, err := s.Detail(ctx, id, m.Actor)
+		if err != nil {
+			return GalleryItem{}, err
+		}
+		return existing, nil
 	}
 	item, err := s.repo.Mutate(ctx, id, m)
 	if err != nil {

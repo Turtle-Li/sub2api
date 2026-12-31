@@ -2,6 +2,7 @@ export default {
   title: 'Gallery',
   subtitle: 'Explore videos, images, anime dramas, digital humans, and canvas exports crafted on TTAPI—recreate any prompt in one click.',
   channels: {
+    all: 'All',
     featured: 'Featured',
     video: 'Video',
     image: 'Image',
@@ -16,6 +17,8 @@ export default {
   filters: {
     searchPlaceholder: 'Search titles, topics, or models…',
     ratioAll: 'All Ratios',
+    sortLabel: 'Sort by',
+    sortRecommended: 'Recommended',
     sortFeatured: 'Featured',
     sortLatest: 'Latest',
     sortPopular: 'Popular',
@@ -45,7 +48,7 @@ export default {
     desc: 'Try another channel or topic tag, or create something new in the studio and publish it here.',
     mineTitle: 'You have not published any works yet',
     mineDesc: 'Click "Publish to Gallery" on any finished item in Video, Image, Canvas, or Digital Assets.',
-    resetBtn: 'Browse Featured',
+    resetBtn: 'Browse All',
     goStudioBtn: 'Open Video Studio',
   },
   loadMore: 'Load more',
