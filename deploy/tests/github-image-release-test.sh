@@ -332,4 +332,31 @@ SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS=1 \
 assert_contains "$psi_timeout_output" 'Post-load memory PSI remained elevated after'
 assert_contains "$psi_timeout_output" 'deferring to release memory gate'
 
+# Post-load wait also waits for MemAvailable to recover to the before-start floor even when PSI is calm.
+cat >"$psi_file" <<'EOF'
+some avg10=0.05 avg60=0.10 avg300=0.05 total=10
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+EOF
+meminfo_file="${TEST_ROOT}/meminfo"
+policy_file="${TEST_ROOT}/release-memory.json"
+printf '{"before-start": 600, "before-switch": 400}\n' >"$policy_file"
+printf 'MemTotal: 1951744 kB\nMemAvailable: 358400 kB\n' >"$meminfo_file"
+(
+  sleep 1
+  printf 'MemTotal: 1951744 kB\nMemAvailable: 716800 kB\n' >"$meminfo_file"
+) &
+mem_updater_pid=$!
+mem_settle_output="${TEST_ROOT}/mem-settle.log"
+SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS=5 \
+  SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS=1 \
+  SUB2API_MEMORY_PRESSURE_PROC_FILE="$psi_file" \
+  SUB2API_MEMORY_MEMINFO_PROC_FILE="$meminfo_file" \
+  SUB2API_MEMORY_POLICY_FILE="$policy_file" \
+  run_receiver "$ARCHIVE" "$COMMIT" "$VERSION" "$ARCHIVE_DIGEST" \
+  >"$mem_settle_output" 2>&1
+wait "$mem_updater_pid"
+assert_contains "$mem_settle_output" 'avail=350.0MiB/600MiB'
+assert_contains "$mem_settle_output" 'Post-load memory PSI settled after'
+assert_contains "$mem_settle_output" 'avail=700.0MiB/600MiB'
+
 printf 'GitHub-built image receiver and forced-command tests passed.\n'

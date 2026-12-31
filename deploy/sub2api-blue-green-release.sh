@@ -274,8 +274,28 @@ release_memory_check() {
   fi
   [ ! -L "$helper" ] && [ -f "$helper" ] && [ "$(stat -c '%u:%g:%a' "$helper")" = '0:0:750' ] \
     || die "release memory helper is missing or not a root:root regular file with mode 0750"
-  timeout 7s /usr/bin/python3 -I -B "$helper" check "$stage" "$policy" \
-    || die "release memory gate refused ${stage}; existing traffic was not switched"
+  local default_retry=0 max_seconds interval max_attempts attempt rc
+  if [ "${SUB2API_ROUTER_PREPARE_ONLY:-false}" = true ]; then
+    default_retry=60
+  fi
+  max_seconds="${SUB2API_BLUE_GREEN_MEMORY_GATE_RETRY_MAX_SECONDS:-$default_retry}"
+  interval="${SUB2API_MEMORY_GATE_RETRY_INTERVAL_SECONDS:-10}"
+  case "$max_seconds" in ''|*[!0-9]*) max_seconds=0 ;; esac
+  case "$interval" in ''|*[!0-9]*|0) interval=10 ;; esac
+  max_attempts=$(( max_seconds / interval + 1 ))
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    rc=0
+    timeout 7s /usr/bin/python3 -I -B "$helper" check "$stage" "$policy" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$rc" -ne 1 ] || [ "$attempt" -ge "$max_attempts" ]; then
+      die "release memory gate refused ${stage}; existing traffic was not switched"
+    fi
+    log "memory gate (${stage}) transiently refused (attempt ${attempt}/${max_attempts}); retrying in ${interval}s"
+    sleep "$interval"
+  done
+  die "release memory gate refused ${stage}; existing traffic was not switched"
 }
 
 caddy_namespace_remount() {

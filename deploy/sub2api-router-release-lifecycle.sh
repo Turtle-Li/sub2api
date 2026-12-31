@@ -232,8 +232,45 @@ router_finalize_target() {
   fi
 }
 
+router_memory_gate_with_retry() {
+  local stage="$1" canary_identity="${2:-}" baseline="${3:-}"
+  local max_seconds="${SUB2API_ROUTER_MEMORY_GATE_RETRY_MAX_SECONDS:-150}"
+  local interval="${SUB2API_ROUTER_MEMORY_GATE_RETRY_INTERVAL_SECONDS:-10}"
+  local max_attempts attempt rc observed
+  case "$max_seconds" in ''|*[!0-9]*) max_seconds=0 ;; esac
+  case "$interval" in ''|*[!0-9]*|0) interval=10 ;; esac
+  max_attempts=$(( max_seconds / interval + 1 ))
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    rc=0
+    sub2api_router_memory_gate "$APP_DIR" "$stage" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    # Only retry transient memory-pressure refusals (exit code 1).
+    # Policy/evidence/helper errors (exit code 2 or others) fail closed immediately.
+    if [ "$rc" -ne 1 ] || [ "$attempt" -ge "$max_attempts" ]; then
+      return "$rc"
+    fi
+    log "memory gate (${stage}) transiently refused (attempt ${attempt}/${max_attempts}); retrying in ${interval}s"
+    sleep "$interval"
+    # Never retry across candidate identity drift, unhealthy status, or new 5xx errors.
+    if [ -n "$canary_identity" ]; then
+      if ! router_target_ok "$canary_identity" || ! router_verify_views; then
+        return 2
+      fi
+    fi
+    if [ -n "$baseline" ]; then
+      observed="$(sub2api_router errors "$NEW_CONTAINER")" || return 2
+      if [ "$observed" != "$baseline" ]; then
+        return 2
+      fi
+    fi
+  done
+  return 1
+}
+
 router_promote() {
-  local reconcile="$1" current end share green stage observed baseline canary_identity reconcile_flag=""
+  local reconcile="$1" current end share green stage memory_stage observed baseline canary_identity reconcile_flag=""
   local -a stages=(5 25 50 100)
   if [ "$CUTOVER_INCIDENT" != none ]; then
     stages=(100)
@@ -263,7 +300,13 @@ router_promote() {
     if ! router_target_ok "$canary_identity" || ! router_verify_views; then
       die "target/edge check refused this stage; retained the last approved direction"
     fi
-    if ! sub2api_router_memory_gate "$APP_DIR" before-switch; then
+    memory_stage=before-switch
+    if [ "$share" -gt 0 ]; then
+      # The candidate is already live and healthy in the traffic pool; promoting
+      # further drains the old slot instead of adding another process.
+      memory_stage=advance-switch
+    fi
+    if ! router_memory_gate_with_retry "$memory_stage" "$canary_identity" "$baseline"; then
       router_read_intent
       if [ "$ROUTER_EXPOSED" = false ]; then
         # Do not leave a warm second process competing for memory if it was
@@ -286,6 +329,7 @@ router_promote() {
       || die "route update incomplete; retain both slots and use guarded router recovery"
     log "router stage target=${NEW_CONTAINER} new_request_percent=${stage} incident=${CUTOVER_INCIDENT}"
     current="$green"
+    share="$stage"
     if [ "$stage" -ne 100 ]; then
       # A small, time-bounded observation, not generated pressure. Three
       # checks also catch restarts and a healthy /health with real 5xxs.
@@ -307,7 +351,7 @@ router_promote() {
   # direction while disk is stale. Reconcile it only after revalidating gates.
   if [ "$reconcile" = true ] && [ "$share" -eq 100 ] \
     && [ "$(sub2api_router status 2>/dev/null || true)" != "$end" ]; then
-    if ! router_target_ok "$canary_identity" || ! router_verify_views || ! sub2api_router_memory_gate "$APP_DIR" before-switch \
+    if ! router_target_ok "$canary_identity" || ! router_verify_views || ! router_memory_gate_with_retry advance-switch "$canary_identity" "$baseline" \
       || ! router_target_ok "$canary_identity"; then
       die "could not reconcile the current target direction"
     fi

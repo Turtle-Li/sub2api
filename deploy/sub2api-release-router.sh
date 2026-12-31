@@ -34,9 +34,34 @@ sub2api_router_memory_gate() {
   [ -f "$policy" ] && [ ! -L "$policy" ] && [ -f "$helper" ] && [ ! -L "$helper" ] \
     && [ "$(stat -c '%u:%g:%a' -- "$helper")" = '0:0:750' ] || {
     printf 'ERROR: release-router mode requires the protected memory policy/helper\n' >&2
-    return 1
+    return 2
   }
   timeout 7s /usr/bin/python3 -I -B "$helper" check "$stage" "$policy"
+}
+
+sub2api_router_memory_gate_wait() {
+  local app_dir="$1" stage="$2"
+  local max_seconds="${3:-90}" interval="${4:-10}"
+  local max_attempts attempt rc
+  case "$max_seconds" in ''|*[!0-9]*) max_seconds=0 ;; esac
+  case "$interval" in ''|*[!0-9]*|0) interval=10 ;; esac
+  max_attempts=$(( max_seconds / interval + 1 ))
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    rc=0
+    sub2api_router_memory_gate "$app_dir" "$stage" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    # Only retry transient memory-pressure refusals (exit code 1).
+    # Missing/invalid policy or evidence errors (exit code 2 or others) fail closed immediately.
+    if [ "$rc" -ne 1 ] || [ "$attempt" -ge "$max_attempts" ]; then
+      return "$rc"
+    fi
+    printf 'Waiting %ss for %s memory gate to settle (attempt %s/%s)\n' \
+      "$interval" "$stage" "$attempt" "$max_attempts" >&2
+    sleep "$interval"
+  done
+  return 1
 }
 
 sub2api_router_percent() {

@@ -23,12 +23,19 @@ node. Treat table retention and vacuuming as separate data operations.
   or publication of a switch transaction. Failure leaves existing traffic on
   the old upstream; canonical cleanup owns the inactive candidate. Validation,
   stopped precreation and the audited emergency recovery paths remain usable.
-- The example floors are **768 MiB before start / 400 MiB before switch**. They
-  reserve 368 MiB for candidate startup and an initial 400 MiB host cushion;
-  validate the difference with the target host's workload before use. Either
-  sample falling below the floor, PSI `some avg10 >= 5%` or `full avg10 >= 1%`,
-  or at least 128 combined swap pages/s refuses a switch. Residual swap
-  occupancy alone is not a refusal. Missing/unreadable evidence fails closed.
+- The example floors are **600 MiB before start / 400 MiB before switch**
+  (and **256 MiB** anti-OOM floor via `advance-switch` once the candidate is
+  already exposed and healthy in the canary pool so promotion can drain the
+  old slot instead of trapping both slots in memory). They reserve 200 MiB for
+  candidate startup (validated on production candidates at 44–120 MiB) and an
+  initial 400 MiB host cushion; validate the difference with the target host's
+  workload before use. Either sample falling below the stage floor, PSI
+  `some avg10 >= 5%` or `full avg10 >= 1%`, `swap_out >= 128 pages/s`, or
+  heavy `swap_in >= 512 pages/s` refuses a check (exit code `1`), which the
+  release coordinator retries with bounded backoff while re-verifying target
+  health and zero new 5xx errors. Residual swap occupancy or modest cold-page
+  swap-in alone is not a refusal. Missing/unreadable evidence fails closed
+  immediately (exit code `2`, never retried).
 - No application quotas, single-request size, Go GC settings, background task
   ownership or live retry paths change. This prevents release overlap under
   known pressure, not every possible traffic-driven memory spike. Use future

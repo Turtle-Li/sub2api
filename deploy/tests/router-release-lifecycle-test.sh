@@ -59,6 +59,17 @@ sub2api_router_memory_gate() {
   if [ -f "$ROOT/canary-error-on-memory-gate" ] && [ "$(cat "$ROOT/route")" = 50 ]; then
     printf '1\n' >"$ROOT/error-count"
   fi
+  if [ -f "$ROOT/memory-transient-refusals" ]; then
+    local stage_match remaining rc_code
+    read -r stage_match remaining rc_code <"$ROOT/memory-transient-refusals"
+    if [ "$2" = "$stage_match" ] && [ "$remaining" -gt 0 ]; then
+      printf '%s %s %s\n' "$stage_match" "$((remaining - 1))" "$rc_code" >"$ROOT/memory-transient-refusals"
+      if [ -f "$ROOT/canary-error-during-memory-retry" ]; then
+        printf '1\n' >"$ROOT/error-count"
+      fi
+      return "$rc_code"
+    fi
+  fi
   [ "$FAILURE" != memory ]
 }
 router_reviewed_image_id() {
@@ -319,6 +330,7 @@ reset() {
     "$ROOT/canary-error-on-memory-gate" "$ROOT/canary-error-on-final-origin" \
     "$ROOT/canary-error-on-pre100-ready" "$ROOT/canary-error-on-predrain-ready" \
     "$ROOT/canary-error-on-second-emergency-origin" \
+    "$ROOT/memory-transient-refusals" "$ROOT/canary-error-during-memory-retry" \
     "$ROOT/error-count" "$ROOT/ready-calls" "$ROOT/pre100-ready-calls" \
     "$ROOT/predrain-ready-calls" "$ROOT/origin-calls" "$LOCAL_RELEASE_STATE_FILE_HOST"
   : >"$events"
@@ -371,9 +383,40 @@ reset
 run_case 0 run_router_release
 expect_route 100
 for step in '0->5' '5->25' '25->50' '50->100'; do has "route $step"; done
+has 'memory before-switch'
+has 'memory advance-switch'
+[ "$(grep -Fc 'memory before-switch' "$events")" -eq 1 ] || die 'expected exactly 1 before-switch check for 0->5'
+[ "$(grep -Fc 'memory advance-switch' "$events")" -eq 3 ] || die 'expected 3 advance-switch checks for 5->25->50->100'
 has 'monitor sub2api-blue'
 has 'clear-intent'
 lacks 'disconnect|stop old'
+
+# Transient memory-pressure refusal (exit code 1) during exposed canary promotion retries and completes.
+reset
+printf 'advance-switch 2 1\n' >"$ROOT/memory-transient-refusals"
+run_case 0 run_router_release
+expect_route 100
+for step in '0->5' '5->25' '25->50' '50->100'; do has "route $step"; done
+has 'clear-intent'
+
+# Non-retryable memory evidence error (exit code 2) fails closed immediately without retrying.
+reset
+printf 'advance-switch 5 2\n' >"$ROOT/memory-transient-refusals"
+run_case 1 run_router_release
+expect_route 5
+[ "$(grep -Fc 'memory advance-switch' "$events")" -eq 1 ] || die 'exit code 2 memory error must not retry'
+lacks '5->25|clear-intent|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die 'non-retryable memory error at 5% must retain intent'
+
+# New 5xx occurring during a memory-gate retry wait stops retries and blocks exposure expansion.
+reset
+printf 'advance-switch 3 1\n' >"$ROOT/memory-transient-refusals"
+printf '1\n' >"$ROOT/canary-error-during-memory-retry"
+run_case 1 run_router_release
+expect_route 5
+[ "$(grep -Fc 'memory advance-switch' "$events")" -eq 1 ] || die '5xx during memory-gate retry wait must stop further retries'
+lacks '5->25|clear-intent|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during memory-gate retry wait must retain intent'
 
 reset
 CUTOVER_INCIDENT=INC-fixture

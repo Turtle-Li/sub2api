@@ -40,9 +40,11 @@ UPLOAD_ROOT="${SUB2API_GITHUB_IMAGE_UPLOAD_ROOT:-/var/lib/sub2api-autodeploy/inc
 LOG_ROOT="${SUB2API_RELEASE_LOG_DIR:-/var/log/sub2api-release}"
 LOCK_FILE="${SUB2API_GITHUB_IMAGE_LOCK_FILE:-/var/lock/sub2api-github-image.lock}"
 MAX_UPLOAD_BYTES="${SUB2API_GITHUB_IMAGE_MAX_BYTES:-1073741824}"
-POST_LOAD_SETTLE_MAX_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS:-30}"
+POST_LOAD_SETTLE_MAX_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS:-120}"
 POST_LOAD_SETTLE_INTERVAL_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS:-2}"
 MEMORY_PRESSURE_PROC_FILE="${SUB2API_MEMORY_PRESSURE_PROC_FILE:-/proc/pressure/memory}"
+MEMORY_MEMINFO_PROC_FILE="${SUB2API_MEMORY_MEMINFO_PROC_FILE:-/proc/meminfo}"
+MEMORY_POLICY_FILE="${SUB2API_MEMORY_POLICY_FILE:-${APP_DIR}/.sub2api-release-memory.json}"
 PUBLIC_HEALTH_URL="${SUB2API_PUBLIC_HEALTH_URL:-https://www.turtleligpt.com/health}"
 PRODUCTION_REPO_URL="${SUB2API_AUTODEPLOY_PRODUCTION_REPO_URL:-}"
 EXPECTED_SOURCE="${SUB2API_GITHUB_IMAGE_SOURCE:-${PRODUCTION_REPO_URL%.git}}"
@@ -75,11 +77,15 @@ require_cmd() {
 }
 
 wait_for_post_load_memory_psi() {
-  if [ "$POST_LOAD_SETTLE_MAX_SECONDS" -eq 0 ] || [ ! -r "$MEMORY_PRESSURE_PROC_FILE" ]; then
+  if [ "$POST_LOAD_SETTLE_MAX_SECONDS" -eq 0 ]; then
+    return 0
+  fi
+  if [ ! -r "$MEMORY_PRESSURE_PROC_FILE" ] && [ ! -r "$MEMORY_MEMINFO_PROC_FILE" ]; then
     return 0
   fi
 
-  python3 - "$MEMORY_PRESSURE_PROC_FILE" "$POST_LOAD_SETTLE_MAX_SECONDS" "$POST_LOAD_SETTLE_INTERVAL_SECONDS" <<'PY' || true
+  python3 - "$MEMORY_PRESSURE_PROC_FILE" "$POST_LOAD_SETTLE_MAX_SECONDS" "$POST_LOAD_SETTLE_INTERVAL_SECONDS" "$MEMORY_MEMINFO_PROC_FILE" "$MEMORY_POLICY_FILE" <<'PY' || true
+import json
 import re
 import sys
 import time
@@ -88,11 +94,15 @@ from pathlib import Path
 proc_file = Path(sys.argv[1])
 max_seconds = int(sys.argv[2])
 interval = int(sys.argv[3])
+meminfo_file = Path(sys.argv[4])
+policy_file = Path(sys.argv[5])
 max_some = 5.0
 max_full = 1.0
 
 
 def read_psi():
+    if not proc_file.is_file():
+        return None
     psi = {}
     for line in proc_file.read_text(encoding="ascii").splitlines():
         match = re.fullmatch(
@@ -107,23 +117,64 @@ def read_psi():
     return psi
 
 
-def elevated(psi):
-    return psi["some"] >= max_some or psi["full"] >= max_full
+def read_before_start_floor():
+    try:
+        if policy_file.is_symlink() or not policy_file.is_file():
+            return None
+        policy = json.loads(policy_file.read_text(encoding="utf-8"))
+        floor = policy.get("before-start") if isinstance(policy, dict) else None
+        if type(floor) is int and floor > 0:
+            return float(floor)
+    except (OSError, ValueError):
+        return None
+    return None
 
 
+def read_mem_available_mib():
+    try:
+        if not meminfo_file.is_file():
+            return None
+        for line in meminfo_file.read_text(encoding="ascii").splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == "MemAvailable:" and fields[2] == "kB":
+                return int(fields[1]) / 1024.0
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def psi_elevated(psi):
+    return psi is not None and (psi["some"] >= max_some or psi["full"] >= max_full)
+
+
+def mem_low(avail, floor):
+    return floor is not None and avail is not None and avail < floor
+
+
+def status_detail(psi, avail, floor):
+    parts = []
+    if psi is not None:
+        parts.append(f"some={psi['some']:.2f}%, full={psi['full']:.2f}%")
+    if floor is not None and avail is not None:
+        parts.append(f"avail={avail:.1f}MiB/{floor:.0f}MiB")
+    return ", ".join(parts)
+
+
+floor = read_before_start_floor()
 try:
-    current = read_psi()
+    current_psi = read_psi()
 except OSError:
-    sys.exit(0)
+    current_psi = None
+current_avail = read_mem_available_mib() if floor is not None else None
 
-if current is None or not elevated(current):
+if not psi_elevated(current_psi) and not mem_low(current_avail, floor):
     sys.exit(0)
 
 start = time.monotonic()
 deadline = start + max_seconds
 print(
     f"Waiting up to {max_seconds}s for post-load memory PSI to settle "
-    f"(some={current['some']:.2f}%, full={current['full']:.2f}%)",
+    f"({status_detail(current_psi, current_avail, floor)})",
     flush=True,
 )
 while True:
@@ -132,23 +183,24 @@ while True:
         elapsed = time.monotonic() - start
         print(
             f"Post-load memory PSI remained elevated after {elapsed:.1f}s "
-            f"(some={current['some']:.2f}%, full={current['full']:.2f}%); "
+            f"({status_detail(current_psi, current_avail, floor)}); "
             "deferring to release memory gate",
             flush=True,
         )
         sys.exit(0)
     time.sleep(min(interval, remaining))
     try:
-        current = read_psi()
+        current_psi = read_psi()
     except OSError:
+        current_psi = None
+    current_avail = read_mem_available_mib() if floor is not None else None
+    if current_psi is None and current_avail is None:
         sys.exit(0)
-    if current is None:
-        sys.exit(0)
-    if not elevated(current):
+    if not psi_elevated(current_psi) and not mem_low(current_avail, floor):
         elapsed = time.monotonic() - start
         print(
             f"Post-load memory PSI settled after {elapsed:.1f}s "
-            f"(some={current['some']:.2f}%, full={current['full']:.2f}%)",
+            f"({status_detail(current_psi, current_avail, floor)})",
             flush=True,
         )
         sys.exit(0)

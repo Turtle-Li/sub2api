@@ -22,10 +22,14 @@ CONTAINERS = (
     "sub2api-daypass-vault", "sub2api-upscale-vault", "sub2api-feishu-vault", "sub2api-payment-vault",
 )
 MIN_FLOOR_MIB = 400
+ADVANCE_FLOOR_MIB = 256
 MAX_SOME_AVG10 = 5.0
 MAX_FULL_AVG10 = 1.0
-MAX_SWAP_PAGES_PER_SECOND = 128
-STAGES = ("before-start", "before-switch")
+MAX_SWAP_OUT_PAGES_PER_SECOND = 128
+MAX_SWAP_IN_PAGES_PER_SECOND = 512
+MAX_SWAP_PAGES_PER_SECOND = MAX_SWAP_OUT_PAGES_PER_SECOND
+POLICY_STAGES = ("before-start", "before-switch")
+STAGES = ("before-start", "before-switch", "advance-switch")
 
 
 @dataclass(frozen=True)
@@ -94,7 +98,10 @@ def pressure_reasons(host, minimum_mib):
         reasons.append("insufficient_mem_available")
     if host["psi_some_avg10_percent"] >= MAX_SOME_AVG10 or host["psi_full_avg10_percent"] >= MAX_FULL_AVG10:
         reasons.append("memory_psi")
-    if host["swap_in_pages_per_second"] + host["swap_out_pages_per_second"] >= MAX_SWAP_PAGES_PER_SECOND:
+    if (
+        host["swap_out_pages_per_second"] >= MAX_SWAP_OUT_PAGES_PER_SECOND
+        or host["swap_in_pages_per_second"] >= MAX_SWAP_IN_PAGES_PER_SECOND
+    ):
         reasons.append("active_swap")
     return reasons
 
@@ -122,11 +129,17 @@ def unique_keys(pairs):
 
 
 def validate_policy(policy):
-    if not isinstance(policy, dict) or policy.keys() != set(STAGES):
+    if not isinstance(policy, dict) or policy.keys() != set(POLICY_STAGES):
         raise ValueError("memory release policy requires before-start and before-switch")
     if not all(type(n) is int for n in policy.values()) or not MIN_FLOOR_MIB <= policy["before-switch"] < policy["before-start"]:
         raise ValueError("memory release policy requires integer MiB floors, 400 <= before-switch < before-start")
     return policy
+
+
+def stage_floor(policy, stage):
+    if stage == "advance-switch":
+        return min(policy["before-switch"], ADVANCE_FLOOR_MIB)
+    return policy[stage]
 
 
 def container_memory(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup")):
@@ -179,7 +192,7 @@ def main():
     check.add_argument("policy", type=Path)
     args = parser.parse_args()
     try:
-        floor = load_policy(args.policy)[args.stage] if args.mode == "check" else MIN_FLOOR_MIB
+        floor = stage_floor(load_policy(args.policy), args.stage) if args.mode == "check" else MIN_FLOOR_MIB
         host = measure()
         if floor > host["mem_total_mib"]:
             raise ValueError("memory floor exceeds physical RAM")

@@ -1162,7 +1162,9 @@ if [ "$ROUTER_MODE" = true ]; then
   # Run before a stopped target is removed or another application starts.
   router_reviewed_image_id "$IMAGE" "$COMMIT" >/dev/null \
     || die "release-router image is not the exact reviewed prebuilt revision"
-  sub2api_router_memory_gate "$APP_DIR" before-start \
+  sub2api_router_memory_gate_wait "$APP_DIR" before-start \
+    "${SUB2API_MEMORY_GATE_BEFORE_START_RETRY_MAX_SECONDS:-90}" \
+    "${SUB2API_MEMORY_GATE_RETRY_INTERVAL_SECONDS:-10}" \
     || die "before-start memory gate refused the router release"
 fi
 

@@ -56,6 +56,46 @@ class MemoryPressureTest(unittest.TestCase):
         self.assertEqual(memory.pressure_reasons(readings, 768), ["insufficient_mem_available", "memory_psi", "active_swap"])
         self.assertEqual(memory.pressure_reasons(readings, 400), ["memory_psi", "active_swap"])
 
+    def test_swap_in_vs_swap_out_thresholds(self):
+        # Moderate cold-page swap-in without swap-out is not active swap pressure.
+        def moderate_swap_in():
+            self.write("vmstat", "pswpin 2511\npswpout 3333\n")
+
+        readings = self.measure(update=moderate_swap_in)
+        self.assertEqual(readings["swap_in_pages_per_second"], 300)
+        self.assertEqual(readings["swap_out_pages_per_second"], 0)
+        self.assertEqual(memory.pressure_reasons(readings, 400), [])
+
+        # Heavy swap-in thrashing still triggers active_swap.
+        def heavy_swap_in():
+            self.write("vmstat", "pswpin 3100\npswpout 3333\n")
+
+        self.write("vmstat", "pswpin 2211\npswpout 3333\n")
+        readings = self.measure(update=heavy_swap_in)
+        self.assertEqual(memory.pressure_reasons(readings, 400), ["active_swap"])
+
+        # Active swap-out eviction at >=128 pages/s still triggers active_swap.
+        def active_swap_out():
+            self.write("vmstat", "pswpin 2211\npswpout 3461\n")
+
+        self.write("vmstat", "pswpin 2211\npswpout 3333\n")
+        readings = self.measure(update=active_swap_out)
+        self.assertEqual(memory.pressure_reasons(readings, 400), ["active_swap"])
+
+    def test_advance_switch_stage_floor(self):
+        policy = memory.validate_policy({"before-start": 600, "before-switch": 400})
+        self.assertEqual(memory.stage_floor(policy, "before-start"), 600)
+        self.assertEqual(memory.stage_floor(policy, "before-switch"), 400)
+        self.assertEqual(memory.stage_floor(policy, "advance-switch"), 256)
+        self.assertEqual(memory.pressure_reasons({"mem_available_min_mib": 300, "psi_some_avg10_percent": 0.1,
+                                                  "psi_full_avg10_percent": 0.0, "swap_in_pages_per_second": 0.0,
+                                                  "swap_out_pages_per_second": 0.0},
+                                                 memory.stage_floor(policy, "advance-switch")), [])
+        self.assertEqual(memory.pressure_reasons({"mem_available_min_mib": 240, "psi_some_avg10_percent": 0.1,
+                                                  "psi_full_avg10_percent": 0.0, "swap_in_pages_per_second": 0.0,
+                                                  "swap_out_pages_per_second": 0.0},
+                                                 memory.stage_floor(policy, "advance-switch")), ["insufficient_mem_available"])
+
     def test_missing_or_malformed_evidence_is_not_a_pass(self):
         for name, bad in (("vmstat", "pswpin 4\n"), ("pressure/memory", "some avg10=NaN\n"), ("meminfo", "MemAvailable: 8 MiB\n")):
             with self.subTest(name=name):
