@@ -276,13 +276,13 @@ export default {
         dockAria: 'Switch showcase video cases',
         filmstripAria: 'Switch core capability previews',
         showcaseBadge: 'Seedance 2.6 · Showcase Reel',
-        caseProductTitle: 'Salt-Flat Concept Hypercar',
-        caseProductSub: 'Seedance 2.6 · 4K mirror-surface glide',
-        caseCinemaTitle: 'Twilight Rain Anime Drama',
+        caseProductTitle: 'Aurora Black-Sand Hovercraft',
+        caseProductSub: 'Seedance 2.6 · 4K mirror-tide tracking shot',
+        caseCinemaTitle: 'Cloud Pavilion Anime Drama',
         caseCinemaSub: 'AI Comic Drama · Script-to-storyboard pipeline',
-        caseLuxuryTitle: 'Blue-Hour Studio Presenter',
+        caseLuxuryTitle: 'Skyline Studio Presenter',
         caseLuxurySub: '5-Tier Digital Human · Native 1080p gestures',
-        caseAutoTitle: 'Luxury Macro & CLI Batch',
+        caseAutoTitle: 'Glass Pipeline & CLI Batch',
         caseAutoSub: 'TTAPI CLI · One-command automated render'
       },
       scenes: {

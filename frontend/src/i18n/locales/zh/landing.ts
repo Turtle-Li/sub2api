@@ -276,13 +276,13 @@ export default {
         dockAria: '切换精选视频案例',
         filmstripAria: '切换核心场景预览',
         showcaseBadge: 'Seedance 2.6 · 实测案例',
-        caseProductTitle: '概念超跑盐湖广告',
-        caseProductSub: 'Seedance 2.6 · 4K 镜面流体运镜',
-        caseCinemaTitle: '雨夜未来都市漫剧',
+        caseProductTitle: '冰岛极光概念飞行艇',
+        caseProductSub: 'Seedance 2.6 · 4K 黑沙滩镜面流体运镜',
+        caseCinemaTitle: '云海古阁红衣女侠漫剧',
         caseCinemaSub: 'AI 漫剧 · 剧本到连续分镜自动演进',
-        caseLuxuryTitle: '蓝调片场数字人口播',
+        caseLuxuryTitle: '都会夜景片场数字人口播',
         caseLuxurySub: '五档数字人 · 原生 1080p 自然手势',
-        caseAutoTitle: '奢品微距与 CLI 批产',
+        caseAutoTitle: '全息分镜台与 CLI 批产',
         caseAutoSub: 'TTAPI CLI · 一句指令自动化成片'
       },
       scenes: {

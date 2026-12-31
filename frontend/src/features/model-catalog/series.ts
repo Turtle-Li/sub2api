@@ -14,51 +14,51 @@ import {
 } from './vendors'
 import { resolveHomeShowcaseAsset } from '@/components/home/homeShowcaseData'
 
-import caseAutoVideo from '@/assets/home-showcase/case-auto.mp4'
-import caseAutoPoster from '@/assets/home-showcase/case-auto-poster.webp'
-import caseCinemaVideo from '@/assets/home-showcase/case-cinema.mp4'
-import caseCinemaPoster from '@/assets/home-showcase/case-cinema-poster.webp'
-import caseLuxuryVideo from '@/assets/home-showcase/case-luxury.mp4'
-import caseLuxuryPoster from '@/assets/home-showcase/case-luxury-poster.webp'
-import caseProductVideo from '@/assets/home-showcase/case-product.mp4'
-import caseProductPoster from '@/assets/home-showcase/case-product-poster.webp'
-import caseComicPoster from '@/assets/home-showcase/case-comic-drama-poster.webp'
-import caseComicVideo from '@/assets/home-showcase/case-comic-drama.mp4'
-import caseDigitalHumanPoster from '@/assets/home-showcase/case-digital-human-poster.webp'
-import caseDigitalHumanVideo from '@/assets/home-showcase/case-digital-human.mp4'
-import cliPipelineVisual from '@/assets/home-showcase/cli-pipeline.webp'
-import cliSecurityVisual from '@/assets/home-showcase/cli-security.webp'
+import seriesSeedance26Video from '@/assets/home-showcase/series-seedance26.mp4'
+import seriesSeedance26Poster from '@/assets/home-showcase/series-seedance26-poster.webp'
+import seriesSeedance25Video from '@/assets/home-showcase/series-seedance25.mp4'
+import seriesSeedance25Poster from '@/assets/home-showcase/series-seedance25-poster.webp'
+import seriesKlingVideo from '@/assets/home-showcase/series-kling.mp4'
+import seriesKlingPoster from '@/assets/home-showcase/series-kling-poster.webp'
+import seriesWanVideo from '@/assets/home-showcase/series-wan.mp4'
+import seriesWanPoster from '@/assets/home-showcase/series-wan-poster.webp'
+import seriesMinimaxVideo from '@/assets/home-showcase/series-minimax.mp4'
+import seriesMinimaxPoster from '@/assets/home-showcase/series-minimax-poster.webp'
+import seriesDigitalHumanVideo from '@/assets/home-showcase/series-digital-human.mp4'
+import seriesDigitalHumanPoster from '@/assets/home-showcase/series-digital-human-poster.webp'
+import seriesGptImageVisual from '@/assets/home-showcase/series-gpt-image.webp'
+import seriesOpenaiGptVisual from '@/assets/home-showcase/series-openai-gpt.webp'
+import seriesClaudeVisual from '@/assets/home-showcase/series-claude.webp'
+import seriesGeminiVisual from '@/assets/home-showcase/series-gemini.webp'
 import modelChatVisual from '@/assets/home-showcase/model-chat.webp'
 import modelImageVisual from '@/assets/home-showcase/model-image.webp'
-import teamStudioVisual from '@/assets/home-showcase/team-studio.webp'
-import sceneCanvasVisual from '@/assets/cli-showcase/scene-canvas.webp'
 import sceneImageVisual from '@/assets/cli-showcase/scene-image.webp'
-import sceneVideoVisual from '@/assets/cli-showcase/scene-video.webp'
-import sceneVideoMp4 from '@/assets/cli-showcase/scene-video.mp4'
+import sceneImageMp4 from '@/assets/cli-showcase/scene-image.mp4'
+import scenePlaygroundVisual from '@/assets/cli-showcase/scene-playground.webp'
 import sceneAudioVisual from '@/assets/cli-showcase/scene-audio.webp'
 
 const SERIES_MEDIA = {
-  caseAutoPoster: resolveHomeShowcaseAsset('home-showcase/case-auto-poster.webp', caseAutoPoster),
-  caseAutoVideo: resolveHomeShowcaseAsset('home-showcase/case-auto.mp4', caseAutoVideo),
-  caseCinemaPoster: resolveHomeShowcaseAsset('home-showcase/case-cinema-poster.webp', caseCinemaPoster),
-  caseCinemaVideo: resolveHomeShowcaseAsset('home-showcase/case-cinema.mp4', caseCinemaVideo),
-  caseLuxuryPoster: resolveHomeShowcaseAsset('home-showcase/case-luxury-poster.webp', caseLuxuryPoster),
-  caseLuxuryVideo: resolveHomeShowcaseAsset('home-showcase/case-luxury.mp4', caseLuxuryVideo),
-  caseProductPoster: resolveHomeShowcaseAsset('home-showcase/case-product-poster.webp', caseProductPoster),
-  caseProductVideo: resolveHomeShowcaseAsset('home-showcase/case-product.mp4', caseProductVideo),
-  caseComicPoster: resolveHomeShowcaseAsset('home-showcase/case-comic-drama-poster.webp', caseComicPoster),
-  caseComicVideo: resolveHomeShowcaseAsset('home-showcase/case-comic-drama.mp4', caseComicVideo),
-  caseDigitalHumanPoster: resolveHomeShowcaseAsset('home-showcase/case-digital-human-poster.webp', caseDigitalHumanPoster),
-  caseDigitalHumanVideo: resolveHomeShowcaseAsset('home-showcase/case-digital-human.mp4', caseDigitalHumanVideo),
-  cliPipelineVisual: resolveHomeShowcaseAsset('home-showcase/cli-pipeline.webp', cliPipelineVisual),
-  cliSecurityVisual: resolveHomeShowcaseAsset('home-showcase/cli-security.webp', cliSecurityVisual),
+  seedance26Poster: resolveHomeShowcaseAsset('home-showcase/series-seedance26-poster.webp', seriesSeedance26Poster),
+  seedance26Video: resolveHomeShowcaseAsset('home-showcase/series-seedance26.mp4', seriesSeedance26Video),
+  seedance25Poster: resolveHomeShowcaseAsset('home-showcase/series-seedance25-poster.webp', seriesSeedance25Poster),
+  seedance25Video: resolveHomeShowcaseAsset('home-showcase/series-seedance25.mp4', seriesSeedance25Video),
+  klingPoster: resolveHomeShowcaseAsset('home-showcase/series-kling-poster.webp', seriesKlingPoster),
+  klingVideo: resolveHomeShowcaseAsset('home-showcase/series-kling.mp4', seriesKlingVideo),
+  wanPoster: resolveHomeShowcaseAsset('home-showcase/series-wan-poster.webp', seriesWanPoster),
+  wanVideo: resolveHomeShowcaseAsset('home-showcase/series-wan.mp4', seriesWanVideo),
+  minimaxPoster: resolveHomeShowcaseAsset('home-showcase/series-minimax-poster.webp', seriesMinimaxPoster),
+  minimaxVideo: resolveHomeShowcaseAsset('home-showcase/series-minimax.mp4', seriesMinimaxVideo),
+  digitalHumanPoster: resolveHomeShowcaseAsset('home-showcase/series-digital-human-poster.webp', seriesDigitalHumanPoster),
+  digitalHumanVideo: resolveHomeShowcaseAsset('home-showcase/series-digital-human.mp4', seriesDigitalHumanVideo),
+  gptImageVisual: resolveHomeShowcaseAsset('home-showcase/series-gpt-image.webp', seriesGptImageVisual),
+  openaiGptVisual: resolveHomeShowcaseAsset('home-showcase/series-openai-gpt.webp', seriesOpenaiGptVisual),
+  claudeVisual: resolveHomeShowcaseAsset('home-showcase/series-claude.webp', seriesClaudeVisual),
+  geminiVisual: resolveHomeShowcaseAsset('home-showcase/series-gemini.webp', seriesGeminiVisual),
   modelChatVisual: resolveHomeShowcaseAsset('home-showcase/model-chat.webp', modelChatVisual),
   modelImageVisual: resolveHomeShowcaseAsset('home-showcase/model-image.webp', modelImageVisual),
-  teamStudioVisual: resolveHomeShowcaseAsset('home-showcase/team-studio.webp', teamStudioVisual),
-  sceneCanvasVisual: resolveHomeShowcaseAsset('cli-showcase/scene-canvas.webp', sceneCanvasVisual),
   sceneImageVisual: resolveHomeShowcaseAsset('cli-showcase/scene-image.webp', sceneImageVisual),
-  sceneVideoVisual: resolveHomeShowcaseAsset('cli-showcase/scene-video.webp', sceneVideoVisual),
-  sceneVideoMp4: resolveHomeShowcaseAsset('cli-showcase/scene-video.mp4', sceneVideoMp4),
+  sceneImageMp4: resolveHomeShowcaseAsset('cli-showcase/scene-image.mp4', sceneImageMp4),
+  scenePlaygroundVisual: resolveHomeShowcaseAsset('cli-showcase/scene-playground.webp', scenePlaygroundVisual),
   sceneAudioVisual: resolveHomeShowcaseAsset('cli-showcase/scene-audio.webp', sceneAudioVisual),
 } as const
 
@@ -135,8 +135,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio',
     studioLabelZh: '在视频工坊试用',
     studioLabelEn: 'Open Video Studio',
-    poster: SERIES_MEDIA.caseAutoPoster,
-    video: SERIES_MEDIA.caseAutoVideo,
+    poster: SERIES_MEDIA.seedance26Poster,
+    video: SERIES_MEDIA.seedance26Video,
     accent: '#38bdf8',
     featuredOnHome: true,
     fallbackStartingPriceZh: '¥0.18 / s 起',
@@ -164,8 +164,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio',
     studioLabelZh: '在视频工坊试用',
     studioLabelEn: 'Open Video Studio',
-    poster: SERIES_MEDIA.caseComicPoster,
-    video: SERIES_MEDIA.caseComicVideo,
+    poster: SERIES_MEDIA.seedance25Poster,
+    video: SERIES_MEDIA.seedance25Video,
     accent: '#0ea5e9',
     featuredOnHome: false,
     fallbackStartingPriceZh: '¥0.18 / s 起',
@@ -193,8 +193,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio',
     studioLabelZh: '在视频工坊试用',
     studioLabelEn: 'Open Video Studio',
-    poster: SERIES_MEDIA.caseCinemaPoster,
-    video: SERIES_MEDIA.caseCinemaVideo,
+    poster: SERIES_MEDIA.klingPoster,
+    video: SERIES_MEDIA.klingVideo,
     accent: '#6366f1',
     featuredOnHome: true,
     fallbackStartingPriceZh: '按分辨率实付',
@@ -222,8 +222,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio',
     studioLabelZh: '在视频工坊试用',
     studioLabelEn: 'Open Video Studio',
-    poster: SERIES_MEDIA.sceneVideoVisual,
-    video: SERIES_MEDIA.sceneVideoMp4,
+    poster: SERIES_MEDIA.wanPoster,
+    video: SERIES_MEDIA.wanVideo,
     accent: '#8b5cf6',
     featuredOnHome: true,
     fallbackStartingPriceZh: '¥0.24 / s 起',
@@ -251,8 +251,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio',
     studioLabelZh: '在视频工坊试用',
     studioLabelEn: 'Open Video Studio',
-    poster: SERIES_MEDIA.caseProductPoster,
-    video: SERIES_MEDIA.caseProductVideo,
+    poster: SERIES_MEDIA.minimaxPoster,
+    video: SERIES_MEDIA.minimaxVideo,
     accent: '#ec4899',
     featuredOnHome: false,
     fallbackStartingPriceZh: '¥0.15 / s 起',
@@ -280,8 +280,8 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-studio?mode=digital_human',
     studioLabelZh: '进入数字人工坊',
     studioLabelEn: 'Open Digital Human',
-    poster: SERIES_MEDIA.caseDigitalHumanPoster,
-    video: SERIES_MEDIA.caseDigitalHumanVideo,
+    poster: SERIES_MEDIA.digitalHumanPoster,
+    video: SERIES_MEDIA.digitalHumanVideo,
     accent: '#14b8a6',
     featuredOnHome: true,
     fallbackStartingPriceZh: '¥0.12 / s 起',
@@ -309,8 +309,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/image-studio',
     studioLabelZh: '在生图工坊试用',
     studioLabelEn: 'Open Image Studio',
-    poster: SERIES_MEDIA.caseLuxuryPoster,
-    video: SERIES_MEDIA.caseLuxuryVideo,
+    poster: SERIES_MEDIA.gptImageVisual,
     accent: '#10b981',
     featuredOnHome: true,
     fallbackStartingPriceZh: '¥0.20 / 张',
@@ -365,6 +364,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioLabelZh: '在生图工坊试用',
     studioLabelEn: 'Open Image Studio',
     poster: SERIES_MEDIA.sceneImageVisual,
+    video: SERIES_MEDIA.sceneImageMp4,
     accent: '#f59e0b',
     featuredOnHome: false,
     fallbackStartingPriceZh: '¥0.10 / 张起',
@@ -391,7 +391,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/playground',
     studioLabelZh: '在 Playground 试用',
     studioLabelEn: 'Open Playground',
-    poster: SERIES_MEDIA.sceneCanvasVisual,
+    poster: SERIES_MEDIA.openaiGptVisual,
     accent: '#10b981',
     featuredOnHome: true,
     fallbackStartingPriceZh: '0.3× 按量',
@@ -418,7 +418,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/playground',
     studioLabelZh: '在 Playground 试用',
     studioLabelEn: 'Open Playground',
-    poster: SERIES_MEDIA.cliPipelineVisual,
+    poster: SERIES_MEDIA.claudeVisual,
     accent: '#f59e0b',
     featuredOnHome: false,
     fallbackStartingPriceZh: '1.5× 旗舰池',
@@ -445,7 +445,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/video-breakdown',
     studioLabelZh: '体验爆款拆解',
     studioLabelEn: 'Open Breakdown',
-    poster: SERIES_MEDIA.cliSecurityVisual,
+    poster: SERIES_MEDIA.geminiVisual,
     accent: '#3b82f6',
     featuredOnHome: false,
     fallbackStartingPriceZh: '按量实付',
@@ -499,7 +499,7 @@ export const MODEL_SERIES_TEMPLATES: ModelSeriesTemplate[] = [
     studioRoute: '/playground',
     studioLabelZh: '在 Playground 试用',
     studioLabelEn: 'Open Playground',
-    poster: SERIES_MEDIA.teamStudioVisual,
+    poster: SERIES_MEDIA.scenePlaygroundVisual,
     accent: '#06b6d4',
     featuredOnHome: false,
     fallbackStartingPriceZh: '0.3× 按量',

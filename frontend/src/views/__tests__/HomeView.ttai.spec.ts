@@ -2,6 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
+import {
+  FINAL_CTA_REEL,
+  HERO_AMBIENT_REEL,
+  HERO_SHOWCASE_CASES,
+  HOME_FEATURED_CASES,
+  HOME_PIPELINE_STAGES,
+  HOME_SECTION_VISUALS,
+} from '@/components/home/homeShowcaseData'
+import { HOME_CASE_LIBRARY_ITEMS } from '@/components/home/homeCaseLibraryData'
+import { MODEL_SERIES_TEMPLATES } from '@/features/model-catalog/series'
 import type { LibraryPublicPreview } from '@/api/library'
 import type { PublicModelCatalog } from '@/features/model-catalog/api'
 
@@ -395,5 +405,52 @@ describe('HomeView TTAI cinema redesign', () => {
     const cases = wrapper.get('[data-test="home-case-gallery"]')
     expect(cases.find('[data-test="home-case-card-case-comic-swordsman"]').exists()).toBe(true)
     expect(cases.find('[data-test="home-case-card-case-digital-presenter"]').exists()).toBe(true)
+  })
+
+  it('uses every homepage image and video asset strictly once with zero cross-section reuse', () => {
+    const posterUsage = new Map<string, string[]>()
+    const videoUsage = new Map<string, string[]>()
+
+    const record = (map: Map<string, string[]>, asset: string | undefined, slot: string) => {
+      if (!asset) return
+      const existing = map.get(asset) || []
+      existing.push(slot)
+      map.set(asset, existing)
+    }
+
+    record(posterUsage, HERO_AMBIENT_REEL.poster, 'hero.ambient')
+    record(videoUsage, HERO_AMBIENT_REEL.video, 'hero.ambient')
+    record(posterUsage, FINAL_CTA_REEL.poster, 'cta.ambient')
+    record(videoUsage, FINAL_CTA_REEL.video, 'cta.ambient')
+
+    for (const item of HERO_SHOWCASE_CASES) {
+      record(posterUsage, item.poster, `hero.tab.${item.id}`)
+      record(videoUsage, item.video, `hero.tab.${item.id}`)
+    }
+    for (const stage of HOME_PIPELINE_STAGES) {
+      record(posterUsage, stage.poster, `pipeline.${stage.id}`)
+      record(videoUsage, stage.video, `pipeline.${stage.id}`)
+    }
+    for (const series of MODEL_SERIES_TEMPLATES) {
+      record(posterUsage, series.poster, `series.${series.slug}`)
+      record(videoUsage, series.video, `series.${series.slug}`)
+    }
+    for (const item of HOME_FEATURED_CASES) {
+      record(posterUsage, item.poster, `cases.${item.id}`)
+      record(videoUsage, item.video, `cases.${item.id}`)
+    }
+    for (const item of HOME_CASE_LIBRARY_ITEMS) {
+      record(posterUsage, item.poster, `caseLibrary.${item.id}`)
+      record(videoUsage, item.videoUrl, `caseLibrary.${item.id}`)
+    }
+    record(posterUsage, HOME_SECTION_VISUALS.cliPipeline, 'cli.pipeline')
+    record(posterUsage, HOME_SECTION_VISUALS.cliSecurity, 'cli.security')
+    record(posterUsage, HOME_SECTION_VISUALS.teamStudio, 'team.studio')
+
+    const duplicatePosters = [...posterUsage.entries()].filter(([, slots]) => slots.length > 1)
+    const duplicateVideos = [...videoUsage.entries()].filter(([, slots]) => slots.length > 1)
+
+    expect(duplicatePosters).toEqual([])
+    expect(duplicateVideos).toEqual([])
   })
 })

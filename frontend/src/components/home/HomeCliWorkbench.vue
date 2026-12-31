@@ -22,13 +22,6 @@
 
       <!-- Unified Liquid-Glass CLI Workbench Stage (Matches Hero Glass DNA + Ambient Glow) -->
       <div class="tt-cli-stage mt-9">
-        <img
-          :src="cliBackdrop"
-          alt=""
-          aria-hidden="true"
-          decoding="async"
-          class="tt-cli-backdrop"
-        />
         <div class="tt-cli-aura" aria-hidden="true"></div>
 
         <div class="relative z-10">
@@ -171,7 +164,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { HERO_SHOWCASE_CASES, HOME_SECTION_VISUALS } from '@/components/home/homeShowcaseData'
+import { HOME_SECTION_VISUALS } from '@/components/home/homeShowcaseData'
 
 const props = defineProps<{
   isAuthenticated: boolean
@@ -185,7 +178,6 @@ const activeMode = ref<TerminalModeId>('director')
 const copied = ref(false)
 let copyTimer: number | undefined
 
-const cliBackdrop = HERO_SHOWCASE_CASES[3]?.poster || HERO_SHOWCASE_CASES[0].poster
 const ecosystemTools = ['Claude Code', 'Codex', 'Cursor', 'OpenClaw', 'Linux SSH', 'POST /v1', 'MCP']
 
 const cliEntryTo = computed(() =>
@@ -413,10 +405,6 @@ onBeforeUnmount(() => {
   box-shadow:
     0 24px 72px -32px rgba(0, 0, 0, 0.78),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.tt-cli-backdrop {
-  display: none;
 }
 
 .tt-cli-aura {

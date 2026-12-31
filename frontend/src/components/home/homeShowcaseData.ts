@@ -1,5 +1,21 @@
 import heroAmbientReel from '@/assets/home-showcase/hero-ambient-reel.mp4'
 import heroAmbientPoster from '@/assets/home-showcase/hero-ambient-poster.webp'
+import heroReelVideoMp4 from '@/assets/home-showcase/hero-reel-video.mp4'
+import heroReelVideoPoster from '@/assets/home-showcase/hero-reel-video-poster.webp'
+import heroReelComicMp4 from '@/assets/home-showcase/hero-reel-comic.mp4'
+import heroReelComicPoster from '@/assets/home-showcase/hero-reel-comic-poster.webp'
+import heroReelPresenterMp4 from '@/assets/home-showcase/hero-reel-presenter.mp4'
+import heroReelPresenterPoster from '@/assets/home-showcase/hero-reel-presenter-poster.webp'
+import heroReelCliMp4 from '@/assets/home-showcase/hero-reel-cli.mp4'
+import heroReelCliPoster from '@/assets/home-showcase/hero-reel-cli-poster.webp'
+import pipelineVideoMp4 from '@/assets/home-showcase/pipeline-video.mp4'
+import pipelineVideoPoster from '@/assets/home-showcase/pipeline-video-poster.webp'
+import pipelinePresenterMp4 from '@/assets/home-showcase/pipeline-presenter.mp4'
+import pipelinePresenterPoster from '@/assets/home-showcase/pipeline-presenter-poster.webp'
+import pipelineComicMp4 from '@/assets/home-showcase/pipeline-comic.mp4'
+import pipelineComicPoster from '@/assets/home-showcase/pipeline-comic-poster.webp'
+import ctaAmbientReelMp4 from '@/assets/home-showcase/cta-ambient-reel.mp4'
+import ctaAmbientReelPoster from '@/assets/home-showcase/cta-ambient-reel-poster.webp'
 import caseProductVideo from '@/assets/home-showcase/case-product.mp4'
 import caseProductPoster from '@/assets/home-showcase/case-product-poster.webp'
 import caseCinemaVideo from '@/assets/home-showcase/case-cinema.mp4'
@@ -53,14 +69,16 @@ export const HERO_AMBIENT_REEL = {
   video: resolveHomeShowcaseAsset('home-showcase/hero-ambient-reel.mp4', heroAmbientReel),
 }
 
+/** Dedicated closing CTA backdrop reel (distinct from ACT 1 hero ambient reel) */
+export const FINAL_CTA_REEL = {
+  poster: resolveHomeShowcaseAsset('home-showcase/cta-ambient-reel-poster.webp', ctaAmbientReelPoster),
+  video: resolveHomeShowcaseAsset('home-showcase/cta-ambient-reel.mp4', ctaAmbientReelMp4),
+}
+
 export const HOME_SECTION_VISUALS = {
   cliPipeline: resolveHomeShowcaseAsset('home-showcase/cli-pipeline.webp', cliPipelineVisual),
   cliSecurity: resolveHomeShowcaseAsset('home-showcase/cli-security.webp', cliSecurityVisual),
   teamStudio: resolveHomeShowcaseAsset('home-showcase/team-studio.webp', teamStudioVisual),
-  comicPoster: resolveHomeShowcaseAsset('home-showcase/case-comic-drama-poster.webp', caseComicPoster),
-  comicVideo: resolveHomeShowcaseAsset('home-showcase/case-comic-drama.mp4', caseComicVideo),
-  digitalHumanPoster: resolveHomeShowcaseAsset('home-showcase/case-digital-human-poster.webp', caseDigitalHumanPoster),
-  digitalHumanVideo: resolveHomeShowcaseAsset('home-showcase/case-digital-human.mp4', caseDigitalHumanVideo),
 }
 
 export interface HeroShowcaseCase {
@@ -95,8 +113,8 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
     ctaKey: 'home.ttai.scenes.video.cta',
     targetRoute: '/video-studio',
     seriesSlug: 'seedance-2-6',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-auto-poster.webp', caseAutoPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-auto.mp4', caseAutoVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/hero-reel-video-poster.webp', heroReelVideoPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/hero-reel-video.mp4', heroReelVideoMp4),
   },
   {
     id: 'cinema',
@@ -109,8 +127,8 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
     ctaKey: 'home.ttai.scenes.canvas.cta',
     targetRoute: '/creative-canvas',
     seriesSlug: 'seedance-2-5',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-comic-drama-poster.webp', caseComicPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-comic-drama.mp4', caseComicVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/hero-reel-comic-poster.webp', heroReelComicPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/hero-reel-comic.mp4', heroReelComicMp4),
   },
   {
     id: 'luxury',
@@ -123,8 +141,8 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
     ctaKey: 'home.ttai.scenes.image.cta',
     targetRoute: '/video-studio?mode=digital_human',
     seriesSlug: 'digital-human',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-digital-human-poster.webp', caseDigitalHumanPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-digital-human.mp4', caseDigitalHumanVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/hero-reel-presenter-poster.webp', heroReelPresenterPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/hero-reel-presenter.mp4', heroReelPresenterMp4),
   },
   {
     id: 'auto',
@@ -137,8 +155,8 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
     ctaKey: 'home.ttai.scenes.cli.cta',
     targetRoute: '/settings/cli',
     seriesSlug: 'openai-gpt',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-luxury-poster.webp', caseLuxuryPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-luxury.mp4', caseLuxuryVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/hero-reel-cli-poster.webp', heroReelCliPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/hero-reel-cli.mp4', heroReelCliMp4),
     cliSnippet: 'ttapi director run --storyboard ./episode-01.md --model seedance-2.6 --export ./final.mp4',
   },
 ]
@@ -206,8 +224,8 @@ export const HOME_PIPELINE_STAGES: PipelineStageItem[] = [
     flowChainKey: 'home.ttai.pipeline.s3.chain',
     ctaKey: 'home.ttai.pipeline.s3.cta',
     targetRoute: '/video-studio',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-auto-poster.webp', caseAutoPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-auto.mp4', caseAutoVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/pipeline-video-poster.webp', pipelineVideoPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/pipeline-video.mp4', pipelineVideoMp4),
     seriesLinks: [
       { slug: 'seedance-2-6', label: 'Seedance 2.6' },
       { slug: 'kling', label: '可灵 4.5' },
@@ -224,8 +242,8 @@ export const HOME_PIPELINE_STAGES: PipelineStageItem[] = [
     flowChainKey: 'home.ttai.pipeline.s4.chain',
     ctaKey: 'home.ttai.pipeline.s4.cta',
     targetRoute: '/video-studio?mode=digital_human',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-digital-human-poster.webp', caseDigitalHumanPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-digital-human.mp4', caseDigitalHumanVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/pipeline-presenter-poster.webp', pipelinePresenterPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/pipeline-presenter.mp4', pipelinePresenterMp4),
     seriesLinks: [
       { slug: 'digital-human', label: '五档数字人' },
       { slug: 'audio-suite', label: '音色克隆 · Suno V6.1' },
@@ -241,8 +259,8 @@ export const HOME_PIPELINE_STAGES: PipelineStageItem[] = [
     flowChainKey: 'home.ttai.pipeline.s5.chain',
     ctaKey: 'home.ttai.pipeline.s5.cta',
     targetRoute: '/assets',
-    poster: resolveHomeShowcaseAsset('home-showcase/case-comic-drama-poster.webp', caseComicPoster),
-    video: resolveHomeShowcaseAsset('home-showcase/case-comic-drama.mp4', caseComicVideo),
+    poster: resolveHomeShowcaseAsset('home-showcase/pipeline-comic-poster.webp', pipelineComicPoster),
+    video: resolveHomeShowcaseAsset('home-showcase/pipeline-comic.mp4', pipelineComicMp4),
     seriesLinks: [
       { slug: 'seedance-2-6', label: 'Seedance 2.6' },
       { slug: 'seedance-2-5', label: 'Seedance 2.5' },

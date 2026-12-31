@@ -362,7 +362,7 @@
     <section class="tt-cta-section">
       <div class="tt-cta-bg" aria-hidden="true">
         <img
-          :src="HERO_AMBIENT_REEL.poster"
+          :src="FINAL_CTA_REEL.poster"
           alt=""
           loading="lazy"
           decoding="async"
@@ -370,8 +370,8 @@
         />
         <video
           v-if="allowVideoPlayback"
-          :src="HERO_AMBIENT_REEL.video"
-          :poster="HERO_AMBIENT_REEL.poster"
+          :src="FINAL_CTA_REEL.video"
+          :poster="FINAL_CTA_REEL.poster"
           autoplay
           muted
           loop
@@ -463,6 +463,7 @@ import HomeCaseLibrary from '@/components/home/HomeCaseLibrary.vue'
 import HomeCliWorkbench from '@/components/home/HomeCliWorkbench.vue'
 import HomeTeamShowcase from '@/components/home/HomeTeamShowcase.vue'
 import {
+  FINAL_CTA_REEL,
   HERO_AMBIENT_REEL,
   HERO_SHOWCASE_CASES,
   type HeroSceneId,
