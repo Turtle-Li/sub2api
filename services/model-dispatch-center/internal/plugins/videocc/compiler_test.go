@@ -95,7 +95,7 @@ func TestT01T02T03FamilyPolicy(t *testing.T) {
 	for _, tt := range []struct {
 		id, label string
 		frames    bool
-	}{{"seedance-2.7", "Seedance 2.7", true}, {"seedance-2.7-flash", "Seedance 2.7 Flash", true}, {"seedance-2.7-portrait", "Seedance 2.7 人像版", true}, {"kling-5.0", "可灵 5.0", true}, {"kling-5.0-ref", "可灵 5.0 多图参考版", false}} {
+	}{{"seedance-2.7", "Seedance 2.7", true}, {"seedance-2.7-flash", "Seedance 2.7 Flash", true}, {"seedance-2.7-portrait", "Seedance 2.7 Portrait（人像免审）", true}, {"kling-5.0", "可灵 5.0", true}, {"kling-5.0-ref", "可灵 5.0 多图参考版", false}} {
 		t.Run(tt.id, func(t *testing.T) {
 			family, _, _ := strings.Cut(tt.id, "-")
 			m := Spec{ID: tt.id, Family: family, Adapter: adapter(family), Status: "active", Min: 4, Max: 15, Images: 6, Audios: 3, Videos: 2, Combined: true, Res: []string{"720p"}}
@@ -141,8 +141,34 @@ func TestT01T02T03FamilyPolicy(t *testing.T) {
 	}
 	jm := Spec{ID: "seedance-2.6-jm", Family: "seedance", Adapter: "cc_seedance_v1", Min: 4, Max: 30, Res: []string{"720p"}}
 	metadata(&jm)
-	if jm.Label != "Seedance 2.6 即梦版" {
+	if jm.Label != "Seedance 2.6" {
 		t.Fatalf("unexpected jm label: %s", jm.Label)
+	}
+	pro26 := Spec{ID: "seedance-2.6", Family: "seedance", Adapter: "cc_seedance_v1", Min: 5, Max: 30, Res: []string{"720p"}}
+	metadata(&pro26)
+	if pro26.Label != "Seedance 2.6 Pro" {
+		t.Fatalf("unexpected 2.6 label: %s", pro26.Label)
+	}
+	flashNV := Spec{ID: "seedance-2.5-flash-nv", Family: "seedance", Adapter: "cc_seedance_v1", Min: 5, Max: 30, Res: []string{"480p"}}
+	metadata(&flashNV)
+	if flashNV.Label != "Seedance 2.5 Flash Lite" {
+		t.Fatalf("unexpected flash-nv label: %s", flashNV.Label)
+	}
+	// Legacy auto-generated labels are upgraded cleanly without overwriting custom labels.
+	legacyJM := Spec{ID: "seedance-2.6-jm", Family: "seedance", Adapter: "cc_seedance_v1", Label: "Seedance 2.6 即梦版", Min: 4, Max: 30, Res: []string{"720p"}}
+	metadata(&legacyJM)
+	if legacyJM.Label != "Seedance 2.6" {
+		t.Fatalf("expected legacy jm label upgrade, got: %s", legacyJM.Label)
+	}
+	legacyNV := Spec{ID: "seedance-2.5-flash-nv", Family: "seedance", Adapter: "cc_seedance_v1", Label: "Seedance 2.5 flash-nv", Min: 5, Max: 30, Res: []string{"480p"}}
+	metadata(&legacyNV)
+	if legacyNV.Label != "Seedance 2.5 Flash Lite" {
+		t.Fatalf("expected legacy flash-nv label upgrade, got: %s", legacyNV.Label)
+	}
+	custom26 := Spec{ID: "seedance-2.6", Family: "seedance", Adapter: "cc_seedance_v1", Label: "自定义旗舰名", Min: 5, Max: 30, Res: []string{"720p"}}
+	metadata(&custom26)
+	if custom26.Label != "自定义旗舰名" {
+		t.Fatalf("custom label must be preserved, got: %s", custom26.Label)
 	}
 }
 

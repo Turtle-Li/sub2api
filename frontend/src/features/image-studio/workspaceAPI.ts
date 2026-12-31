@@ -136,10 +136,23 @@ export function workspaceAPI(keys: readonly number[], signal: AbortSignal, acces
     async items(job: BatchImageJob, cursor = 0) { return owned(job).items(job, cursor) },
     async refreshPending(tasks: StudioTask[]) {
       const updates: StudioTask[] = []
+      let attempted = 0
+      let succeeded = 0
+      let lastError: unknown = null
       for (const [key, client] of clients) {
+        if (signal.aborted) break
         const selected = tasks.filter(task => owners.get(task.job.id) === key)
-        if (selected.length) updates.push(...await client.refreshPending(selected))
+        if (!selected.length) continue
+        attempted++
+        try {
+          updates.push(...await client.refreshPending(selected))
+          succeeded++
+        } catch (error) {
+          if (signal.aborted) throw error
+          lastError = error
+        }
       }
+      if (attempted > 0 && succeeded === 0 && lastError !== null) throw lastError
       return updates
     },
     async submit(body: BatchImageSubmitRequest, idempotencyKey: string) {

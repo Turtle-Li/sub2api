@@ -178,7 +178,15 @@
               <span v-if="model" class="mp-trigger-price" :title="triggerPriceSub">
                 <span class="mp-trigger-price-main">
                   <strong>{{ triggerUnitRate === null ? '—' : formatPoints(triggerUnitRate) }}</strong>
-                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) || isPerRequestVideoModel(model) ? '点/次' : triggerBaseAndStep ? '点起' : '点/秒' }}</span>
+                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) || isPerRequestVideoModel(model) ? '点/次' : triggerIsBasePlusStep ? '点起' : '点/秒' }}</span>
+                </span>
+                <span
+                  v-if="triggerPriceTierLine"
+                  class="mp-trigger-price-tier"
+                  :class="{ 'is-ramp': activeQuoteCurve?.kind === 'hybrid_ramp' }"
+                  data-test="vs-trigger-price-tier"
+                >
+                  {{ triggerPriceTierLine }}
                 </span>
               </span>
               <svg class="vs-model-trigger-chevron mp-trigger-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
@@ -205,6 +213,16 @@
                 >+</button>
               </div>
             </span>
+            <div
+              v-if="durationTierSummary"
+              class="vs-pricing-tier-bar"
+              :class="{ 'is-ramp': durationTierSummary.isRamp, 'is-active-discount': durationTierSummary.discountActive }"
+              data-test="vs-pricing-tier-bar"
+            >
+              <span class="vs-tier-badge">{{ durationTierSummary.badge }}</span>
+              <span class="vs-tier-formula">{{ durationTierSummary.formula }}</span>
+              <span v-if="durationTierSummary.effectiveUnit" class="vs-tier-effective">{{ durationTierSummary.effectiveUnit }}</span>
+            </div>
             <div class="vs-slider-box" :class="{ 'is-dragging': sliderActive }">
               <div class="vs-slider-shell" :style="{ '--vs-progress': `${durationProgress}%`, '--vs-progress-ratio': String(durationProgress / 100) }">
                 <div class="vs-slider-bubble" aria-hidden="true">{{ seconds }}s</div>
@@ -216,7 +234,7 @@
                     v-for="mark in durationMarks"
                     :key="mark.value"
                     class="vs-slider-dot"
-                    :class="{ 'is-passed': seconds >= mark.value }"
+                    :class="{ 'is-passed': seconds >= mark.value, 'is-switch': mark.isSwitch }"
                     :style="{ left: `${mark.pct}%` }"
                   />
                 </div>
@@ -234,16 +252,19 @@
                   @blur="sliderActive = false"
                 />
               </div>
-              <div class="vs-slider-scale" aria-hidden="true">
+              <div class="vs-slider-scale" :class="{ 'has-prices': showDurationScalePrices }" aria-hidden="true">
                 <button
                   v-for="mark in durationMarks"
                   :key="mark.value"
                   type="button"
                   tabindex="-1"
                   class="vs-scale-mark"
-                  :class="{ 'is-active': seconds === mark.value }"
+                  :class="{ 'is-active': seconds === mark.value, 'is-switch': mark.isSwitch }"
                   @click="seconds = mark.value"
-                >{{ mark.value }}s</button>
+                >
+                  <span class="vs-scale-sec">{{ mark.value }}s<em v-if="mark.isSwitch" class="vs-scale-tag">省</em></span>
+                  <span v-if="showDurationScalePrices && mark.amount !== null" class="vs-scale-price">{{ formatPoints(mark.amount) }}点</span>
+                </button>
               </div>
             </div>
             <p v-if="durationNarrowedHint" class="vs-hint" role="note" data-test="vs-duration-narrowed-hint">
@@ -501,6 +522,7 @@ import DigitalHumanComposerSection from './DigitalHumanComposerSection.vue'
 import { canonicalDigitalHumanId, digitalHumanPricing, isNativeLongClipModel } from './digitalHumanPolicy'
 import { digitalHumanDefaultSize, resolveDigitalHumanCropMode, sortDigitalHumanModels } from './digitalHumanAudio'
 import {
+  analyzeVideoQuoteCurve,
   firstPricedSizeForModel,
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
@@ -689,6 +711,16 @@ const priceHint = computed(() => {
     return `按驱动音频向上取整计费（${m.min_seconds || 5}–${maxSec} 秒；${rule}），生成成功后按确认总价结算。确认失败后退回冻结额度，待核实期间请勿重复提交。`
   }
   if (isCCVideoModel(m)) {
+    const cur = parsedSizes.value.find(item => item.raw === size.value)
+    const tierPrefix = cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} ` : ''
+    const curve = activeQuoteCurve.value
+    if (curve?.kind === 'base_plus_second') {
+      const stepPart = curve.stepAmount !== null ? `，超出每秒 +${formatPoints(curve.stepAmount)} 点` : ''
+      return `${tierPrefix}阶梯计费：${curve.minSeconds} 秒起步 ${formatPoints(curve.baseAmount)} 点${stepPart}（越长单秒越划算），生成成功后按提交前确认的总价结算；失败自动退还冻结。`
+    }
+    if (curve?.kind === 'hybrid_ramp') {
+      return `${tierPrefix}分段阶梯：≤${curve.switchAtSeconds - 1} 秒按 ${formatPoints(curve.shortPerSecond)} 点/秒，≥${curve.switchAtSeconds} 秒起享长片优惠（${curve.switchAtSeconds} 秒 ${formatPoints(curve.switchAmount)} 点，后续每秒仅 +${formatPoints(curve.longStepAmount)} 点），生成成功后按确认总价结算；失败自动退还冻结。`
+    }
     if (isBasePlusSecondVideoModel(m)) {
       return '起步价含最短时长、超出按续秒加价（越长单秒越划算），生成成功后按提交前确认的总价结算；失败自动退还冻结。'
     }
@@ -847,17 +879,72 @@ const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.defau
 const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value, refVideo = hasReferenceVideo.value) =>
   videoQuoteAmount(m, selectedSize, s, refVideo)
 const amount = computed(() => catalogVerified.value && enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
+const activeQuoteCurve = computed(() => {
+  const m = model.value
+  if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
+  return analyzeVideoQuoteCurve(m, size.value, hasReferenceVideo.value)
+})
 const triggerBaseAndStep = computed(() => {
   const m = model.value
   if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value || !isBasePlusSecondVideoModel(m)) return null
   return videoQuoteBaseAndStep(m, size.value, hasReferenceVideo.value)
 })
+const triggerIsBasePlusStep = computed(() => Boolean(activeQuoteCurve.value?.kind === 'base_plus_second' || triggerBaseAndStep.value))
 const triggerUnitRate = computed(() => {
   const m = model.value
   if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
+  const curve = activeQuoteCurve.value
+  if (curve?.kind === 'base_plus_second') return curve.baseAmount
+  if (curve?.kind === 'hybrid_ramp') return curve.shortPerSecond
+  if (curve?.kind === 'per_request') return curve.amount
   if (triggerBaseAndStep.value) return triggerBaseAndStep.value.baseAmount
   return videoQuoteUnitRate(m, size.value, isAutomatic(m) ? m.default_seconds : seconds.value, hasReferenceVideo.value)
 })
+const triggerPriceTierLine = computed(() => {
+  const curve = activeQuoteCurve.value
+  if (!curve) return ''
+  if (curve.kind === 'base_plus_second') {
+    return curve.stepAmount !== null
+      ? `含${curve.minSeconds}s · +${formatPoints(curve.stepAmount)}/s`
+      : `含${curve.minSeconds}s起步`
+  }
+  if (curve.kind === 'hybrid_ramp') {
+    return `≥${curve.switchAtSeconds}s起 +${formatPoints(curve.longStepAmount)}/s`
+  }
+  return ''
+})
+const durationTierSummary = computed(() => {
+  const curve = activeQuoteCurve.value
+  if (!curve) return null
+  if (curve.kind === 'base_plus_second') {
+    const stepText = curve.stepAmount !== null ? `，续秒 +${formatPoints(curve.stepAmount)}/秒` : ''
+    const effective = amount.value !== null && seconds.value > 0
+      ? `折合 ${formatPoints(Number((amount.value / seconds.value).toFixed(3)))}/秒`
+      : ''
+    return {
+      isRamp: false,
+      discountActive: false,
+      badge: '阶梯价',
+      formula: `${curve.minSeconds}s 起步 ${formatPoints(curve.baseAmount)} 点${stepText}`,
+      effectiveUnit: effective,
+    }
+  }
+  if (curve.kind === 'hybrid_ramp') {
+    const discountActive = seconds.value >= curve.switchAtSeconds
+    const effective = discountActive && amount.value !== null && seconds.value > 0
+      ? `折合 ${formatPoints(Number((amount.value / seconds.value).toFixed(3)))}/秒`
+      : ''
+    return {
+      isRamp: true,
+      discountActive,
+      badge: discountActive ? '已享长片价' : '长片优惠',
+      formula: `≤${curve.switchAtSeconds - 1}s ${formatPoints(curve.shortPerSecond)}/秒 · ≥${curve.switchAtSeconds}s起续秒 +${formatPoints(curve.longStepAmount)}/秒`,
+      effectiveUnit: effective,
+    }
+  }
+  return null
+})
+const showDurationScalePrices = computed(() => Boolean(durationTierSummary.value))
 const triggerPriceSub = computed(() => {
   const m = model.value
   if (!m) return ''
@@ -867,9 +954,17 @@ const triggerPriceSub = computed(() => {
   if (isAutomatic(m)) return '按次计费'
   if (isPerRequestVideoModel(m)) return '按次计费（4–30s 同价）'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
+  const tierPrefix = cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} · ` : ''
+  const curve = activeQuoteCurve.value
+  if (curve?.kind === 'base_plus_second') {
+    const stepText = curve.stepAmount !== null ? ` + 续秒 ${formatPoints(curve.stepAmount)} 点/秒` : ''
+    return `${tierPrefix}起步 ${formatPoints(curve.baseAmount)} 点（含 ${curve.minSeconds} 秒）${stepText}`
+  }
+  if (curve?.kind === 'hybrid_ramp') {
+    return `${tierPrefix}≤${curve.switchAtSeconds - 1}秒 ${formatPoints(curve.shortPerSecond)}点/秒 · ≥${curve.switchAtSeconds}秒起续秒 +${formatPoints(curve.longStepAmount)}点/秒`
+  }
   if (triggerBaseAndStep.value) {
     const pair = triggerBaseAndStep.value
-    const tierPrefix = cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} · ` : ''
     const stepText = pair.stepAmount !== null ? ` + 续秒 ${formatPoints(pair.stepAmount)} 点/秒` : ''
     return `${tierPrefix}起步 ${formatPoints(pair.baseAmount)} 点（含 ${pair.minSeconds} 秒）${stepText}`
   }
@@ -936,16 +1031,38 @@ const durationProgress = computed(() => {
 })
 const durationMarks = computed(() => {
   const b = activeBounds.value
-  if (!b) return [] as Array<{ value: number; pct: number }>
+  if (!b) return [] as Array<{ value: number; pct: number; amount: number | null; isSwitch: boolean }>
   const span = Math.max(1, b.max - b.min)
   const mid = Math.round((b.min + b.max) / 2)
-  const raw = b.max >= 40
-    ? [b.min, 15, 30, b.max]
-    : b.max >= 20
-      ? [b.min, Math.min(10, mid), mid, b.max]
-      : [b.min, mid, b.max]
+  const curve = activeQuoteCurve.value
+  const switchSec = curve?.kind === 'hybrid_ramp' && curve.switchAtSeconds > b.min && curve.switchAtSeconds < b.max
+    ? curve.switchAtSeconds
+    : null
+  let raw: number[]
+  if (switchSec !== null) {
+    raw = [b.min, switchSec, b.max]
+    const leftGap = switchSec - b.min
+    const rightGap = b.max - switchSec
+    if (leftGap >= rightGap && leftGap >= 8) {
+      raw.push(Math.round((b.min + switchSec) / 2))
+    } else if (rightGap > leftGap && rightGap >= 8) {
+      raw.push(Math.round((switchSec + b.max) / 2))
+    }
+  } else {
+    raw = b.max >= 40
+      ? [b.min, 15, 30, b.max]
+      : b.max >= 20
+        ? [b.min, Math.min(10, mid), mid, b.max]
+        : [b.min, mid, b.max]
+  }
   const unique = [...new Set(raw.filter(n => n >= b.min && n <= b.max))].sort((a, z) => a - z)
-  return unique.map(value => ({ value, pct: ((value - b.min) / span) * 100 }))
+  const verified = catalogVerified.value && enabled.value && eligible.value && !catalogError.value
+  return unique.map(value => ({
+    value,
+    pct: ((value - b.min) / span) * 100,
+    amount: verified ? quoteAmount(model.value, value) : null,
+    isSwitch: switchSec !== null && value === switchSec,
+  }))
 })
 function stepDuration(delta: number) {
   const b = activeBounds.value
@@ -2163,22 +2280,82 @@ defineExpose({ open, close, useExample, applyLibraryPrompt, applyCharacterHandof
   background: #ffffff;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.24);
 }
+.vs-pricing-tier-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--vs-line);
+  border-radius: 10px;
+  background: var(--vs-field);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.vs-pricing-tier-bar.is-ramp {
+  border-color: rgba(16, 185, 129, 0.24);
+  background: rgba(16, 185, 129, 0.06);
+}
+.vs-pricing-tier-bar.is-ramp.is-active-discount {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.11);
+}
+.vs-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+  font-size: 0.65rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.vs-pricing-tier-bar.is-ramp .vs-tier-badge {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+}
+.dark .vs-pricing-tier-bar.is-ramp .vs-tier-badge {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+.vs-tier-formula {
+  color: var(--vs-ink);
+  font-weight: 600;
+}
+.vs-tier-effective {
+  margin-left: auto;
+  color: var(--vs-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vs-slider-dot.is-switch {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
 .vs-slider-scale {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
 }
 .vs-scale-mark {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
   min-height: 20px;
-  padding: 0 5px;
+  padding: 2px 5px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--vs-muted);
   font-size: 0.6875rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1.2;
   cursor: pointer;
   transition: color 0.14s ease, background-color 0.14s ease;
 }
@@ -2189,6 +2366,42 @@ defineExpose({ open, close, useExample, applyLibraryPrompt, applyCharacterHandof
 .vs-scale-mark.is-active {
   color: var(--vs-accent);
   font-weight: 750;
+  background: var(--vs-soft);
+}
+.vs-scale-sec {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.vs-scale-tag {
+  font-style: normal;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+  font-size: 0.58rem;
+  font-weight: 750;
+  line-height: 1.3;
+}
+.dark .vs-scale-tag {
+  background: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+}
+.vs-scale-price {
+  font-size: 0.625rem;
+  font-weight: 550;
+  color: var(--vs-muted);
+  opacity: 0.9;
+}
+.vs-scale-mark.is-active .vs-scale-price {
+  color: var(--vs-accent);
+  opacity: 1;
+}
+.vs-scale-mark.is-switch .vs-scale-price {
+  color: #047857;
+}
+.dark .vs-scale-mark.is-switch .vs-scale-price {
+  color: #6ee7b7;
 }
 
 /* 2-Column Resolution + Aspect Ratio LiquidSelect Row */

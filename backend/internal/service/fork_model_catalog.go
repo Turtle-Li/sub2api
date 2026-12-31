@@ -1644,10 +1644,10 @@ func formatCatalogVideoLabel(id, guideLabel, studioLabel string) string {
 		return "通义万相 3.0 Prime"
 	}
 	if strings.TrimSpace(guideLabel) != "" {
-		return guideLabel
+		return normalizeCCVideoDisplayLabel(id, guideLabel)
 	}
 	if strings.TrimSpace(studioLabel) != "" {
-		return studioLabel
+		return normalizeCCVideoDisplayLabel(id, studioLabel)
 	}
-	return formatChatModelLabel(id)
+	return normalizeCCVideoDisplayLabel(id, formatChatModelLabel(id))
 }

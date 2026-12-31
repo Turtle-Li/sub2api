@@ -127,42 +127,42 @@ export default {
       },
       pipeline: {
         eyebrow: 'END-TO-END WORKFLOW · 全流程打通',
-        title: '不止接口聚合，是一条完整打通的 AI 制片管线',
+        title: '不止接口聚合\n完整打通 AI 制片管线',
         desc: '从爆款拆解、角色定妆、多模型生图出片到音色配乐与自动化漫剧，节点间数据直通。',
         trackAria: '切换全流程制片阶段',
         evolving: '演进中',
         upcomingNote: '全自动漫剧流水线测试演进中',
         s1: {
           short: '爆款拆解',
-          title: '导入参考短片，秒级拆解逐镜脚本与钩子',
+          title: '参考短片秒级拆解 还原逐镜脚本与钩子',
           tagline: '自动提炼开场 3 秒结构、镜头景别与运镜提示词，一键送入无限画布或 CLI 复刻。',
           chain: '参考原片 → 逐镜拆解 → 可编辑分镜脚本',
           cta: '进入爆款拆解'
         },
         s2: {
           short: '画布 & 定妆',
-          title: '无限画布多节点编排，锁定角色三视图与画风',
+          title: '无限画布多节点编排 锁定角色三视图与画风',
           tagline: 'GPT Image、Gemini Image 与 Seedream 同台出图，角色卡跨镜头保持外貌与服装一致。',
           chain: '分镜脚本 → 角色定妆图 → 一致性首尾帧',
           cta: '打开无限画布'
         },
         s3: {
           short: '影视视频',
-          title: '多引擎影视视频协同，480p 试片到 4K 正片直出',
+          title: '多引擎视频协同 480p 试片到 4K 成片直出',
           tagline: 'Seedance 2.6、可灵 4.5 与通义万相 3.0 按需调度，精准绑定首尾帧与物理运镜。',
           chain: '定妆关键帧 → 动态视频渲染 → 1080p/4K 成片',
           cta: '进入视频工坊'
         },
         s4: {
           short: '数字人 & 声乐',
-          title: '五档数字人精准对口型，配齐克隆音色与原创 BGM',
+          title: '五档数字人精准对口型 配齐克隆声纹与配乐',
           tagline: '¥0.50 复刻专属声线、5–180 秒棚拍级口播直出，再由 Suno V6.1 一键配原创配乐。',
           chain: '克隆音色 → TTS 念白 → 数字人 + Suno BGM',
           cta: '进入数字人工坊'
         },
         s5: {
           short: '漫剧 & CLI',
-          title: '全自动 AI 漫剧流水线 & TTAPI CLI 批量渲染',
+          title: '全自动 AI 漫剧流水线 与 CLI 批量渲染',
           tagline: '角色卡与固定声纹驱动整集漫剧全自动生产（内测演进中），并已开放 CLI 脚本批产。',
           chain: '剧本 → 角色锁定 → 多镜成片 → 全自动混音导出',
           cta: '查看角色与资产库'
@@ -171,7 +171,7 @@ export default {
       seriesGallery: {
         eyebrow: 'MODEL SERIES · 旗舰模型系列',
         title: '旗舰模型系列与实时定价',
-        desc: '点击任意系列卡片进入独立详情页，实时试算 480p–4K / 1K–4K 单价并一键复制模型 ID。',
+        desc: '点开任意系列即可实时试算 480p–4K / 1K–4K 价格，并一键复制模型 ID。',
         filterAria: '按模态筛选模型系列',
         tabs: {
           featured: '精选旗舰',
@@ -184,8 +184,8 @@ export default {
       },
       cases: {
         eyebrow: 'SHOWREEL CASES · 全流程作品展映',
-        title: '用真实流动的画面说话，持续扩充全流程案例',
-        desc: '每个成片都标明背后打通的模型链条，点击模型标签直达该系列详情页。',
+        title: '用真实画面说话\n持续扩充全流程案例',
+        desc: '每支成片均标注完整模型链路，点击模型标签直达对应系列与定价。',
         upcomingPill: '漫剧全自动化 · 即将上线',
         trySimilar: '创作同款',
         comic: {
@@ -216,7 +216,7 @@ export default {
       caseLibrary: {
         eyebrow: 'GALLERY · 精选作品画廊',
         title: '真实生成案例',
-        desc: '覆盖 AI 漫剧、真人短剧、商业电商与自媒体创意，均由平台模型原生直出并附带音轨，点击任意作品即可播放并复刻同款脚本。',
+        desc: '覆盖 AI 漫剧、真人短剧、商业电商与自媒体创意，均由平台模型原生直出带音轨，点击即可播放并复刻同款脚本。',
         filterAria: '按题材筛选首页真实生成案例',
         tabs: {
           all: '全部',
@@ -224,7 +224,7 @@ export default {
           commerce: '商业 · 电商',
           social: '自媒体'
         },
-        enterGallery: '进入画廊，探索更多',
+        enterGallery: '进入画廊 探索更多',
         previewing: '预览中',
         closeModal: '关闭案例预览',
         specResolution: '分辨率',
@@ -261,9 +261,9 @@ export default {
         ambientReelTag: 'LIVE SHOWREEL · 全模态电影展映',
         reelSwitcherLabel: '切换实时片源',
         backToShowreel: '返回综合展映',
-        titleLine1: '从剧本到成片，',
+        titleLine1: '从剧本到成片',
         titleLine2: '全流程 AI 影像引擎',
-        subtitle: '打通大模型、多模型生图、Seedance 影视视频、五档数字人与音色配乐——同一套余额，网页直出与 /v1 网关无缝协同。',
+        subtitle: '聚合大模型、多模型生图、Seedance 影视视频、五档数字人与音色配乐，同一套余额，网页直出与 /v1 网关无缝协同。',
         primaryCta: '立即开始创作',
         modelsCta: '探索模型系列',
         rateVideo: 'Seedance 2.6 · ¥0.18/s 起',
@@ -359,8 +359,8 @@ export default {
       },
       cli: {
         eyebrow: '核心特色 · TTAPI CLI 全聚合终端工作台',
-        title: '把全站创作与开发能力装进你的 AI Agent',
-        desc: '告别在多个网页间反复上传素材与切账号。复制一句话发给 Claude Code、Codex、Cursor 或 OpenClaw，即可经 TTAPI CLI 直读本机文件、实时同步全站模型与单价、先报价确认再批量出片，并无缝打通标准 /v1 网关与团队公账。',
+        title: '全站创作与开发能力\n装进你的 AI Agent',
+        desc: '告别多网页反复上传素材与切账号。复制一句指令发给 Claude Code、Codex、Cursor 或 OpenClaw，即可直读本机素材、实时报价并批量出片，同时兼容 /v1 网关与团队公账。',
         ecosystemLabel: '原生兼容：',
         primaryCta: '前往 AI CLI 配置',
         secondaryCta: 'API 密钥与 MCP',
@@ -375,7 +375,7 @@ export default {
           s1Desc: '在 AI CLI 页一键复制引导指令发给 Claude Code、Codex 或 Cursor，Agent 自动完成 ttapi 安装、升级与最新模型目录加载。',
           s2Title: '浏览器或 Linux 短码安全授权',
           s2Desc: '本机终端自动走回环回调一次确认；Linux 与远程服务器支持 RFC 8628 10 位人工核对短码，杜绝钓鱼且免存明文 Key。',
-          s3Title: '直读本机素材，先报价确认再成片',
+          s3Title: '直读本机素材 先报价确认再成片',
           s3Desc: '直接读取本地参考图、分镜稿与声纹样本；执行前自动拉取实时单价清单，确认后再从个人或团队公账扣费。'
         },
         tabs: {
@@ -442,7 +442,7 @@ export default {
       team: {
         eyebrow: '团队工作区 · 多维成本治理',
         title: '团队公账协作 成本清晰可控',
-        desc: '专为 AI 研发小组、内容工作室与企业团队打造。一个团队工作区统一承载公账余额、成员配额、API/CLI 统付、对公发票与共享声纹资产。',
+        desc: '专为 AI 研发小组、内容工作室与企业团队打造，在一个工作区统一管理公账余额、成员配额、API/CLI 统付、对公发票与共享声纹。',
         primaryCta: '进入团队工作区',
         secondaryCta: '用邀请码加入团队',
         features: {

@@ -44,6 +44,7 @@ export default {
     perMillionCharsUnit: '/百万字',
     basePlusPrefix: '起步 {seconds}s',
     hybridRampSuffix: '长片阶梯 {base} + {step}/秒',
+    hybridRampSwitchSuffix: '≥{seconds}s 起续秒 +{step}/秒',
     exampleLabel: '实付参考',
     exampleVideo: '{resolution} · {seconds}s',
     exampleImage: '{size} · {count} 张',

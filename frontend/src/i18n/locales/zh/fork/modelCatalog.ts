@@ -77,6 +77,7 @@ export default {
     perVideo: '/条',
     basePlusFormula: '{seconds}s 起步 {base}，超出 +{step}/秒',
     hybridRampHint: '长片阶梯 {base} + {step}/秒',
+    hybridRampSwitchHint: '≥{seconds}s 起续秒 +{step}/秒',
     durationRange: '{min}-{max} 秒',
     supportsAudio: '音画同步',
     supportsFrames: '首尾帧',

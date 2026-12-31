@@ -195,7 +195,7 @@ func enrichCapabilityModelGuideAt(kind MediaStudioKind, m *CreativeCapabilityMod
 			}
 		case CCVideoPortraitModel:
 			g = capabilityModelGuide{
-				Label:   "Seedance 2.5（真人人脸免审）",
+				Label:   "Seedance 2.5 Portrait（人像免审）",
 				Tags:    []string{"真人不卡脸", "音画同步", "5-30秒"},
 				BestFor: "上传真人照片/人脸参考不易触发风控拦截，适合口播、实拍人像与多镜头人物一致性（480P/720P）",
 			}
@@ -303,9 +303,12 @@ func enrichCapabilityModelGuideAt(kind MediaStudioKind, m *CreativeCapabilityMod
 	}
 	if kind == MediaStudioVideo && registry != nil {
 		if spec, ok := registry.models[id]; ok {
-			g.Label = spec.Label
+			g.Label = normalizeCCVideoDisplayLabel(id, spec.Label)
 			g.Tags, g.BestFor = spec.visibleGuide()
 		}
+	}
+	if kind == MediaStudioVideo {
+		g.Label = normalizeCCVideoDisplayLabel(id, g.Label)
 	}
 	if kind == MediaStudioVideo && strings.HasPrefix(id, "seedance-") {
 		m.Recommended = id == latestSeedanceFlagship(registry)

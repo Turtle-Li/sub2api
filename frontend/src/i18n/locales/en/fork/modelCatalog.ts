@@ -77,6 +77,7 @@ export default {
     perVideo: '/clip',
     basePlusFormula: '{seconds}s base {base}, then +{step}/s',
     hybridRampHint: 'Long-clip {base} + {step}/s',
+    hybridRampSwitchHint: '≥{seconds}s +{step}/s',
     durationRange: '{min}-{max}s',
     supportsAudio: 'Audio',
     supportsFrames: 'Start/End Frames',

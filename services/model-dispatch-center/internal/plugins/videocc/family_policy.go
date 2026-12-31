@@ -233,6 +233,54 @@ const fourK = "支持 4K 超清输出；4K 生成存在一定失败几率，失�
 
 var derived = regexp.MustCompile(`^(?:最高(?:480P|720P|1080P|2160P|4K)|\d+–\d+秒|参考图\d+张|音频\d+段|视频\d+段)$`)
 
+func canonicalModelLabel(m Spec, family, ver, variant string) string {
+	if m.Family == "happywan" && ver == "1.0" {
+		ver = ""
+	}
+	if m.ID == "seedance-2.6" {
+		return "Seedance 2.6 Pro"
+	}
+	suffixMap := map[string]string{
+		"flash":    "Flash",
+		"flash-nv": "Flash Lite",
+		"portrait": "Portrait（人像免审）",
+		"ref":      "多图参考版",
+		"mini":     "Mini",
+		"fast":     "Fast",
+		"jm":       "",
+		"prime":    "Prime",
+	}
+	name, mapped := suffixMap[variant]
+	if !mapped {
+		name = variant
+	}
+	return strings.Join(slices.DeleteFunc([]string{family, ver, name}, func(s string) bool { return s == "" }), " ")
+}
+
+func isLegacyAutoLabel(m Spec, family, ver, variant string) bool {
+	label := strings.TrimSpace(m.Label)
+	if label == "" || label == m.ID {
+		return true
+	}
+	if m.ID == "seedance-2.6" && label == "Seedance 2.6" {
+		return true
+	}
+	if m.Family == "seedance" {
+		switch variant {
+		case "jm":
+			return label == fmt.Sprintf("%s %s 即梦版", family, ver) ||
+				label == fmt.Sprintf("%s %s（即梦版）", family, ver) ||
+				label == fmt.Sprintf("%s %s jm", family, ver)
+		case "flash-nv":
+			return label == fmt.Sprintf("%s %s flash-nv", family, ver)
+		case "portrait":
+			return label == fmt.Sprintf("%s %s（真人人脸免审）", family, ver) ||
+				label == fmt.Sprintf("%s %s 人像版", family, ver)
+		}
+	}
+	return false
+}
+
 func metadata(m *Spec) {
 	parts := identity.FindStringSubmatch(m.ID)
 	if parts == nil || len(m.Res) == 0 {
@@ -247,16 +295,8 @@ func metadata(m *Spec) {
 	case "wan":
 		family = "万相"
 	}
-	name := map[string]string{"flash": "Flash", "portrait": "人像版", "ref": "多图参考版", "mini": "Mini", "fast": "Fast", "jm": "即梦版", "prime": "Prime"}[parts[3]]
-	if name == "" {
-		name = parts[3]
-	}
-	if m.Label == "" || m.Label == m.ID {
-		ver := parts[2]
-		if m.Family == "happywan" && ver == "1.0" {
-			ver = ""
-		}
-		m.Label = strings.Join(slices.DeleteFunc([]string{family, ver, name}, func(s string) bool { return s == "" }), " ")
+	if isLegacyAutoLabel(*m, family, parts[2], parts[3]) {
+		m.Label = canonicalModelLabel(*m, family, parts[2], parts[3])
 	}
 	tags := []string{}
 	for _, t := range m.Tags {
@@ -285,10 +325,21 @@ func metadata(m *Spec) {
 		m.Best = strings.TrimSpace(strings.ReplaceAll(m.Best, fourK, ""))
 	}
 	if m.Best == "" {
-		use := map[string]string{"flash": "快速分镜试制", "portrait": "人像短片", "ref": "多图参考创作", "mini": "短片草稿", "fast": "快速分镜试制", "jm": "即梦稳定渠道创作", "prime": "高速全模态电影级视频创作"}[parts[3]]
+		use := map[string]string{
+			"flash":    "快速分镜试制",
+			"flash-nv": "轻量高速创作（不含参考视频）",
+			"portrait": "真人照片与人像短片创作（人脸免审）",
+			"ref":      "多图参考创作",
+			"mini":     "短片草稿",
+			"fast":     "快速分镜试制",
+			"jm":       "标准按秒创作（短片更灵活）",
+			"prime":    "高速全模态电影级视频创作",
+		}[parts[3]]
 		if use == "" {
 			if m.Family == "happywan" {
 				use = "长时长音画同步全模态视频创作"
+			} else if m.ID == "seedance-2.6" {
+				use = "长片阶梯旗舰创作（长时长更划算）"
 			} else {
 				use = "视频创作"
 			}

@@ -197,9 +197,10 @@
 .tt-home-root .tt-h2 {
   font-size: clamp(26px, 3vw, 38px);
   font-weight: 650;
-  line-height: 1.16;
+  line-height: 1.2;
   letter-spacing: -0.03em;
   color: var(--tt-ink);
+  white-space: pre-line;
   text-wrap: balance;
 }
 

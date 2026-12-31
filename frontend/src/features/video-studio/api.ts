@@ -181,18 +181,59 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'wan/wan2.7-t2v': '万相 2.7 文生',
   'wan/wan2.7-i2v': '万相 2.7 图生',
   'wan/wan2.7-r2v': '万相 2.7 参考生',
-  'seedance-2.6': 'Seedance 2.6',
+  'seedance-2.6': 'Seedance 2.6 Pro',
   'seedance-2.6-flash': 'Seedance 2.6 Flash',
-  'seedance-2.6-jm': 'Seedance 2.6（即梦版）',
+  'seedance-2.6-jm': 'Seedance 2.6',
   'seedance-2.5': 'Seedance 2.5',
-  'seedance-2.5-portrait': 'Seedance 2.5（真人人脸免审）',
+  'seedance-2.5-portrait': 'Seedance 2.5 Portrait（人像免审）',
   'seedance-2.5-flash': 'Seedance 2.5 Flash',
+  'seedance-2.5-flash-nv': 'Seedance 2.5 Flash Lite',
   'seedance-2.0': 'Seedance 2.0',
   'seedance-2.0-fast': 'Seedance 2.0 Fast',
   'seedance-2.0-mini': 'Seedance 2.0 Mini',
   'kling-4.5': '可灵 4.5',
   'kling-4.5-ref': '可灵 4.5 多图参考',
+  'happywan-1.0': 'HappyWan',
+  'happywan-1.0-prime': 'HappyWan Prime',
   ...DIGITAL_HUMAN_LABELS,
+}
+
+const SEEDANCE_ID_RE = /^seedance-(\d+(?:\.\d+)*)(?:-([a-z0-9-]+))?$/
+
+/** Normalizes legacy auto-generated Seedance labels (e.g. from cached catalogs or unmigrated DB rows) without overriding custom admin names. */
+export function normalizeVideoModelLabel(id: string, rawLabel: string): string {
+  const trimmedId = id.trim().toLowerCase()
+  const label = rawLabel.trim()
+  const match = SEEDANCE_ID_RE.exec(trimmedId)
+  if (!match) return label
+  const [, ver, variant = ''] = match
+  if (trimmedId === 'seedance-2.6') {
+    if (!label || label.toLowerCase() === trimmedId || label === 'Seedance 2.6') return 'Seedance 2.6 Pro'
+  } else if (variant === 'jm') {
+    if (
+      !label ||
+      label.toLowerCase() === trimmedId ||
+      label === `Seedance ${ver} 即梦版` ||
+      label === `Seedance ${ver}（即梦版）` ||
+      label === `Seedance ${ver} jm`
+    ) {
+      return `Seedance ${ver}`
+    }
+  } else if (variant === 'flash-nv') {
+    if (!label || label.toLowerCase() === trimmedId || label === `Seedance ${ver} flash-nv`) {
+      return `Seedance ${ver} Flash Lite`
+    }
+  } else if (variant === 'portrait') {
+    if (
+      !label ||
+      label.toLowerCase() === trimmedId ||
+      label === `Seedance ${ver}（真人人脸免审）` ||
+      label === `Seedance ${ver} 人像版`
+    ) {
+      return `Seedance ${ver} Portrait（人像免审）`
+    }
+  }
+  return label
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */
@@ -203,12 +244,16 @@ export function videoModelDisplayName(
   if (typeof model === 'string') {
     const trimmed = model.trim()
     if (isDigitalHumanVideoId(trimmed)) return canonicalVideoModelLabels[canonicalDigitalHumanId(trimmed)]
-    return knownLabels?.[trimmed]?.trim() || canonicalVideoModelLabels[trimmed] || trimmed
+    const known = knownLabels?.[trimmed]?.trim()
+    if (known) return normalizeVideoModelLabel(trimmed, known)
+    return canonicalVideoModelLabels[trimmed] || normalizeVideoModelLabel(trimmed, '') || trimmed
   }
   if (isDigitalHumanVideoId(model.id)) return canonicalVideoModelLabels[canonicalDigitalHumanId(model.id)]
   const label = typeof model.label === 'string' ? model.label.trim() : ''
-  if (label) return label
-  return knownLabels?.[model.id]?.trim() || canonicalVideoModelLabels[model.id] || model.id
+  if (label) return normalizeVideoModelLabel(model.id, label)
+  const known = knownLabels?.[model.id]?.trim()
+  if (known) return normalizeVideoModelLabel(model.id, known)
+  return canonicalVideoModelLabels[model.id] || normalizeVideoModelLabel(model.id, '') || model.id
 }
 
 export interface VideoMediaInput {

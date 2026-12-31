@@ -251,4 +251,33 @@ describe('Image Studio session adapter', () => {
     }
   })
 
+  it('isolates per-batch failures during refreshPending so healthy tasks still update automatically', async () => {
+    const broken = {
+      id: 'batch-err/one',
+      job: { id: 'batch-err', status: 'running', model: 'm', created_at: 2 },
+      item: { custom_id: 'one', status: 'running', image_count: 0 },
+    } as unknown as StudioTask
+    const healthy = {
+      id: 'batch-ok/one',
+      job: { id: 'batch-ok', status: 'running', model: 'm', created_at: 1 },
+      item: { custom_id: 'one', status: 'running', image_count: 0 },
+    } as unknown as StudioTask
+
+    vi.clearAllMocks()
+    vi.mocked(apiClient.get)
+      .mockRejectedValueOnce({ status: 503, message: 'upstream busy' })
+      .mockResolvedValueOnce({ data: { ...healthy.job, status: 'completed' } })
+      .mockResolvedValueOnce({ data: { data: [{ ...healthy.item, status: 'succeeded', image_count: 1 }], has_more: false } })
+
+    const refreshed = await studioAPI(42, new AbortController().signal).refreshPending([broken, healthy])
+    expect(refreshed[0].job.status).toBe('running')
+    expect(refreshed[1].job.status).toBe('completed')
+    expect(refreshed[1].item.status).toBe('succeeded')
+
+    // When every pending batch fails, refreshPending still surfaces the error for backoff handling.
+    vi.clearAllMocks()
+    vi.mocked(apiClient.get).mockRejectedValueOnce({ status: 503, message: 'upstream busy' })
+    await expect(studioAPI(42, new AbortController().signal).refreshPending([broken])).rejects.toMatchObject({ status: 503 })
+  })
+
 })

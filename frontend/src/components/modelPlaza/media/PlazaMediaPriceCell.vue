@@ -29,7 +29,17 @@
           <template v-if="tier.price_per_second != null && tier.base_price != null && tier.step_price != null">
             <span class="font-semibold">{{ formatMoney(tier.price_per_second, pricing.currency) }}{{ t('modelPlazaMedia.pricing.perSecondUnit') }}</span>
             <span class="font-sans text-[10.5px] text-emerald-700 dark:text-emerald-300">
-              · {{ t('modelPlazaMedia.pricing.hybridRampSuffix', { base: formatMoney(tier.base_price, pricing.currency), step: formatMoney(tier.step_price, pricing.currency) }) }}
+              · {{
+                tierSwitchSeconds(tier) !== null
+                  ? t('modelPlazaMedia.pricing.hybridRampSwitchSuffix', {
+                      seconds: tierSwitchSeconds(tier),
+                      step: formatMoney(tier.step_price, pricing.currency),
+                    })
+                  : t('modelPlazaMedia.pricing.hybridRampSuffix', {
+                      base: formatMoney(tier.base_price, pricing.currency),
+                      step: formatMoney(tier.step_price, pricing.currency),
+                    })
+              }}
             </span>
           </template>
           <template v-else-if="tier.price_per_second != null">
@@ -137,7 +147,9 @@ import type {
   MediaPlazaExample,
   MediaPlazaOfficialPrice,
   MediaPlazaPricing,
+  MediaPlazaPricingTier,
 } from '@/api/modelPlazaMedia'
+import { hybridRampSwitchSeconds } from '@/features/model-catalog/vendors'
 
 const props = defineProps<{
   pricing: MediaPlazaPricing
@@ -158,6 +170,10 @@ function formatNum(value: number): string {
 
 function formatMoney(value: number, currency: string): string {
   return `${currencySymbol(currency)}${formatNum(value)}`
+}
+
+function tierSwitchSeconds(tier: MediaPlazaPricingTier): number | null {
+  return hybridRampSwitchSeconds(tier)
 }
 
 function formatRange(minVal: number, maxVal: number, currency: string): string {

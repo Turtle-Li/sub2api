@@ -127,7 +127,7 @@ export default {
       },
       pipeline: {
         eyebrow: 'END-TO-END WORKFLOW',
-        title: 'Beyond API Relay — One Connected AI Production Pipeline',
+        title: 'Beyond API Relay\nOne Connected AI Pipeline',
         desc: 'From viral breakdown and character sheets to cinema video, lip-sync presenters and automated comic drama.',
         trackAria: 'Select production pipeline stage',
         evolving: 'Evolving',
@@ -184,7 +184,7 @@ export default {
       },
       cases: {
         eyebrow: 'SHOWREEL CASES',
-        title: 'Built with Moving Footage — Ready for Expanding Showcases',
+        title: 'Real Moving Footage\nBuilt End to End',
         desc: 'Every featured piece reveals its connected model chain; click any model tag to open its series detail page.',
         upcomingPill: 'Automated Comic Drama · Coming Soon',
         trySimilar: 'Create Similar',
@@ -261,9 +261,9 @@ export default {
         ambientReelTag: 'LIVE SHOWREEL · MULTIMODAL CINEMA',
         reelSwitcherLabel: 'Switch Live Reel',
         backToShowreel: 'Back to Showreel',
-        titleLine1: 'From Script to Screen,',
+        titleLine1: 'From Script to Screen',
         titleLine2: 'End-to-End AI Cinema Engine',
-        subtitle: 'Unifying LLMs, Image, Seedance Video, 5-tier Digital Humans and original audio—one balance across web studios and /v1 APIs.',
+        subtitle: 'Unifying LLMs, Image, Seedance Video, 5-tier Digital Humans and original audio on one shared balance across web studios and /v1 APIs.',
         primaryCta: 'Start Creating',
         modelsCta: 'Explore Model Series',
         rateVideo: 'Seedance 2.6 · From ¥0.18/s',
@@ -359,7 +359,7 @@ export default {
       },
       cli: {
         eyebrow: 'Flagship Feature · TTAPI CLI Unified Workbench',
-        title: 'Bring Full Multimodal Creation & Dev Models Into Your AI Agent',
+        title: 'Full Multimodal Creation\nInside Your AI Agent',
         desc: 'Stop re-uploading local assets across separate web tools. Send one prompt to Claude Code, Codex, Cursor, or OpenClaw so TTAPI CLI reads local files, syncs live model rates, confirms quotes before spend, and settles cleanly to personal or team wallets.',
         ecosystemLabel: 'Works natively with:',
         primaryCta: 'Set Up AI CLI',

@@ -44,6 +44,7 @@ export default {
     perMillionCharsUnit: '/1M chars',
     basePlusPrefix: 'Base {seconds}s',
     hybridRampSuffix: 'Long-clip {base} + {step}/s',
+    hybridRampSwitchSuffix: '≥{seconds}s +{step}/s',
     exampleLabel: 'Est. Charge',
     exampleVideo: '{resolution} · {seconds}s',
     exampleImage: '{size} · {count} img',
