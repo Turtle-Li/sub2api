@@ -187,12 +187,22 @@ type defaultSubGroupReaderStub struct {
 }
 
 func TestSettingService_AffiliateAdminRechargeSetting(t *testing.T) {
-	t.Run("missing value defaults to disabled", func(t *testing.T) {
+	t.Run("missing value defaults to enabled", func(t *testing.T) {
 		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{}}, &config.Config{})
 
 		settings, err := svc.GetAllSettings(context.Background())
 		require.NoError(t, err)
+		require.True(t, settings.AdminRechargeRebateEnabled)
+		require.Equal(t, 168, settings.AffiliateRebateFreezeHours)
+		require.Equal(t, 7, settings.UserRefundWindowDays)
+	})
+	t.Run("explicit zero is retained", func(t *testing.T) {
+		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{SettingKeyAffiliateAdminRechargeEnabled: "false", SettingKeyAffiliateRebateFreezeHours: "0", SettingKeyUserRefundWindowDays: "0"}}, &config.Config{})
+		settings, err := svc.GetAllSettings(context.Background())
+		require.NoError(t, err)
 		require.False(t, settings.AdminRechargeRebateEnabled)
+		require.Zero(t, settings.AffiliateRebateFreezeHours)
+		require.Zero(t, settings.UserRefundWindowDays)
 	})
 
 	t.Run("explicit value is parsed", func(t *testing.T) {

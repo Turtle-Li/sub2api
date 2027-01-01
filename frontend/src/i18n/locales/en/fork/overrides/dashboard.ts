@@ -65,4 +65,53 @@ export default {
       perUnitSecond: "/ second",
     },
   },
+  affiliate: {
+    description: "Invite new users and earn automatic balance rebates when they or their owned teams recharge",
+    autoCreditBadge: "Auto-credited to personal balance · Non-withdrawable",
+    stats: {
+      rebateRateHint: "Rate earned on invitee and owned-team recharges",
+      autoCreditedQuota: "Auto-Credited Balance",
+      frozenQuotaAutoHint: "Auto-credited after {duration} freeze period",
+      frozenQuotaInstantHint: "Credited immediately to personal balance",
+    },
+    freezeDuration: {
+      instant: "instantly",
+      days: "{days}d ({hours}h)",
+      hours: "{hours}h",
+    },
+    sourceTypes: {
+      payment_balance: "Personal Top-up",
+      payment_subscription: "Subscription",
+      team_recharge: "Team Top-up",
+      redeem_code: "Redeem Code",
+      admin_recharge: "Admin Top-up",
+      team_admin_adjust: "Team Admin Adjust",
+      legacy: "Legacy Rebate",
+    },
+    settlementStatus: {
+      frozen: "Frozen",
+      settled: "Auto-Credited",
+      cancelled: "Reversed",
+    },
+    records: {
+      title: "Rebate History",
+      empty: "No rebate records yet",
+      expectedAt: "Expected {time}",
+      creditedAt: "Credited {time}",
+      cancelledPartial: "Reversed {amount}",
+      columns: {
+        source: "Source",
+        invitee: "Invitee",
+        amount: "Rebate",
+        status: "Status",
+        createdAt: "Created At",
+      },
+    },
+    tips: {
+      line2: "Earn {rate} when invitees recharge via web, redeem codes, admin top-ups, or teams they own (same-team members excluded).",
+      line3: "Rebates cannot be withdrawn and are automatically credited to your personal balance after the {duration} freeze period (team owners may transfer personal balance into their team wallet).",
+      line3Instant: "Rebates cannot be withdrawn and are credited immediately to your personal balance (team owners may transfer personal balance into their team wallet).",
+      line4: "If the source order is refunded during the freeze period, the frozen rebate is reversed proportionally.",
+    },
+  },
 }

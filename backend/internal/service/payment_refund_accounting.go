@@ -407,10 +407,30 @@ func refundReviewStateAllowed(order *dbent.PaymentOrder) bool {
 	}, order.Status)
 }
 
-func paymentOrderHasAppliedAffiliateRebate(ctx context.Context, client *dbent.Client, orderID int64) (bool, error) {
+func paymentOrderHasSettledAffiliateRebate(ctx context.Context, client *dbent.Client, orderID int64) (bool, error) {
 	if client == nil || orderID <= 0 {
 		return false, nil
 	}
+	// A historical audit without attributable accruals remains manual-only.
+	rows, err := client.QueryContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN settlement_status='settled' AND amount-cancelled_amount>0.00000001 THEN 1 END)
+ FROM user_affiliate_ledger WHERE source_order_id=$1 AND action='accrue'`, orderID)
+	if err != nil {
+		return false, err
+	}
+	var total, settled int
+	if !rows.Next() {
+		rows.Close()
+		return false, errors.New("affiliate review unavailable")
+	}
+	err = rows.Scan(&total, &settled)
+	rows.Close()
+	if err != nil || total > 0 {
+		return settled > 0, err
+	}
+	return legacyAffiliateAudit(ctx, client, orderID)
+}
+
+func legacyAffiliateAudit(ctx context.Context, client *dbent.Client, orderID int64) (bool, error) {
 	return client.PaymentAuditLog.Query().Where(
 		paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
 		paymentauditlog.ActionEQ("AFFILIATE_REBATE_APPLIED"),
@@ -540,7 +560,7 @@ func (s *PaymentService) reviewRefundWithClient(ctx context.Context, client *dbe
 	if !refundReviewStateAllowed(order) {
 		return manualRefundReview(order, now, "INVALID_STATUS", "order status does not allow a new refund"), nil
 	}
-	rebateApplied, err := paymentOrderHasAppliedAffiliateRebate(ctx, client, order.ID)
+	rebateApplied, err := paymentOrderHasSettledAffiliateRebate(ctx, client, order.ID)
 	if err != nil {
 		return nil, err
 	}

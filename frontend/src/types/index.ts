@@ -167,6 +167,33 @@ export interface AffiliateInvitee {
   total_rebate: number
 }
 
+export type AffiliateSettlementStatus = 'frozen' | 'settled' | 'cancelled' | string
+
+export type AffiliateRebateSourceType =
+  | 'payment_balance'
+  | 'payment_subscription'
+  | 'team_recharge'
+  | 'redeem_code'
+  | 'admin_recharge'
+  | 'team_admin_adjust'
+  | string
+
+export interface AffiliateUserRebateRecord {
+  id: number
+  source_type: AffiliateRebateSourceType
+  source_team_id?: number | null
+  source_team_name?: string
+  invitee_email: string
+  invitee_username: string
+  amount: number
+  cancelled_amount: number
+  effective_amount: number
+  settlement_status: AffiliateSettlementStatus
+  frozen_until?: string | null
+  settled_at?: string | null
+  created_at: string
+}
+
 export interface UserAffiliateDetail {
   user_id: number
   aff_code: string
@@ -175,9 +202,15 @@ export interface UserAffiliateDetail {
   aff_quota: number
   aff_frozen_quota: number
   aff_history_quota: number
+  /** 全局返利冻结期（小时），0 表示即时自动入账。 */
+  rebate_freeze_hours?: number
+  /** 累计已自动入账个人余额总额。 */
+  auto_credited_quota?: number
   /** 当前用户作为邀请人时实际生效的返利比例（专属覆盖全局）。0-100。 */
   effective_rebate_rate_percent: number
   invitees: AffiliateInvitee[]
+  /** 最近返利明细（最多 100 条）。 */
+  records?: AffiliateUserRebateRecord[]
 }
 
 export interface AffiliateTransferResponse {
@@ -322,6 +355,7 @@ export interface PublicSettings {
   plugin_management_enabled: boolean
   service_quota_enabled: boolean
   affiliate_enabled: boolean
+  user_refund_window_days?: number
   allow_user_view_error_requests?: boolean
   /** Wallet settlement unit. Older injected configurations omit this and use USD. */
   pricing_currency?: {

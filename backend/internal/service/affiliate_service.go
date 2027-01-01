@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"math"
 	"strings"
@@ -14,11 +12,13 @@ import (
 )
 
 var (
-	ErrAffiliateProfileNotFound = infraerrors.NotFound("AFFILIATE_PROFILE_NOT_FOUND", "affiliate profile not found")
-	ErrAffiliateCodeInvalid     = infraerrors.BadRequest("AFFILIATE_CODE_INVALID", "invalid affiliate code")
-	ErrAffiliateCodeTaken       = infraerrors.Conflict("AFFILIATE_CODE_TAKEN", "affiliate code already in use")
-	ErrAffiliateAlreadyBound    = infraerrors.Conflict("AFFILIATE_ALREADY_BOUND", "affiliate inviter already bound")
-	ErrAffiliateQuotaEmpty      = infraerrors.BadRequest("AFFILIATE_QUOTA_EMPTY", "no affiliate quota available to transfer")
+	ErrAffiliateTransferDisabled = infraerrors.BadRequest("AFFILIATE_TRANSFER_DISABLED", "邀请返利自动入账，手动划转已停用")
+	ErrAffiliateWithdrawDisabled = infraerrors.BadRequest("AFFILIATE_WITHDRAW_DISABLED", "邀请返利线下提现已停用")
+	ErrAffiliateProfileNotFound  = infraerrors.NotFound("AFFILIATE_PROFILE_NOT_FOUND", "affiliate profile not found")
+	ErrAffiliateCodeInvalid      = infraerrors.BadRequest("AFFILIATE_CODE_INVALID", "invalid affiliate code")
+	ErrAffiliateCodeTaken        = infraerrors.Conflict("AFFILIATE_CODE_TAKEN", "affiliate code already in use")
+	ErrAffiliateAlreadyBound     = infraerrors.Conflict("AFFILIATE_ALREADY_BOUND", "affiliate inviter already bound")
+	ErrAffiliateQuotaEmpty       = infraerrors.BadRequest("AFFILIATE_QUOTA_EMPTY", "no affiliate quota available to transfer")
 
 	ErrAffiliateQuotaInsufficient     = infraerrors.BadRequest("AFFILIATE_QUOTA_INSUFFICIENT", "insufficient available affiliate quota")
 	ErrAffiliateWithdrawAmountInvalid = infraerrors.BadRequest("AFFILIATE_WITHDRAW_AMOUNT_INVALID", "invalid offline withdrawal amount")
@@ -84,14 +84,33 @@ type AffiliateInvitee struct {
 	TotalRebate float64    `json:"total_rebate"`
 }
 
+type AffiliateUserRebateRecord struct {
+	ID               int64      `json:"id"`
+	SourceType       string     `json:"source_type"`
+	SourceTeamID     *int64     `json:"source_team_id"`
+	SourceTeamName   string     `json:"source_team_name"`
+	InviteeEmail     string     `json:"invitee_email"`
+	InviteeUsername  string     `json:"invitee_username"`
+	Amount           float64    `json:"amount"`
+	CancelledAmount  float64    `json:"cancelled_amount"`
+	EffectiveAmount  float64    `json:"effective_amount"`
+	SettlementStatus string     `json:"settlement_status"`
+	FrozenUntil      *time.Time `json:"frozen_until"`
+	SettledAt        *time.Time `json:"settled_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
 type AffiliateDetail struct {
-	UserID          int64   `json:"user_id"`
-	AffCode         string  `json:"aff_code"`
-	InviterID       *int64  `json:"inviter_id,omitempty"`
-	AffCount        int     `json:"aff_count"`
-	AffQuota        float64 `json:"aff_quota"`
-	AffFrozenQuota  float64 `json:"aff_frozen_quota"`
-	AffHistoryQuota float64 `json:"aff_history_quota"`
+	RebateFreezeHours int                         `json:"rebate_freeze_hours"`
+	AutoCreditedQuota float64                     `json:"auto_credited_quota"`
+	Records           []AffiliateUserRebateRecord `json:"records"`
+	UserID            int64                       `json:"user_id"`
+	AffCode           string                      `json:"aff_code"`
+	InviterID         *int64                      `json:"inviter_id,omitempty"`
+	AffCount          int                         `json:"aff_count"`
+	AffQuota          float64                     `json:"aff_quota"`
+	AffFrozenQuota    float64                     `json:"aff_frozen_quota"`
+	AffHistoryQuota   float64                     `json:"aff_history_quota"`
 	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的返利比例：
 	// 优先用户自己的专属比例（aff_rebate_rate_percent），否则回退到全局比例。
 	// 用于在用户的 /affiliate 页面直观展示「分享后能拿到多少」。
@@ -100,12 +119,15 @@ type AffiliateDetail struct {
 }
 
 type AffiliateRepository interface {
+	AccrueQuotaWithSource(context.Context, AffiliateAccrual) (float64, string, error)
+	SettleFrozenQuotas(context.Context, int64, int) (int, []int64, error)
+	ClawbackFrozenRebateForOrderTx(context.Context, int64, float64, float64, bool) error
+	ListUserRebates(context.Context, int64) ([]AffiliateUserRebateRecord, error)
 	EnsureUserAffiliate(ctx context.Context, userID int64) (*AffiliateSummary, error)
 	GetAffiliateByCode(ctx context.Context, code string) (*AffiliateSummary, error)
 	BindInviter(ctx context.Context, userID, inviterID int64) (bool, error)
 	AccrueQuota(ctx context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error)
 	GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error)
-	ThawFrozenQuota(ctx context.Context, userID int64) (float64, error)
 	TransferQuotaToBalance(ctx context.Context, userID int64) (float64, float64, error)
 	WithdrawQuota(ctx context.Context, userID int64, amount float64, operationID string) (*AffiliateWithdrawResult, error)
 	ListInvitees(ctx context.Context, inviterID int64, limit int) ([]AffiliateInvitee, error)
@@ -141,13 +163,14 @@ type AffiliateAdminEntry struct {
 }
 
 type AffiliateRecordFilter struct {
-	Search   string
-	Page     int
-	PageSize int
-	StartAt  *time.Time
-	EndAt    *time.Time
-	SortBy   string
-	SortDesc bool
+	SourceType, SettlementStatus, Action string
+	Search                               string
+	Page                                 int
+	PageSize                             int
+	StartAt                              *time.Time
+	EndAt                                *time.Time
+	SortBy                               string
+	SortDesc                             bool
 }
 
 type AffiliateInviteRecord struct {
@@ -166,24 +189,31 @@ type AffiliateInviteRecord struct {
 // 的流水没有订单信息，OrderID/OrderAmount/PayAmount 为 nil；被邀请人账号被删除时
 // InviteeID 为 nil。
 type AffiliateRebateRecord struct {
-	OrderID         *int64    `json:"order_id"`
-	OutTradeNo      string    `json:"out_trade_no"`
-	InviterID       int64     `json:"inviter_id"`
-	InviterEmail    string    `json:"inviter_email"`
-	InviterUsername string    `json:"inviter_username"`
-	InviteeID       *int64    `json:"invitee_id"`
-	InviteeEmail    string    `json:"invitee_email"`
-	InviteeUsername string    `json:"invitee_username"`
-	OrderAmount     *float64  `json:"order_amount"`
-	PayAmount       *float64  `json:"pay_amount"`
-	RebateAmount    float64   `json:"rebate_amount"`
-	PaymentType     string    `json:"payment_type"`
-	OrderStatus     string    `json:"order_status"`
-	CreatedAt       time.Time `json:"created_at"`
+	LedgerID         int64      `json:"ledger_id"`
+	SourceType       string     `json:"source_type"`
+	SourceTeamID     *int64     `json:"source_team_id"`
+	SourceTeamName   string     `json:"source_team_name"`
+	SettlementStatus string     `json:"settlement_status"`
+	CancelledAmount  float64    `json:"cancelled_amount"`
+	FrozenUntil      *time.Time `json:"frozen_until"`
+	SettledAt        *time.Time `json:"settled_at"`
+	OrderID          *int64     `json:"order_id"`
+	OutTradeNo       string     `json:"out_trade_no"`
+	InviterID        int64      `json:"inviter_id"`
+	InviterEmail     string     `json:"inviter_email"`
+	InviterUsername  string     `json:"inviter_username"`
+	InviteeID        *int64     `json:"invitee_id"`
+	InviteeEmail     string     `json:"invitee_email"`
+	InviteeUsername  string     `json:"invitee_username"`
+	OrderAmount      *float64   `json:"order_amount"`
+	PayAmount        *float64   `json:"pay_amount"`
+	RebateAmount     float64    `json:"rebate_amount"`
+	PaymentType      string     `json:"payment_type"`
+	OrderStatus      string     `json:"order_status"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
-// AffiliateTransferRecord 是一笔返利额度流出：Action 为 transfer（用户转入余额）
-// 或 withdraw（管理员登记的线下提现）。
+// AffiliateTransferRecord includes automatic credits, clawbacks and historical transfers or withdrawals.
 type AffiliateTransferRecord struct {
 	LedgerID            int64     `json:"ledger_id"`
 	Action              string    `json:"action"`
@@ -263,12 +293,9 @@ func (s *AffiliateService) EnsureUserAffiliate(ctx context.Context, userID int64
 }
 
 func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64) (*AffiliateDetail, error) {
-	// Lazy thaw: move any matured frozen quota to available before reading.
-	if s != nil && s.repo != nil {
-		// best-effort: thaw failure is non-fatal
-		_, _ = s.repo.ThawFrozenQuota(ctx, userID)
+	if err := s.SettleUserMaturedFrozenQuota(ctx, userID); err != nil {
+		return nil, err
 	}
-
 	summary, err := s.EnsureUserAffiliate(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -277,7 +304,15 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	if err != nil {
 		return nil, err
 	}
+	records, err := s.repo.ListUserRebates(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range records {
+		records[i].InviteeEmail = maskEmail(records[i].InviteeEmail)
+	}
 	return &AffiliateDetail{
+		RebateFreezeHours: s.freezeHours(ctx), AutoCreditedQuota: roundTo(math.Max(summary.AffHistoryQuota-summary.AffFrozenQuota, 0), 8), Records: records,
 		UserID:                     summary.UserID,
 		AffCode:                    summary.AffCode,
 		InviterID:                  summary.InviterID,
@@ -336,78 +371,12 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 }
 
 func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error) {
-	return s.AccrueInviteRebateForOrder(ctx, inviteeUserID, baseRechargeAmount, nil)
+	return s.AccruePersonalRebate(ctx, inviteeUserID, baseRechargeAmount, "redeem_code")
 }
 
-func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, sourceOrderID *int64) (float64, error) {
-	if s == nil || s.repo == nil {
-		return 0, nil
-	}
-	if inviteeUserID <= 0 || baseRechargeAmount <= 0 || math.IsNaN(baseRechargeAmount) || math.IsInf(baseRechargeAmount, 0) {
-		return 0, nil
-	}
-	// 总开关关闭时，新充值不再产生返利
-	if !s.IsEnabled(ctx) {
-		return 0, nil
-	}
-
-	inviteeSummary, err := s.repo.EnsureUserAffiliate(ctx, inviteeUserID)
-	if err != nil {
-		return 0, err
-	}
-	if inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
-		return 0, nil
-	}
-
-	// 加载邀请人 profile，优先使用专属比例（覆盖全局）
-	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, *inviteeSummary.InviterID)
-	if err != nil {
-		return 0, err
-	}
-	// 有效期检查：超过返利有效期后不再产生返利
-	if s.settingService != nil {
-		if durationDays := s.settingService.GetAffiliateRebateDurationDays(ctx); durationDays > 0 {
-			if time.Now().After(inviteeSummary.CreatedAt.AddDate(0, 0, durationDays)) {
-				return 0, nil
-			}
-		}
-	}
-
-	rebateRatePercent := s.resolveRebateRatePercent(ctx, inviterSummary)
-	rebate := roundTo(baseRechargeAmount*(rebateRatePercent/100), 8)
-	if rebate <= 0 {
-		return 0, nil
-	}
-
-	// 单人上限检查：精确截断到剩余额度
-	if s.settingService != nil {
-		if perInviteeCap := s.settingService.GetAffiliateRebatePerInviteeCap(ctx); perInviteeCap > 0 {
-			existing, err := s.repo.GetAccruedRebateFromInvitee(ctx, *inviteeSummary.InviterID, inviteeUserID)
-			if err != nil {
-				return 0, err
-			}
-			if existing >= perInviteeCap {
-				return 0, nil
-			}
-			if remaining := perInviteeCap - existing; rebate > remaining {
-				rebate = roundTo(remaining, 8)
-			}
-		}
-	}
-
-	var freezeHours int
-	if s.settingService != nil {
-		freezeHours = s.settingService.GetAffiliateRebateFreezeHours(ctx)
-	}
-
-	applied, err := s.repo.AccrueQuota(ctx, *inviteeSummary.InviterID, inviteeUserID, rebate, freezeHours, sourceOrderID)
-	if err != nil {
-		return 0, err
-	}
-	if !applied {
-		return 0, nil
-	}
-	return rebate, nil
+func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, uid int64, base float64, orderID *int64) (float64, error) {
+	amount, _, err := s.accrueRebate(ctx, uid, base, AffiliateAccrual{SourceType: "payment_balance", SourceOrderID: orderID})
+	return amount, err
 }
 
 // resolveRebateRatePercent returns the inviter's exclusive rate when set,
@@ -432,19 +401,8 @@ func (s *AffiliateService) globalRebateRatePercent(ctx context.Context) float64 
 	return s.settingService.GetAffiliateRebateRatePercent(ctx)
 }
 
-func (s *AffiliateService) TransferAffiliateQuota(ctx context.Context, userID int64) (float64, float64, error) {
-	if s == nil || s.repo == nil {
-		return 0, 0, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
-	}
-
-	transferred, balance, err := s.repo.TransferQuotaToBalance(ctx, userID)
-	if err != nil {
-		return 0, 0, err
-	}
-	if transferred > 0 {
-		s.invalidateAffiliateCaches(ctx, userID)
-	}
-	return transferred, balance, nil
+func (s *AffiliateService) TransferAffiliateQuota(context.Context, int64) (float64, float64, error) {
+	return 0, 0, ErrAffiliateTransferDisabled
 }
 
 func (s *AffiliateService) listInvitees(ctx context.Context, inviterID int64) ([]AffiliateInvitee, error) {
@@ -583,41 +541,8 @@ func (s *AffiliateService) AdminBatchSetUserRebateRate(ctx context.Context, user
 	return s.repo.BatchSetUserRebateRate(ctx, cleaned, ratePercent)
 }
 
-// AdminWithdrawQuota 登记一笔已在站外打款的线下提现：从用户可提取返利额度
-// 中扣除 amount，并写入 action=withdraw 的流水。冻结期内的额度不可扣除。
-// 金额按返利流水精度保留 8 位小数，舍入后必须为正。
-//
-// idempotencyKey 标识一次登记且必填：同一个键只扣减一次，重复请求在用户与金额
-// 一致时返回首次登记的结果，不一致时返回 ErrIdempotencyKeyConflict。
-func (s *AffiliateService) AdminWithdrawQuota(ctx context.Context, userID int64, amount float64, idempotencyKey string) (*AffiliateWithdrawResult, error) {
-	if userID <= 0 {
-		return nil, infraerrors.BadRequest("INVALID_USER", "invalid user")
-	}
-	if s == nil || s.repo == nil {
-		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
-	}
-	key, err := NormalizeIdempotencyKey(idempotencyKey)
-	if err != nil {
-		return nil, err
-	}
-	if key == "" {
-		return nil, ErrIdempotencyKeyRequired
-	}
-	if math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return nil, ErrAffiliateWithdrawAmountInvalid
-	}
-	amount = roundTo(amount, 8)
-	if amount <= 0 || math.IsInf(amount, 0) {
-		return nil, ErrAffiliateWithdrawAmountInvalid
-	}
-	return s.repo.WithdrawQuota(ctx, userID, amount, affiliateWithdrawOperationID(key))
-}
-
-// affiliateWithdrawOperationID 把线下提现登记的幂等键映射为流水的 operation_id，
-// 同一个键始终得到同一个值。
-func affiliateWithdrawOperationID(idempotencyKey string) string {
-	sum := sha256.Sum256([]byte("admin.affiliates.withdraw\x00" + idempotencyKey))
-	return hex.EncodeToString(sum[:])
+func (s *AffiliateService) AdminWithdrawQuota(context.Context, int64, float64, string) (*AffiliateWithdrawResult, error) {
+	return nil, ErrAffiliateWithdrawDisabled
 }
 
 // AdminListCustomUsers 列出有专属配置的用户。
@@ -655,6 +580,9 @@ func (s *AffiliateService) AdminGetUserOverview(ctx context.Context, userID int6
 	}
 	if s == nil || s.repo == nil {
 		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+	}
+	if err := s.SettleUserMaturedFrozenQuota(ctx, userID); err != nil {
+		return nil, err
 	}
 	overview, err := s.repo.GetAffiliateUserOverview(ctx, userID)
 	if err != nil {

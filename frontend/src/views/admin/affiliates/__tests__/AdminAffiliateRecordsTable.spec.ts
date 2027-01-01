@@ -46,13 +46,6 @@ const DataTableStub = {
   `,
 }
 
-const WithdrawDialogStub = {
-  name: 'AffiliateOfflineWithdrawDialog',
-  props: ['show'],
-  emits: ['close', 'success'],
-  template: '<div data-test="withdraw-dialog" :data-show="String(show)" />',
-}
-
 function mountTable(type: 'invites' | 'rebates' | 'transfers') {
   return mount(AdminAffiliateRecordsTable, {
     props: { type },
@@ -65,7 +58,6 @@ function mountTable(type: 'invites' | 'rebates' | 'transfers') {
         Icon: true,
         OrderStatusBadge: true,
         BaseDialog: true,
-        AffiliateOfflineWithdrawDialog: WithdrawDialogStub,
       },
     },
   })
@@ -81,9 +73,17 @@ describe('AdminAffiliateRecordsTable', () => {
     localStorage.clear()
   })
 
-  it('renders non-order rebate accruals with empty order fields', async () => {
+  it('renders non-order rebate accruals with source, settlement status, and empty order fields', async () => {
     listRebateRecords.mockResolvedValue(page([
       {
+        ledger_id: 9,
+        source_type: 'team_recharge',
+        source_team_id: 4,
+        source_team_name: 'Core Team',
+        settlement_status: 'frozen',
+        cancelled_amount: 0,
+        frozen_until: '2027-01-09T08:00:00Z',
+        settled_at: null,
         order_id: null,
         out_trade_no: '',
         inviter_id: 1,
@@ -105,6 +105,9 @@ describe('AdminAffiliateRecordsTable', () => {
     await flushPromises()
 
     const row = wrapper.get('[data-test="row-0"]')
+    expect(row.get('[data-test="cell-source"]').text()).toContain('affiliate.sourceTypes.team_recharge')
+    expect(row.get('[data-test="cell-source"]').text()).toContain('Core Team')
+    expect(row.get('[data-test="cell-settlement_status"]').text()).toContain('affiliate.settlementStatus.frozen')
     expect(row.get('[data-test="cell-order"]').text()).toBe('-')
     expect(row.get('[data-test="cell-order_amount"]').text()).toBe('-')
     expect(row.get('[data-test="cell-pay_amount"]').text()).toBe('-')
@@ -112,12 +115,49 @@ describe('AdminAffiliateRecordsTable', () => {
     expect(row.get('[data-test="cell-order_status"]').text()).toBe('-')
     expect(row.get('[data-test="cell-rebate_amount"]').text()).toBe('$2.00')
     expect(wrapper.find('[data-test="affiliate-withdraw-open"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="affiliate-filter-source-type"]').setValue('team_recharge')
+    await wrapper.get('[data-test="affiliate-filter-settlement-status"]').setValue('frozen')
+    await flushPromises()
+    expect(listRebateRecords).toHaveBeenLastCalledWith(expect.objectContaining({
+      source_type: 'team_recharge',
+      settlement_status: 'frozen',
+      page: 1,
+    }))
   })
 
-  it('lists offline withdrawals next to balance transfers with their type', async () => {
+  it('lists auto credits, clawbacks, and historical entries without offline withdraw button', async () => {
     listTransferRecords.mockResolvedValue(page([
       {
+        ledger_id: 12,
+        action: 'auto_credit',
+        user_id: 42,
+        user_email: 'inviter@example.com',
+        username: 'inviter',
+        amount: 15,
+        balance_after: 35,
+        available_quota_after: 0,
+        frozen_quota_after: 0,
+        history_quota_after: 45,
+        snapshot_available: true,
+        created_at: '2027-01-02T08:00:00Z',
+      },
+      {
         ledger_id: 11,
+        action: 'clawback',
+        user_id: 42,
+        user_email: 'inviter@example.com',
+        username: 'inviter',
+        amount: 5,
+        balance_after: null,
+        available_quota_after: null,
+        frozen_quota_after: null,
+        history_quota_after: null,
+        snapshot_available: false,
+        created_at: '2027-01-01T08:00:00Z',
+      },
+      {
+        ledger_id: 10,
         action: 'withdraw',
         user_id: 42,
         user_email: 'inviter@example.com',
@@ -130,50 +170,21 @@ describe('AdminAffiliateRecordsTable', () => {
         snapshot_available: true,
         created_at: '2026-09-17T08:00:00Z',
       },
-      {
-        ledger_id: 10,
-        action: 'transfer',
-        user_id: 42,
-        user_email: 'inviter@example.com',
-        username: 'inviter',
-        amount: 3,
-        balance_after: 5.5,
-        available_quota_after: 20,
-        frozen_quota_after: 0,
-        history_quota_after: 30,
-        snapshot_available: true,
-        created_at: '2026-09-16T08:00:00Z',
-      },
     ]))
 
     const wrapper = mountTable('transfers')
     await flushPromises()
 
-    const withdrawRow = wrapper.get('[data-test="row-0"]')
-    expect(withdrawRow.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.withdraw')
-    expect(withdrawRow.get('[data-test="cell-amount"]').text()).toBe('$12.50')
+    expect(wrapper.find('[data-test="affiliate-withdraw-open"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="row-0"] [data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.auto_credit')
+    expect(wrapper.get('[data-test="row-1"] [data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.clawback')
+    expect(wrapper.get('[data-test="row-2"] [data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.withdraw')
 
-    const transferRow = wrapper.get('[data-test="row-1"]')
-    expect(transferRow.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.transfer')
-  })
-
-  it('opens the offline withdrawal dialog and reloads the first page after recording', async () => {
-    listTransferRecords.mockResolvedValue(page([]))
-
-    const wrapper = mountTable('transfers')
+    await wrapper.get('[data-test="affiliate-filter-action"]').setValue('auto_credit')
     await flushPromises()
-    expect(listTransferRecords).toHaveBeenCalledTimes(1)
-
-    const button = wrapper.get('[data-test="affiliate-withdraw-open"]')
-    expect(button.text()).toBe('admin.affiliates.withdraw.button')
-    await button.trigger('click')
-    expect(wrapper.get('[data-test="withdraw-dialog"]').attributes('data-show')).toBe('true')
-
-    wrapper.findComponent(WithdrawDialogStub).vm.$emit('success', { ledger_id: 12 })
-    await flushPromises()
-
-    expect(wrapper.get('[data-test="withdraw-dialog"]').attributes('data-show')).toBe('false')
-    expect(listTransferRecords).toHaveBeenCalledTimes(2)
-    expect(listTransferRecords.mock.calls[1][0]).toMatchObject({ page: 1 })
+    expect(listTransferRecords).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'auto_credit',
+      page: 1,
+    }))
   })
 })

@@ -364,6 +364,7 @@ type oauthEmailAffiliateBindCall struct {
 }
 
 type oauthEmailAffiliateRepoStub struct {
+	service.AffiliateRepository
 	codeOwners    map[string]int64
 	ensureUserIDs []int64
 	bindCalls     []oauthEmailAffiliateBindCall

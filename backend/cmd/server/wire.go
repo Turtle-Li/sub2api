@@ -50,6 +50,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 		// Business layer ProviderSets (cfg is loaded and validated once in main.go)
 		repository.ProviderSet,
 		service.ProviderSet,
+		service.ProvideAffiliateSettlementService,
 		securityaudit.ProviderSet,
 		payment.ProviderSet,
 		ratelimit.NewRateLimiter,

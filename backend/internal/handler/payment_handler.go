@@ -510,7 +510,7 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	presentations, err := h.paymentService.InvoiceOrderPresentations(c.Request.Context(), orders)
+	presentations, err := h.paymentService.UserOrderPresentations(c.Request.Context(), subject.UserID, orders)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -537,7 +537,8 @@ func (h *PaymentHandler) GetOrder(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	presentation, err := h.paymentOrderInvoicePresentation(c.Request.Context(), order)
+	presentations, err := h.paymentService.UserOrderPresentations(c.Request.Context(), subject.UserID, []*dbent.PaymentOrder{order})
+	presentation := presentations[order.ID]
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -843,36 +844,39 @@ func isMobile(c *gin.Context) bool {
 }
 
 type PaymentOrderResult struct {
-	ID                      int64                         `json:"id"`
-	UserID                  int64                         `json:"user_id"`
-	Amount                  float64                       `json:"amount"`
-	PayAmount               float64                       `json:"pay_amount"`
-	FeeRate                 float64                       `json:"fee_rate"`
-	Currency                string                        `json:"currency"`
-	PaymentType             string                        `json:"payment_type"`
-	OutTradeNo              string                        `json:"out_trade_no"`
-	Status                  string                        `json:"status"`
-	OrderType               string                        `json:"order_type"`
-	CreatedAt               time.Time                     `json:"created_at"`
-	ExpiresAt               time.Time                     `json:"expires_at"`
-	PaidAt                  *time.Time                    `json:"paid_at,omitempty"`
-	CompletedAt             *time.Time                    `json:"completed_at,omitempty"`
-	RefundAmount            float64                       `json:"refund_amount"`
-	RefundRequestedAmount   float64                       `json:"refund_requested_amount"`
-	RefundReason            *string                       `json:"refund_reason,omitempty"`
-	RefundRequestedAt       *time.Time                    `json:"refund_requested_at,omitempty"`
-	RefundRequestedBy       *string                       `json:"refund_requested_by,omitempty"`
-	RefundRequestReason     *string                       `json:"refund_request_reason,omitempty"`
-	PlanID                  *int64                        `json:"plan_id,omitempty"`
-	ProviderInstanceID      *string                       `json:"provider_instance_id,omitempty"`
-	ProductSnapshot         map[string]any                `json:"product_snapshot,omitempty"`
-	PaymentStatus           string                        `json:"payment_status"`
-	FulfillmentStatus       string                        `json:"fulfillment_status"`
-	RefundEntitlementStatus string                        `json:"refund_entitlement_status"`
-	NeedsManualReview       bool                          `json:"needs_manual_review"`
-	CancellationPending     bool                          `json:"cancellation_pending"`
-	InvoiceEligible         bool                          `json:"invoice_eligible"`
-	Invoice                 *service.PaymentInvoiceRecord `json:"invoice,omitempty"`
+	SelfRefundEligible         bool                          `json:"self_refund_eligible"`
+	SelfRefundIneligibleReason string                        `json:"self_refund_ineligible_reason,omitempty"`
+	SelfRefundDeadline         *time.Time                    `json:"self_refund_deadline,omitempty"`
+	ID                         int64                         `json:"id"`
+	UserID                     int64                         `json:"user_id"`
+	Amount                     float64                       `json:"amount"`
+	PayAmount                  float64                       `json:"pay_amount"`
+	FeeRate                    float64                       `json:"fee_rate"`
+	Currency                   string                        `json:"currency"`
+	PaymentType                string                        `json:"payment_type"`
+	OutTradeNo                 string                        `json:"out_trade_no"`
+	Status                     string                        `json:"status"`
+	OrderType                  string                        `json:"order_type"`
+	CreatedAt                  time.Time                     `json:"created_at"`
+	ExpiresAt                  time.Time                     `json:"expires_at"`
+	PaidAt                     *time.Time                    `json:"paid_at,omitempty"`
+	CompletedAt                *time.Time                    `json:"completed_at,omitempty"`
+	RefundAmount               float64                       `json:"refund_amount"`
+	RefundRequestedAmount      float64                       `json:"refund_requested_amount"`
+	RefundReason               *string                       `json:"refund_reason,omitempty"`
+	RefundRequestedAt          *time.Time                    `json:"refund_requested_at,omitempty"`
+	RefundRequestedBy          *string                       `json:"refund_requested_by,omitempty"`
+	RefundRequestReason        *string                       `json:"refund_request_reason,omitempty"`
+	PlanID                     *int64                        `json:"plan_id,omitempty"`
+	ProviderInstanceID         *string                       `json:"provider_instance_id,omitempty"`
+	ProductSnapshot            map[string]any                `json:"product_snapshot,omitempty"`
+	PaymentStatus              string                        `json:"payment_status"`
+	FulfillmentStatus          string                        `json:"fulfillment_status"`
+	RefundEntitlementStatus    string                        `json:"refund_entitlement_status"`
+	NeedsManualReview          bool                          `json:"needs_manual_review"`
+	CancellationPending        bool                          `json:"cancellation_pending"`
+	InvoiceEligible            bool                          `json:"invoice_eligible"`
+	Invoice                    *service.PaymentInvoiceRecord `json:"invoice,omitempty"`
 }
 
 func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder, presentations map[int64]service.PaymentOrderInvoicePresentation) []PaymentOrderResult {
@@ -894,36 +898,39 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder, projected ...ser
 		presentation = projected[0]
 	}
 	return &PaymentOrderResult{
-		ID:                      order.ID,
-		UserID:                  order.UserID,
-		Amount:                  order.Amount,
-		PayAmount:               order.PayAmount,
-		FeeRate:                 order.FeeRate,
-		Currency:                service.PaymentOrderCurrency(order),
-		PaymentType:             order.PaymentType,
-		OutTradeNo:              order.OutTradeNo,
-		Status:                  order.Status,
-		OrderType:               order.OrderType,
-		CreatedAt:               order.CreatedAt,
-		ExpiresAt:               order.ExpiresAt,
-		PaidAt:                  order.PaidAt,
-		CompletedAt:             order.CompletedAt,
-		RefundAmount:            order.RefundAmount,
-		RefundRequestedAmount:   order.RefundRequestedAmount,
-		RefundReason:            order.RefundReason,
-		RefundRequestedAt:       order.RefundRequestedAt,
-		RefundRequestedBy:       order.RefundRequestedBy,
-		RefundRequestReason:     order.RefundRequestReason,
-		PlanID:                  order.PlanID,
-		ProviderInstanceID:      order.ProviderInstanceID,
-		ProductSnapshot:         presentation.ProductSnapshot,
-		PaymentStatus:           presentation.PaymentStatus,
-		FulfillmentStatus:       presentation.FulfillmentStatus,
-		RefundEntitlementStatus: presentation.RefundEntitlementStatus,
-		NeedsManualReview:       presentation.NeedsManualReview,
-		CancellationPending:     presentation.CancellationPending,
-		InvoiceEligible:         presentation.InvoiceEligible,
-		Invoice:                 presentation.Invoice,
+		SelfRefundEligible:         presentation.SelfRefundEligible,
+		SelfRefundIneligibleReason: presentation.SelfRefundIneligibleReason,
+		SelfRefundDeadline:         presentation.SelfRefundDeadline,
+		ID:                         order.ID,
+		UserID:                     order.UserID,
+		Amount:                     order.Amount,
+		PayAmount:                  order.PayAmount,
+		FeeRate:                    order.FeeRate,
+		Currency:                   service.PaymentOrderCurrency(order),
+		PaymentType:                order.PaymentType,
+		OutTradeNo:                 order.OutTradeNo,
+		Status:                     order.Status,
+		OrderType:                  order.OrderType,
+		CreatedAt:                  order.CreatedAt,
+		ExpiresAt:                  order.ExpiresAt,
+		PaidAt:                     order.PaidAt,
+		CompletedAt:                order.CompletedAt,
+		RefundAmount:               order.RefundAmount,
+		RefundRequestedAmount:      order.RefundRequestedAmount,
+		RefundReason:               order.RefundReason,
+		RefundRequestedAt:          order.RefundRequestedAt,
+		RefundRequestedBy:          order.RefundRequestedBy,
+		RefundRequestReason:        order.RefundRequestReason,
+		PlanID:                     order.PlanID,
+		ProviderInstanceID:         order.ProviderInstanceID,
+		ProductSnapshot:            presentation.ProductSnapshot,
+		PaymentStatus:              presentation.PaymentStatus,
+		FulfillmentStatus:          presentation.FulfillmentStatus,
+		RefundEntitlementStatus:    presentation.RefundEntitlementStatus,
+		NeedsManualReview:          presentation.NeedsManualReview,
+		CancellationPending:        presentation.CancellationPending,
+		InvoiceEligible:            presentation.InvoiceEligible,
+		Invoice:                    presentation.Invoice,
 	}
 }
 

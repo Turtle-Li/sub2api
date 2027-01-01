@@ -36,4 +36,33 @@ export default {
       customPlaceholder: "Enter a model ID or wildcard pattern",
     },
   },
+  affiliates: {
+    rebatesDescription: "View every rebate accrual from web orders, team recharges, redeem codes, and admin top-ups",
+    transfersDescription: "View automatic balance credits, refund clawbacks, and historical transfer or withdrawal entries",
+    errors: {
+      AFFILIATE_TRANSFER_DISABLED: "Rebates are automatically credited to your personal balance after the freeze period; manual transfers are disabled",
+      AFFILIATE_WITHDRAW_DISABLED: "Affiliate rebates are auto-credited to balance only; offline withdrawals are disabled",
+    },
+    filters: {
+      allSources: "All sources",
+      allStatuses: "All statuses",
+      allActions: "All entry types",
+    },
+    records: {
+      source: "Source",
+      settlementStatus: "Settlement",
+      transferAmount: "Amount",
+      balanceAfter: "Balance After",
+      frozenQuotaAfter: "Frozen After",
+      historyQuotaAfter: "Historical Rebate After",
+      transferredAt: "Recorded At",
+    },
+    outflowTypes: {
+      auto_credit: "Auto Credit",
+      clawback: "Refund Clawback",
+    },
+    overview: {
+      availableQuota: "Legacy Pending",
+    },
+  },
 }

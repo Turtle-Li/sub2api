@@ -380,8 +380,11 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AffiliateRebatePerInviteeCap != after.AffiliateRebatePerInviteeCap {
 		changed = append(changed, "affiliate_rebate_per_invitee_cap")
 	}
+	if before.UserRefundWindowDays != after.UserRefundWindowDays {
+		changed = append(changed, "user_refund_window_days")
+	}
 	if before.AdminRechargeRebateEnabled != after.AdminRechargeRebateEnabled {
-		changed = append(changed, "affiliate_admin_recharge_enabled")
+		changed = append(changed, "admin_recharge_rebate_enabled")
 	}
 	if !equalDefaultSubscriptions(before.DefaultSubscriptions, after.DefaultSubscriptions) {
 		changed = append(changed, "default_subscriptions")

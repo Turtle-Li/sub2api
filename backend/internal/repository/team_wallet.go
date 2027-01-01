@@ -167,6 +167,7 @@ func (r *TeamWorkspaceRepository) MutateWallet(ctx context.Context, teamID, acto
 	if siteAdmin {
 		kind = "admin_adjust"
 	}
+	var credited int64
 	var principal int64
 	var doc json.RawMessage
 	err = r.write(ctx, func(tx *sql.Tx) error {
@@ -247,15 +248,53 @@ func (r *TeamWorkspaceRepository) MutateWallet(ctx context.Context, teamID, acto
 			_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(actor_user_id,actor_role,action,method,path,status_code,extra)
 				VALUES($1,'admin','team.wallet.adjust','POST','/api/v1/admin/teams/:team_id/wallet/adjust',200,
 				jsonb_build_object('team_id',$2::bigint,'ledger_id',$3::bigint))`, actor, teamID, entryID)
+			// This branch runs only after a new wallet ledger insert, never on replay or personal transfer.
+			if err == nil && amount.IsPositive() && r.affiliate.AdminRebateEnabled(ctx) {
+				credited, err = r.accrueTeamAdjustment(ctx, tx, a.ownerID, teamID, actor, entryID, amount.InexactFloat64())
+			}
 		}
 		return err
 	})
 	if err == nil {
 		if siteAdmin {
+			if credited > 0 {
+				r.affiliate.AffiliateBalanceCredited(ctx, credited)
+			}
 			r.invalidateWallet(ctx, principal)
 		} else {
 			r.invalidateWallet(ctx, actor, principal)
 		}
 	}
 	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) accrueTeamAdjustment(ctx context.Context, tx *sql.Tx, owner, team, actor, entry int64, base float64) (int64, error) {
+	invitee, err := queryAffiliateByUserID(ctx, tx, owner)
+	if errors.Is(err, service.ErrAffiliateProfileNotFound) {
+		return 0, nil
+	}
+	if err != nil || invitee.InviterID == nil {
+		return 0, err
+	}
+	inviter, err := queryAffiliateByUserID(ctx, tx, *invitee.InviterID)
+	if err != nil {
+		return 0, err
+	}
+	a, reason := r.affiliate.PlanAffiliateAccrual(ctx, invitee, inviter, base, service.AffiliateAccrual{SourceType: "team_admin_adjust", SourceTeamID: &team, InitiatorID: actor})
+	if reason == "" {
+		var applied float64
+		applied, reason, err = accrueAffiliateTx(ctx, tx, a)
+		if err != nil {
+			return 0, err
+		}
+		if applied > 0 && a.FreezeHours == 0 {
+			return a.InviterID, nil
+		}
+	}
+	if reason != "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(actor_user_id,actor_role,action,method,path,status_code,extra)
+ VALUES($1,'admin','AFFILIATE_REBATE_SKIPPED','POST','/api/v1/admin/teams/:team_id/wallet/adjust',200,
+ jsonb_build_object('team_id',$2::bigint,'ledger_id',$3::bigint,'reason',$4::text))`, actor, team, entry, reason)
+	}
+	return 0, err
 }

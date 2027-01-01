@@ -36,4 +36,33 @@ export default {
       customPlaceholder: "输入模型 ID 或通配规则",
     },
   },
+  affiliates: {
+    rebatesDescription: "查看每一笔返利入账，包括网页充值、团队充值、兑换码和管理员充值",
+    transfersDescription: "查看到期自动入账个人余额、退款撤回以及历史划转与提现流水",
+    errors: {
+      AFFILIATE_TRANSFER_DISABLED: "邀请返利将在冻结期满后自动充入个人余额，无需手动划转",
+      AFFILIATE_WITHDRAW_DISABLED: "邀请返利仅支持自动充入余额，不支持线下提现",
+    },
+    filters: {
+      allSources: "全部来源",
+      allStatuses: "全部结算状态",
+      allActions: "全部流水类型",
+    },
+    records: {
+      source: "来源",
+      settlementStatus: "结算状态",
+      transferAmount: "流水金额",
+      balanceAfter: "入账后余额",
+      frozenQuotaAfter: "入账后冻结",
+      historyQuotaAfter: "入账后历史返利",
+      transferredAt: "记录时间",
+    },
+    outflowTypes: {
+      auto_credit: "自动入账余额",
+      clawback: "退款撤回",
+    },
+    overview: {
+      availableQuota: "历史待结转",
+    },
+  },
 }

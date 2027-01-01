@@ -211,25 +211,9 @@ func (h *UserHandler) GetAffiliate(c *gin.Context) {
 	response.Success(c, detail)
 }
 
-// TransferAffiliateQuota transfers all available affiliate quota into current balance.
-// POST /api/v1/user/aff/transfer
+// TransferAffiliateQuota retains the retired endpoint for old clients.
 func (h *UserHandler) TransferAffiliateQuota(c *gin.Context) {
-	subject, ok := middleware2.GetAuthSubjectFromContext(c)
-	if !ok {
-		response.Unauthorized(c, "User not authenticated")
-		return
-	}
-
-	transferred, balance, err := h.affiliateService.TransferAffiliateQuota(c.Request.Context(), subject.UserID)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	response.Success(c, gin.H{
-		"transferred_quota": transferred,
-		"balance":           balance,
-	})
+	response.ErrorFrom(c, service.ErrAffiliateTransferDisabled)
 }
 
 type StartIdentityBindingRequest struct {

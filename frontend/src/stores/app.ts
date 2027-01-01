@@ -387,6 +387,7 @@ export const useAppStore = defineStore('app', () => {
         risk_control_enabled: false,
         service_quota_enabled: false,
         affiliate_enabled: false,
+        user_refund_window_days: 7,
         team_workspace_enabled: false,
         team_seat_subscription_enabled: false,
         virtual_bundle_groups_enabled: false,

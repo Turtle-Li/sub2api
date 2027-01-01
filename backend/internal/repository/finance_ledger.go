@@ -99,7 +99,7 @@ WITH boundaries AS (
 ), rebates AS (
     -- Source order identifies both the referred user and the recharge currency.
     -- Count accrual once, not a later transfer/unfreeze of the same entitlement.
-    SELECT f.user_id, f.currency::text AS currency, SUM(a.amount) AS amount
+    SELECT f.user_id, f.currency::text AS currency, SUM(GREATEST(a.amount - COALESCE(a.cancelled_amount, 0), 0)) AS amount
     FROM user_affiliate_ledger a JOIN payment_wallet_fundings f ON f.payment_order_id = a.source_order_id
     CROSS JOIN boundaries d
     WHERE a.created_at >= d.starts AND a.created_at < d.ends AND a.action = 'accrue' AND f.currency IN ('USD','CNY')

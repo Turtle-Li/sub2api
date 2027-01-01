@@ -1306,6 +1306,7 @@ func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, 
 		return nil, err
 	}
 	svc.SetUnifiedPayment(unifiedGateway, unifiedInbox)
+	svc.settingService = settings
 	svc.refreshUnifiedPaymentKeys = settings.RefreshUnifiedPaymentKeysFromDB
 	return svc, nil
 }
@@ -1313,6 +1314,13 @@ func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, 
 // ProvidePaymentOrderExpiryService creates and starts PaymentOrderExpiryService.
 func ProvidePaymentOrderExpiryService(paymentSvc *PaymentService, lockCache LeaderLockCache, db *sql.DB) *PaymentOrderExpiryService {
 	svc := NewPaymentOrderExpiryService(paymentSvc, 60*time.Second)
+	svc.SetLeaderLock(lockCache, db)
+	svc.Start()
+	return svc
+}
+
+func ProvideAffiliateSettlementService(affiliate *AffiliateService, lockCache LeaderLockCache, db *sql.DB) *AffiliateSettlementService {
+	svc := NewAffiliateSettlementService(affiliate, affiliateSettlementInterval)
 	svc.SetLeaderLock(lockCache, db)
 	svc.Start()
 	return svc

@@ -119,6 +119,7 @@ export default {
     paymentCoupons: "Payment Coupons",
     paymentPlans: "Product Catalog",
     channelStatus: "Model Status",
+    affiliateTransferRecords: "Settlement Records",
   },
   auth: {
     errors: {

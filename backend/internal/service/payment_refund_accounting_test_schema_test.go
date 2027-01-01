@@ -11,7 +11,11 @@ import (
 func installRefundAccountingSQLiteTables(t *testing.T, client *dbent.Client) {
 	t.Helper()
 	_, err := client.ExecContext(context.Background(), `
-		CREATE TABLE IF NOT EXISTS payment_wallet_fundings (
+		CREATE TABLE IF NOT EXISTS user_affiliate_ledger (
+ source_order_id INTEGER, action TEXT, settlement_status TEXT, amount NUMERIC, cancelled_amount NUMERIC DEFAULT 0
+ );
+ CREATE TABLE IF NOT EXISTS team_wallet_ledger (actor_user_id INTEGER, entry_type TEXT, created_at TIMESTAMP);
+ CREATE TABLE IF NOT EXISTS payment_wallet_fundings (
 			payment_order_id INTEGER PRIMARY KEY,
 			user_id INTEGER NOT NULL,
 			paid_credit_amount NUMERIC NOT NULL,

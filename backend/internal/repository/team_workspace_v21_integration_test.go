@@ -213,7 +213,7 @@ func TestTeamWorkspaceGroupRateFactorPrecedence(t *testing.T) {
 	factorOnly := newGroup(1.2345)
 	_, team, principal := createTeamWorkspaceFixture(t, db, owner)
 	rates := NewUserGroupRateRepository(db).(*userGroupRateRepository)
-	r := ProvideTeamWorkspaceRepository(db, nil, nil, rates)
+	r := ProvideTeamWorkspaceRepository(db, nil, nil, rates, nil)
 	_, err := db.Exec(`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'member')`, team, member)
 	require.NoError(t, err)
 	grants := []service.TeamGroupGrant{{GroupID: override.ID, RateMultiplier: teamSeatTestValue(0.9)}}

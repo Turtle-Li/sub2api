@@ -70,6 +70,7 @@ func provideForkWorkers(
 	paymentRefundReconciliation *service.PaymentRefundReconciliationService,
 	proxyTimezoneBackfill *service.ProxyTimezoneBackfillService,
 	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
+	affiliateSettlement *service.AffiliateSettlementService,
 	invoiceNotifications *service.InvoiceNotificationService,
 	teamBudgetAlerts *repository.TeamBudgetAlertWorker,
 	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
@@ -84,6 +85,7 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "MediaCloudService", forkext.StageParallel, mediaCloud)
 	forkext.RegisterStopper(r, "ModelTraceService", forkext.StagePostIngress, modelTrace)
 	forkext.RegisterStopper(r, "PaymentMonthlyResetCardDeliveryService", forkext.StageParallel, paymentMonthlyResetCardDelivery)
+	forkext.RegisterStopper(r, "AffiliateSettlementService", forkext.StageParallel, affiliateSettlement)
 	forkext.RegisterStopper(r, "PaymentRefundReconciliationService", forkext.StageParallel, paymentRefundReconciliation)
 	forkext.RegisterStopper(r, "InvoiceNotificationService", forkext.StageParallel, invoiceNotifications)
 	forkext.RegisterStopper(r, "TeamBudgetAlertWorker", forkext.StageParallel, teamBudgetAlerts)

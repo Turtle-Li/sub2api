@@ -243,6 +243,9 @@ export interface PaymentOrder {
   provider_instance_id?: string
   invoice?: PaymentInvoiceRecord
   invoice_eligible?: boolean
+  self_refund_eligible?: boolean
+  self_refund_ineligible_reason?: string
+  self_refund_deadline?: string | null
   payment_status?: PaymentFactStatus
   fulfillment_status?: FulfillmentStatus
   /** Current disposition of benefits after a refund; fulfillment_status remains the historical delivery fact. */

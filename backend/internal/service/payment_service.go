@@ -256,6 +256,7 @@ type PaymentService struct {
 	groupRepo                     GroupRepository
 	resumeService                 *PaymentResumeService
 	affiliateService              *AffiliateService
+	settingService                *SettingService
 	notificationEmailService      *NotificationEmailService
 	authCacheInvalidator          APIKeyAuthCacheInvalidator
 	balanceAuthorizationCache     BalanceAuthorizationCacheInvalidator

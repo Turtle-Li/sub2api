@@ -180,6 +180,9 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		if err := ensureRefundInvoiceAllowed(txCtx, client, order.ID); err != nil {
 			return err
 		}
+		if err := s.validateSelfRefundWallet(txCtx, client, order, true); err != nil {
+			return err
+		}
 		settled, _ = refundOrderAmounts(order)
 		remaining = refundRemainingAmount(order, settled)
 		if remaining <= paymentAmountZeroTolerance(PaymentOrderCurrency(order)) {
@@ -420,27 +423,6 @@ func nextRefundAuditAction(ctx context.Context, client *dbent.Client, oid int64,
 	return base + "_" + suffix
 }
 
-func (s *PaymentService) writeRefundSuccessAudit(ctx context.Context, p *RefundPlan, previous, cumulative float64) {
-	if s == nil || s.entClient == nil || p == nil {
-		return
-	}
-	detail, err := json.Marshal(map[string]any{
-		"refundAmount": p.RefundAmount, "previousRefundAmount": previous,
-		"cumulativeRefundAmount": cumulative, "reason": p.Reason,
-		"balanceDeducted": p.BalanceToDeduct, "force": p.Force,
-	})
-	if err != nil {
-		slog.Error("refund success audit marshal failed", "orderID", p.OrderID, "error", err)
-		return
-	}
-	action := nextRefundAuditAction(ctx, s.entClient, p.OrderID, "REFUND_SUCCESS")
-	if _, err := s.entClient.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(p.OrderID, 10)).SetAction(action).
-		SetDetail(string(detail)).SetOperator("admin").Save(ctx); err != nil {
-		slog.Error("refund success audit failed", "orderID", p.OrderID, "action", action, "error", err)
-	}
-}
-
 // writeRefundAuditLog is append-only for refund events. PaymentAuditLog keeps
 // a historical unique (order_id, action) index for fulfillment idempotency;
 // gateway retries and historical recovery may legitimately repeat. The first
@@ -487,6 +469,12 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 		// self-service refund must not leave paid benefits behind.
 		return nil, infraerrors.Forbidden("REFUND_REQUIRES_MANUAL_REVIEW", "orders with non-reversible entitlements require manual refund review")
 	}
+	if err := ensureRefundInvoiceAllowed(ctx, s.entClient, oid); err != nil {
+		return nil, err
+	}
+	if err := checkSelfRefundWindow(o, s.settingService.GetUserRefundWindowDays(ctx), time.Now()); err != nil {
+		return nil, err
+	}
 	// Check provider instance allows user refund
 	inst, err := s.getRefundOrderProviderInstance(ctx, o)
 	if err != nil || inst == nil {
@@ -494,6 +482,9 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 	}
 	if !inst.AllowUserRefund {
 		return nil, infraerrors.Forbidden("USER_REFUND_DISABLED", "user refund is not enabled for this provider")
+	}
+	if err := s.validateSelfRefundWallet(ctx, s.entClient, o, false); err != nil {
+		return nil, err
 	}
 	return o, nil
 }
@@ -1322,40 +1313,26 @@ func refundRecoveryWarning(p *RefundPlan) string {
 }
 
 func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	if p == nil || p.Order == nil {
-		return nil, infraerrors.BadRequest("INVALID_REFUND", "refund plan is missing")
-	}
-	current, err := s.entClient.PaymentOrder.Get(ctx, p.OrderID)
-	if err != nil {
-		return nil, fmt.Errorf("reload refund order: %w", err)
-	}
-	settled, _ := refundOrderAmounts(current)
-	newTotal, fs, err := settledRefundTotal(current, settled, p.RefundAmount)
+	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	updated, err := s.entClient.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding)).
-		SetStatus(fs).
-		SetRefundAmount(newTotal).
-		SetRefundRequestedAmount(0).
-		SetRefundReason(p.Reason).
-		SetRefundAt(now).
-		SetForceRefund(p.Force).
-		Save(ctx)
+	defer tx.Rollback()
+	result, err := s.finishRefundTx(dbent.NewTxContext(ctx, tx), tx.Client(), p, []string{OrderStatusRefunding})
 	if err != nil {
-		return nil, fmt.Errorf("mark refund: %w", err)
+		return nil, err
 	}
-	if updated == 0 {
-		return nil, infraerrors.Conflict("CONFLICT", "order status changed before refund finalization")
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
-	warning := refundRecoveryWarning(p)
-	s.writeRefundSuccessAudit(ctx, p, settled, newTotal)
-	return &RefundResult{Success: true, Warning: warning, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
+	return result, nil
 }
 
 func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Client, p *RefundPlan) (*RefundResult, error) {
+	return s.finishRefundTx(ctx, client, p, []string{OrderStatusRefunding, OrderStatusRefundPending})
+}
+
+func (s *PaymentService) finishRefundTx(ctx context.Context, client *dbent.Client, p *RefundPlan, statuses []string) (*RefundResult, error) {
 	if p == nil || p.Order == nil {
 		return nil, infraerrors.BadRequest("INVALID_REFUND", "refund plan is missing")
 	}
@@ -1370,7 +1347,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	}
 	now := time.Now()
 	updated, err := client.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(OrderStatusRefunding, OrderStatusRefundPending)).
+		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(statuses...)).
 		SetStatus(fs).
 		SetRefundAmount(newTotal).
 		SetRefundRequestedAmount(0).
@@ -1383,6 +1360,16 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	}
 	if updated == 0 {
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed before refund finalization")
+	}
+	if s.affiliateService != nil {
+		// refund_amount tracks recovered entitlement, including gifts. The rebate ratio uses actual cash.
+		totalCash := calculateGatewayRefundAmount(current.Amount, current.PayAmount, newTotal, PaymentOrderCurrency(current))
+		if p.GatewayAmount > 0 {
+			totalCash = calculateGatewayRefundAmount(current.Amount, current.PayAmount, settled, PaymentOrderCurrency(current)) + p.GatewayAmount
+		}
+		if err := s.affiliateService.ClawbackFrozenRebateForOrderTx(ctx, current.ID, totalCash, current.PayAmount, fs == OrderStatusRefunded); err != nil {
+			return nil, fmt.Errorf("reverse frozen affiliate rebate: %w", err)
+		}
 	}
 	detail, err := json.Marshal(map[string]any{
 		"refundAmount": p.RefundAmount, "previousRefundAmount": settled,

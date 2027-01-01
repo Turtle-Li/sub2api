@@ -15,6 +15,7 @@ import (
 )
 
 type TeamWorkspaceRepository struct {
+	affiliate      *service.AffiliateService
 	db             *sql.DB
 	concurrency    *service.ConcurrencyService
 	balance        *service.BillingCacheService
@@ -25,8 +26,9 @@ func NewTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyServ
 	return &TeamWorkspaceRepository{db: db, concurrency: concurrency, balance: balance}
 }
 
-func ProvideTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyService, balance *service.BillingCacheService, groupRates service.UserGroupRateRepository) *TeamWorkspaceRepository {
+func ProvideTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyService, balance *service.BillingCacheService, groupRates service.UserGroupRateRepository, affiliate *service.AffiliateService) *TeamWorkspaceRepository {
 	repo := NewTeamWorkspaceRepository(db, concurrency, balance)
+	repo.affiliate = affiliate
 	repo.groupRateCache, _ = groupRates.(interface{ InvalidateUserGroupRates(int64) })
 	return repo
 }

@@ -119,6 +119,7 @@ export default {
     paymentCoupons: "支付优惠码",
     paymentPlans: "商品配置",
     channelStatus: "模型状态",
+    affiliateTransferRecords: "入账与流水",
   },
   auth: {
     errors: {

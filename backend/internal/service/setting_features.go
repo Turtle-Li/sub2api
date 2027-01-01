@@ -106,11 +106,30 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
+func parseUserRefundWindowDays(raw string) int {
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 0 {
+		return UserRefundWindowDaysDefault
+	}
+	return min(days, UserRefundWindowDaysMax)
+}
+
+func (s *SettingService) GetUserRefundWindowDays(ctx context.Context) int {
+	if s == nil || s.settingRepo == nil {
+		return UserRefundWindowDaysDefault
+	}
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyUserRefundWindowDays)
+	if err != nil {
+		return UserRefundWindowDaysDefault
+	}
+	return parseUserRefundWindowDays(raw)
+}
+
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
 // deposits should participate in the affiliate rebate program.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateAdminRechargeEnabled)
-	if err != nil {
+	if err != nil || value == "" {
 		return AdminRechargeRebateEnabledDefault
 	}
 	return value == "true"

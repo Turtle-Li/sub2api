@@ -7,19 +7,50 @@
             <Icon name="search" size="md" class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input v-model="filters.search" type="text" class="input pl-10" :placeholder="t('admin.affiliates.records.searchPlaceholder')" @input="debounceLoad" />
           </div>
+          <select
+            v-if="props.type === 'rebates'"
+            v-model="filters.source_type"
+            data-test="affiliate-filter-source-type"
+            class="input w-full sm:w-44"
+            @change="reloadFromFirstPage"
+          >
+            <option value="">{{ t('admin.affiliates.filters.allSources') }}</option>
+            <option value="payment_balance">{{ t('affiliate.sourceTypes.payment_balance') }}</option>
+            <option value="payment_subscription">{{ t('affiliate.sourceTypes.payment_subscription') }}</option>
+            <option value="team_recharge">{{ t('affiliate.sourceTypes.team_recharge') }}</option>
+            <option value="redeem_code">{{ t('affiliate.sourceTypes.redeem_code') }}</option>
+            <option value="admin_recharge">{{ t('affiliate.sourceTypes.admin_recharge') }}</option>
+            <option value="team_admin_adjust">{{ t('affiliate.sourceTypes.team_admin_adjust') }}</option>
+          </select>
+          <select
+            v-if="props.type === 'rebates'"
+            v-model="filters.settlement_status"
+            data-test="affiliate-filter-settlement-status"
+            class="input w-full sm:w-40"
+            @change="reloadFromFirstPage"
+          >
+            <option value="">{{ t('admin.affiliates.filters.allStatuses') }}</option>
+            <option value="frozen">{{ t('affiliate.settlementStatus.frozen') }}</option>
+            <option value="settled">{{ t('affiliate.settlementStatus.settled') }}</option>
+            <option value="cancelled">{{ t('affiliate.settlementStatus.cancelled') }}</option>
+          </select>
+          <select
+            v-if="props.type === 'transfers'"
+            v-model="filters.action"
+            data-test="affiliate-filter-action"
+            class="input w-full sm:w-44"
+            @change="reloadFromFirstPage"
+          >
+            <option value="">{{ t('admin.affiliates.filters.allActions') }}</option>
+            <option value="auto_credit">{{ t('admin.affiliates.outflowTypes.auto_credit') }}</option>
+            <option value="clawback">{{ t('admin.affiliates.outflowTypes.clawback') }}</option>
+            <option value="transfer">{{ t('admin.affiliates.outflowTypes.transfer') }}</option>
+            <option value="withdraw">{{ t('admin.affiliates.outflowTypes.withdraw') }}</option>
+          </select>
           <input v-model="filters.start_at" type="date" class="input w-full sm:w-44" :title="t('admin.affiliates.records.startAt')" @change="reloadFromFirstPage" />
           <input v-model="filters.end_at" type="date" class="input w-full sm:w-44" :title="t('admin.affiliates.records.endAt')" @change="reloadFromFirstPage" />
           <button class="btn btn-secondary px-2 md:px-3" :disabled="loading" :title="t('common.refresh')" @click="loadRecords">
             <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
-          </button>
-          <button
-            v-if="props.type === 'transfers'"
-            type="button"
-            class="btn btn-primary ml-auto"
-            data-test="affiliate-withdraw-open"
-            @click="withdrawDialog = true"
-          >
-            {{ t('admin.affiliates.withdraw.button') }}
           </button>
         </div>
       </template>
@@ -67,6 +98,16 @@
           <template #cell-aff_code="{ row }">
             <span class="font-mono text-sm text-gray-700 dark:text-gray-300">{{ row.aff_code || '-' }}</span>
           </template>
+          <template #cell-source="{ row }">
+            <div class="space-y-1">
+              <span :class="['badge whitespace-nowrap', sourceBadgeVariant(row.source_type)]">
+                {{ sourceTypeLabel(row.source_type) }}
+              </span>
+              <div v-if="row.source_team_name || row.source_team_id" class="text-xs text-gray-500 dark:text-dark-400">
+                {{ row.source_team_name || `#${row.source_team_id}` }}
+              </div>
+            </div>
+          </template>
           <template #cell-order="{ row }">
             <span v-if="row.order_id == null" class="text-sm text-gray-400 dark:text-dark-500">-</span>
             <div v-else class="space-y-0.5">
@@ -82,6 +123,19 @@
             <OrderStatusBadge v-if="row.order_status" :status="row.order_status" />
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
           </template>
+          <template #cell-settlement_status="{ row }">
+            <div class="space-y-0.5">
+              <span :class="['badge whitespace-nowrap', settlementBadgeVariant(row.settlement_status)]">
+                {{ settlementStatusLabel(row.settlement_status) }}
+              </span>
+              <div v-if="row.settlement_status === 'frozen' && row.frozen_until" class="text-xs text-gray-500 dark:text-dark-400">
+                {{ formatDateTime(row.frozen_until) }}
+              </div>
+              <div v-else-if="row.settlement_status === 'settled' && row.settled_at" class="text-xs text-gray-500 dark:text-dark-400">
+                {{ formatDateTime(row.settled_at) }}
+              </div>
+            </div>
+          </template>
           <template #cell-total_rebate="{ row }">
             <AmountText :value="row.total_rebate" />
           </template>
@@ -93,10 +147,15 @@
             <span v-else class="text-sm text-gray-900 dark:text-white">¥{{ formatAmount(row.pay_amount) }}</span>
           </template>
           <template #cell-rebate_amount="{ row }">
-            <AmountText :value="row.rebate_amount" strong />
+            <div class="space-y-0.5">
+              <AmountText :value="row.rebate_amount" strong />
+              <div v-if="row.cancelled_amount && row.cancelled_amount > 0" class="text-xs text-rose-500 dark:text-rose-400">
+                -{{ formatAmount(row.cancelled_amount) }}
+              </div>
+            </div>
           </template>
           <template #cell-action="{ row }">
-            <span :class="['badge whitespace-nowrap', row.action === 'withdraw' ? 'badge-warning' : 'badge-primary']">
+            <span :class="['badge whitespace-nowrap', outflowBadgeVariant(row.action)]">
               {{ outflowTypeLabel(row.action) }}
             </span>
           </template>
@@ -132,13 +191,6 @@
         />
       </template>
     </TablePageLayout>
-
-    <AffiliateOfflineWithdrawDialog
-      v-if="props.type === 'transfers'"
-      :show="withdrawDialog"
-      @close="withdrawDialog = false"
-      @success="handleWithdrawSuccess"
-    />
 
     <BaseDialog
       :show="overviewDialog"
@@ -178,7 +230,6 @@ import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
-import AffiliateOfflineWithdrawDialog from './AffiliateOfflineWithdrawDialog.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores/app'
 import { affiliatesAPI, type AffiliateInviteRecord, type AffiliateRebateRecord, type AffiliateTransferRecord, type AffiliateUserOverview, type ListAffiliateRecordsParams } from '@/api/admin/affiliates'
@@ -197,12 +248,18 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const loading = ref(false)
 const records = ref<AffiliateRecord[]>([])
-const filters = reactive({ search: '', start_at: '', end_at: '' })
+const filters = reactive({
+  search: '',
+  start_at: '',
+  end_at: '',
+  source_type: '',
+  settlement_status: '',
+  action: '',
+})
 const pagination = reactive({ page: 1, page_size: 20, total: 0 })
 const overviewDialog = ref(false)
 const overviewLoading = ref(false)
 const selectedOverview = ref<AffiliateUserOverview | null>(null)
-const withdrawDialog = ref(false)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const columns = computed<Column[]>(() => {
@@ -217,12 +274,14 @@ const columns = computed<Column[]>(() => {
   }
   if (props.type === 'rebates') {
     return [
+      { key: 'source', label: t('admin.affiliates.records.source') },
       { key: 'order', label: t('admin.affiliates.records.order'), sortable: true },
       { key: 'inviter', label: t('admin.affiliates.records.inviter'), sortable: true },
       { key: 'invitee', label: t('admin.affiliates.records.invitee'), sortable: true },
       { key: 'order_amount', label: t('admin.affiliates.records.orderAmount'), sortable: true },
       { key: 'pay_amount', label: t('admin.affiliates.records.payAmount'), sortable: true },
       { key: 'rebate_amount', label: t('admin.affiliates.records.rebateAmount') },
+      { key: 'settlement_status', label: t('admin.affiliates.records.settlementStatus') },
       { key: 'payment_type', label: t('admin.affiliates.records.paymentType'), sortable: true },
       { key: 'order_status', label: t('admin.affiliates.records.orderStatus'), sortable: true },
       { key: 'created_at', label: t('admin.affiliates.records.rebatedAt'), sortable: true },
@@ -233,7 +292,6 @@ const columns = computed<Column[]>(() => {
     { key: 'action', label: t('admin.affiliates.records.outflowType'), sortable: true },
     { key: 'amount', label: t('admin.affiliates.records.transferAmount'), sortable: true },
     { key: 'balance_after', label: t('admin.affiliates.records.balanceAfter'), sortable: true },
-    { key: 'available_quota_after', label: t('admin.affiliates.records.availableQuotaAfter'), sortable: true },
     { key: 'frozen_quota_after', label: t('admin.affiliates.records.frozenQuotaAfter'), sortable: true },
     { key: 'history_quota_after', label: t('admin.affiliates.records.historyQuotaAfter'), sortable: true },
     { key: 'created_at', label: t('admin.affiliates.records.transferredAt'), sortable: true },
@@ -279,6 +337,9 @@ function buildParams(): ListAffiliateRecordsParams {
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order,
     timezone: userTimezone(),
+    source_type: props.type === 'rebates' && filters.source_type ? filters.source_type : undefined,
+    settlement_status: props.type === 'rebates' && filters.settlement_status ? filters.settlement_status : undefined,
+    action: props.type === 'transfers' && filters.action ? filters.action : undefined,
   }
 }
 
@@ -333,15 +394,41 @@ function handleSort(key: string, order: 'asc' | 'desc') {
   void loadRecords()
 }
 
-function handleWithdrawSuccess() {
-  withdrawDialog.value = false
-  reloadFromFirstPage()
+function sourceTypeLabel(sourceType: string | null | undefined): string {
+  const key = sourceType || 'legacy'
+  return t(`affiliate.sourceTypes.${key}`, t('affiliate.sourceTypes.legacy'))
+}
+
+function sourceBadgeVariant(sourceType: string | null | undefined): string {
+  if (sourceType === 'team_recharge' || sourceType === 'team_admin_adjust') return 'badge-primary'
+  if (sourceType === 'admin_recharge') return 'badge-warning'
+  return 'badge-gray'
+}
+
+function settlementStatusLabel(status: string | null | undefined): string {
+  if (status === 'frozen') return t('affiliate.settlementStatus.frozen')
+  if (status === 'cancelled') return t('affiliate.settlementStatus.cancelled')
+  return t('affiliate.settlementStatus.settled')
+}
+
+function settlementBadgeVariant(status: string | null | undefined): string {
+  if (status === 'frozen') return 'badge-warning'
+  if (status === 'cancelled') return 'badge-danger'
+  return 'badge-success'
 }
 
 function outflowTypeLabel(action: string | null | undefined): string {
-  return action === 'withdraw'
-    ? t('admin.affiliates.outflowTypes.withdraw')
-    : t('admin.affiliates.outflowTypes.transfer')
+  if (action === 'auto_credit') return t('admin.affiliates.outflowTypes.auto_credit')
+  if (action === 'clawback') return t('admin.affiliates.outflowTypes.clawback')
+  if (action === 'withdraw') return t('admin.affiliates.outflowTypes.withdraw')
+  return t('admin.affiliates.outflowTypes.transfer')
+}
+
+function outflowBadgeVariant(action: string | null | undefined): string {
+  if (action === 'auto_credit') return 'badge-success'
+  if (action === 'clawback') return 'badge-danger'
+  if (action === 'withdraw') return 'badge-warning'
+  return 'badge-primary'
 }
 
 function formatAmount(value: number | null | undefined): string {

@@ -1084,10 +1084,8 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 			}
 		}
 		s.invalidatePaymentAuthCache(ctx, o.UserID)
-		if !team {
-			if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
-				return err
-			}
+		if err := s.applyAttributedAffiliateRebate(ctx, o, team); err != nil {
+			return err
 		}
 		return s.markCompleted(ctx, o, lease, "RECHARGE_SUCCESS")
 	}
@@ -1799,6 +1797,10 @@ func (s *PaymentService) hasAuditLog(ctx context.Context, orderID int64, action 
 }
 
 func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *dbent.PaymentOrder) error {
+	return s.applyAttributedAffiliateRebate(ctx, o, false)
+}
+
+func (s *PaymentService) applyAttributedAffiliateRebate(ctx context.Context, o *dbent.PaymentOrder, team bool) error {
 	baseAmount := affiliateRebateBaseAmount(o)
 	if o == nil || baseAmount <= 0 {
 		return nil
@@ -1828,8 +1830,31 @@ func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *db
 		return nil
 	}
 
-	sourceOrderID := o.ID
-	rebateAmount, err := s.affiliateService.AccrueInviteRebateForOrder(txCtx, o.UserID, baseAmount, &sourceOrderID)
+	uid := o.UserID
+	source := AffiliateAccrual{SourceType: "payment_balance", SourceOrderID: &o.ID}
+	if o.OrderType == payment.OrderTypeSubscription {
+		source.SourceType = "payment_subscription"
+	}
+	if team {
+		var teamID int64
+		rows, err := tx.Client().QueryContext(txCtx, `SELECT p.team_id,t.owner_user_id,p.initiated_by_user_id FROM team_payment_orders p
+ JOIN teams t ON t.id=p.team_id AND t.principal_user_id=$2 WHERE p.order_id=$1 FOR NO KEY UPDATE OF t`, o.ID, o.UserID)
+		if err != nil {
+			return err
+		}
+		if !rows.Next() {
+			rows.Close()
+			return fmt.Errorf("team attribution missing for order %d", o.ID)
+		}
+		err = rows.Scan(&teamID, &uid, &source.InitiatorID)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		source.SourceTeamID = &teamID
+		source.SourceType = "team_recharge"
+	}
+	rebateAmount, skipReason, err := s.affiliateService.accrueRebate(txCtx, uid, baseAmount, source)
 	if err != nil {
 		s.writeAuditLog(ctx, o.ID, "AFFILIATE_REBATE_FAILED", "system", map[string]any{
 			"error": err.Error(),
@@ -1840,7 +1865,7 @@ func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *db
 	if rebateAmount <= 0 {
 		if err := s.updateClaimedAffiliateRebateAudit(txCtx, tx.Client(), o.ID, "AFFILIATE_REBATE_SKIPPED", map[string]any{
 			"baseAmount": baseAmount,
-			"reason":     "no inviter bound or rebate amount <= 0",
+			"reason":     skipReason,
 		}); err != nil {
 			s.writeAuditLog(ctx, o.ID, "AFFILIATE_REBATE_FAILED", "system", map[string]any{
 				"error": err.Error(),

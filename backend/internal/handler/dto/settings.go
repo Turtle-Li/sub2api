@@ -171,15 +171,16 @@ type SystemSettings struct {
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
-	DefaultConcurrency           int                          `json:"default_concurrency"`
-	DefaultBalance               float64                      `json:"default_balance"`
-	AffiliateRebateRate          float64                      `json:"affiliate_rebate_rate"`
-	AffiliateRebateFreezeHours   int                          `json:"affiliate_rebate_freeze_hours"`
-	AffiliateRebateDurationDays  int                          `json:"affiliate_rebate_duration_days"`
-	AffiliateRebatePerInviteeCap float64                      `json:"affiliate_rebate_per_invitee_cap"`
-	AdminRechargeRebateEnabled   bool                         `json:"affiliate_admin_recharge_enabled"`
-	DefaultUserRPMLimit          int                          `json:"default_user_rpm_limit"`
-	DefaultSubscriptions         []DefaultSubscriptionSetting `json:"default_subscriptions"`
+	DefaultConcurrency               int                          `json:"default_concurrency"`
+	DefaultBalance                   float64                      `json:"default_balance"`
+	AffiliateRebateRate              float64                      `json:"affiliate_rebate_rate"`
+	AffiliateRebateFreezeHours       int                          `json:"affiliate_rebate_freeze_hours"`
+	AffiliateRebateDurationDays      int                          `json:"affiliate_rebate_duration_days"`
+	AffiliateRebatePerInviteeCap     float64                      `json:"affiliate_rebate_per_invitee_cap"`
+	AdminRechargeRebateEnabled       bool                         `json:"admin_recharge_rebate_enabled"`
+	LegacyAdminRechargeRebateEnabled bool                         `json:"affiliate_admin_recharge_enabled"`
+	DefaultUserRPMLimit              int                          `json:"default_user_rpm_limit"`
+	DefaultSubscriptions             []DefaultSubscriptionSetting `json:"default_subscriptions"`
 
 	// Model fallback configuration
 	EnableModelFallback      bool   `json:"enable_model_fallback"`
@@ -355,7 +356,8 @@ type SystemSettings struct {
 	CyberSessionBlockTTLSeconds int    `json:"cyber_session_block_ttl_seconds"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	UserRefundWindowDays int  `json:"user_refund_window_days"`
 
 	// OpenAI fast/flex policy
 	OpenAIFastPolicySettings *OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
@@ -476,7 +478,8 @@ type PublicSettings struct {
 	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
 	PluginManagementEnabled bool `json:"plugin_management_enabled"`
 
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	UserRefundWindowDays int  `json:"user_refund_window_days"`
 
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 

@@ -77,6 +77,13 @@ export default {
         shop: "显示商城入口",
         recharge: "显示充值/订阅入口",
       },
+      affiliate: {
+        enabledHint: "关闭后用户菜单中的邀请页面入口隐藏、注册时忽略邀请码、新充值不再产生返利；已有冻结返利到期仍会自动入账个人余额。",
+        adminRechargeRebateHint: "开启后，通过“用户管理 > 充值”或团队钱包正向调账增加的余额均会产生邀请返利；设置余额、扣款和个人转团队不参与。",
+        freezeHoursDesc: "新产生的返利在冻结期内不可使用，期满后自动充入邀请人个人余额（默认 168 小时 / 7 天，建议不短于自助退款期限）。0 = 即时自动入账。",
+        userRefundWindowDays: "用户自助退款期限（天）",
+        userRefundWindowDaysDesc: "充值完成后多少天内允许用户申请自助退款（默认 7 天，且仅限余额未使用的订单）。0 = 不限制天数。",
+      },
     },
     site: {
       desktopControlPlaneUrl: "桌面端账号控制面地址",

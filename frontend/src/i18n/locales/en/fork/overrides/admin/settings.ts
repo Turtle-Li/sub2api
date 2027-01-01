@@ -77,6 +77,13 @@ export default {
         shop: "Show Shop Entry",
         recharge: "Show Recharge / Subscription Entry",
       },
+      affiliate: {
+        enabledHint: "When disabled, hides the affiliate menu, ignores invite codes on signup, and stops new rebates; existing frozen rebates still settle automatically.",
+        adminRechargeRebateHint: "When enabled, admin balance additions and positive team wallet adjustments earn rebates; balance resets, deductions, and personal-to-team transfers do not.",
+        freezeHoursDesc: "Newly earned rebates stay frozen and are automatically credited to the inviter's personal balance upon maturity (default 168h / 7d; recommended >= self-refund window). 0 = instant auto-credit.",
+        userRefundWindowDays: "User Self-Refund Window (Days)",
+        userRefundWindowDaysDesc: "Days after recharge completion during which unused balance orders may request self-service refund (default 7 days). 0 = unlimited.",
+      },
     },
     site: {
       desktopControlPlaneUrl: "Desktop Account Control Plane URL",

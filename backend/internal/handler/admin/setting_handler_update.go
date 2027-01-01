@@ -184,7 +184,9 @@ type UpdateSettingsRequest struct {
 	AffiliateRebateFreezeHours                *int                              `json:"affiliate_rebate_freeze_hours"`
 	AffiliateRebateDurationDays               *int                              `json:"affiliate_rebate_duration_days"`
 	AffiliateRebatePerInviteeCap              *float64                          `json:"affiliate_rebate_per_invitee_cap"`
-	AdminRechargeRebateEnabled                *bool                             `json:"affiliate_admin_recharge_enabled"`
+	UserRefundWindowDays                      *int                              `json:"user_refund_window_days"`
+	AdminRechargeRebateEnabled                *bool                             `json:"admin_recharge_rebate_enabled"`
+	LegacyAdminRechargeRebateEnabled          *bool                             `json:"affiliate_admin_recharge_enabled"`
 	DefaultUserRPMLimit                       int                               `json:"default_user_rpm_limit"`
 	DefaultSubscriptions                      []dto.DefaultSubscriptionSetting  `json:"default_subscriptions"`
 	AuthSourceDefaultEmailBalance             *float64                          `json:"auth_source_default_email_balance"`
@@ -670,7 +672,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if affiliateRebatePerInviteeCap < 0 {
 		affiliateRebatePerInviteeCap = service.AffiliateRebatePerInviteeCapDefault
 	}
+	userRefundWindowDays := previousSettings.UserRefundWindowDays
+	if req.UserRefundWindowDays != nil {
+		if *req.UserRefundWindowDays < 0 || *req.UserRefundWindowDays > service.UserRefundWindowDaysMax {
+			response.BadRequest(c, "user_refund_window_days must be between 0 and 365")
+			return
+		}
+		userRefundWindowDays = *req.UserRefundWindowDays
+	}
 	adminRechargeRebateEnabled := previousSettings.AdminRechargeRebateEnabled
+	if req.LegacyAdminRechargeRebateEnabled != nil {
+		adminRechargeRebateEnabled = *req.LegacyAdminRechargeRebateEnabled
+	}
 	if req.AdminRechargeRebateEnabled != nil {
 		adminRechargeRebateEnabled = *req.AdminRechargeRebateEnabled
 	}
@@ -1624,6 +1637,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AffiliateRebateDurationDays:            affiliateRebateDurationDays,
 		AffiliateRebatePerInviteeCap:           affiliateRebatePerInviteeCap,
 		AdminRechargeRebateEnabled:             adminRechargeRebateEnabled,
+		UserRefundWindowDays:                   userRefundWindowDays,
 		DefaultUserRPMLimit:                    req.DefaultUserRPMLimit,
 		DefaultSubscriptions:                   defaultSubscriptions,
 		EnableModelFallback:                    req.EnableModelFallback,
@@ -2316,6 +2330,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AffiliateRebateDurationDays:                            updatedSettings.AffiliateRebateDurationDays,
 		AffiliateRebatePerInviteeCap:                           updatedSettings.AffiliateRebatePerInviteeCap,
 		AdminRechargeRebateEnabled:                             updatedSettings.AdminRechargeRebateEnabled,
+		LegacyAdminRechargeRebateEnabled:                       updatedSettings.AdminRechargeRebateEnabled,
+		UserRefundWindowDays:                                   updatedSettings.UserRefundWindowDays,
 		DefaultUserRPMLimit:                                    updatedSettings.DefaultUserRPMLimit,
 		DefaultSubscriptions:                                   updatedDefaultSubscriptions,
 		EnableModelFallback:                                    updatedSettings.EnableModelFallback,

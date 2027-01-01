@@ -7754,6 +7754,23 @@
                 </p>
               </div>
 
+              <div>
+                <label class="input-label">
+                  {{ t('admin.settings.features.affiliate.userRefundWindowDays') }}
+                </label>
+                <input
+                  v-model.number="form.user_refund_window_days"
+                  type="number"
+                  step="1"
+                  min="0"
+                  max="365"
+                  class="input"
+                />
+                <p class="mt-1 text-xs text-gray-400">
+                  {{ t('admin.settings.features.affiliate.userRefundWindowDaysDesc') }}
+                </p>
+              </div>
+
               <!-- 专属用户管理 -->
               <div class="border-t border-gray-100 pt-6 dark:border-dark-700">
                 <div class="mb-3 flex items-center justify-between">
@@ -10045,10 +10062,11 @@ const form = reactive<SettingsForm>({
   default_platform_quotas: normalizePlatformQuotasMap() as DefaultPlatformQuotasMap,
   account_scheduling_thresholds: normalizeAccountSchedulingThresholdsMap(),
   affiliate_rebate_rate: 20,
-  affiliate_rebate_freeze_hours: 0,
+  affiliate_rebate_freeze_hours: 168,
   affiliate_rebate_duration_days: 0,
   affiliate_rebate_per_invitee_cap: 0,
-  affiliate_admin_recharge_enabled: false,
+  affiliate_admin_recharge_enabled: true,
+  user_refund_window_days: 7,
   default_concurrency: 1,
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
@@ -11551,6 +11569,14 @@ async function loadSettings(): Promise<boolean> {
       settings.account_scheduling_thresholds,
     );
     form.backend_mode_enabled = settings.backend_mode_enabled;
+    form.affiliate_admin_recharge_enabled = Boolean(
+      settings.admin_recharge_rebate_enabled ?? settings.affiliate_admin_recharge_enabled,
+    );
+    form.user_refund_window_days =
+      typeof settings.user_refund_window_days === "number" &&
+      Number.isFinite(settings.user_refund_window_days)
+        ? settings.user_refund_window_days
+        : 7;
     form.default_subscriptions = normalizeDefaultSubscriptionSettings(
       settings.default_subscriptions,
     );
@@ -12139,7 +12165,20 @@ async function saveSettings() {
       affiliate_rebate_freeze_hours: Math.max(0, Math.min(720, Number(form.affiliate_rebate_freeze_hours) || 0)),
       affiliate_rebate_duration_days: Math.max(0, Math.min(3650, Math.floor(Number(form.affiliate_rebate_duration_days) || 0))),
       affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
+      admin_recharge_rebate_enabled: form.affiliate_admin_recharge_enabled,
       affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
+      user_refund_window_days: Math.max(
+        0,
+        Math.min(
+          365,
+          Math.floor(
+            typeof form.user_refund_window_days === "number" &&
+              Number.isFinite(form.user_refund_window_days)
+              ? form.user_refund_window_days
+              : 7,
+          ),
+        ),
+      ),
       default_concurrency: form.default_concurrency,
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,

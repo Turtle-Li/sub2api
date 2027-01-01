@@ -255,6 +255,13 @@
             <button v-if="canRequestRefund(detailOrder)" type="button" class="btn btn-secondary btn-sm" @click="openRefundFromDetails(detailOrder)">{{ t('payment.orders.requestRefund') }}</button>
             <button v-if="canOpenInvoice(detailOrder)" type="button" class="btn btn-secondary btn-sm" @click="openInvoiceFromDetails(detailOrder)">{{ invoiceActionLabel(detailOrder) }}</button>
           </div>
+          <p
+            v-if="selfRefundUnavailableNote(detailOrder)"
+            data-test="detail-self-refund-note"
+            class="rounded-xl border border-gray-200/80 bg-gray-50/80 px-3 py-2 text-xs text-gray-600 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-[#98a1b5]"
+          >
+            {{ selfRefundUnavailableNote(detailOrder) }}
+          </p>
         </section>
       </div>
     </BaseDialog>
@@ -350,7 +357,14 @@
             <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</span>
             <span class="text-gray-900 dark:text-white">{{ formatOrderAmount(refundTarget.pay_amount, refundTarget.currency) }}</span>
           </div>
+          <div v-if="refundTarget.self_refund_deadline" class="mt-2 flex justify-between text-xs">
+            <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.selfRefundDeadline') }}</span>
+            <span class="font-mono text-gray-700 dark:text-slate-300">{{ formatOrderDateTime(refundTarget.self_refund_deadline) }}</span>
+          </div>
         </div>
+        <p class="rounded-xl border border-amber-200/80 bg-amber-50/80 px-3.5 py-2.5 text-xs leading-5 text-amber-800 dark:border-amber-400/20 dark:bg-amber-500/10 dark:text-amber-200">
+          {{ selfRefundPolicyNotice }}
+        </p>
         <div>
           <label class="input-label">{{ t('payment.refundReason') }}</label>
           <textarea v-model="refundReason" rows="3" class="input mt-1 w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
@@ -855,11 +869,46 @@ async function confirmRefund() {
   }
 }
 
+const selfRefundWindowDays = computed(() => {
+  const days = appStore.cachedPublicSettings?.user_refund_window_days
+  return typeof days === 'number' && days >= 0 ? days : 7
+})
+
+const selfRefundPolicyNotice = computed(() => {
+  if (selfRefundWindowDays.value <= 0) {
+    return t('payment.orders.selfRefundPolicyUnusedOnly')
+  }
+  return t('payment.orders.selfRefundPolicyDays', { days: selfRefundWindowDays.value })
+})
+
 function canRequestRefund(order: PaymentOrder): boolean {
+  if (typeof order.self_refund_eligible === 'boolean') {
+    return order.self_refund_eligible
+  }
   if (order.status !== 'COMPLETED' || order.refund_amount > 0) return false
   if (order.invoice?.status === 'ISSUED') return false
   if (!order.provider_instance_id) return false
   return refundEligibleProviders.value.has(order.provider_instance_id)
+}
+
+function selfRefundUnavailableNote(order: PaymentOrder): string {
+  if (order.order_type !== 'balance' || order.status !== 'COMPLETED' || order.refund_amount > 0) {
+    return ''
+  }
+  if (order.self_refund_eligible !== false || !order.self_refund_ineligible_reason) {
+    return ''
+  }
+  const reason = order.self_refund_ineligible_reason
+  if (reason === 'REFUND_WINDOW_EXPIRED') {
+    return t('payment.orders.selfRefundUnavailable', {
+      reason: t('payment.errors.REFUND_WINDOW_EXPIRED', { days: selfRefundWindowDays.value }),
+    })
+  }
+  const known = t(`payment.errors.${reason}`, '')
+  if (!known || known === `payment.errors.${reason}`) {
+    return ''
+  }
+  return t('payment.orders.selfRefundUnavailable', { reason: known })
 }
 
 function canOpenInvoice(order: PaymentOrder): boolean {

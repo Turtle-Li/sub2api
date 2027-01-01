@@ -201,40 +201,9 @@ func (h *AffiliateHandler) GetUserOverview(c *gin.Context) {
 	response.Success(c, overview)
 }
 
-// WithdrawQuotaRequest 是登记线下提现的请求体。Amount 是已在站外打款给
-// 用户的金额，由 AffiliateService 校验。
-type WithdrawQuotaRequest struct {
-	Amount float64 `json:"amount"`
-}
-
-// WithdrawQuota records an offline withdrawal paid outside the site and
-// deducts it from the user's available affiliate quota. The required
-// Idempotency-Key header identifies one registration: a repeated request with
-// the same key deducts nothing and returns the first result with
-// X-Idempotency-Replayed: true.
-// POST /api/v1/admin/affiliates/users/:user_id/withdraw
+// WithdrawQuota keeps the retired route fail-closed, including retries of historical keys.
 func (h *AffiliateHandler) WithdrawQuota(c *gin.Context) {
-	userID, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
-	if err != nil || userID <= 0 {
-		response.BadRequest(c, "Invalid user_id")
-		return
-	}
-
-	var req WithdrawQuotaRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
-		return
-	}
-
-	result, err := h.affiliateService.AdminWithdrawQuota(c.Request.Context(), userID, req.Amount, c.GetHeader("Idempotency-Key"))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if result != nil && result.Replayed {
-		c.Header("X-Idempotency-Replayed", "true")
-	}
-	response.Success(c, result)
+	response.ErrorFrom(c, service.ErrAffiliateWithdrawDisabled)
 }
 
 // ListInviteRecords returns all inviter-invitee relationships.
@@ -280,6 +249,7 @@ func (h *AffiliateHandler) ListTransferRecords(c *gin.Context) {
 
 func parseAffiliateRecordFilter(c *gin.Context, page, pageSize int) service.AffiliateRecordFilter {
 	filter := service.AffiliateRecordFilter{
+		SourceType: strings.TrimSpace(c.Query("source_type")), SettlementStatus: strings.TrimSpace(c.Query("settlement_status")), Action: strings.TrimSpace(c.Query("action")),
 		Search:   c.Query("search"),
 		Page:     page,
 		PageSize: pageSize,

@@ -1154,6 +1154,7 @@ func (s *PaymentService) applyUnifiedRefundObservation(ctx context.Context, orde
 			deducted := decimal.Zero
 			settled, _ := refundOrderAmounts(o)
 			plan := &RefundPlan{OrderID: o.ID, Order: o, RefundAmount: amount,
+				GatewayAmount:       decimal.New(a.AmountFen, -2).InexactFloat64(),
 				SettledRefundAmount: settled, RemainingRefundable: refundRemainingAmount(o, settled),
 				Reason: psStringValue(o.RefundReason), Force: a.Force, DeductBalance: a.DeductBalance,
 				DeductionType: payment.DeductionTypeNone}

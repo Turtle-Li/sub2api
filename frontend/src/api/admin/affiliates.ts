@@ -32,6 +32,9 @@ export interface ListAffiliateRecordsParams {
   sort_by?: string
   sort_order?: 'asc' | 'desc'
   timezone?: string
+  source_type?: string
+  settlement_status?: string
+  action?: string
 }
 
 export interface AffiliateInviteRecord {
@@ -52,6 +55,14 @@ export interface AffiliateInviteRecord {
  * was deleted.
  */
 export interface AffiliateRebateRecord {
+  ledger_id?: number
+  source_type?: string
+  source_team_id?: number | null
+  source_team_name?: string
+  settlement_status?: string
+  cancelled_amount?: number
+  frozen_until?: string | null
+  settled_at?: string | null
   order_id: number | null
   out_trade_no: string
   inviter_id: number
@@ -68,8 +79,12 @@ export interface AffiliateRebateRecord {
   created_at: string
 }
 
-/** transfer = user moved quota into balance; withdraw = admin-recorded offline withdrawal. */
-export type AffiliateOutflowAction = 'transfer' | 'withdraw'
+/**
+ * auto_credit = matured rebate credited to personal balance;
+ * clawback = frozen rebate reversed after source order refund;
+ * transfer / withdraw = historical manual balance transfers or offline withdrawals.
+ */
+export type AffiliateOutflowAction = 'auto_credit' | 'clawback' | 'transfer' | 'withdraw' | string
 
 /** One affiliate quota outflow: a transfer into balance or an offline withdrawal. */
 export interface AffiliateTransferRecord {
@@ -203,6 +218,9 @@ function recordParams(params: ListAffiliateRecordsParams = {}) {
     sort_by: params.sort_by || undefined,
     sort_order: params.sort_order || undefined,
     timezone: params.timezone || undefined,
+    source_type: params.source_type || undefined,
+    settlement_status: params.settlement_status || undefined,
+    action: params.action || undefined,
   }
 }
 

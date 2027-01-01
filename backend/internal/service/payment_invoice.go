@@ -165,16 +165,19 @@ type PaymentInvoiceRecord struct {
 // response. Payment and fulfillment truth remain on PaymentOrder; this merely
 // presents trusted timestamps plus the durable refund-review fence.
 type PaymentOrderInvoicePresentation struct {
-	CanOpenShopFulfillment  bool
-	CancellationPending     bool
-	Invoice                 *PaymentInvoiceRecord
-	ProductSnapshot         map[string]any
-	PaymentStatus           string
-	FulfillmentStatus       string
-	RefundEntitlementStatus string
-	NeedsManualReview       bool
-	RefundRecovery          *PaymentRefundRecoveryPresentation
-	InvoiceEligible         bool
+	SelfRefundEligible         bool
+	SelfRefundIneligibleReason string
+	SelfRefundDeadline         *time.Time
+	CanOpenShopFulfillment     bool
+	CancellationPending        bool
+	Invoice                    *PaymentInvoiceRecord
+	ProductSnapshot            map[string]any
+	PaymentStatus              string
+	FulfillmentStatus          string
+	RefundEntitlementStatus    string
+	NeedsManualReview          bool
+	RefundRecovery             *PaymentRefundRecoveryPresentation
+	InvoiceEligible            bool
 }
 
 // PaymentRefundRecoveryPresentation exposes only stable, safe classifications

@@ -20,6 +20,7 @@ import (
 )
 
 type paymentFulfillmentRecoveryPostgresFixture struct {
+	affiliate     *service.AffiliateService
 	t             *testing.T
 	client        *dbent.Client
 	userIDs       []int64
@@ -152,7 +153,7 @@ func (f *paymentFulfillmentRecoveryPostgresFixture) paymentServiceWithSubscripti
 		nil,
 		nil,
 	)
-	return service.NewPaymentService(f.client, nil, nil, redeemSvc, subscriptionSvc, nil, userRepo, groupRepo, nil)
+	return service.NewPaymentService(f.client, nil, nil, redeemSvc, subscriptionSvc, nil, userRepo, groupRepo, f.affiliate)
 }
 
 // injectSubscriptionBetweenLookupsRepo deterministically reproduces the window

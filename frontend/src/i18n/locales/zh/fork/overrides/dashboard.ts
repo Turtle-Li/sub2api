@@ -65,4 +65,53 @@ export default {
       perUnitSecond: "/ 秒",
     },
   },
+  affiliate: {
+    description: "邀请新用户注册，好友及其负责的团队充值后按比例返利，冻结期满自动充入个人余额",
+    autoCreditBadge: "到期自动充入个人余额 · 不可提现",
+    stats: {
+      rebateRateHint: "被邀请人（含其负责团队）充值后你可获得的返利比例",
+      autoCreditedQuota: "累计已入账余额",
+      frozenQuotaAutoHint: "冻结 {duration} 期满后自动充入个人余额",
+      frozenQuotaInstantHint: "当前配置为即时自动充入个人余额",
+    },
+    freezeDuration: {
+      instant: "即时",
+      days: "{days} 天（{hours} 小时）",
+      hours: "{hours} 小时",
+    },
+    sourceTypes: {
+      payment_balance: "个人充值",
+      payment_subscription: "个人订阅",
+      team_recharge: "团队充值",
+      redeem_code: "兑换码充值",
+      admin_recharge: "管理员充值",
+      team_admin_adjust: "团队管理员调账",
+      legacy: "历史返利",
+    },
+    settlementStatus: {
+      frozen: "冻结中",
+      settled: "已自动入账",
+      cancelled: "已退款撤回",
+    },
+    records: {
+      title: "返利明细",
+      empty: "暂无返利明细",
+      expectedAt: "预计 {time} 入账",
+      creditedAt: "{time} 已入账",
+      cancelledPartial: "已撤回 {amount}",
+      columns: {
+        source: "来源",
+        invitee: "被邀请人",
+        amount: "返利金额",
+        status: "入账状态",
+        createdAt: "产生时间",
+      },
+    },
+    tips: {
+      line2: "被邀请人通过网页、兑换码、管理员或其担任负责人的团队充值后，你可获得 {rate} 返利（同团队成员不互刷）。",
+      line3: "返利不可提现，冻结 {duration} 期满后自动充入你的个人余额（团队负责人可按需从个人余额划入团队钱包）。",
+      line3Instant: "返利不可提现，触发后即时自动充入你的个人余额（团队负责人可按需从个人余额划入团队钱包）。",
+      line4: "若原订单在冻结期内发生退款，对应冻结返利将按退款比例同步撤回。",
+    },
+  },
 }

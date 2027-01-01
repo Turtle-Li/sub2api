@@ -99,6 +99,7 @@ type paymentFulfillmentAffiliateAccrueCall struct {
 }
 
 type paymentFulfillmentAffiliateRepoStub struct {
+	AffiliateRepository
 	inviteeSummary *AffiliateSummary
 	inviterSummary *AffiliateSummary
 	accrueCalls    []paymentFulfillmentAffiliateAccrueCall
@@ -125,6 +126,10 @@ func (r *paymentFulfillmentAffiliateRepoStub) BindInviter(context.Context, int64
 	panic("unexpected BindInviter call")
 }
 
+func (r *paymentFulfillmentAffiliateRepoStub) AccrueQuotaWithSource(ctx context.Context, a AffiliateAccrual) (float64, string, error) {
+	_, err := r.AccrueQuota(ctx, a.InviterID, a.InviteeID, a.Amount, a.FreezeHours, a.SourceOrderID)
+	return a.Amount, "", err
+}
 func (r *paymentFulfillmentAffiliateRepoStub) AccrueQuota(_ context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error) {
 	var sourceCopy *int64
 	if sourceOrderID != nil {

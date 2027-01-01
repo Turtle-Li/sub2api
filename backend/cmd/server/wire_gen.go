@@ -417,7 +417,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 		return nil, err
 	}
 	rewardsHandler := handler.NewRewardsHandler(rewardsService)
-	teamWorkspaceRepository := repository.ProvideTeamWorkspaceRepository(db, concurrencyService, billingCacheService, userGroupRateRepository)
+	teamWorkspaceRepository := repository.ProvideTeamWorkspaceRepository(db, concurrencyService, billingCacheService, userGroupRateRepository, affiliateService)
 	rateLimiter := middleware.NewRateLimiter(redisClient)
 	teamWorkspaceHandler := handler.ProvideTeamWorkspaceHandler(teamWorkspaceRepository, settingService, rateLimiter, paymentService, mediaCloudService)
 	mediaActivityRepository := repository.NewMediaActivityRepository(db)
@@ -457,6 +457,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	proxyExpiryService := service.ProvidePhase4ProxyExpiryService(proxyRepository, cfg, leaderLockCache, db)
 	proxyTimezoneBackfillService := service.ProvideProxyTimezoneBackfillService(proxyRepository, proxyExitInfoProber, leaderLockCache, db)
 	paymentMonthlyResetCardDeliveryService := service.ProvidePaymentMonthlyResetCardDeliveryService(client, leaderLockCache, db)
+	affiliateSettlementService := service.ProvideAffiliateSettlementService(affiliateService, leaderLockCache, db)
 	invoiceNotificationService := service.ProvideInvoiceNotificationService(paymentService, leaderLockCache, db)
 	teamBudgetAlertWorker := repository.ProvideTeamBudgetAlertWorker(db, emailService)
 	feishuPaymentIncidentStore := repository.NewFeishuPaymentIncidentStore(db)
@@ -465,7 +466,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	channelMonitorV3GroupProber := service.ProvideChannelMonitorV3GroupProber(channelMonitorV3Repository, groupRepository, settingService, gatewayService, openAIGatewayService, concurrencyService, db, opsService, notificationEmailService, extMonitorV3)
 	mediaActivityRecorder := service.NewMediaActivityRecorder(mediaActivityRepository)
 	voiceUpstreamReaper := service.ProvideVoiceUpstreamReaper(userCustomVoiceRepository, openAIGatewayService)
-	workerRegistry := provideForkWorkers(subscriptionCacheInvalidationWorker, modelTraceService, operationalAlerts, mediaCloudService, rewardsService, paymentRefundReconciliationService, proxyTimezoneBackfillService, paymentMonthlyResetCardDeliveryService, invoiceNotificationService, teamBudgetAlertWorker, feishuPaymentIncidentService, paidFallbackOpsService, channelMonitorV3GroupProber, mediaActivityRecorder, voiceUpstreamReaper)
+	workerRegistry := provideForkWorkers(subscriptionCacheInvalidationWorker, modelTraceService, operationalAlerts, mediaCloudService, rewardsService, paymentRefundReconciliationService, proxyTimezoneBackfillService, paymentMonthlyResetCardDeliveryService, affiliateSettlementService, invoiceNotificationService, teamBudgetAlertWorker, feishuPaymentIncidentService, paidFallbackOpsService, channelMonitorV3GroupProber, mediaActivityRecorder, voiceUpstreamReaper)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, batchImageDeliveryObjectStore, openAIGatewayService, cfg, operationalAlerts, rewardsService, mediaCloudService)
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, cfg, leaderLockCache, db, concurrencyService)
