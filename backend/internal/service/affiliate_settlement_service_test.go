@@ -49,7 +49,7 @@ func TestAffiliateSettlementWorkerDrainsBatchesAndHonorsLease(t *testing.T) {
 	acquired, err := lock.TryAcquireLeaderLock(ctx, "affiliate:auto-settlement:leader", "peer", time.Minute)
 	require.NoError(t, err)
 	require.True(t, acquired)
-	require.NoError(t, w.RunOnce(nil))
+	require.NoError(t, w.RunOnce(context.TODO()))
 	require.Zero(t, r.calls)
 	require.NoError(t, lock.ReleaseLeaderLock(ctx, affiliateSettlementLeaderLockKey, "peer"))
 	require.NoError(t, w.RunOnce(ctx))

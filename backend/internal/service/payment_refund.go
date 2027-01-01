@@ -1317,7 +1317,7 @@ func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*Refu
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	result, err := s.finishRefundTx(dbent.NewTxContext(ctx, tx), tx.Client(), p, []string{OrderStatusRefunding})
 	if err != nil {
 		return nil, err

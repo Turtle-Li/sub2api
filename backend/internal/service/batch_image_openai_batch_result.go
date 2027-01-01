@@ -215,7 +215,7 @@ func (p *OpenAIBatchImageProvider) convertFile(ctx context.Context, cred OpenAIB
 	if r == nil {
 		return io.ErrUnexpectedEOF
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64<<10), batchImageDownloadScannerMaxLineBytes)
 	for scanner.Scan() {

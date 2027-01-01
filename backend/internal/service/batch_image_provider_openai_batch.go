@@ -186,7 +186,7 @@ func openAIBatchAccountSupportsModel(a *Account, requested string, cfg *config.C
 	}
 	key := openAIBatchCapability{a.ID, model}
 	if until, ok := openAIBatchUnsupported.Load(key); ok {
-		if time.Now().Before(until.(time.Time)) {
+		if untilTime, ok := until.(time.Time); ok && time.Now().Before(untilTime) {
 			return "", false
 		}
 		openAIBatchUnsupported.CompareAndDelete(key, until)

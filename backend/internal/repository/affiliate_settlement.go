@@ -34,7 +34,7 @@ func loadAffiliateEntries(ctx context.Context, q affiliateQueryExecer, query str
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var entries []affiliateEntry
 	for rows.Next() {
 		var e affiliateEntry

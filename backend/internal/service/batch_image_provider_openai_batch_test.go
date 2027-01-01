@@ -239,7 +239,7 @@ func TestBatchImageEconomyStream(t *testing.T) {
 	})
 	r, _, err := p.OpenResult(t.Context(), &BatchImageJob{ProviderOutputRef: batchImageStringPtr("file-out|file-err")}, economyAccount(8))
 	require.NoError(t, err)
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	data, err := io.ReadAll(r)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "sensitive")

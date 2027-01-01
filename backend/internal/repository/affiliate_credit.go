@@ -18,7 +18,7 @@ func (r *affiliateRepository) ListUserRebates(ctx context.Context, uid int64) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make([]service.AffiliateUserRebateRecord, 0)
 	for rows.Next() {
 		var v service.AffiliateUserRebateRecord
@@ -35,7 +35,7 @@ func affiliateScalar(ctx context.Context, q affiliateQueryExecer, out any, query
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return err

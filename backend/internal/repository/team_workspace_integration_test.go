@@ -299,7 +299,7 @@ func TestTeamWorkspaceRechargeFulfillmentAndInvoiceOwnership(t *testing.T) {
 	synthetic, err := NewUserRepository(f.client, db).GetByID(ctx, principal)
 	require.NoError(t, err)
 	order := f.createPaidBalanceOrder(synthetic, 12, service.OrderStatusPaid, time.Now())
-	_, err = f.client.PaymentOrder.UpdateOneID(order.ID).SetProductSnapshot(map[string]any{
+	_, err = f.client.PaymentOrder.UpdateOneID(order.ID).SetBonusAmount(2).SetProductSnapshot(map[string]any{
 		"schema_version": 2, "credited_amount": 12, "paid_credit_amount": 10, "gift_credit_amount": 2,
 		"entitlements": map[string]any{"balance_bonus": 2, "concurrency": 0, "reset_card_count": 0},
 	}).Save(ctx)

@@ -419,11 +419,11 @@ func paymentOrderHasSettledAffiliateRebate(ctx context.Context, client *dbent.Cl
 	}
 	var total, settled int
 	if !rows.Next() {
-		rows.Close()
+		_ = rows.Close()
 		return false, errors.New("affiliate review unavailable")
 	}
 	err = rows.Scan(&total, &settled)
-	rows.Close()
+	_ = rows.Close()
 	if err != nil || total > 0 {
 		return settled > 0, err
 	}

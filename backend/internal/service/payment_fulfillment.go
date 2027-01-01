@@ -1843,11 +1843,11 @@ func (s *PaymentService) applyAttributedAffiliateRebate(ctx context.Context, o *
 			return err
 		}
 		if !rows.Next() {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("team attribution missing for order %d", o.ID)
 		}
 		err = rows.Scan(&teamID, &uid, &source.InitiatorID)
-		rows.Close()
+		_ = rows.Close()
 		if err != nil {
 			return err
 		}

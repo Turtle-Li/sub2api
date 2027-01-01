@@ -127,7 +127,7 @@ func (c *OpenAIBatchHTTPClient) do(ctx context.Context, cred OpenAIBatchCredenti
 		return nil, err
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
+		_ = res.Body.Close()
 		return nil, openAIBatchHTTPError(res.StatusCode)
 	}
 	return res, nil
@@ -140,7 +140,7 @@ func (c *OpenAIBatchHTTPClient) jsonRequest(ctx context.Context, cred OpenAIBatc
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if out == nil {
 		return nil
 	}
@@ -225,7 +225,7 @@ func (c *OpenAIBatchHTTPClient) DownloadFileContent(ctx context.Context, cred Op
 	if !timer.Stop() || err != nil {
 		cancel()
 		if res != nil {
-			res.Body.Close()
+			_ = res.Body.Close()
 		}
 		if err == nil {
 			err = context.DeadlineExceeded

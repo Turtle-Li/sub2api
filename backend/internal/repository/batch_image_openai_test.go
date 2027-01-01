@@ -10,7 +10,7 @@ import (
 func TestBatchImageEconomyAdmissionAndCheckpoint(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	r := &batchImageRepository{db: db, sql: db}
 	id := int64(44)
 	const provider = service.BatchImageProviderOpenAIBatch

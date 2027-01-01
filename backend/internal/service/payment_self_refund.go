@@ -190,7 +190,7 @@ func (s *PaymentService) selfRefundFundings(ctx context.Context, uid int64, orde
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make(map[int64]*paymentWalletFunding, len(orders))
 	for rows.Next() {
 		f := &paymentWalletFunding{UserID: uid}
@@ -220,7 +220,7 @@ func latestSelfRefundSpend(ctx context.Context, c *dbent.Client, uid int64) (tim
 		} else {
 			err = rows.Err()
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err != nil {
 			return latest, err
 		}

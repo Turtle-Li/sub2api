@@ -18,7 +18,7 @@ func affiliateTestRepo(t *testing.T) (*affiliateRepository, sqlmock.Sqlmock) {
 	t.Helper()
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, m.ExpectationsWereMet()); db.Close() })
+	t.Cleanup(func() { require.NoError(t, m.ExpectationsWereMet()); _ = db.Close() })
 	return &affiliateRepository{client: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}, m
 }
 func expectAffiliateWalletCredit(m sqlmock.Sqlmock, amount string) {

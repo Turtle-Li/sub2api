@@ -104,7 +104,7 @@ func (r *batchImageRepository) CreateBatchImageJob(ctx context.Context, params s
 		if err != nil {
 			return nil, err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('openai_batch:' || $1::bigint::text, 0))", *params.AccountID); err != nil {
 			return nil, err
 		}
