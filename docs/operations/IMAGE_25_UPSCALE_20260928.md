@@ -100,10 +100,13 @@ own cancellation/deadline when the Images transport is invoked, so losing the
 Redis job lease stops the old owner instead of allowing a detached HTTP request
 to write after ownership changes.
 
-Supported OpenAI batch models are `gpt-image-2` and the configured Image 2.5
+Supported OpenAI batch models are `gpt-image-2` and the configured Image 2.5/2.6
 flare/sunburst revisions. Source-1K aspect ratios are `1:1`, `2:3`, `3:2`,
-`3:4`, `4:3`, `4:5`, and `5:4`; wider/taller exact ratios are rejected instead
-of silently requesting an upstream image whose longest edge exceeds 1024. API-key
+`3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, and `21:9`. The last three use
+720×1280, 1280×720, and 1344×576 sources within the adapter input limits.
+Account routing classifies these as 2K by longest edge. Billing follows the
+requested output tier. GIF/SVG are limited to 1K generation and bypass this
+adapter. See the [batch contract](../BATCH_IMAGE_MVP.md). API-key
 edits use repeated multipart `image[]` parts, while OAuth/setup-token edits use
 ordered inline data URLs. GPT Image's fixed base64 response behavior is relied on
 without sending the unsupported `response_format` request field.

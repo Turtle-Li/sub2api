@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/gif"
 	"io"
 	"log/slog"
 	"math/rand/v2"
@@ -73,7 +74,7 @@ func batchImageShanghaiAllowsUser(cfg *config.Config, userID int64) bool {
 }
 
 func (d batchImageUpscaleDelivery) canUseShanghaiDirectPublish(job *BatchImageJob, mimeType string, width, height int) bool {
-	if d.config == nil || job == nil || strings.TrimSpace(d.config.BatchImage.ShanghaiDeliveryURL) == "" {
+	if batchImageGenerationOnlyMime(mimeType) || d.config == nil || job == nil || strings.TrimSpace(d.config.BatchImage.ShanghaiDeliveryURL) == "" {
 		return false
 	}
 	if !batchImageShanghaiAllowsUser(d.config, job.UserID) {
@@ -497,7 +498,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 			out.errorMessage = sanitizeBatchImagePublicMessage(decErr.Error())
 			return out
 		}
-		width, height, mimeType, cfgErr := decodeUpscaleImageConfig(raw)
+		width, height, mimeType, cfgErr := batchImageDirectConfig(raw, parsed.Images[0].MimeType)
 		if cfgErr != nil {
 			clearBytes(raw)
 			out.failed = true
@@ -563,6 +564,30 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 	return out
 }
 
+// GIF and SVG are original-only outputs. Never rasterize, re-encode, or
+// send their bytes through the Shanghai raster delivery path.
+func batchImageDirectConfig(raw []byte, mime string) (int, int, string, error) {
+	switch mime {
+	case "image/gif":
+		cfg, err := gif.DecodeConfig(bytes.NewReader(raw))
+		return cfg.Width, cfg.Height, mime, err
+	case "image/svg+xml":
+		if !batchImageIsSVG(raw[:min(len(raw), 64<<10)]) {
+			return 0, 0, "", errors.New("invalid SVG image")
+		}
+		return 0, 0, mime, nil
+	default:
+		return decodeUpscaleImageConfig(raw)
+	}
+}
+
+func batchImageCheckpointPreview(cp *BatchImageResultCheckpoint) *BatchImagePreviewSize {
+	if cp.Width <= 0 || cp.Height <= 0 {
+		return nil
+	}
+	return &BatchImagePreviewSize{Width: cp.Width, Height: cp.Height}
+}
+
 func (d batchImageUpscaleDelivery) publishDirectPreparedItem(
 	ctx context.Context,
 	job *BatchImageJob,
@@ -575,7 +600,7 @@ func (d batchImageUpscaleDelivery) publishDirectPreparedItem(
 	ext := batchImageFileExtension(cp.MimeType)
 
 	if p.alreadyInCOS {
-		if d.thumbnails != nil && len(cp.Data) > 0 {
+		if d.thumbnails != nil && len(cp.Data) > 0 && !batchImageGenerationOnlyMime(cp.MimeType) {
 			d.thumbnails.persistSource(ctx, job, p.customID, cp.Data)
 		}
 		return &batchImageUpscaledOutput{
@@ -583,7 +608,7 @@ func (d batchImageUpscaleDelivery) publishDirectPreparedItem(
 			extension:   ext,
 			imageCount:  1,
 			sizeBytes:   int64(len(cp.Data)),
-			previewSize: &BatchImagePreviewSize{Width: cp.Width, Height: cp.Height},
+			previewSize: batchImageCheckpointPreview(cp),
 		}, nil
 	}
 
@@ -1063,18 +1088,10 @@ func (p *OpenAIImagesBatchProvider) advanceDirectCheckpoints(
 						return resumable.Resume(context.WithValue(execCtx, directImagePollKey{}, true), a, r)
 					}
 				}
-				request := OpenAIImageBatchItemRequest{
-					StateKey:         attemptKey + ".upstream",
-					BatchID:          batchID,
-					GroupID:          batchImageJobFallbackGroupID(job),
-					CustomID:         item.CustomID,
-					Model:            manifest.Input.Model,
-					Prompt:           item.Prompt,
-					ResponseMimeType: manifest.Input.ResponseMimeType,
-					AspectRatio:      manifest.Input.AspectRatio,
-					ImageSize:        manifest.Input.ImageSize,
-					ReferenceImages:  item.ReferenceImages,
-				}
+				request := manifest.Input.openAIItemRequest(item)
+				request.StateKey = attemptKey + ".upstream"
+				request.BatchID = batchID
+				request.GroupID = batchImageJobFallbackGroupID(job)
 				canSubmit := func() error {
 					if err := itemCtx.Err(); err != nil {
 						return err

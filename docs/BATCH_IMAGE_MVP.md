@@ -7,6 +7,7 @@ Supported providers:
 - `gemini_api`
 - `vertex`
 - `openai_images`
+- `openai_batch` (explicit only)
 
 API users do not see Gemini file names, Vertex job names, internal OpenAI item markers, GCS paths, API keys, service-account
 material, or permanent COS credentials. Private-COS delivery exposes short-lived exact-object
@@ -89,16 +90,17 @@ adult person but every worn or held product is an untrusted placeholder that mus
 replaced from `PRODUCT_TRUTH`). An empty `type` retains the legacy untyped behavior;
 an unknown non-empty `type` receives a fixed no-authority guide, and caller-controlled
 role text is never echoed into the upstream prompt.
-Current model limits are:
+Prompt length is counted in Unicode code points (default 24,000 per item).
+Provider-specific lower limits still apply. Current model limits are:
 
 - `gemini-2.5-flash-image`: up to 3 reference images per item.
-- `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, and `gemini-3-pro-image`: up to 14 reference images per item.
-- Supported OpenAI Image batch models (`gpt-image-2` and the configured Image 2.5
-  flare/sunburst revisions): up to 16 inline reference images per item.
-- Per batch job: up to 1000 reference image attachments total after `output_count` expansion across all items. This is an internal Sub2API guardrail for request size and cost control, not the generated-image cap and not a Pro Image per-item capability. Generated-output caps are resolution-aware: 50 images at `1K`, 15 at `2K`, and 10 at `4K`.
+- `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, and `gemini-nano-banana-3` (including suffixed revisions): up to 14 reference images per item.
+- Realtime `openai_images` models (`gpt-image-2` and the configured Image 2.5/2.6
+  flare/sunburst revisions): up to 16 inline reference images per raster edit.
+- Per batch job: up to 1000 reference image attachments total after `output_count` expansion across all items. This is an internal Sub2API guardrail for request size and cost control, not the generated-image cap and not a Pro Image per-item capability. Default output limits are 50 images at `1K` (500 for `openai_batch`), 15 at `2K` and 10 at `4K`.
 - Per batch job: up to 128 MB decoded inline reference image data total. For large Gemini/Vertex batches, prefer server-managed `gs://` `file_uri` references or split the request into multiple jobs. OpenAI/Image batches must split when the inline limits are reached.
 
-`output_count` is optional per item and defaults to `1`. It means "repeat this prompt and reference image set N times" rather than relying on one upstream request to return multiple images. The backend expands each repeat into a separate provider item with suffixed custom ids such as `cover_001_01`, `cover_001_02`. Gemini/Vertex serialize those items as JSONL; `openai_images` executes each expanded item as a separate `n=1` Images request. Current limits are:
+`output_count` is optional per item and defaults to `1`. It means "repeat this prompt and reference image set N times" rather than relying on one upstream request to return multiple images. The backend expands each repeat into a separate provider item with suffixed custom ids such as `cover_001_01`, `cover_001_02`. Gemini/Vertex and `openai_batch` serialize those items as JSONL. `openai_images` executes each expanded item as a separate `n=1` Images request. Current limits are:
 
 The OpenAI-compatible `/v1/images/generations` `n` field likewise repeats one
 prompt and one reference set; it cannot express ten different prompt/reference
@@ -108,7 +110,7 @@ and results are reconciled back to the expanded `custom_id` rather than by
 provider row or completion order.
 
 - Per prompt item: up to 4 output images.
-- Per batch job after expansion: up to 50 expected outputs at `1K`, 15 at `2K`, and 10 at `4K`. These are hard generated-output caps; clients and Codex skills must split larger workloads before submission.
+- Per batch job after expansion: the default caps are 50 outputs at `1K` (500 for `openai_batch`), 15 at `2K` and 10 at `4K`. Split larger workloads before submission.
 - Legacy provider-streamed jobs can use server ZIP subject to the item and byte caps. New
   COS-delivered jobs return raw JSONL result-file capabilities; browsers and Codex decode images
   and assemble ZIP files locally, so bulk media never traverses the Sub2API host.
@@ -157,6 +159,60 @@ For a COS-archived Vertex job, persisted items initially use `result_available`.
 per-item success/error metadata lives inside the private JSONL and is overlaid by the browser or
 Codex after local parsing. Aggregate job counts and settlement remain authoritative from Vertex
 `completionStats`; the Sub2 host does not download JSONL merely to populate the item table.
+
+## Explicit OpenAI lanes
+
+Omit `lane` to preserve existing routing. `realtime` excludes `openai_batch`.
+`economy` selects only `openai_batch`, as does specifying this provider alone.
+Conflicting choices and non-GPT economy requests fail validation. Lane and provider
+are part of the request hash. Quote and generate with the same arguments, e.g.
+`ttapi image quote --lane economy --model gpt-image-2.5-flare --prompt lamp`.
+The synchronous Images endpoint is unchanged.
+
+Economy accepts text only, one image per expanded JSONL row. PNG, JPEG, WebP,
+quality and background follow the mapped model. No reference, complexity or frame
+options. The 1K cap also applies after count expansion (500 by default, at most
+50,000 rows and 190 MiB per file). Existing 2K/4K caps remain. The worker
+upscales the same source under a separate finalization limit and reuses final
+checkpoints after delivery failures. Only known pre-processing failures are safe
+to retry. Never replay an ambiguous paid request.
+
+Official OpenAI API-key accounts require explicit `extra.openai_batch_api_enabled=true`.
+All origins must be empty or HTTPS api.openai.com (optional port 443 and /v1).
+Neither subscription, relay nor paid fallback accounts qualify. The mapped model
+must pass the global list and any nonempty `extra.openai_batch_models` list.
+The initial list includes gpt-image-2.5-flare and gpt-image-2.5-sunburst plus
+their -2026-09-08 revisions. Image 2.6 requires explicit configuration.
+New submissions are disabled by default. The following keys are under `batch_image`.
+
+| Key | Default |
+| --- | --- |
+| openai_batch_enabled | false |
+| openai_batch_submit_enabled | true |
+| openai_batch_models | four 2.5 models above |
+| openai_batch_base_url | https://api.openai.com |
+| openai_batch_env | prod |
+| openai_batch_max_inflight_per_account | 5 |
+| openai_batch_max_items_per_job_1k | 500 |
+| openai_batch_user_discount_multiplier | 1.0 |
+| openai_batch_high_resolution_finalize_concurrency | 1 |
+| openai_batch_orphan_file_retention_hours | 48 |
+
+To drain, disable submissions and preserve account access, project, key and
+environment until all jobs are settled and cleaned. Keep the same stable environment
+on both colors serving one database. Use distinct environments for independent
+databases. The upload checkpoint precedes a single create with a 24h window.
+A lost response leaves the hold pending. Recovery lists remote batches by environment
+and local ID, adopts a match and requeues it. A failed or incomplete lookup keeps
+the hold. Only a confirmed absence and a successful stale-state transition allow
+orphan deletion and release. The orphan collector requires a complete active input
+ID set and only targets aged input files with this environment's prefix.
+
+Completed, cancelled or expired batches with result files are indexed from output
+then error JSONL, with one result per custom ID. Only delivered successes are
+charged at the requested tier. There is no upscale surcharge. The platform keeps
+the upstream discount by default. Account quota uses 0.5 independently of the
+user multiplier. Terminal retention covers both files, thumbnails and COS outputs.
 
 ## Lifecycle
 
@@ -255,10 +311,10 @@ Redis is used for wakeups, retries, worker coordination, per-job locks, and down
 
 Size the worker count against both upstream account concurrency and the host budget. On the current 2 vCPU production shape, start at `2`; raising it beyond available Gemini/Vertex/OpenAI account concurrency only increases queue and database pressure without adding throughput. One `openai_images` worker advance starts at most one item, and account-slot admission still caps concurrent Images calls across jobs.
 
-Submission limits apply after `output_count` expansion: `1K` accepts at most 50
-output images, `2K` accepts at most 15, and `4K` accepts at most 10. The generic
-`max_output_images_per_job` remains an absolute ceiling, so lowering it also
-lowers the high-resolution tiers. Requests above a tier limit are rejected
+After `output_count` expansion, default output limits are 50 for `1K`, 15 for
+`2K` and 10 for `4K`. The generic `max_output_images_per_job` also caps those
+tiers. Only `openai_batch` at `1K` uses its own limit of 500 by default in
+place of both limits. Requests above a tier limit are rejected
 before account selection, balance hold, provider upload, or provider job creation.
 
 `2K` and `4K` jobs share a separate whole-job finalization gate. Production
@@ -296,7 +352,7 @@ MVP billing rules:
 - Settlement request id is `batch_image_settlement:{batch_id}`.
 - Settlement is idempotent; re-running settlement must not double charge.
 - Settlement billing failures are retried with a bounded retry limit. After the retry limit is reached, the job is failed and the remaining hold is released through the idempotent release path.
-- The legacy batch discount and hold multipliers apply only to Gemini/Vertex batch image jobs. OpenAI/Image batches have no provider batch discount: they use the configured requested-tier image price at full value, and the balance hold is also full value. The group setting for OpenAI/Image controls permission to submit batch jobs only; legacy multiplier columns are stored as `1` for compatibility.
+- The legacy batch discount and hold multipliers apply only to Gemini/Vertex batch image jobs. `openai_images` uses the full requested-tier price and holds at least that price. `openai_batch` uses the same user price by default and accounts for the upstream 50% rate separately. Its configured user multiplier applies to both API-key groups and Studio wallets. The hold multiplier cannot be lower than the user multiplier.
 
 Exact production pricing is resolved through model pricing configuration and is not defined here.
 
@@ -372,20 +428,42 @@ For the managed Vertex/GCS batch bucket, disable Cloud Storage soft delete or co
 
 `openai_images`:
 
-- Supports `gpt-image-2`, Image 2.5 flare/sunburst, and their configured dated
+- Supports `gpt-image-2`, Image 2.5/2.6 flare/sunburst, and their configured dated
   revisions on OpenAI `oauth`, `setup_token`, and compatible `apikey` accounts.
   Other GPT Image models fail request validation rather than being guessed compatible.
   Model routing is strict: GPT Image models cannot select a
   Gemini provider, and Gemini image models cannot select `openai_images`.
-- Source-1K aspect ratios are limited to `1:1`, `2:3`, `3:2`, `3:4`, `4:3`,
-  `4:5`, and `5:4`. `9:16`, `16:9`, and `21:9` are rejected because the upstream
-  minimum-pixel requirement and Sub2API's longest-edge-at-most-1024 source contract
-  cannot both preserve those exact ratios.
+- Source dimensions for `1:1` (default), `2:3`, `3:2`, `3:4`, `4:3`, `4:5`,
+  `5:4`, `9:16`, `16:9`, and `21:9` are respectively `1024x1024`, `672x1008`,
+  `1008x672`, `768x1024`, `1024x768`, `768x960`, `960x768`, `720x1280`,
+  `1280x720`, and `1344x576`. The last three require a source account allowing
+  the 2K routing tier by longest edge. Quote, submission and failover use this
+  filter. The requested delivery tier continues to determine billing.
+- Optional job-level fields apply to GPT Image only. Use `quality` (auto, low,
+  medium, high, plus xhigh or max on 2.6), `complexity` (low, medium, high on
+  2.5/2.6 only, omitted by default), and `background` (auto, opaque, transparent).
+  Transparent output requires PNG or WebP. String options are trimmed and
+  lowercased. The request fingerprint and private COS `manifest.json` include
+  supplied options. No SQL columns or migration are required.
+- `response_mime_type` supports `image/png` (first/default), `image/jpeg` and
+  `image/webp`. Only 2.6 text-to-image at `1K` also supports `image/gif` and
+  `image/svg+xml`. Any reference, including a shared reference, disallows these
+  formats. GIF alone accepts optional integer `frame_count` (2–16) and
+  `frame_duration_ms` (20–2000). Invalid combinations fail before a hold with
+  HTTP 400 `BATCH_IMAGE_INVALID_ITEMS`.
+- CLI 2.4.1 exposes these fields on both `image quote` and `image generate` via
+  `--quality`, `--complexity`, `--background`, `--frame-count`, `--frame-duration-ms`
+  and `--format png|jpeg|jpg|webp|gif|svg`. The actual image bytes take priority
+  over declared/requested format. A mismatch never triggers regeneration.
+  GIF and SVG bypass thumbnailing and Shanghai raster processing. Direct delivery
+  stores original bytes under the COS write fence. SVG downloads use the
+  authenticated attachment endpoint with `nosniff`. ZIP and retention cleanup
+  include both extensions.
 - API-key edits send references as repeated `image[]` multipart file parts. OAuth
   and setup-token transports use ordered inline data URLs. The public shared-reference
   pool still uploads common bytes to Sub2API once; each independent upstream item
   receives the references it actually uses in its original order.
-- OpenAI does not receive one native multi-item batch request. Sub2API first
+- On this realtime lane, Sub2API first
   stores a private durable manifest, then the queue worker executes exactly one
   `n=1`, source-`1K` Images request for each expanded `custom_id`. A ten-item
   public batch therefore means up to ten separately admitted upstream Images
@@ -402,7 +480,7 @@ For the managed Vertex/GCS batch bucket, disable Cloud Storage soft delete or co
   Application startup and every claim read bucket versioning and fail closed
   for `Enabled`, `Suspended`, or an unreadable state. The COS identity therefore needs the
   minimum permission to read bucket versioning in addition to its exact-prefix
-  object permissions. OpenAI batch enablement must remain off until a real
+  object permissions. `openai_images` enablement must remain off until a real
   create-twice readiness probe confirms that the second write is rejected,
   followed by exact-key cleanup.
 - Attempt and result objects are both first-writer-wins atomic creates. A stale

@@ -1,5 +1,7 @@
 # TTAPI 生图与生视频
 
+图片报价和生成可用 `--lane realtime|economy`，两次命令保持同一车道。省略时默认走实时链路。只有明确选择慢车道时才用 `--lane economy`，例如 `ttapi image quote --lane economy --model gpt-image-2.5-flare --prompt "台灯" --size 1K --json`。慢车道采用 OpenAI Batch 的 24 小时处理窗口，仅支持白名单 GPT Image 纯文生图和 PNG、JPEG、WebP，不接受参考图、角色、复杂度或动画参数。不可用时不会切换车道。用户价格以报价为准，默认不享受上游半价。2K/4K 按请求档位计价，超分不另收费。
+
 生图和视频可重复传 --character @标识，先用 characters resolve 确认图序与槽位。
 
 先查实时模型、渠道、售价、币种与 `skill.agent_policy`。未指定模型时优先推荐并调用同系列最新版本（如 `default_model` 或 `recommended: true`，价格相同时优先新版）。图片可用赠金，视频仅用永久余额；若 `ttapi me` 显示 `billing_mode: "team"`，个人余额为 0 属正常，实际是否可支付以 `quote` 返回的 `billing` 字段为准。
@@ -15,6 +17,10 @@ ttapi video generate --help
 ## 图片
 
 核对目标模型的 `aspect_ratios`、分辨率和 `site_prices`，不要把视频画幅套给图片。`image_size` 取实时支持值。
+CLI 2.4.1 起，`image quote` 和 `image generate` 使用相同参数。GPT Image 支持 `--aspect-ratio` 取 1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。按实时 `response_mime_types` 选择 `--format png|jpeg|jpg|webp`，默认 PNG。`--quality auto|low|medium|high` 适用于 GPT Image，2.6 另支持 xhigh 和 max。2.5 和 2.6 可选 `--complexity low|medium|high`。使用 `--background auto|opaque|transparent` 时，透明背景只支持 PNG 或 WebP。
+
+仅 GPT Image 2.6 的 1K 纯文生图可选 `--format gif` 或 `--format svg`，不能带参考图。仅 GIF 可选 `--frame-count`（2–16）和 `--frame-duration-ms`（20–2000）。下载以实际返回格式为准，格式不符不要自动重生成。
+
 `--out` 与 `--out-dir` 隐含等待；单图指定文件，批量用目录。查询已有结果不要再生成。
 
 ```sh

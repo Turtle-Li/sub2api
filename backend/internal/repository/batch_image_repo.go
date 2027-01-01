@@ -97,11 +97,64 @@ func (r *batchImageRepository) CreateBatchImageJob(ctx context.Context, params s
 		params.Currency = "USD"
 	}
 
+	// Serialize the final count and insert across workers. The earlier selection
+	// count is only a hint when two requests race for the last slot.
+	if params.Provider == service.BatchImageProviderOpenAIBatch && params.AccountID != nil && params.MaxInflightPerAccount > 0 && r.db != nil {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('openai_batch:' || $1::bigint::text, 0))", *params.AccountID); err != nil {
+			return nil, err
+		}
+		n, err := countInflightBatchImageJobs(ctx, tx, *params.AccountID, params.Provider)
+		if err != nil {
+			return nil, err
+		}
+		if n >= params.MaxInflightPerAccount {
+			return nil, service.ErrBatchImageNoAccountAvailable
+		}
+		job, err := createBatchImageJobWithSQL(ctx, tx, params)
+		if err != nil {
+			return nil, translatePersistenceError(err, nil, service.ErrBatchImageJobExists)
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		return job, nil
+	}
 	job, err := createBatchImageJobWithSQL(ctx, r.sql, params)
 	if err != nil {
 		return nil, translatePersistenceError(err, nil, service.ErrBatchImageJobExists)
 	}
 	return job, nil
+}
+
+func (r *batchImageRepository) CountInflightBatchImageJobsByAccountAndProvider(ctx context.Context, accountID int64, provider string) (int, error) {
+	return countInflightBatchImageJobs(ctx, r.sql, accountID, provider)
+}
+
+func countInflightBatchImageJobs(ctx context.Context, q batchImageSQLExecutor, accountID int64, provider string) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM batch_image_jobs WHERE account_id = $1 AND provider = $2 AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')`, accountID, provider).Scan(&n)
+	return n, err
+}
+
+func (r *batchImageRepository) UpdateBatchImageJobProviderInputRef(ctx context.Context, batchID, inputRef string) error {
+	result, err := r.sql.ExecContext(ctx, `UPDATE batch_image_jobs SET provider_input_ref = $2, updated_at = NOW()
+ WHERE batch_id = $1 AND status IN ('created', 'uploading') AND (provider_input_ref IS NULL OR BTRIM(provider_input_ref) = '')`, batchID, inputRef)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return service.ErrBatchImageInvalidTransition
+	}
+	return nil
 }
 
 func (r *batchImageRepository) GetBatchImageJobByBatchID(ctx context.Context, batchID string) (*service.BatchImageJob, error) {
@@ -897,7 +950,7 @@ func (r *batchImageRepository) ListStaleUnsubmittedBatchImageJobs(ctx context.Co
 	rows, err := r.sql.QueryContext(ctx, batchImageJobSelectSQL+`
  WHERE status IN ('created', 'uploading')
    AND provider_job_name IS NULL
-   AND COALESCE(hold_amount, estimated_cost, 0) > 0
+   AND (COALESCE(hold_amount, estimated_cost, 0) > 0 OR provider = 'openai_batch')
    AND updated_at <= $1
  ORDER BY updated_at ASC, id ASC
  LIMIT $2`, cutoff, limit)

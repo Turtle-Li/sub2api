@@ -38,7 +38,7 @@ func TestBatchImagePublicService_SelectAccountPriority(t *testing.T) {
 			accounts[0].Schedulable = !tt.firstBlocked
 			svc.AccountRepo = &publicBatchImageAccountRepo{accounts: accounts}
 
-			provider, account, err := svc.selectProviderAndAccountForRequest(context.Background(), testBatchImageOwner(), BatchImageProviderGeminiAPI, "gemini-2.5-flash-image", false)
+			provider, account, err := svc.selectProviderAndAccountForRequest(context.Background(), testBatchImageOwner(), BatchImageSubmitRequest{Provider: BatchImageProviderGeminiAPI, Model: "gemini-2.5-flash-image"})
 			require.NoError(t, err)
 			require.NotNil(t, provider)
 			require.NotNil(t, account)
@@ -1079,8 +1079,9 @@ func TestBatchImagePublicServiceOpenAIModelRoutingAndSourceTier(t *testing.T) {
 	}
 
 	request := BatchImageSubmitRequest{
-		Model:       "gpt-image-2.5-sunburst",
-		AspectRatio: "1:1",
+		Model:   "gpt-image-2.5-sunburst",
+		Quality: " HIGH ", Complexity: "medium", Background: "opaque",
+		AspectRatio: "16:9",
 		ImageSize:   "2K",
 		SharedReferenceImages: []BatchImageSharedReferenceInput{
 			{SharedReferenceID: "product", MimeType: "image/png", Data: []byte("shared-product")},
@@ -1113,6 +1114,10 @@ func TestBatchImagePublicServiceOpenAIModelRoutingAndSourceTier(t *testing.T) {
 	providerInput := openAI.submits[0]
 	require.Equal(t, ImageBillingSize1K, providerInput.ImageSize)
 	require.True(t, providerInput.ExplicitImageConfig)
+	require.Equal(t, "high", providerInput.Quality)
+	require.Equal(t, "medium", providerInput.Complexity)
+	require.Equal(t, "opaque", providerInput.Background)
+	require.Equal(t, "16:9", providerInput.AspectRatio)
 	require.Len(t, providerInput.Items, 2)
 	require.Equal(t, "red cup", providerInput.Items[0].Prompt)
 	require.Equal(t, []byte("shared-product"), providerInput.Items[0].ReferenceImages[0].Data)
@@ -1138,16 +1143,16 @@ func TestBatchImagePublicServiceOneKSendsExplicitSourceImageConfig(t *testing.T)
 	require.True(t, gemini.submits[0].ExplicitImageConfig)
 }
 
-func TestBatchImagePublicServiceRejectsOpenAIAspectRatioThatCannotRemainSource1K(t *testing.T) {
+func TestBatchImagePublicServiceRejectsUnsupportedOpenAIAspectRatio(t *testing.T) {
 	svc, _, _, _, _ := newTestBatchImagePublicService(true)
 	request := validBatchImageSubmitRequest()
 	request.Model = "gpt-image-2.5-flare"
 	request.Provider = BatchImageProviderOpenAI
-	request.AspectRatio = "16:9"
+	request.AspectRatio = "7:3"
 
 	_, err := svc.validateSubmitRequest(request)
 	require.ErrorIs(t, err, ErrBatchImageInvalidItems)
-	require.Contains(t, err.Error(), "supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4")
+	require.Contains(t, err.Error(), "supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9")
 }
 
 func TestBatchImagePublicServiceRejectsProviderModelPlatformMismatch(t *testing.T) {
@@ -2313,3 +2318,151 @@ func (r *publicBatchImageUserGroupRateRepo) GetByUserAndGroup(_ context.Context,
 
 var _ BatchImageGroupPricingRepository = (*publicBatchImageGroupRepo)(nil)
 var _ BatchImageUserGroupRateRepository = (*publicBatchImageUserGroupRateRepo)(nil)
+
+func TestBatchImageNanoBanana3ReferencesAndUnicodePrompt(t *testing.T) {
+	svc, _, _, _, _ := newTestBatchImagePublicService(true)
+	svc.Config.BatchImage.MaxPromptCharsPerItem = 24000
+	req := validBatchImageSubmitRequest()
+	req.Model = "gemini-nano-banana-3"
+	require.Equal(t, 14, svc.ModelCapabilities(req.Model).MaxReferenceImages)
+	require.Equal(t, 14, maxBatchImageReferenceImagesForModel(req.Model+"-preview"))
+	req.Items[0].ReferenceImages = []BatchImageReferenceInput{{MimeType: "image/png", Data: []byte("ref")}}
+	for _, n := range []int{10000, 24000, 24001} {
+		req.Items[0].Prompt = strings.Repeat("图", n)
+		_, err := svc.validateSubmitRequest(req)
+		if n > 24000 {
+			require.ErrorIs(t, err, ErrBatchImagePromptTooLong)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestBatchImageOpenAINativeValidationAndIdempotency(t *testing.T) {
+	svc, _, _, _, _ := newTestBatchImagePublicService(true)
+	req := validBatchImageSubmitRequest()
+	req.Model, req.Provider = "gpt-image-2.6-flare", BatchImageProviderOpenAI
+	caps := svc.ModelCapabilities(req.Model)
+	require.Equal(t, []string{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"}, caps.AspectRatios)
+	require.Equal(t, []string{"image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"}, caps.ResponseMimeTypes)
+	for _, model := range []string{"gpt-image-2", "gpt-image-2.5-sunburst"} {
+		require.Equal(t, caps.ResponseMimeTypes[:3], svc.ModelCapabilities(model).ResponseMimeTypes)
+	}
+	count, duration := 2, 2000
+	req.ResponseMimeType, req.FrameCount, req.FrameDurationMS = "image/gif", &count, &duration
+	req.Quality, req.Complexity, req.Background = " MAX ", " MeDiuM ", " OPAQUE "
+	normalized, err := svc.validateSubmitRequest(req)
+	require.NoError(t, err)
+	require.Equal(t, "max", normalized.Quality)
+	require.Equal(t, "medium", normalized.Complexity)
+	require.Equal(t, "opaque", normalized.Background)
+	for _, change := range []func(*BatchImageSubmitRequest){
+		func(q *BatchImageSubmitRequest) { q.Quality = "xhigh" },
+		func(q *BatchImageSubmitRequest) { q.Complexity = "" },
+		func(q *BatchImageSubmitRequest) { q.Background = "auto" },
+		func(q *BatchImageSubmitRequest) { q.FrameCount = nil },
+		func(q *BatchImageSubmitRequest) { q.FrameDurationMS = nil },
+	} {
+		other := normalized
+		change(&other)
+		require.NotEqual(t, HashBatchImageSubmitRequest(normalized), HashBatchImageSubmitRequest(other))
+		require.NotEqual(t, hashBatchImageIdempotencyRequest(normalized, false), hashBatchImageIdempotencyRequest(other, false))
+	}
+	for _, mime := range caps.ResponseMimeTypes {
+		base := req
+		base.ResponseMimeType, base.FrameCount, base.FrameDurationMS = mime, nil, nil
+		require.NoError(t, svc.ValidateSubmitRequest(base))
+		if batchImageGenerationOnlyMime(mime) {
+			q := base
+			q.ImageSize = "2K"
+			require.ErrorIs(t, svc.ValidateSubmitRequest(q), ErrBatchImageInvalidItems)
+			q = base
+			q.Items = append([]BatchImageSubmitItem(nil), base.Items...)
+			q.Items[1].ReferenceImages = []BatchImageReferenceInput{{SharedReferenceID: "shared"}}
+			q.SharedReferenceImages = []BatchImageSharedReferenceInput{{SharedReferenceID: "shared", MimeType: "image/png", Data: []byte("r")}}
+			require.ErrorIs(t, svc.ValidateSubmitRequest(q), ErrBatchImageInvalidItems)
+			q = base
+			q.Model, q.Quality = "gpt-image-2.5-flare", ""
+			require.ErrorIs(t, svc.ValidateSubmitRequest(q), ErrBatchImageInvalidItems)
+		}
+		base.Background = "transparent"
+		if mime == "image/png" || mime == "image/webp" {
+			require.NoError(t, svc.ValidateSubmitRequest(base))
+		} else {
+			require.ErrorIs(t, svc.ValidateSubmitRequest(base), ErrBatchImageInvalidItems)
+		}
+	}
+	for _, mutate := range []func(*BatchImageSubmitRequest){
+		func(q *BatchImageSubmitRequest) { q.FrameCount = new(int) },
+		func(q *BatchImageSubmitRequest) { v := 17; q.FrameCount = &v },
+		func(q *BatchImageSubmitRequest) { v := 19; q.FrameDurationMS = &v },
+		func(q *BatchImageSubmitRequest) { v := 2001; q.FrameDurationMS = &v },
+		func(q *BatchImageSubmitRequest) { q.ResponseMimeType = "image/png" },
+		func(q *BatchImageSubmitRequest) { q.ResponseMimeType = "image/svg+xml" },
+		func(q *BatchImageSubmitRequest) { q.Quality = "unknown" },
+		func(q *BatchImageSubmitRequest) { q.Complexity = "auto" },
+		func(q *BatchImageSubmitRequest) { q.Background = "clear" },
+		func(q *BatchImageSubmitRequest) {
+			q.ResponseMimeType = "image/bmp"
+			q.FrameCount = nil
+			q.FrameDurationMS = nil
+		},
+		func(q *BatchImageSubmitRequest) { *q = validBatchImageSubmitRequest(); q.Quality = "high" },
+		func(q *BatchImageSubmitRequest) {
+			*q = validBatchImageSubmitRequest()
+			q.Provider = ""
+			q.Model = "gpt-image-2"
+			q.Complexity = "high"
+		},
+		func(q *BatchImageSubmitRequest) {
+			*q = validBatchImageSubmitRequest()
+			q.Provider = ""
+			q.Model = "gpt-image-2.5-flare"
+			q.Quality = "max"
+		},
+	} {
+		q := req
+		mutate(&q)
+		require.ErrorIs(t, svc.ValidateSubmitRequest(q), ErrBatchImageInvalidItems)
+	}
+}
+
+func TestBatchImageOpenAISourceTierSelectionAndFallback(t *testing.T) {
+	svc, _, _, _, _ := newTestBatchImagePublicService(true)
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(&publicBatchImageProvider{name: BatchImageProviderOpenAI})
+	accounts := []Account{newOpenAIImageSizeTestAccount(1, 1, "1K"), newOpenAIImageSizeTestAccount(2, 2, "2K")}
+	svc.AccountRepo = &publicBatchImageAccountRepo{accounts: accounts}
+	exec := &GatewayOpenAIImageBatchItemExecutor{Gateway: &OpenAIGatewayService{accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts}}}
+	group := int64(1)
+	for ratio, want := range map[string]int64{"1:1": 1, "16:9": 2, "9:16": 2, "21:9": 2} {
+		req := BatchImageSubmitRequest{Model: "gpt-image-2.6-flare", AspectRatio: ratio}
+		_, acc, err := svc.selectProviderAndAccountForRequest(t.Context(), testBatchImageOwner(), req)
+		require.NoError(t, err)
+		require.Equal(t, want, acc.ID)
+		fallback := exec.fallbackOpenAIImageAccounts(t.Context(), &group, 99, req.Model, ratio)
+		require.Len(t, fallback, 1)
+		require.Equal(t, want, fallback[0].ID)
+	}
+	_, _, _, err := exec.executeSingleAccount(t.Context(), &accounts[0], OpenAIImageBatchItemRequest{Model: "gpt-image-2.6-flare", AspectRatio: "16:9", Prompt: "test"}, func() error { t.Fatal("attempt claimed"); return nil })
+	require.ErrorIs(t, err, ErrBatchImageNoAccountAvailable)
+}
+
+func TestBatchImageResponseMimeTypeNormalizationGuard(t *testing.T) {
+	svc, _, _, _, _ := newTestBatchImagePublicService(true)
+
+	geminiUpperSVG := validBatchImageSubmitRequest()
+	geminiUpperSVG.ResponseMimeType = "IMAGE/SVG+XML; charset=utf-8"
+	require.ErrorIs(t, svc.ValidateSubmitRequest(geminiUpperSVG), ErrBatchImageInvalidItems)
+
+	geminiUpperGIF := validBatchImageSubmitRequest()
+	geminiUpperGIF.ResponseMimeType = "IMAGE/GIF"
+	require.ErrorIs(t, svc.ValidateSubmitRequest(geminiUpperGIF), ErrBatchImageInvalidItems)
+
+	gptAliasJPG := validBatchImageSubmitRequest()
+	gptAliasJPG.Provider = ""
+	gptAliasJPG.Model = "gpt-image-2.6-flare"
+	gptAliasJPG.ResponseMimeType = "IMAGE/JPG"
+	normalized, err := svc.validateSubmitRequest(gptAliasJPG)
+	require.NoError(t, err)
+	require.Equal(t, "image/jpeg", normalized.ResponseMimeType)
+}

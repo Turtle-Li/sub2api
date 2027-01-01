@@ -32,7 +32,7 @@ const (
 	BatchImageUpscaleCleanupGrace = batchImageUpscalePutTimeout + 30*time.Second
 )
 
-var batchImageUpscaleExtensions = [...]string{"jpg", "png", "webp"}
+var batchImageUpscaleExtensions = [...]string{"jpg", "png", "webp", "gif", "svg"}
 
 // BatchImageUpscaleWriteFencer holds the durable job row lock from the last
 // indexing-state check until the COS Put returns. Terminal transitions wait on
@@ -74,7 +74,7 @@ func batchImageUpscaleObjectKey(cfg *config.Config, batchID, customID string, im
 	}
 	extension = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(extension)), ".")
 	switch extension {
-	case "png", "jpg", "webp":
+	case "png", "jpg", "webp", "gif", "svg":
 	default:
 		return "", errors.New("invalid batch upscale object extension")
 	}
@@ -298,13 +298,13 @@ func (d batchImageUpscaleDelivery) publish(ctx context.Context, job *BatchImageJ
 		}
 		return nil, imageUpscaleError("STORE_FAILED", 0, true, err)
 	}
-	if d.thumbnails != nil {
+	if d.thumbnails != nil && !batchImageGenerationOnlyMime(checkpoint.MimeType) {
 		d.thumbnails.persistSource(ctx, job, customID, checkpoint.Data)
 	}
 	return &batchImageUpscaledOutput{
 		mimeType: checkpoint.MimeType, extension: ext, imageCount: 1,
 		sizeBytes:   int64(len(checkpoint.Data)),
-		previewSize: &BatchImagePreviewSize{Width: checkpoint.Width, Height: checkpoint.Height},
+		previewSize: batchImageCheckpointPreview(checkpoint),
 	}, nil
 }
 
@@ -384,7 +384,8 @@ func safeBatchImageUpscaleRetry(err error) bool {
 		return false
 	}
 	switch upscaleErr.Code {
-	case "UNAVAILABLE", "CREDENTIAL_UNAVAILABLE", "BACKPRESSURE", "QUEUE_TIMEOUT":
+	case "UNAVAILABLE", "CREDENTIAL_UNAVAILABLE", "BACKPRESSURE", "QUEUE_TIMEOUT",
+		"ALIYUN_BACKPRESSURE", "ALIYUN_CREDENTIAL_UNAVAILABLE", "ALIYUN_CLIENT", "ALIYUN_UPLOAD_AUTH", "ALIYUN_UPLOAD_POLICY", "ALIYUN_UPLOAD":
 		return true
 	default:
 		return false

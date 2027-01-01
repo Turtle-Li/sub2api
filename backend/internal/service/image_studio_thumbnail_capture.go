@@ -63,6 +63,9 @@ func (c *batchImageThumbnailCapture) persistLine(ctx context.Context, job *Batch
 		if err != nil || len(parts.Images) == 0 {
 			return err
 		}
+		if batchImageGenerationOnlyMime(parts.Images[0].MimeType) {
+			return nil
+		}
 		return persistThumbnailReader(ctx, c.service, job, parts.CustomID, base64.NewDecoder(base64.StdEncoding, strings.NewReader(parts.Images[0].Base64Data)))
 	})
 }

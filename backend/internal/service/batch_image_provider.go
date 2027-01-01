@@ -12,6 +12,14 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
+type BatchImageProviderSubmitWithCheckpoint interface {
+	SubmitWithCheckpoint(ctx context.Context, job *BatchImageJob, account *Account, input BatchImageInput, onInputUploaded func(context.Context, string) error) (*BatchProviderJob, error)
+}
+
+type BatchImageProviderSubmitReconciler interface {
+	FindSubmitted(ctx context.Context, job *BatchImageJob, account *Account) (*BatchProviderJob, bool, error)
+}
+
 type BatchImageProvider interface {
 	Name() string
 	SupportsAccount(account *Account) bool
@@ -89,6 +97,7 @@ func NewBatchImageProviderRegistryFromConfig(cfg *config.Config) *BatchImageProv
 		NewGeminiAPIBatchImageProvider(nil),
 		NewVertexBatchImageProviderFromConfig(cfg, nil, nil, nil),
 		NewOpenAIImagesBatchProvider(nil, nil, batchImageOpenAIStoragePrefix(cfg)),
+		NewOpenAIBatchImageProvider(cfg, nil),
 		NewMuseImagesBatchProvider(nil, batchImageOpenAIStoragePrefix(cfg), nil),
 		newWorkBuddyImagesProvider(nil, batchImageOpenAIStoragePrefix(cfg), nil),
 	)
@@ -108,6 +117,7 @@ func NewBatchImageProviderRegistryWithRuntime(
 		NewGeminiAPIBatchImageProvider(nil),
 		NewVertexBatchImageProviderFromConfig(cfg, nil, nil, nil),
 		NewOpenAIImagesBatchProvider(providerStore, executor, batchImageOpenAIStoragePrefix(cfg)),
+		NewOpenAIBatchImageProvider(cfg, nil),
 		NewMuseImagesBatchProvider(providerStore, batchImageOpenAIStoragePrefix(cfg), openAIGateway),
 		newWorkBuddyImagesProvider(providerStore, batchImageOpenAIStoragePrefix(cfg), openAIGateway),
 		newBridgeImagesProvider(cfg, providerStore, openAIGateway, BatchImageProviderWan),
@@ -145,6 +155,11 @@ type BatchImageInput struct {
 	Items       []BatchImageInputItem
 
 	ResponseMimeType    string
+	Quality             string `json:"quality,omitempty"`
+	Complexity          string `json:"complexity,omitempty"`
+	Background          string `json:"background,omitempty"`
+	FrameCount          *int   `json:"frame_count,omitempty"`
+	FrameDurationMS     *int   `json:"frame_duration_ms,omitempty"`
 	AspectRatio         string
 	ImageSize           string
 	ExplicitImageConfig bool

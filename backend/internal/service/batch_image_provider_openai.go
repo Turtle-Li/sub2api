@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -65,9 +66,95 @@ type OpenAIImageBatchItemRequest struct {
 	Model            string
 	Prompt           string
 	ResponseMimeType string
+	Quality          string `json:"quality,omitempty"`
+	Complexity       string `json:"complexity,omitempty"`
+	Background       string `json:"background,omitempty"`
+	FrameCount       *int   `json:"frame_count,omitempty"`
+	FrameDurationMS  *int   `json:"frame_duration_ms,omitempty"`
 	AspectRatio      string
 	ImageSize        string
 	ReferenceImages  []BatchImageReference
+}
+
+func (input BatchImageInput) openAIItemRequest(item BatchImageInputItem) OpenAIImageBatchItemRequest {
+	return OpenAIImageBatchItemRequest{
+		Model: input.Model, ImageSize: input.ImageSize, AspectRatio: input.AspectRatio,
+		ResponseMimeType: input.ResponseMimeType,
+		Quality:          input.Quality,
+		Complexity:       input.Complexity,
+		Background:       input.Background,
+		FrameCount:       input.FrameCount,
+		FrameDurationMS:  input.FrameDurationMS,
+		CustomID:         item.CustomID, Prompt: item.Prompt, ReferenceImages: item.ReferenceImages,
+	}
+}
+
+func batchImageOpenAIMimeTypes(model string) []string {
+	types := []string{"image/png", "image/jpeg", "image/webp"}
+	if isGPTImage26Model(model) {
+		types = append(types, "image/gif", "image/svg+xml")
+	}
+	return types
+}
+
+func batchImageGenerationOnlyMime(mime string) bool {
+	return mime == "image/gif" || mime == "image/svg+xml"
+}
+
+// Use the same restrictions before billing, at manifest creation and before forwarding.
+func (r *OpenAIImageBatchItemRequest) normalizeOptions(gpt, hasReferences bool) bool {
+	r.Quality = strings.ToLower(strings.TrimSpace(r.Quality))
+	r.Complexity = strings.ToLower(strings.TrimSpace(r.Complexity))
+	r.Background = strings.ToLower(strings.TrimSpace(r.Background))
+	rawMime := strings.TrimSpace(r.ResponseMimeType)
+	normalizedMime := normalizeBatchImageOutputMime(rawMime)
+	if !gpt {
+		return r.Quality == "" && r.Complexity == "" && r.Background == "" &&
+			r.FrameCount == nil && r.FrameDurationMS == nil && !batchImageGenerationOnlyMime(normalizedMime)
+	}
+	mime := normalizedMime
+	if rawMime == "" {
+		mime = "image/png"
+	}
+	if !slices.Contains(batchImageOpenAIMimeTypes(r.Model), mime) ||
+		(batchImageGenerationOnlyMime(mime) && (hasReferences || r.ImageSize != "1K")) {
+		return false
+	}
+	r.ResponseMimeType = mime
+	switch r.Quality {
+	case "", "auto", "low", "medium", "high":
+	case "xhigh", "max":
+		if !isGPTImage26Model(r.Model) {
+			return false
+		}
+	default:
+		return false
+	}
+	switch r.Complexity {
+	case "":
+	case "low", "medium", "high":
+		if !isGPTImage26Model(r.Model) && !strings.HasPrefix(strings.ToLower(r.Model), "gpt-image-2.5-") {
+			return false
+		}
+	default:
+		return false
+	}
+	switch r.Background {
+	case "", "auto", "opaque":
+	case "transparent":
+		if mime != "image/png" && mime != "image/webp" {
+			return false
+		}
+	default:
+		return false
+	}
+	if r.FrameCount != nil && (mime != "image/gif" || *r.FrameCount < 2 || *r.FrameCount > 16) {
+		return false
+	}
+	if r.FrameDurationMS != nil && (mime != "image/gif" || *r.FrameDurationMS < 20 || *r.FrameDurationMS > 2000) {
+		return false
+	}
+	return true
 }
 
 type OpenAIImageBatchItemResult struct {
@@ -197,6 +284,17 @@ func (p *OpenAIImagesBatchProvider) Submit(ctx context.Context, job *BatchImageJ
 	}
 	if !isSafeOpenAIImageBatchID(input.BatchID) || !p.supportsModel(input.Model) || len(input.Items) == 0 || len(input.Items) > batchImageOpenAIMaxItems {
 		return nil, ErrBatchImageProviderInvalidInput
+	}
+	native := input.openAIItemRequest(BatchImageInputItem{})
+	hasRefs := slices.ContainsFunc(input.Items, func(item BatchImageInputItem) bool { return len(item.ReferenceImages) > 0 })
+	isOpenAIProvider := p.Name() == BatchImageProviderOpenAI
+	if !native.normalizeOptions(isOpenAIProvider, hasRefs) ||
+		(batchImageGenerationOnlyMime(native.ResponseMimeType) && batchImageJobRequiresUpscale(job)) {
+		return nil, ErrBatchImageProviderInvalidInput
+	}
+	input.Quality, input.Complexity, input.Background = native.Quality, native.Complexity, native.Background
+	if isOpenAIProvider {
+		input.ResponseMimeType = native.ResponseMimeType
 	}
 	if _, err := batchImageOpenAI1KSizeForAspectRatio(input.AspectRatio); err != nil && !isImageBridgeProvider(p.Name()) {
 		return nil, err
@@ -401,18 +499,10 @@ func (p *OpenAIImagesBatchProvider) status(ctx context.Context, job *BatchImageJ
 				return resumable.Resume(ctx, a, r)
 			}
 		}
-		request := OpenAIImageBatchItemRequest{
-			StateKey:         attemptKey + ".upstream",
-			BatchID:          batchID,
-			GroupID:          batchImageJobFallbackGroupID(job),
-			CustomID:         item.CustomID,
-			Model:            manifest.Input.Model,
-			Prompt:           item.Prompt,
-			ResponseMimeType: manifest.Input.ResponseMimeType,
-			AspectRatio:      manifest.Input.AspectRatio,
-			ImageSize:        manifest.Input.ImageSize,
-			ReferenceImages:  item.ReferenceImages,
-		}
+		request := manifest.Input.openAIItemRequest(item)
+		request.StateKey = attemptKey + ".upstream"
+		request.BatchID = batchID
+		request.GroupID = batchImageJobFallbackGroupID(job)
 		canSubmit := func() error {
 			if err := itemCtx.Err(); err != nil {
 				return err
@@ -819,7 +909,7 @@ func batchImageOpenAISuccessLine(customID string, result *OpenAIImageBatchItemRe
 	if result == nil || strings.TrimSpace(result.Base64Data) == "" {
 		return nil, errors.New("missing image output")
 	}
-	mimeType := normalizeBatchImageReferenceMimeType(result.MimeType)
+	mimeType := normalizeBatchImageOutputMime(result.MimeType)
 	if mimeType == "" {
 		mimeType = "image/png"
 	}
@@ -884,6 +974,15 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 	if !isOpenAIImageBatchMappedModel(request.Model, account.GetMappedModel(request.Model)) {
 		return nil, ErrBatchImageProviderInvalidInput
 	}
+	// A queued account may have changed tiers since submission. Re-select before
+	// claiming the attempt, without interpreting a local mismatch as an HTTP failure.
+	if !supportsBatchImageSourceSize(account, request.AspectRatio) {
+		candidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model, request.AspectRatio)
+		if len(candidates) == 0 {
+			return nil, ErrBatchImageNoAccountAvailable
+		}
+		account = &candidates[0]
+	}
 	triedIDs := map[int64]struct{}{account.ID: {}}
 	lastTriedAccount := account
 	result, recorderCode, recorderBody, err := e.executeSingleAccount(ctx, account, request, beforeUpstream)
@@ -895,7 +994,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 		// primary account's concurrency slots are full (beforeUpstream has not
 		// run yet). Higher-priority tiers (e.g. a free community relay) still
 		// wait rather than prematurely spending paid tiers.
-		sameTierCandidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model)
+		sameTierCandidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model, request.AspectRatio)
 		for i := range sameTierCandidates {
 			if ctx.Err() != nil {
 				break
@@ -938,7 +1037,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) Execute(
 	// within the same group/wallet pool across all remaining schedulable
 	// accounts in priority order (free relay -> gifted API key -> all remaining
 	// subscription accounts), keeping paid_fallback isolated.
-	candidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model)
+	candidates := e.fallbackOpenAIImageAccounts(ctx, request.GroupID, account.ID, request.Model, request.AspectRatio)
 	if len(candidates) == 0 {
 		return nil, err
 	}
@@ -983,6 +1082,9 @@ func (e *GatewayOpenAIImageBatchItemExecutor) executeSingleAccount(
 	body, parsed, err := buildOpenAIImageBatchItemPayload(request, account.Type)
 	if err != nil {
 		return nil, 0, nil, err
+	}
+	if !account.SupportsOpenAIImageSizeTier(parsed.SizeTier) {
+		return nil, 0, nil, ErrBatchImageNoAccountAvailable
 	}
 	slot, err := e.Gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 	if err != nil {
@@ -1412,7 +1514,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
 	ctx context.Context,
 	groupID *int64,
 	excludeAccountID int64,
-	model string,
+	model, aspectRatio string,
 ) []Account {
 	if e == nil || e.Gateway == nil || e.Gateway.accountRepo == nil || groupID == nil || *groupID <= 0 {
 		return nil
@@ -1431,7 +1533,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
 		if _, dup := seen[acc.ID]; dup {
 			return
 		}
-		if !acc.IsSchedulable() || acc.IsPaidFallback() || !batchImageAccountSupportsProviderModel(BatchImageProviderOpenAI, &acc, model) {
+		if !acc.IsSchedulable() || acc.IsPaidFallback() || !supportsBatchImageSourceSize(&acc, aspectRatio) || !batchImageAccountSupportsProviderModel(BatchImageProviderOpenAI, &acc, model) {
 			return
 		}
 		seen[acc.ID] = struct{}{}
@@ -1459,7 +1561,7 @@ func (e *GatewayOpenAIImageBatchItemExecutor) fallbackOpenAIImageAccounts(
 }
 
 func buildOpenAIImageBatchItemPayload(request OpenAIImageBatchItemRequest, accountType string) ([]byte, *OpenAIImagesRequest, error) {
-	if !isOpenAIImageBatchModel(request.Model) || strings.TrimSpace(request.Prompt) == "" {
+	if !isOpenAIImageBatchModel(request.Model) || strings.TrimSpace(request.Prompt) == "" || !request.normalizeOptions(true, len(request.ReferenceImages) > 0) {
 		return nil, nil, ErrBatchImageProviderInvalidInput
 	}
 	sourceSize, err := batchImageOpenAI1KSizeForAspectRatio(request.AspectRatio)
@@ -1482,14 +1584,36 @@ func buildOpenAIImageBatchItemPayload(request OpenAIImageBatchItemRequest, accou
 		"size":   sourceSize,
 	}
 	outputFormat := batchImageOpenAIOutputFormat(request.ResponseMimeType)
-	if outputFormat != "" {
-		payload["output_format"] = outputFormat
+	payload["output_format"] = outputFormat
+	if request.Quality != "" {
+		payload["quality"] = request.Quality
 	}
-	if len(imageURLs) > 0 {
+	if request.Complexity != "" {
+		payload["complexity"] = request.Complexity
+	}
+	if request.Background != "" {
+		payload["background"] = request.Background
+	}
+	if request.FrameCount != nil {
+		payload["frame_count"] = *request.FrameCount
+	}
+	if request.FrameDurationMS != nil {
+		payload["frame_duration_ms"] = *request.FrameDurationMS
+	}
+	if len(request.ReferenceImages) > 0 {
 		endpoint = openAIImagesEditsEndpoint
 	}
+	parsed := &OpenAIImagesRequest{
+		Endpoint: endpoint, ContentType: "application/json",
+		Model: strings.TrimSpace(request.Model), ExplicitModel: true, Prompt: prompt, N: 1,
+		Size: sourceSize, ExplicitSize: true, SizeTier: normalizeOpenAIImageSizeTier(sourceSize),
+		ResponseFormat: "b64_json", OutputFormat: outputFormat,
+		Quality: request.Quality, Complexity: request.Complexity, Background: request.Background,
+		FrameCount: request.FrameCount, FrameDurationMS: request.FrameDurationMS,
+		HasNativeOptions: true, RequiredCapability: OpenAIImagesCapabilityNative, InputImageURLs: imageURLs,
+	}
 	if len(request.ReferenceImages) > 0 && accountType == AccountTypeAPIKey {
-		return buildOpenAIImageBatchMultipartPayload(request, prompt, sourceSize, outputFormat)
+		return buildOpenAIImageBatchMultipartPayload(request, parsed, payload)
 	}
 	if len(imageURLs) > 0 {
 		images := make([]map[string]string, 0, len(imageURLs))
@@ -1502,51 +1626,23 @@ func buildOpenAIImageBatchItemPayload(request OpenAIImageBatchItemRequest, accou
 	if err != nil {
 		return nil, nil, err
 	}
-	parsed := &OpenAIImagesRequest{
-		Endpoint:           endpoint,
-		ContentType:        "application/json",
-		Model:              strings.TrimSpace(request.Model),
-		ExplicitModel:      true,
-		Prompt:             prompt,
-		N:                  1,
-		Size:               sourceSize,
-		ExplicitSize:       true,
-		SizeTier:           ImageBillingSize1K,
-		ResponseFormat:     "b64_json",
-		OutputFormat:       outputFormat,
-		HasNativeOptions:   outputFormat != "",
-		RequiredCapability: OpenAIImagesCapabilityNative,
-		InputImageURLs:     imageURLs,
-		Body:               body,
-	}
+	parsed.Body = body
 	return body, parsed, nil
 }
 
 func buildOpenAIImageBatchMultipartPayload(
 	request OpenAIImageBatchItemRequest,
-	prompt string,
-	sourceSize string,
-	outputFormat string,
+	parsed *OpenAIImagesRequest,
+	fields map[string]any,
 ) ([]byte, *OpenAIImagesRequest, error) {
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
-	fields := []struct {
-		name  string
-		value string
-	}{
-		{name: "model", value: strings.TrimSpace(request.Model)},
-		{name: "prompt", value: prompt},
-		{name: "n", value: "1"},
-		{name: "size", value: sourceSize},
-	}
-	if outputFormat != "" {
-		fields = append(fields, struct {
-			name  string
-			value string
-		}{name: "output_format", value: outputFormat})
-	}
-	for _, field := range fields {
-		if err := writer.WriteField(field.name, field.value); err != nil {
+	for _, name := range []string{"model", "prompt", "n", "size", "output_format", "quality", "complexity", "background"} {
+		value, ok := fields[name]
+		if !ok {
+			continue
+		}
+		if err := writer.WriteField(name, fmt.Sprint(value)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1579,26 +1675,16 @@ func buildOpenAIImageBatchMultipartPayload(
 	if err := writer.Close(); err != nil {
 		return nil, nil, err
 	}
-	body := buffer.Bytes()
-	contentType := writer.FormDataContentType()
-	return body, &OpenAIImagesRequest{
-		Endpoint:           openAIImagesEditsEndpoint,
-		ContentType:        contentType,
-		Multipart:          true,
-		Model:              strings.TrimSpace(request.Model),
-		ExplicitModel:      true,
-		Prompt:             prompt,
-		N:                  1,
-		Size:               sourceSize,
-		ExplicitSize:       true,
-		SizeTier:           ImageBillingSize1K,
-		ResponseFormat:     "b64_json",
-		OutputFormat:       outputFormat,
-		HasNativeOptions:   outputFormat != "",
-		RequiredCapability: OpenAIImagesCapabilityNative,
-		Uploads:            uploads,
-		Body:               body,
-	}, nil
+	parsed.Body = buffer.Bytes()
+	parsed.ContentType = writer.FormDataContentType()
+	parsed.Multipart = true
+	parsed.Uploads = uploads
+	return parsed.Body, parsed, nil
+}
+
+func supportsBatchImageSourceSize(account *Account, aspectRatio string) bool {
+	size, err := batchImageOpenAI1KSizeForAspectRatio(aspectRatio)
+	return err == nil && account.SupportsOpenAIImageSizeTier(normalizeOpenAIImageSizeTier(size))
 }
 
 func batchImageOpenAI1KSizeForAspectRatio(aspectRatio string) (string, error) {
@@ -1619,11 +1705,12 @@ func batchImageOpenAI1KSizeForAspectRatio(aspectRatio string) (string, error) {
 		return "768x960", nil
 	case "5:4":
 		return "960x768", nil
-	case "9:16", "16:9", "21:9":
-		// Exact dimensions for these ratios cannot satisfy both the native
-		// minimum pixel count and Sub2API's longest-edge <= 1024 source-1K
-		// contract. Reject instead of silently sending a 2K-class source.
-		return "", ErrBatchImageProviderInvalidInput
+	case "16:9":
+		return "1280x720", nil
+	case "9:16":
+		return "720x1280", nil
+	case "21:9":
+		return "1344x576", nil
 	default:
 		return "", ErrBatchImageProviderInvalidInput
 	}
@@ -1660,7 +1747,11 @@ func batchImageOpenAIReferencePayload(prompt string, refs []BatchImageReference,
 }
 
 func batchImageOpenAIOutputFormat(mimeType string) string {
-	switch normalizeBatchImageReferenceMimeType(mimeType) {
+	switch normalizeBatchImageOutputMime(mimeType) {
+	case "image/gif":
+		return "gif"
+	case "image/svg+xml":
+		return "svg"
 	case "image/jpeg":
 		return "jpeg"
 	case "image/webp":
@@ -1673,7 +1764,11 @@ func batchImageOpenAIOutputFormat(mimeType string) string {
 func parseOpenAIImageBatchItemResponse(body []byte, expectedMimeType string) (*OpenAIImageBatchItemResult, error) {
 	item := gjson.GetBytes(body, "data.0")
 	encoded := strings.TrimSpace(item.Get("b64_json").String())
-	declaredMimeType := "image/" + strings.TrimSpace(item.Get("output_format").String())
+	format := batchImageFirstNonEmptyString(item.Get("output_format").String(), gjson.GetBytes(body, "output_format").String())
+	declaredMimeType := ""
+	if format != "" {
+		declaredMimeType = openAIImageOutputMIMEType(format)
+	}
 	if encoded == "" {
 		dataURL := strings.TrimSpace(item.Get("url").String())
 		if strings.HasPrefix(dataURL, "data:") {
@@ -1691,16 +1786,46 @@ func parseOpenAIImageBatchItemResponse(body []byte, expectedMimeType string) (*O
 	return &OpenAIImageBatchItemResult{Base64Data: encoded, MimeType: mimeType}, nil
 }
 
+func normalizeBatchImageOutputMime(value string) string {
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(value, ";", 2)[0]))
+	if batchImageGenerationOnlyMime(mime) {
+		return mime
+	}
+	return normalizeUpscaleMime(mime)
+}
+
+// Inspect only the root element, ignoring an optional BOM, XML declaration and comments.
+func batchImageIsSVG(data []byte) bool {
+	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			return t.Name.Local == "svg"
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return false
+			}
+		}
+	}
+}
+
 func detectOpenAIImageBatchMimeType(encoded, declaredMimeType, expectedMimeType string) string {
-	prefix := make([]byte, 512)
+	prefix := make([]byte, 4096)
 	read, err := io.ReadFull(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)), prefix)
 	if err == nil || errors.Is(err, io.ErrUnexpectedEOF) {
-		if mimeType := normalizeBatchImageReferenceMimeType(http.DetectContentType(prefix[:read])); mimeType != "" {
+		if mimeType := normalizeBatchImageOutputMime(http.DetectContentType(prefix[:read])); mimeType != "" {
 			return mimeType
+		}
+		if batchImageIsSVG(prefix[:read]) {
+			return "image/svg+xml"
 		}
 	}
 	for _, candidate := range []string{declaredMimeType, expectedMimeType} {
-		if mimeType := normalizeBatchImageReferenceMimeType(candidate); mimeType != "" {
+		if mimeType := normalizeBatchImageOutputMime(candidate); mimeType != "" {
 			return mimeType
 		}
 	}

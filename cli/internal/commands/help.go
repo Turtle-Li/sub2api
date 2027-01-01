@@ -181,6 +181,15 @@ Subcommands:
   download <job_id> [--item ID] --out FILE      Download generated image or archive
   cancel <job_id>                               Cancel an in-flight image job
 
+Image quote and generate options:
+  --lane realtime|economy                       Default realtime. Economy uses OpenAI Batch (text only, 24h window)
+  --aspect-ratio RATIO                          Includes 9:16, 16:9 and 21:9 for GPT Image
+  --format png|jpeg|jpg|webp|gif|svg           GIF/SVG require GPT Image 2.6, 1K and no references
+  --quality auto|low|medium|high|xhigh|max      xhigh and max require GPT Image 2.6
+  --complexity low|medium|high                  GPT Image 2.5 and 2.6 only
+  --background auto|opaque|transparent          Transparent requires PNG or WebP
+  --frame-count N --frame-duration-ms MS        GIF only, 2-16 frames and 20-2000 ms per frame
+
 Examples:
   ttapi image quote --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --json
   ttapi image generate --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json

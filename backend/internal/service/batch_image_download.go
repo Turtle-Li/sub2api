@@ -343,7 +343,8 @@ func (s *BatchImageDownloadService) PresignItemContent(
 	if err != nil {
 		return nil, err
 	}
-	if imageIndex != 0 || !isBatchImageUpscaledItem(item) {
+	// Keep SVG on the authenticated attachment endpoint with nosniff.
+	if imageIndex != 0 || !isBatchImageUpscaledItem(item) || normalizeBatchImageOutputMime(batchImageDerefString(item.MimeType)) == "image/svg+xml" {
 		return &BatchImageContentURL{Direct: false}, nil
 	}
 	if s.DeliveryStore == nil || s.Config == nil {
@@ -361,7 +362,7 @@ func (s *BatchImageDownloadService) PresignItemContent(
 		return nil, ErrBatchImageDownloadLimited
 	}
 	extension := batchImageDerefString(item.FileExtension)
-	contentType := normalizeUpscaleMime(batchImageDerefString(item.MimeType))
+	contentType := normalizeBatchImageOutputMime(batchImageDerefString(item.MimeType))
 	if contentType == "" {
 		return nil, ErrBatchImageResultMissing
 	}
@@ -453,8 +454,8 @@ func (s *BatchImageDownloadService) OpenItemContent(ctx context.Context, owner B
 			cancelObject()
 			return nil, ErrBatchImageResultMissing.WithCause(openErr)
 		}
-		expectedType := normalizeUpscaleMime(batchImageDerefString(item.MimeType))
-		if size <= 0 || normalizeUpscaleMime(contentType) != expectedType {
+		expectedType := normalizeBatchImageOutputMime(batchImageDerefString(item.MimeType))
+		if size <= 0 || expectedType == "" || normalizeBatchImageOutputMime(contentType) != expectedType {
 			_ = reader.Close()
 			cancelObject()
 			return nil, ErrBatchImageResultMissing
@@ -950,7 +951,7 @@ func (s *BatchImageDownloadService) writeZipUpscaledImages(ctx context.Context, 
 			continue
 		}
 		extension := batchImageDerefString(item.FileExtension)
-		expectedType := normalizeUpscaleMime(batchImageDerefString(item.MimeType))
+		expectedType := normalizeBatchImageOutputMime(batchImageDerefString(item.MimeType))
 		for imageIndex := 0; imageIndex < item.ImageCount; imageIndex++ {
 			key, err := batchImageUpscaleObjectKey(s.Config, job.BatchID, item.CustomID, imageIndex, extension)
 			if err != nil {
@@ -958,7 +959,7 @@ func (s *BatchImageDownloadService) writeZipUpscaledImages(ctx context.Context, 
 			}
 			objectCtx, cancelObject := context.WithTimeout(ctx, batchImageUpscaleObjectReadTimeout)
 			reader, size, contentType, err := store.Open(objectCtx, key)
-			if err != nil || size <= 0 || normalizeUpscaleMime(contentType) != expectedType {
+			if err != nil || size <= 0 || expectedType == "" || normalizeBatchImageOutputMime(contentType) != expectedType {
 				if reader != nil {
 					_ = reader.Close()
 				}

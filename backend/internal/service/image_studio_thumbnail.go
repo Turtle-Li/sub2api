@@ -94,6 +94,9 @@ func (s *BatchImageDownloadService) ItemThumbnail(ctx context.Context, owner Bat
 	if item.Status != BatchImageItemStatusSuccess || item.ImageCount < 1 {
 		return nil, ErrBatchImageItemFailed
 	}
+	if batchImageGenerationOnlyMime(batchImageDerefString(item.MimeType)) {
+		return nil, ErrBatchImageResultMissing
+	}
 	previews := newBatchImageThumbnailService(s.Repo, s.DeliveryStore, s.Config)
 	if previews == nil {
 		return nil, ErrBatchImageDeliveryNotConfigured

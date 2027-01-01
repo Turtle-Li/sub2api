@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	BatchImageProviderGeminiAPI = "gemini_api"
-	BatchImageProviderVertex    = "vertex"
-	BatchImageProviderOpenAI    = "openai_images"
-	BatchImageProviderMuse      = "muse_images"
-	BatchImageProviderWan       = "wan_images"
-	BatchImageProviderSeedream  = "seedream_images"
+	BatchImageProviderGeminiAPI   = "gemini_api"
+	BatchImageProviderVertex      = "vertex"
+	BatchImageProviderOpenAI      = "openai_images"
+	BatchImageProviderOpenAIBatch = "openai_batch"
+	BatchImageProviderMuse        = "muse_images"
+	BatchImageProviderWan         = "wan_images"
+	BatchImageProviderSeedream    = "seedream_images"
 )
 
 const (
@@ -204,6 +205,9 @@ func (j *BatchImageJob) EffectiveBillingUserID() int64 {
 }
 
 type CreateBatchImageJobParams struct {
+	// MaxInflightPerAccount is an admission constraint, never persisted.
+	MaxInflightPerAccount int
+
 	BatchID           string
 	UserID            int64
 	BillingUserID     *int64
@@ -360,6 +364,14 @@ type BatchImageEvent struct {
 	CreatedAt time.Time
 }
 
+type BatchImageAccountInflightCounter interface {
+	CountInflightBatchImageJobsByAccountAndProvider(ctx context.Context, accountID int64, provider string) (int, error)
+}
+
+type BatchImageProviderInputRefUpdater interface {
+	UpdateBatchImageJobProviderInputRef(ctx context.Context, batchID, inputRef string) error
+}
+
 type BatchImageRepository interface {
 	CreateBatchImageJob(ctx context.Context, params CreateBatchImageJobParams) (*BatchImageJob, error)
 	GetBatchImageJobByBatchID(ctx context.Context, batchID string) (*BatchImageJob, error)
@@ -475,7 +487,7 @@ func NewBatchImageID() (string, error) {
 
 func IsSupportedBatchImageProvider(provider string) bool {
 	switch provider {
-	case BatchImageProviderGeminiAPI, BatchImageProviderVertex, BatchImageProviderOpenAI, BatchImageProviderMuse, BatchImageProviderWorkBuddy, BatchImageProviderWan, BatchImageProviderSeedream:
+	case BatchImageProviderGeminiAPI, BatchImageProviderVertex, BatchImageProviderOpenAI, BatchImageProviderOpenAIBatch, BatchImageProviderMuse, BatchImageProviderWorkBuddy, BatchImageProviderWan, BatchImageProviderSeedream:
 		return true
 	default:
 		return false

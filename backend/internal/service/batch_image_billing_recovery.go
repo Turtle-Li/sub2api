@@ -15,12 +15,14 @@ const (
 )
 
 type BatchImageBillingRecoveryService struct {
-	Repo       BatchImageRepository
-	Billing    UsageBillingRepository
-	AuthCache  APIKeyAuthCacheInvalidator
-	Queue      BatchImageQueue
-	StaleAfter time.Duration
-	Limit      int
+	ProviderRegistry *BatchImageProviderRegistry
+	AccountResolver  BatchImageAccountResolver
+	Repo             BatchImageRepository
+	Billing          UsageBillingRepository
+	AuthCache        APIKeyAuthCacheInvalidator
+	Queue            BatchImageQueue
+	StaleAfter       time.Duration
+	Limit            int
 }
 
 func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx context.Context) (int, error) {
@@ -49,6 +51,38 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 		if err := ctx.Err(); err != nil {
 			return released, err
 		}
+		provider, _ := s.ProviderRegistry.Get(job.Provider)
+		reconciler, canReconcile := provider.(BatchImageProviderSubmitReconciler)
+		var account *Account
+		if canReconcile || job.Provider == BatchImageProviderOpenAIBatch {
+			if !canReconcile || s.AccountResolver == nil || job.AccountID == nil || *job.AccountID <= 0 {
+				logger.L().Warn("batch_image.reconciliation_unavailable", zap.String("batch_id", job.BatchID))
+				continue
+			}
+			var resolveErr error
+			account, resolveErr = s.AccountResolver.ResolveBatchImageAccount(ctx, *job.AccountID)
+			if resolveErr != nil || account == nil || account.ID != *job.AccountID {
+				logger.L().Warn("batch_image.reconciliation_account_unavailable", zap.String("batch_id", job.BatchID))
+				continue
+			}
+			remote, found, lookupErr := reconciler.FindSubmitted(ctx, job, account)
+			if lookupErr != nil || found && (remote == nil || remote.ProviderJobName == "") {
+				logger.L().Warn("batch_image.reconciliation_inconclusive", zap.String("batch_id", job.BatchID))
+				continue
+			}
+			if found {
+				err := s.Repo.UpdateBatchImageJobProviderSubmit(ctx, UpdateBatchImageJobProviderSubmitParams{
+					BatchID: job.BatchID, ProviderJobName: remote.ProviderJobName, ProviderInputRef: remote.ProviderInputRef, ProviderOutputRef: remote.ProviderOutputRef,
+					EventPayload: map[string]any{"provider": job.Provider, "reconciled": true},
+				})
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				s.enqueueRecovery(ctx, job.BatchID)
+				continue
+			}
+		}
 		msg := "batch image submission did not reach provider before recovery cutoff"
 		// 原子转 failed 并复核 stale 条件：List 与转态之间 job 可能已被慢提交
 		// 心跳续期或提交成功（provider_job_name 已写入），此时绝不能退款，
@@ -70,6 +104,13 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 			continue
 		}
 		job.Status = BatchImageJobStatusFailed
+		// Delete only after the stale CAS wins. A concurrent heartbeat or submit
+		// can still rescue this job between the list request and the transition.
+		if canReconcile && batchImageDerefString(job.ProviderInputRef) != "" {
+			if err := provider.Cleanup(ctx, job, account, CleanupTargetInput); err != nil {
+				logger.L().Warn("batch_image.recovery_input_cleanup_failed", zap.String("batch_id", job.BatchID))
+			}
+		}
 		if err := releaseBatchImageBalanceHold(ctx, s.Billing, job, batchImageDerefString(job.RequestHash)); err != nil {
 			// job 已转 failed、不会再进入 stale 列表：必须给释放失败留下
 			// 自动重试路径（入队后由 worker 的 releaseTerminalHold 兜底），
@@ -78,7 +119,7 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 				zap.String("batch_id", job.BatchID),
 				zap.Error(err),
 			)
-			s.enqueueReleaseRetry(ctx, job.BatchID)
+			s.enqueueRecovery(ctx, job.BatchID)
 			lastErr = err
 			continue
 		}
@@ -90,12 +131,12 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 	return released, lastErr
 }
 
-func (s *BatchImageBillingRecoveryService) enqueueReleaseRetry(ctx context.Context, batchID string) {
+func (s *BatchImageBillingRecoveryService) enqueueRecovery(ctx context.Context, batchID string) {
 	if s == nil || s.Queue == nil {
 		return
 	}
 	if err := s.Queue.Enqueue(ctx, batchID); err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
-		logger.L().Warn("batch_image.recovery_release_retry_enqueue_failed",
+		logger.L().Warn("batch_image.recovery_enqueue_failed",
 			zap.String("batch_id", batchID),
 			zap.Error(err),
 		)

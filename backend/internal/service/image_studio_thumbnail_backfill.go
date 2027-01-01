@@ -111,7 +111,7 @@ func (s *BatchImageDownloadService) missingThumbnailItems(ctx context.Context, j
 			return nil, err
 		}
 		for _, item := range items {
-			if item.ImageCount < 1 {
+			if item.ImageCount < 1 || batchImageGenerationOnlyMime(batchImageDerefString(item.MimeType)) {
 				continue
 			}
 			if _, err := previews.Open(ctx, job.BatchID, item.CustomID); errors.Is(err, ErrStudioThumbnailObjectMissing) {

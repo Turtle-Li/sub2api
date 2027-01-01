@@ -703,6 +703,89 @@ func TestBatchImageShanghaiCOSResumeCleanupAdmission(t *testing.T) {
 	}
 }
 
+func TestBatchImageDirectOriginalDelivery(t *testing.T) {
+	gifBytes, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+	require.NoError(t, err)
+	for mime, raw := range map[string][]byte{
+		"image/gif":     gifBytes,
+		"image/svg+xml": []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><path d="M1 1"/></svg>`),
+	} {
+		t.Run(mime, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := newDirectTestConfig("http://100.64.0.3:18486")
+			store := newDirectTestCOSStore("cos.example")
+			repo := &checkpointIndexerRepo{newFakeBatchImageRepository(), newBatchImageCheckpointMemory()}
+			job := &BatchImageJob{BatchID: "imgbatch_original", UserID: 1, Provider: BatchImageProviderOpenAI, Model: "gpt-image-2.6-flare", ImageSize: "1K", ItemCount: 1, Status: BatchImageJobStatusIndexing, ProviderOutputRef: batchImageStringPtr(BatchImageDirectCheckpointRef)}
+			repo.jobs[job.BatchID] = job
+			repo.items[job.BatchID] = []CreateBatchImageItemParams{{JobID: job.BatchID, CustomID: "art", Status: BatchImageItemStatusPending}}
+			line, err := batchImageOpenAISuccessLine("art", &OpenAIImageBatchItemResult{Base64Data: base64.StdEncoding.EncodeToString(raw), MimeType: mime})
+			require.NoError(t, err)
+			_, err = repo.SaveBatchImageCheckpoint(ctx, job.BatchID, "art", BatchImageCheckpointSource, BatchImageResultCheckpoint{Data: line, MimeType: "application/x-ndjson"})
+			require.NoError(t, err)
+			indexer := &BatchImageResultIndexer{Repo: repo, Config: cfg, UpscaleStore: store}
+			result, err := indexer.Index(ctx, job, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, result.SuccessCount)
+			ext := batchImageFileExtension(mime)
+			key, err := batchImageUpscaleObjectKey(cfg, job.BatchID, "art", 0, ext)
+			require.NoError(t, err)
+			require.Equal(t, []string{key}, store.puts)
+			require.Equal(t, raw, store.objects[key].data)
+			require.Equal(t, mime, store.objects[key].contentType)
+			keys, err := batchImageUpscaleRecoveryKeys(cfg, job.BatchID, []string{"art"})
+			require.NoError(t, err)
+			require.Contains(t, keys, key)
+
+			svc, downloads, _, objects := newTestBatchImageUpscaledDownloadService()
+			completed := downloads.jobs["imgbatch_download"]
+			completed.Provider, completed.ImageSize = BatchImageProviderOpenAI, "1K"
+			completed.ProviderOutputRef = batchImageStringPtr(BatchImageDirectCheckpointRef)
+			item := repo.items[job.BatchID][0]
+			item.JobID = completed.BatchID
+			downloads.items[completed.BatchID] = []CreateBatchImageItemParams{item}
+			downloadKey, err := batchImageUpscaleObjectKey(svc.Config, completed.BatchID, "art", 0, ext)
+			require.NoError(t, err)
+			objects.setObject(downloadKey, mime, raw)
+			stream, err := svc.OpenItemContent(ctx, testBatchImageOwner(), completed.BatchID, "art", 0)
+			require.NoError(t, err)
+			got, err := io.ReadAll(stream.Reader)
+			require.NoError(t, err)
+			require.NoError(t, stream.Reader.Close())
+			require.Equal(t, raw, got)
+			require.Equal(t, mime, stream.ContentType)
+			require.Equal(t, "art."+ext, stream.Filename)
+			if ext == "svg" {
+				link, err := svc.PresignItemContent(ctx, testBatchImageOwner(), completed.BatchID, "art", 0, nil)
+				require.NoError(t, err)
+				require.False(t, link.Direct)
+			}
+			var buf bytes.Buffer
+			_, err = svc.StreamZip(ctx, testBatchImageOwner(), completed.BatchID, BatchImageZipOptions{}, &buf)
+			require.NoError(t, err)
+			zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+			require.NoError(t, err)
+			file, err := zr.Open("images/art." + ext)
+			require.NoError(t, err)
+			got, err = io.ReadAll(file)
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			require.Equal(t, raw, got)
+		})
+	}
+}
+
+func TestBatchImageWideSourcesUpscale(t *testing.T) {
+	for _, dims := range [][2]int{{1280, 720}, {720, 1280}, {1344, 576}} {
+		w, h, _, err := validateUpscaleSource(batchImageUpscaleTestPNG(dims[0], dims[1]))
+		require.NoError(t, err)
+		for size, want := range map[string]int{"2K": 2, "4K": 4} {
+			scale, required := imageUpscaleScaleForDimensions(size, w, h)
+			require.True(t, required)
+			require.Equal(t, want, scale)
+		}
+	}
+}
+
 func TestBatchImageDownloadAndCleanup_DirectCheckpoints_1KContract(t *testing.T) {
 	ctx := context.Background()
 	png1 := batchImageUpscaleTestPNG(16, 16)

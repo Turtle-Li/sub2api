@@ -408,6 +408,8 @@ func batchImageUsageUpstreamEndpoint(provider string) string {
 		return "vertex:batchPredictionJobs"
 	case BatchImageProviderOpenAI:
 		return "openai:images"
+	case BatchImageProviderOpenAIBatch:
+		return "openai:v1/batches"
 	case BatchImageProviderMuse:
 		return "muse:v1/images/tasks"
 	default:
@@ -479,7 +481,7 @@ func (s *BatchImageSettlementService) accountQuotaCost(
 	}
 	usdToCNYRate := s.accountQuotaUSDToCNYRate()
 	provider := strings.TrimSpace(job.Provider)
-	hasUpstreamBatchDiscount := provider == BatchImageProviderGeminiAPI || provider == BatchImageProviderVertex
+	hasUpstreamBatchDiscount := batchImageProviderTraits(provider).HasUpstreamBatchDiscount
 
 	if s != nil && s.Pricing != nil {
 		if catalogUSDUnit, err := s.Pricing.BatchImageUnitPrice(ctx, job); err == nil && catalogUSDUnit > 0 {
@@ -500,6 +502,9 @@ func (s *BatchImageSettlementService) accountQuotaCost(
 		return 0
 	}
 	discount := job.BatchDiscountMultiplier
+	if provider == BatchImageProviderOpenAIBatch {
+		discount = defaultBatchImageDiscountMultiplier
+	}
 	if discount <= 0 {
 		if hasUpstreamBatchDiscount {
 			discount = defaultBatchImageDiscountMultiplier

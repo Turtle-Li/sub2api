@@ -80,7 +80,7 @@ func (s *BatchImagePublicService) CLIImageQuote(ctx context.Context, owner Batch
 			return nil, 0, err
 		}
 	}
-	p, a, err := s.selectProviderAndAccountForRequest(ctx, owner, q.Provider, q.Model, batchImageRequestHasReferences(q))
+	p, a, err := s.selectProviderAndAccountForRequest(ctx, owner, q)
 	if err != nil {
 		return nil, 0, err
 	}

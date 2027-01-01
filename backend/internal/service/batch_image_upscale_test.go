@@ -115,8 +115,15 @@ func TestBatchImageUpscaleObjectKey_DeterministicAndSafe(t *testing.T) {
 	require.Error(t, err, "batch IDs must not be able to traverse outside the delivery prefix")
 	_, err = batchImageUpscaleObjectKey(cfg, "imgbatch_key", "item", -1, "png")
 	require.Error(t, err)
-	_, err = batchImageUpscaleObjectKey(cfg, "imgbatch_key", "item", 0, "svg")
-	require.Error(t, err)
+	for _, ext := range []string{"gif", "svg"} {
+		key, err := batchImageUpscaleObjectKey(cfg, "imgbatch_key", "item", 0, ext)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(key, "/00."+ext))
+	}
+	for _, ext := range []string{"html", "svg/../png", "svg.js"} {
+		_, err = batchImageUpscaleObjectKey(cfg, "imgbatch_key", "item", 0, ext)
+		require.Error(t, err)
+	}
 	_, err = batchImageUpscaleObjectKey(&config.Config{BatchImage: config.BatchImageConfig{DeliveryCOSPrefix: "../delivery"}}, "imgbatch_key", "item", 0, "png")
 	require.Error(t, err)
 }

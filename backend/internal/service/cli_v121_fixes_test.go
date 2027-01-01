@@ -208,7 +208,9 @@ func TestCapabilitiesV121ModelMetadataAndBGMProjection(t *testing.T) {
 	gptCaps := pub.ModelCapabilities("gpt-image-2.6-flare")
 	require.NotNil(t, gptCaps)
 	require.Contains(t, gptCaps.AspectRatios, "3:2")
-	require.NotContains(t, gptCaps.AspectRatios, "16:9")
+	require.Contains(t, gptCaps.AspectRatios, "16:9")
+	require.Contains(t, gptCaps.AspectRatios, "9:16")
+	require.Contains(t, gptCaps.AspectRatios, "21:9")
 
 	gemCaps := pub.ModelCapabilities("gemini-3-pro-image")
 	require.NotNil(t, gemCaps)

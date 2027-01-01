@@ -549,6 +549,7 @@ func TestDigitalHumanReconcilerModalPrivateStagingRecoveryAndLedgerSync(t *testi
 	repo := newFakeDHJobRepo()
 	repo.monthlyCostByProvider = map[string]float64{"modal": 19.25}
 	now := time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
+	dispatcher.now = func() time.Time { return now }
 
 	stageKey := "digital-human-staging/u10/mjob-ok/output_modal_attempt2.mp4"
 	repo.jobs["mjob-ok"] = &DigitalHumanVideoJob{

@@ -415,7 +415,13 @@ func (s *batchImageCOSDeliveryStore) shouldUseShanghaiRelay(key, contentType str
 	if !shanghaidelivery.AllowedObjectKey(s.deliveryPrefix, key) {
 		return "", false
 	}
-	return shanghaidelivery.AllowedObjectMIME(contentType)
+	mimeType, ok := shanghaidelivery.AllowedObjectMIME(contentType)
+	// Original-only batch outputs must also bypass the generic relay after
+	// the indexer has skipped Shanghai raster staging.
+	if strings.HasPrefix(key, s.deliveryPrefix+"/upscaled/") && (mimeType == "image/gif" || mimeType == "image/svg+xml") {
+		return "", false
+	}
+	return mimeType, ok
 }
 
 func (s *batchImageCOSDeliveryStore) putViaShanghaiRelay(

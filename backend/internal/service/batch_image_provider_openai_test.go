@@ -274,7 +274,7 @@ func TestOpenAIImagesBatchProviderSubmissionAvailabilityNeedsStorageNotWorkerExe
 	require.Equal(t, batchImageOpenAIProviderJobPrefix+batchID, created.ProviderJobName)
 }
 
-func TestOpenAIImagesBatchProviderRejectsAspectRatioThatCannotBeNativeSource1K(t *testing.T) {
+func TestOpenAIImagesBatchProviderRejectsUnsupportedAspectRatio(t *testing.T) {
 	store := newFakeOpenAIImageBatchStore()
 	provider := NewOpenAIImagesBatchProvider(store, nil, testOpenAIImageBatchObjectPrefix)
 	batchID := "imgbatch_98989898989898989898989898989898"
@@ -285,7 +285,7 @@ func TestOpenAIImagesBatchProviderRejectsAspectRatioThatCannotBeNativeSource1K(t
 		BatchImageInput{
 			BatchID:     batchID,
 			Model:       "gpt-image-2.5-flare",
-			AspectRatio: "16:9",
+			AspectRatio: "7:3",
 			Items:       []BatchImageInputItem{{CustomID: "wide", Prompt: "one image"}},
 		},
 	)
@@ -743,8 +743,9 @@ func TestGatewayOpenAIImageBatchItemExecutorSendsMultipartEditsForAPIKey(t *test
 	}
 	markerCalls := 0
 	result, err := executor.Execute(context.Background(), account, OpenAIImageBatchItemRequest{
-		Model:            "gpt-image-2.5-sunburst",
-		Prompt:           "keep the product shape and place it in the new scene",
+		Model:   "gpt-image-2.5-sunburst",
+		Prompt:  "keep the product shape and place it in the new scene",
+		Quality: "high", Complexity: "low", Background: "transparent",
 		ResponseMimeType: "image/png",
 		AspectRatio:      "4:5",
 		ReferenceImages: []BatchImageReference{
@@ -771,6 +772,9 @@ func TestGatewayOpenAIImageBatchItemExecutorSendsMultipartEditsForAPIKey(t *test
 	require.Equal(t, "1", outbound.FormValue("n"))
 	require.Equal(t, "768x960", outbound.FormValue("size"))
 	require.Empty(t, outbound.FormValue("response_format"))
+	require.Equal(t, "high", outbound.FormValue("quality"))
+	require.Equal(t, "low", outbound.FormValue("complexity"))
+	require.Equal(t, "transparent", outbound.FormValue("background"))
 	require.Contains(t, outbound.FormValue("prompt"), "Reference image 1")
 	files := outbound.MultipartForm.File["image[]"]
 	require.Len(t, files, 2)
@@ -795,8 +799,10 @@ func TestGatewayOpenAIImageBatchItemExecutorSendsMultipartEditsForAPIKey(t *test
 
 func TestParseOpenAIImageBatchItemResponseSniffsMimeTypeWhenFormatIsOmitted(t *testing.T) {
 	tests := map[string][]byte{
-		"image/jpeg": {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00},
-		"image/webp": {'R', 'I', 'F', 'F', 0x04, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P'},
+		"image/gif":     []byte("GIF89a"),
+		"image/svg+xml": []byte(`<?xml version="1.0"?><!-- icon --><svg xmlns="http://www.w3.org/2000/svg"/>`),
+		"image/jpeg":    {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00},
+		"image/webp":    {'R', 'I', 'F', 'F', 0x04, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P'},
 	}
 	for expectedMimeType, imageBytes := range tests {
 		t.Run(expectedMimeType, func(t *testing.T) {
@@ -809,6 +815,54 @@ func TestParseOpenAIImageBatchItemResponseSniffsMimeTypeWhenFormatIsOmitted(t *t
 			require.Equal(t, expectedMimeType, result.MimeType)
 		})
 	}
+}
+
+func TestOpenAIImageBatchNativeManifestAndForwarding(t *testing.T) {
+	store := newFakeOpenAIImageBatchStore()
+	executor := &fakeOpenAIImageBatchExecutor{}
+	provider := NewOpenAIImagesBatchProvider(store, executor, testOpenAIImageBatchObjectPrefix)
+	account := &Account{ID: 91, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	count, duration := 16, 20
+	input := BatchImageInput{
+		BatchID: "imgbatch_0123456789abcdef0123456789abcdef", Model: "gpt-image-2.6-flare",
+		Quality: " XHIGH ", Complexity: "HIGH", Background: "auto", FrameCount: &count, FrameDurationMS: &duration,
+		ImageSize: "1K", AspectRatio: "21:9", ResponseMimeType: "image/gif",
+		Items: []BatchImageInputItem{{CustomID: "wide", Prompt: "lamp"}},
+	}
+	job := &BatchImageJob{BatchID: input.BatchID, ImageSize: "1K"}
+	bad := input
+	bad.ImageSize = "4K"
+	_, err := provider.Submit(t.Context(), job, account, bad)
+	require.ErrorIs(t, err, ErrBatchImageProviderInvalidInput)
+	require.Empty(t, store.objects)
+	created, err := provider.Submit(t.Context(), job, account, input)
+	require.NoError(t, err)
+	job.ProviderJobName, job.ProviderInputRef = &created.ProviderJobName, &created.ProviderInputRef
+	_, err = provider.Advance(t.Context(), job, account)
+	require.NoError(t, err)
+	require.Len(t, executor.requests, 1)
+	req := executor.requests[0]
+	for _, typ := range []string{AccountTypeAPIKey, AccountTypeOAuth} {
+		body, parsed, err := buildOpenAIImageBatchItemPayload(req, typ)
+		require.NoError(t, err)
+		require.Equal(t, ImageBillingSize2K, parsed.SizeTier)
+		require.True(t, parsed.HasNativeOptions)
+		if typ == AccountTypeOAuth {
+			body, _, err = buildOpenAIImagesOAuthPayload(parsed, req.Model)
+			require.NoError(t, err)
+		}
+		for key, want := range map[string]string{"size": "1344x576", "quality": "xhigh", "complexity": "high", "background": "auto", "output_format": "gif", "frame_count": "16", "frame_duration_ms": "20"} {
+			require.Equal(t, want, gjson.GetBytes(body, key).String(), key)
+		}
+	}
+	req.ResponseMimeType, req.FrameCount, req.FrameDurationMS, req.Complexity = "image/svg+xml", nil, nil, ""
+	body, parsed, err := buildOpenAIImageBatchItemPayload(req, AccountTypeAPIKey)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(body, "complexity").Exists())
+	require.Equal(t, "svg", parsed.OutputFormat)
+	req.ReferenceImages = []BatchImageReference{{MimeType: "image/png", Data: []byte("ref")}}
+	_, _, err = buildOpenAIImageBatchItemPayload(req, AccountTypeAPIKey)
+	require.ErrorIs(t, err, ErrBatchImageProviderInvalidInput)
 }
 
 func TestGatewayOpenAIImageBatchItemExecutorRejectsUnsupportedMappedModelBeforeUpstream(t *testing.T) {
@@ -847,14 +901,17 @@ func TestGatewayOpenAIImageBatchItemExecutorRejectsUnsupportedMappedModelBeforeU
 
 func TestBatchImageOpenAI1KSizeForAspectRatioUsesValidNativeDimensions(t *testing.T) {
 	tests := map[string]string{
-		"":    "1024x1024",
-		"1:1": "1024x1024",
-		"2:3": "672x1008",
-		"3:2": "1008x672",
-		"3:4": "768x1024",
-		"4:3": "1024x768",
-		"4:5": "768x960",
-		"5:4": "960x768",
+		"":     "1024x1024",
+		"1:1":  "1024x1024",
+		"2:3":  "672x1008",
+		"3:2":  "1008x672",
+		"3:4":  "768x1024",
+		"4:3":  "1024x768",
+		"4:5":  "768x960",
+		"5:4":  "960x768",
+		"16:9": "1280x720",
+		"9:16": "720x1280",
+		"21:9": "1344x576",
 	}
 	for aspectRatio, expected := range tests {
 		t.Run(aspectRatio, func(t *testing.T) {
@@ -876,7 +933,7 @@ func TestBatchImageOpenAI1KSizeForAspectRatioUsesValidNativeDimensions(t *testin
 			require.LessOrEqual(t, float64(max(width, height))/float64(min(width, height)), 3.0)
 		})
 	}
-	for _, aspectRatio := range []string{"9:16", "16:9", "21:9"} {
+	for _, aspectRatio := range []string{"7:3", "1:4", "auto"} {
 		t.Run("unsupported_"+strings.ReplaceAll(aspectRatio, ":", "_"), func(t *testing.T) {
 			_, err := batchImageOpenAI1KSizeForAspectRatio(aspectRatio)
 			require.ErrorIs(t, err, ErrBatchImageProviderInvalidInput)

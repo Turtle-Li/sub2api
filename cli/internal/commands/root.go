@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.4.0"
+var Version = "2.4.1"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -861,6 +861,9 @@ Read & write commands:
   ttapi canvas <audio-upload|audio-list|audio-delete <asset_id>>
   ttapi canvas <export|exports|export-get|export-download|export-ttcut> <canvas_id>
   ttapi image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
+  ttapi image <quote|generate> --model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO]
+      [--format png|jpeg|jpg|webp|gif|svg] [--quality LEVEL] [--complexity LEVEL] [--background MODE]
+      [--frame-count N] [--frame-duration-ms MS]
   ttapi video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
   ttapi video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
       [--first-frame IMAGE [--last-frame IMAGE]] OR [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]

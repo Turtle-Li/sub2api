@@ -639,7 +639,7 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 		}
 		picked := make([]int64, 0, 3)
 		for range 3 {
-			_, sel, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, "", "gpt-image-2.6-flare", false)
+			_, sel, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, BatchImageSubmitRequest{Model: "gpt-image-2.6-flare"})
 			require.NoError(t, err)
 			picked = append(picked, sel.ID)
 		}
@@ -1060,7 +1060,7 @@ func TestRainflowBareGPTImageMappingPriorityAndDeterministicFallback(t *testing.
 			AccountRepo:      &rainflowTestAccountRepo{accounts: []Account{paidReserve, oauthSamePriority, official, rainflow}},
 			ProviderRegistry: NewBatchImageProviderRegistry(provider),
 		}
-		_, selected, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, "", "gpt-image-2.6-flare", false)
+		_, selected, err := public.selectProviderAndAccountForRequest(t.Context(), BatchImageOwner{GroupID: &groupID}, BatchImageSubmitRequest{Model: "gpt-image-2.6-flare"})
 		require.NoError(t, err)
 		require.NotNil(t, selected)
 		require.Equal(t, int64(251), selected.ID)

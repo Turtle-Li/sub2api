@@ -321,6 +321,17 @@ type IdempotencyConfig struct {
 }
 
 type BatchImageConfig struct {
+	OpenAIBatchEnabled                           bool     `mapstructure:"openai_batch_enabled"`
+	OpenAIBatchSubmitEnabled                     *bool    `mapstructure:"openai_batch_submit_enabled"`
+	OpenAIBatchModels                            []string `mapstructure:"openai_batch_models"`
+	OpenAIBatchBaseURL                           string   `mapstructure:"openai_batch_base_url"`
+	OpenAIBatchEnv                               string   `mapstructure:"openai_batch_env"`
+	OpenAIBatchMaxInflightPerAccount             int      `mapstructure:"openai_batch_max_inflight_per_account"`
+	OpenAIBatchMaxItemsPerJob1K                  int      `mapstructure:"openai_batch_max_items_per_job_1k"`
+	OpenAIBatchUserDiscountMultiplier            float64  `mapstructure:"openai_batch_user_discount_multiplier"`
+	OpenAIBatchHighResolutionFinalizeConcurrency int      `mapstructure:"openai_batch_high_resolution_finalize_concurrency"`
+	OpenAIBatchOrphanFileRetentionHours          int      `mapstructure:"openai_batch_orphan_file_retention_hours"`
+
 	PythonBridgeExecutable            string `mapstructure:"python_bridge_executable"`
 	Enabled                           bool   `mapstructure:"enabled"`
 	MaxItemsPerJobDefault             int    `mapstructure:"max_items_per_job_default"`
@@ -2865,6 +2876,16 @@ func setDefaults() {
 
 	// Batch Image queue
 	viper.SetDefault("batch_image.enabled", false)
+	viper.SetDefault("batch_image.openai_batch_enabled", false)
+	viper.SetDefault("batch_image.openai_batch_submit_enabled", true)
+	viper.SetDefault("batch_image.openai_batch_models", DefaultOpenAIBatchModels())
+	viper.SetDefault("batch_image.openai_batch_base_url", "https://api.openai.com")
+	viper.SetDefault("batch_image.openai_batch_env", "prod")
+	viper.SetDefault("batch_image.openai_batch_max_inflight_per_account", 5)
+	viper.SetDefault("batch_image.openai_batch_max_items_per_job_1k", 500)
+	viper.SetDefault("batch_image.openai_batch_user_discount_multiplier", 1.0)
+	viper.SetDefault("batch_image.openai_batch_high_resolution_finalize_concurrency", 1)
+	viper.SetDefault("batch_image.openai_batch_orphan_file_retention_hours", 48)
 	viper.SetDefault("batch_image.python_bridge_executable", "")
 	viper.SetDefault("batch_image.max_items_per_job_default", 50)
 	viper.SetDefault("batch_image.max_items_per_job_trial", 50)
@@ -4126,6 +4147,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.BatchImage.DeliveryCOSAccessKeyID) != "" || strings.TrimSpace(c.BatchImage.DeliveryCOSSecretAccessKey) != "" {
 		return fmt.Errorf("batch_image raw COS credentials are not accepted; configure exact Vault references")
+	}
+	if err := c.BatchImage.normalizeOpenAIBatch(); err != nil {
+		return err
 	}
 	if err := validateBatchImageDeliveryCDNConfig(c.BatchImage); err != nil {
 		return err

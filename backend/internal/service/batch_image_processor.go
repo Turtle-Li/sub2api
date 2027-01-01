@@ -80,17 +80,18 @@ func (r *BatchImageAccountRepositoryResolver) ResolveBatchImageAccount(ctx conte
 }
 
 type BatchImageProviderProcessor struct {
-	Repo                          BatchImageRepository
-	ProviderRegistry              *BatchImageProviderRegistry
-	AccountResolver               BatchImageAccountResolver
-	Indexer                       *BatchImageResultIndexer
-	Delivery                      BatchImageResultDelivery
-	BillingRepo                   UsageBillingRepository
-	AuthCache                     APIKeyAuthCacheInvalidator
-	DefaultRequeue                time.Duration
-	HighResolutionFinalizer       batchImageHighResolutionFinalizer
-	HighResolutionFinalizeRequeue time.Duration
-	Alerts                        *OperationalAlerts
+	Repo                           BatchImageRepository
+	ProviderRegistry               *BatchImageProviderRegistry
+	AccountResolver                BatchImageAccountResolver
+	Indexer                        *BatchImageResultIndexer
+	Delivery                       BatchImageResultDelivery
+	BillingRepo                    UsageBillingRepository
+	AuthCache                      APIKeyAuthCacheInvalidator
+	DefaultRequeue                 time.Duration
+	HighResolutionFinalizer        batchImageHighResolutionFinalizer
+	EconomyHighResolutionFinalizer batchImageHighResolutionFinalizer
+	HighResolutionFinalizeRequeue  time.Duration
+	Alerts                         *OperationalAlerts
 }
 
 func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID string) (BatchImageProcessResult, error) {
@@ -291,8 +292,12 @@ func (p *BatchImageProviderProcessor) failForMissingAccount(ctx context.Context,
 }
 
 func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *BatchImageJob, provider BatchImageProvider, account *Account) (BatchImageProcessResult, error) {
-	if batchImageJobRequiresUpscale(job) && p.HighResolutionFinalizer != nil {
-		release, ok := p.HighResolutionFinalizer.TryAcquire()
+	finalizer := p.HighResolutionFinalizer
+	if job.Provider == BatchImageProviderOpenAIBatch && p.EconomyHighResolutionFinalizer != nil {
+		finalizer = p.EconomyHighResolutionFinalizer
+	}
+	if batchImageJobRequiresUpscale(job) && finalizer != nil {
+		release, ok := finalizer.TryAcquire()
 		if !ok {
 			delay := p.HighResolutionFinalizeRequeue
 			if delay <= 0 {
@@ -974,6 +979,9 @@ func batchImageFindImageParts(obj map[string]any) (int, string, *BatchImagePrevi
 	if len(images) == 0 {
 		return 0, "", nil
 	}
+	if batchImageGenerationOnlyMime(images[0].MimeType) {
+		return len(images), images[0].MimeType, nil
+	}
 	preview := readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(images[0].Base64Data)))
 	return len(images), images[0].MimeType, preview
 }
@@ -993,6 +1001,9 @@ func batchImageFailureFromProviderFields(obj map[string]any) (string, string, bo
 }
 
 func batchImageMapFailureCode(code, message string) string {
+	if code == "BATCH_EXPIRED" || code == "BATCH_CANCELLED" {
+		return code
+	}
 	text := strings.ToLower(strings.TrimSpace(code + " " + message))
 	switch {
 	case strings.Contains(text, "safety"), strings.Contains(text, "policy"), strings.Contains(text, "blocked"), strings.Contains(text, "prohibited"):
@@ -1014,6 +1025,10 @@ func batchImageFileExtension(mimeType string) string {
 		return "jpg"
 	case "image/webp":
 		return "webp"
+	case "image/gif":
+		return "gif"
+	case "image/svg+xml":
+		return "svg"
 	default:
 		return ""
 	}

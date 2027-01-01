@@ -303,6 +303,13 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	taskName := fs.String("task-name", "", "Optional descriptive task name")
 	imageSize := fs.String("size", "1K", "Image size tier (1K, 2K, 4K)")
 	aspectRatio := fs.String("aspect-ratio", "", "Optional aspect ratio (e.g. 16:9)")
+	format := fs.String("format", "", "Output format (png, jpeg, jpg, webp, gif, svg)")
+	lane := fs.String("lane", "", "Image processing lane (realtime or economy)")
+	quality := fs.String("quality", "", "GPT Image quality (auto, low, medium, high, xhigh, max)")
+	complexity := fs.String("complexity", "", "GPT Image 2.5/2.6 complexity (low, medium, high)")
+	background := fs.String("background", "", "GPT Image background (auto, opaque, transparent)")
+	frameCount := fs.Int("frame-count", 0, "GPT Image 2.6 GIF frames (2-16)")
+	frameDuration := fs.Int("frame-duration-ms", 0, "GPT Image 2.6 GIF frame duration (20-2000 ms)")
 	outputCount := fs.Int("count", 1, "Output count for single prompt (1-4)")
 	var refs stringListFlag
 	fs.Var(&refs, "ref", "Local reference image path (repeatable)")
@@ -323,12 +330,42 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		outDir = fs.String("out-dir", "", "Download all generated images into this directory (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
-	usageLine := fmt.Sprintf("ttapi image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] [--out FILE | --out-dir DIR] | --file JSON)", sub)
+	usageLine := fmt.Sprintf("ttapi image %s [--lane realtime|economy] (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--format FORMAT] [--quality LEVEL] [--complexity LEVEL] [--background MODE] [--frame-count N] [--frame-duration-ms MS] [--count N] [--ref IMAGE] [--out FILE | --out-dir DIR] | --file JSON)", sub)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
 		return nil, fmt.Errorf("unexpected positional arguments %v (put all flags before or without stray args)", fs.Args())
+	}
+
+	options := make(map[string]any)
+	switch v := strings.ToLower(strings.TrimSpace(*lane)); v {
+	case "":
+	case "realtime", "economy":
+		options["lane"] = v
+	default:
+		return nil, errors.New("invalid --lane: expected realtime or economy")
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "frame-count":
+			options["frame_count"] = *frameCount
+		case "frame-duration-ms":
+			options["frame_duration_ms"] = *frameDuration
+		case "format":
+			options["response_mime_type"] = map[string]string{
+				"png": "image/png", "jpeg": "image/jpeg", "jpg": "image/jpeg",
+				"webp": "image/webp", "gif": "image/gif", "svg": "image/svg+xml",
+			}[strings.ToLower(strings.TrimSpace(*format))]
+		}
+	})
+	if mime, supplied := options["response_mime_type"]; supplied && mime == "" {
+		return nil, errors.New("invalid --format: expected png, jpeg, jpg, webp, gif or svg")
+	}
+	for key, value := range map[string]string{"quality": *quality, "complexity": *complexity, "background": *background} {
+		if value = strings.ToLower(strings.TrimSpace(value)); value != "" {
+			options[key] = value
+		}
 	}
 
 	isDryRun := forceDryRun || *dryRun
@@ -344,11 +381,17 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		*wait = true
 	}
 	var body []byte
+	var payload map[string]any
 	var err error
 	if strings.TrimSpace(*filePath) != "" {
 		body, err = readJSONFile(*filePath)
 		if err != nil {
 			return nil, err
+		}
+		if cast.active() || len(options) > 0 {
+			if json.Unmarshal(body, &payload) != nil || payload == nil {
+				return nil, errors.New("图片请求必须是 JSON 对象")
+			}
 		}
 	} else {
 		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
@@ -383,7 +426,7 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 			}
 			item["reference_images"] = encodedRefs
 		}
-		payload := map[string]any{
+		payload = map[string]any{
 			"model":      strings.TrimSpace(*model),
 			"image_size": strings.TrimSpace(*imageSize),
 			"items":      []map[string]any{item},
@@ -394,15 +437,15 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		if strings.TrimSpace(*aspectRatio) != "" {
 			payload["aspect_ratio"] = strings.TrimSpace(*aspectRatio)
 		}
-		body, _ = json.Marshal(payload)
 	}
 
-	if cast.active() {
-		var payload map[string]any
-		if json.Unmarshal(body, &payload) != nil || payload == nil {
-			return nil, errors.New("图片请求必须是 JSON 对象")
+	if payload != nil {
+		for key, value := range options {
+			payload[key] = value
 		}
-		cast.apply(payload)
+		if cast.active() {
+			cast.apply(payload)
+		}
 		body, err = json.Marshal(payload)
 		if err != nil {
 			return nil, err
@@ -485,7 +528,7 @@ func downloadSingleImageItemVerified(ctx context.Context, c *client.Client, jobI
 func imageExtensionFromMeta(fileExt, mimeType string) string {
 	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fileExt), "."))
 	switch ext {
-	case "png", "jpg", "jpeg", "webp":
+	case "png", "jpg", "jpeg", "webp", "gif", "svg":
 		if ext == "jpeg" {
 			return ".jpg"
 		}
@@ -500,6 +543,10 @@ func imageExtensionFromMeta(fileExt, mimeType string) string {
 		return ".jpg"
 	case "image/webp":
 		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/svg+xml":
+		return ".svg"
 	default:
 		return ".png"
 	}

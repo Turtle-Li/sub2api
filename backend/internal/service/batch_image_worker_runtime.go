@@ -47,6 +47,10 @@ func ProvideBatchImageWorkerRuntime(
 	upscaler := SharedImageUpscaleService(cfg)
 	upscaleStore, _ := deliveryStore.(BatchImageUpscaleObjectStore)
 	highResolutionFinalizeConcurrency := batchImageHighResolutionFinalizeConcurrency(cfg)
+	economyConcurrency := 1
+	if cfg != nil && cfg.BatchImage.OpenAIBatchHighResolutionFinalizeConcurrency > 0 {
+		economyConcurrency = cfg.BatchImage.OpenAIBatchHighResolutionFinalizeConcurrency
+	}
 	highResolutionFinalizeRequeue := defaultBatchImageHighResolutionFinalizeRequeue
 	if cfg != nil {
 		if cfg.BatchImage.HighResolutionFinalizeRequeueSeconds > 0 {
@@ -77,10 +81,11 @@ func ProvideBatchImageWorkerRuntime(
 				Thumbnails:   newBatchImageThumbnailService(repo, deliveryStore, cfg),
 				Alerts:       alerts,
 			},
-			BillingRepo:                   billingRepo,
-			AuthCache:                     authCache,
-			HighResolutionFinalizer:       newBatchImageHighResolutionFinalizeSlots(highResolutionFinalizeConcurrency),
-			HighResolutionFinalizeRequeue: highResolutionFinalizeRequeue,
+			BillingRepo:                    billingRepo,
+			AuthCache:                      authCache,
+			HighResolutionFinalizer:        newBatchImageHighResolutionFinalizeSlots(highResolutionFinalizeConcurrency),
+			EconomyHighResolutionFinalizer: newBatchImageHighResolutionFinalizeSlots(economyConcurrency),
+			HighResolutionFinalizeRequeue:  highResolutionFinalizeRequeue,
 		},
 		SettlementService: &BatchImageSettlementService{
 			Alerts:        alerts,
@@ -105,6 +110,7 @@ func ProvideBatchImageWorkerRuntime(
 	runtime.shanghaiSigner, _ = deliveryStore.(batchImageShanghaiSigner)
 	runtime.alerts = alerts
 	runtime.billingRecovery = &BatchImageBillingRecoveryService{
+		ProviderRegistry: registry, AccountResolver: processor.ProviderProcessor.AccountResolver,
 		Repo:       repo,
 		Billing:    billingRepo,
 		AuthCache:  authCache,

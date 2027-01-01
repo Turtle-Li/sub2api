@@ -62,6 +62,7 @@ type BatchImageUserGroupRateRepository interface {
 }
 
 type BatchImageSubmitRequest struct {
+	Lane                  string                           `json:"lane,omitempty"`
 	Model                 string                           `json:"model"`
 	TaskName              string                           `json:"task_name"`
 	ParentBatchID         string                           `json:"parent_batch_id"`
@@ -69,6 +70,11 @@ type BatchImageSubmitRequest struct {
 	SharedReferenceImages []BatchImageSharedReferenceInput `json:"shared_reference_images,omitempty"`
 	Items                 []BatchImageSubmitItem           `json:"items"`
 	ResponseMimeType      string                           `json:"response_mime_type"`
+	Quality               string                           `json:"quality,omitempty"`
+	Complexity            string                           `json:"complexity,omitempty"`
+	Background            string                           `json:"background,omitempty"`
+	FrameCount            *int                             `json:"frame_count,omitempty"`
+	FrameDurationMS       *int                             `json:"frame_duration_ms,omitempty"`
 	AspectRatio           string                           `json:"aspect_ratio"`
 	ImageSize             string                           `json:"image_size"`
 	Metadata              map[string]string                `json:"metadata"`
@@ -318,7 +324,7 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		}
 	}
 
-	provider, account, err := s.selectProviderAndAccountForRequest(ctx, owner, normalized.Provider, normalized.Model, batchImageRequestHasReferences(normalized))
+	provider, account, err := s.selectProviderAndAccountForRequest(ctx, owner, normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +368,12 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		billingUserIDPtr = &bUID
 		teamIDPtr = tid
 	}
+	var inflightLimit int
+	if provider.Name() == BatchImageProviderOpenAIBatch {
+		inflightLimit = openAIBatchInflightLimit(s.Config)
+	}
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
+		MaxInflightPerAccount:   inflightLimit,
 		BatchID:                 batchID,
 		UserID:                  owner.UserID,
 		BillingUserID:           billingUserIDPtr,
@@ -451,6 +462,11 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		Model:               normalized.Model,
 		DisplayName:         job.BatchID,
 		ResponseMimeType:    normalized.ResponseMimeType,
+		Quality:             normalized.Quality,
+		Complexity:          normalized.Complexity,
+		Background:          normalized.Background,
+		FrameCount:          normalized.FrameCount,
+		FrameDurationMS:     normalized.FrameDurationMS,
 		AspectRatio:         normalized.AspectRatio,
 		ImageSize:           defaultBatchImageImageSize,
 		ExplicitImageConfig: true,
@@ -503,9 +519,23 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	hbCtx, hbCancel := context.WithCancel(submitCtx)
 	hbDone := make(chan struct{})
 	go s.runSubmitHeartbeat(hbCtx, job.BatchID, hbDone)
-	providerJob, err := provider.Submit(submitCtx, job, account, input)
+	var providerJob *BatchProviderJob
+	_, reconcilable := provider.(BatchImageProviderSubmitReconciler)
+	if staged, ok := provider.(BatchImageProviderSubmitWithCheckpoint); ok {
+		providerJob, err = staged.SubmitWithCheckpoint(submitCtx, job, account, input, func(ctx context.Context, ref string) error {
+			if updater, ok := s.Repo.(BatchImageProviderInputRefUpdater); ok {
+				return updater.UpdateBatchImageJobProviderInputRef(ctx, job.BatchID, ref)
+			}
+			return nil
+		})
+	} else {
+		providerJob, err = provider.Submit(submitCtx, job, account, input)
+	}
 	hbCancel()
 	<-hbDone
+	if reconcilable && (uncertainBatchImageSubmit(err) || (err == nil && (providerJob == nil || strings.TrimSpace(providerJob.ProviderJobName) == ""))) {
+		return nil, ErrBatchImageSubmitPending
+	}
 	if err != nil {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(submitCtx), 15*time.Second)
 		defer cleanupCancel()
@@ -537,6 +567,10 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		GCSOutputURI:      batchImageGCSRef(provider.Name(), providerJob.ProviderOutputRef),
 		EventPayload:      map[string]any{"provider": provider.Name()},
 	}); err != nil {
+		if reconcilable && !errors.Is(err, ErrBatchImageProviderSubmitCommitUncertain) {
+			// The remote batch exists. Stale recovery must adopt it, never cancel and refund it.
+			return nil, ErrBatchImageSubmitPending
+		}
 		if !errors.Is(err, ErrBatchImageProviderSubmitCommitUncertain) {
 			// The repository guarantees that Commit was never attempted for an
 			// unmarked error, so this provider job is definitely orphaned.
@@ -1075,6 +1109,9 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 		}
 		return BatchImageJobToPublic(job), nil
 	}
+	if job.Provider == BatchImageProviderOpenAIBatch && strings.TrimSpace(batchImageDerefString(job.ProviderJobName)) == "" {
+		return nil, ErrBatchImageSubmitPending
+	}
 	if job.ProviderJobName != nil && strings.TrimSpace(*job.ProviderJobName) != "" {
 		provider, ok := s.ProviderRegistry.Get(job.Provider)
 		if !ok || provider == nil {
@@ -1473,6 +1510,29 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 	req.TaskName = strings.TrimSpace(req.TaskName)
 	req.ParentBatchID = strings.TrimSpace(req.ParentBatchID)
 	req.Provider = strings.TrimSpace(req.Provider)
+	req.Lane = strings.ToLower(strings.TrimSpace(req.Lane))
+	switch req.Lane {
+	case "":
+	case "realtime":
+		if req.Provider == BatchImageProviderOpenAIBatch {
+			return req, ErrBatchImageUnsupportedProvider
+		}
+	case "economy":
+		if req.Provider != "" && req.Provider != BatchImageProviderOpenAIBatch {
+			return req, ErrBatchImageUnsupportedProvider
+		}
+		req.Provider = BatchImageProviderOpenAIBatch
+	default:
+		return req, ErrBatchImageInvalidItems
+	}
+	if req.Provider == BatchImageProviderOpenAIBatch {
+		if !IsGPTImageGenerationModel(req.Model) {
+			return req, ErrBatchImageUnsupportedProvider
+		}
+		if batchImageRequestHasReferences(req) || strings.TrimSpace(req.Complexity) != "" || req.FrameCount != nil || req.FrameDurationMS != nil || batchImageGenerationOnlyMime(normalizeBatchImageOutputMime(req.ResponseMimeType)) {
+			return req, ErrBatchImageProviderInvalidInput
+		}
+	}
 	req.ResponseMimeType = strings.TrimSpace(req.ResponseMimeType)
 	req.AspectRatio = strings.TrimSpace(req.AspectRatio)
 	req.ImageSize = strings.TrimSpace(req.ImageSize)
@@ -1505,6 +1565,17 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 		return req, ErrBatchImageInvalidItems
 	}
 	maxItems := s.maxItems()
+	if req.Provider == BatchImageProviderOpenAIBatch {
+		if req.ImageSize == "" {
+			req.ImageSize = s.defaultImageSize()
+		}
+		if strings.EqualFold(req.ImageSize, "1K") {
+			maxItems = 500
+			if s != nil && s.Config != nil && s.Config.BatchImage.OpenAIBatchMaxItemsPerJob1K > 0 {
+				maxItems = min(50000, s.Config.BatchImage.OpenAIBatchMaxItemsPerJob1K)
+			}
+		}
+	}
 	if len(req.Items) > maxItems {
 		return req, ErrBatchImageInvalidItems
 	}
@@ -1548,6 +1619,22 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 		return req, ErrBatchImageInvalidItems
 	}
 	req.ImageSize = strings.ToUpper(req.ImageSize)
+	native := OpenAIImageBatchItemRequest{
+		Model: req.Model, ImageSize: req.ImageSize, ResponseMimeType: req.ResponseMimeType,
+		Quality:         req.Quality,
+		Complexity:      req.Complexity,
+		Background:      req.Background,
+		FrameCount:      req.FrameCount,
+		FrameDurationMS: req.FrameDurationMS,
+	}
+	isOpenAIGPT := modelPlatform == PlatformOpenAI && bridge == nil && isOpenAIImageBatchModel(req.Model)
+	if !native.normalizeOptions(isOpenAIGPT, batchImageRequestHasReferences(req)) {
+		return req, ErrBatchImageInvalidItems
+	}
+	req.Quality, req.Complexity, req.Background = native.Quality, native.Complexity, native.Background
+	if isOpenAIGPT {
+		req.ResponseMimeType = native.ResponseMimeType
+	}
 	if bridge != nil {
 		if bridge.size(req.ImageSize, req.AspectRatio) == "" || !slices.Contains(bridge.ResponseMimeTypes, req.ResponseMimeType) {
 			return req, ErrBatchImageInvalidItems
@@ -1571,7 +1658,7 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 			return req, infraerrors.Newf(
 				http.StatusBadRequest,
 				"BATCH_IMAGE_INVALID_ITEMS",
-				"unsupported aspect ratio %q for %s; supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4",
+				"unsupported aspect ratio %q for %s; supported aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9",
 				strings.TrimSpace(req.AspectRatio),
 				strings.TrimSpace(req.Model),
 			)
@@ -1589,6 +1676,10 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 	seen := make(map[string]struct{}, len(req.Items))
 	totalReferenceImages := 0
 	totalInlineReferenceBytes := 0
+	maxOutputs := s.maxOutputImagesPerJob(req.ImageSize)
+	if req.Provider == BatchImageProviderOpenAIBatch && req.ImageSize == "1K" {
+		maxOutputs = maxItems
+	}
 	totalOutputImages := 0
 	expandedItems := make([]BatchImageSubmitItem, 0, len(req.Items))
 	for i := range req.Items {
@@ -1629,14 +1720,14 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 			return req, ErrBatchImageInvalidItems
 		}
 		totalOutputImages += outputCount
-		if totalOutputImages > s.maxOutputImagesPerJob(req.ImageSize) {
+		if totalOutputImages > maxOutputs {
 			return req, ErrBatchImageTooManyOutputImages
 		}
 		req.Items[i].Prompt = strings.TrimSpace(req.Items[i].Prompt)
 		if req.Items[i].Prompt == "" {
 			return req, ErrBatchImageInvalidItems
 		}
-		if len(req.Items[i].Prompt) > s.maxPromptChars() {
+		if utf8.RuneCountInString(req.Items[i].Prompt) > s.maxPromptChars() {
 			return req, ErrBatchImagePromptTooLong
 		}
 		referenceCount, inlineReferenceBytes, err := normalizeBatchImageReferenceInputs(req.Model, &req.Items[i])
@@ -1823,7 +1914,8 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 	if IsGPTImageGenerationModel(model) {
 		return 16
 	}
-	if strings.Contains(model, "gemini-3.1-flash-image") ||
+	if model == "gemini-nano-banana-3" || strings.HasPrefix(model, "gemini-nano-banana-3-") ||
+		strings.Contains(model, "gemini-3.1-flash-image") ||
 		strings.Contains(model, "gemini-3.1-flash-lite-image") ||
 		strings.Contains(model, "gemini-3-pro-image") {
 		return 14
@@ -1834,7 +1926,8 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 	return 0
 }
 
-func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context.Context, owner BatchImageOwner, requestedProvider, model string, hasReferences bool) (BatchImageProvider, *Account, error) {
+func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context.Context, owner BatchImageOwner, req BatchImageSubmitRequest) (BatchImageProvider, *Account, error) {
+	requestedProvider, model := req.Provider, req.Model
 	listAccounts, err := s.batchImageAccountsForOwner(ctx, owner)
 	if err != nil {
 		return nil, nil, err
@@ -1865,12 +1958,32 @@ func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context
 			if !account.IsSchedulable() || account.IsPaidFallback() || !batchImageAccountSupportsProviderModel(providerName, &account, model) {
 				continue
 			}
+			if providerName == BatchImageProviderOpenAIBatch {
+				if _, ok := openAIBatchAccountSupportsModel(&account, model, s.Config); !ok || !supportsBatchImageSourceSize(&account, req.AspectRatio) || !provider.SupportsAccount(&account) {
+					continue
+				}
+				eligible = append(eligible, account)
+				continue
+			}
+			if providerName == BatchImageProviderOpenAI && !supportsBatchImageSourceSize(&account, req.AspectRatio) {
+				continue
+			}
 			if provider.SupportsAccount(&account) {
 				eligible = append(eligible, account)
 			}
 		}
+		if providerName == BatchImageProviderOpenAIBatch && len(eligible) > 0 {
+			selected, ok, err := s.pickOpenAIBatchAccount(ctx, eligible)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
+				return provider, &selected, nil
+			}
+			continue
+		}
 		if providerName == BatchImageProviderWan {
-			eligible = orderWanImageAccounts(ctx, provider, eligible, model, hasReferences)
+			eligible = orderWanImageAccounts(ctx, provider, eligible, model, batchImageRequestHasReferences(req))
 		}
 		if len(eligible) > 0 {
 			selected := eligible[0]
@@ -1884,6 +1997,39 @@ func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context
 		return nil, nil, ErrBatchImageNoAccountAvailable
 	}
 	return nil, nil, ErrBatchImageNoAccountAvailable
+}
+
+func (s *BatchImagePublicService) pickOpenAIBatchAccount(ctx context.Context, eligible []Account) (Account, bool, error) {
+	if len(eligible) == 0 {
+		return Account{}, false, nil
+	}
+	counter, hasCounter := s.Repo.(BatchImageAccountInflightCounter)
+	if !hasCounter {
+		return eligible[0], true, nil
+	}
+	limit := openAIBatchInflightLimit(s.Config)
+	for i := 0; i < len(eligible); {
+		prio := eligible[i].Priority
+		bestIdx := -1
+		bestInflight := 0
+		for ; i < len(eligible) && eligible[i].Priority == prio; i++ {
+			n, err := counter.CountInflightBatchImageJobsByAccountAndProvider(ctx, eligible[i].ID, BatchImageProviderOpenAIBatch)
+			if err != nil {
+				return Account{}, false, err
+			}
+			if n >= limit {
+				continue
+			}
+			if bestIdx < 0 || n < bestInflight {
+				bestIdx = i
+				bestInflight = n
+			}
+		}
+		if bestIdx >= 0 {
+			return eligible[bestIdx], true, nil
+		}
+	}
+	return Account{}, false, nil
 }
 
 func (s *BatchImagePublicService) listCandidateAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
@@ -1945,7 +2091,7 @@ func (s *BatchImagePublicService) batchImageGroupPlatform(ctx context.Context, g
 // legacy missing-type groups intentionally keep the legacy normalization rules;
 // this mirrors the ordinary OpenAI usage finalization boundary.
 func batchImageUsesOpenAIWalletPricing(provider string, group *Group) bool {
-	return (strings.TrimSpace(provider) == BatchImageProviderOpenAI || strings.TrimSpace(provider) == BatchImageProviderMuse || strings.TrimSpace(provider) == BatchImageProviderWorkBuddy || isImageBridgeProvider(provider)) &&
+	return batchImageProviderTraits(provider).OpenAIWalletPricing &&
 		group != nil &&
 		NormalizeGroupPlatform(group.Platform) == PlatformOpenAI &&
 		group.SubscriptionType == SubscriptionTypeStandard
@@ -2032,15 +2178,16 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	if (provider == BatchImageProviderMuse || provider == BatchImageProviderWorkBuddy || isImageBridgeProvider(provider)) && (unit <= 0 || math.IsNaN(unit) || math.IsInf(unit, 0)) {
 		return nil, ErrBatchImageSettlementPricingMissing
 	}
-	// OpenAI Image batch has no Gemini-style batch discount. Keep the hold at
-	// least the undiscounted amount as well, otherwise a successful item could
-	// exceed the reserved balance even though the provider price is correct.
-	openAIImageProvider := (strings.TrimSpace(provider) == BatchImageProviderOpenAI || strings.TrimSpace(provider) == BatchImageProviderMuse || strings.TrimSpace(provider) == BatchImageProviderWorkBuddy || isImageBridgeProvider(provider))
-	if openAIImageProvider {
+	// Customer pricing is independent of the discount on the upstream invoice.
+	traits := batchImageProviderTraits(provider)
+	if traits.OpenAIWalletPricing && !traits.UserBatchDiscountByDefault {
 		discountMultiplier = 1
-		if holdMultiplier < 1 {
-			holdMultiplier = 1
+		if provider == BatchImageProviderOpenAIBatch && s.Config != nil {
+			if d := s.Config.BatchImage.OpenAIBatchUserDiscountMultiplier; d > 0 && d <= 1 {
+				discountMultiplier = d
+			}
 		}
+		holdMultiplier = math.Max(holdMultiplier, discountMultiplier)
 	}
 	// 定价不变式：hold 比例不得低于 discount 比例，否则成功率足够高时
 	// actualCost > holdAmount，结算永远失败、冻结余额无法解冻。
@@ -2382,14 +2529,7 @@ func hashBatchImageIdempotencyRequest(req BatchImageSubmitRequest, taskNameProvi
 }
 
 func batchImageProviderPlatform(provider string) string {
-	switch provider {
-	case BatchImageProviderGeminiAPI, BatchImageProviderVertex:
-		return PlatformGemini
-	case BatchImageProviderOpenAI, BatchImageProviderMuse, BatchImageProviderWorkBuddy, BatchImageProviderWan, BatchImageProviderSeedream:
-		return PlatformOpenAI
-	default:
-		return ""
-	}
+	return batchImageProviderTraits(provider).Platform
 }
 
 func batchImageProviderSelectionOrder(requestedProvider string, models ...string) []string {
