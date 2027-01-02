@@ -101,7 +101,7 @@
                     <div class="tt-term-quote">
                       <div v-for="row in currentTerminal.quoteRows" :key="row.key" class="tt-term-qrow">
                         <span class="text-[#78849b]">{{ t(row.labelKey) }}</span>
-                        <span class="text-[#dde4f2]">{{ t(row.valueKey) }}</span>
+                        <span class="text-[#dde4f2]">{{ t(row.valueKey, flagshipParams) }}</span>
                       </div>
                     </div>
 
@@ -165,12 +165,16 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { HOME_SECTION_VISUALS } from '@/components/home/homeShowcaseData'
+import { buildFlagshipI18nParams, useFlagshipModels } from '@/features/model-catalog/flagships'
 
 const props = defineProps<{
   isAuthenticated: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { flagships } = useFlagshipModels({ autoFetch: false })
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const flagshipParams = computed(() => buildFlagshipI18nParams(flagships.value, isEn.value))
 
 type TerminalModeId = 'director' | 'image' | 'audio' | 'auth'
 
@@ -268,12 +272,12 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
     tabKey: 'home.ttai.cli.tabs.image',
     captionKey: 'home.ttai.cli.captions.image',
     meta: 'ttapi image · live pricing',
-    copyText: 'ttapi image generate --model gpt-image-2.6 --ref ./product.png --variants 3 --quote-first',
+    copyText: `ttapi image generate --model ${flagships.value.gptImageCliId} --ref ./product.png --variants 3 --quote-first`,
     lines: [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'ttapi image generate --model gpt-image-2.6 --ref ./product.png --variants 3',
+        text: `ttapi image generate --model ${flagships.value.gptImageCliId} --ref ./product.png --variants 3`,
         textClass: 'text-[#f3f5f9]',
       },
       {

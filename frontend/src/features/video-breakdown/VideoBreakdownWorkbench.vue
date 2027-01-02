@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { observeVideoOwner } from '@/features/video-studio/api'
 import { videoBreakdownAPI as api, type BreakdownCapabilities, type VideoBreakdownJob, type VideoBreakdownJobSummary } from '@/api/videoBreakdown'
+import { studioSessionGeneration, videoBreakdownCaps, videoBreakdownHistory } from '@/features/studio-ui/sessionCache'
 import Icon from '@/components/icons/Icon.vue'
 import BreakdownUpload from './BreakdownUpload.vue'
 import BreakdownResults from './BreakdownResults.vue'
@@ -13,9 +14,12 @@ import './workbench.css'
 
 defineProps<{ boardId?: string }>()
 const { t, locale } = useI18n()
-const caps = ref<BreakdownCapabilities>()
+const auth = useAuthStore()
+const owner = auth.user?.id
+const session = studioSessionGeneration()
+const caps = ref<BreakdownCapabilities | undefined>(videoBreakdownCaps.read(owner) ?? undefined)
 const enabled = computed(() => caps.value?.enabled && caps.value.models?.length)
-const history = shallowRef<VideoBreakdownJobSummary[]>([])
+const history = shallowRef<VideoBreakdownJobSummary[]>(videoBreakdownHistory.read(owner) ?? [])
 const job = shallowRef<VideoBreakdownJob>()
 const selected = ref('')
 const historyOpen = ref(false)
@@ -53,8 +57,11 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && historyOpen.value) historyOpen.value = false
 }
 
-const owner = useAuthStore().user?.id
-const stopOwner = owner ? observeVideoOwner(owner, close) : undefined
+const stopOwner = owner ? observeVideoOwner(owner, () => {
+  videoBreakdownCaps.clear()
+  videoBreakdownHistory.clear()
+  close()
+}) : undefined
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   stopOwner?.()
@@ -70,10 +77,13 @@ async function load() {
   loadError.value = false
   try {
     const result = await api.capabilities(lifetime.signal)
-    if (lifetime.signal.aborted) return
+    if (lifetime.signal.aborted || session !== studioSessionGeneration()) return
     caps.value = result
+    videoBreakdownCaps.write(owner, result)
     if (enabled.value) void refreshHistory()
-  } catch { loadError.value = true }
+  } catch {
+    if (!caps.value) loadError.value = true
+  }
 }
 
 async function refreshHistory() {
@@ -82,7 +92,11 @@ async function refreshHistory() {
   historyError.value = false
   try {
     const { items } = await api.listJobs(request.signal)
-    if (!request.signal.aborted) history.value = items ?? []
+    if (!request.signal.aborted && session === studioSessionGeneration()) {
+      const next = items ?? []
+      history.value = next
+      videoBreakdownHistory.write(owner, next)
+    }
   } catch {
     if (!request.signal.aborted) historyError.value = true
   }
@@ -101,6 +115,7 @@ function track(next: VideoBreakdownJob) {
         ...(next.shot_count && { shot_count: next.shot_count }),
       }
     : item)
+  if (session === studioSessionGeneration()) videoBreakdownHistory.write(owner, history.value)
   if (next.status === 'completed') composerOpen.value = false
   if (next.status !== 'completed' && next.status !== 'failed') {
     timer = setTimeout(() => open(next.job_id), 1500)
@@ -164,6 +179,31 @@ function formatDate(raw: string) {
     return raw
   }
 }
+
+const retentionPeriod = computed(() => {
+  const mins = Number(caps.value?.job_ttl_minutes)
+  if (!Number.isFinite(mins) || mins <= 0) return ''
+  if (mins >= 1440) return t('videoBreakdown.retentionDays', { n: Math.max(1, Math.round(mins / 1440)) })
+  if (mins >= 60) return t('videoBreakdown.retentionHours', { n: Math.max(1, Math.round(mins / 60)) })
+  return t('videoBreakdown.retentionMinutes', { n: Math.max(1, Math.round(mins)) })
+})
+
+const retentionNotice = computed(() =>
+  retentionPeriod.value ? t('videoBreakdown.retentionNotice', { period: retentionPeriod.value }) : '',
+)
+
+function itemExpiry(item: VideoBreakdownJobSummary): { label: string; soon: boolean } | null {
+  const mins = Number(caps.value?.job_ttl_minutes)
+  const createdMs = Date.parse(item.created_at)
+  if (!Number.isFinite(mins) || mins <= 0 || !Number.isFinite(createdMs)) return null
+  const leftMs = createdMs + mins * 60_000 - Date.now()
+  if (leftMs <= 3_600_000) return { label: t('videoBreakdown.expiresSoon'), soon: true }
+  if (leftMs < 86_400_000) {
+    return { label: t('videoBreakdown.expiresInHours', { n: Math.ceil(leftMs / 3_600_000) }), soon: true }
+  }
+  const days = Math.ceil(leftMs / 86_400_000)
+  return { label: t('videoBreakdown.expiresInDays', { n: days }), soon: days <= 3 }
+}
 </script>
 
 <template>
@@ -209,7 +249,7 @@ function formatDate(raw: string) {
         </span>
       </div>
       <div v-else-if="!caps && !loadError" class="vb-topbar-actions" aria-hidden="true">
-        <span class="wb-skel" /><span class="wb-skel" />
+        <span class="wb-skel" />
       </div>
     </header>
 
@@ -280,6 +320,10 @@ function formatDate(raw: string) {
               <h2>{{ t('videoBreakdown.history') }}</h2>
               <button type="button" class="vb-quiet" @click="refreshHistory">{{ t('videoBreakdown.refresh') }}</button>
             </div>
+            <p v-if="retentionNotice" class="vb-retention-banner" role="note">
+              <Icon name="clock" size="xs" aria-hidden="true" />
+              <span>{{ retentionNotice }}</span>
+            </p>
             <small v-if="historyError" class="vb-inline-error" role="alert">{{ t('videoBreakdown.loadError') }}</small>
             <div v-else class="vb-history vb-recent-grid">
               <button
@@ -307,6 +351,11 @@ function formatDate(raw: string) {
                     <span>{{ item.resolved_provider_id || item.requested_model }}</span>
                     <span v-if="item.shot_count">· {{ t('videoBreakdown.count', { n: item.shot_count }) }}</span>
                     <span>· {{ formatDate(item.created_at) }}</span>
+                    <span
+                      v-if="itemExpiry(item)"
+                      class="vb-expiry-tag"
+                      :class="{ 'is-soon': itemExpiry(item)?.soon }"
+                    >{{ itemExpiry(item)?.label }}</span>
                   </span>
                 </span>
               </button>
@@ -369,6 +418,11 @@ function formatDate(raw: string) {
           </div>
         </header>
 
+        <p v-if="retentionNotice" class="vb-retention-banner is-drawer" role="note">
+          <Icon name="clock" size="xs" aria-hidden="true" />
+          <span>{{ retentionNotice }}</span>
+        </p>
+
         <div class="vb-drawer-body">
           <small v-if="historyError" class="vb-inline-error" role="alert">{{ t('videoBreakdown.loadError') }}</small>
           <p v-else-if="!history.length" class="vb-muted-text">{{ t('videoBreakdown.noHistory') }}</p>
@@ -401,7 +455,14 @@ function formatDate(raw: string) {
                 </span>
                 <span class="vb-hcard-sub">
                   <span>{{ item.resolved_provider_id || item.requested_model }}</span>
-                  <span>{{ formatDate(item.created_at) }}</span>
+                  <span class="vb-hcard-dates">
+                    <span>{{ formatDate(item.created_at) }}</span>
+                    <span
+                      v-if="itemExpiry(item)"
+                      class="vb-expiry-tag"
+                      :class="{ 'is-soon': itemExpiry(item)?.soon }"
+                    >{{ itemExpiry(item)?.label }}</span>
+                  </span>
                 </span>
               </span>
             </button>

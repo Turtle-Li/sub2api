@@ -9,6 +9,6 @@ describe('route scroll restoration', () => {
     const saved = { left: 0, top: 480 }
     expect(scroll(to, from, saved)).toBe(saved)
     expect(scroll(to, from, null)).toBe(false)
-    expect(scroll(router.resolve('/dashboard'), from, null)).toEqual({ top: 0 })
+    expect(scroll(router.resolve('/dashboard'), from, null)).toEqual({ top: 0, behavior: 'instant' })
   })
 })

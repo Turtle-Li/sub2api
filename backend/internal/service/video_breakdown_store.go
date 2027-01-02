@@ -16,7 +16,10 @@ var ErrBreakdownRedisNil = errors.New("video breakdown redis nil")
 
 var ErrVideoBreakdownJobExpired = errors.New("video breakdown job expired or no longer writable")
 
-const breakdownSettlementWindow = 15 * time.Second
+const (
+	breakdownSettlementWindow = 15 * time.Second
+	breakdownHistoryLimit     = 50
+)
 
 // VideoBreakdownRedis isolates Redis operations for video breakdown jobs outside service.
 type VideoBreakdownRedis interface {
@@ -49,14 +52,17 @@ const breakdownReserve = `
 local old = redis.call('GET',KEYS[1])
 if old then return old end
 if ARGV[8]=='0' then return 'busy' end
+local dailyLimit = tonumber(ARGV[2])
 if tonumber(redis.call('GET',KEYS[2]) or '0')>=tonumber(ARGV[1]) or
-   tonumber(redis.call('GET',KEYS[3]) or '0')>=tonumber(ARGV[2]) then return 'quota' end
+   (dailyLimit>0 and tonumber(redis.call('GET',KEYS[3]) or '0')>=dailyLimit) then return 'quota' end
 redis.call('INCR',KEYS[2]); redis.call('EXPIRE',KEYS[2],90)
-redis.call('INCR',KEYS[3]); redis.call('EXPIRE',KEYS[3],90000)
+if dailyLimit>0 then
+  redis.call('INCR',KEYS[3]); redis.call('EXPIRE',KEYS[3],90000)
+end
 redis.call('SET',KEYS[1],ARGV[3],'EX',ARGV[4])
 redis.call('SET',KEYS[4],ARGV[5],'EX',ARGV[4])
 redis.call('SET',KEYS[5],ARGV[5],'EX',ARGV[4])
-redis.call('LPUSH',KEYS[6],ARGV[6]); redis.call('LTRIM',KEYS[6],0,19); redis.call('EXPIRE',KEYS[6],ARGV[4])
+redis.call('LPUSH',KEYS[6],ARGV[6]); redis.call('LTRIM',KEYS[6],0,49); redis.call('EXPIRE',KEYS[6],ARGV[4])
 return ARGV[7]`
 
 func (s *VideoBreakdownService) reserve(ctx context.Context, j VideoBreakdownJob, key, digest string, space bool) (string, error) {
@@ -90,11 +96,13 @@ func (s *VideoBreakdownService) reserve(ctx context.Context, j VideoBreakdownJob
 			if !space {
 				return "", errBreakdownBusy
 			}
-			if b.counts[minute] >= s.cfg.PerMinuteLimit || b.counts[day] >= s.cfg.DailyLimit {
+			if b.counts[minute] >= s.cfg.PerMinuteLimit || (s.cfg.DailyLimit > 0 && b.counts[day] >= s.cfg.DailyLimit) {
 				return "", errBreakdownQuota
 			}
 			b.increment(minute, 90*time.Second)
-			b.increment(day, 25*time.Hour)
+			if s.cfg.DailyLimit > 0 {
+				b.increment(day, 25*time.Hour)
+			}
 			b.receipts[receipt] = value
 			b.jobs[j.JobID] = j
 			time.AfterFunc(b.ttl, func() { b.mu.Lock(); defer b.mu.Unlock(); delete(b.receipts, receipt); delete(b.jobs, j.JobID) })
@@ -243,10 +251,10 @@ func (s *VideoBreakdownService) ListJobs(ctx context.Context, uid int64) ([]Vide
 		}
 		b.mu.Unlock()
 		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-		return out[:min(len(out), 20)], nil
+		return out[:min(len(out), breakdownHistoryLimit)], nil
 	}
 	prefix := breakdownPrefix(uid)
-	keys, e := b.redis.LRange(ctx, prefix+"recent", 0, 19)
+	keys, e := b.redis.LRange(ctx, prefix+"recent", 0, breakdownHistoryLimit-1)
 	if e != nil {
 		return nil, ErrBreakdownUnavailable
 	}

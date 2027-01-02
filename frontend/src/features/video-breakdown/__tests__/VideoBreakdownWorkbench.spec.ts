@@ -7,7 +7,7 @@ import VideoBreakdownWorkbench from '../VideoBreakdownWorkbench.vue'
 
 const base = '/video-breakdown'
 const caps = {
-  enabled: true, daily_limit: 8, remaining_today: 5, max_video_bytes: 1048576, max_duration_seconds: 60,
+  enabled: true, daily_limit: 8, remaining_today: 5, job_ttl_minutes: 43200, max_video_bytes: 1048576, max_duration_seconds: 60,
   use_media_tools_asr: true, default_model: 'auto', models: [
     { id: 'av', label: 'Native', available: true, adapter_tier: 'native_av', driver: 'gemini_native', supports_audio: true, estimated_credits_per_min: 5, max_duration_seconds: 30 },
     { id: 'local', label: 'Local', available: false, adapter_tier: 'contact_sheet', driver: 'local_mlx', estimated_credits_per_min: 1 },
@@ -86,9 +86,45 @@ describe('Video breakdown workbench', () => {
   it('reserves the topbar, upload panel and history while capabilities load', async () => {
     get.mockReturnValueOnce(new Promise(() => {}))
     await mountWorkbench()
-    expect(wrapper.findAll('.vb-topbar-actions .wb-skel')).toHaveLength(2)
+    expect(wrapper.findAll('.vb-topbar-actions .wb-skel')).toHaveLength(1)
     expect(wrapper.find('.vb-workspace[role="status"] .vb-drop-skel').exists()).toBe(true)
     expect(wrapper.findAll('.vb-recent-grid .wb-skel')).toHaveLength(3)
+  })
+  it('hides daily quota pill when daily_limit is 0 and formats single-value prorated quotes cleanly', async () => {
+    get.mockImplementation(async path => {
+      if (path === `${base}/capabilities`) return { data: { code: 0, message: 'success', data: { ...structuredClone(caps), daily_limit: 0, remaining_today: 0 } } }
+      if (path === `${base}/jobs`) return { data: { items: [] } }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+    post.mockImplementation(async path => {
+      if (path === `${base}/quote`) {
+        return { data: { requested_model: 'auto', resolved_label: 'Gemini 4 Neon', estimated_credits_min: 0.9, estimated_credits_max: 0.9, estimated_seconds_hint: 45, remaining_today: 0 } }
+      }
+      throw new Error(`Unexpected POST ${path}`)
+    })
+    await mountWorkbench()
+    expect(wrapper.find('.vb-quota-pill').exists()).toBe(false)
+    await pick(29.5)
+    expect(wrapper.text()).toContain('预计 0.9 点 · 约 45 秒')
+    expect(wrapper.text()).toContain('成功后按实扣点')
+    expect(wrapper.text()).toContain('按实际时长折算')
+    expect(wrapper.text()).not.toContain('预估不扣点')
+    expect(button('开始拆解').attributes('disabled')).toBeUndefined()
+  })
+  it('displays 30-day automatic cleanup notice and per-job remaining TTL in history panel and drawer', async () => {
+    const recentJob = { ...queued, created_at: new Date(Date.now() - 2 * 86_400_000).toISOString() }
+    get.mockImplementation(async path => {
+      if (path === `${base}/capabilities`) return { data: { code: 0, message: 'success', data: structuredClone(caps) } }
+      if (path === `${base}/jobs`) return { data: { items: [recentJob] } }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+    await mountWorkbench()
+    expect(wrapper.find('.vb-recent-panel .vb-retention-banner').text()).toContain('历史记录仅保留 30 天，到期自动清理')
+    expect(wrapper.find('.vb-recent-panel .vb-expiry-tag').text()).toBe('剩余 28 天')
+    await wrapper.findAll('.vb-top-btn').find(btn => btn.text().includes('历史任务'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.vb-history-drawer .vb-retention-banner').text()).toContain('历史记录仅保留 30 天，到期自动清理')
+    expect(wrapper.find('.vb-history-drawer .vb-expiry-tag').text()).toBe('剩余 28 天')
   })
   it('loads capabilities, reads metadata locally and refreshes free quotes on model changes', async () => {
     await mountWorkbench()

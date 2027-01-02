@@ -301,6 +301,7 @@ import { useAuthStore } from '@/stores/auth'
 import DashboardLibraryShowcase from './DashboardLibraryShowcase.vue'
 import type { UserDashboardStats } from '@/api/usage'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { formatDigitalHumanTierLabel, useFlagshipModels } from '@/features/model-catalog/flagships'
 import { sanitizeUrl } from '@/utils/url'
 import { BRAND_MEDIA, shouldPlayAmbientVideo } from '@/config/brandMedia'
 
@@ -310,6 +311,7 @@ defineProps<{
 }>()
 
 const { locale } = useI18n()
+const { flagships } = useFlagshipModels()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const enableCardPreviewVideo = ref(false)
@@ -358,7 +360,7 @@ const studioPosters = computed(() => {
       key: 'canvas',
       badge: isEn.value ? 'Infinite Canvas' : '无限画布',
       title: isEn.value ? 'Creative Canvas' : '创意无限画布',
-      desc: isEn.value ? 'Node-based multi-modal workflow' : '节点式图文视频与配乐编排',
+      desc: isEn.value ? 'Node-based storyboard, video & music workflow' : '节点式分镜、图文视频与配乐编排',
       image: BRAND_MEDIA.sceneCanvas,
       video: BRAND_MEDIA.sceneCanvasVideo,
       to: '/creative-canvas',
@@ -369,7 +371,7 @@ const studioPosters = computed(() => {
     key: 'image',
     badge: isEn.value ? 'Image Gallery' : '图像工坊',
     title: isEn.value ? 'Image Studio' : '生图工作台',
-    desc: 'GPT Image 2.6 · Seedream 5.5',
+    desc: `${flagships.value.gptImage} · ${flagships.value.seedream}`,
     image: BRAND_MEDIA.sceneImage,
     video: BRAND_MEDIA.sceneImageVideo,
     to: '/image-studio',
@@ -380,7 +382,7 @@ const studioPosters = computed(() => {
       key: 'video',
       badge: isEn.value ? 'Cinema Shots' : '视频导演',
       title: isEn.value ? 'Video Studio' : '视频工作台',
-      desc: 'Seedance 2.6 · Kling 4.5',
+      desc: `${flagships.value.seedance} · ${isEn.value ? flagships.value.klingEn : flagships.value.klingZh}`,
       image: BRAND_MEDIA.sceneVideo,
       video: BRAND_MEDIA.sceneVideoVideo,
       to: '/video-studio',
@@ -389,7 +391,9 @@ const studioPosters = computed(() => {
       key: 'digital-human',
       badge: isEn.value ? 'Lip-Sync' : '数字人口播',
       title: isEn.value ? 'Digital Human' : '数字人工作台',
-      desc: 'Echo · Pulse · Aura · Nova · Aria',
+      desc: isEn.value
+        ? `${formatDigitalHumanTierLabel(flagships.value.digitalHumanCount, true)} · Custom Voice Lip-Sync`
+        : `${formatDigitalHumanTierLabel(flagships.value.digitalHumanCount, false)} · 专属声纹精准口播`,
       image: BRAND_MEDIA.sceneAudio,
       to: { path: '/video-studio', query: { mode: 'digital_human' } },
     })

@@ -169,26 +169,62 @@ export function clearPublicModelCatalogCache(): void {
   inflightCatalog = null
 }
 
+function createCatalogAbortError(): Error {
+  const err = new Error('Request aborted')
+  err.name = 'AbortError'
+  ;(err as Error & { code?: string }).code = 'ERR_CANCELED'
+  return err
+}
+
+function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(createCatalogAbortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createCatalogAbortError())
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
 export async function getPublicModelCatalog(options?: {
   signal?: AbortSignal
   force?: boolean
+  silent?: boolean
 }): Promise<PublicModelCatalog> {
   const skipCache = Boolean(options?.force) || import.meta.env.MODE === 'test'
+  const requestConfig = options?.silent ? { skipAuthReplay: true } : {}
+
   if (!skipCache && cachedCatalog && Date.now() - cachedAt < CATALOG_CACHE_TTL_MS) {
-    return cachedCatalog
+    return waitWithSignal(Promise.resolve(cachedCatalog), options?.signal)
   }
   if (!skipCache && inflightCatalog) {
-    return inflightCatalog
+    return waitWithSignal(inflightCatalog, options?.signal)
   }
-  const req = apiClient
-    .get<PublicModelCatalog>('/catalog', {
+
+  if (skipCache) {
+    const { data } = await apiClient.get<PublicModelCatalog>('/catalog', {
       signal: options?.signal,
+      ...requestConfig,
     })
+    return data
+  }
+
+  // Shared in-flight request is intentionally decoupled from any single caller's AbortSignal
+  // so unmounting one widget never aborts another subscriber's catalog hydration.
+  const req = apiClient
+    .get<PublicModelCatalog>('/catalog', requestConfig)
     .then(({ data }) => {
-      if (!skipCache) {
-        cachedCatalog = data
-        cachedAt = Date.now()
-      }
+      cachedCatalog = data
+      cachedAt = Date.now()
       return data
     })
     .finally(() => {
@@ -196,8 +232,6 @@ export async function getPublicModelCatalog(options?: {
         inflightCatalog = null
       }
     })
-  if (!skipCache) {
-    inflightCatalog = req
-  }
-  return req
+  inflightCatalog = req
+  return waitWithSignal(req, options?.signal)
 }

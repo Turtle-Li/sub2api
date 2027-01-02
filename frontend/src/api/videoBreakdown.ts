@@ -23,6 +23,7 @@ export interface BreakdownCapabilities {
   max_duration_seconds: number
   daily_limit: number
   remaining_today: number
+  job_ttl_minutes?: number
   use_media_tools_asr: boolean
   default_model: string
   models: BreakdownModel[]

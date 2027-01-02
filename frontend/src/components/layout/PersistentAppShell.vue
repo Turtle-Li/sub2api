@@ -40,12 +40,10 @@
       >
         <slot v-if="standalone" />
         <RouterView v-else v-slot="{ Component, route: viewRoute }">
-          <Transition name="shell-page" mode="out-in">
-            <!-- Views may have fragment roots or teleports. Animate a single element. -->
-            <div v-if="Component" :key="shellRouteKey(viewRoute)">
-              <component :is="Component" :key="shellRouteKey(viewRoute)" />
-            </div>
-          </Transition>
+          <!-- Swap immediately without an out-in empty frame or transform shift that disrupts sticky rails. -->
+          <div v-if="Component" :key="shellRouteKey(viewRoute)" class="shell-page-stage">
+            <component :is="Component" :key="shellRouteKey(viewRoute)" />
+          </div>
         </RouterView>
       </main>
     </div>
@@ -142,33 +140,22 @@ defineExpose({ replayTour })
 </script>
 
 <style scoped>
-.shell-page-leave-active {
-  transition: opacity 45ms ease-out;
+@keyframes shell-page-fade-in {
+  from {
+    opacity: 0.78;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-.shell-page-enter-active {
-  transition:
-    opacity 175ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 175ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
-}
-
-.shell-page-enter-from {
-  opacity: 0;
-  transform: translateY(5px);
-}
-
-.shell-page-leave-to {
-  opacity: 0;
+.shell-page-stage {
+  animation: shell-page-fade-in 115ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .shell-page-enter-active,
-  .shell-page-leave-active {
-    transition: none;
-    transform: none;
-    opacity: 1;
-    will-change: auto;
+  .shell-page-stage {
+    animation: none;
   }
 }
 </style>

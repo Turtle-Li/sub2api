@@ -140,6 +140,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { getPublicModelCatalog, type PublicModelCatalog } from '@/features/model-catalog/api'
+import { applyPublicCatalogToFlagships } from '@/features/model-catalog/flagships'
 import { buildModelSeriesList, type ModelSeriesKind } from '@/features/model-catalog/series'
 
 type GalleryFilter = 'featured' | ModelSeriesKind
@@ -181,7 +182,8 @@ async function hydrateCatalog() {
   fetched = true
   controller = new AbortController()
   try {
-    catalog.value = await getPublicModelCatalog({ signal: controller.signal })
+    catalog.value = await getPublicModelCatalog({ signal: controller.signal, silent: true })
+    applyPublicCatalogToFlagships(catalog.value)
   } catch {
     fetched = false
   }

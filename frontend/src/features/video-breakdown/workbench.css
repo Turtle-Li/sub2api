@@ -389,6 +389,71 @@
   white-space: nowrap;
 }
 
+.vb-hcard-dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vb-retention-banner {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(217, 119, 6, 0.24);
+  background: rgba(245, 158, 11, 0.08);
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.vb-retention-banner > svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.vb-retention-banner.is-drawer {
+  margin: 12px 14px 0;
+  flex-shrink: 0;
+}
+
+.dark .vb-retention-banner,
+.us-app-root .vb-retention-banner {
+  border-color: rgba(251, 191, 36, 0.26);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fcd34d;
+}
+
+.vb-expiry-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--vb-line);
+  background: var(--vb-panel-bg);
+  color: var(--lg-muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vb-expiry-tag.is-soon {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+
+.dark .vb-expiry-tag.is-soon,
+.us-app-root .vb-expiry-tag.is-soon {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+}
+
 .vb-quota-pill {
   display: inline-flex;
   align-items: center;
@@ -2488,7 +2553,6 @@
 }
 
 .vb-topbar-actions .wb-skel { width: 86px; height: 34px; border-radius: 9px; }
-.vb-topbar-actions .wb-skel:last-child { width: 128px; border-radius: 999px; }
 .vb-rail .vb-drop-skel { height: 150px; }
 .vb-empty .vb-art-skel { width: 96px; height: 68px; }
 .vb-recent-grid > .wb-skel { height: 96px; }

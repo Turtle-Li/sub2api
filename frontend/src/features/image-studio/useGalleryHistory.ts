@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BatchImageJob } from '@/api/batchImage'
+import { imageGallerySnapshot, studioSessionGeneration } from '@/features/studio-ui/sessionCache'
 import { galleryPageSize, taskPending, type GalleryFilters, type ItemContinuation, type StudioTask } from './api'
 import type { workspaceAPI } from './workspaceAPI'
 
@@ -18,9 +19,28 @@ interface GalleryHistory {
   failure: Failure | null
 }
 
+const filterSignature = (filters: GalleryFilters) => JSON.stringify([filters.status, filters.search, filters.root ?? ''])
+
 const emptyHistory = (filters: GalleryFilters): GalleryHistory => ({
   filters, tasks: [], visibleLimit: galleryPageSize, continuations: [], cursor: null, pages: 1, phase: 'reading', failure: null,
 })
+
+const initialHistory = (filters: GalleryFilters, userId?: number): GalleryHistory => {
+  const cached = imageGallerySnapshot.read(userId)
+  if (cached && cached.filterKey === filterSignature(filters) && cached.tasks.length > 0) {
+    return {
+      filters,
+      tasks: cached.tasks,
+      visibleLimit: Math.max(galleryPageSize, cached.tasks.length),
+      continuations: cached.continuations,
+      cursor: cached.cursor,
+      pages: Math.max(1, cached.pages),
+      phase: 'reading',
+      failure: null,
+    }
+  }
+  return emptyHistory(filters)
+}
 
 function visibleTasks({ tasks, visibleLimit }: GalleryHistory) {
   return tasks.length > visibleLimit ? tasks.slice(0, visibleLimit) : tasks
@@ -72,15 +92,26 @@ export function useGalleryHistory(
   refresh: number,
   onPollError: (error: unknown) => void,
   onPollSuccess?: () => void,
+  userId?: number,
 ) {
-  const [state, setState] = useState(() => emptyHistory(filters))
+  const sessionRef = useRef(studioSessionGeneration())
+  const [state, setState] = useState(() => initialHistory(filters, userId))
   const latest = useRef(state)
   const request = useRef<symbol | null>(null)
   const revision = useRef(0)
   const publish = useCallback((next: GalleryHistory) => {
     latest.current = next
     setState(next)
-  }, [])
+    if (userId && sessionRef.current === studioSessionGeneration() && !next.failure && next.phase === 'idle') {
+      imageGallerySnapshot.write(userId, {
+        filterKey: filterSignature(next.filters),
+        tasks: next.tasks,
+        continuations: next.continuations,
+        cursor: next.cursor,
+        pages: next.pages,
+      })
+    }
+  }, [userId])
 
   useEffect(() => {
     const start = latest.current.filters === filters ? latest.current : emptyHistory(filters)

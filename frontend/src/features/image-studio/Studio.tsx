@@ -347,7 +347,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, initialPrompt, char
   const filters = useMemo<GalleryFilters>(() => ({ status: filter === 'all' && !rootBatch ? 'current' : filter, search: query, root: rootBatch }), [filter, query, rootBatch])
   const onPollError = useCallback((error: unknown) => setPollError(errorMessage(error)), [])
   const onPollSuccess = useCallback(() => setPollError(''), [])
-  const history = useGalleryHistory(api.client, api.controller.signal, filters, refresh, onPollError, onPollSuccess)
+  const history = useGalleryHistory(api.client, api.controller.signal, filters, refresh, onPollError, onPollSuccess, userId)
   const { tasks } = history
   const pendingCount = useMemo(() => tasks.filter(taskPending).length, [tasks])
   useEffect(() => {

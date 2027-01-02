@@ -133,6 +133,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import StudioCloudBadge from '@/features/studio-ui/StudioCloudBadge.vue'
+import { studioSessionGeneration, videoGallerySnapshot } from '@/features/studio-ui/sessionCache'
 import { isDigitalHumanVideoId, videoModelDisplayName, videoStudio, type VideoJob } from '@/features/video-studio/api'
 import VideoDelivery from './VideoDelivery.vue'
 import VideoPoster from './VideoPoster.vue'
@@ -233,10 +234,12 @@ function stageClass(size: string) {
   if (ratio && ratio < 1.2) return 'is-square'
   return 'is-landscape'
 }
-const jobs = shallowRef<VideoJob[]>([])
+const initialSession = studioSessionGeneration()
+const initialSnapshot = videoGallerySnapshot.read(props.userId)
+const jobs = shallowRef<VideoJob[]>(initialSnapshot?.scope === 'current' ? [...initialSnapshot.jobs] : [])
 const posterCache = createVideoPosterCache()
 const posterRevision = ref(0)
-const cursor = ref('')
+const cursor = ref(initialSnapshot?.scope === 'current' ? initialSnapshot.cursor : '')
 const listing = ref(false)
 const listError = ref(false)
 const retryMore = ref(false)
@@ -415,10 +418,16 @@ const followCaption = computed(() => {
 const showFollowRetry = computed(() => Boolean(checkError.value) || (Boolean(tracked.value) && (!trackedJob.value || trackedJob.value.status === 'uncertain')))
 const changes = new Map<string, number>()
 let revision = 0
+function persistSnapshot() {
+  if (listScope.value !== 'current' || initialSession !== studioSessionGeneration()) return
+  const persisted = jobs.value.filter(j => !hasLocalPending(j.id))
+  videoGallerySnapshot.write(props.userId, { scope: 'current', jobs: persisted, cursor: cursor.value })
+}
 function put(job: VideoJob) {
   if (job.status !== 'completed' || !job.has_poster) posterCache.invalidate(job.id)
   changes.set(job.id, ++revision)
   jobs.value = jobs.value.some(j => j.id === job.id) ? jobs.value.map(j => j.id === job.id ? job : j) : [job, ...jobs.value]
+  persistSnapshot()
 }
 function selectFilter(next: Filter) {
   const prevScope = listScope.value
@@ -551,6 +560,7 @@ async function load(more = false) {
       jobs.value = [...unique.values()]
     }
     cursor.value = page.next_cursor || ''
+    persistSnapshot()
     if (!more) posterRevision.value += 1
   } catch { if (!controller.signal.aborted && !lifetime.signal.aborted && seq === loadSeq) { listError.value = true; retryMore.value = more } }
   finally {

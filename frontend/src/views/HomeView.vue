@@ -232,7 +232,7 @@
                 :to="`/model-plaza/series/${activeCase.seriesSlug}`"
                 class="inline-flex items-center gap-1 rounded-full border border-white/18 bg-black/35 px-3 py-1 font-mono text-[11px] text-emerald-300 backdrop-blur-md transition-colors hover:border-emerald-300/60"
               >
-                <span>{{ t(activeCase.rateHintKey) }}</span>
+                <span>{{ t(activeCase.rateHintKey, flagshipParams) }}</span>
                 <span aria-hidden="true">↗</span>
               </router-link>
             </div>
@@ -297,7 +297,7 @@
               :aria-label="t('home.ttai.hero.dockAria')"
             >
               <button
-                v-for="item in HERO_SHOWCASE_CASES"
+                v-for="item in heroShowcaseCases"
                 :key="item.id"
                 type="button"
                 role="tab"
@@ -465,9 +465,10 @@ import HomeTeamShowcase from '@/components/home/HomeTeamShowcase.vue'
 import {
   FINAL_CTA_REEL,
   HERO_AMBIENT_REEL,
-  HERO_SHOWCASE_CASES,
+  resolveHeroShowcaseCases,
   type HeroSceneId,
 } from '@/components/home/homeShowcaseData'
+import { buildFlagshipI18nParams, useFlagshipModels } from '@/features/model-catalog/flagships'
 import { useAuthStore, useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -483,7 +484,7 @@ const LEGACY_SUBTITLES = new Set([
   'TTAPI',
 ])
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
 
 const authStore = useAuthStore()
@@ -502,13 +503,13 @@ const siteLogo = computed(() =>
     allowDataUrl: true,
   }),
 )
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('home.ttai.hero.subtitle'))
+const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('home.ttai.hero.subtitle', flagshipParams.value))
 const heroSubtitleDisplay = computed(() => {
   const custom = (appStore.cachedPublicSettings?.site_subtitle || '').trim()
   if (custom && !LEGACY_SUBTITLES.has(custom) && custom !== siteName.value) {
     return custom
   }
-  return t('home.ttai.hero.subtitle')
+  return t('home.ttai.hero.subtitle', flagshipParams.value)
 })
 const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
@@ -545,8 +546,13 @@ const heroCliCopied = ref(false)
 let rotateTimer: number | undefined
 let copyTimer: number | undefined
 
+const { flagships } = useFlagshipModels()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const flagshipParams = computed(() => buildFlagshipI18nParams(flagships.value, isEnLocale.value))
+const heroShowcaseCases = computed(() => resolveHeroShowcaseCases(flagships.value, isEnLocale.value))
+
 const activeCase = computed(
-  () => HERO_SHOWCASE_CASES.find((item) => item.id === activeSceneId.value) || HERO_SHOWCASE_CASES[0],
+  () => heroShowcaseCases.value.find((item) => item.id === activeSceneId.value) || heroShowcaseCases.value[0],
 )
 
 const activeHeroMedia = computed(() => {
@@ -574,8 +580,8 @@ function advanceScene() {
   if (useAmbientReel.value || dockPaused.value || prefersReducedMotion.value || document.hidden) {
     return
   }
-  const currentIdx = HERO_SHOWCASE_CASES.findIndex((item) => item.id === activeSceneId.value)
-  const next = HERO_SHOWCASE_CASES[(currentIdx + 1) % HERO_SHOWCASE_CASES.length]
+  const currentIdx = heroShowcaseCases.value.findIndex((item) => item.id === activeSceneId.value)
+  const next = heroShowcaseCases.value[(currentIdx + 1) % heroShowcaseCases.value.length]
   if (next) {
     activeSceneId.value = next.id
     progressKey.value += 1

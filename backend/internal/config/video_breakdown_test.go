@@ -22,7 +22,7 @@ func TestVideoBreakdownEnvAndSecrets(t *testing.T) {
 	require.False(t, c.Enabled)
 	require.True(t, c.UseMediaToolsASR)
 	require.Equal(t, int64(100<<20), c.MaxVideoBytes)
-	require.Equal(t, []int{180, 2, 8, 20, 4, 120}, []int{c.MaxDurationSeconds, c.MaxConcurrent, c.MaxQueue, c.DailyLimit, c.PerMinuteLimit, c.JobTTLMinutes})
+	require.Equal(t, []int{180, 2, 8, 0, 4, 43200}, []int{c.MaxDurationSeconds, c.MaxConcurrent, c.MaxQueue, c.DailyLimit, c.PerMinuteLimit, c.JobTTLMinutes})
 	dir := t.TempDir()
 	key := filepath.Join(dir, "worker")
 	require.NoError(t, os.WriteFile(key, []byte("private-file\n"), 0600))
@@ -78,5 +78,15 @@ func TestVideoBreakdownEnvAndSecrets(t *testing.T) {
 	badAccCfg := accCfg
 	badAccCfg.ProvidersJSON = `[{"id":"bad","driver":"gemini_native","adapter_tier":"native_av","account_id":-1,"enabled":true}]`
 	_, err = badAccCfg.Resolve()
+	require.Error(t, err)
+
+	unlimitedDailyCfg := accCfg
+	unlimitedDailyCfg.DailyLimit = 0
+	_, err = unlimitedDailyCfg.Resolve()
+	require.NoError(t, err)
+
+	negDailyCfg := accCfg
+	negDailyCfg.DailyLimit = -1
+	_, err = negDailyCfg.Resolve()
 	require.Error(t, err)
 }

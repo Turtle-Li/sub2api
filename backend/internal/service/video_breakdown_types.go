@@ -128,7 +128,7 @@ var (
 	ErrBreakdownTooLarge            = &VideoBreakdownError{413, "file_too_large", "视频文件超出限制"}
 	ErrBreakdownNotFound            = &VideoBreakdownError{404, "job_not_found", "拆解任务不存在或已过期"}
 	ErrBreakdownInsufficientBalance = &VideoBreakdownError{402, "insufficient_balance", "余额不足，请先充值后再进行视频拆解"}
-	errBreakdownQuota               = &VideoBreakdownError{429, "quota_exceeded", "视频拆解请求频繁或今日额度已用完"}
+	errBreakdownQuota               = &VideoBreakdownError{429, "quota_exceeded", "视频拆解请求过于频繁，请稍后再试"}
 	errBreakdownBusy                = &VideoBreakdownError{429, "queue_full", "拆解队列已满，请稍后重试"}
 	errBreakdownConflict            = &VideoBreakdownError{409, "idempotency_conflict", "幂等键已用于其他请求"}
 	errBreakdownPending             = &VideoBreakdownError{409, "job_not_completed", "请等待视频拆解成功后再操作"}

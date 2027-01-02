@@ -18,6 +18,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const breakdownMaxRunDuration = 30 * time.Minute
+
 func (s *VideoBreakdownService) SetCharacterStore(store DigitalAssetStore) {
 	s.characters = CharacterResolver{Store: store}
 }
@@ -224,10 +226,13 @@ func (s *VideoBreakdownService) CapabilitiesForUser(ctx context.Context, uid int
 			})
 		}
 	}
-	remaining := s.cfg.DailyLimit
-	if uid > 0 && s.store != nil {
-		if used, err := s.store.used(ctx, uid); err == nil {
-			remaining = max(0, s.cfg.DailyLimit-used)
+	remaining := 0
+	if s.cfg.DailyLimit > 0 {
+		remaining = s.cfg.DailyLimit
+		if uid > 0 && s.store != nil {
+			if used, err := s.store.used(ctx, uid); err == nil {
+				remaining = max(0, s.cfg.DailyLimit-used)
+			}
 		}
 	}
 	return map[string]any{
@@ -302,9 +307,13 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 	if e != nil {
 		return nil, e
 	}
-	used, e := s.store.used(ctx, uid)
-	if e != nil {
-		return nil, e
+	remaining := 0
+	if s.cfg.DailyLimit > 0 {
+		used, e := s.store.used(ctx, uid)
+		if e != nil {
+			return nil, e
+		}
+		remaining = max(0, s.cfg.DailyLimit-used)
 	}
 	p := chain[0]
 	low, high := p.EstimatedCreditsPerMin, p.EstimatedCreditsPerMin
@@ -316,24 +325,7 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 	if reqModel == "" {
 		reqModel = "auto"
 	}
-	remaining := max(0, s.cfg.DailyLimit-used)
 	estSec := int(math.Ceil(q.DurationSeconds)) + 15
-	roundQuote := func(rate float64, up bool) float64 {
-		if rate <= 0 {
-			return 0
-		}
-		raw := rate * q.DurationSeconds / 60
-		var v float64
-		if up {
-			v = math.Ceil(raw*10000) / 10000
-		} else {
-			v = math.Floor(raw*10000) / 10000
-		}
-		if v < 0.01 {
-			return 0.01
-		}
-		return v
-	}
 	return map[string]any{
 		"requested_model":        reqModel,
 		"resolved_provider_id":   p.ID,
@@ -341,8 +333,8 @@ func (s *VideoBreakdownService) Quote(ctx context.Context, uid int64, q VideoBre
 		"resolved_label":         p.Label,
 		"adapter_tier":           p.AdapterTier,
 		"supports_audio":         p.SupportsAudio,
-		"estimated_credits_min":  roundQuote(low, false),
-		"estimated_credits_max":  roundQuote(high, true),
+		"estimated_credits_min":  breakdownChargeCredits(low, q.DurationSeconds),
+		"estimated_credits_max":  breakdownChargeCredits(high, q.DurationSeconds),
 		"daily_remaining":        remaining,
 		"remaining_today":        remaining,
 		"estimated_seconds":      estSec,
@@ -434,8 +426,13 @@ func (s *VideoBreakdownService) SubmitJob(ctx context.Context, uid int64, in Vid
 
 func (s *VideoBreakdownService) run(j VideoBreakdownJob, in VideoBreakdownInput, asr bool) {
 	defer in.ReleaseFile()
-	// Leave time to commit the failure and refund before the reservation expires.
-	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(s.store.ttl-breakdownSettlementWindow))
+	// Leave time to commit the failure and refund before the reservation expires,
+	// while capping single-job runtime independently of long history retention TTLs.
+	runBudget := s.store.ttl - breakdownSettlementWindow
+	if runBudget > breakdownMaxRunDuration {
+		runBudget = breakdownMaxRunDuration
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), j.CreatedAt.Add(runBudget))
 	defer cancel()
 	defer func() {
 		defer func() { <-s.admitted }()

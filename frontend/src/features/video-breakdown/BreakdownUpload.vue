@@ -86,6 +86,22 @@ watch([meta, model, retry], async ([info, selected], _, cleanup) => {
 
 const exhausted = computed(() => props.caps.daily_limit > 0 && props.caps.remaining_today <= 0)
 const blocked = computed(() => submitting.value || !quote.value || tooLong.value || exhausted.value)
+const estimateText = computed(() => {
+  if (!quote.value) return ''
+  const min = quote.value.estimated_credits_min
+  const max = quote.value.estimated_credits_max
+  if (min === max) {
+    return t('videoBreakdown.estimateSingle', {
+      n: numFormat.format(min),
+      s: quote.value.estimated_seconds_hint,
+    })
+  }
+  return t('videoBreakdown.estimate', {
+    min: numFormat.format(min),
+    max: numFormat.format(max),
+    s: quote.value.estimated_seconds_hint,
+  })
+})
 
 async function submit() {
   if (blocked.value || !file.value) return
@@ -167,10 +183,10 @@ async function submit() {
 
       <div v-if="quote" class="vb-estimate" role="status">
         <div class="vb-estimate-top">
-          <strong>{{ t('videoBreakdown.estimate', { min: numFormat.format(quote.estimated_credits_min), max: numFormat.format(quote.estimated_credits_max), s: quote.estimated_seconds_hint }) }}</strong>
+          <strong>{{ estimateText }}</strong>
           <span class="vb-estimate-pill">{{ t('videoBreakdown.freeQuote') }}</span>
         </div>
-        <small>{{ quote.resolved_label }}</small>
+        <small>{{ quote.resolved_label }} · {{ t('videoBreakdown.proratedHint') }}</small>
       </div>
       <div v-else-if="quoting" class="vb-quoting" role="status">
         <span class="vb-spinner vb-spinner-sm" aria-hidden="true" />

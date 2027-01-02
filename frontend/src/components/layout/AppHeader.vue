@@ -1292,6 +1292,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { BRAND_MEDIA } from '@/config/brandMedia'
 import { useUserUiVersion } from '@/composables/useUserUiVersion'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { useFlagshipModels } from '@/features/model-catalog/flagships'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useShellMembership } from '@/composables/useShellMembership'
@@ -1357,6 +1358,7 @@ watch(
 )
 
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
+const { flagships } = useFlagshipModels()
 const isUserRoute = computed(() => !route.path.startsWith('/admin'))
 const isUserShellHeader = computed(() => isUserRoute.value && isNextUi.value)
 const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
@@ -1464,10 +1466,11 @@ watch(() => route.fullPath, () => {
 const userTopNavTabs = computed<TopNavTab[]>(() => {
   const isEn = isEnLocale.value
   const p = route.path
+  const latest = flagships.value
   const coreStudios: TopNavChild[] = [
     {
       label: isEn ? 'Image Studio' : '生图工作台',
-      desc: 'GPT Image 2.6 · Seedream',
+      desc: `${latest.gptImage} · ${latest.seedream}`,
       icon: 'image',
       tone: 'teal',
       to: '/image-studio',
@@ -1476,7 +1479,9 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
     coreStudios.push({
       label: isEn ? 'Video Studio / Digital Human' : '视频工作台 / 数字人',
-      desc: isEn ? 'Seedance 2.6 · Kling 4.5 · Digital Human' : 'Seedance 2.6 · Kling 4.5 · 数字人口播',
+      desc: isEn
+        ? `${latest.seedance} · ${latest.klingEn} · Digital Human`
+        : `${latest.seedance} · ${latest.klingZh} · 数字人口播`,
       icon: 'video',
       tone: 'sky',
       to: '/video-studio',
@@ -1486,7 +1491,9 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     coreStudios.push(
       {
         label: isEn ? 'Audio Studio' : '音频工坊',
-        desc: isEn ? 'TTS · Suno vocal songs · Voice cloning' : 'AI 写歌与 BGM · 语音配音 · 声纹克隆',
+        desc: isEn
+          ? `${latest.suno} Songs · TTS · Voice Cloning`
+          : `${latest.suno} 写歌配乐 · 语音配音 · 声纹克隆`,
         icon: 'audio',
         tone: 'amber',
         to: '/audio-studio',

@@ -19,7 +19,7 @@
         :aria-label="t('home.ttai.pipeline.trackAria')"
       >
         <button
-          v-for="stage in HOME_PIPELINE_STAGES"
+          v-for="stage in pipelineStages"
           :key="stage.id"
           type="button"
           role="tab"
@@ -82,7 +82,7 @@
           <div class="absolute left-4 top-4 right-4 z-10 flex flex-wrap items-center justify-between gap-2 sm:left-6 sm:right-6 sm:top-6">
             <span class="inline-flex items-center gap-2 rounded-full border border-white/18 bg-black/50 px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/92 backdrop-blur-md">
               <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-              <span>{{ t(activeStage.flowChainKey) }}</span>
+              <span>{{ t(activeStage.flowChainKey, flagshipParams) }}</span>
             </span>
 
             <span
@@ -98,10 +98,10 @@
           <div class="absolute inset-x-4 bottom-4 z-10 flex flex-col justify-between gap-4 sm:inset-x-6 sm:bottom-6 lg:flex-row lg:items-end">
             <div class="max-w-2xl">
               <h3 class="text-[22px] font-bold tracking-[-0.025em] text-white sm:text-[28px]">
-                {{ t(activeStage.titleKey) }}
+                {{ t(activeStage.titleKey, flagshipParams) }}
               </h3>
               <p class="mt-1 text-[13.5px] leading-relaxed text-white/82">
-                {{ t(activeStage.taglineKey) }}
+                {{ t(activeStage.taglineKey, flagshipParams) }}
               </p>
 
               <!-- Direct jumps to Model Series Detail pages -->
@@ -137,14 +137,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { HOME_PIPELINE_STAGES, type PipelineStageItem } from './homeShowcaseData'
+import { HOME_PIPELINE_STAGES, resolveHomePipelineStages, type PipelineStageItem } from './homeShowcaseData'
+import { buildFlagshipI18nParams, useFlagshipModels } from '@/features/model-catalog/flagships'
 
 const props = defineProps<{
   isAuthenticated: boolean
   allowVideoPlayback: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { flagships } = useFlagshipModels({ autoFetch: false })
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const flagshipParams = computed(() => buildFlagshipI18nParams(flagships.value, isEn.value))
+const pipelineStages = computed(() => resolveHomePipelineStages(flagships.value, isEn.value))
 const activeId = ref<string>(HOME_PIPELINE_STAGES[0].id)
 const sectionRef = ref<HTMLElement | null>(null)
 const shouldMountVideo = ref(false)
@@ -174,7 +179,7 @@ onUnmounted(() => {
 })
 
 const activeStage = computed<PipelineStageItem>(
-  () => HOME_PIPELINE_STAGES.find((s) => s.id === activeId.value) || HOME_PIPELINE_STAGES[0],
+  () => pipelineStages.value.find((s) => s.id === activeId.value) || pipelineStages.value[0],
 )
 
 function resolveEntryTarget(routePath: string) {

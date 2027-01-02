@@ -112,11 +112,11 @@
               <ul class="cli-check-list">
                 <li>
                   <span class="cli-check-mark" aria-hidden="true">✓</span>
-                  <span>{{ t('cli.cardAllFeat1') }}</span>
+                  <span>{{ t('cli.cardAllFeat1', flagshipParams) }}</span>
                 </li>
                 <li>
                   <span class="cli-check-mark" aria-hidden="true">✓</span>
-                  <span>{{ t('cli.cardAllFeat2') }}</span>
+                  <span>{{ t('cli.cardAllFeat2', flagshipParams) }}</span>
                 </li>
                 <li>
                   <span class="cli-check-mark" aria-hidden="true">✓</span>
@@ -250,11 +250,11 @@
 
               <div class="cli-slide-content">
                 <div class="cli-slide-top">
-                  <span class="cli-slide-kicker">{{ t(scene.kickerKey) }}</span>
+                  <span class="cli-slide-kicker">{{ t(scene.kickerKey, flagshipParams) }}</span>
                   <h3 class="cli-slide-title">{{ t(scene.titleKey) }}</h3>
                   <p class="cli-slide-prompt">
                     <span class="cli-slide-mention">@Agent</span>
-                    {{ t(scene.promptKey) }}
+                    {{ t(scene.promptKey, flagshipParams) }}
                   </p>
                 </div>
 
@@ -289,7 +289,7 @@
                   </div>
 
                   <div class="cli-slide-price-tag">
-                    <span class="cli-price-model">{{ t(scene.modelKey) }}</span>
+                    <span class="cli-price-model">{{ t(scene.modelKey, flagshipParams) }}</span>
                     <strong class="cli-price-value">{{ t(scene.priceKey) }}</strong>
                   </div>
                 </div>
@@ -653,6 +653,7 @@ import { Icon } from '@/components/icons'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { BRAND_MEDIA } from '@/config/brandMedia'
+import { buildFlagshipI18nParams, useFlagshipModels } from '@/features/model-catalog/flagships'
 import { useAppStore } from '@/stores/app'
 import { buildCLIAgentPrompt, getCLISkillUrl } from '@/utils/cliBootstrap'
 import { formatDate } from '@/utils/format'
@@ -712,6 +713,10 @@ const showcaseScenes: ShowcaseScene[] = [
 ]
 
 const { t, locale } = useI18n()
+const { flagships } = useFlagshipModels()
+const flagshipParams = computed(() =>
+  buildFlagshipI18nParams(flagships.value, String(locale?.value || '').toLowerCase().startsWith('en')),
+)
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 
@@ -828,7 +833,7 @@ async function handleCopyPrompt(): Promise<void> {
 }
 
 async function handleCopySceneTask(scene: ShowcaseScene): Promise<void> {
-  const fullTask = `${handoffPrompt.value}\n\n${t(scene.promptKey)}`
+  const fullTask = `${handoffPrompt.value}\n\n${t(scene.promptKey, flagshipParams.value)}`
   const ok = await copyToClipboard(fullTask, t('cli.showcaseCopiedTask'))
   if (ok) {
     const token = `${scene.key}:task`
@@ -840,7 +845,7 @@ async function handleCopySceneTask(scene: ShowcaseScene): Promise<void> {
 }
 
 async function handleCopyScenePrompt(scene: ShowcaseScene): Promise<void> {
-  const ok = await copyToClipboard(t(scene.promptKey), t('cli.showcaseCopiedPrompt'))
+  const ok = await copyToClipboard(t(scene.promptKey, flagshipParams.value), t('cli.showcaseCopiedPrompt'))
   if (ok) {
     const token = `${scene.key}:prompt`
     copiedSceneKey.value = token

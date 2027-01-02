@@ -243,7 +243,7 @@ import '@/styles/liquid-glass.css'
 import { consumeCharacterWorkbenchHandoff } from '@/features/character-cards/handoff'
 import '@/styles/studio-workbench.css'
 import { useAuthStore } from '@/stores/auth'
-import { audioCatalog, studioSessionGeneration } from '@/features/studio-ui/sessionCache'
+import { audioAssets, audioCatalog, audioVoices, studioSessionGeneration } from '@/features/studio-ui/sessionCache'
 import './audioStudio.css'
 
 const route = useRoute()
@@ -259,15 +259,17 @@ const preferredInstructions = ref('')
 const auth = useAuthStore()
 const catalog = ref<AudioStudioCatalog | null>(audioCatalog.read(auth.user?.id))
 let catalogRequest = 0
-const catalogLoading = ref(true)
+const catalogLoading = ref(!catalog.value)
 const catalogError = ref('')
-const assets = ref<CanvasAudioAsset[]>([])
+const cachedAssets = audioAssets.read(auth.user?.id)
+const assets = ref<CanvasAudioAsset[]>(cachedAssets ? [...cachedAssets] : [])
 const assetsLoading = ref(false)
 
-const voiceSummary = ref<CustomVoiceSummary | null>(null)
+const cachedVoices = audioVoices.read(auth.user?.id)
+const voiceSummary = ref<CustomVoiceSummary | null>(cachedVoices?.summary ?? null)
 const voiceSummaryLoading = ref(false)
 const voiceSummaryError = ref('')
-const voices = ref<CustomVoiceRecord[]>([])
+const voices = ref<CustomVoiceRecord[]>(cachedVoices ? [...cachedVoices.voices] : [])
 const voicesLoading = ref(false)
 
 const saveAssetSource = shallowRef<QuickSavePersistentSource | null>(null)
@@ -368,6 +370,11 @@ async function loadCatalog() {
 
 watch(() => auth.user?.id, owner => {
   catalog.value = audioCatalog.read(owner)
+  const nextAssets = audioAssets.read(owner)
+  assets.value = nextAssets ? [...nextAssets] : []
+  const nextVoices = audioVoices.read(owner)
+  voiceSummary.value = nextVoices?.summary ?? null
+  voices.value = nextVoices ? [...nextVoices.voices] : []
   if (owner) void loadCatalog()
 }, { flush: 'sync' })
 
@@ -389,14 +396,17 @@ async function loadAssets(background = false) {
   if (document.visibilityState === 'hidden') return
   clearTimeout(pollTimer)
   pollTimer = undefined
+  const owner = auth.user?.id
+  const session = studioSessionGeneration()
   const controller = new AbortController()
   assetRequest = controller
   if (!background) assetsLoading.value = true
   try {
     const items = await audioStudioApi.listAssets({ limit: 80 }, controller.signal)
-    if (controller.signal.aborted || isUnmounted) return
+    if (controller.signal.aborted || isUnmounted || owner !== auth.user?.id || session !== studioSessionGeneration()) return
     const wasPending = hasPendingAssets()
     assets.value = [...items]
+    audioAssets.write(owner, [...items])
     needsAssetRefresh = false
     pollDelay = pollInterval
     if (wasPending && !hasPendingAssets()) void loadCatalog()
@@ -413,22 +423,31 @@ async function loadAssets(background = false) {
   }
 }
 
-async function loadVoiceData() {
-  voiceSummaryLoading.value = true
-  voicesLoading.value = true
+async function loadVoiceData(background = false) {
+  const owner = auth.user?.id
+  const session = studioSessionGeneration()
+  if (!background) {
+    voiceSummaryLoading.value = true
+    voicesLoading.value = true
+  }
   voiceSummaryError.value = ''
   try {
     const [sum, list] = await Promise.all([
       customVoiceStudioApi.summary(),
       customVoiceStudioApi.list(),
     ])
+    if (isUnmounted || owner !== auth.user?.id || session !== studioSessionGeneration()) return
     voiceSummary.value = sum
     voices.value = [...list]
+    audioVoices.write(owner, { summary: sum, voices: [...list] })
   } catch (err) {
+    if (isUnmounted || owner !== auth.user?.id || session !== studioSessionGeneration()) return
     voiceSummaryError.value = getApiErrorMessage(err, '读取声纹配额与列表失败')
   } finally {
-    voiceSummaryLoading.value = false
-    voicesLoading.value = false
+    if (!isUnmounted) {
+      voiceSummaryLoading.value = false
+      voicesLoading.value = false
+    }
   }
 }
 
@@ -455,6 +474,7 @@ function onAudioCreated(asset: CanvasAudioAsset) {
   const idx = assets.value.findIndex(a => a.id === asset.id)
   if (idx >= 0) assets.value.splice(idx, 1, asset)
   else assets.value.unshift(asset)
+  audioAssets.write(auth.user?.id, [...assets.value])
   scheduleInFlightPoll()
   void loadCatalog()
   if (asset.status === 'completed') {
@@ -611,6 +631,7 @@ async function deleteAsset(asset: CanvasAudioAsset) {
   if (playingAsset.value?.id === asset.id) stopPlayer()
   revokeAssetUrl(asset.id)
   assets.value = assets.value.filter(a => a.id !== asset.id)
+  audioAssets.write(auth.user?.id, [...assets.value])
   scheduleInFlightPoll()
 }
 
@@ -654,9 +675,9 @@ onMounted(() => {
     if (charHandoff.voice_style_instruction) preferredInstructions.value = charHandoff.voice_style_instruction
   }
   void loadCatalog()
-  void loadAssets()
+  void loadAssets(assets.value.length > 0)
   if (activeTab.value === 'voice') {
-    void loadVoiceData()
+    void loadVoiceData(Boolean(voiceSummary.value))
   }
 })
 

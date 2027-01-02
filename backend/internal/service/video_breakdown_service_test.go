@@ -575,3 +575,60 @@ func TestVideoBreakdownBillingAndAccountID(t *testing.T) {
 	require.Nil(t, billFail.Breakdown)
 	require.False(t, billFail.Charged)
 }
+
+func TestVideoBreakdownSubMinuteQuoteAndUnlimitedDailyLimit(t *testing.T) {
+	cfg := &config.Config{
+		VideoBreakdown: config.VideoBreakdownConfig{
+			Enabled:            true,
+			PreprocessURL:      "http://worker.invalid",
+			MaxVideoBytes:      1024,
+			MaxDurationSeconds: 180,
+			MaxConcurrent:      2,
+			MaxQueue:           4,
+			DailyLimit:         0,
+			PerMinuteLimit:     2,
+			JobTTLMinutes:      43200,
+			ProvidersJSON: `[
+				{"id":"gemini-4-neon","label":"Gemini 4 Neon","driver":"gemini_native","adapter_tier":"native_av","base_url":"https://generativelanguage.googleapis.com","api_key":"k","model":"gemini-4-neon","priority":1,"enabled":true,"estimated_credits_per_min":1.8},
+				{"id":"qwen3-vl-plus","label":"Qwen3 VL Plus","driver":"openai_compat","adapter_tier":"native_video_frames","base_url":"https://dashscope.aliyuncs.com/compatible-mode/v1","api_key":"k","model":"qwen3-vl-plus","priority":2,"enabled":true,"estimated_credits_per_min":0.35}
+			]`,
+		},
+	}
+	r, mr := newBreakdownTestRedis(t)
+	s := NewVideoBreakdownService(cfg, r, nil, nil, nil, nil, nil)
+	attachTestBreakdownBilling(s, 10)
+	ctx := t.Context()
+
+	caps := s.CapabilitiesForUser(ctx, 7)
+	require.Equal(t, 0, caps["daily_limit"])
+	require.Equal(t, 0, caps["remaining_today"])
+	require.Equal(t, 43200, caps["job_ttl_minutes"])
+
+	// Sub-minute quotes scale proportionally and match billing precision without false ranges.
+	q30, err := s.Quote(ctx, 7, VideoBreakdownQuoteRequest{DurationSeconds: 30, Model: "gemini-4-neon"})
+	require.NoError(t, err)
+	require.Equal(t, 0.9, q30["estimated_credits_min"])
+	require.Equal(t, 0.9, q30["estimated_credits_max"])
+	require.Equal(t, 0, q30["remaining_today"])
+
+	q10, err := s.Quote(ctx, 7, VideoBreakdownQuoteRequest{DurationSeconds: 10, Model: "qwen3-vl-plus"})
+	require.NoError(t, err)
+	expected10 := breakdownChargeCredits(0.35, 10)
+	require.Equal(t, expected10, q10["estimated_credits_min"])
+	require.Equal(t, expected10, q10["estimated_credits_max"])
+	require.Greater(t, expected10, 0.0)
+
+	// Redis Lua reserve admits multiple jobs when DailyLimit == 0 and still enforces PerMinuteLimit.
+	now := time.Now()
+	j1 := VideoBreakdownJob{JobID: uuid.NewString(), UserID: 7, Status: "queued", CreatedAt: now}
+	j2 := VideoBreakdownJob{JobID: uuid.NewString(), UserID: 7, Status: "queued", CreatedAt: now}
+	j3 := VideoBreakdownJob{JobID: uuid.NewString(), UserID: 7, Status: "queued", CreatedAt: now}
+	_, err = s.reserve(ctx, j1, "k1", "d1", true)
+	require.NoError(t, err)
+	_, err = s.reserve(ctx, j2, "k2", "d2", true)
+	require.NoError(t, err)
+	_, err = s.reserve(ctx, j3, "k3", "d3", true)
+	require.ErrorIs(t, err, errBreakdownQuota)
+	require.False(t, mr.Exists(breakdownDayKey(7, now)))
+	require.Equal(t, 30*24*time.Hour, mr.TTL(breakdownPrefix(7)+"job:"+j1.JobID))
+}

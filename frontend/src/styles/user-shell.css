@@ -5,6 +5,17 @@
  * Admin routes (`/admin/*`) never receive this attribute and stay completely untouched.
  */
 
+/* Lock scrollbar gutter across the entire user shell so switching between
+   tall and short workbenches never shifts the sticky top header horizontally. */
+html[data-active-shell='user'] {
+  scrollbar-gutter: stable;
+  background-color: #0f121a;
+}
+
+html[data-active-shell='user'][data-active-user-theme='light'] {
+  background-color: #f5f6fa;
+}
+
 [data-ui-shell='user'],
 [data-ui-shell='auth'] {
   --us-bg-canvas: #0f121a;
@@ -769,8 +780,9 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
 
 .us-top-nav-item.is-active {
   color: #ffffff;
-  font-weight: 600;
-  background-color: rgba(255, 255, 255, 0.065);
+  font-weight: 500;
+  text-shadow: 0 0 0.35px rgba(255, 255, 255, 0.7);
+  background-color: rgba(255, 255, 255, 0.075);
 }
 
 .us-top-nav-item.is-active::after {

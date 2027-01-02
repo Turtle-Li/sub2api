@@ -33,14 +33,14 @@ const PREFETCH_ADJACENCY: Record<string, string[]> = {
   '/usage': ['/keys', '/redeem'],
   '/redeem': ['/usage', '/profile'],
   '/profile': ['/dashboard', '/keys'],
-  '/image-studio': ['/library', '/assets'],
-  '/video-studio': ['/assets', '/video-breakdown'],
-  '/audio-studio': ['/assets', '/video-studio'],
-  '/creative-canvas': ['/image-studio', '/assets'],
+  '/image-studio': ['/video-studio', '/audio-studio', '/library', '/assets'],
+  '/video-studio': ['/image-studio', '/audio-studio', '/video-breakdown', '/assets'],
+  '/audio-studio': ['/video-studio', '/image-studio', '/assets'],
+  '/creative-canvas': ['/image-studio', '/video-studio', '/assets'],
   '/library': ['/image-studio', '/video-studio'],
   '/media-tools': ['/image-studio', '/video-breakdown'],
   '/assets': ['/image-studio', '/video-studio'],
-  '/video-breakdown': ['/library', '/video-studio']
+  '/video-breakdown': ['/video-studio', '/image-studio', '/library']
 }
 
 // Resolve the target without navigating or running guards. A failed speculative

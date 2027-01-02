@@ -33,7 +33,7 @@ type VideoBreakdownConfig struct {
 func setBreakdownDefaults(v *viper.Viper) {
 	for key, value := range map[string]any{
 		"enabled": false, "preprocess_url": "", "preprocess_api_key": "", "preprocess_api_key_file": "", "providers_json": "", "providers_file": "",
-		"max_video_bytes": int64(100 << 20), "max_duration_seconds": 180, "max_concurrent": 2, "max_queue": 8, "daily_limit": 20, "per_minute_limit": 4, "job_ttl_minutes": 120, "use_media_tools_asr": true,
+		"max_video_bytes": int64(100 << 20), "max_duration_seconds": 180, "max_concurrent": 2, "max_queue": 8, "daily_limit": 0, "per_minute_limit": 4, "job_ttl_minutes": 43200, "use_media_tools_asr": true,
 	} {
 		v.SetDefault("video_breakdown."+key, value)
 	}
@@ -95,7 +95,7 @@ func (c *VideoBreakdownConfig) Resolve() ([]VideoBreakdownProviderConfig, error)
 		return nil, nil
 	}
 	c.PreprocessURL = strings.TrimRight(c.PreprocessURL, "/")
-	if !breakdownEndpoint(c.PreprocessURL) || c.MaxVideoBytes <= 0 || c.MaxVideoBytes > 1<<30 || c.MaxDurationSeconds <= 0 || c.MaxConcurrent < 1 || c.MaxConcurrent > 1024 || c.MaxQueue < 0 || c.MaxQueue > 10000 || c.DailyLimit <= 0 || c.PerMinuteLimit <= 0 || c.JobTTLMinutes <= 0 || c.JobTTLMinutes > 525600 {
+	if !breakdownEndpoint(c.PreprocessURL) || c.MaxVideoBytes <= 0 || c.MaxVideoBytes > 1<<30 || c.MaxDurationSeconds <= 0 || c.MaxConcurrent < 1 || c.MaxConcurrent > 1024 || c.MaxQueue < 0 || c.MaxQueue > 10000 || c.DailyLimit < 0 || c.PerMinuteLimit <= 0 || c.JobTTLMinutes <= 0 || c.JobTTLMinutes > 525600 {
 		return nil, errInvalidBreakdownConfig
 	}
 	var err error

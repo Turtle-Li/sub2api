@@ -1,5 +1,4 @@
 /* Kimi creation rail, inside the existing Sub2 dashboard. See UPSTREAM.md. */
-html:has(.image-studio) { scrollbar-gutter: stable; }
 .image-studio {
   --studio-bg: var(--wb-canvas, #ffffff);
   --studio-panel: var(--wb-surface, rgba(255, 255, 255, 0.88));

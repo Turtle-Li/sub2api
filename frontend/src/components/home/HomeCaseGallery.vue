@@ -14,7 +14,7 @@
       <!-- Asymmetric Moving Cinema Bento Grid (Data-Driven & Extensible) -->
       <div class="mt-7 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         <article
-          v-for="item in HOME_FEATURED_CASES"
+          v-for="item in featuredCases"
           :key="item.id"
           :data-test="`home-case-card-${item.id}`"
           class="group relative flex flex-col overflow-hidden rounded-[22px] border border-white/[0.09] bg-[#0c0f16]"
@@ -111,17 +111,21 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { HOME_FEATURED_CASES } from './homeShowcaseData'
+import { resolveHomeFeaturedCases } from './homeShowcaseData'
+import { useFlagshipModels } from '@/features/model-catalog/flagships'
 
 const props = defineProps<{
   isAuthenticated: boolean
   allowVideoPlayback: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { flagships } = useFlagshipModels({ autoFetch: false })
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const featuredCases = computed(() => resolveHomeFeaturedCases(flagships.value, isEn.value))
 const sectionRef = ref<HTMLElement | null>(null)
 const shouldMountVideos = ref(false)
 let observer: IntersectionObserver | null = null

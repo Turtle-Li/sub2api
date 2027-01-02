@@ -129,7 +129,7 @@
         <div class="cc-ai-bgm-progress-copy">
           <strong>正在为您原创作曲：{{ inFlightAssets[0]!.title }}</strong>
           <p class="cc-vo-meta">
-            Suno V6 正在编曲并分析波形，通常需 40–55 秒；完成后将自动选用并默认从 0:00 原生起播。
+            Suno AI 正在编曲并分析波形，通常需 40–55 秒；完成后将自动选用并默认从 0:00 原生起播。
           </p>
         </div>
         <button type="button" class="cc-btn is-sm" @click="pollInFlightTasks">立即刷新</button>
